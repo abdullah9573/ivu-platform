@@ -1,0 +1,3 @@
+#!/bin/sh
+# Blocks commit messages that are not in English or not "<type>(<module>): <description>". See AGENTS.md section 6.
+exec python3 "$(git rev-parse --show-toplevel)/.githooks/guardrails.py" commit-msg "$1"

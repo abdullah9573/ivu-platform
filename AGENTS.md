@@ -1,0 +1,104 @@
+# AGENTS.md: IVU (Imperial Virtual University)
+
+Shared context and rules for every AI coding agent and every person working in this repository. Read the whole file before doing anything. `CLAUDE.md` imports this file, so it is the single source of truth. Keep it under 200 lines; link to documents instead of copying them.
+
+## 1. Current phase
+
+**Phase: Phase 0, Foundation** (repository, CI/CD with security gates, AWS accounts, identity, authorization, tenant isolation, audit log, core data model). See `docs/architecture/01-tech-stack-and-architecture.md` section 10.
+
+**Step now: build Milestone 0 (Foundation), approved task list in `docs/milestones/m0-foundation.md`. Local only (no AWS yet). Start with wave 1.**
+
+Before each milestone, its task list goes to the user for approval in `docs/milestones/`. Until it is approved, agents must NOT write that milestone's code, add its dependencies, or change infrastructure for it.
+
+When the phase or step changes, update this section and the decision log first.
+
+## 2. Language rule
+
+- Everything written to this repository is in English: code, identifiers, comments, documentation, file names, branch names, commit messages, pull request text, logs and configuration.
+- Chat with the user may be in any language. Reply in simple English unless asked otherwise, and never carry that language into files.
+- Only exception: user-facing strings in localization files (`locales/`). Enforced by `.githooks/guardrails.py`.
+
+## 3. The product in brief
+
+IVU is an AI-native university platform for worldwide franchises: a Campus Management System (admissions, student records, finance, credentials, public website), a Learning Management System (courses, AI-led classes, exams, virtual labs) and a Franchise Management System (territories, contracts, royalties, multi-tenant operations). AI agents teach and do routine assessment; humans stay accountable for academic policy, moderation, appeals and awards. Source of requirements: `Imperial_Virtual_University_SRS_v2_Franchises.docx` (SRS v2.0).
+
+- **Users:** applicants and students; AI professors, tutors and assessors (agents); academic board, registrar, reviewers and examiners; finance, support and library staff; HQ, regional and franchise staff; security, privacy and audit staff; platform administrators.
+- **Surfaces:** public website and franchise portal; student portal and AI classroom; staff portal; franchise dashboard; later a mobile app.
+- **Out of scope:** physical campus operations; independent degree-awarding authority (HQ is the only awarding institution); any claim of accreditation or recognition that has not been verified.
+
+## 4. Domain invariants (non-negotiable)
+
+Rules every design, data model, API and line of code must keep. Add them as the domain becomes clear. SRS requirement IDs are in brackets.
+
+- **AI proposes, services decide.** No AI model or agent writes official grades, financial records, admissions decisions or awards directly. Only a domain service writes them, after validation and, where required, human approval (SRS §2, AI-ASSESS-07, §18).
+- **No sole AI final decision** on high-stakes grades, misconduct, admissions exceptions, fees or degrees. Humans keep these (AI-ASSESS-07, LMS-EXAM-05, §18).
+- **Tenant walls.** Every tenant-owned record carries its tenant ID and every query is scoped to it. The tenant comes from verified identity and server-side membership, never from client input. No cross-tenant access, including AI retrieval, memory, caches, queues and logs (TEN-01..03).
+- **HQ owns the academic record.** The global student identity and academic record are authoritative; franchises get scoped access through memberships, not ownership. Local operators cannot change curriculum, rubrics, grades or awards (FMS-09, OPS-06, HEF-04).
+- **Money is exact:** never floating point. Double-entry, balanced journals. Corrections are reversals, never edits. Historical invoices and settlements keep their original rates, tax and exchange-rate data (CMS-FIN-03, FINF-01..05).
+- **Retries are safe.** State-changing APIs and webhooks use idempotency keys; replays create no duplicates (CMS-FIN-02, FINF-04, CMS-AWARD-05).
+- **History that matters is append-only:** grade revisions, status transitions, audit events and AI decision records (AgentRun). Audit is tamper-evident (SEC-07, AI-ASSESS-08).
+- **Release gates.** Grades are released only after moderation and authorized release; enrollment is blocked for any unapproved country, program or franchise state (LMS-EXAM-06, REG-01/02, HEF-01).
+- **Students are protected.** Suspension, arrears or franchise exit never remove a student's access to earned records or essential learning (FMS-08, FINF-07, REG-06).
+- **Tutor and assessor are separate.** Tutoring agents cannot reach active exam items or answers (AI-TEACH-08).
+- Every outside company sits behind one interface in our code, with a fake provider until the real one is chosen.
+
+## 5. Architecture and stack
+
+**Status: Approved on 2026-12-14.** Full design and ADRs: `docs/architecture/01-tech-stack-and-architecture.md`. Use only the technologies it names; a new dependency outside it needs a recorded decision.
+
+- TypeScript everywhere; pnpm + Turborepo monorepo. NestJS (Fastify) modular monolith with API and worker processes; Next.js + MUI frontend.
+- PostgreSQL (Aurora) with `tenant_id` + row-level security, Drizzle ORM, pgvector; Redis + BullMQ; transactional outbox to SNS/SQS.
+- AWS (ECS Fargate, S3, KMS, Secrets Manager), Terraform/OpenTofu, GitHub Actions.
+- Keycloak (identity) + OpenFGA (authorization). All AI calls through our AI gateway (Bedrock first). Python only for offline AI analysis.
+- Separate services only for: AI gateway, AI grading workers, code sandbox (separate AWS account), live classes (LiveKit).
+
+Stack rule: follow the choice most teams make, unless it has a specific problem for our needs, the other option is mature, and switching back is cheap.
+
+## 6. Working rules
+
+**How to explain and write:** simple, clear and to the point. Answer first. For a decision: the problem, the options and your recommendation, in a few lines. Explain a technical term the first time you use it.
+
+**General**
+
+- Stay inside the current phase. Ask instead of guessing when a requirement is unclear or documents conflict.
+- Keep changes small and focused. Do not reformat files you are not changing.
+- **Secrets:** never read, print or commit `.env` files, keys or credentials. Use `.env.example` with placeholders.
+- **Personal data:** only clearly fake data in examples and tests.
+- **Git:** commit or push only when the user allows it. Code reaches `main` only through one branch and pull request per task, after CI passes. Never force-push, never `--no-verify`, never rewrite shared history.
+- **Naming:** branches `<type>/<module>/<task>`; commit subjects and pull request titles `<type>(<module>): <description>`, up to 100 characters, the title ending with the task. Types: feat, fix, docs, refactor, test, chore, ci, build, perf, style, revert.
+- **Review and merge:** run both reviewer agents (`domain-reviewer`, `security-reviewer`) before each pull request and fix every finding. The agent merges its own pull request once both reviewers report no open findings and CI passes.
+- Destructive or irreversible actions need the user's confirmation first.
+
+## 7. Context management
+
+- **Folder rules:** an `AGENTS.md` inside an app folder holds that app's commands and recipes.
+- **File rules:** `.claude/rules/*.md`, each scoped by `paths` to matching files.
+- **Skills and reviewers** come from the `dev-workflow` plugin (`record-decision`, `plan-milestone`, `ship-task`, `domain-reviewer`, `security-reviewer`). Project-only skills go in `.claude/skills/`.
+- **Reviewer agents have no shell:** save `git diff $(git merge-base main HEAD)` to a file outside the repository and give them its path, the changed files and any untracked files.
+- Record every decision the moment the user makes it: a dated line in `docs/00-decision-log.md`.
+- When delegating to a sub-agent, state the goal, point it to the relevant sections here, and repeat the hard rules that matter (phase gate, language, domain invariants).
+
+## 8. Decisions
+
+The full, dated decision log is in `docs/00-decision-log.md`.
+
+| Document | What it settles |
+|---|---|
+| `docs/00-decision-log.md` | Every decision, dated |
+| `docs/milestones/` | Each milestone's approved task list |
+| `docs/architecture/01-tech-stack-and-architecture.md` | Approved stack and architecture with ADRs |
+| `Imperial_Virtual_University_SRS_v2_Franchises.docx` | Requirements (SRS v2.0) |
+
+## 9. Guardrails
+
+| Guardrail | Where |
+|---|---|
+| English-only text in written files | `.claude/settings.json` PreToolUse hook running `.githooks/guardrails.py` |
+| English-only contents, file names and commit messages; commit subject format; no secret files committed | `.githooks/pre-commit`, `.githooks/commit-msg` |
+| Claude's file tools cannot read common secret files; common force-push, hook-skipping and `sudo` commands are denied | `.claude/settings.json` deny rules (best-effort for shell commands, not a sandbox) |
+| Confirmation before push, hard reset, `git clean`, `rm -rf`, branch deletion and guardrail edits | `.claude/settings.json` ask rules |
+| Format after each edit; type check before finishing | `dev-workflow` plugin hooks |
+
+One-time setup per clone: `git config core.hooksPath .githooks` (needs `python3`).
+
+These rules lower risk; they are not a sandbox. A shell command can still read a file the Read rules deny, and the git hooks run only where `core.hooksPath` is set. For real enforcement, turn on Claude Code's sandbox and a server-side secret scan (GitHub push protection or gitleaks in CI).

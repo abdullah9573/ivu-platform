@@ -1,0 +1,433 @@
+# Imperial Virtual University (IVU) — Tech Stack & Architecture Proposal
+
+**Version:** 1.0 (approved) · **Date:** 2026-12-11 · **Based on:** SRS v2.0 (8 Dec 2026), sections 1–30
+**Status:** Approved on 2026-12-14. ADR-001 to ADR-008 are Accepted. Open questions in section 3 remain open and do not block Phase 0.
+
+---
+
+## Decisions
+
+| # | Decision | Date |
+|---|---|---|
+| 1 | Architecture approved as written: ADR-001 to ADR-008 accepted (NestJS modular monolith, PostgreSQL with RLS and regional cells, AWS, Keycloak + OpenFGA, AI gateway with Bedrock first, AI proposes / services decide, LiveKit + Mux, TypeScript for AI runtime services). | 2026-12-14 |
+
+## 1. Summary
+
+- **Build one TypeScript platform**, organized as a **modular monolith** (one main backend app with strict internal modules), plus a few **separately deployed services** only where the SRS demands isolation: the AI gateway, the AI grading workers, the code-execution sandbox, and live classrooms.
+- **Backend:** NestJS (Node.js, TypeScript). **Frontend:** Next.js (React) for the public site and all portals. **Mobile:** responsive web/PWA first, React Native (Expo) later.
+- **Data:** PostgreSQL as the single source of truth, with **row-level security** for tenant (franchise) isolation, **pgvector** for AI retrieval, and **Redis** for cache and job queues.
+- **Cloud:** **AWS** (recommended). It has the most regions for a worldwide franchise, and through **Amazon Bedrock** it offers several AI model families (including Claude) inside AWS, under AWS data terms and region controls.
+- **Buy, don't build** commodity parts: identity (Keycloak, open source), live video (LiveKit), video on demand (Mux), payments (Stripe plus regional gateways), e-signature, email/SMS, and the website CMS (Payload).
+- **AI is fenced in.** All model calls go through one AI gateway. AI can *propose* grades and content, but only a deterministic service, with human moderation where required, can write official grades, money or records.
+- **Design for regions from day one** ("regional cells") so data residency (TEN-06) is possible later without a rewrite, but **launch in one region**.
+- **Biggest risk is scope, not technology.** ~148 requirements. Start with the foundation (identity, tenancy, audit, data model) and a thin end-to-end slice, as in SRS §20 and §27.
+
+---
+
+## 2. What drives the design
+
+### 2.1 Key functional drivers
+| Driver | SRS refs | Why it shapes the architecture |
+|---|---|---|
+| Multi-tenant franchise hierarchy (HQ → region → country/master → franchise → centre) | FMS-01, TEN-01..09 | Tenancy model, authorization model and data isolation touch every table and query. |
+| AI professors, tutors and graders with strict limits | AI-TEACH-*, AI-ASSESS-*, SEC-09/10, §18 | Needs an AI gateway, scoped retrieval, tool permissions, full audit, human moderation gates. |
+| Grade ledger, immutable revisions, appeals | AI-ASSESS-07/08, LMS-EXAM-06, HEF-09 | Append-only data design; release only through an authorized service. |
+| Money: double-entry ledger, royalties, multi-currency settlement | CMS-FIN-03, FINF-01..07 | Exact decimal math, idempotent payments, reproducible historical settlements. |
+| Timed exams with autosave and recovery | LMS-EXAM-01/02, NFR-05 | 2,000 concurrent exams, autosave ≤ 15 s, higher availability (99.95%) during exam windows. |
+| Code grading and virtual labs | AI-ASSESS-04, LMS-LAB-01 | Untrusted code must run in a strongly isolated sandbox, outside the main system. |
+| Live AI-led classes with voice | LMS-CLASS-01/02 | Real-time media (WebRTC), recording, captions. |
+| Data residency and country rules | TEN-06, REG-01..03 | Data may need to stay in specific regions. |
+| Long, multi-step approval workflows | CMS-ADM-04, FMS-05..08, CMS-AWARD-01 | Explicit state machines with audit of each transition. |
+
+### 2.2 Quality targets (from SRS §17 and §27)
+| Attribute | Target |
+|---|---|
+| Availability | 99.9% monthly; 99.95% in exam windows |
+| API latency | p95 ≤ 500 ms; page load ≤ 3 s |
+| AI first token | p95 ≤ 5 s |
+| Scale | 10,000 concurrent learners, 2,000 concurrent exams, ~100 franchises |
+| Recovery | RPO ≤ 15 min, RTO ≤ 4 h, exam autosave ≤ 15 s |
+| Accessibility | WCAG 2.2 AA on critical journeys |
+| Security | OWASP ASVS, no open critical/high vulns at release |
+
+These are **moderate** numbers. 10,000 concurrent users is well within reach of a well-built modular monolith on managed PostgreSQL. **We do not need microservices or Kubernetes for scale.**
+
+### 2.3 Constraints
+- Regulated education data; minors are possible (REG-04).
+- Vendors must not train on IVU personal data (SEC-11).
+- Standards: OIDC/SAML, LTI 1.3, SCORM/xAPI/QTI/Common Cartridge, Open Badges 3.0, WCAG 2.2.
+- Legal and accreditation approval is not yet confirmed. The platform must be able to **block** countries and programs (REG-01, HEF-01).
+
+---
+
+## 3. Assumptions and open questions
+
+| # | Assumption | If wrong, what changes |
+|---|---|---|
+| A1 | Team's main language is **TypeScript/Node.js** (confirmed). | — |
+| A2 | Team size for release 1 is **6–10 engineers** (not yet known). | With 2–5 engineers: cut scope harder, buy more (e.g. Auth0 instead of self-hosted Keycloak). With 15+: split into squads along module lines. |
+| A3 | **AWS** is the cloud. Decided on 2026-12-14: approved with ADR-003. | Azure or GCP: same architecture, swap managed services (see ADR-003). |
+| A4 | First launch is **one region**, with others added in Phase 3. | If day one needs several residency zones, the regional-cell work moves into Phase 1. |
+| A5 | AI provider is **not locked in**; we keep it swappable behind a gateway. | — |
+| A6 | Team has limited Kubernetes experience. | If strong K8s skills exist, EKS becomes a reasonable choice for the sandbox/labs tier. |
+
+**Open questions for the owners** (they change cost and plan, not the core architecture):
+1. Team size and target date for the first pilot.
+2. First launch country, which sets the first hosting region.
+3. Monthly budget ceiling, especially for AI inference per learner.
+4. Whether physical centres and exams at centres are in the first release.
+
+---
+
+## 4. Architecture style
+
+### 4.1 Modular monolith + a few isolated services
+**One NestJS application** contains the business modules (admissions, SIS, finance, LMS, exams, franchise, etc.). It is deployed as two process types from the same code:
+- **API** processes (handle web requests)
+- **Worker** processes (run background jobs from queues)
+
+**Separate services**, only where there is a real isolation or scaling reason:
+
+| Service | Why separate |
+|---|---|
+| **AI Gateway & Agent Runtime** | Different scaling (long streaming calls), its own credentials and quotas, single audit point for all model use (SEC-09/10, NFR-03). |
+| **AI Grading Workers** | Must be isolated from the tutor (AI-TEACH-08), with frozen configurations (§18 gates). Can read the item bank; tutors cannot. |
+| **Code Sandbox** | Runs untrusted student code (AI-ASSESS-04, LMS-LAB-01). Placed in a **separate AWS account** with no network access by default. |
+| **Live Classroom** | Real-time media through LiveKit (bought), with a small AI voice agent service. |
+| **Website CMS** | Payload CMS for public pages and news (CMS-AWARD-04). Kept apart from academic data. |
+
+**Module rules (enforced from day one):**
+- Each module owns its tables. No module writes another module's tables.
+- Modules talk through **public TypeScript interfaces** (in-process) or **events** (async). Lint rules block deep imports.
+- This makes it cheap to split a module out later if it ever needs to scale or ship separately.
+
+### 4.2 Tenancy model
+- **Shared database, shared schema, `tenant_id` on every tenant-owned row**, enforced by **PostgreSQL row-level security (RLS)**. The tenant is set per transaction from the verified identity, never from a client header (TEN-01).
+- **Two layers of protection:** application authorization (policy check) and database RLS. A bug in one is caught by the other.
+- **Global vs tenant data.** The **student identity and academic record are global** (owned by HQ). Franchises get **scoped access through memberships**, not ownership (§25, OPS-06). Transfers between franchises change memberships; they never copy academic records.
+- **Escape hatch.** A very large master franchise, or a country with strict residency, can get a **dedicated database or a dedicated regional cell** with the same code (see 4.3).
+
+### 4.3 Regional cells (for data residency)
+- A **cell** is a full copy of the stack (app, database, storage) in one region.
+- A small **global control plane** holds only what must be global: the franchise and territory registry, country policy registry, the global student ID index (minimal data), and the credential verification index.
+- Every tenant has a `home_cell`. Requests are routed to it. No queries join across cells.
+- **Launch with one cell.** Building the routing and `home_cell` field now costs little. Adding it later would cost a lot.
+
+### 4.4 Communication
+- **Synchronous:** REST + JSON with OpenAPI, versioned `/v1` (SRS §19). Idempotency keys on all writes that create things.
+- **Asynchronous:** a **transactional outbox** in PostgreSQL. Events are written in the same transaction as the data, then published to queues (BullMQ on Redis for jobs; Amazon SNS/SQS or EventBridge for domain events such as `EnrollmentCreated` and `GradeReleased`).
+- **Workflows:** explicit **state machines stored in the database** (application, offer, franchise lifecycle, grade moderation). Every transition is checked against allowed transitions and written to the audit log (FMS-08, CMS-ADM-04).
+
+---
+
+## 5. Tech stack by layer
+
+Legend: **Build** = we write it · **OSS** = open source we run · **Buy** = managed/SaaS · **Reversible?** = how expensive it is to change later.
+
+| Layer | Choice | Alternatives | Why | Type | Reversible? |
+|---|---|---|---|---|---|
+| Language | **TypeScript** everywhere | — | Team skill; one language front to back; shared types and validation schemas. | — | Hard |
+| Monorepo | **pnpm workspaces + Turborepo** | Nx | Simple, fast builds, shared packages (types, UI, policies). | OSS | Easy |
+| Backend framework | **NestJS** (Fastify adapter) | Fastify alone; Hono | Strong module system that fits a modular monolith; built-in DI, guards and interceptors (good for authz and audit); large hiring pool. Trade-off: more boilerplate. | OSS | Hard |
+| Validation / API contracts | **Zod** schemas → OpenAPI | class-validator | One schema for runtime validation, types and API docs (SEC-05). | OSS | Medium |
+| Web frontend | **Next.js (React)** | Remix / React Router; plain React + Vite | Public website needs SEO and server rendering; portals share one framework. | OSS | Hard |
+| UI components | **MUI (Material UI) + MUI X Data Grid** | shadcn/ui (Radix) | Many admin screens and data tables; mature accessibility; good theming per franchise brand (OPS-10). Trade-off: heavier bundle and a "Material" look unless themed. | OSS (+paid X Pro) | Medium |
+| Mobile | **Responsive web / PWA first**, then **React Native (Expo)** | Flutter | Reuses TS skills and shared code. PWA covers offline reading (LMS-CLASS-03) at first. | OSS | Medium |
+| Main database | **PostgreSQL 16+ on Amazon Aurora** (or RDS) | Cloud SQL / Azure Flexible Server | ACID for money and grades; RLS for tenants; JSONB; pgvector; mature backups and point-in-time restore (RPO 15 min). | Buy (managed) | **Very hard** |
+| ORM / SQL | **Drizzle ORM** | Prisma; Kysely | Close to SQL; supports defining PostgreSQL RLS policies in schema (`pgPolicy`, `withRLS`); works well with per-transaction tenant context. Trade-off: younger than Prisma. | OSS | Medium |
+| Money math | **PostgreSQL `numeric`** + decimal library (decimal.js) | — | Never floating point. Double-entry ledger tables with balance checks (CMS-FIN-03, FINF-05). | Build | Hard |
+| Cache + job queue | **Redis (Amazon ElastiCache / Valkey)** + **BullMQ** | SQS-only queues | Retries, delays, rate limits, scheduled jobs; native NestJS integration (`@nestjs/bullmq`). | Buy + OSS | Easy |
+| Domain events | **Outbox → Amazon SNS/SQS** (or EventBridge) | Kafka | Enough for our event volume. Kafka adds heavy ops with no SRS need. | Buy | Medium |
+| Vector search (AI retrieval) | **pgvector inside PostgreSQL** | OpenSearch; Pinecone | **Same RLS tenant isolation applies to embeddings** (TEN-03). One less system. Move out only if volume demands. | OSS | Medium |
+| Full-text search | **PostgreSQL full-text** first, **OpenSearch** later | Typesense; Meilisearch | Program catalog, transcripts and library search are small at first. | OSS / Buy | Easy |
+| File storage | **Amazon S3** with KMS encryption, per-tenant prefixes, **malware scanning on upload** | — | Course assets, submissions, documents. S3 Object Lock for audit archives. | Buy | Medium |
+| Identity (login, SSO, MFA) | **Keycloak** (OSS) | Auth0 / Okta; Zitadel; AWS Cognito | OIDC + SAML, MFA, per-franchise federation, no per-user fees (students make per-user pricing costly). Trade-off: we must run and patch it. **If the team is small, choose Auth0 and accept the cost.** | OSS | Hard |
+| Authorization | **OpenFGA** (relationship-based) + **PostgreSQL RLS** | Cerbos; Casbin; hand-written | The franchise hierarchy and time-bound delegations (FMS-09, TEN-05) are relationships ("staff of centre X, which belongs to franchise Y"). OpenFGA models this well and supports conditions such as expiry. | OSS | Hard |
+| AI gateway | **Build a thin gateway** (TypeScript) with provider adapters | LiteLLM proxy; Portkey | We need custom audit, tenant quotas, redaction, version pinning and kill switch (SEC-10, NFR-03). | Build | Medium |
+| AI models | **Amazon Bedrock** as primary access (Claude and other families), with a direct-API adapter as fallback | Azure OpenAI; Vertex AI | Data stays in the AWS account/region; no training on our data under Bedrock terms (SEC-11); several model families behind one API; second provider for outages. | Buy | Easy (behind gateway) |
+| Agent orchestration | **Own lightweight agent runtime** (tool registry, scoped tools, step limits) | LangGraph.js; Vercel AI SDK | Heavy frameworks hide prompts and tool calls that we must audit (AI-ASSESS-08). Keep control. | Build | Medium |
+| AI evaluation | **promptfoo** + own golden datasets | Braintrust; LangSmith | Offline evals, red-team tests, regression on model change (§18). | OSS | Easy |
+| Code sandbox | **Separate AWS account**, Firecracker-based isolation (AWS Fargate tasks or Lambda), no network by default | Judge0 (self-hosted); E2B (managed) | AI-ASSESS-04 and LMS-LAB-01 need strong isolation and resource limits. Start with Judge0 for code grading; add full labs later. | OSS/Buy | Medium |
+| Live classes | **LiveKit** (Cloud first, self-host later if cost requires) | Daily; Agora; Zoom SDK | WebRTC rooms, recording, and an **Agents framework for AI voice participants**. Fits AI-led classes. | Buy | Medium |
+| Video on demand | **Mux** | AWS IVS/MediaConvert + CloudFront | Upload, encode, captions, signed playback URLs for restricted recordings (LMS-CLASS-02). | Buy | Easy |
+| Website CMS | **Payload CMS** (TypeScript, runs with Next.js) | Strapi; Sanity | Same language and stack; drafts, versions, roles and editorial approval (CMS-AWARD-04). | OSS | Easy |
+| Payments | **Stripe** + **regional gateway adapters** (one interface, many providers) | Adyen; local providers | Hosted checkout, signed webhooks, refunds and chargebacks (CMS-FIN-02, FINF-04). Some markets need local gateways. | Buy | Medium |
+| Accounting | **Own franchise subledger** + integration with an accounting system (Xero / NetSuite / Odoo) | Build full GL | Royalty and settlement logic is specific to us; the general ledger and tax filing are not. | Build + Buy | Medium |
+| E-signature | **Dropbox Sign or DocuSign** API | — | Franchise agreements (FMS-06). | Buy | Easy |
+| Notifications | **Amazon SES** (email), **Twilio** (SMS), in-app via WebSocket | Novu | Delivery status, retries without duplicates (CMS-AWARD-05). | Buy | Easy |
+| Credentials | **W3C Verifiable Credentials / Open Badges 3.0**, signed with **AWS KMS** keys | — | Signed transcripts and degrees, revocation, public verification (CMS-AWARD-02/03). | Build on standards | Hard |
+| LMS standards | **LTI 1.3 (ltijs)**, SCORM/xAPI/cmi5 player, QTI import | — | SRS §19 interoperability. | OSS + Build | Medium |
+| Compute | **AWS ECS on Fargate** (containers, no servers to manage) | EKS (Kubernetes); App Runner | Runs the API, workers and AI services without the ops cost of Kubernetes. Revisit EKS for labs at scale. | Buy | Medium |
+| Edge / security | **CloudFront + AWS WAF + Shield**, API Gateway or ALB | Cloudflare | WAF, DDoS, rate limits (SEC-06). | Buy | Easy |
+| Infra as code | **Terraform / OpenTofu** | AWS CDK (TypeScript) | Industry standard, easy to hire for, works across clouds and regional cells. | OSS | Medium |
+| Accounts & secrets | **AWS Organizations** (separate accounts: prod, staging, dev, sandbox, security/logs), **Secrets Manager**, KMS | — | Separation of environments (SEC-04, §2). | Buy | Hard |
+| CI/CD & supply chain | **GitHub Actions**, CodeQL/Semgrep (SAST), Dependabot/Snyk (SCA), Syft (SBOM), cosign (signed images), OWASP ZAP (DAST) | GitLab CI | SEC-13 release gates. | Buy/OSS | Easy |
+| Observability | **OpenTelemetry** → Grafana Cloud (logs, metrics, traces) + **Sentry** (errors) | Datadog (faster to set up, costs more) | Correlation IDs end to end (NFR-10). | Buy | Easy |
+| Security monitoring | **GuardDuty, Security Hub, CloudTrail**, later a SIEM | — | SEC-12, TEN-07. | Buy | Easy |
+| Analytics / reporting | **Read replica** first, then a warehouse (ClickHouse or Redshift) | BigQuery | Tenant-tagged, small cohorts hidden (OPS-11, HEF-11). | Buy | Easy |
+| Testing | **Vitest** (unit), **Testcontainers** (integration with real Postgres), **Playwright** (E2E and accessibility via axe), **k6** (load) | Jest; Cypress | NFR and SRS §20 test types. | OSS | Easy |
+
+---
+
+## 6. Architecture diagram and key flows
+
+### 6.1 Component view
+
+```mermaid
+flowchart TB
+  subgraph Clients
+    WEB[Next.js Web: public site, student, staff, franchise portals]
+    MOB[PWA / React Native]
+  end
+
+  subgraph Edge
+    CDN[CloudFront + WAF + Shield]
+  end
+
+  subgraph Global_Control_Plane[Global control plane]
+    IDP[Keycloak: OIDC/SAML, MFA]
+    FGA[OpenFGA: authorization]
+    REG[Franchise & country registry, global student index, credential verifier]
+  end
+
+  subgraph Regional_Cell[Regional cell - one per residency zone]
+    API[NestJS modular monolith - API]
+    WRK[NestJS workers - BullMQ]
+    AIGW[AI Gateway + Agent Runtime]
+    GRD[AI Grading Workers]
+    PG[(Aurora PostgreSQL + RLS + pgvector)]
+    RDS[(Redis / BullMQ)]
+    S3[(S3 encrypted objects)]
+    BUS[[Outbox -> SNS/SQS events]]
+    AUD[(Audit log: hash chain + S3 Object Lock)]
+  end
+
+  subgraph Isolated[Separate AWS account]
+    SBX[Code sandbox / virtual labs]
+  end
+
+  subgraph External[Bought services]
+    LLM[Amazon Bedrock + fallback provider]
+    LK[LiveKit: live classes]
+    MUX[Mux: video on demand]
+    PAY[Stripe + regional gateways]
+    SIGN[E-signature]
+    MSG[SES email / Twilio SMS]
+    CMS[Payload website CMS]
+  end
+
+  WEB --> CDN --> API
+  MOB --> CDN
+  API --> IDP
+  API --> FGA
+  API --> PG
+  API --> RDS
+  API --> S3
+  API --> BUS --> WRK
+  API --> AIGW
+  WRK --> GRD
+  GRD --> AIGW
+  GRD --> SBX
+  AIGW --> LLM
+  AIGW --> PG
+  API --> LK
+  API --> MUX
+  API --> PAY
+  API --> SIGN
+  WRK --> MSG
+  API --> AUD
+  API --> REG
+  WEB --> CMS
+```
+
+### 6.2 Main business modules (inside the monolith)
+| Module | Owns | Key SRS |
+|---|---|---|
+| `identity-access` | persons, accounts, memberships, roles, delegations | SEC-01/02, TEN-04/05 |
+| `franchise` | territories, applications, due diligence, agreements, tenants, centres, lifecycle | FMS-01..10, OPS-04/05 |
+| `admissions` | catalog, applications, offers, eligibility rules | CMS-ADM-*, OPS-02/03 |
+| `sis` | students, enrollments, curricula versions, GPA, progression | CMS-SIS-*, OPS-06 |
+| `finance` | fee schedules, invoices, payments, ledger, royalties, settlements | CMS-FIN-*, FINF-* |
+| `curriculum` | programs, courses, outcomes, content versions, licenses | LMS-COURSE-* |
+| `classroom` | sessions, recordings, forums, calendar, attendance | LMS-CLASS-* |
+| `assessment` | blueprints, item bank, attempts, submissions, grade revisions, moderation, appeals | AI-ASSESS-*, LMS-EXAM-*, HEF-09 |
+| `ai-teaching` | agent configs (versioned), learner memory, escalations | AI-TEACH-* |
+| `services` | helpdesk, advising, library links, research/ethics, careers | CMS-SVC-*, HEF-05/06 |
+| `credentials` | awards, signed credentials, revocation | CMS-AWARD-01..03, HEF-10 |
+| `compliance` | country launch gates, program authorizations, audits, corrective actions, teach-out plans | REG-*, HEF-01/03/12/15 |
+| `audit` | append-only audit events | SEC-07, NFR-10 |
+| `notifications` | templates, preferences, deliveries | CMS-AWARD-05 |
+
+### 6.3 Riskiest flows
+
+**A. AI grading → released grade** (AI-ASSESS-03..08, §18)
+1. Student submits → stored in S3 → malware scan → `SubmissionReceived` event.
+2. Grading worker loads a **frozen** rubric, item version and model configuration.
+3. AI gateway calls the model → **structured score output** (JSON schema).
+4. Deterministic validator checks mark bounds, evidence links and recomputes totals.
+5. Moderation policy decides: auto-hold if high-stakes, low confidence, anomaly or failed calibration → **human moderator**.
+6. `assessment` module writes an **immutable grade revision** (status: provisional).
+7. Authorized release by a registrar role → `GradeReleased` event → student notified.
+8. Every step is linked by correlation ID in the audit log, so the decision can be fully reconstructed later.
+
+**AI never calls a "write grade" API.** Only step 6 writes grades, and only from validated input.
+
+**B. Tenant-scoped request** (TEN-01/02)
+1. Request arrives with an access token from Keycloak.
+2. Guard verifies the token, loads memberships from the server (never from headers), and checks OpenFGA.
+3. Each database transaction sets `app.tenant_ids` (allowed scope) with `SET LOCAL`; RLS policies filter every row.
+4. Response passes through, and access to sensitive data is written to the audit log.
+
+**C. Payment webhook** (CMS-FIN-02, FINF-04)
+Signed webhook → verify signature → **idempotency key = provider event ID** (unique constraint) → post a balanced journal in one transaction → outbox event. Replays do nothing.
+
+---
+
+## 7. Security, tenancy and compliance design
+
+- **Defense in depth for tenants:** policy check (OpenFGA) **plus** PostgreSQL RLS **plus** tenant-prefixed S3 keys **plus** tenant-tagged cache keys, queues and logs. Automated **cross-tenant negative tests** run in CI for every new endpoint (TEN-02 acceptance).
+- **HQ break-glass access:** time-limited, purpose-bound grants stored as OpenFGA tuples with expiry. They raise an alert and an independent review (TEN-05).
+- **Audit log:** append-only table. Each row includes a hash of the previous row (hash chain) and is exported continuously to S3 with **Object Lock** (cannot be changed or deleted). Any break in the chain raises an alert (SEC-07).
+- **Encryption:** TLS 1.3 at the edge; KMS-encrypted database, S3 and backups. **Separate KMS keys** for sensitive data classes (biometric, counseling, safeguarding) per §16.
+- **Secrets:** AWS Secrets Manager; short-lived IAM roles for services; no long-lived keys.
+- **Privacy:** data classification tags on columns; retention jobs; legal hold flag; deletion workflow that respects lawful retention (SEC-08). A country policy registry drives residency and consent (TEN-06).
+- **Environments:** prod, staging and dev in separate AWS accounts. Synthetic data only outside prod.
+- **Release gate:** pipeline blocks deploys on critical SAST/SCA/DAST findings (SEC-13, NFR-07).
+
+---
+
+## 8. AI architecture
+
+```
+Student / staff UI
+   → NestJS API (authz, tenant scope, rate limit)
+      → AI Gateway
+           1. Load agent config (versioned, approved)          AI-TEACH-01
+           2. Retrieve from pgvector, filtered by tenant,
+              course version and permissions BEFORE the model   TEN-03, AI-TEACH-03
+           3. Redact personal data not needed                   SEC-09
+           4. Call model (pinned version, timeout, quota)       NFR-03
+           5. Tool calls: allow-listed, schema-validated,
+              consequential ones need approval                  SEC-10
+           6. Output checks: citations present, safety,
+              confidence → escalate to human if low             AI-TEACH-07
+           7. Write AgentRun record (model, prompt template,
+              retrieval refs, tools, output)                    AI-ASSESS-08
+      ← streamed response with citations
+```
+
+Key rules:
+- **Separate agents, separate permissions.** Tutor agents cannot reach the item bank or active exams (AI-TEACH-08). Grader agents run in a separate worker with their own credentials.
+- **Configuration is versioned and frozen** for assessments (§18 "Assessment" gate). A model update never silently changes an active exam.
+- **Kill switch** per agent, per course and per tenant (SEC-10).
+- **Fallback:** if the primary model is down or slow, switch to the secondary provider for tutoring, or show text-only "AI temporarily unavailable, here are the course materials, ask a human" (AI-TEACH-05). **Grading waits**; it never falls back to a different, uncalibrated model.
+- **Cost control:** per-learner and per-tenant token budgets, caching of repeated content, smaller models for simple tasks (quiz checks, summaries), larger models only for teaching dialogue and essay grading.
+- **Evaluation pipeline:** golden datasets per course, calibration against expert marks (NFR-08: ≥ 90% within tolerance), fairness checks by subgroup, red-team prompt-injection suite (SEC-09). Runs on every agent or model change.
+- **Live voice classes:** LiveKit room + an AI voice agent that uses the same gateway (so the same audit and limits apply), with captions and a text alternative.
+
+---
+
+## 9. Risks and mitigations
+
+| # | Risk | Likelihood | Impact | Mitigation |
+|---|---|---|---|---|
+| R1 | **Scope too big** for the team and timeline (~148 requirements) | High | High | Strict phasing (section 10); thin end-to-end slices; buy commodity parts. |
+| R2 | **Regulators or accreditors reject AI-led delivery** | Medium | Very high | Platform keeps humans in every award decision; country/program gates (REG-01, HEF-01); legal review before each launch. Architecture also supports human instructors. |
+| R3 | **Cross-tenant data leak** | Medium | Very high | Two-layer isolation (authz + RLS); CI negative tests; pen tests (§27). |
+| R4 | **AI grading not accurate or fair enough** | Medium | High | Calibration gate blocks release; human moderation; AI grades only formative work first, high-stakes later. |
+| R5 | **AI inference cost grows faster than revenue** | Medium | High | Quotas, model tiering, caching, cost dashboards per learner and franchise; cost ceiling set before pilot. |
+| R6 | **AI provider outage or behavior change** | Medium | Medium | Gateway with version pinning, second provider, frozen grading configs, text fallback. |
+| R7 | **Running Keycloak/OpenFGA is too much ops work** for a small team | Medium | Medium | Use managed hosting for them, or switch to Auth0 + Cerbos/Auth0 FGA (ADR-004 "revisit when"). |
+| R8 | **Data residency demanded earlier than planned** | Low–Medium | High | Regional-cell design and `home_cell` from day one; no cross-cell joins. |
+| R9 | **Exam-time spike or outage** | Medium | High | Autosave to Redis + Postgres every ≤ 15 s; pre-scale before exam windows; load test at 2,000 concurrent exams; exam continuity runbook. |
+| R10 | **Untrusted code escapes the sandbox** | Low | Very high | Separate AWS account, microVM isolation, no network, resource limits, regular pen tests. |
+
+**What would make us change direction:**
+- Team has strong Java or .NET experience → still keep the same architecture, but change the language (ADR-001).
+- Must launch in 3+ residency zones at once → move cell work to Phase 1.
+- Main customers or partners are Microsoft-centric or come with Azure credits → Azure (ADR-003).
+
+---
+
+## 10. Phased delivery plan
+
+Aligned with SRS §20 and §27. Each phase ends with a working, tested slice.
+
+Task lists: Phase 0 → [`docs/milestones/m0-foundation.md`](../milestones/m0-foundation.md).
+
+| Phase | Goal | Scope (SRS IDs) | Exit criteria |
+|---|---|---|---|
+| **0. Foundation** (≈ 6–8 weeks) | Prove the hardest parts | Monorepo, CI/CD with security gates, AWS accounts, Keycloak, OpenFGA, tenant RLS, audit log, data model core, outbox, observability. SEC-01..05, SEC-07, TEN-01/02/04 | Cross-tenant negative tests pass; audit chain verified; threat model done. |
+| **1. HQ + direct franchise pilot** | Recruit and admit students through one franchise | FMS-01/02/06/07/08 (basic), OPS-01..03, CMS-ADM-01..05, CMS-SIS-01..03, CMS-FIN-01/02, REG-01/02, HEF-01, public website (Payload) | One franchise onboarded end to end; an applicant becomes an enrolled student; payment reconciled. |
+| **2. Learning + AI teaching** | Deliver courses with AI tutors | LMS-COURSE-01..03/05, LMS-CLASS-01..05, AI-TEACH-01..08, AI gateway, evaluation pipeline, SEC-09/10 | Expert review of AI lessons; adversarial test suite passes; fallback works. |
+| **3. Assessment + exams** | AI-assisted grading with human moderation | AI-ASSESS-01..09, LMS-EXAM-01..06, grade ledger, appeals, code sandbox (Judge0) | Calibration ≥ target; load test with 2,000 exams; interruption recovery; appeal flow. |
+| **4. Franchise finance + quality** | Royalties and settlements | FINF-01..07, CMS-FIN-03..06, OPS-09..11, REG-05/06, HEF-11/12 | Royalty reconciliation; closure/teach-out drill. |
+| **5. Credentials + scale-out** | Graduation and worldwide growth | CMS-AWARD-01..03, HEF-10, master franchise hierarchy, second regional cell, localization/RTL (REG-03), virtual labs (LMS-LAB-*), research (CMS-SVC-04, HEF-05/06), mobile app | Signed credential verification; second region live; DR drill passed. |
+
+**Deferred on purpose:** full virtual labs, a native mobile app, a data warehouse, Kubernetes, Kafka, and multiple regions. Each has a "revisit when" trigger.
+
+---
+
+## 11. Architecture decision records
+
+### ADR-001: Modular monolith in TypeScript (NestJS)
+**Status:** Accepted (2026-12-14) · **Related:** §2, NFR-02, NFR-04
+**Context:** Large functional scope, moderate scale (10k concurrent), team skilled in TypeScript, team size unknown.
+**Decision:** One NestJS modular monolith (API and worker processes), plus separate services only for the AI gateway, grading workers, code sandbox and live classes.
+**Alternatives:** Microservices from day one (too much ops and consistency work for the team; no scale need). Python backend (better ML ecosystem, but the team knows TS, and we call models over APIs rather than training them).
+**Consequences:** Faster delivery and simple transactions across modules. Module boundaries need discipline (lint rules, ownership of tables).
+**Revisit when:** More than 3 squads work on the backend, or one module needs very different scaling.
+
+### ADR-002: PostgreSQL with shared schema, row-level security and regional cells
+**Status:** Accepted (2026-12-14) · **Related:** TEN-01/02/03/06, §16, §25
+**Context:** Many franchises; strict isolation; global student record; possible data residency.
+**Decision:** Aurora PostgreSQL; `tenant_id` + RLS on tenant-owned tables; global academic record with membership-based access; `home_cell` on every tenant to support regional cells later. pgvector in the same database for AI retrieval.
+**Alternatives:** Database-per-tenant (strong isolation, but 100+ databases to migrate and operate; hard cross-franchise transfers). Schema-per-tenant (migration pain at scale).
+**Consequences:** Cheap to operate; transfers are simple. RLS must be tested thoroughly; one noisy tenant can affect others (mitigate with quotas, TEN-08).
+**Revisit when:** A tenant or country needs dedicated infrastructure → give it a dedicated cell with the same code.
+
+### ADR-003: AWS as the cloud provider
+**Status:** Accepted (2026-12-14) · **Related:** TEN-06, SEC-11, NFR-01
+**Context:** Worldwide franchise; residency needs; AI provider still open.
+**Decision:** AWS, using managed services (Aurora, ECS Fargate, S3, ElastiCache, SNS/SQS, KMS, Bedrock).
+**Alternatives:** Azure (strong if partners are Microsoft-centric; Azure OpenAI). Google Cloud (strong AI/data tooling; fewer regions in some target markets).
+**Consequences:** Broad region choice; several model families through Bedrock. Some AWS lock-in; limited by using containers, PostgreSQL and Terraform.
+**Revisit when:** A key launch country has no suitable AWS region, or a partner brings major credits on another cloud. Confirm region availability for each target country before Phase 1.
+
+### ADR-004: Keycloak for identity, OpenFGA + RLS for authorization
+**Status:** Accepted (2026-12-14) · **Related:** SEC-01/02, TEN-04/05, FMS-09
+**Context:** SSO (OIDC/SAML), MFA, per-franchise federation, a deep hierarchy and time-bound delegations; possibly hundreds of thousands of student accounts.
+**Decision:** Self-hosted Keycloak (or managed Keycloak hosting) and OpenFGA for relationship-based permissions, backed by PostgreSQL RLS.
+**Alternatives:** Auth0/Okta (less ops, but per-user pricing at student scale). Cerbos (simpler attribute-based policies, weaker for hierarchies).
+**Consequences:** No per-user fees; full control. We own patching, upgrades and HA for two more systems.
+**Revisit when:** The team is fewer than 5 engineers or has no ops capacity → choose Auth0 (+ Auth0 FGA).
+
+### ADR-005: Single AI gateway, multi-provider, Bedrock first
+**Status:** Accepted (2026-12-14) · **Related:** AI-TEACH-*, AI-ASSESS-08, SEC-09/10/11, NFR-03, §18
+**Context:** Many AI features; strict audit and safety rules; provider not chosen; outages must not stop learning.
+**Decision:** All model calls go through an in-house AI gateway (version pinning, tenant quotas, redaction, audit, kill switch). Primary access through Amazon Bedrock; a second provider as fallback for tutoring. The exact models are chosen in the Phase 2 AI pilot by evaluation on IVU course data, not up front.
+**Alternatives:** Calling provider SDKs directly from modules (no central audit or quotas). Off-the-shelf proxy such as LiteLLM (good start, but we still need custom audit and policy).
+**Consequences:** Providers can be swapped cheaply; one place to enforce rules. We must build and maintain the gateway.
+**Revisit when:** A managed gateway covers our audit and policy needs.
+
+### ADR-006: AI proposes, deterministic services decide
+**Status:** Accepted (2026-12-14) · **Related:** §2 ("No model may directly write official grades or financial records"), AI-ASSESS-07, HEF-04/09
+**Decision:** AI output is always treated as untrusted input. Only domain services can write grades, money or records, and only after schema validation, rule checks and (where required) human moderation. AI agents have no write access to these tables.
+**Consequences:** Some extra latency in grade release; full traceability for appeals and regulators.
+
+### ADR-007: Buy real-time and video infrastructure
+**Status:** Accepted (2026-12-14) · **Related:** LMS-CLASS-01/02/06
+**Decision:** LiveKit for live classes (including AI voice agents); Mux for recordings and on-demand video.
+**Alternatives:** Build on raw WebRTC (months of work, hard to run worldwide). Zoom SDK (less control over AI participants).
+**Consequences:** Faster delivery and global media networks; usage-based cost. LiveKit can be self-hosted later to cut cost.
+
+### ADR-008: Language for AI services — TypeScript for runtime, Python only for offline data work
+**Status:** Accepted (2026-12-14) · **Related:** ADR-001, ADR-005, AI-ASSESS-06, NFR-08
+**Context:** IVU calls hosted models over APIs; it does not train or host its own models. AI services are mostly network and streaming work: retrieval, prompt building, tool calls, validation, audit. The team knows TypeScript.
+**Decision:**
+- **TypeScript/Node.js** for everything that runs in production: AI gateway, agent runtime, tutor agents, grading workers, retrieval/embeddings calls, and the LiveKit voice agent (LiveKit has a Node.js Agents SDK).
+- **Python** only for **offline** work: grader calibration and fairness statistics, evaluation analysis, and heavy document parsing/OCR for course ingestion if the TypeScript tools are not good enough. It runs as batch jobs or notebooks, not in the request path.
+- Shared contracts (score schemas, AgentRun records) are defined once as JSON Schema / OpenAPI, so both languages use the same shapes.
+**Alternatives:** A full Python AI service (FastAPI). Rejected for now because it adds a second production language, a second set of auth/tenant/audit code that must match exactly, and needs hiring, with no real gain for API-based model calls.
+**Consequences:** One language in production; tenant isolation and audit code are written once. Some Python AI libraries are richer, so we accept a small gap in tooling.
+**Revisit when:** IVU hosts or fine-tunes its own models, needs GPU inference, or a needed AI library exists only in Python and cannot be called as a separate tool.

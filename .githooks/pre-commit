@@ -1,0 +1,3 @@
+#!/bin/sh
+# Blocks non-English text and secret files in staged changes. See AGENTS.md section 9.
+exec python3 "$(git rev-parse --show-toplevel)/.githooks/guardrails.py" pre-commit
