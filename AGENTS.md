@@ -33,10 +33,10 @@ Rules every design, data model, API and line of code must keep. Add them as the 
 - **AI proposes, services decide.** No AI model or agent writes official grades, financial records, admissions decisions or awards directly. Only a domain service writes them, after validation and, where required, human approval (SRS §2, AI-ASSESS-07, §18).
 - **No sole AI final decision** on high-stakes grades, misconduct, admissions exceptions, fees or degrees. Humans keep these (AI-ASSESS-07, LMS-EXAM-05, §18).
 - **Tenant walls.** Every tenant-owned record carries its tenant ID and every query is scoped to it. The tenant comes from verified identity and server-side membership, never from client input. No cross-tenant access, including AI retrieval, memory, caches, queues and logs (TEN-01..03).
-- **HQ owns the academic record.** The global student identity and academic record are authoritative; franchises get scoped access through memberships, not ownership. Local operators cannot change curriculum, rubrics, grades or awards (FMS-09, OPS-06, HEF-04).
+- **HQ owns the academic record.** The global student identity and academic record are authoritative; franchises get scoped access through student-tenant links (`sis.student_tenant_links`), not ownership; `delivering_tenant_id` on academic facts is history and is never updated. Local operators cannot change curriculum, rubrics, grades or awards (FMS-09, OPS-06, HEF-04).
 - **Money is exact:** never floating point. Double-entry, balanced journals. Corrections are reversals, never edits. Historical invoices and settlements keep their original rates, tax and exchange-rate data (CMS-FIN-03, FINF-01..05).
 - **Retries are safe.** State-changing APIs and webhooks use idempotency keys; replays create no duplicates (CMS-FIN-02, FINF-04, CMS-AWARD-05).
-- **History that matters is append-only:** grade revisions, status transitions, audit events and AI decision records (AgentRun). Audit is tamper-evident (SEC-07, AI-ASSESS-08).
+- **History that matters is append-only:** grade revisions, course results, status transitions, ledger entries, audit events and AI decision records (AgentRun; AI grading evidence is kept permanently). Audit is tamper-evident and holds no raw personal data (SEC-07, AI-ASSESS-08, SEC-08).
 - **Release gates.** Grades are released only after moderation and authorized release; enrollment is blocked for any unapproved country, program or franchise state (LMS-EXAM-06, REG-01/02, HEF-01).
 - **Students are protected.** Suspension, arrears or franchise exit never remove a student's access to earned records or essential learning (FMS-08, FINF-07, REG-06).
 - **Tutor and assessor are separate.** Tutoring agents cannot reach active exam items or answers (AI-TEACH-08).
@@ -50,7 +50,8 @@ Rules every design, data model, API and line of code must keep. Add them as the 
 - PostgreSQL (Aurora) with `tenant_id` + row-level security, Drizzle ORM, pgvector; Valkey (ElastiCache) + BullMQ; transactional outbox to SNS/SQS.
 - AWS (ECS Fargate, S3, KMS, Secrets Manager), OpenTofu (Terraform-compatible), GitHub Actions.
 - Keycloak (identity) + OpenFGA (authorization). All AI calls through our AI gateway (Bedrock first). Python only for offline AI analysis.
-- Pins: TypeScript `~6.0.3`; pnpm minimum-release-age on with no exceptions; Drizzle 1.0 API only; ElastiCache for Valkey. Tenant tables use `FORCE ROW LEVEL SECURITY`; the app role never owns tables, never has `BYPASSRLS`, and is never a superuser or a member of `rds_superuser` or a table-owner role. Full list: architecture section 12.
+- Pins: TypeScript `~6.0.3`; pnpm minimum-release-age on with no exceptions; Drizzle 1.0 API only; ElastiCache for Valkey. Tenant tables use `FORCE ROW LEVEL SECURITY`; no login role (one per service) owns tables, has `BYPASSRLS`, or is a superuser or a member of `rds_superuser` or a table-owner role. Full list: architecture section 12.
+- Database rules (keys, RLS template, no foreign keys across module schemas, partitioning, ledger, audit seal, privacy): `docs/architecture/02-database-design.md`; tables: `docs/architecture/03-data-model.md`.
 - Separate services only for: AI gateway, AI grading workers, code sandbox (separate AWS account), live classes (LiveKit).
 
 Stack rule: follow the choice most teams make, unless it has a specific problem for our needs, the other option is mature, and switching back is cheap.

@@ -1,0 +1,2536 @@
+# IVU Logical Data Model (ERD, tables and columns)
+
+**Status:** Approved v2 (2026-12-17) · **Date:** 2026-12-17 · **Milestone:** M0, task 5
+**Follows the rules in:** `docs/architecture/02-database-design.md` (D1–D24). Review trail: `docs/architecture/04-database-review.md`. Requirement IDs refer to SRS v2.0.
+
+This is the **logical** model: every table, its key and its important columns, and how tables relate. Each module task adds the last details (lengths, extra indexes) when it builds its tables. Nothing may be duplicated without a row in section 3.
+
+---
+
+## 0. Conventions (stated once, not repeated per table)
+
+| Rule | Meaning |
+|---|---|
+| **Kind** | The RLS manifest kinds of 02 D2: `R` global reference (read-only for app roles, written only by `app_refdata_sync`) · `G` global HQ-operational, no personal data or exam content (table grants) · `Gr` global registry with RLS, written only by functions · `Gx` restricted exam content (no grant to `app_api`) · `C` section-scoped shared data · `T` tenant-owned · `S` student-keyed academic · `H` HQ-owned with a handling tenant · `M` mixed tenant and student · `Pn` person-keyed. **SD** marks a scope-defining table (writes only through its function owner, 02 D3) |
+| **Primary key** | `R`/`G`/`Gr`/`Gx`/`C`/`H`/`Pn`: `id` (or a natural code). `T`: `PRIMARY KEY (tenant_id, id)`. `S`: `PRIMARY KEY (id)` plus `UNIQUE (student_id, id)` on parents that children reference. `M`: as stated per table. Narrow tables use the natural key shown. All `id` columns are `uuid DEFAULT app.uuidv7()` (D1) |
+| **Foreign keys** | In the same schema only. Between `T` tables: `(tenant_id, x_id)`. Between `S` tables: `(student_id, x_id)`. **Never into a partitioned table, never across schemas** (D9, D10) |
+| **Loose reference** | A plain `uuid` to another schema, marked **(loose)**. Checked by the owning module's API on insert and by the nightly consistency job (D9) |
+| `tenant_id` | `NOT NULL` everywhere it exists; HQ is a tenant row; first column of every index on `T` tables (D3) |
+| `student_id` | Equals the student's `person_id` (`sis.students` is keyed by `person_id`). Every `S` table carries it and has an index leading with it (D4) |
+| `delivering_tenant_id` | **Immutable fact**: the tenant delivering at that time. Set at insert, never updated (D4) |
+| Timestamps | Every table has `created_at timestamptz NOT NULL DEFAULT now()`. Mutable tables add `updated_at` and `row_version int` (D8) |
+| **AO** | Append-only: `INSERT`/`SELECT` grants only, plus triggers that refuse `UPDATE`, `DELETE` and `TRUNCATE` (D8) |
+| **Part** | Partitioned; the partitioning is stated (D10) |
+| Money | `*_minor bigint` plus `currency char(3)` (D5) |
+| Numbers | Rates in basis points `*_bp` (1,000 bp = 10%). Scores and credits in hundredths `*_x100`. No floating point |
+| Status | `text` with a `CHECK` list, shown as `a / b / c`. Growing vocabularies are lookup tables in the owning module (D18) |
+| Dates | `timestamptz` for instants and enforced deadlines; `date` for civil dates read in the tenant or session time zone (D7) |
+| Validity | `valid_from timestamptz NOT NULL`, `valid_to timestamptz NULL` (open-ended), `CHECK (valid_to IS NULL OR valid_to > valid_from)`; exclusion constraint where overlaps are banned (D7) |
+| Encrypted | `*_enc bytea` encrypted under the key named by `dek_id` (key store, D14). `*_hmac bytea` = keyed HMAC blind index |
+| Files | Human documents: `file_id` → `core.files` (loose outside `core`). AI payloads: S3 key and hash on the row (D11) |
+| Per-module tables | Every module also has `outbox`, `outbox_relay_state`, `idempotency_keys` and `status_history` (section 2.18) |
+| Policies | Per command (`FOR SELECT` / `INSERT` / `UPDATE` / `DELETE`), never `FOR ALL`; each names its role with `TO`. A "Policy" or "RLS" note in a table row is a summary; the DDL for every non-standard policy and write path is in section 2.19 |
+
+---
+
+## 1. ERD diagrams
+
+Ten diagrams, one per area. **A solid line is a foreign key in the same schema. A dotted line is a loose reference across schemas (no foreign key).** Entities from another area appear with only their key. Columns shown are the key ones; section 2 lists all of them.
+
+### 1.1 Tenancy, identity and access (`core`)
+
+```mermaid
+erDiagram
+    TENANTS ||--o{ TENANT_PARENTS : "child in"
+    TENANTS ||--o{ TENANT_CLOSURE : "ancestor of"
+    TENANTS ||--o{ MEMBERSHIPS : employs
+    PERSONS ||--|| PERSON_PII : "personal data"
+    PERSONS ||--o{ PERSON_IDENTIFIERS : "known as"
+    PERSONS ||--o{ ACCOUNTS : "logs in via"
+    PERSONS ||--o{ MEMBERSHIPS : holds
+    PERSONS ||--o{ PERSON_TENANT_LINKS : "visible to"
+    PERSONS ||--o{ GUARDIANSHIPS : "guardian or ward"
+    MEMBERSHIPS ||--o{ ROLE_GRANTS : "is granted"
+    ROLES ||--o{ ROLE_GRANTS : "granted as"
+    ROLES ||--o{ ROLE_PERMISSIONS : has
+    PERMISSIONS ||--o{ ROLE_PERMISSIONS : "included in"
+    ROLES ||--o{ ROLE_GRANTABILITY : "may grant"
+    ROLES ||--o{ ROLE_CONFLICTS : "conflicts with"
+    TENANTS ||--o{ INVITATIONS : issues
+    INVITATIONS ||--o| MEMBERSHIPS : "accepted as"
+    ACCESS_REVIEW_CAMPAIGNS ||--o{ ACCESS_REVIEW_ITEMS : contains
+    ROLE_GRANTS ||--o{ ACCESS_REVIEW_ITEMS : "reviewed in"
+
+    TENANTS {
+        uuid id PK
+        text type "hq region country master_franchise franchise centre"
+        text home_cell
+        text timezone
+        text status
+    }
+    TENANT_PARENTS {
+        uuid tenant_id PK, FK
+        timestamptz valid_from PK
+        uuid parent_id FK
+        timestamptz valid_to
+    }
+    TENANT_CLOSURE {
+        uuid ancestor_id PK, FK
+        uuid descendant_id PK, FK
+        int depth
+    }
+    PERSONS {
+        uuid id PK
+        bytea identity_hmac "keyed HMAC"
+        text status
+    }
+    PERSON_PII {
+        uuid person_id PK, FK
+        uuid dek_id "key store"
+        bytea email_enc
+        bytea email_hmac "blind index"
+        bytea phone_hmac
+    }
+    PERSON_IDENTIFIERS {
+        uuid id PK
+        uuid person_id FK
+        text scheme
+        bytea value_hmac
+    }
+    PERSON_TENANT_LINKS {
+        uuid tenant_id PK
+        uuid person_id PK, FK
+        text reason PK
+        timestamptz valid_from PK
+        timestamptz valid_to
+    }
+    GUARDIANSHIPS {
+        uuid id PK
+        uuid guardian_person_id FK
+        uuid ward_person_id FK
+        timestamptz valid_from
+    }
+    ACCOUNTS {
+        uuid id PK
+        uuid person_id FK
+        text idp_issuer UK
+        text idp_subject UK
+    }
+    INVITATIONS {
+        uuid tenant_id PK, FK
+        uuid id PK
+        bytea email_hmac
+        bytea token_sha256 UK
+        text status "pending accepted revoked expired"
+        uuid accepted_person_id
+    }
+    MEMBERSHIPS {
+        uuid tenant_id PK, FK
+        uuid id PK
+        uuid person_id FK
+        text kind "staff contractor owner"
+        text origin "invitation new_person seed"
+        uuid invitation_id FK
+        timestamptz valid_from
+        timestamptz valid_to
+    }
+    ROLES {
+        uuid id PK
+        text code UK
+        text scope_level
+        text object_scope_type "null or section etc"
+        bool inherits_down
+        bool is_privileged
+    }
+    PERMISSIONS {
+        text code PK "module.resource.action"
+        bool is_sensitive
+    }
+    ROLE_PERMISSIONS {
+        uuid role_id PK, FK
+        text permission_code PK, FK
+    }
+    ROLE_GRANTABILITY {
+        uuid grantor_role_id PK, FK
+        uuid grantable_role_id PK, FK
+    }
+    ROLE_CONFLICTS {
+        uuid role_a_id PK, FK
+        uuid role_b_id PK, FK
+    }
+    ROLE_GRANTS {
+        uuid tenant_id PK, FK
+        uuid id PK
+        uuid membership_id FK
+        uuid role_id FK
+        text scope_object_type
+        uuid scope_object_id "loose"
+        text status "requested approved rejected revoked"
+        timestamptz valid_to
+        uuid approved_by
+        timestamptz revoked_at
+    }
+    ACCESS_REVIEW_CAMPAIGNS {
+        uuid tenant_id PK
+        uuid id PK
+        timestamptz due_at
+    }
+    ACCESS_REVIEW_ITEMS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid campaign_id FK
+        uuid role_grant_id FK
+        text decision "keep revoke modify"
+    }
+```
+
+### 1.2 Privacy and audit (`privacy`, `audit`)
+
+```mermaid
+erDiagram
+    PURPOSES ||--o{ NOTICE_VERSION_PURPOSES : "covered by"
+    NOTICES ||--o{ NOTICE_VERSIONS : versions
+    NOTICE_VERSIONS ||--o{ NOTICE_VERSION_PURPOSES : lists
+    PURPOSES ||--o{ CONSENT_EVENTS : "consent for"
+    NOTICE_VERSIONS ||--o{ CONSENT_EVENTS : "shown as"
+    PERSONS ||..o{ CONSENT_EVENTS : "subject, loose"
+    PERSONS ||..o{ DSR_REQUESTS : "requested by, loose"
+    DSR_REQUESTS ||--o{ DSR_TASKS : "one per module"
+    AUDIT_EVENTS ||--|| CHAIN_ENTRIES : "sealed as"
+    SEALS ||--o{ CHAIN_ENTRIES : covers
+    SEALS ||--o| SEALS : "previous seal"
+    ANCHORS ||--o{ SEALS : "anchors heads"
+
+    PURPOSES {
+        text code PK
+        text legal_basis
+        bool requires_consent
+    }
+    NOTICES {
+        uuid id PK
+        text code UK
+    }
+    NOTICE_VERSIONS {
+        uuid id PK
+        uuid notice_id FK
+        int version_no
+        text locale
+        date effective_from
+    }
+    NOTICE_VERSION_PURPOSES {
+        uuid notice_version_id PK, FK
+        text purpose_code PK, FK
+    }
+    CONSENT_EVENTS {
+        uuid tenant_id PK
+        uuid id PK
+        text subject_type "person or lead"
+        uuid subject_id "loose"
+        text purpose_code FK
+        uuid notice_version_id FK
+        text action "given withdrawn renewed refused expired"
+        uuid given_by_person_id "guardian, loose"
+        timestamptz occurred_at
+    }
+    DSR_REQUESTS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid person_id "loose"
+        text kind
+        timestamptz due_at
+        text status
+    }
+    DSR_TASKS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid request_id FK
+        text target "module or outside system"
+        text status
+    }
+    RETENTION_RULES {
+        uuid id PK
+        text data_category
+        text trigger_event
+        text action "delete anonymise shred archive"
+    }
+    LEGAL_HOLDS {
+        uuid tenant_id PK
+        uuid id PK
+        text scope_type
+        uuid scope_id
+        timestamptz released_at
+    }
+    PERSONS {
+        uuid id PK
+    }
+    AUDIT_EVENTS {
+        uuid tenant_id PK "stream"
+        uuid id PK "partition key"
+        xid8 writer_xid
+        text action
+        text outcome "success failure denied"
+        uuid actor_id
+        uuid target_id
+        bytea details "canonical JSON or ciphertext"
+    }
+    CHAIN_ENTRIES {
+        uuid tenant_id PK
+        uuid event_id PK, FK "partition key"
+        bigint seq "gap-free per stream"
+        bytea event_hash
+        bigint seal_no
+    }
+    SEALS {
+        uuid tenant_id PK
+        bigint seal_no PK
+        bigint first_seq
+        bigint last_seq
+        int event_count
+        bytea merkle_root
+        bytea prev_seal_hash
+        bytea seal_hash
+        bytea signature "KMS asymmetric"
+    }
+    ANCHORS {
+        bigint anchor_no PK
+        text cluster_code
+        timestamptz covers_until
+        text s3_key "Object Lock"
+        bytea signature
+    }
+```
+
+Note: `CHAIN_ENTRIES → AUDIT_EVENTS` is drawn for meaning only. Both tables are partitioned on the same id range, so there is no foreign key between them (D10).
+
+### 1.3 Franchise network (`franchise`)
+
+```mermaid
+erDiagram
+    FRANCHISE_APPLICATIONS ||--o{ APPLICATION_OWNERS : "beneficial owners"
+    FRANCHISE_APPLICATIONS ||--o{ FRANCHISE_APP_DOCUMENTS : attaches
+    FRANCHISE_APPLICATIONS ||--o{ DUE_DILIGENCE_CHECKS : "checked by"
+    AGREEMENTS ||--o{ AGREEMENT_VERSIONS : versions
+    AGREEMENT_VERSIONS ||--o{ AGREEMENT_PROGRAMS : permits
+    AGREEMENT_VERSIONS ||--o{ AGREEMENT_SERVICES : permits
+    AGREEMENT_VERSIONS ||--o{ TERRITORY_RIGHTS : grants
+    TERRITORIES ||--o{ TERRITORIES : "parent area"
+    TERRITORIES ||--o{ TERRITORY_CLOSURE : "ancestor of"
+    TERRITORIES ||--o{ TERRITORY_RIGHTS : "granted as"
+    TERRITORY_RIGHTS ||--o{ TERRITORY_EXCEPTIONS : "has exceptions"
+    ROOMS ||--o{ BOOKINGS : "booked as"
+    TENANTS ||..o{ AGREEMENTS : "franchise tenant, loose"
+    TENANTS ||..o| CENTRE_DETAILS : "centre tenant, loose"
+    TENANTS ||..o{ ROOMS : "loose"
+
+    FRANCHISE_APPLICATIONS {
+        uuid tenant_id PK "reviewing tenant"
+        uuid id PK
+        uuid applicant_person_id "loose"
+        text legal_entity_name
+        text status
+        uuid created_tenant_id "loose"
+    }
+    APPLICATION_OWNERS {
+        uuid tenant_id PK
+        uuid application_id PK, FK
+        uuid person_id PK "loose"
+        int ownership_bp
+    }
+    FRANCHISE_APP_DOCUMENTS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid application_id FK
+        text kind
+        uuid file_id "loose"
+    }
+    DUE_DILIGENCE_CHECKS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid application_id FK
+        text check_type
+        text status
+    }
+    AGREEMENTS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid application_id "plain reference"
+        text status
+    }
+    AGREEMENT_VERSIONS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid agreement_id FK
+        int version_no
+        date effective_from
+        date expires_on
+    }
+    AGREEMENT_PROGRAMS {
+        uuid tenant_id PK
+        uuid agreement_version_id PK, FK
+        uuid program_id PK "loose"
+        int capacity
+    }
+    AGREEMENT_SERVICES {
+        uuid tenant_id PK
+        uuid agreement_version_id PK, FK
+        text service_code PK
+    }
+    TERRITORIES {
+        uuid id PK
+        uuid parent_id FK
+        char country_code
+        text area_code "ISO 3166-2 and below"
+        text level
+    }
+    TERRITORY_CLOSURE {
+        uuid ancestor_id PK, FK
+        uuid descendant_id PK, FK
+        int depth
+    }
+    TERRITORY_RIGHTS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid agreement_version_id FK
+        uuid territory_id FK
+        text exclusivity
+        timestamptz valid_from
+        timestamptz valid_to
+    }
+    TERRITORY_EXCEPTIONS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid territory_right_id FK
+        text kind
+    }
+    CENTRE_DETAILS {
+        uuid tenant_id PK
+        int capacity
+        uuid emergency_contact_person_id "loose"
+    }
+    ROOMS {
+        uuid tenant_id PK
+        uuid id PK
+        int capacity
+        bool step_free_access
+    }
+    BOOKINGS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid room_id FK
+        timestamptz starts_at
+        timestamptz ends_at
+    }
+    TENANTS {
+        uuid id PK
+    }
+```
+
+### 1.4 Curriculum (`curriculum`, global reference)
+
+```mermaid
+erDiagram
+    PROGRAMS ||--o{ PROGRAM_VERSIONS : versions
+    PROGRAM_VERSIONS ||--o{ PROGRAM_VERSION_COURSES : includes
+    PROGRAM_VERSIONS ||--o{ PROGRAM_REQUIREMENTS : "degree audit rules"
+    PROGRAM_REQUIREMENTS ||--o{ PROGRAM_REQUIREMENTS : "child rule"
+    PROGRAM_REQUIREMENTS ||--o{ REQUIREMENT_COURSES : lists
+    COURSES ||--o{ COURSE_VERSIONS : versions
+    COURSE_VERSIONS ||--o{ PROGRAM_VERSION_COURSES : "included in"
+    COURSE_VERSIONS ||--o{ PREREQUISITE_GROUPS : "requires, AND of groups"
+    PREREQUISITE_GROUPS ||--o{ PREREQUISITE_COURSES : "OR within group"
+    COURSES ||--o{ PREREQUISITE_COURSES : "required course"
+    COURSES ||--o{ REQUIREMENT_COURSES : "counts for"
+    COURSES ||--o{ COURSE_EQUIVALENCIES : "equivalent or cross-listed"
+    GRADE_SCHEMES ||--o{ GRADE_SCHEME_VERSIONS : versions
+    GRADE_SCHEME_VERSIONS ||--o{ GRADE_SCHEME_BANDS : bands
+    GRADE_SCHEME_VERSIONS ||--o{ PROGRAM_VERSIONS : "default scheme"
+    ACADEMIC_RULES_VERSIONS ||--o{ PROGRAM_VERSIONS : "GPA and progression"
+    CREDIT_TYPES ||--o{ COURSE_VERSIONS : "credit type"
+    COURSE_VERSIONS ||--o{ OUTCOMES : "course outcomes"
+    PROGRAM_VERSIONS ||--o{ OUTCOMES : "program outcomes"
+    COURSE_VERSIONS ||--o{ UNITS : "weekly units"
+    UNITS ||--o{ CONTENT_ASSETS : contains
+
+    PROGRAMS {
+        uuid id PK
+        text code UK
+        text level
+    }
+    PROGRAM_VERSIONS {
+        uuid id PK
+        uuid program_id FK
+        int version_no
+        int total_credits_x100
+        uuid grade_scheme_version_id FK
+        uuid academic_rules_version_id FK
+        text status
+    }
+    PROGRAM_VERSION_COURSES {
+        uuid program_version_id PK, FK
+        uuid course_version_id PK, FK
+        text kind "core elective"
+    }
+    PROGRAM_REQUIREMENTS {
+        uuid id PK
+        uuid program_version_id FK
+        uuid parent_id FK
+        text kind "all_of n_of min_credits"
+        int min_count
+        int min_credits_x100
+    }
+    REQUIREMENT_COURSES {
+        uuid requirement_id PK, FK
+        uuid course_id PK, FK
+    }
+    COURSES {
+        uuid id PK
+        text code UK
+    }
+    COURSE_VERSIONS {
+        uuid id PK
+        uuid course_id FK
+        int version_no
+        int credits_x100
+        text credit_type FK
+        text status
+    }
+    PREREQUISITE_GROUPS {
+        uuid id PK
+        uuid course_version_id FK
+        int group_no
+        text kind "pre co anti"
+    }
+    PREREQUISITE_COURSES {
+        uuid group_id PK, FK
+        uuid course_id PK, FK
+        text min_grade_code
+    }
+    COURSE_EQUIVALENCIES {
+        uuid id PK
+        uuid course_id FK
+        uuid equivalent_course_id FK
+        text kind "equivalent cross_listed replaces"
+    }
+    GRADE_SCHEMES {
+        uuid id PK
+        text code UK
+    }
+    GRADE_SCHEME_VERSIONS {
+        uuid id PK
+        uuid grade_scheme_id FK
+        int version_no
+        text status
+    }
+    GRADE_SCHEME_BANDS {
+        uuid grade_scheme_version_id PK, FK
+        text code PK "A B+ P F I W"
+        int min_percent_bp
+        int grade_points_x100
+        bool is_passing
+        bool counts_in_gpa
+    }
+    ACADEMIC_RULES_VERSIONS {
+        uuid id PK
+        text gpa_method
+        text repeat_policy "best latest average"
+    }
+    CREDIT_TYPES {
+        text code PK "ects us_semester_hour uk_cats local"
+    }
+    OUTCOMES {
+        uuid id PK
+        uuid course_version_id FK
+        uuid program_version_id FK
+        text code
+    }
+    UNITS {
+        uuid id PK
+        uuid course_version_id FK
+        int week_no
+    }
+    CONTENT_ASSETS {
+        uuid id PK
+        uuid unit_id FK
+        text kind
+        text classification "learning or assessment"
+    }
+```
+
+### 1.5 Academic structure, students and enrollment (`sis`)
+
+```mermaid
+erDiagram
+    ACADEMIC_CALENDARS ||--o{ ACADEMIC_SESSIONS : contains
+    ACADEMIC_SESSIONS ||--o{ ACADEMIC_SESSIONS : "parent session"
+    ACADEMIC_SESSIONS ||--o{ SESSION_DATES : "key dates"
+    ACADEMIC_SESSIONS ||--o{ INTAKES : "starts in"
+    ACADEMIC_SESSIONS ||--o{ COURSE_OFFERINGS : "runs in"
+    COURSE_OFFERINGS ||--o{ SECTIONS : "delivered as"
+    SECTIONS ||--o{ SECTION_STAFF : "taught by"
+    STUDENTS ||--o{ STUDENT_TENANT_LINKS : "accessible by"
+    STUDENTS ||--o{ PROGRAM_ENROLLMENTS : studies
+    PROGRAM_ENROLLMENTS ||--o{ PROGRAM_ENROLLMENT_PERIODS : "active or leave"
+    PROGRAM_ENROLLMENTS ||--o{ COURSE_ENROLLMENTS : takes
+    COURSE_OFFERINGS ||--o{ COURSE_ENROLLMENTS : has
+    COURSE_ENROLLMENTS ||--o{ SECTION_MEMBERSHIPS : "placed in"
+    SECTIONS ||--o{ SECTION_MEMBERSHIPS : has
+    COURSE_OFFERINGS ||--o{ WAITLIST_ENTRIES : queues
+    STUDENTS ||--o{ HOLDS : "blocked by"
+    HOLD_TYPES ||--o{ HOLDS : "typed as"
+    STUDENTS ||--o{ TRANSFERS : moves
+    PERSONS ||..o| STUDENTS : "same id, loose"
+    COURSE_VERSIONS ||..o{ COURSE_OFFERINGS : "loose"
+    TENANTS ||..o{ STUDENT_TENANT_LINKS : "loose"
+
+    ACADEMIC_CALENDARS {
+        uuid id PK
+        text code UK
+    }
+    ACADEMIC_SESSIONS {
+        uuid id PK
+        uuid calendar_id FK
+        uuid parent_id FK
+        text session_type "year semester term module grading_period"
+        date starts_on
+        date ends_on
+        text timezone
+    }
+    SESSION_DATES {
+        uuid session_id PK, FK
+        text kind PK "add drop census withdraw grades_due release conferral"
+        timestamptz at
+    }
+    INTAKES {
+        uuid id PK
+        uuid session_id FK
+        uuid program_version_id "loose"
+    }
+    COURSE_OFFERINGS {
+        uuid id PK
+        uuid course_version_id "loose"
+        uuid session_id FK
+        text cell_code
+        int capacity
+    }
+    SECTIONS {
+        uuid id PK
+        uuid course_offering_id FK
+        text code
+        text language
+        uuid hosting_tenant_id "loose, optional"
+    }
+    SECTION_STAFF {
+        uuid id PK
+        uuid section_id FK
+        uuid person_id "loose"
+        text roster_role "teacher marker proctor administrator"
+        bool is_instructor_of_record
+    }
+    STUDENTS {
+        uuid person_id PK "student_id"
+        text student_number UK
+    }
+    STUDENT_TENANT_LINKS {
+        uuid student_id PK, FK
+        uuid tenant_id PK "loose"
+        timestamptz valid_from PK
+        timestamptz valid_to
+        text reason "delivering successor teach_out exam_centre"
+    }
+    PROGRAM_ENROLLMENTS {
+        uuid id PK
+        uuid student_id FK
+        uuid program_version_id "loose"
+        uuid intake_id FK
+        uuid enrolled_via_tenant_id "immutable"
+        text status
+    }
+    PROGRAM_ENROLLMENT_PERIODS {
+        uuid id PK
+        uuid student_id FK
+        uuid program_enrollment_id FK
+        text state "active leave suspended"
+        timestamptz valid_from
+        timestamptz valid_to
+    }
+    COURSE_ENROLLMENTS {
+        uuid id PK
+        uuid student_id FK
+        uuid program_enrollment_id FK
+        uuid course_offering_id FK
+        uuid delivering_tenant_id "immutable"
+        int attempt_no
+        text grading_basis
+        text repeat_code
+        text status
+    }
+    SECTION_MEMBERSHIPS {
+        uuid id PK
+        uuid student_id FK
+        uuid course_enrollment_id FK
+        uuid section_id FK
+        timestamptz valid_from
+        timestamptz valid_to
+    }
+    WAITLIST_ENTRIES {
+        uuid id PK
+        uuid student_id FK
+        uuid course_offering_id FK
+        timestamptz requested_at
+        text status
+    }
+    HOLD_TYPES {
+        text code PK
+        bool blocks_registration
+        bool blocks_transcript
+        bool blocks_award
+    }
+    HOLDS {
+        uuid id PK
+        uuid student_id FK
+        text hold_type FK
+        text source_module
+        timestamptz released_at
+    }
+    TRANSFERS {
+        uuid id PK
+        uuid student_id FK
+        uuid from_tenant_id "loose"
+        uuid to_tenant_id "loose"
+        timestamptz effective_at
+        text status
+    }
+    PERSONS {
+        uuid id PK
+    }
+    COURSE_VERSIONS {
+        uuid id PK
+    }
+    TENANTS {
+        uuid id PK
+    }
+```
+
+### 1.6 Admissions, course results and credentials (`admissions`, `sis`, `credentials`)
+
+```mermaid
+erDiagram
+    LEADS ||--o{ LEAD_DISPUTES : "may raise"
+    APPLICATIONS ||--o{ APPLICATION_DOCUMENTS : attaches
+    APPLICATIONS ||--o{ ELIGIBILITY_DECISIONS : "evaluated by"
+    APPLICATIONS ||--o{ OFFERS : receives
+    OFFERS ||--o{ OFFER_CONDITIONS : "conditional on"
+    APPLICATIONS ||--o{ CREDIT_TRANSFER_REQUESTS : requests
+    LEADS ||..o| APPLICATIONS : "converts to, plain ref"
+    PERSONS ||..o{ APPLICATIONS : "applicant, loose"
+    COURSE_ENROLLMENTS ||--o{ COURSE_RESULT_REVISIONS : "result, AO"
+    COURSE_RESULT_REVISIONS ||--o| COURSE_RESULT_RELEASES : "released, AO"
+    COURSE_RESULT_REVISIONS ||--o{ COURSE_RESULT_INPUTS : "computed from"
+    PROGRAM_ENROLLMENTS ||--o{ ACADEMIC_STANDINGS : "per session, AO"
+    PROGRAM_ENROLLMENTS ||--o{ EXTERNAL_CREDITS : "transfer credit"
+    PROGRAM_ENROLLMENTS ||--o{ DEGREE_AUDITS : "audited, AO"
+    PROGRAM_ENROLLMENTS ||..o{ AWARDS : "loose"
+    ACHIEVEMENTS ||--o{ AWARDS : "conferred as"
+    AWARDS ||--o{ AWARD_APPROVALS : "registrar and board, AO"
+    ACHIEVEMENTS ||--o{ ISSUED_CREDENTIALS : defines
+    AWARDS ||--o{ ISSUED_CREDENTIALS : "evidenced by"
+    ISSUED_CREDENTIALS ||--o{ CREDENTIAL_STATUS_EVENTS : "revoked or reinstated, AO"
+
+    LEADS {
+        uuid tenant_id PK
+        uuid id PK
+        bytea email_enc
+        bytea email_hmac "dedupe blind index"
+        uuid dek_id
+        text status
+    }
+    LEAD_DISPUTES {
+        uuid tenant_id PK "HQ"
+        uuid id PK
+        uuid lead_id
+        text status
+    }
+    APPLICATIONS {
+        uuid id PK
+        uuid person_id "loose"
+        uuid handling_tenant_id "loose, current"
+        uuid lead_id "plain ref"
+        text application_number UK
+        text status
+    }
+    APPLICATION_DOCUMENTS {
+        uuid id PK
+        uuid application_id FK
+        uuid file_id "loose"
+    }
+    ELIGIBILITY_DECISIONS {
+        uuid id PK
+        uuid application_id FK
+        text outcome
+        text decided_by_kind "rule or person"
+    }
+    OFFERS {
+        uuid id PK
+        uuid application_id FK
+        text kind
+        text status
+    }
+    OFFER_CONDITIONS {
+        uuid id PK
+        uuid offer_id FK
+        text code
+        text status
+        uuid verified_by
+    }
+    CREDIT_TRANSFER_REQUESTS {
+        uuid id PK
+        uuid application_id FK
+        text status
+    }
+    PERSONS {
+        uuid id PK
+    }
+    COURSE_ENROLLMENTS {
+        uuid id PK
+        uuid student_id
+    }
+    PROGRAM_ENROLLMENTS {
+        uuid id PK
+        uuid student_id
+    }
+    COURSE_RESULT_REVISIONS {
+        uuid id PK
+        uuid student_id FK
+        uuid course_enrollment_id FK
+        int revision_no
+        uuid grade_scheme_version_id "loose"
+        text grade_code
+        int grade_points_x100
+        int credits_attempted_x100
+        int credits_earned_x100
+        text attempt_result
+        text credit_basis
+    }
+    COURSE_RESULT_RELEASES {
+        uuid id PK
+        uuid result_revision_id FK, UK
+        uuid released_by
+    }
+    COURSE_RESULT_INPUTS {
+        uuid result_revision_id PK, FK
+        uuid grade_revision_id PK "loose"
+    }
+    ACADEMIC_STANDINGS {
+        uuid id PK
+        uuid student_id FK
+        uuid program_enrollment_id FK
+        uuid session_id FK
+        int gpa_x100
+        int cgpa_x100
+        text standing
+    }
+    EXTERNAL_CREDITS {
+        uuid id PK
+        uuid student_id FK
+        text source_institution
+        int credits_x100
+        text credit_basis
+    }
+    DEGREE_AUDITS {
+        uuid id PK
+        uuid student_id FK
+        text status "met not_met"
+    }
+    ACHIEVEMENTS {
+        uuid id PK
+        text achievement_type "Course BachelorDegree Certificate"
+        int credits_available_x100
+    }
+    AWARDS {
+        uuid id PK
+        uuid student_id
+        uuid achievement_id FK
+        text classification
+        uuid delivering_tenant_id "immutable"
+        date conferred_on
+        text status
+    }
+    AWARD_APPROVALS {
+        uuid id PK
+        uuid award_id FK
+        text step "registrar academic_board"
+        uuid decided_by
+    }
+    ISSUED_CREDENTIALS {
+        uuid id PK
+        uuid student_id
+        uuid award_id FK
+        uuid achievement_id FK
+        text verification_code UK
+        int status_list_index
+    }
+    CREDENTIAL_STATUS_EVENTS {
+        uuid id PK
+        uuid issued_credential_id FK
+        text action
+    }
+```
+
+### 1.7 Assessment, grading and LTI (`assessment`, `assessment_secure`, `integrations`)
+
+```mermaid
+erDiagram
+    ASSESSMENT_GROUPS ||--o{ ASSESSMENTS : groups
+    ASSESSMENTS ||--o{ BLUEPRINT_ROWS : "coverage plan"
+    ASSESSMENTS ||--o{ ASSESSMENT_DELIVERIES : "delivered as"
+    RUBRIC_VERSIONS ||--o{ RUBRIC_CRITERIA : has
+    RUBRIC_VERSIONS ||--o{ ASSESSMENT_DELIVERIES : "frozen rubric"
+    ITEMS ||--o{ ITEM_VERSIONS : versions
+    ITEM_VERSIONS ||--o{ ITEM_RELEASE_STATES : "state, AO"
+    ITEM_VERSIONS ||--o| ITEM_KEYS : "answer key, secure schema"
+    ASSESSMENT_DELIVERIES ||--o{ DELIVERY_ITEMS : "approved pool"
+    ASSESSMENT_DELIVERIES ||--o{ EXAM_SITTINGS : "sat at centres"
+    ASSESSMENT_DELIVERIES ||--o{ ATTEMPTS : "taken as"
+    ATTEMPTS ||--o{ ATTEMPT_ITEMS : "paper as served, AO"
+    ATTEMPT_ITEMS ||--o| ATTEMPT_RESPONSES : "latest answer, Part"
+    ATTEMPTS ||--o{ SUBMISSIONS : "final work, AO"
+    ATTEMPTS ||--o{ DEADLINE_OVERRIDES : "extra time, AO"
+    ATTEMPTS ||--o{ GRADE_REVISIONS : "graded, AO"
+    GRADE_REVISIONS ||--o{ GRADE_CRITERION_SCORES : "per criterion, AO"
+    GRADE_REVISIONS ||--o| GRADE_RELEASES : "released, AO"
+    GRADING_EVIDENCE ||--o{ GRADE_REVISIONS : "AI proposal evidence"
+    GRADER_CALIBRATIONS ||..o{ GRADE_RELEASES : "release gate"
+    ATTEMPTS ||--o{ MODERATION_CASES : "reviewed in"
+    ATTEMPTS ||--o{ APPEALS : "appealed in"
+    COURSE_ENROLLMENTS ||..o{ ATTEMPTS : "counts for, loose"
+    LTI_LINE_ITEMS ||..o| ASSESSMENT_DELIVERIES : "external tool, loose"
+    LTI_LINE_ITEMS ||--o{ LTI_SCORE_RECEIPTS : "scores in, AO"
+
+    ASSESSMENT_GROUPS {
+        uuid id PK
+        uuid course_version_id "loose"
+        int weight_bp
+        int drop_lowest
+    }
+    ASSESSMENTS {
+        uuid id PK
+        uuid assessment_group_id FK
+        text kind
+        int weight_bp
+        bool high_stakes
+        text delivery_kind "internal external_tool"
+    }
+    BLUEPRINT_ROWS {
+        uuid id PK
+        uuid assessment_id FK
+        uuid outcome_id "loose"
+        int item_count
+    }
+    RUBRIC_VERSIONS {
+        uuid id PK
+        uuid rubric_id
+        int version_no
+    }
+    RUBRIC_CRITERIA {
+        uuid id PK
+        uuid rubric_version_id FK
+        int max_points_x100
+    }
+    ITEMS {
+        uuid id PK
+        uuid course_version_id "loose"
+    }
+    ITEM_VERSIONS {
+        uuid id PK
+        uuid item_id FK
+        int version_no
+        uuid body_file_id "loose"
+    }
+    ITEM_RELEASE_STATES {
+        uuid id PK
+        uuid item_version_id FK
+        text state
+        timestamptz embargo_until
+    }
+    ITEM_KEYS {
+        uuid item_version_id PK, FK
+        bytea key_enc
+        uuid dek_id
+    }
+    ASSESSMENT_DELIVERIES {
+        uuid id PK
+        uuid assessment_id FK
+        uuid section_id "loose"
+        uuid rubric_version_id FK
+        uuid grader_agent_config_version_id "loose"
+        timestamptz frozen_at
+    }
+    DELIVERY_ITEMS {
+        uuid delivery_id PK, FK
+        uuid item_version_id PK, FK
+        text variant_group
+    }
+    EXAM_SITTINGS {
+        uuid id PK
+        uuid delivery_id FK
+        uuid centre_tenant_id "loose"
+        timestamptz starts_at
+    }
+    ATTEMPTS {
+        uuid id PK
+        uuid student_id
+        uuid delivery_id FK
+        uuid course_enrollment_id "loose"
+        uuid delivering_tenant_id "immutable"
+        uuid accommodation_id "loose, sensitive"
+        int attempt_no
+        timestamptz deadline_at
+        text status
+    }
+    ATTEMPT_ITEMS {
+        uuid attempt_id PK, FK
+        smallint position PK
+        uuid student_id FK
+        uuid item_version_id FK
+    }
+    ATTEMPT_RESPONSES {
+        uuid attempt_id PK, FK "partition key"
+        uuid item_version_id PK, FK
+        uuid student_id
+        bytea content_sha256
+        timestamptz saved_at
+    }
+    SUBMISSIONS {
+        uuid id PK
+        uuid student_id FK
+        uuid attempt_id FK
+        uuid file_id "loose"
+        bytea package_sha256
+    }
+    DEADLINE_OVERRIDES {
+        uuid id PK
+        uuid student_id FK
+        uuid attempt_id FK
+        timestamptz new_deadline_at
+        text reason_code
+    }
+    GRADE_REVISIONS {
+        uuid id PK
+        uuid student_id FK
+        uuid attempt_id FK
+        int revision_no
+        text source "deterministic ai human moderation appeal lti"
+        int score_x100
+        uuid grading_evidence_id FK
+    }
+    GRADE_CRITERION_SCORES {
+        uuid grade_revision_id PK, FK
+        uuid rubric_criterion_id PK, FK
+        uuid student_id
+        int points_x100
+    }
+    GRADE_RELEASES {
+        uuid id PK
+        uuid grade_revision_id FK, UK
+        uuid released_by
+    }
+    GRADING_EVIDENCE {
+        uuid id PK
+        uuid student_id
+        uuid agent_run_id "plain ref"
+        text model_id
+        text inference_geo
+        text input_s3_key "Object Lock"
+        bytea input_sha256
+        bytea output_sha256
+    }
+    GRADER_CALIBRATIONS {
+        uuid id PK
+        uuid agent_config_version_id "loose"
+        uuid course_version_id "loose"
+        text language
+        bool passed
+    }
+    MODERATION_CASES {
+        uuid id PK
+        uuid student_id FK
+        uuid attempt_id FK
+        text status
+    }
+    APPEALS {
+        uuid id PK
+        uuid student_id FK
+        uuid attempt_id FK
+        text status
+    }
+    COURSE_ENROLLMENTS {
+        uuid id PK
+    }
+    LTI_LINE_ITEMS {
+        uuid id PK
+        uuid assessment_delivery_id "loose"
+        text resource_id
+        int score_maximum_x100
+    }
+    LTI_SCORE_RECEIPTS {
+        uuid id PK
+        uuid student_id
+        uuid line_item_id FK
+        int score_given_x100
+        text grading_progress
+    }
+```
+
+### 1.8 AI (`ai`)
+
+```mermaid
+erDiagram
+    AGENT_CONFIGS ||--o{ AGENT_CONFIG_VERSIONS : versions
+    AGENT_CONFIG_VERSIONS ||--o{ AGENT_CONFIG_TOOLS : "may call"
+    AGENT_CONFIG_VERSIONS ||--o{ AGENT_CONFIG_SOURCES : "may retrieve"
+    AGENT_CONFIG_VERSIONS ||--o{ EVALUATIONS : "evaluated by"
+    AGENT_CONFIGS ||--o{ KILL_SWITCHES : "stopped by"
+    AGENT_CONFIG_VERSIONS ||--o{ CONVERSATIONS : "runs in"
+    AGENT_CONFIG_VERSIONS ||--o{ AGENT_RUNS : "executed as, Part"
+    CONVERSATIONS ||--o{ AGENT_RUNS : "turns"
+    AGENT_RUNS ||..o{ AGENT_RUN_CITATIONS : "same partitions, no FK"
+    AGENT_RUNS ||..o{ TOOL_CALLS : "same partitions, no FK"
+    AGENT_RUNS ||..o| ESCALATIONS : "plain ref"
+    CONTENT_CHUNKS ||..o{ AGENT_RUN_CITATIONS : "cited, plain ref"
+    CONVERSATIONS ||--o| LEARNER_MEMORY : "summarised in"
+
+    AGENT_CONFIGS {
+        uuid id PK
+        text kind "tutor grader adviser lab summary"
+    }
+    AGENT_CONFIG_VERSIONS {
+        uuid id PK
+        uuid agent_config_id FK
+        int version_no
+        text model_id
+        bytea prompt_template_sha256
+        text status
+    }
+    AGENT_CONFIG_TOOLS {
+        uuid agent_config_version_id PK, FK
+        text tool_code PK
+        bool requires_approval
+    }
+    AGENT_CONFIG_SOURCES {
+        uuid agent_config_version_id PK, FK
+        uuid content_asset_id PK "loose"
+        uuid approved_by
+    }
+    EVALUATIONS {
+        uuid id PK
+        uuid agent_config_version_id FK
+        text dataset_version
+        bool passed
+    }
+    KILL_SWITCHES {
+        uuid id PK
+        text scope_type "global agent course tenant"
+        uuid scope_id
+        uuid agent_config_id FK
+        bool active
+    }
+    CONVERSATIONS {
+        uuid id PK
+        uuid student_id
+        uuid tenant_id "delivering, immutable"
+        uuid agent_config_version_id FK
+        timestamptz reset_at
+    }
+    AGENT_RUNS {
+        uuid id PK "partition key"
+        uuid tenant_id
+        uuid student_id
+        uuid conversation_id FK
+        uuid agent_config_version_id FK
+        text model_id
+        text inference_geo
+        text input_s3_key
+        bytea input_sha256
+        text output_s3_key
+        bytea output_sha256
+    }
+    AGENT_RUN_CITATIONS {
+        uuid agent_run_id PK "partition key"
+        smallint rank PK
+        uuid content_chunk_id
+        uuid student_id "copied from run"
+    }
+    TOOL_CALLS {
+        uuid agent_run_id PK "partition key"
+        smallint call_no PK
+        uuid student_id "copied from run"
+        text tool_code
+        text decision
+    }
+    ESCALATIONS {
+        uuid id PK
+        uuid agent_run_id
+        uuid student_id
+        text reason
+        text status
+    }
+    CONTENT_CHUNKS {
+        uuid tenant_id PK
+        uuid id PK
+        text visibility "all_tenants only if HQ"
+        uuid content_asset_id "loose"
+        text embedding_model
+        vector embedding
+    }
+    LEARNER_MEMORY {
+        uuid id PK
+        uuid student_id UK
+        uuid course_offering_id UK "loose"
+        bytea summary_enc
+    }
+```
+
+### 1.9 Finance: billing, payments and reconciliation (`finance`)
+
+```mermaid
+erDiagram
+    FEE_SCHEDULES ||--o{ FEE_SCHEDULE_VERSIONS : versions
+    FEE_SCHEDULE_VERSIONS ||--o{ FEE_ITEMS : contains
+    TAX_CODES ||--o{ TAX_RATE_VERSIONS : versions
+    INVOICES ||--|| INVOICE_BILL_TO : "as issued"
+    INVOICES ||--o{ INVOICE_LINES : has
+    FEE_ITEMS ||--o{ INVOICE_LINES : "priced from"
+    INVOICE_LINES ||--o{ INVOICE_LINE_TAXES : taxed
+    TAX_RATE_VERSIONS ||--o{ INVOICE_LINE_TAXES : "rate used"
+    INVOICES ||--o{ CREDIT_NOTES : "corrected by"
+    CREDIT_NOTES ||--o{ CREDIT_NOTE_LINES : has
+    PROVIDER_ACCOUNTS ||--o{ PAYMENTS : receives
+    PROVIDER_ACCOUNTS ||--o{ PROVIDER_EVENTS : "webhooks"
+    PAYMENTS ||--o{ PAYMENT_ALLOCATIONS : "allocated, AO"
+    INVOICES ||--o{ PAYMENT_ALLOCATIONS : "paid by"
+    PAYMENTS ||--o{ REFUNDS : "refunded by"
+    PAYMENTS ||--o{ DISPUTES : "disputed in"
+    PROVIDER_ACCOUNTS ||--o{ PROVIDER_STATEMENTS : statements
+    PROVIDER_STATEMENTS ||--o{ STATEMENT_LINES : lines
+    STATEMENT_LINES ||--o{ RECONCILIATION_MATCHES : "matched by"
+
+    FEE_SCHEDULES {
+        uuid tenant_id PK "HQ default or franchise"
+        uuid id PK
+        uuid program_id "loose"
+    }
+    FEE_SCHEDULE_VERSIONS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid fee_schedule_id FK
+        int version_no
+        date effective_from
+    }
+    FEE_ITEMS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid fee_schedule_version_id FK
+        text kind
+        bigint amount_minor
+        char currency
+    }
+    TAX_CODES {
+        uuid id PK
+        text jurisdiction
+        text code
+    }
+    TAX_RATE_VERSIONS {
+        uuid id PK
+        uuid tax_code_id FK
+        int rate_bp
+        date valid_from
+    }
+    INVOICES {
+        uuid tenant_id PK "issuer"
+        uuid id PK
+        text series_code
+        text invoice_number "set at issue"
+        uuid bill_to_person_id "loose"
+        char currency
+        text status "draft issued"
+        date due_on
+    }
+    INVOICE_BILL_TO {
+        uuid tenant_id PK
+        uuid invoice_id PK, FK
+        bytea legal_name_enc "legal retention copy"
+        bytea address_enc
+    }
+    INVOICE_LINES {
+        uuid tenant_id PK
+        uuid invoice_id PK, FK
+        int line_no PK
+        uuid fee_item_id FK
+        bigint amount_minor "price snapshot"
+    }
+    INVOICE_LINE_TAXES {
+        uuid tenant_id PK
+        uuid invoice_id PK, FK
+        int line_no PK, FK
+        uuid tax_rate_version_id PK, FK
+        bigint tax_minor
+    }
+    CREDIT_NOTES {
+        uuid tenant_id PK
+        uuid id PK
+        uuid invoice_id FK
+        text credit_note_number
+    }
+    CREDIT_NOTE_LINES {
+        uuid tenant_id PK
+        uuid credit_note_id PK, FK
+        int line_no PK
+        bigint amount_minor
+    }
+    PROVIDER_ACCOUNTS {
+        uuid tenant_id PK
+        uuid id PK
+        text provider
+    }
+    PROVIDER_EVENTS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid provider_account_id FK
+        text provider_event_id UK
+        bytea payload_sha256
+    }
+    PAYMENTS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid provider_account_id FK
+        text provider_payment_ref UK
+        bigint amount_minor
+        char currency
+        text status "pending succeeded failed"
+    }
+    PAYMENT_ALLOCATIONS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid payment_id FK
+        uuid invoice_id FK
+        bigint amount_minor
+    }
+    REFUNDS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid payment_id FK
+        bigint amount_minor
+        uuid requested_by
+        uuid approved_by
+    }
+    DISPUTES {
+        uuid tenant_id PK
+        uuid id PK
+        uuid payment_id FK
+        text status
+    }
+    PROVIDER_STATEMENTS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid provider_account_id FK
+        date period_end
+    }
+    STATEMENT_LINES {
+        uuid tenant_id PK
+        uuid statement_id PK, FK
+        int line_no PK
+        text kind
+        bigint amount_minor
+    }
+    RECONCILIATION_MATCHES {
+        uuid tenant_id PK
+        uuid id PK
+        uuid statement_id FK
+        int line_no FK
+        text matched_type
+        uuid matched_id
+    }
+```
+
+### 1.10 Finance: ledger and settlements (`finance`)
+
+```mermaid
+erDiagram
+    LEDGER_ACCOUNTS ||--o| ACCOUNT_BALANCES : "enforced balance"
+    LEDGER_ACCOUNTS ||--o{ JOURNAL_LINES : "posted to, AO"
+    JOURNAL_ENTRIES ||--|{ JOURNAL_LINES : "balanced per currency, AO"
+    JOURNAL_ENTRIES ||--o| JOURNAL_ENTRIES : reverses
+    JOURNAL_ENTRIES ||--o{ FX_CONVERSIONS : "FX legs, AO"
+    EXCHANGE_RATES ||--o{ FX_CONVERSIONS : "rate used"
+    ACCOUNTING_PERIODS ||--o{ JOURNAL_ENTRIES : contains
+    ACCOUNTING_PERIODS ||--o{ ACCOUNT_BALANCE_SNAPSHOTS : "closing balances"
+    REVENUE_SCHEDULES ||--o{ REVENUE_SCHEDULE_LINES : "recognised by"
+    REVENUE_SCHEDULE_LINES ||--o| JOURNAL_ENTRIES : "posted as"
+    ROYALTY_RULES ||--o{ SETTLEMENTS : "applied in"
+    SETTLEMENTS ||--o{ SETTLEMENT_LINES : "itemised"
+    SETTLEMENTS ||--o{ JOURNAL_ENTRIES : "two books"
+    PAYOUT_ACCOUNTS ||--o{ PAYOUT_ACCOUNT_VERSIONS : "dual approved, AO"
+    PAYOUT_ACCOUNT_VERSIONS ||--o{ PAYOUTS : "paid to"
+    SETTLEMENTS ||--o{ PAYOUTS : "paid by"
+
+    LEDGER_ACCOUNTS {
+        uuid tenant_id PK "book owner"
+        uuid id PK
+        char currency UK
+        text code
+        text type
+        text holder_type "none student tenant provider"
+        uuid holder_id
+        bool enforce_balance
+    }
+    ACCOUNT_BALANCES {
+        uuid tenant_id PK, FK
+        uuid account_id PK, FK
+        bigint posted_minor
+        bigint version
+    }
+    ACCOUNTING_PERIODS {
+        uuid tenant_id PK
+        uuid id PK
+        date period_start
+        date period_end
+        text status "open closing closed"
+    }
+    JOURNAL_ENTRIES {
+        uuid tenant_id PK
+        uuid id PK
+        date effective_on
+        timestamptz recorded_at
+        uuid period_id FK
+        text kind
+        text idempotency_key UK
+        bytea request_hash
+        uuid reverses_entry_id FK
+        uuid settlement_id FK
+        xid8 created_xid "seal"
+    }
+    JOURNAL_LINES {
+        uuid tenant_id PK
+        uuid entry_id PK, FK
+        int line_no PK
+        uuid account_id FK
+        char currency FK
+        bigint amount_minor "+ debit, - credit"
+        bigint account_version
+    }
+    FX_CONVERSIONS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid entry_id FK
+        uuid exchange_rate_id FK
+        bigint from_amount_minor
+        bigint to_amount_minor
+        bigint residual_minor
+    }
+    EXCHANGE_RATES {
+        uuid id PK
+        char base_currency
+        char quote_currency
+        numeric rate "20,10"
+        text source
+        timestamptz as_of
+    }
+    ACCOUNT_BALANCE_SNAPSHOTS {
+        uuid tenant_id PK
+        uuid account_id PK
+        uuid period_id PK, FK
+        bigint closing_minor
+    }
+    REVENUE_SCHEDULES {
+        uuid tenant_id PK
+        uuid id PK
+        uuid invoice_id
+        int line_no
+        date starts_on
+        date ends_on
+    }
+    REVENUE_SCHEDULE_LINES {
+        uuid tenant_id PK
+        uuid schedule_id PK, FK
+        date period_start PK
+        bigint amount_minor
+        uuid journal_entry_id FK
+    }
+    ROYALTY_RULES {
+        uuid tenant_id PK
+        uuid id PK
+        uuid agreement_version_id "loose"
+        text basis "default net_receipts"
+        int rate_bp
+    }
+    SETTLEMENTS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid royalty_rule_id FK
+        date period_start
+        date period_end
+        jsonb formula_snapshot
+        bytea calc_sha256
+        text status
+    }
+    SETTLEMENT_LINES {
+        uuid tenant_id PK
+        uuid settlement_id PK, FK
+        int line_no PK
+        text source_type
+        uuid source_id
+        bigint gross_minor
+        bigint tax_minor "excluded"
+        bigint refund_minor
+        bigint chargeback_minor "lost only"
+        bigint eligible_base_minor
+        bigint converted_minor
+    }
+    PAYOUT_ACCOUNTS {
+        uuid tenant_id PK
+        uuid id PK
+        text status
+    }
+    PAYOUT_ACCOUNT_VERSIONS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid payout_account_id FK
+        bytea details_enc
+        uuid requested_by
+        uuid approved_by
+        uuid second_approver_id
+    }
+    PAYOUTS {
+        uuid tenant_id PK
+        uuid id PK
+        uuid payout_account_version_id FK
+        uuid settlement_id FK
+        bigint amount_minor
+    }
+```
+
+Note: `EXCHANGE_RATES` is global reference data in `finance`; `FX_CONVERSIONS` references it inside the same schema.
+
+---
+
+## 2. Tables and columns by module
+
+The conventions in section 0 apply to every table and are not repeated. "Kind" uses the codes in section 0.
+
+### 2.1 `ref`: global reference data
+
+| Table | Kind | Columns | Notes |
+|---|---|---|---|
+| `countries` | R | `code char(2)` PK, `name`, `default_currency`, `default_timezone` | The only copy. Pushed from the control plane (D23) |
+| `currencies` | R | `code char(3)` PK, `name`, `minor_unit_exponent smallint` | The only copy (D5). Other schemas hold `currency char(3)` with `CHECK (currency ~ '^[A-Z]{3}$')` and validate through the API |
+| `languages` | R | `code text` PK (BCP 47), `name`, `direction` (ltr / rtl) | REG-03 right-to-left support |
+
+### 2.2 `core`: tenancy, identity and authorization
+
+| Table | Kind | Columns | Notes |
+|---|---|---|---|
+| `tenants` | Gr | `id` PK, `type` (hq / region / country / master_franchise / franchise / centre), `name`, `legal_name`, `country_code` (loose), `home_cell`, `timezone`, `status` (prospect / applicant / due_diligence / approved / contracted / onboarding / active / suspended / expired / terminated / exited), `source_type` (franchise_application / centre_request; NULL for hq, region, country), `source_id`, `valid_from`, `valid_to`, `row_version`; `UNIQUE (source_type, source_id)` | FMS-01, FMS-08. Exactly one `hq` row per cell (partial unique index); its id is also compiled into `app.hq_tenant_id()`. RLS: `SELECT` only, `id = ANY(app.tenant_ids())` for `app_api`, `app.scope_all()` for `app_api_hq`. **No app role writes it:** rows are created by `core.create_tenant()` and changed by `core.reparent_tenant()` and `core.set_tenant_status()` (2.19) |
+| `tenant_parents` | G, SD | `tenant_id` → tenants, `valid_from`, `parent_id` → tenants, `valid_to`; PK `(tenant_id, valid_from)`; `EXCLUDE USING gist (tenant_id WITH =, tstzrange(valid_from, valid_to) WITH &&)` | Effective-dated parent history: a settlement for last quarter can see who the master franchise was then. Written only by `core.create_tenant()` and `core.reparent_tenant()` (owner `fn_core_tenancy`) under the tree advisory lock, which also check cycles and allowed parent types (D13). App roles: `SELECT` only |
+| `tenant_closure` | G, SD | `ancestor_id`, `descendant_id`, `depth`; PK `(ancestor_id, descendant_id)`; index `(descendant_id)` | Current tree, maintained in the same transaction by `core.create_tenant()` and `core.reparent_tenant()`. App roles: `SELECT` only. Feeds the scope array and the OpenFGA sync |
+| `tenant_domains` | T | `domain text` (lower-case, `UNIQUE`), `verified_at`, `status` | FMS-07; also held in the control plane for routing |
+| `tenant_integrations` | T | `kind`, `secret_ref` (Secrets Manager ARN, never the secret), `status`, `revoked_at` | TEN-09 offboarding revokes them |
+| `persons` | Pn | `id` PK, `identity_hmac bytea`, `identity_hmac_key_version smallint`, `status` (active / deceased / erased), `erased_at` | One row per human being. No names. Index on `identity_hmac` for duplicate detection (not unique: duplicates are flagged, not refused). Erasure sets `identity_hmac` to NULL; the copy in the control-plane student index is cleared by the `control_plane_index` DSR task (D14) |
+| `person_pii` | Pn | `person_id` PK → persons, `dek_id`, `given_name_enc`, `family_name_enc`, `preferred_name_enc`, `date_of_birth_enc`, `email_enc`, `email_hmac`, `phone_enc`, `phone_hmac`, `address_enc`, `emergency_contact_enc`, `nationality_code`, `hmac_key_version`, `row_version` | **The one record of a person's personal data** (D14). Indexes on `email_hmac`, `phone_hmac`. RLS: self, `app_api_hq` scope, or a current link in `core.person_tenant_links` (`valid_from <= now() AND (valid_to IS NULL OR valid_to > now())`); DDL in 2.19. Erasure sets `email_hmac` and `phone_hmac` to NULL (D14) |
+| `person_identifiers` | Pn | `person_id` → persons, `scheme` (national_id / passport / lti_sub / oneroster_master / orcid / esi), `issuer`, `value_enc`, `value_hmac`, `valid_from`, `valid_to`; `UNIQUE (scheme, issuer, value_hmac)` | OneRoster `userIds`, LTI `sub` per platform, European Student Identifier. Erasure sets `value_hmac` to NULL (D14) |
+| `person_tenant_links` | Pn, SD | `tenant_id`, `person_id` → persons, `reason` (staff / student / applicant / guardian), `source_ref_id`, `source_event_id`, `valid_from`, `valid_to`; PK `(tenant_id, person_id, reason, valid_from)`; `UNIQUE (source_event_id)`; index `(person_id)` | **Personal-data scope**, a projection (3.2): staff rows from `memberships` in the same transaction; student rows from `sis.student_tenant_links` events; applicant rows from `admissions.applications` events. Written only by `core.apply_person_link()` (owner `fn_core_person_links`, 2.19); `source_event_id` makes it idempotent. App roles: `SELECT` only |
+| `guardianships` | Pn | `guardian_person_id` → persons, `ward_person_id` → persons, `relationship`, `valid_from`, `valid_to`, `verified_by`, `verified_at`, `evidence_file_id` | REG-04. Guardian consent refers to it |
+| `accounts` | Pn | `person_id` → persons, `idp_issuer`, `idp_subject`, `status` (active / locked / closed); `UNIQUE (idp_issuer, idp_subject)` | Login data lives only in Keycloak. `sub` is unique only per issuer or realm |
+| `service_principals` | G | `code UNIQUE`, `kind` (service / agent_runtime / job), `db_role`, `owner_team`, `status` | The audit `actor_id` of services and agents; included in access reviews |
+| `memberships` | T | `person_id` → persons, `kind` (staff / contractor / owner), `title`, `origin` (invitation / new_person / seed), `invitation_id` (composite FK; required when `origin = 'invitation'`), `valid_from`, `valid_to`, `status` (active / suspended / ended), `ended_reason`; `EXCLUDE USING gist (tenant_id WITH =, person_id WITH =, kind WITH =, tstzrange(valid_from, valid_to) WITH &&)` | **Staff only** (D4). Students and applicants act through self scope. **No `INSERT` for app roles:** created only by `core.accept_invitation()` or `core.create_staff_person()` (owner `fn_core_memberships`, 2.19); `app_api` may update only `title`, `status`, `valid_to` and `ended_reason` in its tenants |
+| `invitations` | T | `kind`, `title`, `email_hmac` (blind index of the invitee's email), `token_sha256 bytea` (the token itself is only sent to the invitee), `invited_by`, `expires_at`, `status` (pending / accepted / revoked / expired), `accepted_at`, `accepted_person_id`; `UNIQUE (token_sha256)` | Proof that a person agreed to join a tenant. Created by `core.invite_member()`; accepted only in the invitee's own session (2.19). Tokens expire after 7 days |
+| `roles` | R | `code UNIQUE`, `name`, `description`, `scope_level` (hq / region / country / franchise / centre / self), `object_scope_type` (NULL / course_offering / section / assessment_delivery / exam_sitting), `inherits_down`, `allows_global_scope` (default false; 02 D3), `requires_mfa`, `is_privileged`, `requires_approval`, `max_grant_days`, `status` (active / retired) | **The role catalog**, HQ-defined: authored, second-approved and audited in the control plane, synced to cells by `app_refdata_sync` (decided 2026-12-17; 02 D16, D23) (FMS-09) |
+| `permissions` | R | `code text` PK (`module.resource.action`), `module`, `description`, `is_sensitive` | Defined in code next to the endpoints; registered in the control plane and synced to cells by `app_refdata_sync` |
+| `role_permissions` | R | `role_id` → roles, `permission_code` → permissions; PK both | Junction |
+| `role_grantability` | R | `grantor_role_id` → roles, `grantable_role_id` → roles; PK both | Junction; replaces the v1 `uuid[]` array |
+| `role_conflicts` | R | `role_a_id`, `role_b_id`, `reason`; PK both; `CHECK (role_a_id < role_b_id)` | Static separation of duties, checked across overlapping scopes (D16) |
+| `sod_rules` | R | `action_a`, `action_b` (permission codes), `same_object bool`, `reason` | Object-level separation (approver ≠ requester) as data |
+| `role_grants` | T | `membership_id` (composite FK), `role_id` → roles, `scope_object_type`, `scope_object_id` (loose), `scope_key uuid GENERATED ALWAYS AS (coalesce(scope_object_id, '00000000-0000-0000-0000-000000000000')) STORED`, `kind` (standard / delegation / break_glass), `status` (requested / approved / rejected / revoked), `purpose`, `reason`, `valid_from`, `valid_to`, `requested_by`, `requested_at`, `approved_by`, `approved_at`, `second_approver_id`, `revoked_at`, `revoked_by`, `revoke_reason`, `row_version` | One table for normal, delegated and break-glass grants (FMS-09, TEN-05). Only `status = 'approved'` and `revoked_at IS NULL` gives access. Approval `CHECK`s that fail on NULL, the approver ≠ grantee trigger and the break-glass rules are in 2.19; approval and revocation columns are write-once (trigger); `EXCLUDE USING gist (tenant_id WITH =, membership_id WITH =, role_id WITH =, scope_key WITH =, tstzrange(valid_from, valid_to) WITH &&) WHERE (revoked_at IS NULL)`. Never deleted |
+| `access_review_campaigns` | T | `name`, `period_start`, `period_end`, `owner_person_id`, `due_at`, `status` (open / closed) | Quarterly recertification |
+| `access_review_items` | T | `campaign_id` (composite FK), `role_grant_id` (composite FK), `reviewer_person_id`, `decision` (keep / revoke / modify), `decided_at`, `comment`, `auto_revoked_at` | Privileged grants without a decision are revoked at `due_at` |
+| `authz_sync_runs` | G | `started_at`, `finished_at`, `expected_tuples`, `missing`, `extra`, `repaired`, `status` | Hourly OpenFGA drift check (D16) |
+| `files` | T | `owner_person_id`, `module`, `s3_key`, `sha256 bytea`, `size_bytes`, `content_type`, `classification` (public / internal / confidential / sensitive), `scan_status` (pending / clean / infected), `retention_category`, `uploaded_by` | Human-managed documents only. **Not** for AI payloads (D11) |
+| `data_exports` | T | `requested_by`, `scope`, `row_count`, `approved_by`, `file_id`, `expires_at`, `status` (requested / approved / rejected / ready / expired) | Restricted bulk exports (TEN-05, CMS-FIN-06). `CHECK (status IN ('requested','rejected') OR (approved_by IS NOT NULL AND approved_by <> requested_by))` |
+
+### 2.3 `privacy`: consent, requests, retention and holds
+
+| Table | Kind | Columns | Notes |
+|---|---|---|---|
+| `purposes` | R | `code` PK, `description`, `legal_basis` (consent / contract / legal_obligation / legitimate_interest / vital_interest / public_task), `requires_consent` | Recording, proctoring, marketing, alumni directory, record exchange… |
+| `notices` / `notice_versions` | R | notice: `code UNIQUE`, `title`; version: `notice_id`, `version_no`, `locale`, `country_code` (NULL = all countries), `file_id`, `effective_from date`, `status`; `UNIQUE (notice_id, version_no, locale)` | The text shown is a separate artefact from the consent record (ISO/IEC TS 27560) |
+| `notice_version_purposes` | R | `notice_version_id`, `purpose_code`; PK both | Junction |
+| `consent_events` (AO) | T | `subject_type` (person / lead), `subject_id` (loose), `purpose_code` → purposes, `notice_version_id` → notice_versions, `action` (given / withdrawn / renewed / refused / expired), `method` (web / paper / api / recorded_verbal), `given_by_person_id` (guardian, loose), `guardianship_id` (loose), `captured_by`, `evidence_file_id`, `subject_ref_type`, `subject_ref_id` (for example one recording), `receipt_file_id`, `occurred_at`; index `(subject_id, purpose_code, occurred_at DESC)` | CMS-ADM-02, LMS-CLASS-02, LMS-EXAM-04, CMS-SVC-05, REG-04, HEF-13. Current state is the view `current_consents` (latest event per subject, purpose and subject ref) |
+| `dsr_requests` | T | `person_id` (loose), `kind` (access / rectify / erase / restrict / port / object), `received_at`, `due_at`, `identity_verified_at`, `verified_by`, `status` (received / verifying / in_progress / completed / rejected / extended), `outcome`, `refusal_basis`, `handled_by` | SEC-08 |
+| `dsr_tasks` | T | `request_id` (composite FK), `target` (a module code, or keycloak / openfga / s3_documents / s3_ai_payloads / warehouse / langfuse / key_store / control_plane_index), `action` (export / erase / shred / restrict / rectify), `status`, `result`, `completed_at`, `evidence_file_id` | Each module and outside system confirms its part. `s3_ai_payloads` deletes the person's AI payload objects, which crypto-shredding does not cover (D11, D14) |
+| `retention_rules` | R | `data_category`, `country_code` (NULL = default), `version_no`, `legal_basis`, `keep_for interval`, `trigger_event` (created / graduation / withdrawal / last_activity / contract_end / conversion), `action` (delete / anonymise / shred / archive), `valid_from`; `UNIQUE NULLS NOT DISTINCT (data_category, country_code, version_no)` | Partition drops and erasure jobs read this. Credential-verification data is kept under legal obligation |
+| `legal_holds` | T | `scope_type` (tenant / person / student / audit_stream / partition / case), `scope_id`, `reason`, `placed_by`, `placed_at`, `released_by`, `released_at` | Checked before any erasure or partition drop |
+| `pseudonym_keys` | G | `purpose_code`, `key_version`, `kms_key_ref`, `created_at`, `retired_at`, `destroyed_at` | Keys for per-purpose analytics pseudonyms (D14); the keys themselves stay in KMS |
+
+### 2.4 `franchise`: franchise network
+
+| Table | Kind | Columns | Notes |
+|---|---|---|---|
+| `applications` | T | `tenant_id` = the reviewing tenant (usually HQ), `applicant_person_id` (loose), `proposed_parent_tenant_id` (loose), `proposed_type`, `legal_entity_name`, `registration_number`, `country_code`, `business_plan_file_id`, `status` (submitted / in_review / due_diligence / approved / rejected / withdrawn), `submitted_at`, `created_tenant_id` (loose) | FMS-05 |
+| `application_owners` | T | `application_id`, `person_id` (loose), `ownership_bp`; PK `(tenant_id, application_id, person_id)` | Beneficial ownership |
+| `application_documents` | T | `application_id`, `kind` (reference / funding / jurisdictional / other), `file_id` | FMS-05 |
+| `due_diligence_checks` | T | `application_id`, `check_type` (risk / finance / legal / academic), `status` (pending / passed / failed), `reviewer_person_id`, `evidence_file_id`, `decided_at` | Activation needs all `passed` |
+| `agreements` | T | `tenant_id` = the franchise, `application_id` (plain reference: the application belongs to the reviewing tenant), `status` (draft / signed / active / expired / terminated) | One per franchise relationship |
+| `agreement_versions` | T | `agreement_id`, `version_no`, `franchise_type` (online / support_centre / hybrid / master), `effective_from date`, `expires_on date`, `renewal_notice_days`, `sub_franchising_allowed`, `signed_file_id`, `approved_by`, `signed_at`; `UNIQUE (tenant_id, agreement_id, version_no)` | Immutable once signed (FMS-06) |
+| `agreement_programs` | T | `agreement_version_id`, `program_id` (loose), `capacity` | **Commercial permission** to sell a program (3.4) |
+| `agreement_services` | T | `agreement_version_id`, `service_code` | FMS-02 permitted services |
+| `territories` | R | `country_code`, `parent_id` → territories, `area_code` (ISO 3166-2 or national code), `level` (country / region / district / city), `name`; `UNIQUE (country_code, area_code)` | An admin-area tree (DB-19). PostGIS only when "which territory holds this address" is needed. Authored in the control plane; written in the cell only by `app_refdata_sync` (02 D2) |
+| `territory_closure` | R | `ancestor_id`, `descendant_id`, `depth`; PK both | For overlap by ancestry |
+| `territory_rights` | T | `agreement_version_id` (composite FK), `territory_id` → territories, `exclusivity` (exclusive / non_exclusive), `online_recruitment_rule`, `valid_from`, `valid_to`; `EXCLUDE USING gist (territory_id WITH =, tstzrange(valid_from, valid_to) WITH &&) WHERE (exclusivity = 'exclusive')` | FMS-03. `franchise.grant_territory_right()` also refuses an exclusive right if another tenant holds any right on the same area, an ancestor or a descendant, under `pg_advisory_xact_lock(hashtext('franchise.territory:' \|\| country_code))` |
+| `territory_exceptions` | T | `territory_right_id`, `kind`, `description`, `approved_by`, `valid_from`, `valid_to` | FMS-03 exceptions |
+| `centre_details` | T | `tenant_id` PK (a centre tenant), `capacity`, `opening_hours jsonb`, `emergency_contact_person_id` (loose), `accessibility_notes` | 1:1 extension of a centre tenant (OPS-04). The emergency contact is a person, not copied text |
+| `rooms` | T | `name`, `capacity`, `step_free_access`, `equipment jsonb` | |
+| `bookings` | T | `room_id`, `purpose` (class / exam / appointment), `starts_at`, `ends_at`, `booked_by`; `EXCLUDE USING gist (tenant_id WITH =, room_id WITH =, tstzrange(starts_at, ends_at) WITH &&)` | No double booking; capacity checked (OPS-04) |
+| `staff_checks` | T | `membership_id` (loose), `kind` (training / background_check / certification), `status`, `expires_on`, `evidence_file_id` | OPS-05 |
+| `onboarding_tasks` | T | `code`, `status`, `completed_by`, `completed_at` | FMS-07 checklist |
+| `centre_requests` | T | `tenant_id` = the requesting franchise, `proposed_name`, `country_code`, `address_ref`, `status` (submitted / approved / rejected / withdrawn), `requested_by`, `approved_by`, `approved_at`, `created_tenant_id` (loose); `CHECK (status IN ('submitted','rejected','withdrawn') OR (approved_by IS NOT NULL AND approved_by IS DISTINCT FROM requested_by))` | The only source that lets `core.create_tenant()` create a `centre` under that franchise (02 D3, D13). Approved by HQ or the master franchise |
+
+### 2.5 `curriculum`: programs, courses, rules and content (global, HQ-owned)
+
+All tables are kind R. Versions are immutable once approved; each `*_versions` table has `UNIQUE (parent_id, version_no)`. **Who writes them:** HQ authors and approves curriculum in the control plane's authoring service; the cell receives only approved versions, written by `app_refdata_sync` (02 D2, D23). No cell app role has a write grant on `curriculum`.
+
+| Table | Columns | Notes |
+|---|---|---|
+| `programs` | `code UNIQUE`, `name`, `level` (ug / pg / ce / micro), `awarding_body` | |
+| `program_versions` | `program_id`, `version_no`, `status` (draft / in_review / approved / retired), `total_credits_x100`, `credit_type` → credit_types, `duration_months`, `grade_scheme_version_id` → grade_scheme_versions, `academic_rules_version_id` → academic_rules_versions, `effective_from date`, `approved_by`, `approved_at` | CMS-SIS-02: a cohort keeps its version and its grading regulations |
+| `program_options` | `program_version_id`, `kind` (major / minor / specialisation), `code`, `name` | |
+| `courses` | `code UNIQUE`, `title` | |
+| `course_versions` | `course_id`, `version_no`, `credits_x100`, `credit_type`, `status`, `syllabus_file_id` (loose), `grade_scheme_version_id` (optional override), `approved_by`, `approved_at` | 7.5 ECTS = `750` |
+| `course_version_grading_bases` | `course_version_id`, `grading_basis` → grading_bases; PK both | Allowed bases |
+| `grading_bases` | `code` PK (graded / pass_fail / audit / non_credit), `label` | Lookup |
+| `credit_types` | `code` PK (ects / us_semester_hour / uk_cats / local / `ext:…`), `label`, `source_standard` | Lookup (Ed-Fi CreditType) |
+| `credit_conversions` | `from_type`, `to_type`, `factor_bp`, `valid_from`, `approved_by` | For transfer credit |
+| `program_version_courses` | `program_version_id`, `course_version_id`, `kind` (core / elective), `recommended_session_no`; PK both | |
+| `program_requirements` | `program_version_id`, `parent_id` → program_requirements, `kind` (all_of / n_of / min_credits / course_list), `min_count`, `min_credits_x100`, `min_grade_code`, `program_option_id`, `position` | Degree-audit rule tree |
+| `requirement_courses` | `requirement_id`, `course_id`; PK both | Points to the course, so rules survive new versions |
+| `prerequisite_groups` | `course_version_id`, `group_no`, `kind` (prerequisite / corequisite / antirequisite) | Groups are AND-ed |
+| `prerequisite_courses` | `group_id`, `course_id`, `min_grade_code`; PK `(group_id, course_id)` | Courses in a group are OR-ed. Threshold is a scheme code, not a raw score |
+| `course_equivalencies` | `course_id`, `equivalent_course_id`, `kind` (equivalent / cross_listed / replaces), `valid_from`, `valid_to`, `approved_by` | Prerequisites and audits resolve through it |
+| `equivalence_mappings` | `source_institution`, `source_course_code`, `credit_type`, `target_course_id`, `approved_by`, `valid_from`, `valid_to` | Reusable approved mappings (CMS-ADM-06, HEF-02) |
+| `grade_schemes` / `grade_scheme_versions` | scheme: `code UNIQUE`, `name`; version: `grade_scheme_id`, `version_no`, `status`, `approved_by`, `approved_at` | |
+| `grade_scheme_bands` | `grade_scheme_version_id`, `code` (A / B+ / P / F / I / W …), `min_percent_bp`, `grade_points_x100`, `is_passing`, `counts_in_gpa`, `counts_as_attempted`, `position`; PK `(grade_scheme_version_id, code)` | Percent → code → grade points |
+| `academic_rules_versions` | `code`, `version_no`, `gpa_method`, `repeat_policy` (best / latest / average), `probation_below_gpa_x100`, `max_course_attempts`, `progression_rules jsonb` (read whole), `status`, `approved_by` | CMS-SIS-04/05 |
+| `outcomes` | `program_version_id` or `course_version_id` (CHECK exactly one), `code`, `description`, `cognitive_level` | |
+| `outcome_mappings` | `course_outcome_id`, `program_outcome_id`; PK both | LMS-COURSE-01 |
+| `units` / `activities` | unit: `course_version_id`, `week_no`, `title`; activity: `unit_id`, `kind`, `title`, `position` | LMS-COURSE-01 |
+| `licenses` | `holder`, `terms`, `expires_on`, `restriction` (open / restricted) | LMS-COURSE-06 |
+| `content_assets` | `unit_id`, `kind` (text / video / audio / slides / ebook / simulation), `classification` (learning / assessment / restricted), `file_id` (loose), `mux_asset_id`, `license_id`, `language`, `has_captions`, `has_transcript` | Only `learning` assets may be embedded for retrieval (D17) |
+
+### 2.6 `admissions`: recruitment and applications
+
+| Table | Kind | Columns | Notes |
+|---|---|---|---|
+| `leads` | T | `campaign_source`, `assigned_membership_id` (loose), `status` (new / contacted / qualified / converted / lost / disputed), `dek_id` (a per-lead key in the key store), `given_name_enc`, `family_name_enc`, `email_enc`, `email_hmac`, `phone_enc`, `phone_hmac`, `converted_application_id`, `converted_at`, `pii_shredded_at` (also sets `email_hmac` and `phone_hmac` to NULL); indexes `(tenant_id, email_hmac)`, `(tenant_id, phone_hmac)` | **Tenant-owned contact data** (OPS-02, deliberate copy 3.2). Consent is a `privacy.consent_events` row with `subject_type = 'lead'` |
+| `lead_disputes` | T (HQ) | `lead_tenant_id`, `lead_id`, `other_tenant_id`, `other_lead_id`, `status` (open / decided), `decision`, `decided_by` | IDs only. Raised by `admissions.check_duplicate_lead(p_lead_id)`, a `SECURITY DEFINER` function that takes only the caller's own lead, compares blind indexes across tenants and returns only `{duplicate, dispute_id}` (2.19) |
+| `duplicate_checks` (AO) | T | `lead_id`, `checked_by`, `checked_at`, `result` (none / duplicate / refused_rate_limit), `dispute_id`; index `(tenant_id, checked_at)`, `(tenant_id, lead_id, checked_at)` | Written only by `check_duplicate_lead()`; used for its rate limit (20 per tenant per minute, 3 per lead per day) and as its audit trail |
+| `catalog_entries` | T | `program_version_id` (loose), `intake_id` (loose), `title_override`, `published_from`, `published_to`, `status` | CMS-ADM-01: what a franchise markets, with effective dates |
+| `applications` | H | `id` PK, `person_id` (loose), `intake_id` (loose), `handling_tenant_id` (loose; the franchise processing it now), `lead_tenant_id`, `lead_id` (plain reference), `application_number UNIQUE`, `policy_version_id`, `form_answers jsonb`, `status` (draft / submitted / under_review / waitlisted / offer_made / accepted / rejected / withdrawn), `submitted_at`, `row_version` | A global person is created when the application is submitted. RLS (2.19): self, `handling_tenant_id = ANY(...)`, or HQ scope. Self scope may insert and edit only a `draft`, and only `intake_id` and `form_answers`; submission goes through `admissions.submit_application()`. Only `app_api_hq` changes `handling_tenant_id`. Reassignment is a status-history event |
+| `application_documents` | H | `application_id` → applications, `file_id`, `kind` (transcript / id / english_test / other), `verified_by`, `verified_at` | Child policy: `application_id IN (SELECT id FROM admissions.applications)`, so the parent's RLS decides |
+| `eligibility_decisions` (AO) | H | `application_id`, `rule_version`, `outcome` (eligible / not_eligible / exception_requested / exception_approved), `decided_by_kind` (rule / person), `decided_by`, `reason`, `ai_summary_run_id` (plain reference) | AI may summarise but never decides (CMS-ADM-03, OPS-03) |
+| `offers` | H | `application_id`, `kind` (conditional / unconditional), `status` (issued / accepted / declined / expired / withdrawn), `expires_at`, `issued_by`, `accepted_at` | |
+| `offer_conditions` | H | `offer_id`, `code`, `description`, `status` (pending / met / waived / failed), `evidence_file_id`, `verified_by`, `met_at` | CMS-ADM-04; replaces v1 `conditions jsonb` |
+| `decision_appeals` | H | `application_id`, `grounds`, `status`, `decided_by`, `decided_at` | CMS-ADM-04 |
+| `credit_transfer_requests` | H | `application_id`, `source_institution`, `source_course_code`, `source_credits_x100`, `credit_type`, `mapped_course_id` (loose), `status`, `approved_by` | Once approved, `sis` records an `external_credits` row (CMS-ADM-06, HEF-02) |
+
+### 2.7 `sis`: academic structure and student records (HQ-owned)
+
+| Table | Kind | Columns | Notes |
+|---|---|---|---|
+| `academic_calendars` | G | `code UNIQUE`, `name`, `level` | One per program level or country |
+| `academic_sessions` | G | `calendar_id`, `parent_id` → academic_sessions, `session_type` → session_types (school_year / semester / term / module / grading_period / `ext:…`), `code`, `name`, `starts_on date`, `ends_on date`, `timezone` | Typed and nested (OneRoster `academicSession`). Keyed by UUID, never by name |
+| `session_types` | G | `code` PK, `label`, `source_standard` | Lookup |
+| `session_dates` | G | `session_id`, `kind` (registration_open / registration_close / add / drop / census / withdraw_with_w / last_withdrawal / grades_due / grade_release / conferral), `at timestamptz`; PK `(session_id, kind)` | CMS-SIS-03 deadlines. Census and withdrawal dates drive refunds and W grades |
+| `intakes` | G | `program_version_id` (loose), `session_id`, `application_deadline timestamptz`, `capacity` | |
+| `students` | S | `person_id` PK (this value is the `student_id` everywhere), `student_number UNIQUE`, `first_enrolled_at` | No status column: a student's state is derived from program enrollments (3.1) |
+| `student_tenant_links` | S, SD | `student_id` → students, `tenant_id` (loose), `reason` (delivering / successor / teach_out / exam_centre / support_centre), `valid_from`, `valid_to`, `source_type` (program_enrollment / transfer / teach_out_plan), `source_id`, `created_by`; PK `(student_id, tenant_id, valid_from)`; index `(tenant_id, student_id) INCLUDE (valid_from, valid_to)`; `EXCLUDE USING gist (student_id WITH =, tenant_id WITH =, reason WITH =, tstzrange(valid_from, valid_to) WITH &&)` | **The only source of franchise access to academic data** (D4). Written only by `sis.open_student_link()` and `sis.close_student_link()` (owner `fn_sis_links`, 2.19), which check `source_type` / `source_id` and write an audit event. App roles: `SELECT` only; its own RLS: `tenant_id = ANY(...)` or self |
+| `program_enrollments` | S | `student_id`, `program_version_id` (loose), `program_option_id` (loose), `intake_id` → intakes, `enrolled_via_tenant_id` (immutable), `application_id` (loose), `status` (active / completed / withdrawn / transferred_out / dismissed), `started_on date`, `completed_on date`, `row_version`; `UNIQUE (student_id, id)` | Keeps its curriculum version for life (CMS-SIS-02). Several active programs per student are allowed (DM-1) |
+| `program_enrollment_periods` | S | `student_id`, `program_enrollment_id` (composite FK), `state` (active / leave / suspended / probation), `valid_from`, `valid_to`, `reason`; exclusion on overlap per enrollment | Leave and suspension have dates that matter for fees and visas |
+| `course_offerings` | G | `course_version_id` (loose), `session_id`, `cell_code`, `delivery_mode` (ai_live / async / hybrid), `capacity`, `instructor_of_record_person_id` (loose) | Per cell (D23). A human is accountable even when the faculty is an AI agent |
+| `sections` | G | `course_offering_id`, `code`, `language`, `timezone`, `capacity`, `hosting_tenant_id` (loose; optional, for centre-hosted cohorts) | OneRoster `class`, LTI `context`, Ed-Fi `Section` |
+| `section_staff` | G | `section_id`, `person_id` (loose), `roster_role` (teacher / marker / moderator / proctor / administrator), `is_primary`, `is_instructor_of_record`, `valid_from`, `valid_to` | Roster roles, not permission roles (3.4). Permissions come from object-scoped `core.role_grants`. Holds person IDs only, never names (names stay in `person_pii` under its own RLS), so it stays `G`. Read by `app.scope_sections` (2.19) |
+| `course_enrollments` | S | `student_id`, `program_enrollment_id` (composite FK), `course_offering_id` → course_offerings, `delivering_tenant_id` (immutable), `attempt_no`, `grading_basis` → (loose to curriculum lookup), `repeat_code` (first / repeat / resit), `status` (enrolled / dropped / withdrawn / completed), `enrolled_at`, `override_by`, `override_reason`, `row_version`; `UNIQUE (student_id, id)`; `UNIQUE (program_enrollment_id, course_offering_id, attempt_no)`; partial `UNIQUE (student_id, course_offering_id) WHERE status = 'enrolled'` | The student's attempt at an offering. Grading basis is locked after the session's drop date. No duplicate active enrollment (OPS-06) |
+| `section_memberships` | S | `student_id`, `course_enrollment_id` (composite FK), `section_id` → sections, `valid_from`, `valid_to`; exclusion on overlap per course enrollment | A section change is not a new attempt |
+| `waitlist_entries` | S | `student_id`, `course_offering_id`, `section_id`, `requested_at`, `status` (waiting / offered / accepted / expired / withdrawn) | Position = order of `requested_at`, not stored. Self scope may insert (`status = 'waiting'`) and withdraw (2.19) |
+| `course_result_revisions` (AO) | S | `student_id`, `course_enrollment_id` (composite FK), `revision_no`, `grade_scheme_version_id` (loose), `percent_bp`, `grade_code`, `grade_points_x100`, `credits_attempted_x100`, `credits_earned_x100`, `quality_points_x100`, `credit_type`, `attempt_result` (pass / fail / withdrawn / incomplete / audit / exempt), `credit_basis` (regular / transfer / rpl / exemption), `repeat_code` (counted / replaced / not_counted), `incomplete_expires_on`, `lapse_grade_code`, `source` (computed / override / appeal), `reason`, `created_by`; `UNIQUE (course_enrollment_id, revision_no)` | **The source of transcripts, GPA and Open Badges `creditsEarned`** (CMS-SIS-04/06). A drop or withdrawal writes its result only through this path |
+| `course_result_inputs` (AO) | S | `result_revision_id`, `grade_revision_id` (loose), `student_id`; PK `(result_revision_id, grade_revision_id)` | Which released assessment grades it was computed from |
+| `course_result_releases` (AO) | S | `result_revision_id UNIQUE`, `student_id`, `released_by`, `released_at` | The official result is the latest released revision |
+| `academic_standings` (AO) | S | `student_id`, `program_enrollment_id`, `session_id`, `gpa_x100`, `cgpa_x100`, `credits_earned_x100`, `standing` (good / probation / suspended / dismissed), `academic_rules_version_id` (loose), `computed_at` | A point-in-time decision (3.3) |
+| `hold_types` | G | `code` PK, `label`, `blocks_registration`, `blocks_transcript`, `blocks_award`, `blocks_exam_entry`, `blocks_results_release` | Lookup |
+| `holds` | S | `student_id`, `hold_type` → hold_types, `source_module`, `source_ref_type`, `source_ref_id`, `placed_by`, `placed_at`, `released_at`, `released_by`, `release_reason` | Placed by any module through events. Never blocks access to earned records (FINF-07) |
+| `external_credits` | S | `student_id`, `program_enrollment_id`, `source_institution`, `source_course_code`, `source_course_title`, `credits_x100`, `credit_type`, `equivalent_course_id` (loose), `credit_basis` (transfer / rpl / exemption), `grade_code`, `approved_by`, `approved_at`, `credit_transfer_request_id` (loose) | Approved transfer credit is part of the academic record |
+| `requirement_exceptions` | S | `student_id`, `program_enrollment_id`, `requirement_id` (loose), `kind` (substitution / waiver), `substitute_course_id` (loose), `approved_by`, `reason` | |
+| `degree_audits` (AO) | S | `student_id`, `program_enrollment_id`, `rules_sha256`, `result jsonb` (read whole), `status` (met / not_met), `computed_at` | Input to award approval (CMS-AWARD-01) |
+| `transfers` | S | `student_id`, `from_tenant_id`, `to_tenant_id`, `effective_at`, `status` (requested / approved / completed / rejected), `approved_by`, `settlement_ref` (loose) | OPS-06: closes and opens `student_tenant_links`; **no academic row changes** |
+| `graduation_clearances` | S | `student_id`, `program_enrollment_id`, `requirement` (credits / finance / library / conduct), `status`, `checked_by`, `checked_at` | CMS-SIS-05 |
+
+### 2.8 `classroom`: delivery
+
+| Table | Kind | Columns | Notes |
+|---|---|---|---|
+| `sessions` | G | `section_id` (loose), `starts_at`, `ends_at`, `mode` (live / recorded), `livekit_room`, `agent_config_version_id` (loose) | LMS-CLASS-01 |
+| `recordings` | C | `session_id`, `section_id` (copied from the session at insert, never updated), `mux_asset_id`, `transcript_file_id`, `visibility` (enrolled / restricted), `release_status` (pending_consent / released / restricted) | LMS-CLASS-02. Released only after the service checks consent events for every participant (replaces v1 `consent_complete bool`). Section-scoped RLS (2.19): section staff always; section members only when `release_status = 'released'` |
+| `attendance` (AO) | S | `student_id`, `session_id`, `delivering_tenant_id` (immutable), `joined_at`, `left_at`, `source` (online / centre) | |
+| `progress` (Part: hash of `student_id`, 16) | S | `student_id`, `content_asset_id` (loose), `position_seconds`, `completed_at`, `updated_at`; PK `(student_id, content_asset_id)` | Latest position only; raw activity goes to the analytics store. Self scope may insert and update its own rows (2.19) |
+| `forums` | G | `section_id` (loose), `title`, `status` | |
+| `posts` | C | `forum_id`, `section_id` (copied from the forum at insert, never updated), `author_person_id` (loose), `body` (class=pii), `status` (visible / hidden / reported); index `(section_id, created_at, id)` | Classmates from several tenants share a section, so the wall is the **section**, not the tenant. Section-scoped RLS (2.19): members and staff of the section read; authors insert their own posts; section staff change `status`. Franchise staff outside the section see only posts by students in their `app.scope_students` |
+
+### 2.9 `assessment` and `assessment_secure`: exams and grading
+
+| Table | Kind | Columns | Notes |
+|---|---|---|---|
+| `assessment_groups` | G | `course_version_id` (loose), `name`, `weight_bp`, `drop_lowest` | Categories with weights and drop rules |
+| `assessments` | G | `assessment_group_id`, `kind` (quiz / exam / essay / project / viva / lab / portfolio), `weight_bp`, `high_stakes`, `delivery_kind` (internal / external_tool) | |
+| `blueprint_rows` | G | `assessment_id`, `outcome_id` (loose), `cognitive_level`, `item_count`, `marks_x100` | AI-ASSESS-01 coverage check; replaces v1 `blueprint jsonb` |
+| `rubrics` / `rubric_versions` / `rubric_criteria` | G | rubric: `course_version_id`; version: `rubric_id`, `version_no`, `status`; criterion: `rubric_version_id`, `code`, `description`, `outcome_id` (loose), `max_points_x100` | Immutable once approved |
+| `items` / `item_versions` | Gx | item: `course_version_id` (loose), `outcome_id` (loose); version: `item_id`, `version_no`, `item_type`, `body_file_id`, `difficulty`, `cognitive_level` | **Fully immutable.** Exposure is counted from `attempt_items` on the reader (3.1). No grant to `app_api`: authors use `app_api_hq`; students get the served items only through `assessment.serve_attempt_items()` (2.19). Item bodies live under the S3 prefix `assessment/items/`, which the tutor's IAM role is denied |
+| `item_release_states` (AO) | G | `item_version_id`, `state` (draft / approved / active / embargoed / retired), `embargo_until`, `set_by` | Current state = latest row |
+| `assessment_secure.item_keys` | Gx | `item_version_id` PK, `key_enc`, `dek_id` | Readable only by `app_ai_grader` and `app_scoring`; CI allowlist test for every other login role (D17, AI-TEACH-08) |
+| `assessment_deliveries` | G | `assessment_id`, `section_id` (loose), `rubric_version_id`, `grader_agent_config_version_id` (loose), `opens_at`, `closes_at`, `time_limit_seconds`, `max_attempts`, `frozen_at` | **The freeze gate** (§18) |
+| `delivery_items` | Gx | `delivery_id`, `item_version_id`, `variant_group`; PK `(delivery_id, item_version_id)` | The approved pool |
+| `exam_sittings` | G | `delivery_id`, `centre_tenant_id` (loose), `room_ref`, `starts_at` | Invigilators get object-scoped grants on a sitting (HEF-08) |
+| `exam_centre_authorizations` | T (centre) | `program_id` (loose), `valid_from`, `valid_to`, `approved_by` | HEF-08 |
+| `attempts` | S | `student_id`, `delivery_id`, `course_enrollment_id` (loose), `delivering_tenant_id` (immutable), `exam_sitting_id`, `attempt_no`, `started_at`, `deadline_at`, `accommodation_id` (loose, `sensitive`), `submitted_at`, `status` (in_progress / submitted / abandoned / voided); `UNIQUE (student_id, id)`; `UNIQUE (delivery_id, student_id, attempt_no)` | LMS-EXAM-01/02. Extra time is traceable to an approved accommodation or override. Created only by `assessment.start_attempt()` (2.19), which also writes `attempt_items`. Leaves `in_progress` only through `assessment.submit_attempt()` (→ `submitted`), the deadline job `assessment.close_expired_attempts()` (→ `abandoned`, 5 minutes after `deadline_at`) or an HQ void (→ `voided`). A non-final attempt blocks the drop of its answer partitions (02 D10) |
+| `attempt_items` (AO) | S | `attempt_id`, `position`, `student_id`, `item_version_id`, `variant_seed`; PK `(attempt_id, position)`; `UNIQUE (attempt_id, item_version_id)`; FK `(student_id, attempt_id)` → attempts | **The paper as served to this student**, written at start. Appeals can rebuild it |
+| `attempt_responses` (Part: `attempt_id` range, monthly; kept appeal window + 30 days, DM-7) | S | `attempt_id`, `item_version_id`, `student_id`, `response jsonb`, `content_sha256`, `saved_at`; PK `(attempt_id, item_version_id)`; FK `(attempt_id, item_version_id)` → attempt_items | Upsert skipped when `content_sha256` is unchanged; `fillfactor = 70`; aggressive autovacuum (5). Self scope writes only `response`, `content_sha256`, `saved_at`, while the attempt is open (2.19). Partition drop conditions in 02 D10 |
+| `autosave_history` (Part: `attempt_id` range, monthly, same bounds as `attempt_responses`; AO; kept appeal window + 30 days) | S | `attempt_id`, `id`, `item_version_id`, `student_id`, `response jsonb`, `saved_at`; PK `(attempt_id, id)` | Written on change, at most once a minute per item. Dropped together with the matching `attempt_responses` partition (02 D10) |
+| `submissions` (AO) | S | `student_id`, `attempt_id`, `submission_no`, `file_id` (loose), `package_sha256`, `submitted_at`, `idempotency_key`; `UNIQUE (attempt_id, idempotency_key)`; `UNIQUE (student_id, id)` | The frozen package of all answers. Inserted only by `assessment.submit_attempt()` (2.19), never directly by `app_api`; a submitted attempt without a package blocks the partition drop (02 D10) |
+| `deadline_overrides` (AO) | S | `student_id`, `attempt_id`, `new_deadline_at`, `reason_code` (accommodation / extension / mitigation / incident), `accommodation_id` (loose), `approved_by` | |
+| `exemptions` (AO) | S | `student_id`, `delivery_id`, `kind` (excused / exempt), `reason`, `approved_by` | |
+| `grading_evidence` (AO, permanent) | S | `student_id`, `attempt_id`, `agent_run_id` (plain reference), `agent_config_version_id` (loose), `provider`, `model_id`, `inference_profile`, `inference_geo`, `prompt_template_sha256`, `rubric_version_id`, `retrieval_refs_sha256`, `input_s3_key`, `input_sha256`, `output_s3_key`, `output_sha256`, `confidence_bp`; `UNIQUE (student_id, id)` | **Never dropped** (D17). Objects under S3 Object Lock. Inserted only by `app_ai_grader` |
+| `grade_revisions` (AO) | S | `student_id`, `attempt_id` (composite FK), `submission_id`, `revision_no`, `source` (deterministic / ai / human / moderation / appeal / lti), `score_x100`, `max_score_x100`, `confidence_bp`, `grading_evidence_id` (composite FK), `reviewer_person_id` (loose), `reason`, `supersedes_revision_no`; `UNIQUE (attempt_id, revision_no)`; `UNIQUE (student_id, id)` | AI-ASSESS-08. Inserted only by `app_scoring`; no `INSERT` policy for `app_api` (2.19) |
+| `grade_criterion_scores` (AO) | S | `grade_revision_id`, `rubric_criterion_id`, `student_id`, `points_x100`, `comment_file_id`; PK `(grade_revision_id, rubric_criterion_id)` | Narrow table, no surrogate id. Totals are checked against the revision |
+| `grade_releases` (AO) | S | `grade_revision_id UNIQUE`, `student_id`, `released_by`, `released_at` | LMS-EXAM-06. The **release gate trigger** (S21) refuses a release when: the source is `ai` on a high-stakes assessment; confidence is below threshold; a moderation case is open; or no passing `grader_calibrations` row exists for the grader version, course and language |
+| `current_grades` | S (projection) | `student_id`, `delivery_id`, `attempt_id`, `grade_revision_id`, `score_x100`, `released_at`; PK `(student_id, delivery_id)` | Gradebook read model, written in the same transaction as each release; rebuildable (3.2) |
+| `grader_calibrations` | G | `agent_config_version_id` (loose), `course_version_id` (loose), `language`, `sample_set_file_id`, `within_tolerance_bp`, `threshold_bp`, `passed bool GENERATED ALWAYS AS (within_tolerance_bp >= threshold_bp) STORED`, `subgroup_report_file_id`, `approved_by`, `approved_at`, `valid_until` | AI-ASSESS-06, NFR-08. In this module so the release gate stays in-module |
+| `moderation_cases` | S | `student_id`, `attempt_id`, `trigger` (high_stakes / low_confidence / anomaly / calibration / dispute), `status`, `assigned_to`, `resolved_revision_id` | AI-ASSESS-07 |
+| `appeals` | S | `student_id`, `attempt_id`, `grounds`, `status` (filed / in_review / upheld / rejected / withdrawn), `filed_at`, `reviewer_person_id`, `outcome_revision_id` | AI-ASSESS-09. Self scope may insert with `status = 'filed'`; only `app_api_hq` updates (2.19). An open appeal blocks the drop of its attempt's answer partition (02 D10) |
+| `mitigation_claims` | S | `student_id`, `attempt_id`, `kind`, `status`, `decided_by`, `appeal_id` | Incomplete grades and extensions |
+| `integrity_flags` | S | `student_id`, `attempt_id`, `kind`, `detail jsonb`, `status` (open / dismissed / referred) | A flag never changes a grade by itself (LMS-EXAM-05) |
+| `exam_incidents` | S | `student_id`, `attempt_id`, `exam_sitting_id`, `kind`, `evidence_file_id`, `recorded_by` | HEF-08 chain of custody |
+
+### 2.10 `ai`: agents, runs and retrieval
+
+| Table | Kind | Columns | Notes |
+|---|---|---|---|
+| `agent_configs` | G | `kind` (tutor / grader / adviser / lab / admissions_summary), `course_version_id` (loose), `name` | |
+| `agent_config_versions` | G | `agent_config_id`, `version_no`, `provider`, `model_id`, `prompt_template_file_id`, `prompt_template_sha256`, `status` (draft / evaluated / approved / retired), `approved_by`, `approved_at` | AI-TEACH-01 |
+| `agent_config_tools` | G | `agent_config_version_id`, `tool_code`, `requires_approval`; PK both | Replaces v1 `tool_allowlist jsonb` |
+| `agent_config_sources` | G | `agent_config_version_id`, `content_asset_id` (loose), `approved_by`; PK both | Replaces v1 `retrieval_scope jsonb` (TEN-03, OPS-07) |
+| `evaluations` | G | `agent_config_version_id`, `dataset_version`, `metrics jsonb`, `report_file_id`, `passed`, `approved_by` | §18 offline evaluation |
+| `kill_switches` | G | `scope_type` (global / agent / course / tenant), `scope_id`, `agent_config_id`, `active`, `reason`, `set_by`, `set_at`, `cleared_at` | SEC-10; cached in the gateway with outbox invalidation |
+| `conversations` | M | `student_id` (NULL for staff conversations), `tenant_id` (delivering at start, immutable), `course_offering_id` (loose), `agent_config_version_id`, `reset_at` | AI-TEACH-06, TEN-03. DM-6 policy (2.19): a row with a `student_id` is visible only through `app.scope_students`, never through `tenant_id` |
+| `agent_runs` (Part: `id`, monthly; AO) | M | `tenant_id`, `student_id` (NULL for non-student runs), `conversation_id`, `agent_config_version_id`, `purpose`, `provider`, `model_id`, `inference_profile`, `inference_geo`, `input_s3_key`, `input_sha256`, `input_bytes`, `output_s3_key`, `output_sha256`, `output_bytes`, `input_tokens`, `output_tokens`, `latency_ms`, `confidence_bp`, `escalated`, `correlation_id`; `CHECK (purpose NOT IN ('tutoring','grading','advising') OR student_id IS NOT NULL)` | Metadata only; **a run about a student must set `student_id`**; **no `core.files` rows** (D11). 13 months hot. DM-6 policy (2.19): `(student_id IS NULL AND tenant_id = ANY(...)) OR student_id IN (SELECT student_id FROM app.scope_students)`. Payloads are encrypted per tenant, not per person; erasure deletes them through a DSR task (D14) |
+| `agent_run_citations` (Part: `agent_run_id`, monthly; AO) | M | `agent_run_id`, `rank`, `content_chunk_id`, `tenant_id`, `student_id` (copied from the run); PK `(agent_run_id, rank)` | Drops with its run. Same DM-6 policy as `agent_runs` |
+| `tool_calls` (Part: `agent_run_id`, monthly; AO) | M | `agent_run_id`, `call_no`, `tenant_id`, `student_id` (copied from the run), `tool_code`, `args_sha256`, `decision` (allowed / denied / needs_approval), `approved_by`; PK `(agent_run_id, call_no)` | SEC-10 tool decisions. Same DM-6 policy as `agent_runs` |
+| `escalations` | S | `agent_run_id` (plain reference), `student_id`, `reason` (unsafe / uncertain / out_of_scope / disputed), `assigned_to`, `status` | AI-TEACH-07; outlives the run |
+| `content_chunks` | T | `visibility` (tenant / all_tenants), `content_asset_id` (loose), `course_version_id` (loose), `chunk_no`, `chunk_text`, `language`, `embedding_model`, `embedding vector(n)`; `UNIQUE (tenant_id, content_asset_id, chunk_no, embedding_model)` | HQ content uses the HQ tenant with `all_tenants`. `CHECK (visibility = 'tenant' OR tenant_id = app.hq_tenant_id())`, so only HQ rows can be shared. Reads (`app_ai_tutor`, `app_api`): `FOR SELECT` with `tenant_id = ANY(...) OR visibility = 'all_tenants'`. **Writes only by `app_ai_ingest`**, with `WITH CHECK (tenant_id = ANY(...))`; no other role has a write grant (2.19). Exact search per course is benchmarked against HNSW (5) |
+| `learner_memory` | S | `student_id`, `course_offering_id` (loose), `dek_id`, `summary_enc`, `reset_at`; `UNIQUE (student_id, course_offering_id)` | AI-TEACH-06 |
+
+### 2.11 `finance`: fees, invoices, payments, ledger and settlements
+
+Rules are in 02 D6. The ledger records **posted** money only.
+
+| Table | Kind | Columns | Notes |
+|---|---|---|---|
+| `exchange_rates` (AO) | R | `base_currency`, `quote_currency`, `rate numeric(20,10)`, `source`, `as_of`, `rounding_rule` | FINF-03. Fetched by the control plane's rates job; written in the cell only by `app_refdata_sync` (02 D2) |
+| `tax_codes` / `tax_rate_versions` | R | code: `jurisdiction` (country or subdivision), `code`, `description`; version: `tax_code_id`, `rate_bp`, `valid_from date`, `valid_to date` | Tax re-derivable and auditable |
+| `fee_schedules` / `fee_schedule_versions` | T | schedule: `program_id` (loose); `tenant_id` = HQ for the default, the franchise for local tuition; version: `fee_schedule_id`, `version_no`, `effective_from date`, `status`, `approved_by` | FINF-01, DM-2 |
+| `fee_items` | T | `fee_schedule_version_id`, `kind` (tuition / application / royalty / marketing / service / initial / renewal / per_student), `amount_minor`, `currency`, `tax_code_id` (global table, same schema), `intake_id` (loose; fees by cohort) | **The only source of a price** (CMS-FIN-01) |
+| `installment_plans` / `installment_plan_lines` | T | plan: `fee_schedule_version_id`, `name`; line: `plan_id`, `line_no`, `due_offset_days` or `due_on date`, `share_bp` | Replaces v1 `installments int` |
+| `student_awards` | T | `student_id` (loose), `fee_schedule_version_id`, `kind` (scholarship / waiver / discount), `amount_minor`, `currency`, `percent_bp`, `approved_by`; `CHECK ((amount_minor IS NOT NULL AND currency IS NOT NULL) <> (percent_bp IS NOT NULL))` | CMS-FIN-01 |
+| `document_series` | T | `series_code` (invoice / credit_note / jurisdiction-specific), `period_year`, `next_value`; PK `(tenant_id, series_code, period_year)` | Gap-free numbers at issue (D13) |
+| `invoices` | T | `series_code`, `invoice_number` (NULL while draft), `bill_to_kind` (student / tenant), `bill_to_person_id` (loose), `bill_to_tenant_id` (loose), `currency`, `status` (draft / issued), `issued_at`, `due_on date`, `installment_plan_id`; `CHECK (status = 'draft' OR invoice_number IS NOT NULL)`; `UNIQUE (tenant_id, series_code, invoice_number)` | **No void, no stored total, no stored "paid" status.** Paid state comes from allocations and credit notes. A trigger refuses any change to an issued invoice or its lines |
+| `invoice_bill_to` | T | `invoice_id` (PK with tenant), `finance_dek_id`, `legal_name_enc`, `address_enc`, `tax_id_enc`, `jurisdiction_fields jsonb` | **Legal-retention copy** as issued (3.2), encrypted with the tenant's finance key, not the person key, so erasure does not remove it |
+| `invoice_lines` | T | `invoice_id`, `line_no`, `fee_item_id`, `description`, `quantity`, `unit_amount_minor`, `amount_minor`; PK `(tenant_id, invoice_id, line_no)` | Price snapshot (3.2) |
+| `invoice_line_taxes` | T | `invoice_id`, `line_no`, `tax_rate_version_id`, `base_minor`, `tax_minor`; PK `(tenant_id, invoice_id, line_no, tax_rate_version_id)` | FINF-03 |
+| `credit_notes` / `credit_note_lines` / `credit_note_line_taxes` | T | note: `invoice_id`, `series_code`, `credit_note_number`, `reason`, `status` (draft / issued), `issued_at`, `approved_by`; lines like invoice lines | Corrections to issued invoices (FINF-05 "credits") |
+| `provider_accounts` | T | `provider`, `account_ref`, `status`, `config_secret_ref`; `UNIQUE (provider, account_ref)` | FMS-07 payment configuration. The global unique key (an allowed exception to "indexes lead with `tenant_id`") lets `finance.lookup_provider_account()` find the one account, and so the one tenant, that a webhook names (2.19) |
+| `provider_events` | T | `provider_account_id`, `provider_event_id`, `event_type`, `payload_s3_key`, `payload_sha256`, `received_at`, `processed_at`, `result`; `UNIQUE (tenant_id, provider_account_id, provider_event_id)` | One row per **verified** webhook; a repeat posts nothing (FINF-04). There is no `signature_verified` column: an event whose signature fails is rejected before insert and never stored. `tenant_id` is the tenant of the provider account matched by the signature, never a value from the URL (02 D6) |
+| `payments` | T | `provider_account_id`, `provider_payment_ref`, `payer_person_id` (loose), `amount_minor`, `currency`, `status` (pending / succeeded / failed), `received_at`, `succeeded_at`, `journal_entry_id`; `UNIQUE (tenant_id, provider_account_id, provider_payment_ref)` | Posted to the ledger only on success |
+| `payment_allocations` (AO) | T | `payment_id`, `invoice_id`, `amount_minor`, `allocated_at`, `reverses_allocation_id`, `journal_entry_id` | One payment over several invoices; unallocated cash sits in the student's credit account |
+| `refunds` | T | `payment_id`, `amount_minor`, `currency`, `reason`, `requested_by`, `approved_by`, `status` (requested / approved / sent / succeeded / failed / rejected), `provider_refund_ref`, `journal_entry_id`; `CHECK (status IN ('requested','rejected') OR (approved_by IS NOT NULL AND approved_by <> requested_by))` | CMS-FIN-03 dual control (the check fails when `approved_by` is NULL on an approved refund); a refund also creates a negative royalty settlement line (FINF-04) |
+| `disputes` | T | `payment_id`, `provider_dispute_ref`, `amount_minor`, `reason_code`, `status` (open / won / lost / accepted), `opened_at`, `closed_at` | Chargebacks (FINF-04) |
+| `ledger_accounts` | T | `code`, `name`, `type` (asset / liability / income / expense / equity), `currency`, `holder_type` (none / student / tenant / provider), `holder_id`, `normal_side` (debit / credit), `enforce_balance`, `status`; `UNIQUE (tenant_id, id, currency)`; `UNIQUE (tenant_id, code, currency)` | One currency per account. Per-student receivable and credit accounts; FX clearing, deferred revenue and provider clearing accounts per currency |
+| `account_balances` | T | `account_id`, `currency`, `posted_minor`, `version bigint`, `updated_at`; PK `(tenant_id, account_id)` | Only for `enforce_balance` accounts; the one mutable ledger table (3.2) |
+| `accounting_periods` | T | `period_start date`, `period_end date`, `status` (open / closing / closed), `closed_by`, `closed_at`; exclusion on overlap | Posting into a closed period is refused |
+| `account_balance_snapshots` (AO) | T | `account_id`, `period_id`, `currency`, `closing_minor`, `computed_at`; PK `(tenant_id, account_id, period_id)` | Written at period close |
+| `journal_entries` (AO) | T | `effective_on date`, `recorded_at`, `period_id`, `kind` (invoice / payment / allocation / refund / dispute / credit_note / revenue_recognition / settlement / fx / payout / adjustment / reversal), `description`, `source_module`, `source_type`, `source_id`, `idempotency_key`, `request_hash`, `reverses_entry_id`, `settlement_id`, `created_xid xid8`, `posted_by`; `UNIQUE (tenant_id, idempotency_key)` | Sealed at commit (D6) |
+| `journal_lines` (AO) | T | `entry_id`, `line_no`, `account_id`, `currency`, `amount_minor` (+ debit / − credit), `account_version`, `memo_code`; PK `(tenant_id, entry_id, line_no)`; FK `(tenant_id, account_id, currency)` → ledger_accounts `(tenant_id, id, currency)`; index `(tenant_id, account_id, entry_id)` | Per-currency balance trigger; never partitioned |
+| `fx_conversions` (AO) | T | `entry_id`, `exchange_rate_id` → exchange_rates, `from_currency`, `to_currency`, `from_amount_minor`, `to_amount_minor`, `rate numeric(20,10)`, `rounding_mode`, `residual_minor` | The FX legs of an entry |
+| `revenue_schedules` | T | `invoice_id`, `line_no` (composite FK to the invoice line), `session_id` (loose), `starts_on date`, `ends_on date`, `total_minor`, `currency`, `method` (straight_line) | Deferred tuition revenue |
+| `revenue_schedule_lines` (AO) | T | `schedule_id`, `period_start date`, `amount_minor`, `journal_entry_id`; PK `(tenant_id, schedule_id, period_start)` | Recognition postings |
+| `royalty_rules` | T | `agreement_version_id` (loose), `basis` (net_receipts / recognised_revenue / per_student / fixed) `NOT NULL DEFAULT 'net_receipts'`, `rate_bp`, `amount_minor`, `currency`, `effective_from date` | FINF-02. **Default basis decided 2026-12-17:** net cash received = tuition collected minus refunds and lost chargebacks, taxes collected excluded (02 D6). An agreement version may set another basis |
+| `settlements` | T | `royalty_rule_id`, `period_start date`, `period_end date`, `settlement_currency`, `formula_snapshot jsonb` (frozen rule parameters), `calc_sha256`, `status` (draft / approved / posted / disputed) | Reproducible to currency precision (FINF-02/03) |
+| `settlement_lines` | T | `settlement_id`, `line_no`, `source_type` (payment / refund / dispute), `source_id`, `gross_minor` (cash received, including any tax collected), `tax_minor` (tax collected inside `gross_minor`; not revenue), `refund_minor` (tuition part of refunds paid), `chargeback_minor` (disputes with `status = 'lost'` only), `eligible_base_minor`, `currency`, `exchange_rate_id`, `converted_minor`, `rounding_mode`; PK `(tenant_id, settlement_id, line_no)`; `CHECK (eligible_base_minor = gross_minor - tax_minor - refund_minor - chargeback_minor)` | For `basis = 'net_receipts'`: base = cash collected **before taxes** − refunds − lost chargebacks. SRS example (no tax): 1,000 collected − 100 refunded = 900 × 10% = 90. With 10% VAT inside 1,100 collected: 1,100 − 100 tax = 1,000 base. A dispute lost in a later period is a negative line in that period |
+| `settlement_approvals` (AO) | T | `settlement_id`, `step` (first / second), `approved_by NOT NULL`, `approved_at NOT NULL`; `UNIQUE (tenant_id, settlement_id, step)`; trigger: the two approvers differ from each other and from the preparer; a settlement moves to `approved` only when both rows exist | Dual approval as facts |
+| `payout_accounts` / `payout_account_versions` (AO) | T | account: `status`; version: `payout_account_id`, `details_enc`, `dek_id`, `requested_by`, `approved_by`, `second_approver_id`, `status` (requested / approved / rejected / superseded); `CHECK (status IN ('requested','rejected') OR (approved_by IS NOT NULL AND second_approver_id IS NOT NULL AND approved_by <> requested_by AND second_approver_id <> requested_by AND second_approver_id <> approved_by))` | FINF-05: every change keeps its approval evidence |
+| `payouts` | T | `payout_account_version_id`, `settlement_id`, `amount_minor`, `currency`, `status`, `provider_payout_ref`, `journal_entry_id` | |
+| `provider_statements` / `statement_lines` | T | statement: `provider_account_id`, `statement_ref`, `period_start`, `period_end`, `currency`, `opening_minor`, `closing_minor`, `file_id`; line: `statement_id`, `line_no`, `kind` (charge / refund / fee / payout / dispute / adjustment), `provider_ref`, `amount_minor`, `currency`, `booked_on` | Imported provider reports |
+| `reconciliation_matches` | T | `statement_id`, `line_no`, `matched_type` (payment / refund / dispute / payout / journal_entry), `matched_id`, `matched_by` (rule / person), `status` | FINF-05 |
+| `reconciliation_runs` | T | `provider_account_id`, `currency`, `run_at`, `unmatched_count`, `clearing_balance_minor`, `status` | Alert when a provider clearing account does not net to zero after a payout |
+
+### 2.12 `credentials`: achievements, awards and issued credentials
+
+| Table | Kind | Columns | Notes |
+|---|---|---|---|
+| `achievements` | R | `achievement_type` (Course / BachelorDegree / MasterDegree / Certificate / MicroCredential / `ext:…`), `title`, `version`, `credits_available_x100`, `credit_type`, `criteria`, `field_of_study`, `source_type` (program_version / course_version), `source_id` (loose), `result_description jsonb`, `status` | Open Badges 3.0 `Achievement` |
+| `awards` | S | `student_id`, `program_enrollment_id` (loose), `achievement_id`, `qualification_title`, `classification`, `final_gpa_x100`, `delivering_tenant_id` (immutable), `delivery_location_country`, `conferred_on date`, `status` (proposed / approved / conferred / rescinded); `UNIQUE (student_id, id)` | The conferral fact (CMS-AWARD-01, HEF-04, HEF-10) |
+| `award_approvals` (AO) | S | `award_id`, `student_id`, `step` (registrar / academic_board), `decision` (approve / reject), `decided_by`, `decided_at`, `minutes_file_id` | A trigger needs both steps by **different** people before `conferred` |
+| `issued_credentials` | S | `student_id`, `award_id` (required for degree and certificate), `achievement_id`, `kind` (transcript / degree / certificate / badge / clr), `format` (pdf / vc), `signed_file_id` (loose), `issuer_key_id`, `status_list_index`, `verification_code UNIQUE`, `issued_at`; partial `UNIQUE (award_id, kind)` for active credentials | Transcripts are generated from course results, standings and awards |
+| `credential_status_events` (AO) | S | `issued_credential_id`, `student_id`, `action` (revoked / suspended / reinstated), `reason`, `decided_by` | Status is derived from these events (CMS-AWARD-03) |
+
+### 2.13 `compliance`
+
+| Table | Kind | Columns | Notes |
+|---|---|---|---|
+| `country_policies` | R | `country_code`, `version_no`, `residency_rule`, `ai_rules jsonb`, `guardian_consent_age`, `launch_status` (blocked / approved), `effective_from date` | REG-01, TEN-06 |
+| `program_authorizations` | R | `program_version_id` (loose), `country_code`, `delivery_mode`, `awarding_body`, `qualification_level`, `accreditation_scope`, `assessment_rules`, `recognition_notes`, `valid_from`, `valid_to` | **Legal authorization** (REG-02, HEF-01) |
+| `program_authorization_locations` | R | `program_authorization_id`, `location_type`, `location_ref` | Permitted locations |
+| `academic_partnerships` | R | `kind` (validation / articulation / joint), `partner`, `program_id` (loose), `valid_from`, `valid_to`, `file_id` | HEF-03, separate from franchise contracts |
+| `audits` / `findings` / `corrective_actions` | T | audit: `kind` (remote / on_site), `scheduled_on date`; finding: `audit_id`, `severity`, `description`; action: `finding_id`, `due_on date`, `status` | REG-05, OPS-11 |
+| `teach_out_plans` | T | `version_no`, `successor_tenant_id` (loose), `plan_file_id`, `funded`, `status` (draft / approved / active / closed), `approved_by`; `CHECK (status IN ('draft','closed') OR approved_by IS NOT NULL)` | REG-06, HEF-12; creates `teach_out` student links |
+
+### 2.14 `services` and `sensitive`
+
+| Table | Kind | Columns | Notes |
+|---|---|---|---|
+| `services.tickets` | T | `person_id` (loose), `kind` → ticket_kinds, `priority`, `status`, `sla_due_at`, `assigned_to` | Safeguarding details live in `sensitive` |
+| `sensitive.case_notes` | T | `ticket_id` (loose), `subject_person_id` (loose), `author_person_id`, `dek_id`, `body_enc` | Owned by `services`. Policy: `EXISTS` an active `case_access` row for the current person |
+| `sensitive.case_access` | T | `case_ticket_id`, `person_id`, `granted_by`, `valid_from`, `valid_to` | Assignment-based access (CMS-SVC-02, OPS-09) |
+| `sensitive.accommodations` | S | `student_id`, `kind`, `extra_time_bp`, `dek_id`, `details_enc`, `approved_by`, `valid_from`, `valid_to` | Owned by `sis`. Feeds `attempts.deadline_at` (LMS-EXAM-01, NFR-06) |
+| `sensitive.identity_verifications` | S | `student_id`, `attempt_id` (loose), `method`, `result`, `dek_id`, `evidence_enc`, `consent_event_id` (loose) | Owned by `assessment`. Biometric data separately encrypted (§16, LMS-EXAM-04) |
+
+### 2.15 `notifications`
+
+| Table | Kind | Columns | Notes |
+|---|---|---|---|
+| `templates` / `template_versions` | G | template: `code UNIQUE`, `channel`; version: `template_id`, `version_no`, `locale`, `body_file_id`, `status` | |
+| `preferences` | Pn | `person_id` (loose), `channel` (email / in_app / sms), `topic`, `enabled`; PK `(person_id, channel, topic)` | Self-scoped |
+| `deliveries` (Part: `id`, monthly) | T | `person_id` (loose), `template_version_id`, `channel`, `status`, `provider_ref`, `attempts`, `last_error_code` | No message body with personal data is stored; it is rendered at send time |
+| `delivery_keys` | T | `idempotency_key`, `delivery_id`; PK `(tenant_id, idempotency_key)` | Not partitioned, so dedupe holds across month boundaries (CMS-AWARD-05); purged after 30 days |
+
+### 2.16 `integrations`: LTI and OneRoster
+
+| Table | Kind | Columns | Notes |
+|---|---|---|---|
+| `lti_registrations` | G | `direction` (platform / tool), `issuer`, `client_id`, `auth_login_url`, `token_url`, `jwks_url`, `status` | LTI 1.3 |
+| `lti_deployments` | T | `registration_id`, `deployment_id`, `status` | Per tenant |
+| `lti_contexts` | G | `registration_id`, `context_id`, `section_id` (loose) | LTI context = our section |
+| `lti_resource_links` | G | `context_id`, `resource_link_id`, `title` | |
+| `lti_line_items` | G | `context_id`, `assessment_delivery_id` (loose; a delivery with `delivery_kind = 'external_tool'`), `resource_id`, `tag`, `label`, `score_maximum_x100`, `grades_released` | LTI AGS |
+| `lti_score_receipts` (AO) | S | `line_item_id`, `student_id`, `score_given_x100`, `score_maximum_x100`, `activity_progress`, `grading_progress`, `tool_timestamp`, `mapped_grade_revision_id` (loose) | An external score becomes a `grade_revisions` row with `source = 'lti'` |
+| `roster_changes` (AO) | G | `entity_type`, `entity_id`, `change` (upsert / tobedeleted), `changed_at`, `outbox_event_id` | OneRoster delta feed, derived from outbox events (3.2) |
+
+### 2.17 `audit`: security audit log
+
+| Table | Kind | Columns | Notes |
+|---|---|---|---|
+| `events` (Part: `id`, monthly; AO) | T (stream = tenant) | `tenant_id`, `id`, `writer_xid xid8 DEFAULT pg_current_xact_id()`, `occurred_at`, `recorded_at`, `schema_version`, `category` (authentication / authorization / account_change / api_activity / data_access / admin / ai_decision / finance / academic), `action`, `outcome` (success / failure / denied), `reason_code`, `severity`, `actor_type` (person / service / agent / system), `actor_id`, `actor_session_id`, `auth_method`, `mfa_level`, `role_grant_id`, `on_behalf_of_actor_id`, `agent_config_version_id`, `agent_run_id`, `target_type`, `target_id`, `target_tenant_id`, `acting_scope_tenant_id`, `request_id`, `correlation_id`, `route`, `context_key_id`, `src_ip_enc`, `user_agent_enc`, `subject_person_id`, `details_dek_id`, `details bytea` (RFC 8785 canonical JSON, or ciphertext); PK `(tenant_id, id)`; index `(writer_xid)` | D12. One `audit` schema per database cluster; a stream is one tenant in this cluster. App roles have column-level `INSERT` only, **excluding** `id`, `writer_xid` and `recorded_at`, so their defaults always apply; a `BEFORE INSERT` trigger also refuses a forged `writer_xid` or an `id` whose time is more than 5 s from now, and plain `details` whose `(action, schema_version)` is not in `detail_schemas` (2.19). Students insert under the HQ stream with `actor_id = app.person_id()` (2.19). Reading is through `app_audit_reader` |
+| `chain_entries` (Part: `event_id`, monthly; AO) | T | `tenant_id`, `event_id`, `seq bigint`, `event_hash bytea`, `seal_no`; PK `(tenant_id, event_id)`; index `(tenant_id, seq)` | Written only by `app_audit_sealer`. Sequence continuity is checked by the verifier |
+| `seals` (AO) | T | `tenant_id`, `cluster_code`, `seal_no`, `first_seq`, `last_seq`, `event_count`, `xid_from`, `xid_to`, `merkle_root`, `prev_seal_hash`, `seal_hash`, `signature`, `kms_key_id`, `period_start`, `period_end`, `sealed_at`; PK `(tenant_id, seal_no)` | Empty seals (`event_count = 0`) at least hourly |
+| `anchors` (AO) | G | `anchor_no` PK, `cluster_code`, `covers_until`, `manifest_sha256`, `s3_key`, `s3_version_id`, `signature`, `kms_key_id`, `written_at` | Hourly per cluster, S3 Object Lock compliance mode; the S3 key includes `cluster_code` |
+| `verifications` (AO) | G | `started_at`, `finished_at`, `scope`, `result` (pass / fail), `first_failure`, `details jsonb` | SEC-07 alert source |
+| `sealer_state` | T | `tenant_id` PK, `last_xid`, `last_seq`, `last_seal_no`, `last_seal_hash` | Updated only by the sealer of this cluster |
+| `detail_schemas` | G | `action`, `schema_version`, `json_schema jsonb`, `allowed_keys text[]`, `approved_by`, `approved_at`; PK `(action, schema_version)` | The allowlist for plain `details`: every allowed key holds an ID, a code or a value classified `public` / `internal`. Changed only by migration after review. The sealer re-validates every plain `details` against it and alerts on a violation (D12) |
+
+### 2.18 Tables every module has
+
+| Table | Columns | Notes |
+|---|---|---|
+| `<module>.outbox` (Part: `id`, daily; AO) | `tenant_id`, `id`, `writer_xid xid8 DEFAULT pg_current_xact_id()`, `actor_type`, `actor_id`, `event_type`, `schema_version`, `aggregate_type`, `aggregate_id`, `payload jsonb` (IDs and codes only), `correlation_id`; PK `(tenant_id, id)`; index `(writer_xid, id)` | Commit-order-safe relay (D13). A CI check rejects payload fields classified as personal data. Column-level `INSERT` grants exclude `id` and `writer_xid` (D12 rule). Self-scope rows use the HQ tenant with `actor_id = app.person_id()` (2.19). App roles cannot `SELECT` it; only `app_outbox_relay` reads |
+| `<module>.outbox_relay_state` | `relay_name` PK, `last_xid xid8`, `last_id uuid`, `updated_at` | The relay cursor; partition drops check it |
+| `<module>.idempotency_keys` | `tenant_id`, `principal_id`, `key`, `route`, `request_hash bytea`, `status_code smallint`, `resource_type`, `resource_id`, `created_at`, `expires_at`; PK `(tenant_id, principal_id, key)`; index `(expires_at)` | No response body. Purged in batches after expiry. Self-scope rows: `tenant_id = app.hq_tenant_id()` and `principal_id = app.person_id()` (2.19) |
+| `<module>.status_history` (AO) | the module's scope columns (`tenant_id` or `student_id`), `entity_type`, `entity_id`, `from_status`, `to_status`, `effective_at`, `reason_code`, `reason`, `actor_type`, `actor_id`, `correlation_id`; index `(entity_type, entity_id, effective_at)` | Business timelines and effective dates (D8) |
+
+The `app` schema holds only functions and views: the context functions (`tenant_ids()`, `person_id()`, `scope_all()`, `hq_tenant_id()`), `uuidv7()` (wrapper or shim, 02 D1), `uuidv7_floor(ts)`, `uuidv7_time(id)`, and the `scope_students` and `scope_sections` views (02 D3, D4; 2.19). It has no tables.
+
+### 2.19 Policies and write paths (DDL)
+
+The rules are in 02 D3, D4, D12, D16 and D17. This section gives the DDL for every policy or write path that differs from the 02 D3 template. Role names are those of 02 D17. `me` in a comment means `(SELECT app.person_id())`; every policy uses the wrapped form, as in the template.
+
+#### 2.19.1 Shared scope views
+
+```sql
+-- Students in scope (02 D4): unchanged.
+-- Sections in scope: sections I study in or staff now. Used by kind C tables.
+CREATE VIEW app.scope_sections WITH (security_invoker = true) AS
+  SELECT m.section_id FROM sis.section_memberships m
+  WHERE  m.student_id = (SELECT app.person_id())
+    AND  m.valid_from <= now() AND (m.valid_to IS NULL OR m.valid_to > now())
+  UNION ALL
+  SELECT s.section_id FROM sis.section_staff s
+  WHERE  s.person_id = (SELECT app.person_id())
+    AND  s.valid_from <= now() AND (s.valid_to IS NULL OR s.valid_to > now());
+-- Indexes: section_memberships (student_id, section_id) INCLUDE (valid_from, valid_to);
+--          section_staff (person_id, section_id) INCLUDE (valid_from, valid_to).
+```
+
+#### 2.19.2 Retrieval chunks: shared reads, protected writes
+
+```sql
+ALTER TABLE ai.content_chunks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ai.content_chunks FORCE ROW LEVEL SECURITY;
+-- Only the HQ tenant can share a chunk with every tenant.
+ALTER TABLE ai.content_chunks ADD CONSTRAINT shared_only_by_hq
+  CHECK (visibility = 'tenant' OR tenant_id = app.hq_tenant_id());
+
+-- Reads: own tenants' chunks plus HQ's shared chunks. The OR branch exists ONLY here.
+CREATE POLICY chunks_read ON ai.content_chunks FOR SELECT TO app_api, app_ai_tutor
+  USING (tenant_id = ANY ((SELECT app.tenant_ids())) OR visibility = 'all_tenants');
+
+-- Writes: only the ingestion role, only inside its tenant scope.
+CREATE POLICY ingest_select ON ai.content_chunks FOR SELECT TO app_ai_ingest
+  USING      (tenant_id = ANY ((SELECT app.tenant_ids())));
+CREATE POLICY ingest_insert ON ai.content_chunks FOR INSERT TO app_ai_ingest
+  WITH CHECK (tenant_id = ANY ((SELECT app.tenant_ids())));
+CREATE POLICY ingest_update ON ai.content_chunks FOR UPDATE TO app_ai_ingest
+  USING      (tenant_id = ANY ((SELECT app.tenant_ids())))
+  WITH CHECK (tenant_id = ANY ((SELECT app.tenant_ids())));
+CREATE POLICY ingest_delete ON ai.content_chunks FOR DELETE TO app_ai_ingest
+  USING      (tenant_id = ANY ((SELECT app.tenant_ids())));
+
+GRANT SELECT ON ai.content_chunks TO app_api, app_ai_tutor;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ai.content_chunks TO app_ai_ingest;
+```
+
+An `all_tenants` chunk can therefore be written only by `app_ai_ingest` running with the HQ tenant in its scope, and only from content assets classified `learning` (02 D17).
+
+#### 2.19.3 Scope-defining tables and other function-only write paths
+
+App roles have `SELECT` only on `sis.student_tenant_links`, `core.person_tenant_links`, `core.tenant_parents`, `core.tenant_closure` and `core.tenants`, and no `INSERT` on `core.memberships`. Every write goes through one of these functions. Each follows the 02 D3 `SECURITY DEFINER` rules: a `NOLOGIN` owner, `SET search_path = pg_catalog, pg_temp`, `REVOKE EXECUTE … FROM PUBLIC`, scope read from the `app` context functions, and an audit event per write.
+
+| Function | Owner (`NOLOGIN`) | `EXECUTE` granted to | Writes | What it checks |
+|---|---|---|---|---|
+| `core.create_tenant(p_type, p_parent_id, p_name, p_source_type, p_source_id, …)` | `fn_core_tenancy` | `app_api_hq` (all types it may create); `app_api` (only `centre`, and only with a source) | `tenants`, `tenant_parents`, `tenant_closure`, outbox | Tree advisory lock; `p_parent_id = ANY(app.tenant_ids())` or `app.scope_all()`; allowed parent type. `region` / `country`: `app.scope_all()` required, no source. `franchise` / `master_franchise`: `franchise.applications` row `p_source_id` with `status = 'approved'`, `proposed_type = p_type`, `proposed_parent_tenant_id = p_parent_id`. `centre`: `franchise.centre_requests` row `p_source_id` with `status = 'approved'` and `tenant_id = p_parent_id`. `UNIQUE (source_type, source_id)` refuses a second tenant from one source; returns the new id |
+| `core.reparent_tenant(p_tenant_id, p_new_parent_id, p_valid_from)` | `fn_core_tenancy` | `app_api_hq` | `tenant_parents`, `tenant_closure` | Tree advisory lock; `app.scope_all()`; no cycle; allowed parent type |
+| `core.set_tenant_status(p_tenant_id, p_status, p_reason)` | `fn_core_tenancy` | `app_api_hq` | `tenants.status`, status history | Allowed transition (FMS-08) |
+| `core.invite_member(p_tenant_id, p_kind, p_title, p_email_hmac)` | `fn_core_memberships` | `app_api`, `app_api_hq` | `invitations` | `p_tenant_id = ANY(app.tenant_ids())` or `app.scope_all()` (the target is a parameter, the scope is not); expiry fixed at 7 days; returns the token once and stores only its hash |
+| `core.accept_invitation(p_token)` | `fn_core_memberships` | `app_api` | `invitations`, `memberships`, then `core.apply_person_link()` | Runs in the **invitee's own session**: `sha256(p_token)` matches a `pending`, unexpired invitation; its `email_hmac` equals the `person_pii.email_hmac` of `app.person_id()`; sets `accepted_at` and `accepted_person_id = app.person_id()`; creates the membership with `origin = 'invitation'` |
+| `core.create_staff_person(p_tenant_id, p_kind, p_title, p_pii …)` | `fn_core_memberships` | `app_api`, `app_api_hq` | `persons`, `person_pii`, `memberships` (`origin = 'new_person'`), then `core.apply_person_link()` | `p_tenant_id = ANY(app.tenant_ids())` or `app.scope_all()`; the person is created in the same call, so no existing person can be attached |
+| `core.apply_person_link(p_tenant_id, p_person_id, p_reason, p_source_ref_id, p_source_event_id, p_valid_from, p_valid_to)` | `fn_core_person_links` | `fn_core_memberships` (staff); `app_worker` (student and applicant events) | `person_tenant_links` | `staff`: an active membership with that tenant and person whose `origin` is `new_person`, or `invitation` with an invitation `accepted_person_id = p_person_id`. `student` / `applicant`: reads the outbox row `p_source_event_id` (`sis.outbox` or `admissions.outbox`) and requires a matching `event_type` (`sis.student_link.opened` / `closed`, `admissions.application.submitted` / `reassigned`), `payload->>'tenant_id' = p_tenant_id` and `payload->>'person_id' = p_person_id`; a missing row (already dropped) fails and the consumer alerts. Idempotent on `source_event_id` |
+| `sis.open_student_link(p_student_id, p_tenant_id, p_reason, p_source_type, p_source_id, p_valid_from)` / `sis.close_student_link(p_student_id, p_tenant_id, p_reason, p_valid_to, p_source_type, p_source_id)` | `fn_sis_links` | `app_api`, `app_api_hq`, `app_worker` | `student_tenant_links` | See the DDL below |
+| `admissions.check_duplicate_lead(p_lead_id)` | `fn_admissions_dedupe` | `app_api` | `duplicate_checks`, `lead_disputes` | Lead is in `app.tenant_ids()`; rate limit 20 per tenant per minute, 3 per lead per day; returns `{duplicate, dispute_id}` only |
+| `admissions.submit_application(p_application_id)` | `fn_admissions_submit` | `app_api` | `applications` (`status`, `submitted_at`, `handling_tenant_id`) | Caller is the applicant (`person_id = me`); status is `draft`; the handling tenant comes from the lead or the intake rules, never from the caller |
+| `assessment.start_attempt(p_delivery_id, p_course_enrollment_id)` | `fn_assessment_attempts` | `app_api` | `attempts`, `attempt_items` | Caller is the student; delivery window open; `max_attempts`; the API checked enrollment and holds through `sis` before the call |
+| `assessment.submit_attempt(p_attempt_id, p_idempotency_key, p_file_id, p_package_sha256)` | `fn_assessment_attempts` | `app_api` | `submissions`, `attempts.status` / `submitted_at` | Caller is the attempt's student; status `in_progress` and `now() <= deadline_at` + 5 min grace; inserts the submission and sets `submitted` in one transaction. Idempotent: a repeat with the same `(attempt_id, idempotency_key)` and the same `package_sha256` returns the first submission; a different hash is refused |
+| `assessment.close_expired_attempts()` | `fn_assessment_attempts` | `app_worker` (scheduled every minute) | `attempts.status` | Sets every `in_progress` attempt with `deadline_at` + 5 min `< now()` to `abandoned`; one audit event per attempt |
+| `assessment.serve_attempt_items(p_attempt_id)` | `fn_assessment_serve` | `app_api` | — (read) | See the DDL below |
+| `finance.lookup_provider_account(p_provider, p_account_ref)` | `fn_finance_webhooks` | `app_api` (webhook route only) | — (read) | Returns only `id`, `tenant_id`, `config_secret_ref` of the one matching account |
+| `classroom.register_recording(…)` / `classroom.release_recording(p_recording_id)` | `fn_classroom_media` | `app_worker` / `app_api` | `recordings` | Release: caller is section staff; the service has checked consent events for every participant |
+
+Each owner role has only the grants its functions need, plus named policies `TO <owner>` on those tables and an `INSERT` policy on `audit.events`. Example:
+
+```sql
+CREATE ROLE fn_sis_links NOLOGIN;                       -- no BYPASSRLS, owns no table
+GRANT USAGE ON SCHEMA sis TO fn_sis_links;
+GRANT SELECT, INSERT, UPDATE (valid_to) ON sis.student_tenant_links TO fn_sis_links;
+GRANT SELECT ON sis.program_enrollments, sis.transfers TO fn_sis_links;
+GRANT USAGE ON SCHEMA compliance TO fn_sis_links;
+GRANT SELECT (id, tenant_id, successor_tenant_id, status) ON compliance.teach_out_plans TO fn_sis_links;
+CREATE POLICY fn_links_select ON sis.student_tenant_links FOR SELECT TO fn_sis_links USING (true);
+CREATE POLICY fn_links_insert ON sis.student_tenant_links FOR INSERT TO fn_sis_links WITH CHECK (true);
+CREATE POLICY fn_links_update ON sis.student_tenant_links FOR UPDATE TO fn_sis_links USING (true) WITH CHECK (true);
+CREATE POLICY fn_links_src_pe ON sis.program_enrollments FOR SELECT TO fn_sis_links USING (true);
+CREATE POLICY fn_links_src_tr ON sis.transfers           FOR SELECT TO fn_sis_links USING (true);
+CREATE POLICY fn_links_src_to ON compliance.teach_out_plans FOR SELECT TO fn_sis_links USING (true);  -- allowlisted source read (02 D3)
+
+CREATE FUNCTION sis.open_student_link(p_student_id uuid, p_tenant_id uuid, p_reason text,
+                                      p_source_type text, p_source_id uuid, p_valid_from timestamptz)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  -- Scope comes from the transaction context, never from a parameter.
+  IF NOT (p_tenant_id = ANY (app.tenant_ids()) OR app.scope_all()) THEN
+    RAISE EXCEPTION 'tenant % is not in the caller''s scope', p_tenant_id USING ERRCODE = '42501';
+  END IF;
+  IF p_source_type = 'program_enrollment' THEN
+    PERFORM 1 FROM sis.program_enrollments e
+     WHERE e.id = p_source_id AND e.student_id = p_student_id
+       AND e.enrolled_via_tenant_id = p_tenant_id AND e.status = 'active';
+  ELSIF p_source_type = 'transfer' THEN
+    PERFORM 1 FROM sis.transfers t
+     WHERE t.id = p_source_id AND t.student_id = p_student_id
+       AND t.to_tenant_id = p_tenant_id AND t.status = 'approved';
+  ELSIF p_source_type = 'teach_out_plan' AND app.scope_all() THEN   -- HQ only
+    PERFORM 1 FROM compliance.teach_out_plans p
+     WHERE p.id = p_source_id AND p.successor_tenant_id = p_tenant_id
+       AND p.status IN ('approved', 'active');
+  ELSE
+    RAISE EXCEPTION 'source type % not allowed', p_source_type USING ERRCODE = '42501';
+  END IF;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'no valid source for this link' USING ERRCODE = '42501';
+  END IF;
+  INSERT INTO sis.student_tenant_links (student_id, tenant_id, reason, valid_from,
+                                        source_type, source_id, created_by)
+  VALUES (p_student_id, p_tenant_id, p_reason, p_valid_from,
+          p_source_type, p_source_id, app.person_id());
+  INSERT INTO audit.events (tenant_id, category, action, outcome, actor_type, actor_id,
+                            target_type, target_id, target_tenant_id, schema_version)
+  VALUES (p_tenant_id, 'authorization', 'sis.student_link.open', 'success', 'person',
+          app.person_id(), 'student', p_student_id, p_tenant_id, 1);
+END $$;
+ALTER FUNCTION sis.open_student_link(uuid, uuid, text, text, uuid, timestamptz) OWNER TO fn_sis_links;
+REVOKE EXECUTE ON FUNCTION sis.open_student_link(uuid, uuid, text, text, uuid, timestamptz) FROM PUBLIC;
+GRANT  EXECUTE ON FUNCTION sis.open_student_link(uuid, uuid, text, text, uuid, timestamptz)
+  TO app_api, app_api_hq, app_worker;
+```
+
+**Staff memberships need the person's consent.** `app_api` has no `INSERT` on `core.memberships`, so a franchise admin cannot attach someone else's student to their tenant and then read that person's `person_pii` through the staff link. The two creation paths:
+
+```sql
+CREATE FUNCTION core.accept_invitation(p_token text)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+DECLARE inv core.invitations; me uuid := app.person_id(); m_id uuid;
+BEGIN
+  IF me IS NULL THEN
+    RAISE EXCEPTION 'sign in first' USING ERRCODE = '42501';
+  END IF;
+  SELECT * INTO inv FROM core.invitations
+   WHERE token_sha256 = sha256(convert_to(p_token, 'UTF8'))
+     AND status = 'pending' AND expires_at > now()
+   FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'invalid or expired invitation' USING ERRCODE = '42501';
+  END IF;
+  -- The invitation was sent to an email address; the signed-in person must own it.
+  PERFORM 1 FROM core.person_pii p WHERE p.person_id = me AND p.email_hmac = inv.email_hmac;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'invitation is for another person' USING ERRCODE = '42501';
+  END IF;
+  UPDATE core.invitations SET status = 'accepted', accepted_at = now(), accepted_person_id = me
+   WHERE tenant_id = inv.tenant_id AND id = inv.id;
+  INSERT INTO core.memberships (tenant_id, person_id, kind, title, origin, invitation_id, valid_from, status)
+  VALUES (inv.tenant_id, me, inv.kind, inv.title, 'invitation', inv.id, now(), 'active')
+  RETURNING id INTO m_id;
+  PERFORM core.apply_person_link(inv.tenant_id, me, 'staff', m_id, NULL, now(), NULL);
+  -- audit event: core.membership.accept (same transaction)
+  RETURN m_id;
+END $$;
+ALTER FUNCTION core.accept_invitation(text) OWNER TO fn_core_memberships;
+REVOKE EXECUTE ON FUNCTION core.accept_invitation(text) FROM PUBLIC;
+GRANT  EXECUTE ON FUNCTION core.accept_invitation(text) TO app_api;
+-- fn_core_memberships: SELECT/UPDATE on invitations, SELECT (person_id, email_hmac) on person_pii,
+-- INSERT on memberships, each with a named policy TO fn_core_memberships; EXECUTE on apply_person_link.
+```
+
+`core.create_staff_person()` creates the `persons` and `person_pii` rows and the membership (`origin = 'new_person'`) in one call, so it can never point at an existing person. In `core.apply_person_link()`, the `staff` branch accepts only a membership with `origin = 'new_person'`, or `origin = 'invitation'` whose invitation has `accepted_person_id = p_person_id`. The `student` / `applicant` branch reads the source outbox row:
+
+```sql
+  -- inside core.apply_person_link(), owner fn_core_person_links
+  ELSIF p_reason = 'student' THEN
+    PERFORM 1 FROM sis.outbox o              -- allowlisted source read (02 D3)
+     WHERE o.id = p_source_event_id
+       AND o.event_type IN ('sis.student_link.opened', 'sis.student_link.closed')
+       AND (o.payload ->> 'tenant_id')::uuid = p_tenant_id
+       AND (o.payload ->> 'student_id')::uuid = p_person_id;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'source event % does not match', p_source_event_id USING ERRCODE = '42501';
+    END IF;
+  -- 'applicant' is the same against admissions.outbox and the admissions event types.
+```
+
+**Cross-tenant test for this path** (M0 task 12): as a franchise A admin, try to (1) insert a `core.memberships` row for a franchise B student (expect `permission denied`), (2) call `core.apply_person_link()` directly (expect `permission denied`), (3) create an invitation for the student's email and accept it in the admin's own session (expect "invitation is for another person"), (4) call `apply_person_link()` through the worker with a made-up or mismatched `source_event_id` (expect refusal). After each step, reading the student's `core.person_pii` as franchise A returns no row.
+
+#### 2.19.4 What a student may write (self scope)
+
+Only the tables in 02 D4 get self-scope write policies. Two examples show the pattern; the others follow it with the commands and columns listed in 02 D4.
+
+```sql
+-- Exam answers: insert and update while my attempt is open. Staff never write this table,
+-- so column grants on app_api are safe here.
+CREATE POLICY self_insert ON assessment.attempt_responses FOR INSERT TO app_api
+  WITH CHECK (student_id = (SELECT app.person_id())
+              AND attempt_id IN (SELECT a.id FROM assessment.attempts a
+                                 WHERE a.student_id = (SELECT app.person_id())
+                                   AND a.status = 'in_progress' AND a.deadline_at > now()));
+CREATE POLICY self_update ON assessment.attempt_responses FOR UPDATE TO app_api
+  USING      (student_id = (SELECT app.person_id()))
+  WITH CHECK (student_id = (SELECT app.person_id())
+              AND attempt_id IN (SELECT a.id FROM assessment.attempts a
+                                 WHERE a.student_id = (SELECT app.person_id())
+                                   AND a.status = 'in_progress' AND a.deadline_at > now()));
+GRANT SELECT,
+      INSERT (attempt_id, item_version_id, student_id, response, content_sha256, saved_at),
+      UPDATE (response, content_sha256, saved_at)
+  ON assessment.attempt_responses TO app_api;
+
+-- Appeals: a student files; only HQ reviewers change it.
+CREATE POLICY self_insert ON assessment.appeals FOR INSERT TO app_api
+  WITH CHECK (student_id = (SELECT app.person_id()) AND status = 'filed'
+              AND attempt_id IN (SELECT a.id FROM assessment.attempts a
+                                 WHERE a.student_id = (SELECT app.person_id())));
+GRANT SELECT, INSERT (student_id, attempt_id, grounds) ON assessment.appeals TO app_api;  -- status DEFAULT 'filed'
+GRANT SELECT, UPDATE (status, reviewer_person_id, outcome_revision_id) ON assessment.appeals TO app_api_hq;
+CREATE POLICY hq_update ON assessment.appeals FOR UPDATE TO app_api_hq
+  USING ((SELECT app.scope_all())) WITH CHECK ((SELECT app.scope_all()));
+```
+
+**Applications (kind `H`).** Staff of the handling tenant also use `app_api`, so a column grant cannot limit only the applicant. A trigger does it instead:
+
+```sql
+CREATE POLICY self_select ON admissions.applications FOR SELECT TO app_api
+  USING (person_id = (SELECT app.person_id()));
+CREATE POLICY self_insert ON admissions.applications FOR INSERT TO app_api
+  WITH CHECK (person_id = (SELECT app.person_id()) AND status = 'draft'
+              AND handling_tenant_id IS NULL AND lead_tenant_id IS NULL AND lead_id IS NULL
+              AND application_number IS NULL AND policy_version_id IS NULL
+              AND submitted_at IS NULL);
+CREATE POLICY self_update ON admissions.applications FOR UPDATE TO app_api
+  USING      (person_id = (SELECT app.person_id()) AND status = 'draft')
+  WITH CHECK (person_id = (SELECT app.person_id()) AND status = 'draft');
+CREATE POLICY handling_select ON admissions.applications FOR SELECT TO app_api
+  USING (handling_tenant_id = ANY ((SELECT app.tenant_ids())));
+CREATE POLICY handling_update ON admissions.applications FOR UPDATE TO app_api
+  USING      (handling_tenant_id = ANY ((SELECT app.tenant_ids())))
+  WITH CHECK (handling_tenant_id = ANY ((SELECT app.tenant_ids())));
+-- plus hq_select / hq_update for app_api_hq (02 D3 template)
+
+CREATE FUNCTION admissions.applications_guard() RETURNS trigger LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  -- Insert reachable only through self scope: a bare draft; the server sets everything else
+  -- later through submit_application().
+  IF TG_OP = 'INSERT' THEN
+    IF NOT app.scope_all()
+       AND NOT coalesce(NEW.handling_tenant_id = ANY (app.tenant_ids()), false)
+       AND (NEW.status <> 'draft'
+            OR num_nonnulls(NEW.handling_tenant_id, NEW.lead_tenant_id, NEW.lead_id,
+                            NEW.application_number, NEW.policy_version_id, NEW.submitted_at) > 0) THEN
+      RAISE EXCEPTION 'an applicant may insert only a bare draft' USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+  END IF;
+  -- Only the HQ pool may move an application to another handling tenant.
+  IF NEW.handling_tenant_id IS DISTINCT FROM OLD.handling_tenant_id AND NOT app.scope_all() THEN
+    RAISE EXCEPTION 'handling tenant can be changed only by HQ' USING ERRCODE = '42501';
+  END IF;
+  -- Reachable through self scope alone: only intake_id and form_answers may change.
+  IF NOT app.scope_all()
+     AND NOT coalesce(OLD.handling_tenant_id = ANY (app.tenant_ids()), false)
+     AND (to_jsonb(NEW) - ARRAY['intake_id','form_answers','updated_at','row_version'])
+         IS DISTINCT FROM
+         (to_jsonb(OLD) - ARRAY['intake_id','form_answers','updated_at','row_version']) THEN
+    RAISE EXCEPTION 'an applicant may change only intake_id and form_answers' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER applications_guard BEFORE INSERT OR UPDATE ON admissions.applications
+  FOR EACH ROW EXECUTE FUNCTION admissions.applications_guard();
+```
+
+**Grade, result and award tables.** `app_api` has `SELECT` only and no `INSERT`, `UPDATE` or `DELETE` policy. The writers have their own:
+
+```sql
+GRANT SELECT ON assessment.grade_revisions TO app_api, app_api_hq;
+GRANT SELECT, INSERT ON assessment.grade_revisions TO app_scoring;
+-- Academic data is HQ-owned; the API checked the marker's or registrar's permission in OpenFGA
+-- before calling the scoring service, which writes one audit event per revision.
+CREATE POLICY scoring_select ON assessment.grade_revisions FOR SELECT TO app_scoring USING (true);
+CREATE POLICY scoring_insert ON assessment.grade_revisions FOR INSERT TO app_scoring WITH CHECK (true);
+-- Same pattern: grade_criterion_scores, grade_releases, current_grades and course_result_* (app_scoring);
+-- grading_evidence (app_ai_grader); awards, award_approvals, issued_credentials,
+-- credential_status_events (app_api_hq, gated by app.scope_all()).
+```
+
+#### 2.19.5 Rows a student writes under the HQ tenant
+
+```sql
+-- Every module's idempotency_keys. For app_api every policy also binds the principal.
+CREATE POLICY t_select ON sis.idempotency_keys FOR SELECT TO app_api
+  USING (tenant_id = ANY ((SELECT app.tenant_ids())) AND principal_id = (SELECT app.person_id()));
+CREATE POLICY self_select ON sis.idempotency_keys FOR SELECT TO app_api
+  USING (tenant_id = app.hq_tenant_id() AND principal_id = (SELECT app.person_id()));
+CREATE POLICY self_insert ON sis.idempotency_keys FOR INSERT TO app_api
+  WITH CHECK (tenant_id = app.hq_tenant_id() AND principal_id = (SELECT app.person_id()));
+
+-- audit.events: insert only. Staff rows by tenant scope; self rows on the HQ stream as myself.
+CREATE POLICY t_insert ON audit.events FOR INSERT TO app_api, app_worker
+  WITH CHECK (tenant_id = ANY ((SELECT app.tenant_ids())));
+-- Service roles that write HQ-owned academic or AI events (app_scoring, app_ai_grader,
+-- app_ai_gateway) and the fn_* owner roles get their own INSERT policy and the same column grants.
+CREATE POLICY self_insert ON audit.events FOR INSERT TO app_api
+  WITH CHECK (tenant_id = app.hq_tenant_id()
+              AND actor_type = 'person' AND actor_id = (SELECT app.person_id()));
+
+-- Every module's outbox: the same two INSERT policies, on actor_id. No SELECT for app roles.
+CREATE POLICY self_insert ON sis.outbox FOR INSERT TO app_api
+  WITH CHECK (tenant_id = app.hq_tenant_id()
+              AND actor_type = 'person' AND actor_id = (SELECT app.person_id()));
+```
+
+The context helper never adds the HQ tenant to a student's `app.tenant_ids`; a test signs in as a student and asserts that the array is empty.
+
+#### 2.19.6 Insert-time columns callers cannot set
+
+```sql
+-- Column-level INSERT: every column except id, writer_xid and recorded_at, so their defaults apply.
+REVOKE INSERT ON audit.events FROM app_api, app_worker;
+GRANT INSERT (tenant_id, occurred_at, schema_version, category, action, outcome, reason_code,
+              severity, actor_type, actor_id, actor_session_id, auth_method, mfa_level,
+              role_grant_id, on_behalf_of_actor_id, agent_config_version_id, agent_run_id,
+              target_type, target_id, target_tenant_id, acting_scope_tenant_id, request_id,
+              correlation_id, route, context_key_id, src_ip_enc, user_agent_enc,
+              subject_person_id, details_dek_id, details)
+  ON audit.events TO app_api, app_worker;
+
+-- Backstop for any role with wider grants. It checks and does not overwrite, because a
+-- BEFORE row trigger may not move a row to another partition.
+CREATE FUNCTION audit.events_insert_guard() RETURNS trigger LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NEW.writer_xid IS DISTINCT FROM pg_current_xact_id() THEN
+    RAISE EXCEPTION 'writer_xid must be the current transaction';
+  END IF;
+  IF abs(extract(epoch FROM app.uuidv7_time(NEW.id) - clock_timestamp())) > 5 THEN
+    RAISE EXCEPTION 'event id time is out of range';
+  END IF;
+  IF NEW.details IS NOT NULL AND NEW.details_dek_id IS NULL
+     AND NOT EXISTS (SELECT 1 FROM audit.detail_schemas d
+                     WHERE d.action = NEW.action AND d.schema_version = NEW.schema_version) THEN
+    RAISE EXCEPTION 'plain details are not allowed for action %', NEW.action;
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER events_insert_guard BEFORE INSERT ON audit.events
+  FOR EACH ROW EXECUTE FUNCTION audit.events_insert_guard();
+```
+
+Every `<module>.outbox` gets the same column grants (excluding `id`, `writer_xid`) and the first two checks; `finance.journal_entries` gets a grant that excludes `created_xid` and the `writer_xid` check on that column. `app.uuidv7_time(uuid)` returns the timestamp inside a UUIDv7.
+
+#### 2.19.7 Section-scoped content (kind `C`) and exam items (kind `Gx`)
+
+```sql
+-- classroom.posts: the wall is the section.
+CREATE POLICY c_select ON classroom.posts FOR SELECT TO app_api
+  USING (section_id IN (SELECT section_id FROM app.scope_sections)
+         OR author_person_id IN (SELECT student_id FROM app.scope_students));
+CREATE POLICY c_insert ON classroom.posts FOR INSERT TO app_api
+  WITH CHECK (author_person_id = (SELECT app.person_id())
+              AND section_id IN (SELECT section_id FROM app.scope_sections));
+CREATE POLICY c_moderate ON classroom.posts FOR UPDATE TO app_api
+  USING      (section_id IN (SELECT s.section_id FROM sis.section_staff s
+                             WHERE s.person_id = (SELECT app.person_id())
+                               AND s.valid_from <= now() AND (s.valid_to IS NULL OR s.valid_to > now())))
+  WITH CHECK (section_id IN (SELECT s.section_id FROM sis.section_staff s
+                             WHERE s.person_id = (SELECT app.person_id())
+                               AND s.valid_from <= now() AND (s.valid_to IS NULL OR s.valid_to > now())));
+GRANT SELECT, INSERT (forum_id, author_person_id, body), UPDATE (status) ON classroom.posts TO app_api;
+-- A BEFORE INSERT trigger copies section_id from classroom.forums (same schema); WITH CHECK then tests it.
+-- classroom.recordings: c_select = section staff always, or release_status = 'released' AND section in
+-- app.scope_sections. Writes only through register_recording() / release_recording() (2.19.3).
+
+-- Exam items: no grant to app_api at all. A student receives the items of an open attempt only here.
+CREATE FUNCTION assessment.serve_attempt_items(p_attempt_id uuid)
+RETURNS TABLE (item_position int, item_version_id uuid, item_type text,
+               body_file_id uuid, variant_seed bigint)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+  SELECT ai.position, iv.id, iv.item_type, iv.body_file_id, ai.variant_seed
+  FROM   assessment.attempts a
+  JOIN   assessment.attempt_items ai ON ai.attempt_id = a.id AND ai.student_id = a.student_id
+  JOIN   assessment.item_versions iv ON iv.id = ai.item_version_id
+  WHERE  a.id = p_attempt_id
+    AND  a.student_id = (SELECT app.person_id())
+    AND  a.status = 'in_progress' AND a.deadline_at > now()
+$$;
+ALTER FUNCTION assessment.serve_attempt_items(uuid) OWNER TO fn_assessment_serve;
+REVOKE EXECUTE ON FUNCTION assessment.serve_attempt_items(uuid) FROM PUBLIC;
+GRANT  EXECUTE ON FUNCTION assessment.serve_attempt_items(uuid) TO app_api;
+```
+
+#### 2.19.8 Role grants: approvals that fail on NULL
+
+```sql
+ALTER TABLE core.role_grants
+  ALTER COLUMN requested_by SET NOT NULL,
+  ADD CONSTRAINT approved_has_approver CHECK (
+        status IN ('requested','rejected')
+     OR (approved_by IS NOT NULL AND approved_at IS NOT NULL)),
+  ADD CONSTRAINT revoked_has_fields CHECK (
+        status <> 'revoked' OR (revoked_at IS NOT NULL AND revoked_by IS NOT NULL)),
+  ADD CONSTRAINT break_glass_rules CHECK (
+        kind <> 'break_glass'
+     OR (purpose IS NOT NULL AND valid_to IS NOT NULL
+         AND (status IN ('requested','rejected')
+              OR (second_approver_id IS NOT NULL
+                  AND second_approver_id IS DISTINCT FROM approved_by
+                  AND second_approver_id IS DISTINCT FROM requested_by))));
+
+-- SECURITY DEFINER, so RLS on the caller can never hide the membership or role and turn a
+-- check into NULL. The owner may read only what the check needs.
+CREATE ROLE fn_core_grants NOLOGIN;
+GRANT SELECT (tenant_id, id, person_id) ON core.memberships TO fn_core_grants;
+GRANT SELECT (id, requires_approval, is_privileged) ON core.roles TO fn_core_grants;
+CREATE POLICY fn_grants_m ON core.memberships FOR SELECT TO fn_core_grants USING (true);
+
+CREATE FUNCTION core.role_grants_approval_guard() RETURNS trigger LANGUAGE plpgsql
+SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE grantee uuid; needs_two boolean;
+BEGIN
+  SELECT m.person_id INTO grantee FROM core.memberships m
+   WHERE m.tenant_id = NEW.tenant_id AND m.id = NEW.membership_id;
+  SELECT (r.requires_approval OR r.is_privileged) INTO needs_two
+    FROM core.roles r WHERE r.id = NEW.role_id;
+  IF grantee IS NULL OR needs_two IS NULL THEN
+    RAISE EXCEPTION 'membership or role not found' USING ERRCODE = '42501';
+  END IF;
+  IF NEW.approved_by IS NOT DISTINCT FROM grantee
+     OR NEW.second_approver_id IS NOT DISTINCT FROM grantee THEN
+    RAISE EXCEPTION 'a person cannot approve a grant to themselves' USING ERRCODE = '42501';
+  END IF;
+  IF (needs_two OR NEW.kind <> 'standard')
+     AND NEW.approved_by IS NOT DISTINCT FROM NEW.requested_by THEN
+    RAISE EXCEPTION 'approver must differ from requester' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+ALTER FUNCTION core.role_grants_approval_guard() OWNER TO fn_core_grants;
+REVOKE EXECUTE ON FUNCTION core.role_grants_approval_guard() FROM PUBLIC;
+CREATE TRIGGER role_grants_approval_guard BEFORE INSERT OR UPDATE ON core.role_grants
+  FOR EACH ROW EXECUTE FUNCTION core.role_grants_approval_guard();
+```
+
+`IS NOT DISTINCT FROM` matters here: `grantee` is never NULL after the first check, so a NULL `approved_by` (a grant still `requested`) does not match, and a set one is compared exactly. A requested grant (`approved_by` NULL) passes the trigger; the `CHECK`s stop it from becoming `approved` without an approver.
+
+#### 2.19.9 AI runs and conversations (kind `M`, DM-6)
+
+```sql
+CREATE POLICY m_select ON ai.agent_runs FOR SELECT TO app_api
+  USING (   (student_id IS NULL AND tenant_id = ANY ((SELECT app.tenant_ids())))
+         OR  student_id IN (SELECT student_id FROM app.scope_students));
+CREATE POLICY hq_select ON ai.agent_runs FOR SELECT TO app_api_hq
+  USING ((SELECT app.scope_all()));
+-- Gateway: runs with no student in the caller's tenants; a student's own runs; and staff runs
+-- about a student in the caller's academic scope (advising, summaries).
+CREATE POLICY gw_insert ON ai.agent_runs FOR INSERT TO app_ai_gateway
+  WITH CHECK (   (student_id IS NULL AND tenant_id = ANY ((SELECT app.tenant_ids())))
+              OR  student_id = (SELECT app.person_id())
+              OR  student_id IN (SELECT student_id FROM app.scope_students));
+-- Grading runs: the grader's own policy. Academic data is HQ-owned and the grading request was
+-- checked before it reached the grader, so the check is on the shape of the row, not the scope.
+CREATE POLICY grader_insert ON ai.agent_runs FOR INSERT TO app_ai_grader
+  WITH CHECK (purpose = 'grading' AND student_id IS NOT NULL);
+-- A run about a student must name the student, so it can never fall into the
+-- tenant-only branch: CHECK (purpose NOT IN ('tutoring','grading','advising') OR student_id IS NOT NULL).
+-- The same m_select on ai.conversations, ai.agent_run_citations and ai.tool_calls
+-- (all three carry student_id). For a student run the gateway copies tenant_id from the
+-- student's current delivering link. After a transfer, the old franchise sees none of the
+-- student's runs, because access goes through student_id only.
+```
+
+#### 2.19.10 Personal data (`core.person_pii`)
+
+```sql
+CREATE POLICY pn_select ON core.person_pii FOR SELECT TO app_api
+  USING (   person_id = (SELECT app.person_id())
+         OR person_id IN (SELECT l.person_id FROM core.person_tenant_links l
+                          WHERE l.tenant_id = ANY ((SELECT app.tenant_ids()))
+                            AND l.valid_from <= now()
+                            AND (l.valid_to IS NULL OR l.valid_to > now())));
+CREATE POLICY pn_self_update ON core.person_pii FOR UPDATE TO app_api
+  USING      (person_id = (SELECT app.person_id()))
+  WITH CHECK (person_id = (SELECT app.person_id()));
+CREATE POLICY hq_select ON core.person_pii FOR SELECT TO app_api_hq
+  USING ((SELECT app.scope_all()));
+-- Index: person_tenant_links PK (tenant_id, person_id, reason, valid_from) serves the subquery.
+```
+
+---
+
+## 3. Duplication review
+
+### 3.1 Duplication we removed on purpose
+
+| Risk of duplication | What we do instead |
+|---|---|
+| Name, email and phone stored on applicants, students and staff separately | **One** `core.person_pii` row per person. Applicant, student and staff are roles (`applications`, `students`, `memberships`) that point to the person. The franchise lead is the one listed exception (3.2) |
+| Login email and password in our database and in Keycloak | Keycloak alone. We keep `accounts (idp_issuer, idp_subject)` |
+| A separate centres hierarchy | Centres are tenants of type `centre`; `centre_details` is a 1:1 extension |
+| Separate tables for roles, delegations and break-glass grants | One `core.role_grants` table with `kind`, approval and revocation fields |
+| Roles and grants kept in several places (database, OpenFGA, tokens) | One source per layer: permission codes in code (copied to `core.permissions`); roles in `core.roles`; grants in `core.role_grants`. OpenFGA tuples are generated and drift-checked hourly. Tokens carry identity only |
+| **v1: a student membership and `delivering_tenant_id` both said "this student belongs to franchise X"** | `sis.student_tenant_links` is the only student-to-franchise link; `core.memberships` is for staff only (02 D4) |
+| **v1: `students.status` next to program enrollment statuses** | Removed. A student's state is derived from `program_enrollments` and `program_enrollment_periods` |
+| **v1: `credentials.status` next to revocations** | Status derived from `credential_status_events` |
+| **v1: `item_versions.exposure_count`, a hot counter on an "immutable" row** | Counted from `attempt_items` on the reader, or rolled up nightly |
+| **v1: `core.security_events` next to `audit.events`** | One security log: login events are `audit.events` with `category = 'authentication'` |
+| **v1: status history only in the audit log** | One home per purpose: business timelines in `<module>.status_history`; tamper-evident security events in `audit.events` |
+| A documents table in every module | One `core.files` for human documents. AI payloads are S3 keys on the run, not files |
+| Countries and currencies copied into several modules | One copy each in `ref` |
+| Invoice totals, "paid" status and balance due stored as columns | Computed from lines, allocations, credit notes and ledger lines |
+| Refund and chargeback as payment statuses | Their own rows (`refunds`, `disputes`), so the original success stays visible |
+| Fee amounts copied into the catalog | Prices only in `finance.fee_items` |
+| Chunk text in both `content_assets` and the vector table | `content_chunks.chunk_text` is the only searchable copy |
+| AI prompts and outputs in rows and in S3 | Only in S3; rows hold keys and hashes |
+| `centre_details.emergency_contact jsonb` with a person's contact data | A reference to a person; contacts live in `person_pii` |
+| `roles.grantable_by_role_ids uuid[]` | `role_grantability` junction |
+| Agent tools, retrieval scope, offer conditions and blueprints in `jsonb` | Real tables (`agent_config_tools`, `agent_config_sources`, `offer_conditions`, `blueprint_rows`) |
+
+### 3.2 Deliberate copies, and how each stays correct
+
+| Copy | Why | How it stays correct |
+|---|---|---|
+| `student_id` on academic child tables (`course_enrollments`, `attempts`, `grade_revisions`, `grade_criterion_scores`, …) | RLS needs it on the row; future shard key | **Inside a module:** composite foreign keys `(student_id, parent_id) → parent (student_id, id)` refuse a mismatch. **Across modules** (for example `attempts.course_enrollment_id` → `sis`): the `sis` API checks the pair on insert, and the nightly consistency job checks it again |
+| `delivering_tenant_id` on `course_enrollments`, `attempts`, `attendance`, `conversations`, `awards` | An immutable historical fact (HEF-10, HEF-11) | Set at insert from the student's active `delivering` link; never updated (append-only tables, and column-level `UPDATE` privileges withheld on mutable ones); the nightly job checks that a matching link was active at insert time |
+| `tenant_id` on child tables | RLS on every tenant-owned table | Composite tenant foreign keys (D1, D3) |
+| Lead contact data on `admissions.leads` | OPS-02: a franchise's lead must not join HQ's global identity graph or expose another tenant's data | Encrypted under a per-lead key; dedupe by blind index through a function that returns no data; copied into `person_pii` when an application is submitted; the lead's key is destroyed 30 days after conversion or by its retention rule (`pii_shredded_at`) |
+| `finance.invoice_bill_to` | Tax law requires the bill-to details as issued, for years | Written once at issue; never updated; encrypted with the tenant's finance key; its own retention rule; outside the erasure path by legal obligation |
+| `invoice_lines.amount_minor` (and credit-note lines) | Historical invoices keep the original price (FINF-01) | Snapshot by design; the issued-invoice trigger refuses changes |
+| `agent_runs.provider` / `model_id` (also on the config version) | Audit must show what actually ran, which can differ during a fallback | Written by the gateway at run time; append-only |
+| `assessment.grading_evidence` (copies model, geography and S3 keys of a grading run) | `agent_runs` is dropped after 13 months; grading evidence must last as long as the record (AI-ASSESS-08) | Written once in the same grading flow; append-only; payloads under S3 Object Lock; hashes recorded |
+| `assessment.current_grades` | Gradebook screens (a section × all deliveries × all students) would otherwise scan revisions (Moodle `finalgrade` lesson) | Written in the same transaction as each `grade_releases` insert; can be rebuilt from releases at any time; a nightly job rebuilds a sample and compares |
+| `core.person_tenant_links` | RLS on personal data needs one scope table | Written only by `core.apply_person_link()` (2.19): staff rows in the same transaction as `memberships`; student and applicant rows from outbox events, idempotent on the event id; nightly rebuild-and-compare; revocation delay within the 60 s target (D16) |
+| `core.tenant_closure`, `franchise.territory_closure` | Fast ancestor and descendant checks | Maintained in the same transaction by the only functions allowed to change the tree (`core.create_tenant()`, `core.reparent_tenant()`; for territories, the reference-data push) |
+| `finance.account_balances` | Concurrency-safe limits on enforced accounts | Updated in the same transaction as the lines with a version check; nightly check that it equals the sum of lines |
+| `integrations.roster_changes` | OneRoster delta feed with `tobedeleted` tombstones | Derived from outbox events; can be rebuilt from status history |
+| Reference data in every cell | Local reads, no cross-cell joins | Pushed from the control plane with the same UUIDs; read-only in cells (D23) |
+
+### 3.3 Derived values stored as records
+
+| Value | Why it is stored |
+|---|---|
+| `sis.course_result_revisions` | The official course result at that time. Transcripts and GPA must not change when assessment weights or rules change later (CMS-SIS-04/06) |
+| `sis.academic_standings` | The official progression decision, with the rules version used |
+| `sis.degree_audits` | The audit the award was approved on |
+| `finance.account_balance_snapshots` | Closing balances of a closed period |
+| `finance.settlement_lines`, `settlements.calc_sha256` | Proof that a settlement is reproducible |
+| `audit.chain_entries`, `audit.seals`, `audit.anchors` | The tamper evidence itself |
+
+### 3.4 Things that look like duplicates but are not
+
+| Pair | Difference |
+|---|---|
+| `franchise.agreement_programs` vs `compliance.program_authorizations` | Commercial (this franchise may sell it) vs legal (this program may be offered in this country). Enrollment needs both (REG-02, FMS-02) |
+| `admissions.catalog_entries` vs `franchise.agreement_programs` | What a franchise markets now vs what its contract allows |
+| `core.memberships` vs `sis.student_tenant_links` vs `core.person_tenant_links` | Staff employment vs academic access vs personal-data visibility (a projection of the first two plus applications) |
+| `core.roles` vs `sis.section_staff.roster_role` | Permission roles vs roster roles. OneRoster and LTI exports use roster roles, never `core.roles` (Moodle keeps enrolment and role apart) |
+| `sis.course_offerings` vs `sis.sections` vs `sis.course_enrollments` | Course in a session vs the actual class vs the student's attempt and result holder (Ed-Fi split) |
+| `credentials.achievements` vs `awards` vs `issued_credentials` | Definition vs conferral fact vs signed artefact (Open Badges 3.0) |
+| `ai.agent_runs` vs `assessment.grading_evidence` | Every AI call, kept 13 months vs the permanent evidence for a grade |
+| `<module>.status_history` vs `audit.events` | Business timeline vs tamper-evident security record |
+| `finance.refunds` vs `finance.credit_notes` | Money going back vs reducing what is owed |
+| `classroom.progress` vs analytics events | Resume position vs click history (analytics store only) |
+
+---
+
+## 4. Authentication and authorization design
+
+### 4.1 Who can act ("principals")
+
+| Principal | How it proves who it is | How its rights are given |
+|---|---|---|
+| **Person** (student, staff, franchise user) | Keycloak login (OIDC, Authorization Code + PKCE). MFA when the person holds any grant of a role with `requires_mfa`. Franchises can bring their own identity provider (Keycloak Organizations) | **Staff:** `core.role_grants` through a membership, scoped to a tenant and optionally an object. **Students and applicants:** self scope (`student_id = person_id`); the `student` and `applicant` roles have `scope_level = self` and apply while a student or application row exists |
+| **Service** (API, worker, AI gateway, sealer) | Short-lived credentials: Keycloak client credentials or an AWS IAM role (SEC-04); its own database login role (02 D17) | A fixed permission list in code; recorded in `core.service_principals` |
+| **AI agent** | Runs inside the AI gateway under its `agent_config_version` | Never a human role. Only the tools in `agent_config_tools` and the sources in `agent_config_sources`; never write access to grades, money or records (SEC-10, ADR-006) |
+
+### 4.2 Authentication
+- **Keycloak** holds passwords, MFA, login email, sessions and federation. We store only `accounts (idp_issuer, idp_subject)`.
+- **Short-lived access tokens** (5 minutes); refresh tokens rotate on use; logout or "revoke all sessions" ends them (SEC-01).
+- **Tokens carry identity only** (user, MFA level, session), never roles or tenants. Roles are loaded on the server for each request, so a removed grant or an ended membership stops working at once (TEN-04).
+- Every request checks `accounts.status`.
+
+### 4.3 Authorization: four layers on every request
+1. **Load the caller's context.** Token → account → person → active memberships → active, unrevoked grants (with object scopes) → tenant scope array from `core.tenant_closure`. Cached in Valkey for `min(60 s, earliest valid_to)`; any grant or membership change clears it through the outbox.
+2. **Check the permission.** Every route declares a permission code and the object it touches. The guard asks OpenFGA, which combines role → permission (RBAC), the tenant hierarchy and object scopes (ReBAC), and time and break-glass conditions (ABAC). Deny by default; a route without a declared permission fails CI (SEC-02). Denials are audited with `outcome = 'denied'`.
+3. **Database wall (RLS).** The transaction sets `app.tenant_ids`, `app.person_id` and, for HQ-root callers only, `app.scope_all` on the `app_api_hq` pool. `scope_all` is set only under the rules of 02 D3 (global-scope permission, an approved HQ-root grant without object scope on a role with `allows_global_scope`, never break-glass or `platform_admin`). Tenant tables filter by tenant; academic tables by `app.scope_students`; section-shared tables by `app.scope_sections`; personal data by `core.person_tenant_links` (TEN-01/02). Policies are per command, and self scope may write only the tables listed in 02 D4.
+4. **Sensitive data.** Only permissions marked `is_sensitive`, only through `SECURITY DEFINER` read functions that write an audit event (D15).
+
+### 4.4 Rules that keep RBAC safe
+- **Least privilege:** small job roles; no daily "super admin". HQ emergency access is a break-glass grant: purpose-bound, time-limited, second approver, reviewed (TEN-05).
+- **Object scope:** course- and exam-level roles (examiner, marker, invigilator) are granted on an offering, section, delivery or sitting, not tenant-wide.
+- **Separation of duties:** *static* through `role_conflicts`, checked across overlapping scopes under a per-person advisory lock, with a trigger backstop; *object-level* (approver ≠ requester) through `sod_rules` and `CHECK` constraints.
+- **Who may grant:** only roles listed in `role_grantability` for one of the granter's roles, only inside the granter's scope, never longer than `max_grant_days`; privileged roles need `approved_by`.
+- **Lifecycle:** grants are revoked, never deleted. Access reviews recertify privileged grants quarterly; no decision by the due date means revocation.
+- **Revocation target:** denial within 60 s of revoke or expiry (D16), tested in CI.
+- **Platform administrators** run infrastructure and hold no academic or finance roles by default (SRS §1).
+
+### 4.5 Starter role catalog (to be confirmed with HQ)
+
+| Role | Scope level | Object scope | Example permissions | MFA |
+|---|---|---|---|---|
+| `student` | self | — | `classroom.session.join`, `assessment.attempt.submit`, `sis.record.read_own` | No |
+| `applicant` | self | — | `admissions.application.write_own` | No |
+| `counsellor` | franchise | — | `admissions.lead.manage`, `admissions.application.review` | Yes |
+| `centre_manager` | centre | — | `franchise.room.manage`, `franchise.booking.manage` | Yes |
+| `invigilator` | centre | exam_sitting | `assessment.session.open`, `assessment.incident.record` | Yes |
+| `franchise_admin` | franchise | — | `core.role_grant.manage` (local roles only), `franchise.dashboard.read` | Yes |
+| `finance_officer` / `finance_approver` | hq / franchise | — | `finance.invoice.issue` / `finance.refund.approve` (in conflict with each other) | Yes |
+| `registrar` | hq | — | `sis.record.manage`, `assessment.grade.release`, `credentials.credential.issue` | Yes |
+| `academic_reviewer` / `examiner` | hq | course_offering (examiner) | `curriculum.version.review`, `assessment.moderation.resolve` | Yes |
+| `marker` | hq | section | `assessment.grade.propose` | Yes |
+| `academic_board` | hq | — | `curriculum.version.approve`, `credentials.award.approve` | Yes |
+| `privacy_officer` | hq | — | `privacy.dsr.manage`, `privacy.legal_hold.manage` | Yes |
+| `security_auditor` | hq | — | `audit.event.read`, `core.access_review.read` (read only) | Yes |
+| `platform_admin` | hq | — | Infrastructure only; no academic or finance permissions | Yes |
+
+---
+
+## 5. Database performance plan for the hot paths
+
+General rules are in 02 (D3, D4, D19, D21). These are the queries that run on almost every request or at peak.
+
+| Hot path | Query | Index / technique |
+|---|---|---|
+| Every request: who is this? | `accounts` by `(idp_issuer, idp_subject)` | Unique index; then the cached context |
+| Every request: grants and scope | memberships by `person_id`; grants by membership; scope from `tenant_closure` | `(person_id, valid_to)`; `(tenant_id, membership_id) WHERE revoked_at IS NULL`; `tenant_closure (ancestor_id)`; cached with outbox invalidation |
+| Permission check | OpenFGA `Check`, `BatchCheck`, `ListObjects` | OpenFGA's store and cache |
+| Academic RLS (every academic read) | `student_id IN (SELECT … FROM app.scope_students)` | `student_tenant_links (tenant_id, student_id) INCLUDE (valid_from, valid_to)` plus an index leading with `student_id` on every `S` table. **Phase 0 load test** (02 D4) |
+| Student dashboard | Course enrollments for a student this session | `UNIQUE (student_id, id)` plus `(student_id, status)` on `course_enrollments` |
+| Exam autosave (peak ~133 writes/s) | Upsert `attempt_responses` | PK `(attempt_id, item_version_id)`; skip when `content_sha256` is unchanged; `fillfactor = 70`; `autovacuum_vacuum_scale_factor = 0.01` and the same for TOAST; history on change only, at most once a minute. Load-tested in k6 with 2,000 essay exams |
+| Gradebook | Latest released grade per student and delivery | `current_grades` PK `(student_id, delivery_id)`; staff lists by a `(delivery_id)` index |
+| Transcript | Latest released course result per course enrollment | `course_result_revisions (course_enrollment_id, revision_no DESC)` joined to releases |
+| Franchise lists (leads, invoices, tickets) | Filtered, newest first | `(tenant_id, status, created_at DESC, id)` with keyset pagination |
+| AI retrieval | Nearest chunks for one course and tenant | Benchmark exact search on `(tenant_id, course_version_id)` (often under 50k chunks) against HNSW with iterative scans; partial HNSW indexes per `embedding_model` if kept |
+| Ledger balance | Enforced accounts: the `account_balances` row; others: sum of lines | `journal_lines (tenant_id, account_id, entry_id)`; period snapshots |
+| Audit and outbox relays | Rows above the cursor and below the horizon | `(writer_xid, id)` on each outbox and on `audit.events`, scanning only recent partitions |
+
+**How we prove it:** a k6 load test with 10,000 learners and 2,000 exams before the exam pilot (NFR-02/04); the academic RLS load test in Phase 0; `pg_stat_statements` after each load test. No index without a query that needs it.
+
+---
+
+## 6. Build order and known gaps
+
+**Milestone 0 builds only:** `ref` (countries, currencies), the `app` functions (context functions, `hq_tenant_id()`, `uuidv7()`, `uuidv7_floor()`, `uuidv7_time()`), `core` (tenants, tenant_parents, tenant_closure, persons, person_pii, accounts, memberships, invitations, the role catalog loaded as `R` data (roles, permissions, role_permissions, role_grantability, role_conflicts), role_grants, service_principals, authz_sync_runs, and person_tenant_links for staff), the `core` write functions (`create_tenant`, `reparent_tenant`, `set_tenant_status`, `invite_member`, `accept_invitation`, `create_staff_person`, `apply_person_link`, the role-grant guard) with their `fn_*` owner roles, `audit` (including `detail_schemas`), and `core.outbox` / `outbox_relay_state` / `idempotency_keys` / `status_history`. Every other table is built by the module task that needs it, following this document.
+
+**Known gaps** (SRS areas without tables yet; each is designed in its module task, following the rules in 02):
+
+| Requirement | Missing structure | Expected milestone |
+|---|---|---|
+| CMS-FIN-04 financial aid with restricted documents | `finance.aid_applications`, `aid_case_assignments` (RLS by assignment) | Finance module |
+| CMS-FIN-05 staff records, workload, procurement | `core.staff_profiles`, `finance.purchase_requests` (approver ≠ requester) | Finance and staff module |
+| CMS-SVC-01/04, HEF-05/06 referrals, research, ethics | `services.referrals`, `research_projects`, `ethics_approvals` | Student services |
+| HEF-07, HEF-13, HEF-15 placements, exchange, regulatory submissions | `sis.placements`, `sis.exchange_agreements`, `compliance.regulatory_submissions` | Phase 3 |
+| LMS-CLASS-03/04 bookmarks, notes, groups, study rooms | `classroom.bookmarks`, `notes`, `groups`, `group_members` | LMS classroom |
+| LMS-LAB-01..04 lab environments and contribution evidence | `lab.environments` (pinned image digest), `lab.sessions`, `assessment.contribution_evidence` | Labs |
+| OPS-10 brand assets and public claims | `franchise.marketing_claims`, `brand_assets` | Franchise portal |
+| OPS-11, HEF-11 surveys and quality reviews | `services.surveys`, `compliance.quality_review_cases` | Quality module |
+
+---
+
+## 7. Decisions and open points
+
+Decided items say so, with the date. The others are still open; the recommendation is what the model assumes until the owner decides.
+
+| # | Question | Decision or recommendation |
+|---|---|---|
+| DM-1 | Two active programs for one student at once (a degree plus a microcredential)? | Yes. The model already supports it |
+| DM-2 | Do franchises set local tuition (FINF-02), or only HQ? | Both: `fee_schedules.tenant_id` = HQ for the default, the franchise for local prices (HQ approval still required) |
+| DM-3 | Territories: GeoJSON now, PostGIS later? | **Replaced by DB-19:** an admin-area tree with closure; PostGIS only for address queries |
+| DM-4 | Guardian relationships for minors (REG-04) | **Resolved:** `core.guardianships` and guardian consent events are in the model |
+| DM-5 | Confirm the starter role catalog (4.5) with HQ, the registrar and finance | Use it as the seed in M0 task 12 |
+| DM-6 | After a transfer, may the old franchise still read the academic records it delivered? | **Decided on 2026-12-17:** no academic access after the link closes; its own finance records stay in its book |
+| DM-7 | How long are exam answers kept as working rows after the appeal window? | **Decided on 2026-12-17:** appeal window + 30 days, then drop the month partition; the submission package in S3 is the permanent copy |
+| DM-8 | Is a revocation delay of up to 60 s acceptable for personal-data visibility after a transfer? | Yes for names and contacts; academic access ends immediately because it reads the source table |
+| DM-9 | Which revenue standard applies per legal entity (IFRS 15 or local GAAP), and which statutory retention periods apply per country? | Confirm with a local accountant before the finance module; the model supports both |
+| DM-10 | What is the default royalty basis? | **Decided on 2026-12-17, clarified the same day:** net cash received = tuition collected minus refunds and lost chargebacks; taxes collected are excluded. `royalty_rules.basis` defaults to `net_receipts`; an agreement may override it (2.11, 02 D6) |
+| DM-11 | How does audit work when a module has its own cluster? | **Decided on 2026-12-17:** one `audit` schema and sealer per database cluster, one stream per tenant per cluster; `INSERT INTO audit.events` is the one cross-schema write allowed in a business transaction (2.17, 02 D9, D12) |
+| DM-12 | Is the role catalog per cell or global? | **Decided on 2026-12-17:** `core.roles`, `permissions`, `role_permissions`, `role_grantability`, `role_conflicts` (and `sod_rules`) are HQ-defined reference data, authored in the control plane and synced to cells as kind `R` by `app_refdata_sync`; `core.role_grants` stays per cell (`T`) (2.2, 02 D16, D23) |

@@ -136,7 +136,7 @@ Legend: **Build** = we write it · **OSS** = open source we run · **Buy** = man
 | Mobile | **Responsive web / PWA first**, then **React Native (Expo)** | Flutter | Reuses TS skills and shared code. PWA covers offline reading (LMS-CLASS-03) at first. | OSS | Medium |
 | Main database | **Newest Aurora PostgreSQL major with pgvector, chosen in Phase 0** (or RDS) | Cloud SQL / Azure Flexible Server | ACID for money and grades; RLS for tenants; JSONB; pgvector; mature backups and point-in-time restore (RPO 15 min). | Buy (managed) | **Very hard** |
 | ORM / SQL | **Drizzle ORM** | Prisma; Kysely | Close to SQL; supports defining PostgreSQL RLS policies in schema (`pgPolicy`, `withRLS`); works well with per-transaction tenant context. Trade-off: younger than Prisma. | OSS | Medium |
-| Money math | **PostgreSQL `numeric`** + decimal library (decimal.js) | — | Never floating point. Double-entry ledger tables with balance checks (CMS-FIN-03, FINF-05). | Build | Hard |
+| Money math | **`bigint` minor units + currency code** (decided 2026-12-17, database design DB-5); exchange rates `numeric(20,10)` | — | Never floating point. Double-entry ledger tables with balance checks (CMS-FIN-03, FINF-05). | Build | Hard |
 | Cache + job queue | **Amazon ElastiCache for Valkey** (node-based, `noeviction`) + **BullMQ** | SQS-only queues | Retries, delays, rate limits, scheduled jobs; native NestJS integration (`@nestjs/bullmq`). | Buy + OSS | Easy |
 | Domain events | **Outbox → Amazon SNS/SQS** (or EventBridge) | Kafka | Enough for our event volume. Kafka adds heavy ops with no SRS need. | Buy | Medium |
 | Vector search (AI retrieval) | **pgvector inside PostgreSQL** | OpenSearch; Pinecone | **Same RLS tenant isolation applies to embeddings** (TEN-03). One less system. Move out only if volume demands. | OSS | Medium |
@@ -458,5 +458,17 @@ Accepted by the owner on 2026-12-16. Sources: `docs/research/reports/IVU tech st
 | 15 | UI kit: **shadcn/ui on Base UI + Tailwind CSS**, replacing MUI + MUI X. TanStack Table for ordinary tables, AG Grid Community for heavy grids, Enterprise only if needed. Fallback: Mantine, then MUI. The planned Urdu RTL spike is dropped: the owner decided on 2026-12-16 that an Urdu translation is not needed. Right-to-left support stays an SRS requirement (REG-03); it is checked on shadcn/ui + Base UI when Arabic or another RTL language is added. An accessibility check (WCAG 2.2 AA) of the first screens still applies. | Easy now, hard after Phase 1 |
 | 16 | Next.js as a thin layer: portals are mostly client components calling the NestJS API through TanStack Query; server actions and route handlers hold no business logic; every authorization decision is made in the NestJS API, and a check in Next.js is only an extra layer; no Next-only caching for portal data. Review TanStack Start and React Router at the end of Phase 1. | Easy |
 | 17 | EKS triggers written into the compute row (see section 5). | Easy (document) |
+
+### 12.1 Changes from database design v2 (approved on 2026-12-17)
+
+`docs/architecture/02-database-design.md` v2 changes these stated rules. Approved on 2026-12-17; where they differ from the text above, these win.
+
+| # | Rule changed | v2 rule | Replaces |
+|---|---|---|---|
+| 18 | Transfers between franchises | A transfer closes and opens rows in `sis.student_tenant_links`; staff memberships are not student links; academic rows never change (DB-9). Delegations are `core.role_grants` rows with `kind = 'delegation'`, not a separate store | §4.2 "Transfers … change memberships"; ADR-002 "global academic record with membership-based access"; §6.2 `identity-access` "delegations" (now grants of kind `delegation`) |
+| 19 | Audit log | Events are inserted without hashes in the business transaction; a sealer job assigns a gap-free sequence and writes signed, chained seals; hourly anchors to S3 Object Lock; no raw personal data; one `audit` schema and sealer per database cluster (DB-10, decided 2026-12-17) | §7 "Each row includes a hash of the previous row" |
+| 20 | Module boundaries in the database | No foreign keys across module schemas (including `core`); a test guard blocks cross-module joins and transactions; each module has its own outbox and idempotency table; `INSERT INTO audit.events` is the one allowed cross-schema write in a business transaction (DB-4) | §4.1 module rules (extends) |
+| 21 | RLS (extends #14) | `PRIMARY KEY (tenant_id, id)`; HQ is a tenant row; policies use `(SELECT …)` wrappers and `TO <role>`; one login role and pool per service; an `app_api_hq` role for all-tenant scope; a CI manifest of every table's kind and scope columns; per-command policies; scope-defining tables written only through `SECURITY DEFINER` functions. The #14 role checks (no superuser, no `BYPASSRLS`, no `rds_superuser` or table-owner membership) apply to **every login role** in database design D17, not only the API role, and cross-tenant tests run as each of them (DB-1, DB-3, DB-17) | #14 "the app role" (extends to every login role) |
+| 22 | AI records retention | AgentRun metadata kept 13 months; AI grading evidence kept permanently with S3 Object Lock (DB-16) | — (new rule) |
 
 Still open: first launch country and AWS region (the owner decided on 2026-12-16 to decide later); Saudi in-Kingdom commitments wait for AWS Saudi general availability.
