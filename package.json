@@ -1,0 +1,31 @@
+{
+  "name": "ivu-platform",
+  "private": true,
+  "description": "IVU: AI-native university platform (CMS, LMS, Franchise Management)",
+  "type": "module",
+  "packageManager": "pnpm@12.23.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "test": "turbo run test",
+    "lint": "turbo run lint",
+    "check-types": "turbo run check-types",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.17.0",
+    "eslint-config-prettier": "10.2.0",
+    "eslint-import-resolver-typescript": "4.4.6",
+    "eslint-plugin-boundaries": "7.4.5",
+    "globals": "17.15.0",
+    "prettier": "3.10.3",
+    "turbo": "2.11.14",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0"
+  }
+}

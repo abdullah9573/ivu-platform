@@ -33,3 +33,16 @@ Thumbs.db
 
 # Python caches (git hooks)
 __pycache__/
+
+# Node.js and build output
+node_modules/
+dist/
+coverage/
+.turbo/
+*.tsbuildinfo
+
+# Logs and package-manager credentials
+*.log
+npm-debug.log*
+.pnpm-debug.log*
+.npmrc
