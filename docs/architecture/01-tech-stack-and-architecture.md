@@ -1,6 +1,6 @@
 # Imperial Virtual University (IVU) — Tech Stack & Architecture Proposal
 
-**Version:** 1.0 (approved) · **Date:** 2026-12-11 · **Based on:** SRS v2.0 (8 Dec 2026), sections 1–30
+**Version:** 1.1 (approved, amended 2026-12-16) · **Date:** 2026-12-11 · **Based on:** SRS v2.0 (8 Dec 2026), sections 1–30
 **Status:** Approved on 2026-12-14. ADR-001 to ADR-008 are Accepted. Open questions in section 3 remain open and do not block Phase 0.
 
 ---
@@ -9,13 +9,14 @@
 
 | # | Decision | Date |
 |---|---|---|
+| 2 | All 17 stack changes from the research reports accepted (section 12). UI kit is now shadcn/ui on Base UI + Tailwind instead of MUI. | 2026-12-16 |
 | 1 | Architecture approved as written: ADR-001 to ADR-008 accepted (NestJS modular monolith, PostgreSQL with RLS and regional cells, AWS, Keycloak + OpenFGA, AI gateway with Bedrock first, AI proposes / services decide, LiveKit + Mux, TypeScript for AI runtime services). | 2026-12-14 |
 
 ## 1. Summary
 
 - **Build one TypeScript platform**, organized as a **modular monolith** (one main backend app with strict internal modules), plus a few **separately deployed services** only where the SRS demands isolation: the AI gateway, the AI grading workers, the code-execution sandbox, and live classrooms.
 - **Backend:** NestJS (Node.js, TypeScript). **Frontend:** Next.js (React) for the public site and all portals. **Mobile:** responsive web/PWA first, React Native (Expo) later.
-- **Data:** PostgreSQL as the single source of truth, with **row-level security** for tenant (franchise) isolation, **pgvector** for AI retrieval, and **Redis** for cache and job queues.
+- **Data:** PostgreSQL as the single source of truth, with **row-level security** for tenant (franchise) isolation, **pgvector** for AI retrieval, and **Valkey** for cache and job queues.
 - **Cloud:** **AWS** (recommended). It has the most regions for a worldwide franchise, and through **Amazon Bedrock** it offers several AI model families (including Claude) inside AWS, under AWS data terms and region controls.
 - **Buy, don't build** commodity parts: identity (Keycloak, open source), live video (LiveKit), video on demand (Mux), payments (Stripe plus regional gateways), e-signature, email/SMS, and the website CMS (Payload).
 - **AI is fenced in.** All model calls go through one AI gateway. AI can *propose* grades and content, but only a deterministic service, with human moderation where required, can write official grades, money or records.
@@ -65,7 +66,7 @@ These are **moderate** numbers. 10,000 concurrent users is well within reach of 
 | # | Assumption | If wrong, what changes |
 |---|---|---|
 | A1 | Team's main language is **TypeScript/Node.js** (confirmed). | — |
-| A2 | Team size for release 1 is **6–10 engineers** (not yet known). | With 2–5 engineers: cut scope harder, buy more (e.g. Auth0 instead of self-hosted Keycloak). With 15+: split into squads along module lines. |
+| A2 | Team size for release 1 is **6–10 engineers** (not yet known). | With 2–5 engineers: cut scope harder, buy more (e.g. managed Keycloak hosting or WorkOS instead of self-hosted Keycloak). With 15+: split into squads along module lines. |
 | A3 | **AWS** is the cloud. Decided on 2026-12-14: approved with ADR-003. | Azure or GCP: same architecture, swap managed services (see ADR-003). |
 | A4 | First launch is **one region**, with others added in Phase 3. | If day one needs several residency zones, the regional-cell work moves into Phase 1. |
 | A5 | AI provider is **not locked in**; we keep it swappable behind a gateway. | — |
@@ -115,7 +116,7 @@ These are **moderate** numbers. 10,000 concurrent users is well within reach of 
 
 ### 4.4 Communication
 - **Synchronous:** REST + JSON with OpenAPI, versioned `/v1` (SRS §19). Idempotency keys on all writes that create things.
-- **Asynchronous:** a **transactional outbox** in PostgreSQL. Events are written in the same transaction as the data, then published to queues (BullMQ on Redis for jobs; Amazon SNS/SQS or EventBridge for domain events such as `EnrollmentCreated` and `GradeReleased`).
+- **Asynchronous:** a **transactional outbox** in PostgreSQL. Events are written in the same transaction as the data, then published to queues (BullMQ on Valkey for jobs; Amazon SNS/SQS or EventBridge for domain events such as `EnrollmentCreated` and `GradeReleased`).
 - **Workflows:** explicit **state machines stored in the database** (application, offer, franchise lifecycle, grade moderation). Every transition is checked against allowed transitions and written to the audit log (FMS-08, CMS-ADM-04).
 
 ---
@@ -131,22 +132,22 @@ Legend: **Build** = we write it · **OSS** = open source we run · **Buy** = man
 | Backend framework | **NestJS** (Fastify adapter) | Fastify alone; Hono | Strong module system that fits a modular monolith; built-in DI, guards and interceptors (good for authz and audit); large hiring pool. Trade-off: more boilerplate. | OSS | Hard |
 | Validation / API contracts | **Zod** schemas → OpenAPI | class-validator | One schema for runtime validation, types and API docs (SEC-05). | OSS | Medium |
 | Web frontend | **Next.js (React)** | Remix / React Router; plain React + Vite | Public website needs SEO and server rendering; portals share one framework. | OSS | Hard |
-| UI components | **MUI (Material UI) + MUI X Data Grid** | shadcn/ui (Radix) | Many admin screens and data tables; mature accessibility; good theming per franchise brand (OPS-10). Trade-off: heavier bundle and a "Material" look unless themed. | OSS (+paid X Pro) | Medium |
+| UI components | **shadcn/ui on Base UI + Tailwind CSS**; **TanStack Table** for ordinary tables, **AG Grid Community** for heavy grids (Enterprise only if needed) | MUI + MUI X; Mantine | Owned component code, no per-app licence, build-time CSS, design tokens shareable with React Native later; strongest developer sentiment (+45.5 vs MUI −0.8, State of React 2025). Trade-off: we assemble and maintain our own component set. *Changed on 2026-12-16 (change 15).* | OSS | Easy now, hard after Phase 1 |
 | Mobile | **Responsive web / PWA first**, then **React Native (Expo)** | Flutter | Reuses TS skills and shared code. PWA covers offline reading (LMS-CLASS-03) at first. | OSS | Medium |
-| Main database | **PostgreSQL 16+ on Amazon Aurora** (or RDS) | Cloud SQL / Azure Flexible Server | ACID for money and grades; RLS for tenants; JSONB; pgvector; mature backups and point-in-time restore (RPO 15 min). | Buy (managed) | **Very hard** |
+| Main database | **Newest Aurora PostgreSQL major with pgvector, chosen in Phase 0** (or RDS) | Cloud SQL / Azure Flexible Server | ACID for money and grades; RLS for tenants; JSONB; pgvector; mature backups and point-in-time restore (RPO 15 min). | Buy (managed) | **Very hard** |
 | ORM / SQL | **Drizzle ORM** | Prisma; Kysely | Close to SQL; supports defining PostgreSQL RLS policies in schema (`pgPolicy`, `withRLS`); works well with per-transaction tenant context. Trade-off: younger than Prisma. | OSS | Medium |
 | Money math | **PostgreSQL `numeric`** + decimal library (decimal.js) | — | Never floating point. Double-entry ledger tables with balance checks (CMS-FIN-03, FINF-05). | Build | Hard |
-| Cache + job queue | **Redis (Amazon ElastiCache / Valkey)** + **BullMQ** | SQS-only queues | Retries, delays, rate limits, scheduled jobs; native NestJS integration (`@nestjs/bullmq`). | Buy + OSS | Easy |
+| Cache + job queue | **Amazon ElastiCache for Valkey** (node-based, `noeviction`) + **BullMQ** | SQS-only queues | Retries, delays, rate limits, scheduled jobs; native NestJS integration (`@nestjs/bullmq`). | Buy + OSS | Easy |
 | Domain events | **Outbox → Amazon SNS/SQS** (or EventBridge) | Kafka | Enough for our event volume. Kafka adds heavy ops with no SRS need. | Buy | Medium |
 | Vector search (AI retrieval) | **pgvector inside PostgreSQL** | OpenSearch; Pinecone | **Same RLS tenant isolation applies to embeddings** (TEN-03). One less system. Move out only if volume demands. | OSS | Medium |
 | Full-text search | **PostgreSQL full-text** first, **OpenSearch** later | Typesense; Meilisearch | Program catalog, transcripts and library search are small at first. | OSS / Buy | Easy |
 | File storage | **Amazon S3** with KMS encryption, per-tenant prefixes, **malware scanning on upload** | — | Course assets, submissions, documents. S3 Object Lock for audit archives. | Buy | Medium |
-| Identity (login, SSO, MFA) | **Keycloak** (OSS) | Auth0 / Okta; Zitadel; AWS Cognito | OIDC + SAML, MFA, per-franchise federation, no per-user fees (students make per-user pricing costly). Trade-off: we must run and patch it. **If the team is small, choose Auth0 and accept the cost.** | OSS | Hard |
+| Identity (login, SSO, MFA) | **Keycloak** (OSS) | Auth0 / Okta; Zitadel; AWS Cognito | OIDC + SAML, MFA, per-franchise federation, no per-user fees (students make per-user pricing costly). Trade-off: we must run and patch it. **If the team is small: managed Keycloak hosting first, then WorkOS, then Auth0** (change 13). | OSS | Hard |
 | Authorization | **OpenFGA** (relationship-based) + **PostgreSQL RLS** | Cerbos; Casbin; hand-written | The franchise hierarchy and time-bound delegations (FMS-09, TEN-05) are relationships ("staff of centre X, which belongs to franchise Y"). OpenFGA models this well and supports conditions such as expiry. | OSS | Hard |
-| AI gateway | **Build a thin gateway** (TypeScript) with provider adapters | LiteLLM proxy; Portkey | We need custom audit, tenant quotas, redaction, version pinning and kill switch (SEC-10, NFR-03). | Build | Medium |
-| AI models | **Amazon Bedrock** as primary access (Claude and other families), with a direct-API adapter as fallback | Azure OpenAI; Vertex AI | Data stays in the AWS account/region; no training on our data under Bedrock terms (SEC-11); several model families behind one API; second provider for outages. | Buy | Easy (behind gateway) |
-| Agent orchestration | **Own lightweight agent runtime** (tool registry, scoped tools, step limits) | LangGraph.js; Vercel AI SDK | Heavy frameworks hide prompts and tool calls that we must audit (AI-ASSESS-08). Keep control. | Build | Medium |
-| AI evaluation | **promptfoo** + own golden datasets | Braintrust; LangSmith | Offline evals, red-team tests, regression on model change (§18). | OSS | Easy |
+| AI gateway | **Build a thin gateway** (TypeScript); **Vercel AI SDK core** as the provider-adapter layer (change 10) | LiteLLM proxy; Portkey | We need custom audit, tenant quotas, redaction, version pinning and kill switch (SEC-10, NFR-03). | Build | Medium |
+| AI models | **Amazon Bedrock** as primary access (Claude and other families); **Claude Platform on AWS** as the second Claude path; Bedrock zero data retention enforced; inference geography logged per AgentRun (change 8) | Azure OpenAI; Vertex AI | Data stays in the AWS account/region; no training on our data under Bedrock terms (SEC-11); several model families behind one API; second provider for outages. | Buy | Easy (behind gateway) |
+| Agent orchestration | **Own lightweight agent runtime** (tool registry, scoped tools, step limits) | LangGraph.js; Mastra; Vercel AI SDK agent features (its core is used only for adapters) | Heavy frameworks hide prompts and tool calls that we must audit (AI-ASSESS-08). Keep control. | Build | Medium |
+| AI evaluation | **promptfoo** + own golden datasets; self-hosted **Langfuse** per region for traces, not the audit log (change 11) | Braintrust; LangSmith | Offline evals, red-team tests, regression on model change (§18). | OSS | Easy |
 | Code sandbox | **Separate AWS account**, Firecracker-based isolation (AWS Fargate tasks or Lambda), no network by default | Judge0 (self-hosted); E2B (managed) | AI-ASSESS-04 and LMS-LAB-01 need strong isolation and resource limits. Start with Judge0 for code grading; add full labs later. | OSS/Buy | Medium |
 | Live classes | **LiveKit** (Cloud first, self-host later if cost requires) | Daily; Agora; Zoom SDK | WebRTC rooms, recording, and an **Agents framework for AI voice participants**. Fits AI-led classes. | Buy | Medium |
 | Video on demand | **Mux** | AWS IVS/MediaConvert + CloudFront | Upload, encode, captions, signed playback URLs for restricted recordings (LMS-CLASS-02). | Buy | Easy |
@@ -157,9 +158,9 @@ Legend: **Build** = we write it · **OSS** = open source we run · **Buy** = man
 | Notifications | **Amazon SES** (email), **Twilio** (SMS), in-app via WebSocket | Novu | Delivery status, retries without duplicates (CMS-AWARD-05). | Buy | Easy |
 | Credentials | **W3C Verifiable Credentials / Open Badges 3.0**, signed with **AWS KMS** keys | — | Signed transcripts and degrees, revocation, public verification (CMS-AWARD-02/03). | Build on standards | Hard |
 | LMS standards | **LTI 1.3 (ltijs)**, SCORM/xAPI/cmi5 player, QTI import | — | SRS §19 interoperability. | OSS + Build | Medium |
-| Compute | **AWS ECS on Fargate** (containers, no servers to manage) | EKS (Kubernetes); App Runner | Runs the API, workers and AI services without the ops cost of Kubernetes. Revisit EKS for labs at scale. | Buy | Medium |
+| Compute | **AWS ECS on Fargate** (containers, no servers to manage) | EKS (Kubernetes); ECS Express Mode to start | Runs the API, workers and AI services without the ops cost of Kubernetes. App Runner is closed to new customers. **Move to EKS when:** a non-AWS sovereign cell needs one platform, self-hosted GPU or labs at scale, or a platform engineer with Kubernetes skills joins (change 17). | Buy | Medium |
 | Edge / security | **CloudFront + AWS WAF + Shield**, API Gateway or ALB | Cloudflare | WAF, DDoS, rate limits (SEC-06). | Buy | Easy |
-| Infra as code | **Terraform / OpenTofu** | AWS CDK (TypeScript) | Industry standard, easy to hire for, works across clouds and regional cells. | OSS | Medium |
+| Infra as code | **OpenTofu**, kept Terraform-compatible | Terraform; AWS CDK; Pulumi | Open governance (Linux Foundation), no BUSL licence risk, works across clouds and regional cells. Terraform is the larger market (18.3% vs 3.6%), so we hire for Terraform/HCL skills and use no OpenTofu-only features without an ADR (change 4). | OSS | Medium |
 | Accounts & secrets | **AWS Organizations** (separate accounts: prod, staging, dev, sandbox, security/logs), **Secrets Manager**, KMS | — | Separation of environments (SEC-04, §2). | Buy | Hard |
 | CI/CD & supply chain | **GitHub Actions**, CodeQL/Semgrep (SAST), Dependabot/Snyk (SCA), Syft (SBOM), cosign (signed images), OWASP ZAP (DAST) | GitLab CI | SEC-13 release gates. | Buy/OSS | Easy |
 | Observability | **OpenTelemetry** → Grafana Cloud (logs, metrics, traces) + **Sentry** (errors) | Datadog (faster to set up, costs more) | Correlation IDs end to end (NFR-10). | Buy | Easy |
@@ -196,7 +197,7 @@ flowchart TB
     AIGW[AI Gateway + Agent Runtime]
     GRD[AI Grading Workers]
     PG[(Aurora PostgreSQL + RLS + pgvector)]
-    RDS[(Redis / BullMQ)]
+    RDS[(Valkey / BullMQ)]
     S3[(S3 encrypted objects)]
     BUS[[Outbox -> SNS/SQS events]]
     AUD[(Audit log: hash chain + S3 Object Lock)]
@@ -337,9 +338,9 @@ Key rules:
 | R4 | **AI grading not accurate or fair enough** | Medium | High | Calibration gate blocks release; human moderation; AI grades only formative work first, high-stakes later. |
 | R5 | **AI inference cost grows faster than revenue** | Medium | High | Quotas, model tiering, caching, cost dashboards per learner and franchise; cost ceiling set before pilot. |
 | R6 | **AI provider outage or behavior change** | Medium | Medium | Gateway with version pinning, second provider, frozen grading configs, text fallback. |
-| R7 | **Running Keycloak/OpenFGA is too much ops work** for a small team | Medium | Medium | Use managed hosting for them, or switch to Auth0 + Cerbos/Auth0 FGA (ADR-004 "revisit when"). |
+| R7 | **Running Keycloak/OpenFGA is too much ops work** for a small team | Medium | Medium | Managed Keycloak hosting first, then WorkOS, then Auth0 (+ Auth0 FGA) (change 13, ADR-004 "revisit when"). |
 | R8 | **Data residency demanded earlier than planned** | Low–Medium | High | Regional-cell design and `home_cell` from day one; no cross-cell joins. |
-| R9 | **Exam-time spike or outage** | Medium | High | Autosave to Redis + Postgres every ≤ 15 s; pre-scale before exam windows; load test at 2,000 concurrent exams; exam continuity runbook. |
+| R9 | **Exam-time spike or outage** | Medium | High | Autosave to Valkey + Postgres every ≤ 15 s; pre-scale before exam windows; load test at 2,000 concurrent exams; exam continuity runbook. |
 | R10 | **Untrusted code escapes the sandbox** | Low | Very high | Separate AWS account, microVM isolation, no network, resource limits, regular pen tests. |
 
 **What would make us change direction:**
@@ -391,7 +392,7 @@ Task lists: Phase 0 → [`docs/milestones/m0-foundation.md`](../milestones/m0-fo
 **Context:** Worldwide franchise; residency needs; AI provider still open.
 **Decision:** AWS, using managed services (Aurora, ECS Fargate, S3, ElastiCache, SNS/SQS, KMS, Bedrock).
 **Alternatives:** Azure (strong if partners are Microsoft-centric; Azure OpenAI). Google Cloud (strong AI/data tooling; fewer regions in some target markets).
-**Consequences:** Broad region choice; several model families through Bedrock. Some AWS lock-in; limited by using containers, PostgreSQL and Terraform.
+**Consequences:** Broad region choice; several model families through Bedrock. Some AWS lock-in; limited by using containers, PostgreSQL and OpenTofu.
 **Revisit when:** A key launch country has no suitable AWS region, or a partner brings major credits on another cloud. Confirm region availability for each target country before Phase 1.
 
 ### ADR-004: Keycloak for identity, OpenFGA + RLS for authorization
@@ -400,7 +401,7 @@ Task lists: Phase 0 → [`docs/milestones/m0-foundation.md`](../milestones/m0-fo
 **Decision:** Self-hosted Keycloak (or managed Keycloak hosting) and OpenFGA for relationship-based permissions, backed by PostgreSQL RLS.
 **Alternatives:** Auth0/Okta (less ops, but per-user pricing at student scale). Cerbos (simpler attribute-based policies, weaker for hierarchies).
 **Consequences:** No per-user fees; full control. We own patching, upgrades and HA for two more systems.
-**Revisit when:** The team is fewer than 5 engineers or has no ops capacity → choose Auth0 (+ Auth0 FGA).
+**Revisit when:** The team is fewer than 5 engineers or has no ops capacity → managed Keycloak hosting, then WorkOS, then Auth0 (+ Auth0 FGA). *Updated on 2026-12-16 (change 13).*
 
 ### ADR-005: Single AI gateway, multi-provider, Bedrock first
 **Status:** Accepted (2026-12-14) · **Related:** AI-TEACH-*, AI-ASSESS-08, SEC-09/10/11, NFR-03, §18
@@ -431,3 +432,31 @@ Task lists: Phase 0 → [`docs/milestones/m0-foundation.md`](../milestones/m0-fo
 **Alternatives:** A full Python AI service (FastAPI). Rejected for now because it adds a second production language, a second set of auth/tenant/audit code that must match exactly, and needs hiring, with no real gain for API-based model calls.
 **Consequences:** One language in production; tenant isolation and audit code are written once. Some Python AI libraries are richer, so we accept a small gap in tooling.
 **Revisit when:** IVU hosts or fine-tunes its own models, needs GPU inference, or a needed AI library exists only in Python and cannot be called as a separate tool.
+
+---
+
+## 12. Accepted stack changes (2026-12-16)
+
+Accepted by the owner on 2026-12-16. Sources: `docs/research/reports/IVU tech stack alternatives.md` (changes 1–14) and `docs/research/reports/IVU tech stack market adoption.md` (changes 15–17, and the modified change 4). Where these rules and earlier text disagree, this section wins.
+
+| # | Change | Reversibility |
+|---|---|---|
+| 1 | Toolchain pins: TypeScript `~6.0.3` (typescript-eslint supports only TS <6.1); NestJS 12 as an ESM project; pnpm minimum-release-age stays on with **no exceptions**. Revisit TS 7 when TS 7.1 and typescript-eslint support ship. | Easy |
+| 2 | Drizzle: write against the 1.0 API only (no `db._query`); pinned 1.0 RC in Phase 0, 1.0 GA before Phase 1 goes live. Kysely is the named fallback. | Medium |
+| 3 | Cache and queues on **ElastiCache for Valkey**, node-based, `noeviction`. | Easy |
+| 4 | **OpenTofu**, Terraform-compatible; hire for Terraform/HCL skills; no OpenTofu-only features without an ADR. | Easy |
+| 5 | App Runner removed (closed to new customers); ECS Express Mode allowed to start. | Easy |
+| 6 | Newest Aurora PostgreSQL major with pgvector, chosen in Phase 0. Set `hnsw.iterative_scan` until pgvector 1.0 is on Aurora. | Hard after launch, easy now |
+| 7 | "Sovereign cell" rule: a country whose law requires in-country data gets its own cell, on another cloud or local provider if AWS has no region there. Written Saudi fallback: GCP Dammam (or Oracle). Pakistan: nearest AWS region now; local provider if the draft data law passes. | Medium |
+| 8 | Claude Platform on AWS as the second Claude path, **for tutoring capacity failover only** (grading never falls back). It is run by Anthropic and processes only in `us` or `global`, so it is **never used for a tenant or cell whose residency rule needs AWS-only processing or a non-US geography**; the gateway picks the allowed path from the tenant's residency policy. Before it receives live data: zero data retention and Anthropic's data processing agreement in place. Bedrock zero data retention is enforced by an organization-wide SCP (service control policy) that allows only model IDs / Bedrock projects that do not retain data and denies all others (acceptance criterion of the Milestone 1 AWS foundation task). Every AgentRun logs the provider, inference profile and geography. | Easy |
+| 9 | Franchise contracts promise "AI processing within [geography]", not within a country; AI budgets include about +10% for residency-pinned inference. | Easy |
+| 10 | Vercel AI SDK core as the provider-adapter layer inside our gateway. LiteLLM and Portkey are not in the production path. | Easy |
+| 11 | Keep promptfoo with datasets in our own format; add self-hosted Langfuse per region for traces. Langfuse is not the audit log. Traces are written only after the gateway's personal-data masking, carry `tenant_id`, stay in their region, are visible only to a limited operator role, and have a retention limit. | Easy |
+| 12 | Next.js security rules: no authorization in middleware alone; 48-hour patch target for critical advisories (the clock starts when a critical GitHub / Next.js advisory is published, as raised by Dependabot security alerts; the engineering lead owns it; the 24-hour pnpm release-age wait counts inside the 48 hours and gets no exception, even for security patches); `next upgrade --ci` in security-only mode; Payload admin deployed separately from the public site; shared cache handler. | Easy |
+| 13 | Identity fallback for a small team: managed Keycloak hosting, then WorkOS, then Auth0. | Easy |
+| 14 | RLS rules: `FORCE ROW LEVEL SECURITY` on tenant tables; the app role does not own tables, has no `BYPASSRLS`, is not a superuser, is not a member of `rds_superuser` and is not a member of any table-owner role; RLS enforces only coarse walls (tenant, residency); OpenFGA makes fine-grained decisions; FGA tuples sync through the outbox; column protection by views created `WITH (security_invoker = true)` (otherwise a view runs with its owner's rights and skips RLS). A CI test fails if any tenant table lacks `relforcerowsecurity`, if any view over tenant tables lacks `security_invoker`, or if the app role has `rolsuper` / `rolbypassrls`; cross-tenant tests run as the app role. | Easy |
+| 15 | UI kit: **shadcn/ui on Base UI + Tailwind CSS**, replacing MUI + MUI X. TanStack Table for ordinary tables, AG Grid Community for heavy grids, Enterprise only if needed. Fallback: Mantine, then MUI. The planned Urdu RTL spike is dropped: the owner decided on 2026-12-16 that an Urdu translation is not needed. Right-to-left support stays an SRS requirement (REG-03); it is checked on shadcn/ui + Base UI when Arabic or another RTL language is added. An accessibility check (WCAG 2.2 AA) of the first screens still applies. | Easy now, hard after Phase 1 |
+| 16 | Next.js as a thin layer: portals are mostly client components calling the NestJS API through TanStack Query; server actions and route handlers hold no business logic; every authorization decision is made in the NestJS API, and a check in Next.js is only an extra layer; no Next-only caching for portal data. Review TanStack Start and React Router at the end of Phase 1. | Easy |
+| 17 | EKS triggers written into the compute row (see section 5). | Easy (document) |
+
+Still open: first launch country and AWS region (the owner decided on 2026-12-16 to decide later); Saudi in-Kingdom commitments wait for AWS Saudi general availability.

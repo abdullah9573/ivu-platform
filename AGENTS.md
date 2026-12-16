@@ -46,10 +46,11 @@ Rules every design, data model, API and line of code must keep. Add them as the 
 
 **Status: Approved on 2026-12-14.** Full design and ADRs: `docs/architecture/01-tech-stack-and-architecture.md`. Use only the technologies it names; a new dependency outside it needs a recorded decision.
 
-- TypeScript everywhere; pnpm + Turborepo monorepo. NestJS (Fastify) modular monolith with API and worker processes; Next.js + MUI frontend.
-- PostgreSQL (Aurora) with `tenant_id` + row-level security, Drizzle ORM, pgvector; Redis + BullMQ; transactional outbox to SNS/SQS.
-- AWS (ECS Fargate, S3, KMS, Secrets Manager), Terraform/OpenTofu, GitHub Actions.
+- TypeScript everywhere; pnpm + Turborepo monorepo. NestJS (Fastify) modular monolith with API and worker processes; Next.js as a thin layer over the NestJS API; shadcn/ui on Base UI + Tailwind CSS.
+- PostgreSQL (Aurora) with `tenant_id` + row-level security, Drizzle ORM, pgvector; Valkey (ElastiCache) + BullMQ; transactional outbox to SNS/SQS.
+- AWS (ECS Fargate, S3, KMS, Secrets Manager), OpenTofu (Terraform-compatible), GitHub Actions.
 - Keycloak (identity) + OpenFGA (authorization). All AI calls through our AI gateway (Bedrock first). Python only for offline AI analysis.
+- Pins: TypeScript `~6.0.3`; pnpm minimum-release-age on with no exceptions; Drizzle 1.0 API only; ElastiCache for Valkey. Tenant tables use `FORCE ROW LEVEL SECURITY`; the app role never owns tables, never has `BYPASSRLS`, and is never a superuser or a member of `rds_superuser` or a table-owner role. Full list: architecture section 12.
 - Separate services only for: AI gateway, AI grading workers, code sandbox (separate AWS account), live classes (LiveKit).
 
 Stack rule: follow the choice most teams make, unless it has a specific problem for our needs, the other option is mature, and switching back is cheap.

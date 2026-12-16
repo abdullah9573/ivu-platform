@@ -18,7 +18,7 @@
 
 ## Tool choices
 
-All main tools come from the approved architecture. This milestone adds only small libraries inside it:
+All main tools come from the approved architecture. This milestone adds only small libraries and tooling inside it:
 
 | Need | Choice | Why | Alternative |
 |---|---|---|---|
@@ -28,6 +28,9 @@ All main tools come from the approved architecture. This milestone adds only sma
 | Logging | **pino** (via `nestjs-pino`) | Fast structured JSON logs, redaction of secret fields (NFR-10). | Winston |
 | Tracing | **OpenTelemetry Node SDK** | Approved in architecture; carries correlation IDs. | — |
 | Integration tests with a real database | **Testcontainers** | Required by `.claude/rules/tests.md` (no mocks of our own database code). | Docker Compose in CI |
+| Test transform for NestJS | **SWC** (`@swc/core` + `unplugin-swc`) | NestJS dependency injection needs decorator metadata; esbuild (Vitest's default) does not emit it. Recommended by the NestJS docs. | ts-jest / Jest |
+| Module boundaries | **eslint-plugin-boundaries** + **eslint-import-resolver-typescript** | Enforces "import a module only through its index.ts" and "modules never import the app shell" in CI. | dependency-cruiser |
+| Runtime and package manager | **Node.js 24 LTS**, **pnpm 12.23.0** with exact versions and supply-chain settings in `pnpm-workspace.yaml` | Current LTS; reproducible installs; blocks freshly published versions. | npm / Yarn |
 | Secret scanning in CI | **gitleaks** | Server-side secret scan recommended in `AGENTS.md` section 9. | GitHub push protection (use both if available) |
 
 ## Tasks
@@ -35,14 +38,14 @@ All main tools come from the approved architecture. This milestone adds only sma
 | # | Task | Branch | Delivers | Needs | Done when |
 |---|---|---|---|---|---|
 | **Wave 1: repository and base** | | | | | |
-| 1 | Monorepo skeleton | `chore/repo/monorepo-skeleton` | pnpm workspaces + Turborepo; strict TypeScript config; ESLint (with module-boundary rule: no deep imports between modules) and Prettier; Vitest; `check-types` script; `apps/api` NestJS app (Fastify) with `/health`; `packages/` for shared config. | — | `pnpm install`, `pnpm build`, `pnpm test`, `pnpm check-types` all pass locally. |
+| 1 | Monorepo skeleton | `chore/repo/monorepo-skeleton` | pnpm workspaces + Turborepo; strict TypeScript config; ESLint (with module-boundary rules via eslint-plugin-boundaries: no deep imports between modules, modules never import the app shell) and Prettier; Vitest with SWC; `check-types` script; `apps/api` NestJS app (Fastify) with `/health`; `packages/` for shared config. | — | `pnpm install`, `pnpm build`, `pnpm test`, `pnpm check-types` all pass locally. |
 | 2 | CI pipeline | `ci/repo/pipeline` | GitHub Actions: lint, type check, unit and integration tests, CodeQL (SAST), dependency audit (SCA), gitleaks, SBOM (Syft). Required checks on `main`. | 1, Q-1 | A pull request with a failing test, a type error or a fake secret is blocked. |
-| 3 | Local development stack | `chore/repo/local-dev-stack` | Docker Compose: PostgreSQL 16 + pgvector, Redis, Keycloak, OpenFGA, LocalStack (S3, SNS, SQS). One command to start. `.env.example` updated. | 1 | `pnpm dev:up` starts all services; health checks pass. |
+| 3 | Local development stack | `chore/repo/local-dev-stack` | Docker Compose: PostgreSQL (newest major supported by Aurora) + pgvector, Valkey, Keycloak, OpenFGA, LocalStack (S3, SNS, SQS). One command to start. `.env.example` updated. | 1 | `pnpm dev:up` starts all services; health checks pass. |
 | 4 | Threat model | `docs/security/threat-model` | STRIDE threat model for the foundation (identity, tenancy, audit, AI gateway boundary placeholder); data classification levels. | — | Reviewed by the user; top threats mapped to tasks or later milestones. |
 | 5 | Core data model | `docs/data/core-data-model` | Conceptual data model for SRS §16 and §27 entities: which module owns each table, global vs tenant-owned, IDs, history rules. | — | Reviewed by the user; every later table in this milestone follows it. |
 | **Wave 2: platform core** | | | | | |
 | 6 | Config, logging, tracing | `feat/platform/observability-base` | Typed environment config (Zod, fail fast on bad config); pino logs with secret redaction; OpenTelemetry traces; correlation ID on every request and job (NFR-10). | 1 | A request's correlation ID appears in its logs and trace; missing config stops startup. |
-| 7 | Database and migrations | `feat/db/drizzle-migrations` | Drizzle ORM setup, migration runner, separate DB roles (migration owner vs app role without `BYPASSRLS`), Testcontainers test harness. | 1, 3 | Migrations run up on a fresh database in tests; app role cannot bypass RLS. |
+| 7 | Database and migrations | `feat/db/drizzle-migrations` | Drizzle ORM setup, migration runner, separate DB roles (migration owner vs app role that does not own tables and has no `BYPASSRLS`; tenant tables use `FORCE ROW LEVEL SECURITY`), Testcontainers test harness. | 1, 3 | Migrations run up on a fresh database in tests; app role cannot bypass RLS.; a test proves the table owner is also blocked by RLS (FORCE). |
 | 8 | Tenant hierarchy and row-level security | `feat/tenancy/rls-foundation` | `tenants` table (immutable ID, type: HQ / region / country / master franchise / franchise / centre, parent, jurisdiction, effective dates, `home_cell`); cycle and invalid-parent prevention (FMS-01); RLS policy pattern; per-transaction tenant context (`SET LOCAL`); reusable cross-tenant negative test kit. | 5, 7 | Tests prove: a tenant cannot read or write another tenant's rows; cycles and unauthorized child types are rejected. |
 | 9 | Append-only audit log | `feat/audit/hash-chain-log` | `audit_events` table (actor, tenant, action, target, correlation ID, previous hash, hash); app role has insert-only rights; chain verification function and scheduled job; alert on break (SEC-07). | 5, 7 | Test: changing or deleting a row is refused; a tampered row is detected by the verifier. |
 | 10 | Transactional outbox and idempotency | `feat/platform/outbox-idempotency` | `outbox` table written in the same transaction as business data; BullMQ publisher worker to SNS/SQS (LocalStack locally); idempotency-key table and NestJS interceptor for state-changing requests (SRS §19). | 6, 7 | Test: a replayed request with the same key returns the first result and creates nothing new; an event is published once after commit. |
@@ -52,14 +55,14 @@ All main tools come from the approved architecture. This milestone adds only sma
 | 13 | Authorization model and policy guard | `feat/authz/openfga-model` | OpenFGA model for the tenant hierarchy, roles and time-bound delegations (conditions); model tests in CI; deny-by-default NestJS guard used on every route; tuple sync from memberships (SEC-02, FMS-09, TEN-05). | 12 | Model tests pass; a route without an explicit permission rule fails a CI check; horizontal and vertical escalation tests are denied. |
 | 14 | API conventions and first slice | `feat/tenancy/tenant-api` | `/v1` routing; nestjs-zod validation and OpenAPI output; standard error shape (400/401/403/404/409/429); pagination; rate limits; `POST /v1/tenants` and `GET /v1/tenants/{id}` using tasks 8–13 together. | 8, 9, 10, 13 | End-to-end test of the "Done when" slice passes, including audit entry, outbox event, idempotent retry and cross-tenant denial. |
 | **Wave 4: AWS staging** — moved to Milestone 1 (decided on 2026-12-14, Q-2: no AWS account yet). Kept here for reference. | | | | | |
-| 15 | AWS accounts and base infrastructure | `build/infra/aws-foundation` | Terraform/OpenTofu: AWS Organizations layout (security/log, dev, staging, prod, sandbox accounts), remote state, VPC, KMS keys, CloudTrail, GuardDuty, Security Hub. | 1, Q-2, Q-3 | `plan` is clean; accounts and baseline security services are live. |
-| 16 | Staging environment and deploy | `build/infra/staging-deploy` | ECS Fargate (API + worker), Aurora PostgreSQL, ElastiCache, S3, Secrets Manager, ALB + WAF, Keycloak and OpenFGA on ECS; CI deploys `main` to staging. | 2, 14, 15 | The "Done when" slice works on staging; secrets come only from Secrets Manager. |
+| 15 | AWS accounts and base infrastructure | `build/infra/aws-foundation` | OpenTofu: AWS Organizations layout (security/log, dev, staging, prod, sandbox accounts), remote state, VPC, KMS keys, CloudTrail, GuardDuty, Security Hub. | 1, Q-2, Q-3 | `plan` is clean; accounts and baseline security services are live. |
+| 16 | Staging environment and deploy | `build/infra/staging-deploy` | ECS Fargate (API + worker), Aurora PostgreSQL, ElastiCache for Valkey, S3, Secrets Manager, ALB + WAF, Keycloak and OpenFGA on ECS; CI deploys `main` to staging. | 2, 14, 15 | The "Done when" slice works on staging; secrets come only from Secrets Manager. |
 
 **Waves can overlap:** inside a wave, tasks run in parallel. Tasks 4 and 5 can start on day one.
 
 ## Rules set in this milestone
 
-- Every tenant-owned table has `tenant_id` and an RLS policy. The app database role never has `BYPASSRLS`.
+- Every tenant-owned table has `tenant_id`, an RLS policy and `FORCE ROW LEVEL SECURITY`. The app database role never owns tables, never has `BYPASSRLS`, and is never a superuser or a member of `rds_superuser` or a table-owner role. Views over tenant tables use `security_invoker = true`. A CI test checks all of this.
 - The tenant scope comes only from verified identity and server-side memberships.
 - Every route needs an explicit permission rule; no rule means denied.
 - Audit events are insert-only and hash-chained.
@@ -94,3 +97,5 @@ All main tools come from the approved architecture. This milestone adds only sma
 | 3 | No AWS account yet: Milestone 0 runs locally; tasks 15–16 (AWS foundation, staging deploy) move to Milestone 1. | 2026-12-14 |
 | 4 | Staging AWS region: decide later. | 2026-12-14 |
 | 5 | GitHub repository: private `MuhammadAbdullah95/ivu-platform` (personal account). | 2026-12-16 |
+| 6 | Stack amended (architecture section 12): Valkey instead of Redis, OpenTofu, newest Aurora PostgreSQL major, `FORCE ROW LEVEL SECURITY`, Drizzle 1.0 API only. | 2026-12-16 |
+| 7 | Task 1 toolchain: Node.js 24 LTS, pnpm 12.23.0, exact versions, pnpm supply-chain settings, SWC for tests, eslint-plugin-boundaries. | 2026-12-16 |
