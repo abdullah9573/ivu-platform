@@ -52,6 +52,7 @@ Rules every design, data model, API and line of code must keep. Add them as the 
 - Keycloak (identity) + OpenFGA (authorization). All AI calls through our AI gateway (Bedrock first). Python only for offline AI analysis.
 - Pins: TypeScript `~6.0.3`; pnpm minimum-release-age on with no exceptions; Drizzle 1.0 API only; ElastiCache for Valkey. Tenant tables use `FORCE ROW LEVEL SECURITY`; no login role (one per service) owns tables, has `BYPASSRLS`, or is a superuser or a member of `rds_superuser` or a table-owner role. Full list: architecture section 12.
 - Database rules (keys, RLS template, no foreign keys across module schemas, partitioning, ledger, audit seal, privacy): `docs/architecture/02-database-design.md`; tables: `docs/architecture/03-data-model.md`.
+- Folder structure (ADR-009): `apps/` (deployable) and `packages/` (shared); in `apps/api/src`, business code is `modules/<module>/<feature>/` with `api/`, `application/`, `domain/`, `infrastructure/` as needed; shared technical code is `platform/`, which never imports `modules/`. No top-level `controllers/`, `services/` or `repositories/`. One Dockerfile per app; local Compose split per service under `docker/<service>/`.
 - Separate services only for: AI gateway, AI grading workers, code sandbox (separate AWS account), live classes (LiveKit).
 
 Stack rule: follow the choice most teams make, unless it has a specific problem for our needs, the other option is mature, and switching back is cheap.
