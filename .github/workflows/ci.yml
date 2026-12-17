@@ -1,0 +1,187 @@
+# CI with security gates (Milestone 0, task 2). See docs/ci.md.
+# Every third-party action is pinned to a full commit SHA; the comment names
+# the release. Dependabot (.github/dependabot.yml) proposes updates.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  # Nightly run on main: branch protection is not enforced yet (decision log
+  # 2026-12-17), so this catches anything pushed to main without a green run,
+  # and new advisories in unchanged dependencies.
+  schedule:
+    - cron: '17 3 * * *'
+
+# Least privilege: jobs get read-only access unless they raise it themselves.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Turborepo: no telemetry. No TURBO_TOKEN / TURBO_TEAM is set, so there is
+  # no remote cache; every task runs from a clean checkout.
+  TURBO_TELEMETRY_DISABLED: '1'
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Before pnpm runs: the install below relies on these settings.
+      - name: Verify supply-chain settings
+        run: node scripts/ci/verify-supply-chain.js
+
+      - name: Set up pnpm (version from package.json packageManager)
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js (version from .nvmrc)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Format check
+        run: pnpm format:check
+
+      - name: Lint
+        run: pnpm lint && pnpm lint:scripts
+
+      - name: Type check
+        run: pnpm check-types
+
+      - name: Unit and integration tests
+        run: pnpm test && pnpm test:scripts
+
+      - name: Build
+        run: pnpm build
+
+  sast:
+    name: sast
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    # Semgrep Community Edition replaces CodeQL: CodeQL needs paid GitHub Code
+    # Security on private repositories (decision log, 2026-12-17). Image pinned
+    # by digest.
+    container:
+      image: semgrep/semgrep:1.189.0@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Inline `nosemgrep` comments are ignored (--disable-nosem). The only accepted
+      # findings are excluded here, in a CODEOWNERS-reviewed file: Semgrep's
+      # 7-day package age and Dependabot cooldown, kept at 1 day on purpose
+      # (48-hour patch target, decision log 2026-12-17).
+      - name: Semgrep scan (fails on any finding)
+        run: >-
+          semgrep scan
+          --config p/default --config p/typescript --config p/nodejs
+          --error --metrics=off --disable-nosem
+          --exclude node_modules --exclude dist
+          --exclude-rule package_managers.pnpm.pnpm-missing-minimum-release-age.pnpm-minimum-release-age
+          --exclude-rule package_managers.dependabot.dependabot-missing-cooldown.dependabot-missing-cooldown
+
+  secrets:
+    name: secrets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      # SHA-256 of gitleaks_8.30.1_linux_x64.tar.gz, from the release's
+      # checksums file. Update both values together.
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The gitleaks binary (MIT) instead of gitleaks-action, which needs a
+      # paid-tier licence key for organisation repositories.
+      - name: Install gitleaks (pinned, checksum verified)
+        run: |
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl --proto =https --tlsv1.2 -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" version
+
+      # Scans every commit. Inline `gitleaks:allow` comments are ignored, so a
+      # secret can be allowed only through a reviewed config or ignore file.
+      - name: Scan git history for secrets
+        run: |
+          "$RUNNER_TEMP/gitleaks" git --redact --ignore-gitleaks-allow \
+            --no-banner --verbose --exit-code 1 .
+
+  dependencies:
+    name: dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify supply-chain settings
+        run: node scripts/ci/verify-supply-chain.js
+
+      - name: Set up pnpm (version from package.json packageManager)
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js (version from .nvmrc)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+
+      # Reads pnpm-lock.yaml; exits 1 on any high or critical advisory,
+      # including dev dependencies. Registry errors also fail (no
+      # --ignore-registry-errors), so the gate fails closed.
+      - name: Audit dependencies (high and critical)
+        run: pnpm audit --audit-level high
+
+  sbom:
+    name: sbom
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Syft (the version pinned inside this action release) catalogues
+      # pnpm-lock.yaml and uploads the SBOM as a workflow artifact.
+      - name: Generate SBOM (Syft, SPDX JSON)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: spdx-json
+          artifact-name: ivu-sbom.spdx.json
+          upload-artifact: true
+          upload-release-assets: false
+          dependency-snapshot: false

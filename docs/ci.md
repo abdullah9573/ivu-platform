@@ -1,0 +1,64 @@
+# CI pipeline
+
+GitHub Actions workflow `.github/workflows/ci.yml` (Milestone 0, task 2). It runs on every pull request to `main`, every push to `main`, and nightly on `main` (03:17 UTC). A newer push to the same pull request cancels the older run.
+
+## What runs
+
+Each job is a separate status check. Its check name is the job name.
+
+| Check | What it does | Fails when |
+|---|---|---|
+| `check` | Verifies the pnpm supply-chain settings, installs with `pnpm install --frozen-lockfile`, then runs format check, lint, type check, unit and integration tests, and build (Turborepo, no remote cache). Also lints and tests the CI scripts. | A format or lint error, a type error, a failing test, a failed build, a lockfile out of date, or a missing supply-chain setting. |
+| `sast` | Semgrep Community Edition (static analysis, SAST) with the `p/default`, `p/typescript` and `p/nodejs` rule sets, in the `semgrep/semgrep` container pinned by digest. Metrics off. Inline `nosemgrep` comments are ignored (`--disable-nosem`). | Any finding. An accepted finding is excluded by rule ID in `ci.yml` (CODEOWNERS-reviewed), with the reason in a comment and the decision log. |
+| `secrets` | gitleaks over the full git history. Inline `gitleaks:allow` comments are ignored. | Any secret is found in any commit. |
+| `dependencies` | `pnpm audit --audit-level high` against `pnpm-lock.yaml` (SCA). | Any high or critical advisory, or the registry cannot be reached. |
+| `sbom` | Syft writes an SPDX JSON software bill of materials from `pnpm-lock.yaml`. | Syft fails. The SBOM is kept as the workflow artifact `ivu-sbom.spdx.json`. |
+
+Supporting rules:
+
+- **Pinned actions.** Every action is pinned to a full commit SHA with the release in a comment. The gitleaks binary is pinned by version and SHA-256 checksum. To update, take the new release's commit SHA (or checksum) from the publisher and change the version comment too.
+- **Least privilege.** The workflow token is read-only; no job gets more.
+- **Versions.** Node.js from `.nvmrc`; pnpm from `packageManager` in `package.json`.
+- **Supply-chain settings.** `scripts/ci/verify-supply-chain.js` uses an **allowlist**: `pnpm-workspace.yaml` may contain only `packages`, `minimumReleaseAge`, `minimumReleaseAgeStrict`, `blockExoticSubdeps`, `strictDepBuilds`, `engineStrict`, `trustPolicy`, `savePrefix`, `allowBuilds` and `overrides`; any other setting fails, including ones pnpm adds later. It requires `minimumReleaseAge` of at least 1440 minutes, the four booleans set to `true` and `trustPolicy: no-downgrade`; overrides may only pin registry version ranges. It fails closed on any YAML it cannot read (quoted or explicit keys, merge keys, anchors, aliases, tags, flow or block scalars, nested entries, tabs, lone carriage returns and other line-break or byte-order-mark characters). It also fails on a quote that is not closed on the same line, if the root `package.json` has a `pnpm`, `resolutions` or `overrides` field, or if `.pnpmfile.*`, `.npmrc`, `.gitleaks.toml`, `.gitleaksignore` or `.semgrepignore` exists in the repository root. Allowing anything new needs a recorded decision and a change to the script.
+- **pnpm itself** is pinned with its SHA-512 hash in `packageManager`.
+- **CODEOWNERS** (`.github/CODEOWNERS`) names the owner for CI, supply-chain and guardrail files. It takes effect when branch protection with code-owner review is turned on.
+- **Dependabot** (`.github/dependabot.yml`): weekly grouped minor and patch updates for npm (pnpm) and GitHub Actions, with a 1-day cooldown. Its security alerts are the advisory feed for the 48-hour critical-patch target (architecture section 12, change 12).
+
+## Reproduce locally
+
+From the repository root, with Node.js 24 or newer and pnpm 12.23.0:
+
+```sh
+node scripts/ci/verify-supply-chain.js   # supply-chain settings
+pnpm install --frozen-lockfile
+pnpm format:check
+pnpm lint && pnpm lint:scripts
+pnpm check-types
+pnpm test && pnpm test:scripts
+pnpm build
+pnpm audit --audit-level high            # dependency audit
+gitleaks git --redact --ignore-gitleaks-allow .   # needs gitleaks 8.30.1
+semgrep scan --config p/default --config p/typescript --config p/nodejs \
+  --error --metrics=off --exclude node_modules --exclude dist   # SAST
+```
+
+Run `actionlint` locally on workflow changes if you have it (it is not run in CI). The SBOM upload runs only on GitHub.
+
+## Required checks on `main`
+
+**Not enforced yet** (owner decision, 2026-12-17): branch protection on a private repository needs GitHub Pro or a paid organization. Until then, the agent merges only after every check is green. When enforcement is turned on, set in the repository settings (Settings → Rules → Rulesets, or Branches → branch protection) for `main`:
+
+1. Require a pull request before merging.
+2. Require status checks to pass, and require branches to be up to date. Add the checks `check`, `sast`, `secrets`, `dependencies` and `sbom` (they appear in the list after the workflow has run once).
+3. Require review from Code Owners (so `.github/CODEOWNERS` takes effect).
+4. Block force pushes and deletion of `main`.
+
+**To add a new required check:** add a job to `ci.yml` with a short, stable `name:`, merge it, let it run once, then add that name to the required checks. Renaming a job renames its check, so update the rule in the same change.
+
+## Known limits
+
+- **CodeQL** needs GitHub Code Security on private repositories (an organisation on the Team or Enterprise plan). Semgrep CE is used instead (decision 2026-12-17). Move to CodeQL if the repository moves to a paid organization.
+- **Branch protection on a private repository** needs GitHub Pro, Team or Enterprise. Until it is on, a red check does not stop a manual merge; the nightly run on `main` catches anything that lands without a green run.
+- **GitHub Actions minutes:** private repositories use paid minutes. If billing fails, GitHub does not start the jobs and every check shows as failed within seconds ("recent account payments have failed").
+- **Semgrep rule sets are not pinned:** `p/default`, `p/typescript` and `p/nodejs` are fetched from the Semgrep registry on each run, so a new upstream rule can turn `main` red without a code change. Vendor the rules if this becomes noisy.
+- **Not updated by Dependabot:** the Semgrep container digest and the gitleaks version and checksum. Review them by hand once a quarter.

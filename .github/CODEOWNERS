@@ -1,0 +1,16 @@
+# Changes to CI, supply-chain settings and scanner configuration need the
+# owner's review. Takes effect when branch protection with "Require review
+# from Code Owners" is turned on (see docs/ci.md).
+/.github/                @MuhammadAbdullah95
+/scripts/ci/             @MuhammadAbdullah95
+/pnpm-workspace.yaml     @MuhammadAbdullah95
+/package.json            @MuhammadAbdullah95
+/.githooks/              @MuhammadAbdullah95
+/.claude/                @MuhammadAbdullah95
+/docker/                          @MuhammadAbdullah95
+/infra/                           @MuhammadAbdullah95
+/authz/                           @MuhammadAbdullah95
+/apps/api/db/                     @MuhammadAbdullah95
+/apps/api/src/platform/auth/      @MuhammadAbdullah95
+/apps/api/src/platform/authz/     @MuhammadAbdullah95
+/apps/api/src/platform/db/        @MuhammadAbdullah95

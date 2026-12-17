@@ -90,6 +90,7 @@ The full, dated decision log is in `docs/00-decision-log.md`.
 | `docs/00-decision-log.md` | Every decision, dated |
 | `docs/milestones/` | Each milestone's approved task list |
 | `docs/architecture/01-tech-stack-and-architecture.md` | Approved stack and architecture with ADRs |
+| `docs/ci.md` | CI checks, how to run them locally, required checks on `main` |
 | `Imperial_Virtual_University_SRS_v2_Franchises.docx` | Requirements (SRS v2.0) |
 
 ## 9. Guardrails
@@ -104,4 +105,4 @@ The full, dated decision log is in `docs/00-decision-log.md`.
 
 One-time setup per clone: `git config core.hooksPath .githooks` (needs `python3`).
 
-These rules lower risk; they are not a sandbox. A shell command can still read a file the Read rules deny, and the git hooks run only where `core.hooksPath` is set. For real enforcement, turn on Claude Code's sandbox and a server-side secret scan (GitHub push protection or gitleaks in CI).
+These rules lower risk; they are not a sandbox. A shell command can still read a file the Read rules deny, and the git hooks run only where `core.hooksPath` is set. For real enforcement, turn on Claude Code's sandbox and GitHub push protection when the plan allows it; gitleaks already runs in CI (`docs/ci.md`).

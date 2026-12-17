@@ -5,10 +5,19 @@ packages:
 # Supply-chain protection (architecture section 12, change 1). Set explicitly
 # so a pnpm upgrade or a personal config cannot silently turn it off.
 # Never add minimumReleaseAgeExclude entries.
-minimumReleaseAge: 1440 # minutes: a version must be at least 1 day old
+# 1 day, not the 7 days Semgrep suggests: architecture section 12 change 12
+# requires critical security patches within 48 hours, with no exceptions.
+minimumReleaseAge: 1440 # minutes; Semgrep's 7-day rule is excluded in ci.yml
 minimumReleaseAgeStrict: true
 blockExoticSubdeps: true
 strictDepBuilds: true
+# Fail the install when the running Node.js version does not match an
+# `engines.node` range (root package.json requires Node.js 24 or newer).
+engineStrict: true
+# Fail if a package version has weaker publishing trust (trusted publisher /
+# provenance) than earlier versions: a sign of stolen maintainer credentials.
+# Never add trustPolicyExclude entries without a recorded decision.
+trustPolicy: no-downgrade
 # New dependencies are saved with an exact version.
 savePrefix: '='
 

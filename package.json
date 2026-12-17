@@ -3,7 +3,7 @@
   "private": true,
   "description": "IVU: AI-native university platform (CMS, LMS, Franchise Management)",
   "type": "module",
-  "packageManager": "pnpm@12.23.0",
+  "packageManager": "pnpm@12.23.0+sha512.02da94ffaf133f46074322afe552f90d40b5f71ae259aefbccdacc5085b1d617e98d65e0131f5748b9b67445978ee5055d7d59a473f1eef0d504854fefcd5975",
   "engines": {
     "node": ">=24"
   },
@@ -14,7 +14,10 @@
     "lint": "turbo run lint",
     "check-types": "turbo run check-types",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "lint:scripts": "eslint scripts",
+    "test:scripts": "node --test \"scripts/ci/*.test.js\"",
+    "verify:supply-chain": "node scripts/ci/verify-supply-chain.js"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

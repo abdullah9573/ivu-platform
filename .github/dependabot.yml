@@ -1,0 +1,56 @@
+# Dependabot: weekly update pull requests, and the advisory feed behind the
+# 48-hour patch target for critical advisories (architecture section 12,
+# change 12). Security updates are turned on in the repository settings.
+#
+# Cooldown: version updates wait at least 1 day after a release, the same as
+# pnpm's minimumReleaseAge; pnpm would refuse anything newer anyway.
+version: 2
+updates:
+  - package-ecosystem: npm # covers pnpm (pnpm-lock.yaml)
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 1 # matches minimumReleaseAge; Semgrep's 7-day rule is excluded in ci.yml
+    commit-message:
+      prefix: build
+      include: scope # "build(deps): ..." / "build(deps-dev): ..."
+    groups:
+      npm-minor-and-patch:
+        applies-to: version-updates
+        patterns: ['*']
+        update-types: [minor, patch]
+    open-pull-requests-limit: 10
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 1 # matches minimumReleaseAge; Semgrep's 7-day rule is excluded in ci.yml
+    commit-message:
+      prefix: ci
+      include: scope # "ci(deps): ..."
+    groups:
+      actions-minor-and-patch:
+        applies-to: version-updates
+        patterns: ['*']
+        update-types: [minor, patch]
+
+  # Docker images pinned by tag and digest (ADR-009): local stack under docker/
+  # and, later, each app's Dockerfile.
+  - package-ecosystem: docker
+    directories:
+      - /docker/*
+      - /apps/*
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 1 # matches minimumReleaseAge; Semgrep's 7-day rule is excluded in ci.yml
+    commit-message:
+      prefix: build
+    groups:
+      docker-minor-and-patch:
+        applies-to: version-updates
+        patterns: ['*']
+        update-types: [minor, patch]
