@@ -1,0 +1,35 @@
+# Valkey (cache and BullMQ queues; ElastiCache for Valkey in AWS). Local development only.
+# Version 9.1: the newest Valkey line ElastiCache supports for node-based clusters.
+# Access only through per-service ACL users (start.sh); the default user is off.
+services:
+  valkey:
+    image: valkey/valkey:9.1.5-trixie@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
+    user: '999:999'
+    environment:
+      VALKEY_API_PASSWORD: ${VALKEY_API_PASSWORD:?set VALKEY_API_PASSWORD in .env}
+      VALKEY_WORKER_PASSWORD: ${VALKEY_WORKER_PASSWORD:?set VALKEY_WORKER_PASSWORD in .env}
+      VALKEY_HEALTH_PASSWORD: ${VALKEY_HEALTH_PASSWORD:?set VALKEY_HEALTH_PASSWORD in .env}
+    # start.sh writes the ACL file to this tmpfs and starts valkey-server with
+    # noeviction (BullMQ must never lose queue keys; architecture section 12, change 3).
+    entrypoint: ['sh', '/usr/local/bin/ivu-valkey-start.sh']
+    command: []
+    tmpfs:
+      - /run/valkey:uid=999,gid=999,mode=0700
+    ports:
+      - '127.0.0.1:${VALKEY_PORT:-6379}:6379'
+    volumes:
+      - valkey-data:/data
+      - ./start.sh:/usr/local/bin/ivu-valkey-start.sh:ro
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'REDISCLI_AUTH="$$VALKEY_HEALTH_PASSWORD" valkey-cli --user health ping | grep -q PONG',
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  valkey-data:

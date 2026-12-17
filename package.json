@@ -15,6 +15,10 @@
     "check-types": "turbo run check-types",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "dev:up": "bash scripts/dev-stack.sh up",
+    "dev:down": "bash scripts/dev-stack.sh down",
+    "dev:reset": "bash scripts/dev-stack.sh reset",
+    "dev:logs": "bash scripts/dev-stack.sh logs",
     "lint:scripts": "eslint scripts",
     "test:scripts": "node --test \"scripts/ci/*.test.js\"",
     "verify:supply-chain": "node scripts/ci/verify-supply-chain.js"

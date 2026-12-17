@@ -9,6 +9,8 @@ Commands (run from the repository root):
 | `pnpm --filter @ivu/api test` | Run Vitest tests |
 | `pnpm --filter @ivu/api check-types` | Type check |
 | `pnpm --filter @ivu/api build` | Compile to `dist/` |
+| `pnpm dev:up` / `pnpm dev:down` | Start (and wait for) / stop the local services: PostgreSQL, Valkey, Keycloak, OpenFGA, AWS emulator. Needs `.env` (`cp .env.example .env`). Ports and details: `docker/README.md` |
+| `pnpm dev:reset --yes` / `pnpm dev:logs` | Delete all local data volumes / follow service logs |
 
 Rules for this app:
 

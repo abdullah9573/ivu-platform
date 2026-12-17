@@ -1,0 +1,12 @@
+# Local development stack (ADR-009). Never used in any AWS environment.
+# This file only includes one Compose file per service; each service keeps its
+# own config and init files in its folder. Start it with `pnpm dev:up` from the
+# repository root (see docker/README.md). Values come from the git-ignored .env.
+name: ivu
+
+include:
+  - path: postgres/compose.yaml
+  - path: valkey/compose.yaml
+  - path: keycloak/compose.yaml
+  - path: openfga/compose.yaml
+  - path: aws-emulator/compose.yaml

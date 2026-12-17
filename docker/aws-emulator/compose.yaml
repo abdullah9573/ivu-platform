@@ -1,0 +1,34 @@
+# Local AWS emulator for S3, SNS and SQS: Floci (MIT licence, no account or token).
+# Chosen (owner, 2026-12-17) instead of LocalStack, whose current releases need an account and an
+# auth token (docs/00-decision-log.md, 2026-12-17). Local development only.
+# The init script uses only the standard AWS CLI, so switching emulators means
+# changing the image and the health check, nothing else.
+services:
+  aws-emulator:
+    # The "-compat" variant bundles the AWS CLI that the init script uses.
+    image: floci/floci:2.7.0-compat@sha256:37d3f5ecd1b47105303d609a7aa51a41a0514e0805fc5ff384733a8c2cf9e70a
+    # The image's non-root user (uid 1001); no Docker socket is mounted.
+    user: '1001:0'
+    environment:
+      FLOCI_HOSTNAME: aws-emulator
+      FLOCI_STORAGE_MODE: hybrid
+      FLOCI_STORAGE_PERSISTENT_PATH: /app/data
+      FLOCI_SERVICES_UI_ENABLED: 'false'
+      AWS_DEFAULT_REGION: ${AWS_EMULATOR_REGION:?set AWS_EMULATOR_REGION in .env}
+      IVU_AWS_RESOURCE_PREFIX: ivu-local
+    ports:
+      - '127.0.0.1:${AWS_EMULATOR_PORT:-4566}:4566'
+    volumes:
+      - aws-emulator-data:/app/data
+      - ./init/ready.d:/etc/floci/init/ready.d:ro
+      - ./healthcheck.sh:/usr/local/bin/ivu-healthcheck.sh:ro
+    healthcheck:
+      test: ['CMD', 'bash', '/usr/local/bin/ivu-healthcheck.sh']
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  aws-emulator-data:

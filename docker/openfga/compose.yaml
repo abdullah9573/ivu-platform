@@ -1,0 +1,42 @@
+# OpenFGA (authorization) on PostgreSQL. Local development only.
+# openfga-migrate creates or upgrades OpenFGA's own tables in the "openfga"
+# database, then exits; openfga starts only after it succeeds.
+x-openfga-datastore: &openfga-datastore
+  OPENFGA_DATASTORE_ENGINE: postgres
+  OPENFGA_DATASTORE_URI: postgres://postgres:5432/openfga?sslmode=disable
+  OPENFGA_DATASTORE_USERNAME: openfga
+  OPENFGA_DATASTORE_PASSWORD: ${OPENFGA_DB_PASSWORD:?set OPENFGA_DB_PASSWORD in .env}
+
+services:
+  openfga-migrate:
+    image: openfga/openfga:v1.23.1@sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54
+    command: migrate
+    environment:
+      <<: *openfga-datastore
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: 'no'
+
+  openfga:
+    image: openfga/openfga:v1.23.1@sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54
+    command: run
+    environment:
+      <<: *openfga-datastore
+      # Every API call needs this key (Authorization: Bearer <key>).
+      OPENFGA_AUTHN_METHOD: preshared
+      OPENFGA_AUTHN_PRESHARED_KEYS: ${OPENFGA_PRESHARED_KEY:?set OPENFGA_PRESHARED_KEY in .env}
+      OPENFGA_PLAYGROUND_ENABLED: 'false'
+      OPENFGA_LOG_FORMAT: json
+    ports:
+      - '127.0.0.1:${OPENFGA_HTTP_PORT:-8090}:8080'
+      - '127.0.0.1:${OPENFGA_GRPC_PORT:-8091}:8081'
+    depends_on:
+      openfga-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ['CMD', '/usr/local/bin/grpc_health_probe', '-addr=127.0.0.1:8081']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped

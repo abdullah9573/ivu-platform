@@ -1,0 +1,47 @@
+# Keycloak (identity, OIDC). Local development only: dev mode, plain HTTP on 127.0.0.1.
+# The "ivu" realm is imported from realm-ivu.json on first start; an existing realm
+# is never overwritten (run `pnpm dev:reset` to start again from the file).
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222
+    command: ['start-dev', '--import-realm']
+    environment:
+      KC_DB: postgres
+      KC_DB_URL_HOST: postgres
+      KC_DB_URL_DATABASE: keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?set KEYCLOAK_DB_PASSWORD in .env}
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME:?set KEYCLOAK_ADMIN_USERNAME in .env}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?set KEYCLOAK_ADMIN_PASSWORD in .env}
+      KC_HTTP_PORT: '8080'
+      # Tokens carry the host-side URL as issuer; containers reach Keycloak by
+      # service name through the dynamic back channel.
+      KC_HOSTNAME: http://localhost:${KEYCLOAK_PORT:-8180}
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: 'true'
+      KC_HEALTH_ENABLED: 'true'
+      # Read by the ${...} placeholders in realm-ivu.json. The "ivu-web" client's
+      # wildcard redirect URIs ("<base>/*") are a placeholder: Milestone 0 task 11
+      # replaces them with exact callback URLs.
+      IVU_WEB_BASE_URL: ${IVU_WEB_BASE_URL:?set IVU_WEB_BASE_URL in .env}
+    ports:
+      - '127.0.0.1:${KEYCLOAK_PORT:-8180}:8080'
+    volumes:
+      - ./realm-ivu.json:/opt/keycloak/data/import/realm-ivu.json:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # The image has no curl; bash talks HTTP to the management port (9000).
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /health/ready HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 &&
+          grep -q '"status": *"UP"' <&3
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
