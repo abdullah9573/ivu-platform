@@ -1,7 +1,13 @@
-import { Module } from '@nestjs/common';
+import { Module, type DynamicModule } from '@nestjs/common';
 import { HealthModule } from './modules/health/index.js';
+import { PlatformModule, type AppConfig } from './platform/index.js';
 
-@Module({
-  imports: [HealthModule],
-})
-export class AppModule {}
+@Module({})
+export class AppModule {
+  static forRoot(config: AppConfig): DynamicModule {
+    return {
+      module: AppModule,
+      imports: [PlatformModule.forRoot(config), HealthModule],
+    };
+  }
+}

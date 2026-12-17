@@ -1,23 +1,48 @@
+// Start with: node --import ./dist/platform/tracing/register.js dist/main.js
+// (the preload starts tracing before Fastify loads; see package.json scripts).
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
-import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
+import type { NestFastifyApplication } from '@nestjs/platform-fastify';
+import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module.js';
+import {
+  createFastifyAdapter,
+  exitOnConfigError,
+  isTracingStarted,
+  loadConfig,
+  type AppConfig,
+} from './platform/index.js';
 
-// Typed configuration replaces these two helpers in task 6 (observability base).
-function readPort(value: string | undefined): number {
-  const port = Number(value ?? '3000');
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error('PORT must be a whole number from 1 to 65535.');
+function readConfig(): AppConfig {
+  try {
+    return loadConfig();
+  } catch (error) {
+    return exitOnConfigError(error);
   }
-  return port;
 }
 
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create<NestFastifyApplication>(AppModule, new FastifyAdapter());
+  // Fail fast: nothing starts when the configuration is invalid.
+  const config = readConfig();
+
+  const app = await NestFactory.create<NestFastifyApplication>(
+    AppModule.forRoot(config),
+    createFastifyAdapter(),
+    { bufferLogs: true },
+  );
+  const logger = app.get(Logger);
+  app.useLogger(logger);
   app.enableShutdownHooks();
-  // Local default is the loopback address; containers set HOST=0.0.0.0.
-  const host = process.env.HOST ?? '127.0.0.1';
-  await app.listen(readPort(process.env.PORT), host);
+
+  if (config.OTEL_TRACES_EXPORTER !== 'none' && !isTracingStarted()) {
+    logger.warn(
+      'Tracing is configured but not started: run with --import ./dist/platform/tracing/register.js',
+      'Bootstrap',
+    );
+  }
+
+  await app.listen(config.PORT, config.HOST);
+  logger.log(`API listening on http://${config.HOST}:${config.PORT}`, 'Bootstrap');
 }
 
 await bootstrap();

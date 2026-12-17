@@ -17,9 +17,10 @@ export default tseslint.config(
     },
   },
   {
-    // Module boundaries (AGENTS.md, architecture section 4.1): a module in
-    // apps/api/src/modules/<name> may be imported by other code only through
-    // its public entry point, index.ts. Internal files stay private.
+    // Module boundaries (AGENTS.md, architecture section 4.1, ADR-009): a
+    // module in apps/api/src/modules/<name> may be imported by other code only
+    // through its public entry point, index.ts. Internal files stay private.
+    // apps/api/src/platform never imports modules or the app shell.
     files: ['apps/api/src/**/*.ts'],
     plugins: { boundaries },
     settings: {
@@ -39,8 +40,13 @@ export default tseslint.config(
           capture: ['moduleName'],
         },
         {
+          // Shared technical code (ADR-009): config, logging, tracing, http, ...
+          type: 'platform',
+          pattern: 'apps/api/src/platform',
+        },
+        {
           // Everything else in src (main.ts, app.module.ts) is the app shell that
-          // wires modules together. Listed after 'module' so modules match first.
+          // wires modules together. Listed last so modules and platform match first.
           type: 'app',
           pattern: 'apps/api/src',
         },
@@ -63,6 +69,12 @@ export default tseslint.config(
               disallow: { to: { element: { type: 'app' } } },
               message:
                 'Modules must not import the app shell (main.ts, app.module.ts). It would create an import cycle.',
+            },
+            {
+              from: { element: { type: 'platform' } },
+              disallow: { to: { element: { type: ['module', 'app'] } } },
+              message:
+                'platform/ holds shared technical code and must never import modules/ or the app shell (ADR-009).',
             },
           ],
         },

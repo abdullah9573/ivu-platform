@@ -19,7 +19,15 @@
     "dev": {
       "cache": false,
       "persistent": true,
-      "env": ["PORT", "HOST"]
+      "env": [
+        "NODE_ENV",
+        "HOST",
+        "PORT",
+        "LOG_LEVEL",
+        "OTEL_SERVICE_NAME",
+        "OTEL_TRACES_EXPORTER",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
+      ]
     }
   }
 }
