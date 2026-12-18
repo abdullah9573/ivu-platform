@@ -17,7 +17,16 @@ export type {
   TransactionContext,
   ContextDatabase,
   ContextTransaction,
+  TransactionContextOptions,
 } from './context/transaction-context.js';
+// authorizeGlobalScope() is not exported: only platform/authz mints
+// all-tenant scope (review SEC-1; ESLint enforces it).
+export type {
+  GlobalScopeAuthorization,
+  GlobalScopeGrant,
+  GlobalScopeRequest,
+} from './context/global-scope.js';
+export { HQ_TENANT_ID } from './hq-tenant.js';
 export { LOGIN_ROLES, MIGRATOR_ROLE, isLoginRole } from './roles.js';
 export type { LoginRole } from './roles.js';
 export { runDatabaseChecks, findChildPartitionGrants } from './checks/database-checks.js';

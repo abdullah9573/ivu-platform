@@ -5,7 +5,7 @@
   "description": "IVU backend: NestJS modular monolith (API process).",
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node ../../scripts/ci/check-api-dist.js dist",
     "dev": "nest start --watch --exec \"node --env-file-if-exists=../../.env --import ./dist/platform/tracing/register.js\"",
     "start": "node --import ./dist/platform/tracing/register.js dist/main.js",
     "test": "vitest run",

@@ -11,7 +11,8 @@ import {
   psqlAsSuperuser,
   startPostgres,
 } from './postgres-container.js';
-import { SCRATCH_DATABASES, type DatabaseTestInfo } from './test-database.js';
+import { MANAGED_SCHEMAS } from '../schemas.js';
+import { FIXTURE_DATABASES, SCRATCH_DATABASES, type DatabaseTestInfo } from './test-database.js';
 
 // Vitest global setup for the integration tests (vitest.integration.config.ts).
 // Starts one PostgreSQL container, applies every migration to the fresh `ivu`
@@ -128,6 +129,25 @@ export default async function setup(project: TestProject): Promise<() => Promise
       postgres.container,
       'postgres',
       `CREATE DATABASE ${name} TEMPLATE ${template} OWNER app_migrator`,
+    );
+  }
+  // Superuser-only fixture for the context-setting check (review SEC-N5): a
+  // stored app.* setting for a fixture role, only in scratch_checks.
+  await psqlAsSuperuser(
+    postgres.container,
+    'postgres',
+    // eslint-disable-next-line no-restricted-syntax -- test-only superuser fixture that plants the stored setting the SEC-N5 check must catch
+    "ALTER ROLE fixture_builtin_holder IN DATABASE scratch_checks SET app.scope_all = 'on'",
+  );
+  // Fixture databases keep the roles and the `app` functions but lose every
+  // other migrated schema, so their tests can create their own `core`,
+  // `sis` or `audit` fixtures without clashing with real tables.
+  const fixtureSchemas = MANAGED_SCHEMAS.filter((schema) => schema !== 'app');
+  for (const name of FIXTURE_DATABASES) {
+    await psqlAsSuperuser(
+      postgres.container,
+      name,
+      fixtureSchemas.map((schema) => `DROP SCHEMA IF EXISTS ${schema} CASCADE;`).join('\n'),
     );
   }
 

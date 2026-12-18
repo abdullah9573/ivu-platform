@@ -1521,8 +1521,8 @@ The conventions in section 0 apply to every table and are not repeated. "Kind" u
 
 | Table | Kind | Columns | Notes |
 |---|---|---|---|
-| `countries` | R | `code char(2)` PK, `name`, `default_currency`, `default_timezone` | The only copy. Pushed from the control plane (D23) |
-| `currencies` | R | `code char(3)` PK, `name`, `minor_unit_exponent smallint` | The only copy (D5). Other schemas hold `currency char(3)` with `CHECK (currency ~ '^[A-Z]{3}$')` and validate through the API |
+| `countries` | R | `code text` PK with `CHECK (code ~ '^[A-Z]{2}$')`, `name`, `default_currency`, `default_timezone` | The only copy. Pushed from the control plane (D23) |
+| `currencies` | R | `code text` PK with `CHECK (code ~ '^[A-Z]{3}$')`, `name`, `minor_unit_exponent smallint` | The only copy (D5). Other schemas hold `currency text` with `CHECK (currency ~ '^[A-Z]{3}$')` (not `char(3)`, which pads with blanks; built in M0 task 8) and validate through the API |
 | `languages` | R | `code text` PK (BCP 47), `name`, `direction` (ltr / rtl) | REG-03 right-to-left support |
 
 ### 2.2 `core`: tenancy, identity and authorization
@@ -1884,18 +1884,18 @@ ALTER TABLE ai.content_chunks ADD CONSTRAINT shared_only_by_hq
 
 -- Reads: own tenants' chunks plus HQ's shared chunks. The OR branch exists ONLY here.
 CREATE POLICY chunks_read ON ai.content_chunks FOR SELECT TO app_api, app_ai_tutor
-  USING (tenant_id = ANY ((SELECT app.tenant_ids())) OR visibility = 'all_tenants');
+  USING (tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]) OR visibility = 'all_tenants');
 
 -- Writes: only the ingestion role, only inside its tenant scope.
 CREATE POLICY ingest_select ON ai.content_chunks FOR SELECT TO app_ai_ingest
-  USING      (tenant_id = ANY ((SELECT app.tenant_ids())));
+  USING      (tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]));
 CREATE POLICY ingest_insert ON ai.content_chunks FOR INSERT TO app_ai_ingest
-  WITH CHECK (tenant_id = ANY ((SELECT app.tenant_ids())));
+  WITH CHECK (tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]));
 CREATE POLICY ingest_update ON ai.content_chunks FOR UPDATE TO app_ai_ingest
-  USING      (tenant_id = ANY ((SELECT app.tenant_ids())))
-  WITH CHECK (tenant_id = ANY ((SELECT app.tenant_ids())));
+  USING      (tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]))
+  WITH CHECK (tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]));
 CREATE POLICY ingest_delete ON ai.content_chunks FOR DELETE TO app_ai_ingest
-  USING      (tenant_id = ANY ((SELECT app.tenant_ids())));
+  USING      (tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]));
 
 GRANT SELECT ON ai.content_chunks TO app_api, app_ai_tutor;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ai.content_chunks TO app_ai_ingest;
@@ -2089,10 +2089,10 @@ CREATE POLICY self_update ON admissions.applications FOR UPDATE TO app_api
   USING      (person_id = (SELECT app.person_id()) AND status = 'draft')
   WITH CHECK (person_id = (SELECT app.person_id()) AND status = 'draft');
 CREATE POLICY handling_select ON admissions.applications FOR SELECT TO app_api
-  USING (handling_tenant_id = ANY ((SELECT app.tenant_ids())));
+  USING (handling_tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]));
 CREATE POLICY handling_update ON admissions.applications FOR UPDATE TO app_api
-  USING      (handling_tenant_id = ANY ((SELECT app.tenant_ids())))
-  WITH CHECK (handling_tenant_id = ANY ((SELECT app.tenant_ids())));
+  USING      (handling_tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]))
+  WITH CHECK (handling_tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]));
 -- plus hq_select / hq_update for app_api_hq (02 D3 template)
 
 CREATE FUNCTION admissions.applications_guard() RETURNS trigger LANGUAGE plpgsql
@@ -2147,7 +2147,7 @@ CREATE POLICY scoring_insert ON assessment.grade_revisions FOR INSERT TO app_sco
 ```sql
 -- Every module's idempotency_keys. For app_api every policy also binds the principal.
 CREATE POLICY t_select ON sis.idempotency_keys FOR SELECT TO app_api
-  USING (tenant_id = ANY ((SELECT app.tenant_ids())) AND principal_id = (SELECT app.person_id()));
+  USING (tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]) AND principal_id = (SELECT app.person_id()));
 CREATE POLICY self_select ON sis.idempotency_keys FOR SELECT TO app_api
   USING (tenant_id = app.hq_tenant_id() AND principal_id = (SELECT app.person_id()));
 CREATE POLICY self_insert ON sis.idempotency_keys FOR INSERT TO app_api
@@ -2155,7 +2155,7 @@ CREATE POLICY self_insert ON sis.idempotency_keys FOR INSERT TO app_api
 
 -- audit.events: insert only. Staff rows by tenant scope; self rows on the HQ stream as myself.
 CREATE POLICY t_insert ON audit.events FOR INSERT TO app_api, app_worker
-  WITH CHECK (tenant_id = ANY ((SELECT app.tenant_ids())));
+  WITH CHECK (tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]));
 -- Service roles that write HQ-owned academic or AI events (app_scoring, app_ai_grader,
 -- app_ai_gateway) and the fn_* owner roles get their own INSERT policy and the same column grants.
 CREATE POLICY self_insert ON audit.events FOR INSERT TO app_api
@@ -2306,14 +2306,14 @@ CREATE TRIGGER role_grants_approval_guard BEFORE INSERT OR UPDATE ON core.role_g
 
 ```sql
 CREATE POLICY m_select ON ai.agent_runs FOR SELECT TO app_api
-  USING (   (student_id IS NULL AND tenant_id = ANY ((SELECT app.tenant_ids())))
+  USING (   (student_id IS NULL AND tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]))
          OR  student_id IN (SELECT student_id FROM app.scope_students));
 CREATE POLICY hq_select ON ai.agent_runs FOR SELECT TO app_api_hq
   USING ((SELECT app.scope_all()));
 -- Gateway: runs with no student in the caller's tenants; a student's own runs; and staff runs
 -- about a student in the caller's academic scope (advising, summaries).
 CREATE POLICY gw_insert ON ai.agent_runs FOR INSERT TO app_ai_gateway
-  WITH CHECK (   (student_id IS NULL AND tenant_id = ANY ((SELECT app.tenant_ids())))
+  WITH CHECK (   (student_id IS NULL AND tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]))
               OR  student_id = (SELECT app.person_id())
               OR  student_id IN (SELECT student_id FROM app.scope_students));
 -- Grading runs: the grader's own policy. Academic data is HQ-owned and the grading request was
@@ -2334,7 +2334,7 @@ CREATE POLICY grader_insert ON ai.agent_runs FOR INSERT TO app_ai_grader
 CREATE POLICY pn_select ON core.person_pii FOR SELECT TO app_api
   USING (   person_id = (SELECT app.person_id())
          OR person_id IN (SELECT l.person_id FROM core.person_tenant_links l
-                          WHERE l.tenant_id = ANY ((SELECT app.tenant_ids()))
+                          WHERE l.tenant_id = ANY ((SELECT app.tenant_ids())::uuid[])
                             AND l.valid_from <= now()
                             AND (l.valid_to IS NULL OR l.valid_to > now())));
 CREATE POLICY pn_self_update ON core.person_pii FOR UPDATE TO app_api

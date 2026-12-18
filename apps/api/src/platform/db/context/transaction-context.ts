@@ -2,6 +2,12 @@ import { sql } from 'drizzle-orm';
 import type { NodePgDatabase, NodePgTransaction } from 'drizzle-orm/node-postgres';
 import type { EmptyRelations } from 'drizzle-orm/relations';
 import { databaseRole } from '../database-role.js';
+import { getCorrelationId } from '../../context/correlation-context.js';
+import {
+  GLOBAL_SCOPE_MAX_AGE_MS,
+  isGlobalScopeAuthorization,
+  type GlobalScopeAuthorization,
+} from './global-scope.js';
 
 // The ONE place that sets the per-transaction tenant context (database design
 // D21, threat model PG-3). `SET LOCAL` cannot take bind parameters, so the
@@ -24,8 +30,10 @@ export interface TransactionContext {
   readonly tenantIds: readonly string[];
   /** The acting person, for self scope; null for service work without a person. */
   readonly personId: string | null;
-  /** All-tenant scope; refused unless the pool is `app_api_hq` (D3; the grant rules come with task 8). */
+  /** All-tenant scope; only on the `app_api_hq` pool and with `globalScope` (D3). */
   readonly scopeAll: boolean;
+  /** Required when `scopeAll` is true: the result of authorizeGlobalScope(). */
+  readonly globalScope?: GlobalScopeAuthorization;
 }
 
 /**
@@ -83,10 +91,16 @@ export type ContextTransaction = NodePgTransaction<EmptyRelations>;
  * context. The settings are transaction-local, so they end with the commit or
  * rollback and never leak to the next user of the pooled connection.
  */
+export interface TransactionContextOptions {
+  /** Injected clock for the global-scope expiry check. */
+  readonly now?: () => Date;
+}
+
 export async function withTransactionContext<T>(
   db: ContextDatabase,
   context: TransactionContext,
   work: (tx: ContextTransaction) => Promise<T>,
+  options: TransactionContextOptions = {},
 ): Promise<T> {
   // Validate before opening the transaction: a bad value sends nothing.
   const statement = buildTransactionContextSql(context);
@@ -94,10 +108,28 @@ export async function withTransactionContext<T>(
   if (role === undefined) {
     throw new TransactionContextError('use a database from createDatabaseClients()');
   }
-  // All-tenant scope only on the HQ pool (D3). Task 8 adds the policies and
-  // the grant rules that decide when a caller may use that pool at all.
+  // All-tenant scope only on the HQ pool and only under the D3 grant rules.
+  // The database repeats the first rule: app.scope_all() is false in any
+  // session that is not app_api_hq.
   if (context.scopeAll && role !== 'app_api_hq') {
     throw new TransactionContextError('scopeAll is allowed only on the app_api_hq pool (D3)');
+  }
+  if (context.scopeAll) {
+    const authorization = context.globalScope;
+    if (!isGlobalScopeAuthorization(authorization)) {
+      throw new TransactionContextError(
+        'scopeAll needs an authorization from authorizeGlobalScope() (D3)',
+      );
+    }
+    const age = (options.now ?? (() => new Date()))().getTime() - authorization.decidedAtMs;
+    if (age < 0 || age > GLOBAL_SCOPE_MAX_AGE_MS) {
+      throw new TransactionContextError('the global-scope authorization has expired (D3)');
+    }
+    if (authorization.correlationId !== (getCorrelationId() ?? null)) {
+      throw new TransactionContextError(
+        'the global-scope authorization was issued for another request (D3)',
+      );
+    }
   }
   return db.transaction(async (tx) => {
     // sql.raw is safe here only because every value passed the checks above.

@@ -5,7 +5,7 @@ import { MIGRATIONS_DIR } from '../migrations/paths.js';
 import { runMigrations } from '../migrations/runner.js';
 import { connect } from '../testing/test-database.js';
 import { runDatabaseChecks } from './database-checks.js';
-import type { ManifestTable } from './rls-manifest.js';
+import { RLS_MANIFEST, type ManifestTable } from './rls-manifest.js';
 
 // Expand and contract across two releases (D20, review DOM-SF2 and the
 // follow-up security check). Release 2 adds a table in its pre-deploy
@@ -19,8 +19,8 @@ function fixture(version: string, phase: 'pre' | 'post', sql: string): Migration
   return {
     version,
     name: `deploy_${version}`,
-    folder: 'core',
-    relativePath: `core/${version}_deploy.${phase}.sql`,
+    folder: 'services',
+    relativePath: `services/${version}_deploy.${phase}.sql`,
     phase,
     transactional: true,
     sql,
@@ -30,19 +30,19 @@ function fixture(version: string, phase: 'pre' | 'post', sql: string): Migration
 
 function tenantTable(name: string): string {
   return `
-    CREATE TABLE core.${name} (tenant_id uuid NOT NULL, id uuid NOT NULL DEFAULT app.uuidv7(),
+    CREATE TABLE services.${name} (tenant_id uuid NOT NULL, id uuid NOT NULL DEFAULT app.uuidv7(),
                                PRIMARY KEY (tenant_id, id));
-    COMMENT ON COLUMN core.${name}.tenant_id IS 'class=internal';
-    COMMENT ON COLUMN core.${name}.id IS 'class=internal';
-    ALTER TABLE core.${name} ENABLE ROW LEVEL SECURITY;
-    ALTER TABLE core.${name} FORCE ROW LEVEL SECURITY;
-    CREATE POLICY ${name}_select ON core.${name} FOR SELECT TO app_api USING (false);
-    GRANT SELECT ON core.${name} TO app_api;`;
+    COMMENT ON COLUMN services.${name}.tenant_id IS 'class=internal';
+    COMMENT ON COLUMN services.${name}.id IS 'class=internal';
+    ALTER TABLE services.${name} ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE services.${name} FORCE ROW LEVEL SECURITY;
+    CREATE POLICY ${name}_select ON services.${name} FOR SELECT TO app_api USING (false);
+    GRANT SELECT ON services.${name} TO app_api;`;
 }
 
 function entry(name: string, dropping = false): ManifestTable {
   return {
-    table: `core.${name}`,
+    table: `services.${name}`,
     kind: 'T',
     scopeColumns: ['tenant_id'],
     grants: { app_api: ['SELECT'] },
@@ -53,10 +53,10 @@ function entry(name: string, dropping = false): ManifestTable {
 const RELEASE_1 = fixture(
   '20270101000001',
   'pre',
-  `CREATE SCHEMA core; GRANT USAGE ON SCHEMA core TO app_api; ${tenantTable('old_items')}`,
+  `CREATE SCHEMA services; GRANT USAGE ON SCHEMA services TO app_api; ${tenantTable('old_items')}`,
 );
 const RELEASE_2_PRE = fixture('20270201000001', 'pre', tenantTable('new_items'));
-const RELEASE_2_POST = fixture('20270201000002', 'post', 'DROP TABLE core.old_items;');
+const RELEASE_2_POST = fixture('20270201000002', 'post', 'DROP TABLE services.old_items;');
 
 describe('database checks across an expand and contract deploy (D20)', () => {
   let migrator: pg.Client;
@@ -75,10 +75,12 @@ describe('database checks across an expand and contract deploy (D20)', () => {
 
   it('deploys release 2 cleanly: the full checks pass after pre and after post', async () => {
     await runMigrations({ client: migrator, migrations: [...committed, RELEASE_1], phase: 'all' });
-    expect(await runDatabaseChecks(migrator, { manifest: [entry('old_items')] })).toEqual([]);
+    expect(
+      await runDatabaseChecks(migrator, { manifest: [...RLS_MANIFEST, entry('old_items')] }),
+    ).toEqual([]);
 
     const release2 = [...committed, RELEASE_1, RELEASE_2_PRE, RELEASE_2_POST];
-    const manifest2 = [entry('new_items'), entry('old_items', true)];
+    const manifest2 = [...RLS_MANIFEST, entry('new_items'), entry('old_items', true)];
 
     await runMigrations({ client: migrator, migrations: release2, phase: 'pre' });
     expect(await runDatabaseChecks(migrator, { manifest: manifest2 })).toEqual([]);
@@ -115,6 +117,7 @@ describe('database checks across an expand and contract deploy (D20)', () => {
         grants: {},
         dropping: true,
       },
+      ...RLS_MANIFEST,
     ];
     try {
       const findings = await runDatabaseChecks(migrator, { manifest });

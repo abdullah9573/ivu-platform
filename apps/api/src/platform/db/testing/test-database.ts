@@ -20,8 +20,22 @@ export const SCRATCH_DATABASES = [
   'scratch_force',
   'scratch_deploy',
   'scratch_empty',
+  'scratch_tenancy',
+  'scratch_academic',
+  'scratch_template',
+  'scratch_kit',
 ] as const;
 export type ScratchDatabase = (typeof SCRATCH_DATABASES)[number];
+
+/**
+ * Scratch databases whose module schemas (everything but `app`) are dropped
+ * after the copy, for tests that build their own fixture schemas.
+ */
+export const FIXTURE_DATABASES: readonly ScratchDatabase[] = [
+  'scratch_checks',
+  'scratch_guard',
+  'scratch_force',
+];
 export type TestDatabase = typeof APP_DATABASE | ScratchDatabase;
 
 export interface DatabaseTestInfo {

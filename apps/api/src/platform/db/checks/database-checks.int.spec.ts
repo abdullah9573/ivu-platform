@@ -8,7 +8,10 @@ import {
   checkUnmanagedObjects,
   findLongTransactions,
   checkColumnClassification,
+  checkContextRoleSettings,
   checkDefaultPrivileges,
+  checkFunctionGrants,
+  checkFunctionOwnerRoles,
   checkLoginRoles,
   checkRlsManifest,
   checkSecurityDefinerFunctions,
@@ -607,5 +610,103 @@ describe('built-in role memberships of every app_* and fn_* role (review follow-
       }
     }
     expect(findings.every((finding) => finding.check === 'builtin-role-membership')).toBe(true);
+  });
+});
+
+describe('function owners, function grants and context settings (task 8 review)', () => {
+  let migrator: pg.Client;
+  const owner = `fixture_fn_owner_${process.pid}`;
+  const intruder = `fixture_intruder_${process.pid}`;
+
+  beforeAll(async () => {
+    migrator = await connect('app_migrator', 'scratch_checks');
+    await migrator.query(`
+      CREATE SCHEMA finance;
+      CREATE FUNCTION finance.listed(p integer) RETURNS integer LANGUAGE sql RETURN p;
+      REVOKE ALL ON FUNCTION finance.listed(integer) FROM PUBLIC;
+      GRANT EXECUTE ON FUNCTION finance.listed(integer) TO app_api, app_worker;
+      CREATE FUNCTION finance.unlisted() RETURNS integer LANGUAGE sql RETURN 1;
+      REVOKE ALL ON FUNCTION finance.unlisted() FROM PUBLIC;
+    `);
+    await migrator.query(`CREATE ROLE ${owner} NOLOGIN`);
+    await migrator.query(`CREATE ROLE ${intruder} LOGIN`);
+    await migrator.query(`GRANT ${owner} TO ${intruder}`);
+  });
+
+  afterAll(async () => {
+    await migrator.query('DROP SCHEMA finance CASCADE');
+    await migrator.query(`DROP ROLE ${intruder}, ${owner}`);
+    await migrator.end();
+  });
+
+  it('fails any member of an fn_* owner role except app_migrator (AUTO-1)', async () => {
+    const findings = await checkFunctionOwnerRoles(migrator, `^${owner}$`);
+
+    expect(findings).toEqual([
+      {
+        check: 'function-owner',
+        subject: owner,
+        message: `has member ${intruder}; no role may act as a function owner`,
+      },
+    ]);
+  });
+
+  it('passes the real fn_* roles of the migrated database', async () => {
+    const real = await connect('app_migrator');
+    try {
+      expect(await checkFunctionOwnerRoles(real)).toEqual([]);
+    } finally {
+      await real.end();
+    }
+  });
+
+  it('fails an EXECUTE grant or a function the manifest does not list, and a stale entry (SF-2)', async () => {
+    const findings = await checkFunctionGrants(
+      migrator,
+      { 'finance.listed(integer)': ['app_api'], 'finance.gone()': [] },
+      ['finance'],
+    );
+
+    expect(findings).toEqual(
+      expect.arrayContaining([
+        {
+          check: 'function-grant-not-in-manifest',
+          subject: 'finance.listed(integer)',
+          message: 'app_worker has EXECUTE, which the manifest does not list',
+        },
+        {
+          check: 'function-manifest-missing',
+          subject: 'finance.unlisted()',
+          message: 'function is not listed in FUNCTION_GRANTS',
+        },
+        {
+          check: 'function-manifest-stale',
+          subject: 'finance.gone()',
+          message: 'listed in FUNCTION_GRANTS but not in the database',
+        },
+      ]),
+    );
+    expect(findings).toHaveLength(3);
+  });
+
+  it('fails a stored role or database setting for an app.* context key (SEC-N5)', async () => {
+    // Only a superuser can store one: app_migrator is refused.
+    await expect(
+      migrator.query(`ALTER DATABASE scratch_checks SET app.scope_all = 'on'`),
+    ).rejects.toThrow(/permission denied to set parameter/);
+    // The global setup planted one for a fixture role in this database.
+    expect(await checkContextRoleSettings(migrator)).toEqual([
+      {
+        check: 'context-setting',
+        subject: 'role fixture_builtin_holder in database scratch_checks',
+        message: 'stores app.scope_all; the tenant context is only ever transaction-local (D21)',
+      },
+    ]);
+    const real = await connect('app_migrator');
+    try {
+      expect(await checkContextRoleSettings(real)).toEqual([]);
+    } finally {
+      await real.end();
+    }
   });
 });

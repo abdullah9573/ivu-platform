@@ -6,6 +6,7 @@ import {
 } from '../roles.js';
 import { MANAGED_SCHEMAS } from '../schemas.js';
 import {
+  FUNCTION_GRANTS,
   KINDS_WITHOUT_RLS,
   RLS_MANIFEST,
   SEQUENCE_GRANTS,
@@ -416,7 +417,12 @@ export async function checkRlsManifest(
           continue;
         }
         const privilege = POLICY_COMMAND_PRIVILEGE[policy.cmd];
-        if (privilege !== undefined && !(entry.grants[role] ?? []).includes(privilege as never)) {
+        const columnPrivileges = Object.values(entry.columnGrants?.[role] ?? {}).flat();
+        if (
+          privilege !== undefined &&
+          !(entry.grants[role] ?? []).includes(privilege as never) &&
+          !columnPrivileges.includes(privilege as never)
+        ) {
           add(
             'policy-not-in-manifest',
             table.name,
@@ -844,6 +850,154 @@ export async function checkDefaultPrivileges(db: Queryable): Promise<CheckFindin
   }));
 }
 
+/**
+ * D3 / review AUTO-1: an fn_* role owns definer functions, so acting as it
+ * means running their writes without their checks. No role may be a member
+ * of an fn_* role, except app_migrator, which holds it from
+ * createrole_self_grant to hand over function ownership. Each fn_* role is
+ * NOLOGIN, without dangerous attributes, owns no relation and has no CREATE
+ * on any schema (it gets CREATE only for the hand-over migration).
+ */
+export async function checkFunctionOwnerRoles(
+  db: Queryable,
+  rolePattern = '^fn_',
+): Promise<CheckFinding[]> {
+  const findings: CheckFinding[] = [];
+  const add = (subject: string, message: string): void => {
+    findings.push({ check: 'function-owner', subject, message });
+  };
+  const { rows: roles } = await db.query<{
+    rolname: string;
+    unsafe: boolean;
+    owns: boolean;
+  }>(
+    `SELECT r.rolname,
+            (r.rolcanlogin OR r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb
+             OR r.rolreplication) AS unsafe,
+            EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.relowner = r.oid) AS owns
+       FROM pg_catalog.pg_roles r WHERE r.rolname ~ $1 ORDER BY r.rolname`,
+    [rolePattern],
+  );
+  for (const role of roles) {
+    if (role.unsafe) add(role.rolname, 'can log in or has a dangerous attribute');
+    if (role.owns) add(role.rolname, 'owns relations');
+  }
+  const { rows: members } = await db.query<{ role: string; member: string }>(
+    `SELECT g.rolname AS role, r.rolname AS member
+       FROM pg_catalog.pg_auth_members m
+       JOIN pg_catalog.pg_roles g ON g.oid = m.roleid
+       JOIN pg_catalog.pg_roles r ON r.oid = m.member
+      WHERE g.rolname ~ $1 AND r.rolname <> $2
+      ORDER BY 1, 2`,
+    [rolePattern, MIGRATOR_ROLE],
+  );
+  for (const row of members) {
+    add(row.role, `has member ${row.member}; no role may act as a function owner`);
+  }
+  const { rows: creators } = await db.query<{ role: string; schema: string }>(
+    `SELECT r.rolname AS role, n.nspname AS schema
+       FROM pg_catalog.pg_roles r
+      CROSS JOIN pg_catalog.pg_namespace n
+      WHERE r.rolname ~ $1 AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+        AND pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE')
+      ORDER BY 1, 2`,
+    [rolePattern],
+  );
+  for (const row of creators) add(row.role, `has CREATE on schema ${row.schema}`);
+  return findings;
+}
+
+/**
+ * Review SF-2 / SEC-N4: every function in a managed schema is listed in
+ * FUNCTION_GRANTS with the exact roles that may EXECUTE it.
+ */
+export async function checkFunctionGrants(
+  db: Queryable,
+  functionGrants: Readonly<Record<string, readonly string[]>> = FUNCTION_GRANTS,
+  schemas: readonly string[] = MANAGED_SCHEMAS,
+): Promise<CheckFinding[]> {
+  const { rows } = await db.query<{ name: string; grantees: string[] }>(
+    `SELECT pg_catalog.format('%s.%s(%s)', n.nspname, p.proname,
+                              pg_catalog.oidvectortypes(p.proargtypes)) AS name,
+            coalesce((SELECT array_agg(pg_catalog.pg_get_userbyid(a.grantee)::text ORDER BY 1)
+                        FROM pg_catalog.aclexplode(p.proacl) a
+                       WHERE a.privilege_type = 'EXECUTE' AND a.grantee <> 0
+                         AND a.grantee <> p.proowner), '{}'::text[]) AS grantees
+       FROM pg_catalog.pg_proc p
+       JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = ANY($1::text[])
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+                         WHERE d.classid = 'pg_catalog.pg_proc'::regclass
+                           AND d.objid = p.oid AND d.deptype = 'e')
+      ORDER BY 1`,
+    [schemas],
+  );
+  const findings: CheckFinding[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    seen.add(row.name);
+    const allowed = functionGrants[row.name];
+    if (allowed === undefined) {
+      findings.push({
+        check: 'function-manifest-missing',
+        subject: row.name,
+        message: 'function is not listed in FUNCTION_GRANTS',
+      });
+      continue;
+    }
+    for (const grantee of row.grantees) {
+      if (!allowed.includes(grantee)) {
+        findings.push({
+          check: 'function-grant-not-in-manifest',
+          subject: row.name,
+          message: `${grantee} has EXECUTE, which the manifest does not list`,
+        });
+      }
+    }
+  }
+  for (const name of Object.keys(functionGrants)) {
+    const schema = name.slice(0, name.indexOf('.'));
+    if (schemas.includes(schema) && !seen.has(name)) {
+      findings.push({
+        check: 'function-manifest-stale',
+        subject: name,
+        message: 'listed in FUNCTION_GRANTS but not in the database',
+      });
+    }
+  }
+  return findings;
+}
+
+/**
+ * Review SEC-N5: the tenant context is only ever transaction-local (D21). A
+ * stored role or database setting for an app.* key would give every session
+ * a scope before the helper runs, so none may exist that applies to this
+ * database (cluster-wide role settings included).
+ */
+export async function checkContextRoleSettings(db: Queryable): Promise<CheckFinding[]> {
+  const { rows } = await db.query<{ subject: string; key: string }>(
+    `SELECT CASE
+              WHEN s.setrole = 0 THEN 'database ' || coalesce(d.datname, '?')
+              WHEN s.setdatabase = 0 THEN 'role ' || pg_catalog.pg_get_userbyid(s.setrole)
+              ELSE 'role ' || pg_catalog.pg_get_userbyid(s.setrole) || ' in database '
+                   || coalesce(d.datname, '?')
+            END AS subject,
+            split_part(c, '=', 1) AS key
+       FROM pg_catalog.pg_db_role_setting s
+       LEFT JOIN pg_catalog.pg_database d ON d.oid = s.setdatabase
+      CROSS JOIN LATERAL unnest(s.setconfig) AS c
+      WHERE c ~* '^app\\.'
+        AND s.setdatabase IN (0, (SELECT oid FROM pg_catalog.pg_database
+                                   WHERE datname = pg_catalog.current_database()))
+      ORDER BY 1, 2`,
+  );
+  return rows.map((row) => ({
+    check: 'context-setting',
+    subject: row.subject,
+    message: `stores ${row.key}; the tenant context is only ever transaction-local (D21)`,
+  }));
+}
+
 /** Runs every check. An empty result means the database follows the rules. */
 export async function runDatabaseChecks(
   db: Queryable,
@@ -862,5 +1016,8 @@ export async function runDatabaseChecks(
     ...(await checkPublicAccess(db, schemas)),
     ...(await checkUnmanagedObjects(db, schemas)),
     ...(await checkBuiltinRoleMemberships(db)),
+    ...(await checkFunctionOwnerRoles(db)),
+    ...(await checkFunctionGrants(db, FUNCTION_GRANTS, schemas)),
+    ...(await checkContextRoleSettings(db)),
   ];
 }

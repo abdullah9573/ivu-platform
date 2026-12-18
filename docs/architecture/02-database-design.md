@@ -132,8 +132,11 @@ CREATE FUNCTION app.tenant_ids() RETURNS uuid[] LANGUAGE sql STABLE
   AS $$ SELECT coalesce(nullif(current_setting('app.tenant_ids', true), ''), '{}')::uuid[] $$;
 CREATE FUNCTION app.person_id() RETURNS uuid LANGUAGE sql STABLE
   AS $$ SELECT nullif(current_setting('app.person_id', true), '')::uuid $$;
-CREATE FUNCTION app.scope_all() RETURNS boolean LANGUAGE sql STABLE
-  AS $$ SELECT coalesce(current_setting('app.scope_all', true), '') = 'on' $$;
+-- As built in M0 task 8: true only in an app_api_hq session, so a hand-set
+-- value in any other role's session gives no all-tenant scope.
+CREATE FUNCTION app.scope_all() RETURNS boolean LANGUAGE sql STABLE PARALLEL SAFE
+  RETURN coalesce(pg_catalog.current_setting('app.scope_all', true), '') = 'on'
+         AND SESSION_USER = 'app_api_hq'::name;
 -- The cell's HQ tenant id. Created by the cell's first migration with the id as a literal;
 -- the HQ row never changes id, so the function is IMMUTABLE and usable in CHECK constraints.
 CREATE FUNCTION app.hq_tenant_id() RETURNS uuid LANGUAGE sql IMMUTABLE
@@ -143,12 +146,12 @@ CREATE FUNCTION app.hq_tenant_id() RETURNS uuid LANGUAGE sql IMMUTABLE
 ALTER TABLE admissions.leads ENABLE ROW LEVEL SECURITY;
 ALTER TABLE admissions.leads FORCE ROW LEVEL SECURITY;
 CREATE POLICY t_select ON admissions.leads FOR SELECT TO app_api
-  USING      (tenant_id = ANY ((SELECT app.tenant_ids())));
+  USING      (tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]));
 CREATE POLICY t_insert ON admissions.leads FOR INSERT TO app_api
-  WITH CHECK (tenant_id = ANY ((SELECT app.tenant_ids())));
+  WITH CHECK (tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]));
 CREATE POLICY t_update ON admissions.leads FOR UPDATE TO app_api
-  USING      (tenant_id = ANY ((SELECT app.tenant_ids())))
-  WITH CHECK (tenant_id = ANY ((SELECT app.tenant_ids())));
+  USING      (tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]))
+  WITH CHECK (tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]));
 -- HQ scope: the same commands for app_api_hq, gated by scope_all (a one-time filter, no per-row cost)
 CREATE POLICY hq_select ON admissions.leads FOR SELECT TO app_api_hq
   USING      ((SELECT app.scope_all()));
@@ -217,7 +220,7 @@ CREATE VIEW app.scope_students WITH (security_invoker = true) AS
   UNION ALL
   SELECT l.student_id                                     -- students linked to my tenants now
   FROM   sis.student_tenant_links l
-  WHERE  l.tenant_id = ANY ((SELECT app.tenant_ids()))
+  WHERE  l.tenant_id = ANY ((SELECT app.tenant_ids())::uuid[])
     AND  l.valid_from <= now()
     AND  (l.valid_to IS NULL OR l.valid_to > now());
 

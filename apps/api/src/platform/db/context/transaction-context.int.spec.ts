@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { DatabaseClients } from '../clients.js';
+import { hqGlobalScope } from '../testing/tenancy-fixtures.js';
 import { createTestClients } from '../testing/test-database.js';
 import {
   TransactionContextError,
@@ -96,7 +97,7 @@ describe('withTransactionContext (D21)', () => {
     try {
       await withTransactionContext(
         hq.writer,
-        { ...CONTEXT, scopeAll: true },
+        { ...CONTEXT, scopeAll: true, globalScope: hqGlobalScope() },
         async () => undefined,
       );
       const after = await withTransactionContext(

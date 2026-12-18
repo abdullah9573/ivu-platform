@@ -14,7 +14,11 @@ async function lintProbe(source: string): Promise<string[]> {
     .map((message) => message.message);
 }
 
-describe('platform/ import boundary (ADR-009)', () => {
+// Each test starts ESLint, which can take several seconds on a loaded
+// machine: 30 s per test in this suite only (no global change).
+const ESLINT_TEST_TIMEOUT_MS = 30_000;
+
+describe('platform/ import boundary (ADR-009)', { timeout: ESLINT_TEST_TIMEOUT_MS }, () => {
   it.each([
     ['a module entry point', "import { HealthModule } from '../modules/health/index.js';"],
     [

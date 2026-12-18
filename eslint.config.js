@@ -82,6 +82,57 @@ export default tseslint.config(
     },
   },
   {
+    // Test helpers (platform/db/testing, platform/auth/testing, ...) can mint
+    // all-tenant scope and sign tokens, so production code never imports
+    // them (PR #17 security review). Tests and other helpers may. The build
+    // also fails if a testing/ file reaches dist/ (scripts/ci/check-api-dist.js).
+    files: ['apps/api/src/**/*.ts'],
+    ignores: ['apps/api/src/**/*.spec.ts', 'apps/api/src/**/testing/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/testing/**', './testing/*', '../testing/*'],
+              message:
+                'testing/ helpers are for tests only; never import them from production code.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    // All-tenant scope (database design D3, review SEC-1): only platform/authz
+    // mints a global-scope authorization. Other code may import the types,
+    // never the functions. platform/db itself, its test helpers and tests
+    // are exempt.
+    files: ['apps/api/src/**/*.ts'],
+    ignores: [
+      'apps/api/src/platform/authz/**',
+      'apps/api/src/platform/db/context/**',
+      'apps/api/src/platform/db/index.ts',
+      'apps/api/src/platform/db/testing/**',
+      'apps/api/src/**/*.spec.ts',
+    ],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/platform/db/context/global-scope.js', '**/context/global-scope.js'],
+              allowTypeImports: true,
+              message:
+                'Only platform/authz may mint all-tenant scope (authorizeGlobalScope, D3); import the types only.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     // Tenant context (database design D21, threat model PG-3): only
     // platform/db/context/transaction-context.ts may set or reset an `app.*`
     // setting, build `SET LOCAL` / `SET SESSION` or call `set_config`;
@@ -108,6 +159,17 @@ export default tseslint.config(
             'TemplateElement[value.raw=/\\b(?:set|reset)\\b[\\s\\S]*\\bapp\\.|set_config|\\bset\\s+(?:local|session)\\b/i]',
           message:
             'Set the tenant context only through withTransactionContext() in platform/db (D21).',
+        },
+        {
+          // Dynamic imports would slip past the import boundaries below and
+          // the global-scope rule (PR #17 security review).
+          selector: 'ImportExpression[source.value=/(?:^|\\/)global-scope(?:\\.js)?$/]',
+          message:
+            'No dynamic import of global-scope.js: only platform/authz mints all-tenant scope (D3).',
+        },
+        {
+          selector: 'ImportExpression[source.value=/(?:^|\\/)testing\\//]',
+          message: 'No dynamic import of a testing/ helper: test helpers are for tests only.',
         },
         {
           // `SET ${x}app.tenant_ids`: the keyword and the setting in different parts.

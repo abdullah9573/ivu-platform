@@ -8,8 +8,8 @@
 // S student-keyed academic, H HQ-owned with a handling tenant, M mixed tenant
 // and student, Pn person-keyed.
 //
-// Milestone 0 task 7 creates no tables yet, so the list is empty. Task 8 adds
-// the first entries (`ref.*`, `core.tenants`, the tenant tree).
+// Task 8 adds the first entries: `ref.*` and the tenant tree. Every later
+// table adds its own entry in the same pull request as its migration.
 
 export const TABLE_KINDS = ['R', 'G', 'Gr', 'Gx', 'C', 'T', 'S', 'H', 'M', 'Pn'] as const;
 export type TableKind = (typeof TABLE_KINDS)[number];
@@ -65,7 +65,72 @@ export interface ManifestTable {
   >;
 }
 
-export const RLS_MANIFEST: readonly ManifestTable[] = [];
+/** The NOLOGIN owner of core.create_tenant() and core.reparent_tenant(). */
+const TENANCY_OWNER = 'fn_core_tenancy';
+
+export const RLS_MANIFEST: readonly ManifestTable[] = [
+  // Global reference data (D2 kind R): app roles read, app_refdata_sync writes.
+  {
+    table: 'ref.currencies',
+    kind: 'R',
+    scopeColumns: [],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      app_worker: ['SELECT'],
+      app_refdata_sync: ['SELECT', 'INSERT', 'UPDATE'],
+    },
+  },
+  {
+    table: 'ref.countries',
+    kind: 'R',
+    scopeColumns: [],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      app_worker: ['SELECT'],
+      app_refdata_sync: ['SELECT', 'INSERT', 'UPDATE'],
+      [TENANCY_OWNER]: ['SELECT'],
+    },
+  },
+  // The tenant registry (Gr) and the tree (G, scope-defining). App roles
+  // read; only the function owner writes (D3 protected write paths).
+  {
+    table: 'core.tenants',
+    kind: 'Gr',
+    scopeColumns: ['id'],
+    scopeDefining: { functionOwner: TENANCY_OWNER },
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [TENANCY_OWNER]: ['SELECT', 'INSERT'],
+    },
+  },
+  {
+    table: 'core.tenant_parents',
+    kind: 'G',
+    scopeColumns: [],
+    scopeDefining: { functionOwner: TENANCY_OWNER },
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [TENANCY_OWNER]: ['SELECT', 'INSERT'],
+    },
+    // A parent row is only ever closed (review N-1).
+    columnGrants: { [TENANCY_OWNER]: { valid_to: ['UPDATE'] } },
+  },
+  {
+    table: 'core.tenant_closure',
+    kind: 'G',
+    scopeColumns: [],
+    scopeDefining: { functionOwner: TENANCY_OWNER },
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [TENANCY_OWNER]: ['SELECT', 'INSERT', 'DELETE'],
+    },
+  },
+];
 
 /**
  * Every grant on a sequence in a managed schema, per sequence and role.
@@ -74,3 +139,41 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [];
 export const SEQUENCE_GRANTS: Readonly<
   Record<string, Readonly<Record<string, readonly string[]>>>
 > = {};
+
+/** Every D17 login role, for functions that policies call. */
+const ALL_LOGIN_ROLES = [
+  'app_api',
+  'app_api_hq',
+  'app_worker',
+  'app_ai_gateway',
+  'app_ai_tutor',
+  'app_ai_grader',
+  'app_scoring',
+  'app_ai_ingest',
+  'app_outbox_relay',
+  'app_audit_sealer',
+  'app_audit_reader',
+  'app_reporting',
+  'app_consistency',
+  'app_refdata_sync',
+] as const;
+
+/**
+ * Every function in a managed schema and the exact roles with EXECUTE
+ * (review SF-2, SEC-N4), keyed `schema.name(argument types)`. The database
+ * checks compare this with pg_proc.proacl after every migration phase: an
+ * unlisted function, an extra grantee or a stale entry fails. PUBLIC never
+ * appears (checked separately); the owner is implied.
+ */
+export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
+  'app.uuidv7()': [...ALL_LOGIN_ROLES, TENANCY_OWNER],
+  'app.tenant_ids()': [...ALL_LOGIN_ROLES, TENANCY_OWNER],
+  'app.person_id()': [...ALL_LOGIN_ROLES, TENANCY_OWNER],
+  'app.scope_all()': [...ALL_LOGIN_ROLES, TENANCY_OWNER],
+  'app.hq_tenant_id()': [...ALL_LOGIN_ROLES, TENANCY_OWNER],
+  // A trigger function: triggers run it without an EXECUTE check.
+  'app.refuse_tenant_key_change()': [],
+  'core.tenant_parent_type_allowed(text, text)': [TENANCY_OWNER],
+  'core.create_tenant(text, uuid, text, text, uuid, text, text, text)': ['app_api_hq'],
+  'core.reparent_tenant(uuid, uuid, timestamp with time zone)': ['app_api_hq'],
+};

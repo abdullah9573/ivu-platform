@@ -1,6 +1,9 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { createDatabaseClients, type DatabaseClients } from '../clients.js';
+import { runWithCorrelationId } from '../../context/correlation-context.js';
+import { HQ_TENANT_ID } from '../hq-tenant.js';
+import { authorizeGlobalScope, GLOBAL_SCOPE_MAX_AGE_MS } from './global-scope.js';
 import type { LoginRole } from '../roles.js';
 import {
   buildTransactionContextSql,
@@ -148,6 +151,105 @@ describe('withTransactionContext role rules (D3, review N1)', () => {
     } finally {
       await api.close();
     }
+  });
+
+  it('refuses scopeAll on app_api_hq without an authorization from authorizeGlobalScope (D3)', async () => {
+    const hq = clients('app_api_hq');
+    try {
+      await expect(
+        withTransactionContext(
+          hq.writer,
+          { tenantIds: [], personId: null, scopeAll: true },
+          async () => 'never runs',
+        ),
+      ).rejects.toThrow(/scopeAll needs an authorization from authorizeGlobalScope/);
+      const forged = {
+        grantId: HQ_TENANT_ID,
+        roleCode: 'registrar',
+        decidedAtMs: 0,
+        correlationId: null,
+      };
+      await expect(
+        withTransactionContext(
+          hq.writer,
+          { tenantIds: [], personId: null, scopeAll: true, globalScope: forged },
+          async () => 'never runs',
+        ),
+      ).rejects.toThrow(/scopeAll needs an authorization from authorizeGlobalScope/);
+      expect(hq.writerPool.totalCount).toBe(0);
+    } finally {
+      await hq.close();
+    }
+  });
+
+  const DECIDED = new Date('2026-12-18T12:00:00Z');
+  const REQUEST_A = '01900000-0000-7000-8000-0000000000c1';
+  const REQUEST_B = '01900000-0000-7000-8000-0000000000c2';
+
+  function authorization() {
+    const decision = authorizeGlobalScope({
+      routeRequiresGlobalScope: true,
+      now: DECIDED,
+      grants: [
+        {
+          id: '01900000-0000-7000-8000-0000000000a1',
+          tenantId: HQ_TENANT_ID,
+          scopeObjectId: null,
+          kind: 'standard',
+          status: 'approved',
+          revokedAt: null,
+          validFrom: new Date('2026-01-01T00:00:00Z'),
+          validTo: null,
+          role: { code: 'registrar', inheritsDown: true, allowsGlobalScope: true },
+        },
+      ],
+    });
+    if (decision === null) throw new Error('fixture grant must qualify');
+    return decision;
+  }
+
+  async function refusedWith(
+    globalScope: ReturnType<typeof authorization>,
+    nowMs: number,
+  ): Promise<string> {
+    const hq = clients('app_api_hq');
+    try {
+      const error = await withTransactionContext(
+        hq.writer,
+        { tenantIds: [], personId: null, scopeAll: true, globalScope },
+        async () => 'never runs',
+        { now: () => new Date(nowMs) },
+      ).then(
+        () => 'no error',
+        (caught: unknown) => (caught instanceof Error ? caught.message : 'unknown'),
+      );
+      expect(hq.writerPool.totalCount).toBe(0);
+      return error;
+    } finally {
+      await hq.close();
+    }
+  }
+
+  it('refuses a global-scope authorization older than 30 seconds (D3, SEC-1)', async () => {
+    expect(
+      await refusedWith(authorization(), DECIDED.getTime() + GLOBAL_SCOPE_MAX_AGE_MS + 1),
+    ).toMatch(/authorization has expired/);
+  });
+
+  it('refuses a global-scope authorization dated in the future', async () => {
+    expect(await refusedWith(authorization(), DECIDED.getTime() - 1_000)).toMatch(
+      /authorization has expired/,
+    );
+  });
+
+  it('refuses a global-scope authorization issued for another request (SEC-1)', async () => {
+    const issued = runWithCorrelationId(REQUEST_A, () => authorization());
+    const message = await runWithCorrelationId(REQUEST_B, () =>
+      refusedWith(issued, DECIDED.getTime() + 1_000),
+    );
+
+    expect(issued.correlationId).toBe(REQUEST_A);
+    expect(message).toMatch(/another request/);
   });
 
   it('refuses a database that was not made by createDatabaseClients', async () => {
