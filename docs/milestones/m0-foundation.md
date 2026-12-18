@@ -79,7 +79,7 @@ All main tools come from the approved architecture. This milestone adds only sma
 - Production environment, disaster recovery drill and load tests.
 - DAST (OWASP ZAP) against staging: added once staging has real endpoints (Milestone 1).
 - Regional cell routing: only the `home_cell` field is added now.
-- Frontend (Next.js) app: starts in Milestone 1 with the first portals.
+- Frontend (Next.js) app: no longer waits for Milestone 1. Since the owner decision of 2026-12-18 (decision log), the frontend developer builds `apps/web` in parallel with Milestone 0 from the owner's design (`CONTRIBUTING.md` section 4).
 - AI gateway: Milestone for Phase 2.
 
 ## Questions

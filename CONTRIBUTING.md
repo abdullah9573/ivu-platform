@@ -1,0 +1,91 @@
+# Contributing to IVU
+
+Read `AGENTS.md` first: it holds the rules for everyone, people and AI agents alike. This page is the short practical version for developers.
+
+## 1. One-time setup
+
+- Tools: Node.js 24 (`.nvmrc`), pnpm 12.23.0 (`corepack enable`), Docker, `python3` (for the git hooks).
+- `git config core.hooksPath .githooks`: turns on the hooks for English-only text, the commit message format and blocking secret files.
+- `pnpm install`
+- Local services (PostgreSQL, Valkey, Keycloak, OpenFGA, AWS emulator): copy `.env.example` to `.env`, then `pnpm dev:up`. Details: `docker/README.md`.
+
+## 2. How work reaches `main`
+
+1. One task = one branch = one pull request. Never push to `main` directly.
+2. Branch name: `<type>/<module>/<task>`, for example `feat/web/app-skeleton`.
+3. Commit subject and pull request title: `<type>(<module>): <description>`, at most 100 characters. Types: feat, fix, docs, refactor, test, chore, ci, build, perf, style, revert.
+4. Before you open or update a pull request, commit your work, run local CI and paste its summary into the pull request:
+
+   ```sh
+   bash scripts/ci/local-ci.sh --allow-docker-socket   # checks the last commit; needs Docker
+   ```
+
+   It mirrors `.github/workflows/ci.yml` (details: `docs/ci.md`, "Local CI"). The scanners run first on an untouched, read-only clone; then the `check` steps run in containers without the Docker socket. Only the integration tests need the Docker socket, and only with `--allow-docker-socket`; without it they show as SKIPPED and the script exits 3; with `--allow-skip-integration` it exits 4. Only exit 0 is a pass.
+
+   **Never use `--allow-docker-socket` on a branch whose code you have not read.** That step runs the branch's code with the host Docker socket, which is root power over your machine.
+5. **Merge gate.** While GitHub Actions is blocked (decision log, 2026-12-17 and 2026-12-18), the owner or the lead agent reads the change, then reruns local CI with `main`'s copy of the script on the exact head commit of the pull request before merging. The summary prints the full 40-character commit; it must match the pull request head. A summary pasted in the pull request is a note for the reviewer, not evidence.
+
+Never force-push, never use `--no-verify`, never rewrite shared history.
+
+## 3. Rules that CI and the hooks enforce
+
+- **English only** in code, comments, docs, file names, commits and pull requests. Other languages only in `locales/` translation files.
+- **No secrets** in the repository: no `.env` files, keys or real credentials. Use `.env.example` with placeholders. Only clearly fake data in examples and tests.
+- **Dependencies:**
+  - Exact versions only.
+  - A package version must be at least 1 day old (pnpm `minimumReleaseAge`); exceptions are not allowed.
+  - Install scripts are blocked unless they are listed in `pnpm-workspace.yaml`.
+  - A new library must be one the approved stack names (`docs/architecture/01-tech-stack-and-architecture.md`); anything else needs a recorded decision first.
+- **Checks:** format (Prettier), lint (ESLint, including folder-boundary rules), type check (TypeScript `~6.0.3`, strict), tests, build, Semgrep, gitleaks, `pnpm audit` (high and critical fail).
+
+## 4. Frontend (`apps/web`)
+
+Built by the frontend developer in parallel with Milestone 0. The owner's design, handed to the developer, is the approved scope (owner decision, decision log 2026-12-18). Anything outside it needs the owner's approval first.
+
+- **Stack (approved):**
+  - Next.js (React, TypeScript) as a thin layer over the NestJS API.
+  - shadcn/ui on Base UI with Tailwind CSS.
+  - TanStack Query for API calls.
+  - TanStack Table for normal tables; AG Grid Community for heavy grids.
+  - Zod schemas from `packages/contracts`.
+  - Vitest for unit tests; Playwright with axe for end-to-end and accessibility tests (WCAG 2.2 AA).
+- **Folders (ADR-009):** the app lives in `apps/web`. It may import `packages/*`, never `apps/api`. Until an ESLint boundary element for `apps/web` exists, "never `apps/api`" is a review rule; add that element with the app skeleton. Shared API schemas go in `packages/contracts/<module>/`; that package does not exist yet and is created on first use. The backend (the API) owns the contracts; the frontend developer proposes a new or changed contract in a pull request (decision log, 2026-12-18, `GET /v1/me` row).
+- **Next.js is a thin layer** (architecture section 12, items 12 and 16):
+  - No business rules or permission decisions in Next.js. Every authorization decision is made in the NestJS API; a check in Next.js is only an extra layer. The UI shows or hides pages only from `GET /v1/me` (task 14: the caller's permission codes and object scopes per tenant), never from role names.
+  - Server actions and route handlers hold no business logic.
+  - No authorization in middleware alone.
+  - No Next.js-only caching of portal data.
+  - Critical Next.js advisories are patched within 48 hours.
+- **"Not found", never "forbidden"** (`docs/architecture/03-data-model.md` section 4.3): the API answers 404 for an object outside the caller's scope, so the object's existence is never confirmed. The UI shows a plain "not found" page and never hints that the object exists. 403 is only for an object the caller can see but may not act on.
+- **Tokens and secrets in the browser:**
+  - Tokens live in memory only: never in `localStorage`, `sessionStorage`, cookies that scripts can read, URLs or logs.
+  - Refresh tokens rotate; logout revokes the session.
+  - A strict Content Security Policy.
+  - Every `NEXT_PUBLIC_*` variable is public: no secrets and no internal URLs in them.
+  - `apps/web/.env.local` is a secret file: never commit it; add placeholders to an `.env.example` instead.
+- **Talking to the API:**
+  - Local URLs:
+    - API: `http://localhost:3000`
+    - Keycloak: `http://localhost:8180`, realm `ivu`
+    - Web app: `http://localhost:3100` (`IVU_WEB_BASE_URL`, written `<web>` below)
+  - The API accepts `Authorization: Bearer <access token>` issued by Keycloak for the audience `ivu-api`. Access tokens last 5 minutes and carry identity only: no roles.
+  - The browser-to-API path is still open: a CORS allowlist for the web origin, or a Next.js proxy. The API has no CORS today. The choice follows the owner's login design and is recorded in the decision log when the web app's sign-in is built.
+- **Keycloak realm today** (`docker/keycloak/realm-ivu.json`):
+  - Clients `ivu-staff` and `ivu-applicant`: public clients, authorization code flow with PKCE (S256); implicit flow and direct (password) grants are off.
+  - Exact redirect URIs `<web>/staff/auth/callback` and `<web>/applicant/auth/callback`; web origin `<web>`; post-logout redirect URIs `<web>/staff/auth/signed-out` and `<web>/applicant/auth/signed-out`.
+  - `ivu-staff` requires a second factor on every sign-in (`minimum.acr.value` is `mfa`). A staff member with no enrolled second factor is refused. A second factor is enrolled only through a link an administrator sends, never inside the app.
+  - Self-registration works only through `ivu-applicant`; every other client refuses it.
+- **Changing the login design.** If the owner's design needs something different, for example tokens held on the server by Next.js (a "backend for frontend", which needs a confidential client and session cookies), it changes the thin-layer design and the threat model. Before any code it needs a decision-log entry, an update to `docs/security/threat-model.md` (API-8: cross-site requests) and the security reviewer. The realm change goes in its own pull request, which the owner reviews. Rules for such a change:
+  - The client secret is never in the realm file or the repository: it is generated on import (like `ivu-worker`) or read from an environment variable with a placeholder in `.env.example`.
+  - Keep the standard flow with PKCE S256, exact redirect URIs and web origins, and implicit flow and direct grants off.
+  - Session cookies are `HttpOnly`, `Secure`, `SameSite=Lax` or stricter, with the `__Host-` prefix, and every state-changing request carries a CSRF token.
+- **Until task 14 lands**, every API route except `/health` refuses all requests, and there are no test accounts. The first callable routes are `GET /v1/me` and `/v1/tenants` (task 14). Until then, use mock data shaped only by contracts that are merged or proposed in an open pull request.
+
+## 5. Where things are decided
+
+- Every decision, dated: `docs/00-decision-log.md`.
+- Architecture: `docs/architecture/`.
+- Milestone task lists: `docs/milestones/`.
+- Security: `docs/security/threat-model.md`.
+
+Ask the owner when a requirement is unclear or two documents disagree.

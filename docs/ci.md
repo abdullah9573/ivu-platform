@@ -27,6 +27,19 @@ Supporting rules:
 - **CODEOWNERS** (`.github/CODEOWNERS`) names the owner for CI, supply-chain and guardrail files. It takes effect when branch protection with code-owner review is turned on.
 - **Dependabot** (`.github/dependabot.yml`): weekly grouped minor and patch updates for npm (pnpm) and GitHub Actions, with a 1-day cooldown. Its security alerts are the advisory feed for the 48-hour critical-patch target (architecture section 12, change 12).
 
+## Local CI (while GitHub Actions is blocked)
+
+`bash scripts/ci/local-ci.sh [--allow-docker-socket] [--allow-skip-integration] [--base <ref>] [--keep] [git-ref]` mirrors this workflow on a fresh clone of the committed ref (default `HEAD`; uncommitted changes are never included). It needs only Docker. Rules (decision log, 2026-12-18):
+
+- **`ci.yml` is the source of truth.** The script runs exactly the `check` job's steps, in the same order and with the same commands, plus the `sast`, `secrets`, `dependencies` and `sbom` jobs. A `ci-drift` guard fails the run when the `check` steps in `ci.yml` no longer match the script. Local-only extras come on top and never replace a CI step: `ci-drift` and `scanner-config`.
+- **Scanners first.** Semgrep, gitleaks and Syft run before any code from the ref, on the untouched clone mounted read-only; each fails if `git status --porcelain --ignored` is not empty. gitleaks scans the ref's history in a bare clone, so a `.gitleaks.toml` or `.gitleaksignore` from the ref is never read; a scan of zero commits fails. `scanner-config` fails when the ref adds or changes any scanner control file (`.gitleaksignore`, `.gitleaks.toml`, `.semgrepignore`, `.semgrep.yml`, `.semgrep/`, `.syft.yaml`) compared with `--base` (default `origin/main`); the owner reviews such a change by hand.
+- **Pinned images, by digest:** Node.js 24 (`node:24-bookworm`; every Node step fails if its major version differs from `.nvmrc`), Semgrep 1.189.0 (the `sast` image), gitleaks 8.30.1, Syft 1.57.2 (the version `anchore/sbom-action` v0.24.4 bundles) and Debian bookworm-slim (to fetch Squawk, checked against `SQUAWK_SHA256`; the run fails if `SQUAWK_VERSION` or `SQUAWK_SHA256` is missing). Keep them in step with `ci.yml`.
+- **No Docker socket by default.** Every Node step runs as the current user without the Docker socket. Only the integration test step mounts it (Testcontainers needs it), and only with `--allow-docker-socket`; the script prints a warning before that step. **Never use `--allow-docker-socket` on a branch you have not read:** the branch's code gets root power over the host.
+- **A skipped step is never green.** Without `--allow-docker-socket` the integration tests show as `SKIPPED` and the script exits 3 (incomplete). With `--allow-skip-integration` the result reads "PASS WITH SKIPPED STEPS" and the script exits 4: still not a pass and not a merge gate.
+- Exit code 0 only when every job passed and nothing was skipped; 1 means a job failed, 2 a setup error. Logs and the SBOM stay in the printed folder; the clones are removed unless `--keep` is given.
+
+**Merge gate while GitHub Actions is blocked:** the owner or the lead agent reads the change, then reruns the script with `main`'s copy (for example `git show origin/main:scripts/ci/local-ci.sh > <file outside the repository>`, then `bash <that file> --allow-docker-socket <head-sha>` from the repository root) on the exact head commit of the pull request, and merges only on `RESULT: PASS`. The summary prints the full 40-character commit, which must match the pull request head. A summary pasted on the pull request is not evidence.
+
 ## Reproduce locally
 
 From the repository root, with Node.js 24 or newer and pnpm 12.23.0:
