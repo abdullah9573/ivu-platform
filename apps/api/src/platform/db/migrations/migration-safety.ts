@@ -83,6 +83,14 @@ const FORBIDDEN: readonly { rule: string; pattern: RegExp; message: string }[] =
     message: 'migrations run as app_migrator only; no role switching',
   },
   {
+    // U&"..." identifiers and U&'...' strings spell names with escapes such as
+    // \0061, which no text rule can see through (threat model AUD-1).
+    rule: 'forbidden-unicode-escape',
+    pattern: /(?<![A-Za-z0-9_$])U&["']/i,
+    message:
+      'Unicode-escaped identifiers and strings (U&"..." / U&\'...\') are not allowed in migrations',
+  },
+  {
     rule: 'forbidden-concurrent-if-not-exists',
     pattern: /\bCONCURRENTLY\s+IF\s+NOT\s+EXISTS\b/i,
     message:
@@ -95,8 +103,13 @@ const FLAGS: readonly { flag: string; rule: string; pattern: RegExp; message: st
   {
     flag: 'DISABLE_TRIGGER',
     rule: 'flag-disable-trigger',
-    pattern: /\bDISABLE\s+TRIGGER\b/i,
-    message: 'disabling a trigger can switch off append-only or audit protection',
+    // ENABLE REPLICA / ALWAYS change when a trigger fires; a replica-only
+    // trigger never fires in normal sessions. session_replication_role
+    // switches ordinary triggers off for a session.
+    pattern:
+      /\bDISABLE\s+TRIGGER\b|\bENABLE\s+(?:REPLICA|ALWAYS)\s+TRIGGER\b|\bsession_replication_role\b/i,
+    message:
+      'disabling a trigger or changing when it fires can switch off append-only or audit protection',
   },
   {
     flag: 'CREATE_ROLE',
@@ -129,12 +142,158 @@ const FLAGS: readonly { flag: string; rule: string; pattern: RegExp; message: st
     message: 'a DO block runs dynamic code that static checks cannot fully see',
   },
   {
+    // Threat model AUD-1, AUD-3: any statement that names the audit schema
+    // (ALTER, DROP, TRUNCATE, DELETE, UPDATE, INSERT, COMMENT, GRANT, REVOKE,
+    // triggers, policies, DROP SCHEMA, a search_path with audit, dynamic SQL)
+    // can remove or weaken evidence. Only ENABLE / FORCE ROW LEVEL SECURITY,
+    // which make the schema stricter, pass without an allow line. Checked per
+    // statement on the text with string bodies (see auditSchemaTouched).
+    flag: 'AUDIT_SCHEMA',
+    rule: 'flag-audit-schema',
+    pattern: /(?!)/,
+    message: 'a statement on the audit schema can remove or weaken evidence',
+  },
+  {
+    // pg_partman retention settings on part_config would drop audit
+    // partitions automatically (D10: audit partitions drop only when sealed
+    // and archived).
+    flag: 'PARTMAN_CONFIG',
+    rule: 'flag-partman-config',
+    pattern: /\bpartman\s*\.\s*"?part_config(?:_sub)?\b/i,
+    message: 'pg_partman configuration controls retention, which can drop partitions',
+  },
+  {
     flag: 'SECURITY_DEFINER',
     rule: 'flag-security-definer',
     pattern: /\bSECURITY\s+DEFINER\b/i,
     message: 'a SECURITY DEFINER function must follow the five D3 rules',
   },
 ];
+
+// The AUDIT_SCHEMA gate is an early warning in review, not the security
+// wall: text rules cannot read SQL built at run time. The wall is the
+// database checks that run after every migration phase (audit triggers
+// firing, FORCE RLS, grants, owner policies, no pg_partman retention; decision
+// log 2026-12-18). Where the text is unclear, the gate fails closed.
+
+/**
+ * Replaces every quoted identifier by its body padded with spaces ("audit"
+ * -> ` audit `, "a""b" -> ` a"b `), so quoting can neither hide a name nor
+ * glue it to the next token (FROM"audit".x). Applied to the whole statement,
+ * string bodies included: it can only add matches.
+ */
+function unquoteIdentifiers(sql: string): string {
+  return sql.replace(
+    /"((?:[^"]|"")*)"/g,
+    (_match, body: string) => ` ${body.replace(/""/g, '"')} `,
+  );
+}
+
+/** A reference to the audit schema (after unquoting): `audit.x` or `SCHEMA audit`. */
+const AUDIT_REFERENCE =
+  /(?<![A-Za-z0-9_$])audit\s*\.\s*[A-Za-z_"]|\bSCHEMA\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?audit(?![A-Za-z0-9_$])/i;
+/** The only audit statements that need no allow line: they make the schema stricter. */
+const AUDIT_STRICTER =
+  /^\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?audit\s*\.\s*[A-Za-z_][A-Za-z0-9_$]*\s+(?:ENABLE|FORCE)\s+ROW\s+LEVEL\s+SECURITY\s*;?\s*$/i;
+/** DROP / ALTER of a trigger or policy, with the table it is ON. */
+const TRIGGER_OR_POLICY_TARGET =
+  /\b(?:DROP|ALTER)\s+(?:TRIGGER|POLICY)\s+(?:IF\s+EXISTS\s+)?[^\s;]+\s+ON\s+(?:ONLY\s+)?([^\s;(]+)/gi;
+/** `SET [LOCAL|SESSION] search_path = | TO <value>` (also inside ALTER ... SET). */
+const SET_SEARCH_PATH = /\bSET\s+(?:LOCAL\s+|SESSION\s+)?search_path\s*(?:=|\bTO\b)\s*/gi;
+/** The strict set_config form: a literal plain list and a literal boolean. */
+const SET_CONFIG_STRICT =
+  /\bset_config\s*\(\s*'search_path'\s*,\s*'((?:[A-Za-z_][A-Za-z0-9_$]*|\$user)(?:\s*,\s*[A-Za-z_][A-Za-z0-9_$]*)*)'\s*,\s*(?:true|false)\s*\)/gi;
+/** One search_path entry: a plain identifier or a plain string literal. */
+const PATH_ENTRY = String.raw`(?:[A-Za-z_][A-Za-z0-9_$]*|'[A-Za-z_][A-Za-z0-9_$]*'|'\$user')`;
+const PATH_LIST = new RegExp(String.raw`^${PATH_ENTRY}(?:\s*,\s*${PATH_ENTRY})*`, 'i');
+/** Words the gate cannot follow safely: any use outside the strict forms is flagged. */
+const SEARCH_PATH_WORD = /(?<![A-Za-z0-9_$])search_path(?![A-Za-z0-9_$])/gi;
+const SET_CONFIG_WORD = /(?<![A-Za-z0-9_$])set_config(?![A-Za-z0-9_$])/gi;
+const PG_SETTINGS_WORD = /(?<![A-Za-z0-9_$])pg_settings(?![A-Za-z0-9_$])/i;
+
+function pathNames(list: string): string[] {
+  return list.split(',').map((entry) => entry.trim().replace(/^'|'$/g, '').toLowerCase());
+}
+
+/**
+ * Fail closed: true unless every mention of search_path and set_config in
+ * the statement is one of the strict plain-list forms without audit, and the
+ * statement never names pg_settings.
+ */
+function searchPathUnsafe(statement: string): boolean {
+  if (PG_SETTINGS_WORD.test(statement)) return true;
+  let safeMentions = 0;
+  for (const match of statement.matchAll(SET_SEARCH_PATH)) {
+    const rest = statement.slice(match.index + match[0].length);
+    const list = PATH_LIST.exec(rest);
+    if (list === null) return true;
+    // The list must end the value: a ';', the end, or a following keyword.
+    const after = rest.slice(list[0].length);
+    if (!/^\s*(?:;|$|[A-Za-z])/.test(after) || /^\s*(?:\|\||\()/.test(after)) return true;
+    if (pathNames(list[0]).includes('audit')) return true;
+    safeMentions += 1;
+  }
+  let safeSetConfigs = 0;
+  for (const match of statement.matchAll(SET_CONFIG_STRICT)) {
+    if (pathNames(match[1]!).includes('audit')) return true;
+    safeSetConfigs += 1;
+  }
+  const mentions = [...statement.matchAll(SEARCH_PATH_WORD)].length;
+  const setConfigs = [...statement.matchAll(SET_CONFIG_WORD)].length;
+  return mentions !== safeMentions + safeSetConfigs || setConfigs !== safeSetConfigs;
+}
+
+/** A statement that changes a search_path anywhere in it. */
+const CHANGES_SEARCH_PATH =
+  /\bSET\s+(?:LOCAL\s+|SESSION\s+)?search_path\b|\bset_config\s*\(\s*'search_path'/i;
+/** DML, TRUNCATE and COPY anywhere in a statement (CTEs included), with the target. */
+const DML_TARGET =
+  /(?<!\b(?:DO|FOR)\s+)\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM|MERGE\s+INTO|TRUNCATE(?:\s+TABLE)?|COPY)\s+(?:ONLY\s+)?([^;]*)/gi;
+
+/** True when any DML, TRUNCATE or COPY target in the statement is unqualified. */
+function hasUnqualifiedTarget(statement: string): boolean {
+  for (const match of statement.matchAll(DML_TARGET)) {
+    const rest = match[2]!;
+    // A parenthesised COPY query has no table target; its inner DML is matched itself.
+    if (rest.startsWith('(')) continue;
+    const targets = /^TRUNCATE/i.test(match[1]!)
+      ? rest.split(/\b(?:RESTART|CONTINUE|CASCADE|RESTRICT)\b/i)[0]!.split(',')
+      : [rest.split(/[\s(]/)[0]!];
+    const unqualified = targets
+      .map(
+        (target) =>
+          target
+            .trim()
+            .replace(/^ONLY\s+/i, '')
+            .split(/\s/)[0]!,
+      )
+      .some((target) => target !== '' && !target.includes('.'));
+    if (unqualified) return true;
+  }
+  return false;
+}
+
+/**
+ * True when the file could touch the audit schema in a way that is not
+ * stricter: a statement names the schema (after unquoting), drops or alters a
+ * trigger or policy on an unqualified table, uses search_path, set_config or
+ * pg_settings outside the strict plain-list forms, or, in a file that
+ * changes the search_path, runs DML or TRUNCATE on an unqualified table.
+ */
+function auditSchemaTouched(sql: string): boolean {
+  const statements = splitStatements(sql).map((statement) =>
+    unquoteIdentifiers(maskSql(statement, { maskLiterals: false })),
+  );
+  const pathChanged = statements.some((statement) => CHANGES_SEARCH_PATH.test(statement));
+  return statements.some((statement) => {
+    if (AUDIT_REFERENCE.test(statement) && !AUDIT_STRICTER.test(statement)) return true;
+    for (const match of statement.matchAll(TRIGGER_OR_POLICY_TARGET)) {
+      if (!match[1]!.includes('.')) return true;
+    }
+    if (pathChanged && hasUnqualifiedTarget(statement)) return true;
+    return searchPathUnsafe(statement);
+  });
+}
 
 /** Statements that hand out role memberships (and object grants). */
 const ROLE_STATEMENT = /\b(?:GRANT|(?:CREATE|ALTER)\s+(?:ROLE|USER|GROUP))\b[^;]*/gi;
@@ -222,7 +381,10 @@ export function checkMigrationSafety(migration: MigrationSource): SafetyFinding[
   }
 
   for (const flag of FLAGS) {
-    const used = flag.pattern.test(withLiterals);
+    const used =
+      flag.flag === 'AUDIT_SCHEMA'
+        ? auditSchemaTouched(migration.sql)
+        : flag.pattern.test(withLiterals);
     if (used && !allowed.has(flag.flag)) {
       add(flag.rule, `${flag.message}; allow ${flag.flag} with a reason if this is intended`);
     }

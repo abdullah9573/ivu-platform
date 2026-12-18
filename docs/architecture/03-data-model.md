@@ -1833,13 +1833,13 @@ Rules are in 02 D6. The ledger records **posted** money only.
 
 | Table | Kind | Columns | Notes |
 |---|---|---|---|
-| `events` (Part: `id`, monthly; AO) | T (stream = tenant) | `tenant_id`, `id`, `writer_xid xid8 DEFAULT pg_current_xact_id()`, `occurred_at`, `recorded_at`, `schema_version`, `category` (authentication / authorization / account_change / api_activity / data_access / admin / ai_decision / finance / academic), `action`, `outcome` (success / failure / denied), `reason_code`, `severity`, `actor_type` (person / service / agent / system), `actor_id`, `actor_session_id`, `auth_method`, `mfa_level`, `role_grant_id`, `on_behalf_of_actor_id`, `agent_config_version_id`, `agent_run_id`, `target_type`, `target_id`, `target_tenant_id`, `acting_scope_tenant_id`, `request_id`, `correlation_id`, `route`, `context_key_id`, `src_ip_enc`, `user_agent_enc`, `subject_person_id`, `details_dek_id`, `details bytea` (RFC 8785 canonical JSON, or ciphertext); PK `(tenant_id, id)`; index `(writer_xid)` | D12. One `audit` schema per database cluster; a stream is one tenant in this cluster. App roles have column-level `INSERT` only, **excluding** `id`, `writer_xid` and `recorded_at`, so their defaults always apply; a `BEFORE INSERT` trigger also refuses a forged `writer_xid` or an `id` whose time is more than 5 s from now, and plain `details` whose `(action, schema_version)` is not in `detail_schemas` (2.19). Students insert under the HQ stream with `actor_id = app.person_id()` (2.19). Reading is through `app_audit_reader` |
-| `chain_entries` (Part: `event_id`, monthly; AO) | T | `tenant_id`, `event_id`, `seq bigint`, `event_hash bytea`, `seal_no`; PK `(tenant_id, event_id)`; index `(tenant_id, seq)` | Written only by `app_audit_sealer`. Sequence continuity is checked by the verifier |
-| `seals` (AO) | T | `tenant_id`, `cluster_code`, `seal_no`, `first_seq`, `last_seq`, `event_count`, `xid_from`, `xid_to`, `merkle_root`, `prev_seal_hash`, `seal_hash`, `signature`, `kms_key_id`, `period_start`, `period_end`, `sealed_at`; PK `(tenant_id, seal_no)` | Empty seals (`event_count = 0`) at least hourly |
-| `anchors` (AO) | G | `anchor_no` PK, `cluster_code`, `covers_until`, `manifest_sha256`, `s3_key`, `s3_version_id`, `signature`, `kms_key_id`, `written_at` | Hourly per cluster, S3 Object Lock compliance mode; the S3 key includes `cluster_code` |
-| `verifications` (AO) | G | `started_at`, `finished_at`, `scope`, `result` (pass / fail), `first_failure`, `details jsonb` | SEC-07 alert source |
-| `sealer_state` | T | `tenant_id` PK, `last_xid`, `last_seq`, `last_seal_no`, `last_seal_hash` | Updated only by the sealer of this cluster |
-| `detail_schemas` | G | `action`, `schema_version`, `json_schema jsonb`, `allowed_keys text[]`, `approved_by`, `approved_at`; PK `(action, schema_version)` | The allowlist for plain `details`: every allowed key holds an ID, a code or a value classified `public` / `internal`. Changed only by migration after review. The sealer re-validates every plain `details` against it and alerts on a violation (D12) |
+| `events` (Part: `id`, monthly; AO) | T (stream = tenant) | `tenant_id`, `id`, `writer_xid xid8 DEFAULT pg_current_xact_id()`, `occurred_at`, `recorded_at`, `schema_version`, `category` (authentication / authorization / account_change / api_activity / data_access / admin / ai_decision / finance / academic), `action`, `outcome` (success / failure / denied), `reason_code`, `severity`, `actor_type` (person / service / agent / system), `actor_id`, `actor_session_id`, `auth_method`, `mfa_level`, `role_grant_id`, `on_behalf_of_actor_id`, `agent_config_version_id`, `agent_run_id`, `target_type`, `target_id`, `target_tenant_id`, `acting_scope_tenant_id`, `request_id`, `correlation_id`, `route`, `context_key_id`, `src_ip_enc`, `user_agent_enc`, `subject_person_id`, `details_dek_id`, `details bytea` (RFC 8785 canonical JSON, or ciphertext); PK `(tenant_id, id)`; index `(tenant_id, writer_xid, id)` (tenant first, D3; built in task 9) | D12. One `audit` schema per database cluster; a stream is one tenant in this cluster. App roles (`app_api`, `app_api_hq`, `app_worker`) have column-level `INSERT` only, **excluding** `id`, `writer_xid` and `recorded_at`, so their defaults always apply; a `BEFORE INSERT` trigger also refuses a forged `writer_xid`, an `id` that is not a UUIDv7 or whose time is more than 5 s from now, a `recorded_at` other than the transaction time, an `occurred_at` outside 2000–2200, and plain `details` that do not match their registered schema exactly (2.19). Text columns have code-pattern checks. Encrypted columns (`details` with `details_dek_id`, `src_ip_enc`, `user_agent_enc`) must hold the key-store envelope; key IDs start with `dek:` or `ctx:`. Students insert under the HQ stream with `actor_id = app.person_id()` (2.19). Reading is through `app_audit_reader` |
+| `chain_entries` (Part: `event_id`, monthly; AO) | T | `tenant_id`, `event_id`, `seq bigint`, `event_hash bytea`, `seal_no`, `created_at`; PK `(tenant_id, event_id)`; index `(tenant_id, seq)` | Written only by `app_audit_sealer`. Sequence continuity is checked by the verifier |
+| `seals` (AO) | T | `tenant_id`, `cluster_code`, `seal_no`, `first_seq`, `last_seq`, `event_count`, `xid_from`, `xid_to`, `merkle_root`, `prev_seal_hash`, `seal_hash`, `signature`, `kms_key_id`, `signature_algorithm`, `format_version`, `period_start`, `period_end`, `sealed_at`, `created_at`; PK `(tenant_id, seal_no)` | Empty seals (`event_count = 0`) at least hourly |
+| `anchors` (AO) | G (not built in M0: the `AuditAnchor` port with an in-memory fake publishes signed stream heads; S3 Object Lock in Milestone 1) | `anchor_no` PK, `cluster_code`, `covers_until`, `manifest_sha256`, `s3_key`, `s3_version_id`, `signature`, `kms_key_id`, `written_at` | Hourly per cluster, S3 Object Lock compliance mode; the S3 key includes `cluster_code` |
+| `verifications` (AO) | G | `id` PK, `cluster_code`, `scope` (full / unsealed), `started_at`, `finished_at`, `result` (pass / fail), `streams_checked`, `events_checked`, `failure_count`, `first_failure`, `details jsonb`, `created_at` | SEC-07 alert source. Built in task 9 with RLS and `FORCE`: only the sealer writes and reads; the audit reader reads only with `scope_all` (HQ audit staff; `app.scope_all()` holds only on the HQ pool, so none for now). `details` holds finding codes and counts only, never event or tenant IDs |
+| `sealer_state` | T | `tenant_id` PK, `last_xid`, `last_seq`, `last_seal_no`, `last_seal_hash`, `last_period_end`, `updated_at` | Updated only by the sealer of this cluster |
+| `detail_schemas` (AO) | G | `action`, `schema_version`, `json_schema jsonb`, `allowed_keys text[]`, `approved_by`, `approved_at`, `created_at`; PK `(action, schema_version)` | RLS with `FORCE`, like every audit table: `SELECT` policies for its readers (the audit writers, `fn_core_tenancy`, the sealer and the reader) and `SELECT` / `INSERT` policies for the owner `app_migrator` (manifest `ownerPolicies`), because new schemas arrive only through reviewed migrations. The allowlist for plain `details`: every allowed key holds an ID, a code or a value classified `public` / `internal`. Changed only by migration after review. The sealer re-validates every plain `details` against it and alerts on a violation (D12) |
 
 ### 2.18 Tables every module has
 
@@ -2174,14 +2174,15 @@ The context helper never adds the HQ tenant to a student's `app.tenant_ids`; a t
 
 ```sql
 -- Column-level INSERT: every column except id, writer_xid and recorded_at, so their defaults apply.
-REVOKE INSERT ON audit.events FROM app_api, app_worker;
+-- app_api_hq (HQ scope, D3) gets the same column grants (built in task 9).
+REVOKE INSERT ON audit.events FROM app_api, app_api_hq, app_worker;
 GRANT INSERT (tenant_id, occurred_at, schema_version, category, action, outcome, reason_code,
               severity, actor_type, actor_id, actor_session_id, auth_method, mfa_level,
               role_grant_id, on_behalf_of_actor_id, agent_config_version_id, agent_run_id,
               target_type, target_id, target_tenant_id, acting_scope_tenant_id, request_id,
               correlation_id, route, context_key_id, src_ip_enc, user_agent_enc,
               subject_person_id, details_dek_id, details)
-  ON audit.events TO app_api, app_worker;
+  ON audit.events TO app_api, app_api_hq, app_worker;
 
 -- Backstop for any role with wider grants. It checks and does not overwrite, because a
 -- BEFORE row trigger may not move a row to another partition.
@@ -2204,6 +2205,8 @@ END $$;
 CREATE TRIGGER events_insert_guard BEFORE INSERT ON audit.events
   FOR EACH ROW EXECUTE FUNCTION audit.events_insert_guard();
 ```
+
+The built trigger (task 9, `apps/api/db/migrations/audit/`) goes further than this sketch: it refuses a non-UUIDv7 `id`, a `recorded_at` other than `now()` and an `occurred_at` outside 2000–2200, and for plain details it enforces each key's registered rule and the exact RFC 8785 canonical bytes; it uses `uuid_extract_timestamp()`, so `app.uuidv7_time()` is not needed for it.
 
 Every `<module>.outbox` gets the same column grants (excluding `id`, `writer_xid`) and the first two checks; `finance.journal_entries` gets a grant that excludes `created_xid` and the `writer_xid` check on that column. `app.uuidv7_time(uuid)` returns the timestamp inside a UUIDv7.
 

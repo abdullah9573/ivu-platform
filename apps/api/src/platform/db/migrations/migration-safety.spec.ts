@@ -321,4 +321,227 @@ describe('checkMigrationSafety (D20, threat model PG-13, PG-1, PG-7)', () => {
 
     expect(finding?.file).toBe('core/20261217000000_example.pre.sql');
   });
+
+  describe('audit evidence and partition retention (threat model AUD-1, AUD-3; D10)', () => {
+    it.each([
+      ['ALTER TABLE', 'ALTER TABLE audit.events DROP COLUMN details;'],
+      [
+        'ALTER TABLE ... DETACH PARTITION',
+        'ALTER TABLE audit.events DETACH PARTITION audit.events_p20261201;',
+      ],
+      ['ALTER COLUMN', 'ALTER TABLE audit.seals ALTER COLUMN seal_hash TYPE bytea;'],
+      ['DROP TABLE', 'DROP TABLE audit.seals;'],
+      ['DROP TABLE on a quoted partition', 'DROP TABLE IF EXISTS "audit".events_p20261201;'],
+      ['TRUNCATE', 'TRUNCATE audit.events;'],
+      ['DELETE FROM', 'DELETE FROM audit.chain_entries;'],
+      ['UPDATE', 'UPDATE audit.sealer_state SET last_seq = 0;'],
+      ['INSERT', "INSERT INTO audit.detail_schemas (action) VALUES ('x.y');"],
+      ['COMMENT ON', "COMMENT ON TABLE audit.events IS 'x';"],
+      ['REVOKE', 'REVOKE SELECT ON audit.events FROM app_audit_reader;'],
+      ['GRANT', 'GRANT SELECT ON audit.events TO app_audit_reader;'],
+      ['DROP SCHEMA', 'DROP SCHEMA audit CASCADE;'],
+      ['DROP TRIGGER', 'DROP TRIGGER append_only_row ON audit.events;'],
+      ['ALTER TRIGGER', 'ALTER TRIGGER append_only_row ON audit.events RENAME TO x;'],
+      ['DROP POLICY', 'DROP POLICY events_select_reader ON audit.events;'],
+      ['ALTER POLICY', 'ALTER POLICY events_select_reader ON audit.events USING (true);'],
+      ['SET search_path with audit', 'SET search_path = audit, pg_catalog;'],
+      ['dynamic SQL in a DO block', "DO $$ BEGIN EXECUTE 'DELETE FROM audit.events'; END $$;"],
+    ])('flags %s on the audit schema', (_label, sql) => {
+      expect(rules(checkMigrationSafety(source(sql, { phase: 'post' })))).toContain(
+        'flag-audit-schema',
+      );
+    });
+
+    it.each([
+      ['a quoted schema name', 'DELETE FROM "audit"."events";'],
+      ['a quoted schema with doubled quotes nearby', 'DELETE FROM "audit"."ev""ents";'],
+      ['a quoted name with spaces around the dot', 'TRUNCATE "audit" . "seals";'],
+      ['a quoted DROP SCHEMA', 'DROP SCHEMA "audit" CASCADE;'],
+      ['an unqualified DROP TRIGGER', 'DROP TRIGGER append_only_row ON events;'],
+      ['an unqualified ALTER TRIGGER', 'ALTER TRIGGER append_only_row ON seals RENAME TO x;'],
+      ['an unqualified DROP POLICY', 'DROP POLICY IF EXISTS events_insert_scoped ON events;'],
+      ['an unqualified ALTER POLICY', 'ALTER POLICY p ON ONLY chain_entries USING (true);'],
+      ['a quoted search_path entry', 'SET search_path = "audit", pg_catalog;'],
+      ['a search_path from an expression', "SET LOCAL search_path TO current_setting('x');"],
+      ['set_config of search_path with audit', "SELECT set_config('search_path', 'audit', true);"],
+      [
+        'set_config of search_path with a computed value',
+        "SELECT pg_catalog.set_config('search_path', 'pg' || '_catalog', false);",
+      ],
+      ['a function search_path with audit', 'ALTER FUNCTION core.f() SET search_path = audit;'],
+    ])('flags a bypass attempt: %s', (_label, sql) => {
+      expect(rules(checkMigrationSafety(source(sql, { phase: 'post' })))).toContain(
+        'flag-audit-schema',
+      );
+    });
+
+    it.each([
+      ['a quoted schema glued to FROM', 'DELETE FROM"audit".events;'],
+      ['a quoted schema glued to SCHEMA', 'DROP SCHEMA"audit" CASCADE;'],
+      ['a quoted search_path entry glued to TO', 'SET search_path TO"audit";'],
+    ])('flags %s (quotes cannot join tokens)', (_label, sql) => {
+      expect(rules(checkMigrationSafety(source(sql, { phase: 'post' })))).toContain(
+        'flag-audit-schema',
+      );
+    });
+
+    it.each([
+      ['a read of pg_settings', "SELECT setting FROM pg_settings WHERE name = 'search_path';"],
+      [
+        'an update of pg_settings',
+        "UPDATE pg_settings SET setting = 'audit' WHERE name = 'search_path';",
+      ],
+      ['set_config of another setting', "SELECT set_config('app.example', 'x', true);"],
+      ['set_config with a computed name', "SELECT set_config('search' || '_path', 'core', true);"],
+      ['RESET search_path', 'RESET search_path;'],
+      ['SHOW search_path', 'SHOW search_path;'],
+      ['current_setting of search_path', "SELECT current_setting('search_path');"],
+      [
+        'search_path inside dynamic SQL',
+        "DO $$ BEGIN EXECUTE 'SET search_path = ' || 'audit'; END $$;",
+      ],
+    ])('fails closed on %s', (_label, sql) => {
+      expect(rules(checkMigrationSafety(source(sql, { phase: 'post' })))).toContain(
+        'flag-audit-schema',
+      );
+    });
+
+    it.each([
+      ['DELETE', 'DELETE FROM events;'],
+      ['UPDATE', "UPDATE seals SET kms_key_id = 'x';"],
+      ['INSERT', "INSERT INTO events (action) VALUES ('x.y');"],
+      ['TRUNCATE', 'TRUNCATE TABLE ONLY chain_entries;'],
+    ])('flags unqualified %s in a file that changes search_path', (_label, statement) => {
+      const sql = `SET search_path = core, pg_catalog;\n${statement}`;
+
+      expect(rules(checkMigrationSafety(source(sql, { phase: 'post' })))).toContain(
+        'flag-audit-schema',
+      );
+    });
+
+    it.each([
+      ['a DELETE inside a CTE', 'WITH gone AS (SELECT 1) DELETE FROM events;'],
+      [
+        'an INSERT after a CTE',
+        'WITH x AS (SELECT 1) INSERT INTO seals SELECT * FROM core.examples;',
+      ],
+      ['a second target in a TRUNCATE list', 'TRUNCATE core.examples, chain_entries;'],
+      ['a COPY into an unqualified table', "COPY events FROM '/tmp/example.csv';"],
+      ['a MERGE', 'MERGE INTO seals USING core.examples e ON true WHEN MATCHED THEN DELETE;'],
+    ])('flags %s in a file that changes search_path', (_label, statement) => {
+      const sql = `SET search_path = core, pg_catalog;\n${statement}`;
+
+      expect(rules(checkMigrationSafety(source(sql, { phase: 'post' })))).toContain(
+        'flag-audit-schema',
+      );
+    });
+
+    it.each([
+      ['set_config later in a SELECT', "SELECT 1, set_config('search_path', 'core', true);"],
+      ['SET search_path inside an ALTER', 'ALTER ROLE app_api SET search_path = core;'],
+    ])('treats %s as a search_path change for later unqualified DML', (_label, change) => {
+      const sql = `${change}\nDELETE FROM events;`;
+
+      expect(rules(checkMigrationSafety(source(sql, { phase: 'post' })))).toContain(
+        'flag-audit-schema',
+      );
+    });
+
+    it('passes qualified DML in a file that changes search_path to a plain list', () => {
+      const sql = "SET search_path = core, pg_catalog;\nUPDATE core.examples SET name = 'x';";
+
+      expect(rules(checkMigrationSafety(source(sql, { phase: 'post' })))).not.toContain(
+        'flag-audit-schema',
+      );
+    });
+
+    it('does not flag unqualified DML when the file never changes search_path', () => {
+      expect(
+        rules(checkMigrationSafety(source("UPDATE examples SET name = 'x';", { phase: 'post' }))),
+      ).not.toContain('flag-audit-schema');
+    });
+
+    it.each([
+      ['a Unicode-escaped identifier', 'DELETE FROM U&"\\0061udit".events;'],
+      ['a lower-case Unicode-escaped identifier', 'DELETE FROM u&"\\0061udit".events;'],
+      [
+        'a Unicode-escaped string in dynamic SQL',
+        "DO $$ BEGIN EXECUTE U&'DELETE FROM \\0061udit.events'; END $$;",
+      ],
+    ])('refuses %s outright', (_label, sql) => {
+      expect(rules(checkMigrationSafety(source(sql, { phase: 'post' })))).toContain(
+        'forbidden-unicode-escape',
+      );
+    });
+
+    it.each([
+      [
+        'a plain function search_path',
+        'ALTER FUNCTION core.f() SET search_path = pg_catalog, pg_temp;',
+      ],
+      ['a quoted plain search_path', 'SET search_path TO "core", \'pg_catalog\';'],
+      [
+        'a plain set_config of search_path',
+        "SELECT set_config('search_path', 'core, pg_catalog', true);",
+      ],
+      ['a qualified DROP TRIGGER elsewhere', 'DROP TRIGGER t ON core.examples;'],
+    ])('passes %s, which cannot reach the audit schema', (_label, sql) => {
+      expect(rules(checkMigrationSafety(source(sql, { phase: 'post' })))).not.toContain(
+        'flag-audit-schema',
+      );
+    });
+
+    it.each([
+      ['ENABLE ROW LEVEL SECURITY', 'ALTER TABLE audit.events ENABLE ROW LEVEL SECURITY;'],
+      ['FORCE ROW LEVEL SECURITY', 'ALTER TABLE ONLY audit.seals FORCE ROW LEVEL SECURITY;'],
+    ])('passes %s without an allow line (it only makes the schema stricter)', (_label, sql) => {
+      expect(checkMigrationSafety(source(sql))).toEqual([]);
+    });
+
+    it('passes when the file allows it with a reason', () => {
+      const sql = [
+        '-- migration-safety: allow AUDIT_SCHEMA -- reason: drops an archived, sealed partition after export',
+        'ALTER TABLE audit.events DETACH PARTITION audit.events_p20200101;',
+      ].join('\n');
+
+      expect(rules(checkMigrationSafety(source(sql, { phase: 'post' })))).toEqual([]);
+    });
+
+    it('does not flag a statement on another schema', () => {
+      expect(checkMigrationSafety(source('ALTER TABLE core.auditors ADD COLUMN x text;'))).toEqual(
+        [],
+      );
+    });
+
+    it.each([
+      ['a retention update', "UPDATE partman.part_config SET retention = '1 month';"],
+      ['a quoted reference', 'SELECT * FROM partman."part_config";'],
+      ['the sub-partition config', 'DELETE FROM partman.part_config_sub;'],
+    ])('flags any statement on pg_partman configuration: %s', (_label, sql) => {
+      expect(rules(checkMigrationSafety(source(sql)))).toContain('flag-partman-config');
+    });
+
+    it('does not flag enabling security on an audit table', () => {
+      const sql = 'ALTER TABLE audit.events ENABLE ROW LEVEL SECURITY;';
+
+      expect(checkMigrationSafety(source(sql))).toEqual([]);
+    });
+  });
+
+  describe('trigger firing modes (threat model AUD-1)', () => {
+    it.each([
+      ['DISABLE TRIGGER', 'ALTER TABLE core.t DISABLE TRIGGER x;'],
+      [
+        'ENABLE REPLICA TRIGGER (fires only in replica mode)',
+        'ALTER TABLE core.t ENABLE REPLICA TRIGGER x;',
+      ],
+      ['ENABLE ALWAYS TRIGGER', 'ALTER TABLE core.t ENABLE ALWAYS TRIGGER x;'],
+      [
+        'session_replication_role (skips ordinary triggers)',
+        "SET session_replication_role = 'replica';",
+      ],
+    ])('flags %s', (_label, sql) => {
+      expect(rules(checkMigrationSafety(source(sql)))).toContain('flag-disable-trigger');
+    });
+  });
 });

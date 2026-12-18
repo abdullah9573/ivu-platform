@@ -29,5 +29,9 @@ export type {
 export { HQ_TENANT_ID } from './hq-tenant.js';
 export { LOGIN_ROLES, MIGRATOR_ROLE, isLoginRole } from './roles.js';
 export type { LoginRole } from './roles.js';
-export { runDatabaseChecks, findChildPartitionGrants } from './checks/database-checks.js';
+export {
+  runDatabaseChecks,
+  findChildPartitionGrants,
+  findPartitionShortfall,
+} from './checks/database-checks.js';
 export type { CheckFinding } from './checks/database-checks.js';

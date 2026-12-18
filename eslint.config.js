@@ -167,6 +167,38 @@ export default tseslint.config(
     },
   },
   {
+    // Ciphertext (threat model AUD-5, PR #16 security re-review): only
+    // key-store code creates a Ciphertext; everything else takes one from the
+    // key store. Tests and testing/ fakes are exempt; the real key store
+    // (task 12) lives in apps/api/src/platform/key-store/.
+    files: ['apps/api/src/**/*.ts'],
+    ignores: [
+      'apps/api/src/platform/key-store/**',
+      'apps/api/src/**/testing/**',
+      'apps/api/src/**/*.spec.ts',
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/testing/**', './testing/*', '../testing/*'],
+              message:
+                'testing/ helpers are for tests only; never import them from production code.',
+            },
+            {
+              group: ['**/encryption/envelope.js', './envelope.js'],
+              importNames: ['createCiphertextFromKeyStore'],
+              message:
+                'Only key-store code may create a Ciphertext (createCiphertextFromKeyStore); take one from the AuditKeyStore.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     // Tenant context (database design D21, threat model PG-3): only
     // platform/db/context/transaction-context.ts may set or reset an `app.*`
     // setting, build `SET LOCAL` / `SET SESSION` or call `set_config`;

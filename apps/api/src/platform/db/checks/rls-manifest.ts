@@ -8,8 +8,9 @@
 // S student-keyed academic, H HQ-owned with a handling tenant, M mixed tenant
 // and student, Pn person-keyed.
 //
-// Task 8 adds the first entries: `ref.*` and the tenant tree. Every later
-// table adds its own entry in the same pull request as its migration.
+// Task 8 adds the first entries (`ref.*` and the tenant tree), task 9 the
+// `audit` tables. Every later table adds its own entry in the same pull
+// request as its migration.
 
 export const TABLE_KINDS = ['R', 'G', 'Gr', 'Gx', 'C', 'T', 'S', 'H', 'M', 'Pn'] as const;
 export type TableKind = (typeof TABLE_KINDS)[number];
@@ -60,6 +61,12 @@ export interface ManifestTable {
    * column. Each must be listed here; on a child partition they are never
    * allowed (D3).
    */
+  /**
+   * Commands for which a policy `TO app_migrator` (the table owner) is
+   * allowed. Only for a FORCE RLS table that reviewed migrations must write;
+   * any other owner policy fails the check.
+   */
+  readonly ownerPolicies?: readonly ('SELECT' | 'INSERT' | 'UPDATE' | 'DELETE')[];
   readonly columnGrants?: Readonly<
     Record<string, Readonly<Record<string, readonly TablePrivilege[]>>>
   >;
@@ -67,6 +74,55 @@ export interface ManifestTable {
 
 /** The NOLOGIN owner of core.create_tenant() and core.reparent_tenant(). */
 const TENANCY_OWNER = 'fn_core_tenancy';
+
+/**
+ * Columns of audit.events that writers may insert (column grants, data model
+ * 2.19.6): every column except id, writer_xid and recorded_at, whose
+ * defaults must always apply. The audit writer declares exactly these.
+ */
+export const AUDIT_EVENT_WRITER_COLUMNS: readonly string[] = [
+  'tenant_id',
+  'occurred_at',
+  'schema_version',
+  'category',
+  'action',
+  'outcome',
+  'reason_code',
+  'severity',
+  'actor_type',
+  'actor_id',
+  'actor_session_id',
+  'auth_method',
+  'mfa_level',
+  'role_grant_id',
+  'on_behalf_of_actor_id',
+  'agent_config_version_id',
+  'agent_run_id',
+  'target_type',
+  'target_id',
+  'target_tenant_id',
+  'acting_scope_tenant_id',
+  'request_id',
+  'correlation_id',
+  'route',
+  'context_key_id',
+  'src_ip_enc',
+  'user_agent_enc',
+  'subject_person_id',
+  'details_dek_id',
+  'details',
+];
+
+/** Roles that write audit events in a business transaction (data model 2.19.5). */
+export const AUDIT_EVENT_WRITERS: readonly string[] = ['app_api', 'app_api_hq', 'app_worker'];
+
+const auditWriterColumnGrants = Object.fromEntries(
+  // fn_core_tenancy writes the tenant-tree events (D3 rule 5, task 9).
+  [...AUDIT_EVENT_WRITERS, 'fn_core_tenancy'].map((role) => [
+    role,
+    Object.fromEntries(AUDIT_EVENT_WRITER_COLUMNS.map((column) => [column, ['INSERT'] as const])),
+  ]),
+);
 
 export const RLS_MANIFEST: readonly ManifestTable[] = [
   // Global reference data (D2 kind R): app roles read, app_refdata_sync writes.
@@ -130,6 +186,53 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
       [TENANCY_OWNER]: ['SELECT', 'INSERT', 'DELETE'],
     },
   },
+  // Audit log (database design D12; data model 2.17). One stream per tenant.
+  {
+    table: 'audit.events',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_audit_sealer: ['SELECT'], app_audit_reader: ['SELECT'] },
+    columnGrants: auditWriterColumnGrants,
+  },
+  {
+    table: 'audit.chain_entries',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_audit_sealer: ['SELECT', 'INSERT'], app_audit_reader: ['SELECT'] },
+  },
+  {
+    table: 'audit.seals',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_audit_sealer: ['SELECT', 'INSERT'], app_audit_reader: ['SELECT'] },
+  },
+  {
+    table: 'audit.sealer_state',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_audit_sealer: ['SELECT', 'INSERT', 'UPDATE'] },
+  },
+  {
+    table: 'audit.verifications',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { app_audit_sealer: ['SELECT', 'INSERT'], app_audit_reader: ['SELECT'] },
+  },
+  {
+    table: 'audit.detail_schemas',
+    kind: 'G',
+    scopeColumns: [],
+    // New detail schemas arrive only through reviewed migrations (D12).
+    ownerPolicies: ['SELECT', 'INSERT'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      app_worker: ['SELECT'],
+      app_audit_sealer: ['SELECT'],
+      app_audit_reader: ['SELECT'],
+      fn_core_tenancy: ['SELECT'],
+    },
+  },
 ];
 
 /**
@@ -176,4 +279,12 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.tenant_parent_type_allowed(text, text)': [TENANCY_OWNER],
   'core.create_tenant(text, uuid, text, text, uuid, text, text, text)': ['app_api_hq'],
   'core.reparent_tenant(uuid, uuid, timestamp with time zone)': ['app_api_hq'],
+  // Audit (task 9): trigger functions run without an EXECUTE check; the
+  // partition helpers run only as the owner.
+  'audit.refuse_change()': [],
+  'audit.events_insert_guard()': [],
+  'audit.add_truncate_guards()': [],
+  'audit.maintain_partitions()': [],
+  // Tenant-tree audit events (task 9): a trigger function.
+  'core.audit_tenant_tree_change()': [],
 };

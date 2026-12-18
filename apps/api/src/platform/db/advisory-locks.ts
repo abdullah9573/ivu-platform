@@ -11,4 +11,6 @@ export const ADVISORY_LOCK_NAMESPACE = 738_685;
 export const ADVISORY_LOCK_KEYS = {
   /** core.create_tenant() and core.reparent_tenant(): the tenant tree (D13). */
   coreTenantTree: 1,
+  /** AuditSealer.sealOnce(): one sealer per database (D12, task 9). */
+  auditSealer: 2,
 } as const;

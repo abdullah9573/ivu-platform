@@ -417,12 +417,29 @@ export async function checkRlsManifest(
           continue;
         }
         const privilege = POLICY_COMMAND_PRIVILEGE[policy.cmd];
-        const columnPrivileges = Object.values(entry.columnGrants?.[role] ?? {}).flat();
-        if (
+        // A policy for the table owner is allowed only where the manifest
+        // entry names the command in ownerPolicies (a forced table that
+        // reviewed migrations write, such as audit.detail_schemas).
+        if (role === MIGRATOR_ROLE && table.owner === MIGRATOR_ROLE) {
+          if (privilege !== undefined && (entry.ownerPolicies ?? []).includes(privilege as never)) {
+            continue;
+          }
+          add(
+            'policy-not-in-manifest',
+            table.name,
+            `policy ${policy.policyname} is for the owner ${role} ${policy.cmd}, which ownerPolicies does not list`,
+          );
+          continue;
+        }
+        // A column-level grant also backs a policy (audit writers get INSERT
+        // on every column except the ones set only by defaults, D12).
+        const granted =
           privilege !== undefined &&
-          !(entry.grants[role] ?? []).includes(privilege as never) &&
-          !columnPrivileges.includes(privilege as never)
-        ) {
+          ((entry.grants[role] ?? []).includes(privilege as never) ||
+            Object.values(entry.columnGrants?.[role] ?? {}).some((privileges) =>
+              privileges.includes(privilege as never),
+            ));
+        if (privilege !== undefined && !granted) {
           add(
             'policy-not-in-manifest',
             table.name,
@@ -669,12 +686,25 @@ export async function checkUnmanagedObjects(
   db: Queryable,
   schemas: readonly string[] = MANAGED_SCHEMAS,
 ): Promise<CheckFinding[]> {
+  // pg_partman keeps one empty template table per partition set in its own
+  // schema (D10). It is skipped only while nobody but its owner has a grant.
+  const { rows: partman } = await db.query<{ present: boolean }>(
+    "SELECT pg_catalog.to_regclass('partman.part_config') IS NOT NULL AS present",
+  );
+  const templateFilter =
+    partman[0]?.present === true
+      ? `AND NOT (c.oid IN (SELECT pg_catalog.to_regclass(pc.template_table)
+                              FROM partman.part_config pc)
+                  AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(c.relacl) a
+                                   WHERE a.grantee <> c.relowner))`
+      : '';
   const { rows } = await db.query<{ name: string; kind: string }>(
     `SELECT n.nspname || '.' || c.relname AS name, 'relation' AS kind
        FROM pg_catalog.pg_class c
        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
       WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
         AND ${SYSTEM_SCHEMA_FILTER} AND n.nspname <> ALL($1::text[])
+        ${templateFilter}
         AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
                          WHERE d.classid = 'pg_catalog.pg_class'::regclass
                            AND d.objid = c.oid AND d.deptype = 'e')
@@ -998,6 +1028,232 @@ export async function checkContextRoleSettings(db: Queryable): Promise<CheckFind
   }));
 }
 
+/** UUIDv7 bounds outside these years are not time-based partition bounds. */
+const MIN_PARTITION_TIME = Date.UTC(2000, 0, 1);
+const MAX_PARTITION_TIME = Date.UTC(2200, 0, 1);
+const RANGE_BOUND =
+  /FROM \('([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'\) TO \('([0-9a-f-]{36})'\)/;
+
+function uuidv7Millis(id: string): number {
+  return Number.parseInt(id.replace(/-/g, '').slice(0, 12), 16);
+}
+
+/**
+ * D10: every table partitioned by UUIDv7 range keeps future partitions made
+ * ahead. pg_partman premakes 4; this reports a table with fewer than
+ * `minimumAhead` (default 3, so it alerts at 2 or fewer) partitions that
+ * start after `now`. A missing partition makes audit and outbox inserts fail.
+ * For CI and the scheduled maintenance alert; needs only the catalog.
+ */
+export async function findPartitionShortfall(
+  db: Queryable,
+  options: { now?: Date; minimumAhead?: number; schemas?: readonly string[] } = {},
+): Promise<CheckFinding[]> {
+  const now = (options.now ?? new Date()).getTime();
+  const minimumAhead = options.minimumAhead ?? 3;
+  const { rows } = await db.query<{ parent: string; bound: string }>(
+    `SELECT pn.nspname || '.' || p.relname AS parent,
+            pg_catalog.pg_get_expr(c.relpartbound, c.oid) AS bound
+       FROM pg_catalog.pg_inherits i
+       JOIN pg_catalog.pg_class p ON p.oid = i.inhparent
+       JOIN pg_catalog.pg_namespace pn ON pn.oid = p.relnamespace
+       JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
+       JOIN pg_catalog.pg_partitioned_table pt ON pt.partrelid = p.oid
+      WHERE p.relkind = 'p' AND pt.partstrat = 'r' AND pn.nspname = ANY($1::text[])`,
+    [options.schemas ?? MANAGED_SCHEMAS],
+  );
+  const starts = new Map<string, number[] | null>();
+  for (const row of rows) {
+    const match = RANGE_BOUND.exec(row.bound);
+    const start = match === null ? Number.NaN : uuidv7Millis(match[1]!);
+    const timeBased =
+      Number.isFinite(start) && start >= MIN_PARTITION_TIME && start <= MAX_PARTITION_TIME;
+    const known = starts.get(row.parent);
+    if (!timeBased || known === null) {
+      starts.set(row.parent, null);
+    } else {
+      starts.set(row.parent, [...(known ?? []), start]);
+    }
+  }
+  const findings: CheckFinding[] = [];
+  for (const [parent, list] of [...starts].sort(([a], [b]) => a.localeCompare(b))) {
+    if (list === null) continue;
+    const ahead = list.filter((start) => start > now).length;
+    if (ahead < minimumAhead) {
+      findings.push({
+        check: 'partitions-ahead',
+        subject: parent,
+        message: `only ${ahead} future partition(s); at least ${minimumAhead} are required (D10)`,
+      });
+    }
+  }
+  return findings;
+}
+
+/**
+ * D8 / D10: an append-only partitioned table refuses TRUNCATE with a
+ * statement-level trigger, which PostgreSQL does not clone to partitions. So
+ * every child partition of a table that has one must carry its own, or a
+ * TRUNCATE of one partition would erase rows (audit.add_truncate_guards()).
+ */
+export async function checkPartitionTruncateGuards(
+  db: Queryable,
+  schemas: readonly string[] = MANAGED_SCHEMAS,
+): Promise<CheckFinding[]> {
+  const { rows } = await db.query<{ child: string }>(
+    `SELECT cn.nspname || '.' || c.relname AS child
+       FROM pg_catalog.pg_inherits i
+       JOIN pg_catalog.pg_class p ON p.oid = i.inhparent
+       JOIN pg_catalog.pg_namespace pn ON pn.oid = p.relnamespace
+       JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
+       JOIN pg_catalog.pg_namespace cn ON cn.oid = c.relnamespace
+      WHERE p.relkind = 'p' AND pn.nspname = ANY($1::text[])
+        AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
+                     WHERE t.tgrelid = p.oid AND NOT t.tgisinternal AND (t.tgtype & 32) <> 0)
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
+                         WHERE t.tgrelid = c.oid AND NOT t.tgisinternal
+                           AND (t.tgtype & 32) <> 0 AND t.tgenabled IN ('O', 'A'))
+      ORDER BY 1`,
+    [schemas],
+  );
+  return rows.map((row) => ({
+    check: 'partition-truncate-guard',
+    subject: row.child,
+    message: 'child partition of an append-only table has no enabled BEFORE TRUNCATE trigger',
+  }));
+}
+
+/** Partition sets whose partitions pg_partman must never drop by itself. */
+export const NO_RETENTION_PARTITION_SETS: readonly string[] = [
+  'audit.events',
+  'audit.chain_entries',
+];
+
+/**
+ * D10 / threat model AUD-1: audit partitions are dropped only after they are
+ * sealed and archived, by a reviewed job, never by pg_partman retention. Fails
+ * when `partman.part_config.retention` is set for an audit partition set, or
+ * when an existing audit parent is not registered with pg_partman at all (its
+ * partitions would then never be made ahead). Skipped without pg_partman.
+ */
+export async function checkAuditPartitionRetention(
+  db: Queryable,
+  parents: readonly string[] = NO_RETENTION_PARTITION_SETS,
+): Promise<CheckFinding[]> {
+  const { rows: partman } = await db.query<{ present: boolean }>(
+    "SELECT pg_catalog.to_regclass('partman.part_config') IS NOT NULL AS present",
+  );
+  if (partman[0]?.present !== true) return [];
+  const { rows } = await db.query<{
+    parent: string;
+    retention: string | null;
+    registered: boolean;
+  }>(
+    `SELECT p.parent, pc.retention, pc.parent_table IS NOT NULL AS registered
+       FROM unnest($1::text[]) AS p (parent)
+       LEFT JOIN partman.part_config pc ON pc.parent_table = p.parent
+      WHERE pg_catalog.to_regclass(p.parent) IS NOT NULL
+      ORDER BY 1`,
+    [parents],
+  );
+  const findings: CheckFinding[] = [];
+  for (const row of rows) {
+    if (!row.registered) {
+      findings.push({
+        check: 'audit-partition-retention',
+        subject: row.parent,
+        message: 'not registered with pg_partman, so no partitions are made ahead (D10)',
+      });
+    } else if (row.retention !== null) {
+      findings.push({
+        check: 'audit-partition-retention',
+        subject: row.parent,
+        message:
+          'pg_partman retention is set; audit partitions drop only when sealed and archived (D10)',
+      });
+    }
+  }
+  return findings;
+}
+
+/** Triggers every audit table must carry, enabled (D8, D12). */
+export const AUDIT_REQUIRED_TRIGGERS: Readonly<Record<string, readonly string[]>> = {
+  'audit.events': ['events_insert_guard', 'append_only_row', 'append_only_truncate'],
+  'audit.chain_entries': ['append_only_row', 'append_only_truncate'],
+  'audit.seals': ['append_only_row', 'append_only_truncate'],
+  'audit.verifications': ['append_only_row', 'append_only_truncate'],
+  'audit.detail_schemas': ['append_only_row', 'append_only_truncate'],
+};
+
+/**
+ * Threat model AUD-1, AUD-2, AUD-3: the runtime backstop of the AUDIT_SCHEMA
+ * migration rule. Every required audit trigger exists and is enabled; no
+ * trigger on an audit table or any of its partitions is disabled; every audit
+ * table has ENABLE and FORCE ROW LEVEL SECURITY. Skipped when the audit
+ * schema does not exist.
+ */
+export async function checkAuditProtections(
+  db: Queryable,
+  required: Readonly<Record<string, readonly string[]>> = AUDIT_REQUIRED_TRIGGERS,
+): Promise<CheckFinding[]> {
+  const { rows: schema } = await db.query<{ present: boolean }>(
+    "SELECT pg_catalog.to_regnamespace('audit') IS NOT NULL AS present",
+  );
+  if (schema[0]?.present !== true) return [];
+  const findings: CheckFinding[] = [];
+  const { rows: triggers } = await db.query<{ name: string; trigger: string; enabled: string }>(
+    `SELECT n.nspname || '.' || c.relname AS name, t.tgname AS trigger, t.tgenabled::text AS enabled
+       FROM pg_catalog.pg_trigger t
+       JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'audit' AND NOT t.tgisinternal
+      ORDER BY 1, 2`,
+  );
+  for (const [table, names] of Object.entries(required)) {
+    for (const name of names) {
+      if (!triggers.some((row) => row.name === table && row.trigger === name)) {
+        // A missing trigger is reported once; its mode cannot be checked.
+        findings.push({
+          check: 'audit-trigger',
+          subject: table,
+          message: `trigger ${name} is missing`,
+        });
+      }
+    }
+  }
+  // Only 'O' (origin and local, the default) and 'A' (always) fire in normal
+  // sessions; 'D' (disabled) and 'R' (replica only) do not.
+  const reported = new Set<string>();
+  for (const row of triggers) {
+    if (row.enabled !== 'O' && row.enabled !== 'A' && !reported.has(`${row.name} ${row.trigger}`)) {
+      reported.add(`${row.name} ${row.trigger}`);
+      findings.push({
+        check: 'audit-trigger',
+        subject: row.name,
+        message: `trigger ${row.trigger} does not fire in normal sessions (mode ${row.enabled})`,
+      });
+    }
+  }
+  const { rows: tables } = await db.query<{ name: string; enabled: boolean; forced: boolean }>(
+    `SELECT n.nspname || '.' || c.relname AS name, c.relrowsecurity AS enabled,
+            c.relforcerowsecurity AS forced
+       FROM pg_catalog.pg_class c
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'audit' AND c.relkind IN ('r', 'p') AND NOT c.relispartition
+      ORDER BY 1`,
+  );
+  for (const table of tables) {
+    if (!table.enabled || !table.forced) {
+      findings.push({
+        check: 'audit-rls',
+        subject: table.name,
+        message: 'every audit table needs ENABLE and FORCE ROW LEVEL SECURITY',
+      });
+    }
+  }
+  return findings;
+}
+
 /** Runs every check. An empty result means the database follows the rules. */
 export async function runDatabaseChecks(
   db: Queryable,
@@ -1016,6 +1272,10 @@ export async function runDatabaseChecks(
     ...(await checkPublicAccess(db, schemas)),
     ...(await checkUnmanagedObjects(db, schemas)),
     ...(await checkBuiltinRoleMemberships(db)),
+    ...(await findPartitionShortfall(db, { schemas })),
+    ...(await checkPartitionTruncateGuards(db, schemas)),
+    ...(await checkAuditPartitionRetention(db)),
+    ...(await checkAuditProtections(db)),
     ...(await checkFunctionOwnerRoles(db)),
     ...(await checkFunctionGrants(db, FUNCTION_GRANTS, schemas)),
     ...(await checkContextRoleSettings(db)),

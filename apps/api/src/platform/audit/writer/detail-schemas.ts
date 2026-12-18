@@ -1,0 +1,153 @@
+// Plain (unencrypted) audit `details` (database design D12, threat model
+// AUD-5). Only an (action, schema_version) pair registered in
+// `audit.detail_schemas` may carry plain details, and every key must hold an
+// ID, a code or a public / internal value. The writer validates here, before
+// the insert, against this code registry; the database trigger checks the
+// keys and value shapes again; the sealer re-validates. The registry must
+// equal the migration rows (an integration test compares them).
+//
+// The schema language is a small, closed subset of JSON Schema, so a
+// reviewer can read every rule at a glance. Any other keyword fails closed.
+
+export type DetailScalar = string | number | boolean | null;
+export type PlainDetails = Readonly<Record<string, DetailScalar>>;
+
+export type DetailProperty =
+  | { readonly type: 'string'; readonly format: 'uuid' }
+  | { readonly type: 'string'; readonly format: 'code' }
+  | { readonly type: 'integer' }
+  | { readonly type: 'boolean' }
+  | { readonly enum: readonly string[] };
+
+export interface DetailJsonSchema {
+  readonly type: 'object';
+  readonly additionalProperties: false;
+  readonly required?: readonly string[];
+  readonly properties: Readonly<Record<string, DetailProperty>>;
+}
+
+export interface AuditDetailSchema {
+  readonly action: string;
+  readonly schemaVersion: number;
+  readonly allowedKeys: readonly string[];
+  readonly jsonSchema: DetailJsonSchema;
+}
+
+/**
+ * Registered detail schemas, one per (action, schemaVersion). Add an entry
+ * only together with the reviewed migration that inserts the same row into
+ * audit.detail_schemas (an integration test compares them).
+ */
+export const AUDIT_DETAIL_SCHEMAS: readonly AuditDetailSchema[] = [
+  // db/migrations/core/20261218000700_tenant_tree_audit.pre.sql
+  {
+    action: 'core.tenant.created',
+    schemaVersion: 1,
+    allowedKeys: ['parent_tenant_id', 'tenant_type'],
+    jsonSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['parent_tenant_id', 'tenant_type'],
+      properties: {
+        parent_tenant_id: { type: 'string', format: 'uuid' },
+        tenant_type: { enum: ['region', 'country', 'master_franchise', 'franchise', 'centre'] },
+      },
+    },
+  },
+  {
+    action: 'core.tenant.reparented',
+    schemaVersion: 1,
+    allowedKeys: ['new_parent_tenant_id', 'old_parent_tenant_id'],
+    jsonSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['new_parent_tenant_id', 'old_parent_tenant_id'],
+      properties: {
+        new_parent_tenant_id: { type: 'string', format: 'uuid' },
+        old_parent_tenant_id: { type: 'string', format: 'uuid' },
+      },
+    },
+  },
+];
+
+/** Fixed error codes: messages never echo a key or a value (threat model AUD-5). */
+export type DetailSchemaErrorCode =
+  | 'audit.details_unregistered'
+  | 'audit.details_not_object'
+  | 'audit.details_key_not_registered'
+  | 'audit.details_value_invalid'
+  | 'audit.details_required_missing'
+  | 'audit.details_schema_unsupported'
+  | 'audit.details_schema_keys_mismatch';
+
+export class DetailSchemaError extends Error {
+  override readonly name = 'DetailSchemaError';
+
+  constructor(readonly code: DetailSchemaErrorCode) {
+    super(code);
+  }
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** A code: no spaces, no `@`; the same pattern the database trigger enforces. */
+const CODE = /^[A-Za-z0-9_.:+/-]{0,128}$/;
+const PROPERTY_KEYS = new Set(['type', 'format', 'enum']);
+
+function checkProperty(rule: DetailProperty, value: DetailScalar): void {
+  const keywords = Object.keys(rule);
+  if (keywords.some((keyword) => !PROPERTY_KEYS.has(keyword))) {
+    throw new DetailSchemaError('audit.details_schema_unsupported');
+  }
+  // The argument documents the rule for readers; it never reaches the message.
+  const fail = (rule: string): never => {
+    void rule;
+    throw new DetailSchemaError('audit.details_value_invalid');
+  };
+  if ('enum' in rule) {
+    if (typeof value !== 'string' || !rule.enum.includes(value)) fail('one of the listed codes');
+    return;
+  }
+  switch (rule.type) {
+    case 'string':
+      if (typeof value !== 'string') fail('a string');
+      if (rule.format === 'uuid' && !UUID.test(value as string)) fail('a lower-case UUID');
+      if (rule.format === 'code' && !CODE.test(value as string)) fail('a code');
+      if (rule.format !== 'uuid' && rule.format !== 'code') {
+        throw new DetailSchemaError('audit.details_schema_unsupported');
+      }
+      return;
+    case 'integer':
+      if (typeof value !== 'number' || !Number.isSafeInteger(value)) fail('an integer');
+      return;
+    case 'boolean':
+      if (typeof value !== 'boolean') fail('a boolean');
+      return;
+    default:
+      throw new DetailSchemaError('audit.details_schema_unsupported');
+  }
+}
+
+/** Throws DetailSchemaError unless `values` matches the registered schema exactly. */
+export function validatePlainDetails(schema: AuditDetailSchema, values: PlainDetails): void {
+  const { jsonSchema } = schema;
+  if (jsonSchema.type !== 'object' || jsonSchema.additionalProperties !== false) {
+    throw new DetailSchemaError('audit.details_schema_unsupported');
+  }
+  const properties = Object.keys(jsonSchema.properties).sort();
+  if (properties.join(',') !== [...schema.allowedKeys].sort().join(',')) {
+    throw new DetailSchemaError('audit.details_schema_keys_mismatch');
+  }
+  if (typeof values !== 'object' || values === null || Array.isArray(values)) {
+    throw new DetailSchemaError('audit.details_not_object');
+  }
+  for (const key of jsonSchema.required ?? []) {
+    if (!(key in values)) throw new DetailSchemaError('audit.details_required_missing');
+  }
+  for (const [key, value] of Object.entries(values)) {
+    const rule = jsonSchema.properties[key];
+    if (rule === undefined) throw new DetailSchemaError('audit.details_key_not_registered');
+    if (value === null) continue;
+    if (typeof value === 'object') throw new DetailSchemaError('audit.details_value_invalid');
+    checkProperty(rule, value);
+  }
+}

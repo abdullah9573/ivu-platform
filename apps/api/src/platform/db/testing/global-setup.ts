@@ -26,9 +26,13 @@ export function normalizeSchemaDump(dump: string): string {
   // Drop the entries of pg_partman's own objects (grants from
   // docker/postgres/init, not from our migrations); `--exclude-schema` does
   // not drop the ACL entries of extension members.
+  // Also drop pg_partman's child partitions (`<table>_pYYYYMMDD`): which
+  // months exist depends on the day the tests run. The audit tests check that
+  // they exist, are guarded and hold no grants (D10).
   const entries = dump
     .split(/(?=^--\n-- Name: )/m)
-    .filter((entry) => !/^--\n-- Name: [^\n]*; Schema: partman;/.test(entry));
+    .filter((entry) => !/^--\n-- Name: [^\n]*; Schema: partman;/.test(entry))
+    .filter((entry) => !/^--\n-- Name: [^\n;]*\b[a-z0-9_]+_p\d{8}(?!\d)/.test(entry));
   return `${entries
     .join('')
     .split('\n')
