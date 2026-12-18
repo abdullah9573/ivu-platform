@@ -15,6 +15,14 @@ export const OTLP_PLAINTEXT_HOSTS: readonly string[] = [
   'otel-collector',
 ];
 
+/** A comma-separated list: items are trimmed, empty items are refused. */
+function csvList<T extends z.ZodType<string, string>>(item: T) {
+  return z
+    .string()
+    .transform((value) => value.split(',').map((part) => part.trim()))
+    .pipe(z.array(item).min(1));
+}
+
 const baseSchema = z.object({
   // Required: picks safe behaviour (JSON logs in production, readable logs in
   // development). There is no default, so a forgotten setting stops startup.
@@ -31,6 +39,29 @@ const baseSchema = z.object({
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: z
     .url({ protocol: /^https?$/ })
     .default('http://localhost:4318/v1/traces'),
+  // Sign-in (Keycloak, platform/auth). Defaults match the local realm in
+  // docker/keycloak/realm-ivu.json. Production must set https URLs.
+  // Exact `iss` value the tokens must carry.
+  AUTH_ISSUER: z.url({ protocol: /^https?$/ }).default('http://localhost:8180/realms/ivu'),
+  // Where the signing keys are fetched. May differ from the issuer host when
+  // the API reaches Keycloak on an internal address.
+  AUTH_JWKS_URI: z
+    .url({ protocol: /^https?$/ })
+    .default('http://localhost:8180/realms/ivu/protocol/openid-connect/certs'),
+  // Audience of person tokens (web clients) and of service tokens (workers).
+  AUTH_PERSON_AUDIENCE: z.string().min(1).default('ivu-api'),
+  AUTH_SERVICE_AUDIENCE: z.string().min(1).default('ivu-api-service'),
+  // Client IDs (`azp`) allowed for each kind of token, comma-separated.
+  AUTH_PERSON_CLIENT_IDS: csvList(z.string().min(1)).default(['ivu-applicant', 'ivu-staff']),
+  AUTH_SERVICE_CLIENT_IDS: csvList(z.string().min(1)).default(['ivu-worker']),
+  // Allowed signature algorithms: asymmetric only, never HS* or none.
+  AUTH_ALGORITHMS: csvList(z.enum(['RS256', 'PS256', 'ES256', 'EdDSA'])).default(['RS256']),
+  // Small clock skew allowed on exp, nbf and iat.
+  AUTH_CLOCK_TOLERANCE_SECONDS: z.coerce.number().int().min(0).max(60).default(10),
+  // Oldest accepted token, by iat: access tokens live 5 minutes (03 4.2).
+  AUTH_MAX_TOKEN_AGE_SECONDS: z.coerce.number().int().min(60).max(900).default(300),
+  // A privileged approval needs a sign-in no older than this (step-up).
+  AUTH_STEP_UP_MAX_AGE_SECONDS: z.coerce.number().int().min(30).max(900).default(300),
 });
 
 export const configSchema = baseSchema.superRefine((config, ctx) => {
@@ -47,6 +78,31 @@ export const configSchema = baseSchema.superRefine((config, ctx) => {
       code: 'custom',
       path: ['OTEL_EXPORTER_OTLP_TRACES_ENDPOINT'],
       message: `must use https in production unless the host is one of: ${OTLP_PLAINTEXT_HOSTS.join(', ')}`,
+    });
+  }
+  // Signing keys and the issuer must never travel over plain http in
+  // production: a forged key set would let anyone sign tokens.
+  if (config.NODE_ENV === 'production') {
+    for (const name of ['AUTH_ISSUER', 'AUTH_JWKS_URI'] as const) {
+      if (URL.parse(config[name])?.protocol !== 'https:') {
+        ctx.addIssue({ code: 'custom', path: [name], message: 'must use https in production' });
+      }
+    }
+  }
+  // Person and service tokens are told apart by audience and client ID, so
+  // the two sets must not overlap (threat model IDN-9).
+  if (config.AUTH_PERSON_AUDIENCE === config.AUTH_SERVICE_AUDIENCE) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['AUTH_SERVICE_AUDIENCE'],
+      message: 'must differ from AUTH_PERSON_AUDIENCE',
+    });
+  }
+  if (config.AUTH_PERSON_CLIENT_IDS.some((id) => config.AUTH_SERVICE_CLIENT_IDS.includes(id))) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['AUTH_SERVICE_CLIENT_IDS'],
+      message: 'must not share a client ID with AUTH_PERSON_CLIENT_IDS',
     });
   }
 });

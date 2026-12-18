@@ -1,0 +1,208 @@
+import {
+  Inject,
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+  UnauthorizedException,
+  type CanActivate,
+  type ExecutionContext,
+} from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import {
+  AccessTokenVerifier,
+  AuthUnavailableError,
+  InvalidTokenError,
+  type VerifiedAccessToken,
+} from './access-token-verifier.js';
+import {
+  RouteAudienceMetadata,
+  StepUpMetadata,
+  type AuthenticatedRequest,
+} from './auth.decorators.js';
+import {
+  ACR_MFA,
+  authenticationLevelOf,
+  insufficientAuthentication,
+} from './authentication-level.js';
+import { IDENTITY_STORE, type IdentityStore } from './identity-store.js';
+import type { PersonPrincipal, ServicePrincipal } from './principal.js';
+
+export const ACCESS_TOKEN_VERIFIER = Symbol('ACCESS_TOKEN_VERIFIER');
+export const AUTH_POLICY = Symbol('AUTH_POLICY');
+
+export interface AuthPolicy {
+  readonly stepUpMaxAgeSeconds: number;
+  readonly clockToleranceSeconds: number;
+  readonly now: () => Date;
+}
+
+interface HttpRequest extends AuthenticatedRequest {
+  readonly headers: Record<string, string | string[] | undefined>;
+}
+
+interface HttpReply {
+  header(name: string, value: string): unknown;
+}
+
+const REALM = 'ivu';
+// RFC 6750: "Bearer" (any case), one space, a token68 value.
+const BEARER = /^Bearer ([A-Za-z0-9\-._~+/]+=*)$/i;
+
+type DenialReason =
+  | 'no_token'
+  | 'misconfigured_step_up_route'
+  | 'wrong_principal_kind'
+  | 'unknown_account'
+  | 'account_not_active'
+  | 'session_revoked'
+  | 'unknown_service'
+  | 'service_not_active'
+  | 'insufficient_level'
+  | 'stale_authentication'
+  | `token_${InvalidTokenError['reason']}`;
+
+/**
+ * Global sign-in guard (SEC-01, threat model IDN-2, IDN-4, IDN-9, IDN-10):
+ * verifies the bearer token, keeps person and service tokens on their own
+ * routes, reads the account or service status and the session revocation on
+ * every request, and checks MFA and step-up. Any failure is a 401 with a
+ * WWW-Authenticate header; the reason is logged, the token never is.
+ */
+@Injectable()
+export class AuthGuard implements CanActivate {
+  private readonly logger = new Logger('Auth');
+
+  constructor(
+    private readonly reflector: Reflector,
+    @Inject(ACCESS_TOKEN_VERIFIER) private readonly verifier: AccessTokenVerifier,
+    @Inject(IDENTITY_STORE) private readonly identities: IdentityStore,
+    @Inject(AUTH_POLICY) private readonly policy: AuthPolicy,
+  ) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const targets = [context.getHandler(), context.getClass()];
+    const audience = this.reflector.getAllAndOverride(RouteAudienceMetadata, targets) ?? 'person';
+    const stepUp = this.reflector.getAllAndOverride(StepUpMetadata, targets) === true;
+    const http = context.switchToHttp();
+
+    // Step-up is a person's fresh sign-in. On a public or service route it
+    // could never be checked, so the route is refused (fail closed) instead
+    // of silently ignoring the decorator.
+    if (stepUp && audience !== 'person') {
+      this.logger.error('Route combines @RequireStepUp() with a public or service route');
+      return this.deny(http.getResponse<HttpReply>(), 'misconfigured_step_up_route');
+    }
+    if (audience === 'public') return true;
+
+    const request = http.getRequest<HttpRequest>();
+    const reply = http.getResponse<HttpReply>();
+
+    const header = request.headers.authorization;
+    const match = typeof header === 'string' ? BEARER.exec(header) : null;
+    if (match?.[1] === undefined) {
+      return this.deny(reply, 'no_token', `Bearer realm="${REALM}"`);
+    }
+
+    let token: VerifiedAccessToken;
+    try {
+      token = await this.verifier.verify(match[1]);
+    } catch (error) {
+      if (error instanceof InvalidTokenError) {
+        return this.deny(reply, `token_${error.reason}`);
+      }
+      if (error instanceof AuthUnavailableError) {
+        this.logger.error('Sign-in keys unavailable; request refused with 503');
+        throw new ServiceUnavailableException();
+      }
+      throw error;
+    }
+
+    if (token.kind !== audience) return this.deny(reply, 'wrong_principal_kind');
+
+    const principal =
+      token.kind === 'service'
+        ? await this.loadService(reply, token)
+        : await this.loadPerson(reply, token, stepUp);
+    request.principal = principal;
+    return true;
+  }
+
+  private async loadService(
+    reply: HttpReply,
+    token: VerifiedAccessToken,
+  ): Promise<ServicePrincipal> {
+    const service = await this.identities.findServicePrincipal({
+      issuer: token.issuer,
+      clientId: token.clientId,
+    });
+    if (service === undefined) return this.deny(reply, 'unknown_service');
+    if (service.status !== 'active') return this.deny(reply, 'service_not_active');
+    return {
+      kind: 'service',
+      servicePrincipalId: service.servicePrincipalId,
+      issuer: token.issuer,
+      subject: token.subject,
+      clientId: token.clientId,
+    };
+  }
+
+  private async loadPerson(
+    reply: HttpReply,
+    token: VerifiedAccessToken,
+    stepUp: boolean,
+  ): Promise<PersonPrincipal> {
+    const ref = { issuer: token.issuer, subject: token.subject };
+    // Read on every request, never from a cache (03-data-model 4.2, IDN-4).
+    const account = await this.identities.findPersonAccount(ref);
+    if (account === undefined) return this.deny(reply, 'unknown_account');
+    if (account.status !== 'active') return this.deny(reply, 'account_not_active');
+    const sessionId = token.sessionId ?? '';
+    if (await this.identities.isSessionRevoked({ ...ref, sessionId, issuedAt: token.issuedAt })) {
+      return this.deny(reply, 'session_revoked');
+    }
+
+    const level = authenticationLevelOf(token.acr, token.amr);
+    const problem = insufficientAuthentication({
+      level,
+      required: account.requiredAuthenticationLevel,
+      authenticatedAt: token.authenticatedAt,
+      stepUp,
+      stepUpMaxAgeSeconds: this.policy.stepUpMaxAgeSeconds,
+      clockToleranceSeconds: this.policy.clockToleranceSeconds,
+      now: this.policy.now(),
+    });
+    if (problem !== undefined) {
+      // RFC 9470 step-up challenge: the client signs in again with acr mfa
+      // (and, for a step-up, a fresh sign-in within max_age seconds).
+      const maxAge = stepUp ? `, max_age=${this.policy.stepUpMaxAgeSeconds}` : '';
+      return this.deny(
+        reply,
+        problem === 'level' ? 'insufficient_level' : 'stale_authentication',
+        `Bearer realm="${REALM}", error="insufficient_user_authentication", ` +
+          `error_description="A stronger or more recent sign-in is required", ` +
+          `acr_values="${ACR_MFA}"${maxAge}`,
+      );
+    }
+
+    return {
+      kind: 'person',
+      accountId: account.accountId,
+      issuer: token.issuer,
+      subject: token.subject,
+      sessionId,
+      clientId: token.clientId,
+      authenticationLevel: level,
+      authenticatedAt: token.authenticatedAt,
+    };
+  }
+
+  private deny(
+    reply: HttpReply,
+    reason: DenialReason,
+    challenge = `Bearer realm="${REALM}", error="invalid_token"`,
+  ): never {
+    this.logger.warn({ reason }, 'Request refused by the sign-in guard');
+    reply.header('WWW-Authenticate', challenge);
+    throw new UnauthorizedException();
+  }
+}

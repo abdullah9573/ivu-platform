@@ -1,0 +1,454 @@
+import 'reflect-metadata';
+import { Controller, Get, Module, Post } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
+import { parseConfig } from '../config/config.js';
+import { CurrentPrincipal, PublicRoute, RequireStepUp, ServiceRoute } from './auth.decorators.js';
+import { AuthModule } from './auth.module.js';
+import type { Principal } from './principal.js';
+import { InMemoryIdentityStore } from './testing/in-memory-identity-store.js';
+import { TEST_ISSUER, TEST_NOW, TEST_NOW_SECONDS, TokenFactory } from './testing/token-factory.js';
+
+@Controller('probe')
+class ProbeController {
+  @Get('person')
+  person(@CurrentPrincipal() principal: Principal): Principal {
+    return principal;
+  }
+
+  @ServiceRoute()
+  @Get('service')
+  service(@CurrentPrincipal() principal: Principal): Principal {
+    return principal;
+  }
+
+  @PublicRoute()
+  @Get('public')
+  open(): { ok: true } {
+    return { ok: true };
+  }
+
+  @RequireStepUp()
+  @Post('approval')
+  approve(): { approved: true } {
+    return { approved: true };
+  }
+
+  // Misconfigured on purpose: step-up only makes sense for a person.
+  @PublicRoute()
+  @RequireStepUp()
+  @Post('public-approval')
+  publicApproval(): { approved: true } {
+    return { approved: true };
+  }
+
+  @ServiceRoute()
+  @RequireStepUp()
+  @Post('service-approval')
+  serviceApproval(): { approved: true } {
+    return { approved: true };
+  }
+}
+
+@Module({ controllers: [ProbeController] })
+class ProbeModule {}
+
+// Fake identities (fake UUIDs, example values only).
+const APPLICANT = { issuer: TEST_ISSUER, subject: '00000000-0000-4000-8000-00000000a001' };
+const STAFF = { issuer: TEST_ISSUER, subject: '00000000-0000-4000-8000-00000000a002' };
+const HQ_STAFF = { issuer: TEST_ISSUER, subject: '00000000-0000-4000-8000-00000000a003' };
+const LOCKED = { issuer: TEST_ISSUER, subject: '00000000-0000-4000-8000-00000000a004' };
+const UNKNOWN = { issuer: TEST_ISSUER, subject: '00000000-0000-4000-8000-00000000a999' };
+
+const MFA_OTP = { acr: 'mfa', amr: ['pwd', 'otp'] };
+const MFA_KEY = { acr: 'mfa', amr: ['pwd', 'hwk'] };
+
+describe('sign-in guard (SEC-01; threat model IDN-2, IDN-4, IDN-9, IDN-10)', () => {
+  let app: NestFastifyApplication;
+  let tokens: TokenFactory;
+  let store: InMemoryIdentityStore;
+
+  beforeAll(async () => {
+    tokens = await TokenFactory.create();
+    store = new InMemoryIdentityStore()
+      .addPerson(APPLICANT, {
+        accountId: 'account-applicant',
+        status: 'active',
+        requiredAuthenticationLevel: 'password',
+      })
+      .addPerson(STAFF, {
+        accountId: 'account-staff',
+        status: 'active',
+        requiredAuthenticationLevel: 'mfa',
+      })
+      .addPerson(HQ_STAFF, {
+        accountId: 'account-hq',
+        status: 'active',
+        requiredAuthenticationLevel: 'phishing_resistant',
+      })
+      .addPerson(LOCKED, {
+        accountId: 'account-locked',
+        status: 'locked',
+        requiredAuthenticationLevel: 'password',
+      })
+      .addService(
+        { issuer: TEST_ISSUER, clientId: 'ivu-worker' },
+        { servicePrincipalId: 'service-worker', status: 'active' },
+      )
+      // Look-alikes, so only the person/service separation can refuse the
+      // cross-route calls below: a person account under the service's
+      // subject, and a service principal under a person client ID.
+      .addPerson(
+        { issuer: TEST_ISSUER, subject: '00000000-0000-4000-8000-00000000b001' },
+        {
+          accountId: 'account-lookalike',
+          status: 'active',
+          requiredAuthenticationLevel: 'password',
+        },
+      )
+      .addService(
+        { issuer: TEST_ISSUER, clientId: 'ivu-applicant' },
+        { servicePrincipalId: 'service-lookalike', status: 'active' },
+      )
+      .revokeSession(TEST_ISSUER, 'fake-session-revoked')
+      .revokeTokensIssuedBefore(STAFF, new Date((TEST_NOW_SECONDS - 120) * 1000));
+
+    const config = parseConfig({
+      NODE_ENV: 'test',
+      AUTH_SERVICE_CLIENT_IDS: 'ivu-worker,ivu-unregistered-worker',
+    });
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        AuthModule.forRoot(config, {
+          identityStore: store,
+          keySet: tokens.keySet,
+          now: () => TEST_NOW,
+        }),
+        ProbeModule,
+      ],
+    }).compile();
+    app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter(), {
+      logger: false,
+    });
+    await app.init();
+    await app.getHttpAdapter().getInstance().ready();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  function call(url: string, token?: string, method: 'GET' | 'POST' = 'GET') {
+    return app.inject({
+      method,
+      url,
+      headers: token === undefined ? {} : { authorization: `Bearer ${token}` },
+    });
+  }
+
+  describe('valid tokens', () => {
+    it('lets a person token through on a person route and exposes identity only', async () => {
+      const response = await call('/probe/person', await tokens.person());
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({
+        kind: 'person',
+        accountId: 'account-applicant',
+        issuer: TEST_ISSUER,
+        subject: APPLICANT.subject,
+        sessionId: 'fake-session-1',
+        clientId: 'ivu-applicant',
+        authenticationLevel: 'password',
+        authenticatedAt: new Date((TEST_NOW_SECONDS - 61) * 1000).toISOString(),
+      });
+    });
+
+    it('lets a service token through on a service route', async () => {
+      const response = await call('/probe/service', await tokens.service());
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        kind: 'service',
+        servicePrincipalId: 'service-worker',
+      });
+    });
+
+    it('serves a public route without a token', async () => {
+      expect((await call('/probe/public')).statusCode).toBe(200);
+    });
+  });
+
+  describe('invalid tokens get 401 (done-when, task 11)', () => {
+    it('refuses a request without a token, with a Bearer challenge', async () => {
+      const response = await call('/probe/person');
+
+      expect(response.statusCode).toBe(401);
+      expect(response.headers['www-authenticate']).toBe('Bearer realm="ivu"');
+    });
+
+    it.each([
+      ['a non-Bearer scheme', 'Basic dXNlcjpwYXNz'],
+      ['a Bearer header without a token', 'Bearer '],
+      ['a token with spaces', 'Bearer a b'],
+    ])('refuses %s', async (_label, header) => {
+      const response = await app.inject({
+        method: 'GET',
+        url: '/probe/person',
+        headers: { authorization: header },
+      });
+
+      expect(response.statusCode).toBe(401);
+    });
+
+    it('ignores a token in the query string', async () => {
+      const token = await tokens.person();
+
+      expect((await call(`/probe/person?access_token=${token}`)).statusCode).toBe(401);
+    });
+
+    it('refuses an invalid token', async () => {
+      const response = await call('/probe/person', 'not.a.token');
+
+      expect(response.statusCode).toBe(401);
+      expect(response.headers['www-authenticate']).toContain('error="invalid_token"');
+    });
+
+    it('refuses an expired token', async () => {
+      const token = await tokens.person({ claims: { exp: TEST_NOW_SECONDS - 60 } });
+
+      expect((await call('/probe/person', token)).statusCode).toBe(401);
+    });
+
+    it('refuses a token whose session was revoked', async () => {
+      const token = await tokens.person({ claims: { sid: 'fake-session-revoked' } });
+
+      expect((await call('/probe/person', token)).statusCode).toBe(401);
+    });
+
+    it('refuses a token issued before the account revoked all its sessions', async () => {
+      const token = await tokens.person({
+        claims: { sub: STAFF.subject, iat: TEST_NOW_SECONDS - 200, ...MFA_OTP },
+      });
+
+      expect((await call('/probe/person', token)).statusCode).toBe(401);
+    });
+
+    it('refuses a token from a wrong issuer', async () => {
+      const token = await tokens.person({
+        claims: { iss: 'http://localhost:8180/realms/other' },
+      });
+
+      expect((await call('/probe/person', token)).statusCode).toBe(401);
+    });
+
+    it('refuses a token for a wrong audience', async () => {
+      const token = await tokens.person({ claims: { aud: 'account' } });
+
+      expect((await call('/probe/person', token)).statusCode).toBe(401);
+    });
+
+    it('refuses an ID token used as an access token (typ)', async () => {
+      const token = await tokens.idToken({ claims: { aud: 'ivu-api' } });
+
+      expect((await call('/probe/person', token)).statusCode).toBe(401);
+    });
+
+    it('refuses a token for an account that does not exist', async () => {
+      const token = await tokens.person({ claims: { sub: UNKNOWN.subject } });
+
+      expect((await call('/probe/person', token)).statusCode).toBe(401);
+    });
+
+    it('refuses a disabled account on its next request, even with a live token (OPS-05)', async () => {
+      const token = await tokens.person({ claims: { sub: LOCKED.subject } });
+
+      expect((await call('/probe/person', token)).statusCode).toBe(401);
+    });
+
+    it('refuses a service token from a client without an active service principal', async () => {
+      const token = await tokens.service({ claims: { azp: 'ivu-unregistered-worker' } });
+
+      expect((await call('/probe/service', token)).statusCode).toBe(401);
+    });
+  });
+
+  describe('person and service tokens stay on their own routes (IDN-9)', () => {
+    it('refuses a service token on a person route', async () => {
+      const response = await call('/probe/person', await tokens.service());
+
+      expect(response.statusCode).toBe(401);
+    });
+
+    it('refuses a person token on a service route', async () => {
+      const response = await call('/probe/service', await tokens.person());
+
+      expect(response.statusCode).toBe(401);
+    });
+  });
+
+  describe('MFA for privileged roles (IDN-1)', () => {
+    it('refuses a person with a privileged role who signed in without MFA', async () => {
+      const token = await tokens.person({ claims: { sub: STAFF.subject, azp: 'ivu-staff' } });
+
+      const response = await call('/probe/person', token);
+
+      expect(response.statusCode).toBe(401);
+      expect(response.headers['www-authenticate']).toContain(
+        'error="insufficient_user_authentication"',
+      );
+      expect(response.headers['www-authenticate']).toContain('acr_values="mfa"');
+    });
+
+    it('refuses acr mfa when no second factor is listed in amr', async () => {
+      const token = await tokens.person({
+        claims: { sub: STAFF.subject, acr: 'mfa', amr: ['pwd'] },
+      });
+
+      expect((await call('/probe/person', token)).statusCode).toBe(401);
+    });
+
+    it('lets a privileged person through after MFA', async () => {
+      const token = await tokens.person({ claims: { sub: STAFF.subject, ...MFA_OTP } });
+
+      const response = await call('/probe/person', token);
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ authenticationLevel: 'mfa' });
+    });
+
+    it('refuses a one-time code for an HQ privileged role (security key required)', async () => {
+      const token = await tokens.person({ claims: { sub: HQ_STAFF.subject, ...MFA_OTP } });
+
+      expect((await call('/probe/person', token)).statusCode).toBe(401);
+    });
+
+    it('lets an HQ privileged person through with a security key or passkey', async () => {
+      const token = await tokens.person({ claims: { sub: HQ_STAFF.subject, ...MFA_KEY } });
+
+      const response = await call('/probe/person', token);
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ authenticationLevel: 'phishing_resistant' });
+    });
+  });
+
+  describe('MFA on every request for MFA-role holders (threat model TOP-4, IDN-1)', () => {
+    it('refuses the forced-factor token of a non-MFA client (acr pwd, amr otp) on a plain person route', async () => {
+      const token = await tokens.person({
+        claims: { sub: STAFF.subject, acr: 'pwd', amr: ['otp'] },
+      });
+
+      expect((await call('/probe/person', token)).statusCode).toBe(401);
+    });
+
+    it('refuses a password-only session that predates the MFA role, on a plain person route', async () => {
+      const token = await tokens.person({
+        claims: { sub: STAFF.subject, acr: 'pwd', amr: ['pwd'], auth_time: TEST_NOW_SECONDS - 30 },
+      });
+
+      const response = await call('/probe/person', token);
+
+      expect(response.statusCode).toBe(401);
+      expect(response.headers['www-authenticate']).toContain(
+        'error="insufficient_user_authentication"',
+      );
+    });
+
+    it('refuses an MFA token without a security key for an HQ privileged role on a plain person route', async () => {
+      const token = await tokens.person({
+        claims: { sub: HQ_STAFF.subject, acr: 'mfa', amr: ['pwd', 'otp'] },
+      });
+
+      expect((await call('/probe/person', token)).statusCode).toBe(401);
+    });
+  });
+
+  describe('step-up only on person routes', () => {
+    it('refuses a public route marked for step-up, even without a token', async () => {
+      expect((await call('/probe/public-approval', undefined, 'POST')).statusCode).toBe(401);
+    });
+
+    it('refuses a service route marked for step-up, even with a valid service token', async () => {
+      const response = await call('/probe/service-approval', await tokens.service(), 'POST');
+
+      expect(response.statusCode).toBe(401);
+    });
+  });
+
+  describe('step-up for privileged approvals (IDN-10)', () => {
+    it('refuses an approval when the MFA sign-in is older than the step-up max age', async () => {
+      const token = await tokens.person({
+        claims: { sub: STAFF.subject, ...MFA_OTP, auth_time: TEST_NOW_SECONDS - 3600 },
+      });
+
+      const response = await call('/probe/approval', token, 'POST');
+
+      expect(response.statusCode).toBe(401);
+      expect(response.headers['www-authenticate']).toContain('max_age=300');
+      expect(response.headers['www-authenticate']).toContain('acr_values="mfa"');
+    });
+
+    it('refuses an approval when the token has no auth_time', async () => {
+      const token = await tokens.person({
+        claims: { sub: STAFF.subject, ...MFA_OTP },
+        omit: ['auth_time'],
+      });
+
+      expect((await call('/probe/approval', token, 'POST')).statusCode).toBe(401);
+    });
+
+    it('refuses an approval after a fresh password-only sign-in', async () => {
+      const token = await tokens.person({ claims: { auth_time: TEST_NOW_SECONDS - 10 } });
+
+      expect((await call('/probe/approval', token, 'POST')).statusCode).toBe(401);
+    });
+
+    it('refuses an HQ approval after a fresh one-time code (security key required)', async () => {
+      const token = await tokens.person({
+        claims: { sub: HQ_STAFF.subject, ...MFA_OTP, auth_time: TEST_NOW_SECONDS - 10 },
+      });
+
+      expect((await call('/probe/approval', token, 'POST')).statusCode).toBe(401);
+    });
+
+    it('allows an approval right after a fresh MFA sign-in', async () => {
+      const token = await tokens.person({
+        claims: { sub: STAFF.subject, ...MFA_OTP, auth_time: TEST_NOW_SECONDS - 10 },
+      });
+
+      const response = await call('/probe/approval', token, 'POST');
+
+      expect(response.statusCode).toBe(201);
+      expect(response.json()).toEqual({ approved: true });
+    });
+  });
+
+  it('refuses every request when the key set cannot be fetched (503, not 200)', async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        AuthModule.forRoot(parseConfig({ NODE_ENV: 'test' }), {
+          identityStore: store,
+          keySet: () => Promise.reject(new Error('connect ECONNREFUSED')),
+          now: () => TEST_NOW,
+        }),
+        ProbeModule,
+      ],
+    }).compile();
+    const offline = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter(), {
+      logger: false,
+    });
+    await offline.init();
+    await offline.getHttpAdapter().getInstance().ready();
+    try {
+      const response = await offline.inject({
+        method: 'GET',
+        url: '/probe/person',
+        headers: { authorization: `Bearer ${await tokens.person()}` },
+      });
+
+      expect(response.statusCode).toBe(503);
+    } finally {
+      await offline.close();
+    }
+  });
+});

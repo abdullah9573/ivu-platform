@@ -4,7 +4,13 @@ import { parseConfig } from '../config/config.js';
 import { runWithCorrelationId } from '../context/correlation-context.js';
 import { buildPinoOptions, REDACTED } from './logger-options.js';
 
-const config = parseConfig({ NODE_ENV: 'production', LOG_LEVEL: 'info' });
+const config = parseConfig({
+  NODE_ENV: 'production',
+  LOG_LEVEL: 'info',
+  // Production needs https sign-in URLs (fake example host).
+  AUTH_ISSUER: 'https://id.example.com/realms/ivu',
+  AUTH_JWKS_URI: 'https://id.example.com/realms/ivu/protocol/openid-connect/certs',
+});
 // 2026-01-02T03:04:05.678Z: an injected clock, never the real time.
 const FIXED_TIME_MS = Date.UTC(2026, 0, 2, 3, 4, 5, 678);
 

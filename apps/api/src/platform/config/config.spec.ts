@@ -1,20 +1,35 @@
 import { ConfigError, exitOnConfigError, parseConfig } from './config.js';
 
-// Smallest valid environment: only NODE_ENV has no default.
-const validEnv = { NODE_ENV: 'production' };
+// Smallest valid environment outside production: only NODE_ENV has no
+// default. Production also needs https sign-in URLs (see below).
+const validEnv = { NODE_ENV: 'test' };
+const HTTPS_AUTH = {
+  AUTH_ISSUER: 'https://id.example.com/realms/ivu',
+  AUTH_JWKS_URI: 'https://id.example.com/realms/ivu/protocol/openid-connect/certs',
+};
 
 describe('parseConfig', () => {
   it('applies safe defaults when only NODE_ENV is set', () => {
     const config = parseConfig(validEnv);
 
     expect(config).toEqual({
-      NODE_ENV: 'production',
+      NODE_ENV: 'test',
       HOST: '127.0.0.1',
       PORT: 3000,
       LOG_LEVEL: 'info',
       OTEL_SERVICE_NAME: 'ivu-api',
       OTEL_TRACES_EXPORTER: 'none',
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: 'http://localhost:4318/v1/traces',
+      AUTH_ISSUER: 'http://localhost:8180/realms/ivu',
+      AUTH_JWKS_URI: 'http://localhost:8180/realms/ivu/protocol/openid-connect/certs',
+      AUTH_PERSON_AUDIENCE: 'ivu-api',
+      AUTH_SERVICE_AUDIENCE: 'ivu-api-service',
+      AUTH_PERSON_CLIENT_IDS: ['ivu-applicant', 'ivu-staff'],
+      AUTH_SERVICE_CLIENT_IDS: ['ivu-worker'],
+      AUTH_ALGORITHMS: ['RS256'],
+      AUTH_CLOCK_TOLERANCE_SECONDS: 10,
+      AUTH_MAX_TOKEN_AGE_SECONDS: 300,
+      AUTH_STEP_UP_MAX_AGE_SECONDS: 300,
     });
   });
 
@@ -98,7 +113,7 @@ describe('parseConfig', () => {
 });
 
 describe('OTLP endpoint in production', () => {
-  const production = { NODE_ENV: 'production', OTEL_TRACES_EXPORTER: 'otlp' };
+  const production = { NODE_ENV: 'production', OTEL_TRACES_EXPORTER: 'otlp', ...HTTPS_AUTH };
 
   it.each([
     'https://collector.example.com/v1/traces',
@@ -124,13 +139,81 @@ describe('OTLP endpoint in production', () => {
     expect(error.message).not.toContain('collector.example.com');
   });
 
-  it('allows plain http to any host outside production', () => {
+  it('allows plain http to any host outside production (OTLP)', () => {
     expect(() =>
       parseConfig({
         NODE_ENV: 'development',
         OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: 'http://collector.example.com:4318/v1/traces',
       }),
     ).not.toThrow();
+  });
+});
+
+describe('sign-in settings (threat model IDN-2, IDN-9)', () => {
+  const productionAuth = { NODE_ENV: 'production', ...HTTPS_AUTH };
+
+  it('stops production startup when the sign-in URLs are left at their local defaults', () => {
+    const error = captureError(() => parseConfig({ NODE_ENV: 'production' }));
+
+    expect(error.variables).toEqual(['AUTH_ISSUER', 'AUTH_JWKS_URI']);
+  });
+
+  it('reads comma-separated client IDs and algorithms, trimming spaces', () => {
+    const config = parseConfig({
+      NODE_ENV: 'test',
+      AUTH_PERSON_CLIENT_IDS: 'ivu-applicant, ivu-staff ,ivu-other',
+      AUTH_ALGORITHMS: 'RS256,ES256',
+    });
+
+    expect(config.AUTH_PERSON_CLIENT_IDS).toEqual(['ivu-applicant', 'ivu-staff', 'ivu-other']);
+    expect(config.AUTH_ALGORITHMS).toEqual(['RS256', 'ES256']);
+  });
+
+  it('accepts https issuer and key set URLs in production', () => {
+    expect(() => parseConfig(productionAuth)).not.toThrow();
+  });
+
+  it.each(['AUTH_ISSUER', 'AUTH_JWKS_URI'])('refuses plain http for %s in production', (name) => {
+    const error = captureError(() =>
+      parseConfig({ ...productionAuth, [name]: 'http://id.example.com/realms/ivu' }),
+    );
+
+    expect(error.variables).toEqual([name]);
+  });
+
+  it.each([
+    ['AUTH_ALGORITHMS', 'HS256'],
+    ['AUTH_ALGORITHMS', 'none'],
+    ['AUTH_ALGORITHMS', 'RS256,'],
+    ['AUTH_PERSON_CLIENT_IDS', ''],
+    ['AUTH_CLOCK_TOLERANCE_SECONDS', '61'],
+    ['AUTH_MAX_TOKEN_AGE_SECONDS', '3600'],
+    ['AUTH_STEP_UP_MAX_AGE_SECONDS', '0'],
+    ['AUTH_ISSUER', 'not-a-url'],
+  ])('stops startup when %s is invalid (%j)', (name, value) => {
+    expect(() => parseConfig({ NODE_ENV: 'test', [name]: value })).toThrow(ConfigError);
+  });
+
+  it('refuses the same audience for person and service tokens', () => {
+    const error = captureError(() =>
+      parseConfig({ NODE_ENV: 'test', AUTH_SERVICE_AUDIENCE: 'ivu-api' }),
+    );
+
+    expect(error.variables).toEqual(['AUTH_SERVICE_AUDIENCE']);
+  });
+
+  it('refuses a client ID allowed for both person and service tokens', () => {
+    const error = captureError(() =>
+      parseConfig({ NODE_ENV: 'test', AUTH_SERVICE_CLIENT_IDS: 'ivu-worker,ivu-staff' }),
+    );
+
+    expect(error.variables).toEqual(['AUTH_SERVICE_CLIENT_IDS']);
+  });
+
+  it('does not read the identity admin client secret (kept out of the API runtime)', () => {
+    const config = parseConfig({ NODE_ENV: 'test', AUTH_IDP_ADMIN_CLIENT_SECRET: 'fake-secret' });
+
+    expect(JSON.stringify(config)).not.toContain('fake-secret');
   });
 });
 
