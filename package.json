@@ -10,7 +10,9 @@
   "scripts": {
     "build": "turbo run build",
     "dev": "turbo run dev",
-    "test": "turbo run test",
+    "test": "turbo run test test:integration",
+    "test:unit": "turbo run test",
+    "test:integration": "turbo run test:integration",
     "lint": "turbo run lint",
     "check-types": "turbo run check-types",
     "format": "prettier --write .",
@@ -21,7 +23,8 @@
     "dev:logs": "bash scripts/dev-stack.sh logs",
     "lint:scripts": "eslint scripts",
     "test:scripts": "node --test \"scripts/ci/*.test.js\"",
-    "verify:supply-chain": "node scripts/ci/verify-supply-chain.js"
+    "verify:supply-chain": "node scripts/ci/verify-supply-chain.js",
+    "lint:sql": "bash scripts/ci/squawk-migrations.sh"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

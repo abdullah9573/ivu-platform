@@ -125,7 +125,33 @@ export class ConfigError extends Error {
 }
 
 export function parseConfig(env: Readonly<Record<string, string | undefined>>): AppConfig {
-  const result = configSchema.safeParse(env);
+  return Object.freeze(parseWith(configSchema, env));
+}
+
+// The migration CLI (src/platform/db/migrations/cli.ts) has its own settings,
+// separate from the API's: the API never reads the migrator credentials, and
+// the migrator URL must log in as app_migrator (database design D17).
+export const migratorConfigSchema = z.object({
+  MIGRATOR_DATABASE_URL: z
+    .url({ protocol: /^postgres(?:ql)?$/ })
+    .refine((value) => URL.parse(value)?.username === 'app_migrator', {
+      message: 'must log in as app_migrator',
+    }),
+});
+
+export type MigratorConfig = Readonly<z.infer<typeof migratorConfigSchema>>;
+
+export function parseMigratorConfig(
+  env: Readonly<Record<string, string | undefined>>,
+): MigratorConfig {
+  return Object.freeze(parseWith(migratorConfigSchema, env));
+}
+
+function parseWith<Schema extends z.ZodType>(
+  schema: Schema,
+  env: Readonly<Record<string, string | undefined>>,
+): z.infer<Schema> {
+  const result = schema.safeParse(env);
   if (!result.success) {
     // Build the message only from the variable name and Zod's message. Zod
     // messages describe the expected type or options, not the input value.
@@ -138,11 +164,36 @@ export function parseConfig(env: Readonly<Record<string, string | undefined>>): 
       .join('\n');
     throw new ConfigError(variables, detail);
   }
-  return Object.freeze(result.data);
+  return result.data;
 }
 
 function describe(message: string, value: string | undefined): string {
   return value === undefined ? `missing (${message})` : message;
+}
+
+const MIGRATOR_VARIABLE = 'MIGRATOR_DATABASE_URL';
+
+/**
+ * The migrator credentials (`/.env.migrator`) are for the migration command
+ * only (D17: app_migrator is never used at runtime). If they reach the API's
+ * environment anyway, they are removed before anything else reads it, with a
+ * warning; in production the API refuses to start instead.
+ */
+export function removeMigratorSecret(
+  env: Record<string, string | undefined>,
+  warn: (text: string) => unknown = (text) => writeSync(2, text),
+): void {
+  if (env[MIGRATOR_VARIABLE] === undefined) return;
+  if (env.NODE_ENV === 'production') {
+    throw new ConfigError(
+      [MIGRATOR_VARIABLE],
+      `  - ${MIGRATOR_VARIABLE}: must not be set for the API in production; only the migration command uses it (D17)`,
+    );
+  }
+  delete env[MIGRATOR_VARIABLE];
+  warn(
+    `Warning: ${MIGRATOR_VARIABLE} was set for the API and has been removed; keep it in /.env.migrator, read only by db:migrate.\n`,
+  );
 }
 
 let loaded: AppConfig | undefined;
@@ -152,7 +203,10 @@ let loaded: AppConfig | undefined;
  * preload and main.ts share it, because both run in one module graph.
  */
 export function loadConfig(): AppConfig {
-  loaded ??= parseConfig(process.env);
+  if (loaded === undefined) {
+    removeMigratorSecret(process.env);
+    loaded = parseConfig(process.env);
+  }
   return loaded;
 }
 

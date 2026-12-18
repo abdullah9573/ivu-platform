@@ -81,5 +81,43 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    // Tenant context (database design D21, threat model PG-3): only
+    // platform/db/context/transaction-context.ts may set or reset an `app.*`
+    // setting, build `SET LOCAL` / `SET SESSION` or call `set_config`;
+    // everything else uses withTransactionContext(). Tests are exempt so
+    // they can feed the helper hostile input. This lint is a hint, not a
+    // wall: code can still assemble the text in ways it cannot see, so the
+    // task 8 policies must fail closed when a setting is unset or empty.
+    files: ['apps/api/src/**/*.ts'],
+    ignores: [
+      'apps/api/src/platform/db/context/transaction-context.ts',
+      'apps/api/src/**/*.spec.ts',
+    ],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            'Literal[value=/\\b(?:set|reset)\\b[\\s\\S]*\\bapp\\.|set_config|\\bset\\s+(?:local|session)\\b/i]',
+          message:
+            'Set the tenant context only through withTransactionContext() in platform/db (D21).',
+        },
+        {
+          selector:
+            'TemplateElement[value.raw=/\\b(?:set|reset)\\b[\\s\\S]*\\bapp\\.|set_config|\\bset\\s+(?:local|session)\\b/i]',
+          message:
+            'Set the tenant context only through withTransactionContext() in platform/db (D21).',
+        },
+        {
+          // `SET ${x}app.tenant_ids`: the keyword and the setting in different parts.
+          selector:
+            'TemplateLiteral:has(TemplateElement[value.raw=/\\b(?:set|reset)\\b/i]):has(TemplateElement[value.raw=/^\\s*app\\./i])',
+          message:
+            'Set the tenant context only through withTransactionContext() in platform/db (D21).',
+        },
+      ],
+    },
+  },
   prettier,
 );

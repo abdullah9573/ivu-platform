@@ -14,6 +14,7 @@ export { CORRELATION_ID_HEADER, CLIENT_REQUEST_ID_HEADER } from './http/correlat
 export { createFastifyAdapter } from './http/fastify-adapter.js';
 export { isTracingStarted } from './tracing/tracing.js';
 export { PlatformModule } from './platform.module.js';
+export * from './db/index.js';
 export { AuthModule } from './auth/auth.module.js';
 export type { AuthModuleOptions } from './auth/auth.module.js';
 export {

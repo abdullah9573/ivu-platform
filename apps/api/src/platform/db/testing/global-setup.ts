@@ -1,0 +1,147 @@
+import { randomBytes } from 'node:crypto';
+import pg from 'pg';
+import type { TestProject } from 'vitest/node';
+import { loadMigrations } from '../migrations/migration-files.js';
+import { MIGRATIONS_DIR } from '../migrations/paths.js';
+import { runMigrations } from '../migrations/runner.js';
+import { LOGIN_ROLES } from '../roles.js';
+import {
+  APP_DATABASE,
+  execAsSuperuser,
+  psqlAsSuperuser,
+  startPostgres,
+} from './postgres-container.js';
+import { SCRATCH_DATABASES, type DatabaseTestInfo } from './test-database.js';
+
+// Vitest global setup for the integration tests (vitest.integration.config.ts).
+// Starts one PostgreSQL container, applies every migration to the fresh `ivu`
+// database as app_migrator (D20: "migrations run up on a fresh database"),
+// gives the login roles throwaway passwords, takes the schema dump for the
+// snapshot test, and creates scratch databases (copies of the migrated
+// database, plus one empty) for tests that need their own fixtures.
+
+/** Normalizes `pg_dump --schema-only` output so it is stable between runs. */
+export function normalizeSchemaDump(dump: string): string {
+  // Drop the entries of pg_partman's own objects (grants from
+  // docker/postgres/init, not from our migrations); `--exclude-schema` does
+  // not drop the ACL entries of extension members.
+  const entries = dump
+    .split(/(?=^--\n-- Name: )/m)
+    .filter((entry) => !/^--\n-- Name: [^\n]*; Schema: partman;/.test(entry));
+  return `${entries
+    .join('')
+    .split('\n')
+    // pg_dump 18 adds \restrict lines with a random key on every run.
+    .filter((line) => !/^\\(?:un)?restrict\b/.test(line))
+    .filter((line) => !/^-- Dumped (?:from|by) /.test(line))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()}\n`;
+}
+
+const ROLES_SUMMARY_SQL = `
+SELECT r.rolname || ' ' || concat_ws(' ',
+         CASE WHEN r.rolcanlogin THEN 'LOGIN' ELSE 'NOLOGIN' END,
+         CASE WHEN r.rolsuper THEN 'SUPERUSER' END,
+         CASE WHEN r.rolcreaterole THEN 'CREATEROLE' END,
+         CASE WHEN r.rolcreatedb THEN 'CREATEDB' END,
+         CASE WHEN r.rolreplication THEN 'REPLICATION' END,
+         CASE WHEN r.rolbypassrls THEN 'BYPASSRLS' END,
+         CASE WHEN NOT r.rolinherit THEN 'NOINHERIT' END)
+       || coalesce(' SET ' || array_to_string(
+            (SELECT array_agg(s ORDER BY s) FROM unnest(d.setconfig) s), ', '), '')
+       || coalesce(' MEMBER OF ' || (
+            SELECT string_agg(g.rolname || ' [' || concat_ws(',',
+                     CASE WHEN m.admin_option THEN 'admin' END,
+                     CASE WHEN m.inherit_option THEN 'inherit' END,
+                     CASE WHEN m.set_option THEN 'set' END) || ']', ', ' ORDER BY g.rolname)
+              FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
+             WHERE m.member = r.oid), '')
+  FROM pg_roles r
+  LEFT JOIN pg_db_role_setting d ON d.setrole = r.oid AND d.setdatabase = 0
+ WHERE r.rolname ~ '^(app|fn)_'
+ ORDER BY r.rolname`;
+
+export default async function setup(project: TestProject): Promise<() => Promise<void>> {
+  const postgres = await startPostgres();
+  const loginPassword = `test-only-${randomBytes(16).toString('hex')}`;
+
+  const client = new pg.Client({
+    host: postgres.host,
+    port: postgres.port,
+    database: APP_DATABASE,
+    user: 'app_migrator',
+    password: postgres.migratorPassword,
+  });
+  await client.connect();
+  try {
+    const migrations = await loadMigrations(MIGRATIONS_DIR);
+    await runMigrations({ client, migrations, phase: 'all' });
+    // Test-only credentials. In AWS the deploy sets them (Secrets Manager or
+    // IAM authentication); migrations never set passwords.
+    for (const role of LOGIN_ROLES) {
+      await client.query(`ALTER ROLE ${role} PASSWORD '${loginPassword}'`);
+    }
+  } finally {
+    await client.end();
+  }
+
+  // Superuser-only fixtures for the built-in role membership check: names
+  // outside app_* / fn_*, so only the test that asks for them sees them.
+  await psqlAsSuperuser(
+    postgres.container,
+    APP_DATABASE,
+    `CREATE ROLE fixture_builtin_holder NOLOGIN;
+     GRANT pg_monitor TO fixture_builtin_holder;
+     CREATE ROLE fixture_builtin_login LOGIN;
+     GRANT fixture_builtin_holder TO fixture_builtin_login;`,
+  );
+
+  const dump = await execAsSuperuser(postgres.container, [
+    'pg_dump',
+    '--schema-only',
+    '--no-tablespaces',
+    // pg_partman's own objects and grants come from docker/postgres/init, not
+    // from our migrations; the CREATE EXTENSION line stays in the dump.
+    '--exclude-schema=partman',
+    '-U',
+    'postgres',
+    '-d',
+    APP_DATABASE,
+  ]);
+  const roles = await psqlAsSuperuser(postgres.container, APP_DATABASE, ROLES_SUMMARY_SQL);
+  const schemaSnapshot =
+    normalizeSchemaDump(dump) +
+    '\n--\n-- Cluster roles (not part of pg_dump), app_* and fn_* only\n--\n\n' +
+    roles
+      .trim()
+      .split('\n')
+      .map((line) => `-- ${line}`)
+      .join('\n') +
+    '\n';
+
+  // Copies need the source database without other connections: done here,
+  // before any test file connects to it.
+  for (const name of SCRATCH_DATABASES) {
+    const template = name === 'scratch_empty' ? 'template0' : APP_DATABASE;
+    await psqlAsSuperuser(
+      postgres.container,
+      'postgres',
+      `CREATE DATABASE ${name} TEMPLATE ${template} OWNER app_migrator`,
+    );
+  }
+
+  const info: DatabaseTestInfo = {
+    host: postgres.host,
+    port: postgres.port,
+    migratorPassword: postgres.migratorPassword,
+    loginPassword,
+    schemaSnapshot,
+    migrationCount: (await loadMigrations(MIGRATIONS_DIR)).length,
+  };
+  project.provide('database', info);
+
+  return async () => {
+    await postgres.container.stop();
+  };
+}

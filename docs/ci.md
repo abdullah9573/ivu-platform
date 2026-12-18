@@ -8,7 +8,7 @@ Each job is a separate status check. Its check name is the job name.
 
 | Check | What it does | Fails when |
 |---|---|---|
-| `check` | Verifies the pnpm supply-chain settings, installs with `pnpm install --frozen-lockfile`, then runs format check, lint, type check, unit and integration tests, and build (Turborepo, no remote cache). Also lints and tests the CI scripts. | A format or lint error, a type error, a failing test, a failed build, a lockfile out of date, or a missing supply-chain setting. |
+| `check` | Verifies the pnpm supply-chain settings, installs with `pnpm install --frozen-lockfile`, then runs format check, lint, type check, unit tests, integration tests (own step, 15-minute timeout: Testcontainers builds `docker/postgres`, applies every migration to a fresh database, diffs `apps/api/db/schema.snapshot.sql` and runs the role, RLS, guard and context tests), Squawk on the migrations through `scripts/ci/squawk-migrations.sh` (binary pinned by version and SHA-256; a second run with `apps/api/db/.squawk-no-transaction.toml` for no-transaction files, plus a self-test), integration tests without Testcontainers' Ryuk container (`TESTCONTAINERS_RYUK_DISABLED=true`: it is pulled by a movable tag and mounts the Docker socket; the global teardown stops the test container) and build (Turborepo, no remote cache). Also lints and tests the CI scripts. | A format or lint error, a type error, a failing test, a schema that differs from the committed snapshot, a Squawk finding, a failed build, a lockfile out of date, or a missing supply-chain setting. |
 | `sast` | Semgrep Community Edition (static analysis, SAST) with the `p/default`, `p/typescript` and `p/nodejs` rule sets, in the `semgrep/semgrep` container pinned by digest. Metrics off. Inline `nosemgrep` comments are ignored (`--disable-nosem`). | Any finding. An accepted finding is excluded by rule ID in `ci.yml` (CODEOWNERS-reviewed), with the reason in a comment and the decision log. |
 | `secrets` | gitleaks over the full git history. Inline `gitleaks:allow` comments are ignored. | Any secret is found in any commit. |
 | `dependencies` | `pnpm audit --audit-level high` against `pnpm-lock.yaml` (SCA). | Any high or critical advisory, or the registry cannot be reached. |
@@ -34,7 +34,9 @@ pnpm install --frozen-lockfile
 pnpm format:check
 pnpm lint && pnpm lint:scripts
 pnpm check-types
-pnpm test && pnpm test:scripts
+pnpm test:unit && pnpm test:scripts
+pnpm test:integration                    # needs Docker (Testcontainers)
+SQUAWK=/path/to/squawk pnpm lint:sql    # needs squawk 2.75.0
 pnpm build
 pnpm audit --audit-level high            # dependency audit
 gitleaks git --redact --ignore-gitleaks-allow .   # needs gitleaks 8.30.1
@@ -61,4 +63,4 @@ Run `actionlint` locally on workflow changes if you have it (it is not run in CI
 - **Branch protection on a private repository** needs GitHub Pro, Team or Enterprise. Until it is on, a red check does not stop a manual merge; the nightly run on `main` catches anything that lands without a green run.
 - **GitHub Actions minutes:** private repositories use paid minutes. If billing fails, GitHub does not start the jobs and every check shows as failed within seconds ("recent account payments have failed").
 - **Semgrep rule sets are not pinned:** `p/default`, `p/typescript` and `p/nodejs` are fetched from the Semgrep registry on each run, so a new upstream rule can turn `main` red without a code change. Vendor the rules if this becomes noisy.
-- **Not updated by Dependabot:** the Semgrep container digest and the gitleaks version and checksum. Review them by hand once a quarter.
+- **Not updated by Dependabot:** the Semgrep container digest, the gitleaks version and checksum, and the Squawk version and checksum. Review them by hand once a quarter.

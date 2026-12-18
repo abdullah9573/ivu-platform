@@ -5,6 +5,8 @@ export default defineConfig({
   test: {
     globals: true,
     include: ['src/**/*.spec.ts'],
+    // Integration tests need Docker and run with vitest.integration.config.ts.
+    exclude: ['src/**/*.int.spec.ts', 'node_modules/**'],
   },
   plugins: [
     // SWC emits decorator metadata, which NestJS dependency injection needs.

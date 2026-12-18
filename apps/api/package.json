@@ -9,8 +9,11 @@
     "dev": "nest start --watch --exec \"node --env-file-if-exists=../../.env --import ./dist/platform/tracing/register.js\"",
     "start": "node --import ./dist/platform/tracing/register.js dist/main.js",
     "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
     "lint": "eslint .",
-    "check-types": "tsc -p tsconfig.json --noEmit"
+    "check-types": "tsc -p tsconfig.json --noEmit",
+    "db:migrate": "node --env-file-if-exists=../../.env.migrator dist/platform/db/migrations/cli.js",
+    "db:draft": "drizzle-kit generate --config drizzle.config.ts"
   },
   "dependencies": {
     "@fastify/otel": "1.0.3",
@@ -24,9 +27,11 @@
     "@opentelemetry/instrumentation-http": "0.301.2",
     "@opentelemetry/resources": "3.1.1",
     "@opentelemetry/sdk-trace": "3.1.1",
+    "drizzle-orm": "1.0.0-rc.6",
     "import-in-the-middle": "3.7.2",
     "jose": "6.3.1",
     "nestjs-pino": "5.3.2",
+    "pg": "8.23.1",
     "pino": "10.4.0",
     "pino-http": "11.0.0",
     "reflect-metadata": "0.2.2",
@@ -39,8 +44,11 @@
     "@nestjs/testing": "12.6.3",
     "@swc/core": "1.16.30",
     "@types/node": "24.19.5",
+    "@types/pg": "8.23.1",
+    "drizzle-kit": "1.0.0-rc.6",
     "eslint": "10.17.0",
     "pino-pretty": "13.2.0",
+    "testcontainers": "12.2.3",
     "typescript": "6.0.3",
     "unplugin-swc": "2.0.0",
     "vitest": "5.1.2"

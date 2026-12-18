@@ -1,0 +1,16 @@
+# Squawk, the PostgreSQL migration linter (database design D20). CI runs:
+#   squawk --config apps/api/db/.squawk.toml apps/api/db/migrations/*/*.sql
+# Every excluded rule names the reason; changing this file needs review
+# (apps/api/db/ is a CODEOWNERS path).
+pg_version = "18.0"
+
+# The runner wraps every transactional file in BEGIN ... COMMIT
+# (src/platform/db/migrations/runner.ts).
+assume_in_transaction = true
+
+excluded_rules = [
+  # The runner sets lock_timeout (3 s, retried with backoff) and
+  # statement_timeout before every file, so files must not set their own.
+  "require-lock-timeout",
+  "require-statement-timeout",
+]

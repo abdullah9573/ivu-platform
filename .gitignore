@@ -2,6 +2,8 @@
 .env
 .env.*
 !.env.example
+# Migrator credentials, read only by db:migrate (example: migrator.env.example).
+.env.migrator
 secrets/
 *.pem
 *.key
@@ -46,3 +48,6 @@ coverage/
 npm-debug.log*
 .pnpm-debug.log*
 .npmrc
+
+# drizzle-kit drafts (apps/api/drizzle.config.ts): reviewed by hand, never committed
+apps/api/db/drafts/

@@ -1,0 +1,18 @@
+# Squawk settings for migration files that start with
+# "-- migration: no-transaction" (database design D20). The runner does not
+# wrap them in a transaction, so CREATE INDEX CONCURRENTLY is correct there.
+# Run by scripts/ci/squawk-migrations.sh; .squawk.toml covers every other file.
+pg_version = "18.0"
+assume_in_transaction = false
+
+excluded_rules = [
+  # The runner sets statement_timeout before every file; no-transaction files
+  # run without lock_timeout on purpose (a concurrent build waits for older
+  # transactions and is never retried).
+  "require-lock-timeout",
+  "require-statement-timeout",
+  # It asks for CREATE INDEX CONCURRENTLY IF NOT EXISTS, which would accept an
+  # INVALID index left by a failed build. Our safety check forbids that form
+  # (review S4); the runner checks for invalid indexes instead.
+  "prefer-robust-stmts",
+]

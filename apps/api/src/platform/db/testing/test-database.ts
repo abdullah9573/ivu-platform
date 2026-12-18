@@ -1,0 +1,85 @@
+import pg from 'pg';
+import { inject } from 'vitest';
+import { createDatabaseClients, type DatabaseClients } from '../clients.js';
+import { CrossModuleGuard, installCrossModuleGuard } from '../guard/cross-module-guard.js';
+import { MIGRATOR_ROLE, type LoginRole } from '../roles.js';
+import { APP_DATABASE } from './postgres-container.js';
+
+// Helpers for integration tests (*.int.spec.ts). Every pool created here has
+// the cross-module guard installed (D9), so any test that reaches the
+// database through these helpers fails on a cross-module statement or
+// transaction.
+//
+// Databases: `ivu` is the migrated database shared by all test files; tests
+// must not change it (the schema snapshot is taken from it). Each scratch
+// database belongs to one test file, which may create fixtures in it.
+
+export const SCRATCH_DATABASES = [
+  'scratch_checks',
+  'scratch_guard',
+  'scratch_force',
+  'scratch_deploy',
+  'scratch_empty',
+] as const;
+export type ScratchDatabase = (typeof SCRATCH_DATABASES)[number];
+export type TestDatabase = typeof APP_DATABASE | ScratchDatabase;
+
+export interface DatabaseTestInfo {
+  readonly host: string;
+  readonly port: number;
+  readonly migratorPassword: string;
+  /** Throwaway password set on every D17 login role for this run. */
+  readonly loginPassword: string;
+  /** Normalized schema dump of the migrated `ivu` database. */
+  readonly schemaSnapshot: string;
+  readonly migrationCount: number;
+}
+
+declare module 'vitest' {
+  export interface ProvidedContext {
+    database: DatabaseTestInfo;
+  }
+}
+
+export function databaseInfo(): DatabaseTestInfo {
+  return inject('database');
+}
+
+/** A single connected client (no pool), for setup and catalog queries. */
+export async function connect(
+  role: LoginRole | typeof MIGRATOR_ROLE,
+  database: TestDatabase = APP_DATABASE,
+): Promise<pg.Client> {
+  const info = databaseInfo();
+  const client = new pg.Client({
+    host: info.host,
+    port: info.port,
+    database,
+    user: role,
+    password: role === MIGRATOR_ROLE ? info.migratorPassword : info.loginPassword,
+  });
+  await client.connect();
+  return client;
+}
+
+/** Writer and reader clients for a login role, with the guard installed. */
+export function createTestClients(
+  role: LoginRole,
+  database: TestDatabase = APP_DATABASE,
+  guard: CrossModuleGuard = new CrossModuleGuard(),
+): DatabaseClients {
+  const info = databaseInfo();
+  const settings = {
+    host: info.host,
+    port: info.port,
+    database,
+    user: role,
+    password: info.loginPassword,
+    ssl: false,
+    max: 2,
+  };
+  const clients = createDatabaseClients({ role, writer: settings });
+  installCrossModuleGuard(clients.writerPool, guard);
+  installCrossModuleGuard(clients.readerPool, guard);
+  return clients;
+}

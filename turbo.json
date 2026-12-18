@@ -15,7 +15,18 @@
       "dependsOn": ["^check-types"]
     },
     "lint": {},
-    "test": {},
+    "test": {
+      "passThroughEnv": ["DOCKER_HOST", "TESTCONTAINERS_*"]
+    },
+    "test:integration": {
+      "cache": false,
+      "passThroughEnv": ["DOCKER_HOST", "TESTCONTAINERS_*"]
+    },
+    "db:migrate": {
+      "cache": false,
+      "dependsOn": ["build"],
+      "env": ["MIGRATOR_DATABASE_URL"]
+    },
     "dev": {
       "cache": false,
       "persistent": true,

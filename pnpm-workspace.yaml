@@ -24,3 +24,9 @@ savePrefix: '='
 # Packages allowed to run install scripts. Review each addition.
 allowBuilds:
   '@swc/core': true
+  # Refused (Milestone 0 task 7, decision log 2026-12-17): optional native
+  # builds and a version check pulled in by testcontainers (dockerode); the
+  # JavaScript fallbacks are used and the Docker socket needs no SSH.
+  cpu-features: false
+  protobufjs: false
+  ssh2: false

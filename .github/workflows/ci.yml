@@ -35,7 +35,12 @@ jobs:
   check:
     name: check
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
+    env:
+      SQUAWK_VERSION: 2.75.0
+      # SHA-256 of squawk-linux-x64 from the v2.75.0 release (matches the
+      # digest GitHub shows for the asset). Update both values together.
+      SQUAWK_SHA256: def514307e277cb4cd3a9de2c5c7b8eb1b600d02466afe45266b55737a2d6cc0
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,8 +72,34 @@ jobs:
       - name: Type check
         run: pnpm check-types
 
-      - name: Unit and integration tests
-        run: pnpm test && pnpm test:scripts
+      - name: Unit tests
+        timeout-minutes: 10
+        run: pnpm test:unit && pnpm test:scripts
+
+      # Testcontainers builds docker/postgres/Dockerfile (PostgreSQL 18 pinned
+      # by digest), applies every migration to a fresh database, diffs the
+      # schema snapshot and runs the role, RLS, guard and context tests.
+      - name: Integration tests (PostgreSQL via Testcontainers)
+        timeout-minutes: 15
+        env:
+          # No Ryuk clean-up container (movable tag, Docker socket mount);
+          # the global teardown stops the test container and the runner is
+          # thrown away after the job.
+          TESTCONTAINERS_RYUK_DISABLED: 'true'
+        run: pnpm test:integration
+
+      # Squawk, the migration linter (database design D20); configs in
+      # apps/api/db/.squawk*.toml. The binary is pinned by version and checksum.
+      - name: Lint migrations (Squawk)
+        timeout-minutes: 5
+        run: |
+          curl --proto =https --tlsv1.2 -fsSL --retry 3 -o "$RUNNER_TEMP/squawk" \
+            "https://github.com/sbdchd/squawk/releases/download/v${SQUAWK_VERSION}/squawk-linux-x64"
+          echo "${SQUAWK_SHA256}  $RUNNER_TEMP/squawk" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/squawk"
+          "$RUNNER_TEMP/squawk" --version
+          # Two runs: no-transaction files with their own settings (D20).
+          SQUAWK="$RUNNER_TEMP/squawk" bash scripts/ci/squawk-migrations.sh
 
       - name: Build
         run: pnpm build

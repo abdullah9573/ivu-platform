@@ -1,4 +1,11 @@
-import { ConfigError, exitOnConfigError, parseConfig } from './config.js';
+import {
+  ConfigError,
+  configSchema,
+  exitOnConfigError,
+  parseConfig,
+  parseMigratorConfig,
+  removeMigratorSecret,
+} from './config.js';
 
 // Smallest valid environment outside production: only NODE_ENV has no
 // default. Production also needs https sign-in URLs (see below).
@@ -255,3 +262,67 @@ function captureError(fn: () => unknown): ConfigError {
   }
   throw new Error('Expected a ConfigError.');
 }
+
+describe('parseMigratorConfig (D17)', () => {
+  const url = 'postgresql://app_migrator:test-only-not-a-secret@127.0.0.1:5432/ivu';
+
+  it('reads the migrator connection URL', () => {
+    expect(parseMigratorConfig({ MIGRATOR_DATABASE_URL: url }).MIGRATOR_DATABASE_URL).toBe(url);
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['not a postgres URL', 'https://example.com/ivu'],
+    ['another login role', url.replace('app_migrator', 'app_api')],
+  ])('stops when the URL is %s, without printing it', (_label, value) => {
+    const error = captureError(() => parseMigratorConfig({ MIGRATOR_DATABASE_URL: value }));
+
+    expect(error.variables).toEqual(['MIGRATOR_DATABASE_URL']);
+    expect(error.message).not.toContain('test-only-not-a-secret');
+  });
+
+  it('keeps the migrator credentials out of the API configuration', () => {
+    expect(Object.keys(configSchema.shape)).not.toContain('MIGRATOR_DATABASE_URL');
+    expect(parseConfig({ ...validEnv, MIGRATOR_DATABASE_URL: url })).not.toHaveProperty(
+      'MIGRATOR_DATABASE_URL',
+    );
+  });
+});
+
+describe('removeMigratorSecret (D17, review S6)', () => {
+  const url = 'postgresql://app_migrator:test-only-not-a-secret@127.0.0.1:5432/ivu';
+
+  it('removes the migrator URL from the environment with a warning outside production', () => {
+    const env: Record<string, string | undefined> = {
+      NODE_ENV: 'development',
+      MIGRATOR_DATABASE_URL: url,
+    };
+    const warnings: string[] = [];
+
+    removeMigratorSecret(env, (text) => warnings.push(text));
+
+    expect(env).not.toHaveProperty('MIGRATOR_DATABASE_URL');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('MIGRATOR_DATABASE_URL');
+    expect(warnings[0]).not.toContain('test-only-not-a-secret');
+  });
+
+  it('stops startup in production when the migrator URL is set, without printing it', () => {
+    const env = { NODE_ENV: 'production', MIGRATOR_DATABASE_URL: url };
+
+    const error = captureError(() => removeMigratorSecret(env, () => undefined));
+
+    expect(error.variables).toEqual(['MIGRATOR_DATABASE_URL']);
+    expect(error.message).not.toContain('test-only-not-a-secret');
+  });
+
+  it('does nothing when the migrator URL is not set', () => {
+    const env = { NODE_ENV: 'production' };
+    const warnings: string[] = [];
+
+    removeMigratorSecret(env, (text) => warnings.push(text));
+
+    expect(env).toEqual({ NODE_ENV: 'production' });
+    expect(warnings).toEqual([]);
+  });
+});
