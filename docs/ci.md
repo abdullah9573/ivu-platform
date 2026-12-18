@@ -2,13 +2,16 @@
 
 GitHub Actions workflow `.github/workflows/ci.yml` (Milestone 0, task 2). It runs on every pull request to `main`, every push to `main`, and nightly on `main` (03:17 UTC). A newer push to the same pull request cancels the older run.
 
+A second workflow, `.github/workflows/pr-title.yml`, checks the pull request title. It runs on pull requests to `main` when they are opened, edited, synchronized or reopened, so editing the title re-runs it without re-running CI.
+
 ## What runs
 
 Each job is a separate status check. Its check name is the job name.
 
 | Check | What it does | Fails when |
 |---|---|---|
-| `check` | Verifies the pnpm supply-chain settings, installs with `pnpm install --frozen-lockfile`, then runs format check, lint, type check, unit tests, integration tests (own step, 15-minute timeout: Testcontainers builds `docker/postgres`, applies every migration to a fresh database, diffs `apps/api/db/schema.snapshot.sql` and runs the role, RLS, guard and context tests), Squawk on the migrations through `scripts/ci/squawk-migrations.sh` (binary pinned by version and SHA-256; a second run with `apps/api/db/.squawk-no-transaction.toml` for no-transaction files, plus a self-test), integration tests without Testcontainers' Ryuk container (`TESTCONTAINERS_RYUK_DISABLED=true`: it is pulled by a movable tag and mounts the Docker socket; the global teardown stops the test container) and build (Turborepo, no remote cache). Also lints and tests the CI scripts. | A format or lint error, a type error, a failing test, a schema that differs from the committed snapshot, a Squawk finding, a failed build, a lockfile out of date, or a missing supply-chain setting. |
+| `check` | Verifies the pnpm supply-chain settings, installs with `pnpm install --frozen-lockfile`, then runs format check, lint, type check, unit tests, integration tests (own step, 15-minute timeout: Testcontainers builds `docker/postgres`, applies every migration to a fresh database, diffs `apps/api/db/schema.snapshot.sql` and runs the role, RLS, guard and context tests), Squawk on the migrations through `scripts/ci/squawk-migrations.sh` (binary pinned by version and SHA-256; a second run with `apps/api/db/.squawk-no-transaction.toml` for no-transaction files, plus a self-test), integration tests without Testcontainers' Ryuk container (`TESTCONTAINERS_RYUK_DISABLED=true`: it is pulled by a movable tag and mounts the Docker socket; the global teardown stops the test container) and build (Turborepo, no remote cache). Also lints and tests the CI scripts, including the commit-msg and pr-title guardrail tests (`scripts/ci/guardrails.test.js`, which need `python3`). | A format or lint error, a type error, a failing test, a schema that differs from the committed snapshot, a Squawk finding, a failed build, a lockfile out of date, or a missing supply-chain setting. |
+| `pr-title` | In `pr-title.yml`, pull requests only. Runs `guardrails.py pr-title` on the pull request title, passed through an environment variable (never placed in the script). The checker always comes from the base branch (`origin/<base>`), so a pull request cannot weaken the check it is judged by; there is no fallback to the pull request's copy. Branch commits are not checked in CI: squash merging keeps them off `main`, and the local `commit-msg` hook checks them. Rules: `docs/commit-messages.md`. | The title breaks the commit rules (over 66 characters included; git-made titles other than `Revert "..."` included), or the base branch's `guardrails.py` cannot be read or has no `pr-title` mode (fails closed). |
 | `sast` | Semgrep Community Edition (static analysis, SAST) with the `p/default`, `p/typescript` and `p/nodejs` rule sets, in the `semgrep/semgrep` container pinned by digest. Metrics off. Inline `nosemgrep` comments are ignored (`--disable-nosem`). | Any finding. An accepted finding is excluded by rule ID in `ci.yml` (CODEOWNERS-reviewed), with the reason in a comment and the decision log. |
 | `secrets` | gitleaks over the full git history. Inline `gitleaks:allow` comments are ignored. | Any secret is found in any commit. |
 | `dependencies` | `pnpm audit --audit-level high` against `pnpm-lock.yaml` (SCA). | Any high or critical advisory, or the registry cannot be reached. |
@@ -51,14 +54,23 @@ Run `actionlint` locally on workflow changes if you have it (it is not run in CI
 **Not enforced yet** (owner decision, 2026-12-17): branch protection on a private repository needs GitHub Pro or a paid organization. Until then, the agent merges only after every check is green. When enforcement is turned on, set in the repository settings (Settings → Rules → Rulesets, or Branches → branch protection) for `main`:
 
 1. Require a pull request before merging.
-2. Require status checks to pass, and require branches to be up to date. Add the checks `check`, `sast`, `secrets`, `dependencies` and `sbom` (they appear in the list after the workflow has run once).
+2. Require status checks to pass, and require branches to be up to date. Add the checks `check`, `pr-title`, `sast`, `secrets`, `dependencies` and `sbom` (they appear in the list after the workflow has run once).
 3. Require review from Code Owners (so `.github/CODEOWNERS` takes effect).
 4. Block force pushes and deletion of `main`.
+
+## Merging
+
+The repository allows **squash merging only** (merge commits and rebase merging are off; set 2026-12-18). The merging agent:
+
+1. Write the exact squash message to a file: the subject is the pull request title plus ` (#NN)`, then a blank line, then the body (why, wrapped at 72, `Refs: <task id>`, and `BREAKING CHANGE: <what breaks>` when the title has `!`).
+2. Run `python3 .githooks/guardrails.py commit-msg <file>` on it, and stop if it fails.
+3. Only then merge with exactly that message: `gh pr merge <NN> --squash --subject "<title> (#NN)" --body "<body>"`. Never let GitHub fill in the message: its default squash body joins the branch commit messages.
 
 **To add a new required check:** add a job to `ci.yml` with a short, stable `name:`, merge it, let it run once, then add that name to the required checks. Renaming a job renames its check, so update the rule in the same change.
 
 ## Known limits
 
+- **`pr-title` bootstrap:** the check reads `guardrails.py` from the base branch and fails closed when that copy has no `pr-title` mode. The pull request that adds the mode (PR #18) is therefore the one pull request it cannot pass; GitHub Actions is blocked by billing today anyway, and the check passes from the next pull request on, once the mode is on `main`. The merging step's local `guardrails.py commit-msg` run covers PR #18.
 - **CodeQL** needs GitHub Code Security on private repositories (an organisation on the Team or Enterprise plan). Semgrep CE is used instead (decision 2026-12-17). Move to CodeQL if the repository moves to a paid organization.
 - **Branch protection on a private repository** needs GitHub Pro, Team or Enterprise. Until it is on, a red check does not stop a manual merge; the nightly run on `main` catches anything that lands without a green run.
 - **GitHub Actions minutes:** private repositories use paid minutes. If billing fails, GitHub does not start the jobs and every check shows as failed within seconds ("recent account payments have failed").

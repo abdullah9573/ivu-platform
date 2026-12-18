@@ -2,21 +2,31 @@
 """Repository guardrails (see AGENTS.md sections 2 and 9).
 
 Settings are at the top of the file: ENGLISH_ONLY, FORBIDDEN_RANGES, LOCALE_PATH,
-COMMIT_TYPES and MAX_SUBJECT_LENGTH.
+COMMIT_TYPES, MAX_SUBJECT_LENGTH, MAX_PR_TITLE_LENGTH and
+NON_IMPERATIVE_OPENERS.
 
 Rules enforced:
   1. Everything in the repository is written in English (when ENGLISH_ONLY is
      True). Text in FORBIDDEN_RANGES is blocked everywhere except localization
      resource files, which may hold the product's translated UI strings.
   2. Secret files (.env, private keys, secrets/) are never committed.
-  3. Commit subjects follow "<type>(<module>): <description>".
+  3. Commit subjects follow "<type>(<module>)[!]: <description>": at most
+     MAX_SUBJECT_LENGTH characters, the description starting with a lowercase
+     letter and not with a non-imperative word such as "added" or "fixes".
+     A subject with "!" needs a "BREAKING CHANGE:" footer in the body.
+     Pull request titles follow the same rule, at most MAX_PR_TITLE_LENGTH
+     characters. See docs/commit-messages.md.
 
 Modes:
   claude-hook        Claude Code PreToolUse hook. Reads the tool call as JSON
                      on stdin. Exit code 2 blocks the call and sends the reason
                      to Claude.
   pre-commit         Git pre-commit hook. Checks staged file names and contents.
-  commit-msg FILE    Git commit-msg hook. Checks the commit message.
+  commit-msg FILE    Git commit-msg hook. Checks the whole commit message as
+                     written, "#" lines included: git keeps them under -m and
+                     -F, so skipping them would hide text from the check.
+  pr-title FILE      CI check of a pull request title (one line in FILE); CI
+                     runs the base branch's copy of this file.
 
 Uses only the Python standard library.
 """
@@ -46,13 +56,25 @@ FORBIDDEN_SCRIPT = re.compile(
     "[" + "".join(f"{chr(low)}-{chr(high)}" for low, high in FORBIDDEN_RANGES) + "]"
 )
 
-# Commit subjects follow "<type>(<module>): <description>" (Conventional Commits).
-# Keep in sync with AGENTS.md section 6.
+# Commit subjects follow "<type>(<module>)[!]: <description>" (Conventional Commits).
+# Keep in sync with AGENTS.md section 6 and docs/commit-messages.md.
 COMMIT_TYPES = ("feat", "fix", "docs", "refactor", "test", "chore", "ci", "build", "perf", "style", "revert")
-COMMIT_SUBJECT = re.compile(r"^(" + "|".join(COMMIT_TYPES) + r")\([a-z0-9]+(-[a-z0-9]+)*\)!?: \S")
+COMMIT_SUBJECT = re.compile(
+    r"^(" + "|".join(COMMIT_TYPES) + r")\([a-z0-9]+(-[a-z0-9]+)*\)(?P<breaking>!?): (?P<description>\S.*)$"
+)
 # Subjects git writes itself: merges, reverts, and fixups that a rebase folds away.
 GIT_MADE_SUBJECT = re.compile(r'^(Merge |Revert "|fixup! |squash! |amend! )')
-MAX_SUBJECT_LENGTH = 100
+# A pull request title becomes a commit on main as written, so only the title
+# GitHub writes for a revert pull request is exempt.
+GIT_MADE_PR_TITLE = re.compile(r'^Revert "')
+# 72 keeps the subject whole in "git log --oneline", GitHub and email patches.
+MAX_SUBJECT_LENGTH = 72
+# A squash merge appends " (#NN)" to the title; 66 leaves room for six characters.
+MAX_PR_TITLE_LENGTH = 66
+# A small deny-list, not a grammar check: the most common non-imperative openers.
+NON_IMPERATIVE_OPENERS = ("added", "adds", "fixed", "fixes", "updated", "updates")
+# A subject with "!" must explain what breaks in a footer (Conventional Commits).
+BREAKING_FOOTER = re.compile(r"^BREAKING[ -]CHANGE: \S", re.MULTILINE)
 
 # Localization resource files may contain other languages. Keep in sync with
 # AGENTS.md section 2. Only locales/ folders and translation data files; code
@@ -186,32 +208,71 @@ def pre_commit():
     return 0
 
 
-def subject_problem(subject):
-    """Why a commit subject breaks the commit convention (AGENTS.md section 6), or None."""
-    if GIT_MADE_SUBJECT.match(subject):
+def subject_problem(subject, body="", max_length=MAX_SUBJECT_LENGTH, needs_footer=True, git_made=GIT_MADE_SUBJECT):
+    """Why a commit message breaks the commit convention (AGENTS.md section 6), or None.
+
+    needs_footer is False for a pull request title: the merging agent writes the
+    BREAKING CHANGE footer into the squash commit body. git_made lists the
+    subjects git writes itself, which skip the other checks.
+    """
+    if git_made.match(subject):
         return None
-    if not COMMIT_SUBJECT.match(subject):
-        return f'"{subject}" is not "<type>(<module>): <description>", for example "feat(accounts): Suspend accounts (M1-4)"'
-    if len(subject) > MAX_SUBJECT_LENGTH:
-        return f"the subject is {len(subject)} characters; keep it to {MAX_SUBJECT_LENGTH}"
+    match = COMMIT_SUBJECT.match(subject)
+    if not match:
+        return (
+            f'"{subject}" is not "<type>(<module>)[!]: <description>", '
+            'for example "feat(accounts): suspend accounts (M1-4)"'
+        )
+    if len(subject) > max_length:
+        return f"the subject is {len(subject)} characters; keep it to {max_length}"
+    description = match.group("description")
+    if not description[0].islower() or not description[0].isascii():
+        return f'the description "{description}" must start with a lowercase letter'
+    first_word = re.split(r"[^A-Za-z]", description, maxsplit=1)[0].lower()
+    if first_word in NON_IMPERATIVE_OPENERS:
+        return f'write the description in the imperative mood ("add", not "{first_word}")'
+    if needs_footer and match.group("breaking") and not BREAKING_FOOTER.search(body):
+        return 'the subject has "!", so the body needs a "BREAKING CHANGE: <what breaks>" footer'
     return None
 
 
 def commit_msg(message_file):
+    # Nothing is skipped: no "#" lines and no "git commit -v" scissors line, since
+    # under -m and -F git keeps both, so skipping them would hide text from the check.
     with open(message_file, encoding="utf-8", errors="replace") as handle:
-        lines = [line for line in handle.read().splitlines() if not line.startswith("#")]
+        lines = handle.read().splitlines()
     hit = first_violation("\n".join(lines))
     if hit:
         print(f"Commit blocked: the commit message must be in English (line {hit[0]}: {hit[1]}).", file=sys.stderr)
         print(RULE, file=sys.stderr)
         return 1
-    subject = next((line.strip() for line in lines if line.strip()), "")
-    problem = subject_problem(subject)
-    if problem:
-        print(f"Commit blocked: {problem}.", file=sys.stderr)
-        print(f"Types: {', '.join(COMMIT_TYPES)}. See AGENTS.md section 6.", file=sys.stderr)
+    start = next((index for index, line in enumerate(lines) if line.strip()), len(lines))
+    subject = lines[start].rstrip() if start < len(lines) else ""
+    return report_subject("Commit", subject_problem(subject, "\n".join(lines[start + 1 :])))
+
+
+def pr_title(title_file):
+    with open(title_file, encoding="utf-8", errors="replace") as handle:
+        lines = handle.read().splitlines()
+    hit = first_violation("\n".join(lines))
+    if hit:
+        print(f"Pull request title blocked: it must be in English ({hit[1]}).", file=sys.stderr)
+        print(RULE, file=sys.stderr)
         return 1
-    return 0
+    if len(lines) != 1:
+        return report_subject("Pull request title", "the title must be exactly one line")
+    problem = subject_problem(
+        lines[0], max_length=MAX_PR_TITLE_LENGTH, needs_footer=False, git_made=GIT_MADE_PR_TITLE
+    )
+    return report_subject("Pull request title", problem)
+
+
+def report_subject(what, problem):
+    if not problem:
+        return 0
+    print(f"{what} blocked: {problem}.", file=sys.stderr)
+    print(f"Types: {', '.join(COMMIT_TYPES)}. See docs/commit-messages.md.", file=sys.stderr)
+    return 1
 
 
 def main(argv):
@@ -222,6 +283,8 @@ def main(argv):
         return pre_commit()
     if mode == "commit-msg" and len(argv) > 2:
         return commit_msg(argv[2])
+    if mode == "pr-title" and len(argv) > 2:
+        return pr_title(argv[2])
     print(__doc__, file=sys.stderr)
     return 64
 

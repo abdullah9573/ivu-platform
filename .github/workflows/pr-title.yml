@@ -1,0 +1,61 @@
+# Pull request title check (commit rules, docs/commit-messages.md; owner
+# decision 2026-12-18). Pull requests are squash-merged, so the title becomes
+# the commit subject on main; branch commits never reach main and are checked
+# only by the local commit-msg hook. A separate workflow so that editing the
+# title re-runs this check without re-running the whole CI. See docs/ci.md.
+name: PR title
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened]
+
+# Least privilege: read-only access.
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  pr-title:
+    name: pr-title
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # Full history, so the base branch is available as origin/<base>.
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The checker always comes from the base branch, so a pull request cannot
+      # weaken the check it is judged by. It fails closed if that copy cannot be
+      # read or has no pr-title mode; there is no fallback to the pull request's
+      # copy. The title and the base ref come in through environment variables,
+      # never the script text, so they cannot inject shell commands.
+      - name: Check the pull request title (at most 66 characters)
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          checker="$RUNNER_TEMP/guardrails.py"
+          if ! git show "origin/${BASE_REF}:.githooks/guardrails.py" > "$checker"; then
+            echo "::error::Cannot read .githooks/guardrails.py from origin/${BASE_REF}."
+            exit 1
+          fi
+          if ! grep -q 'mode == "pr-title"' "$checker"; then
+            echo "::error::guardrails.py on origin/${BASE_REF} has no pr-title mode."
+            exit 1
+          fi
+          echo "Using .githooks/guardrails.py from origin/${BASE_REF}."
+          printf '%s' "$PR_TITLE" > "$RUNNER_TEMP/title"
+          python3 "$checker" pr-title "$RUNNER_TEMP/title"

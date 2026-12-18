@@ -17,5 +17,7 @@ What every code review of this repository checks, whether a person or an AI revi
 - Rules without tests.
 - Settings not listed in `.env.example`.
 - A decision made in the change but not recorded in `docs/00-decision-log.md`.
+- A comment that no longer matches the code, a bare TODO, commented-out code, or missing TSDoc on an export.
+- A commit subject or pull request title that breaks `docs/commit-messages.md` (titles at most 66 characters), or a breaking change without `!` and a `BREAKING CHANGE:` footer.
 
 Formatting and lint style are left to the formatter and linter, not to reviewers.

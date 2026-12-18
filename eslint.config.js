@@ -5,6 +5,35 @@ import prettier from 'eslint-config-prettier';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
+// A follow-up marker in a comment must name the task that resolves it, as
+// TODO(M0-8) or FIXME(SEC-01), so no follow-up is left without an owner
+// (AGENTS.md section 6, code comments). The triple-X marker is always reported.
+const FOLLOW_UP_MARKER = /\b(TODO|FIXME|XXX)\b(\([A-Z][A-Z0-9]*-\d+[a-z]?\))?/g;
+
+/** ESLint rule `ivu/todo-needs-task`: reports follow-up markers without a task id. */
+const todoNeedsTask = {
+  meta: {
+    type: 'suggestion',
+    docs: { description: 'Require a task id on every follow-up marker in a comment.' },
+    schema: [],
+    messages: {
+      bare: 'Write "{{marker}}" as TODO(<task-id>): ... or FIXME(<task-id>): ..., with a task id such as M0-8 (AGENTS.md section 6).',
+    },
+  },
+  create(context) {
+    return {
+      Program() {
+        for (const comment of context.sourceCode.getAllComments()) {
+          for (const match of comment.value.matchAll(FOLLOW_UP_MARKER)) {
+            if (match[1] !== 'XXX' && match[2]) continue;
+            context.report({ loc: comment.loc, messageId: 'bare', data: { marker: match[1] } });
+          }
+        }
+      },
+    };
+  },
+};
+
 export default tseslint.config(
   {
     ignores: ['**/dist/**', '**/coverage/**', '**/.turbo/**', '**/node_modules/**'],
@@ -15,6 +44,11 @@ export default tseslint.config(
     languageOptions: {
       globals: { ...globals.node },
     },
+  },
+  {
+    files: ['**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}'],
+    plugins: { ivu: { rules: { 'todo-needs-task': todoNeedsTask } } },
+    rules: { 'ivu/todo-needs-task': 'error' },
   },
   {
     // Module boundaries (AGENTS.md, architecture section 4.1, ADR-009): a
