@@ -6,7 +6,7 @@ Shared context and rules for every AI coding agent and every person working in t
 
 **Phase: Phase 0, Foundation** (repository, CI/CD with security gates, AWS accounts, identity, authorization, tenant isolation, audit log, core data model). See `docs/architecture/01-tech-stack-and-architecture.md` section 10.
 
-**Step now: build Milestone 0 (Foundation), approved task list in `docs/milestones/m0-foundation.md`. Local only (no AWS yet). Start with wave 1.**
+**Step now: build Milestone 0 (Foundation), approved task list in `docs/milestones/m0-foundation.md`. Local only (no AWS yet). Done: tasks 1-7 and 11. Next: tasks 8, 9, 10, 12, 13 and 14.**
 
 Before each milestone, its task list goes to the user for approval in `docs/milestones/`. Until it is approved, agents must NOT write that milestone's code, add its dependencies, or change infrastructure for it.
 
@@ -71,6 +71,7 @@ Stack rule: follow the choice most teams make, unless it has a specific problem 
 - **Naming:** branches `<type>/<module>/<task>`; commit subjects and pull request titles `<type>(<module>): <description>`, up to 100 characters, the title ending with the task. Types: feat, fix, docs, refactor, test, chore, ci, build, perf, style, revert.
 - **Review and merge:** run both reviewer agents (`domain-reviewer`, `security-reviewer`) before each pull request and fix every finding. The agent merges its own pull request once both reviewers report no open findings and CI passes.
 - Destructive or irreversible actions need the user's confirmation first.
+- **Standing authority (owner, 2026-12-18):** the lead agent finishes Milestone 0, then plans Milestone 1 without waiting for the owner: it decides with its own recommendation, logs each such decision as "Taken under standing authority" for later review, and merges a task once both reviewers have no open findings and CI (local CI while Actions is blocked) is green. It still stops for: the owner's approval of each milestone task list (section 1 phase gate; the Milestone 1 list goes to the owner before any Milestone 1 code), billing and the paid GitHub plan, cloud accounts (AWS tasks), legal or accreditation questions, spending money, and anything destructive or irreversible. Standing authority never covers changes to `.claude/` settings, hooks, agents or skills, `.githooks/`, CI security gates, Dependabot or supply-chain settings, or the reviewer agents: each needs the owner's explicit approval.
 
 ## 7. Context management
 

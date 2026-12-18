@@ -1,6 +1,27 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
   "permissions": {
+    "allow": [
+      "Bash(git status)",
+      "Bash(git status --short)",
+      "Bash(git branch --show-current)",
+      "Bash(git worktree list)",
+      "Bash(pnpm install --frozen-lockfile)",
+      "Bash(pnpm format:check)",
+      "Bash(pnpm lint)",
+      "Bash(pnpm lint:scripts)",
+      "Bash(pnpm check-types)",
+      "Bash(pnpm test)",
+      "Bash(pnpm test:unit)",
+      "Bash(pnpm test:integration)",
+      "Bash(pnpm test:scripts)",
+      "Bash(pnpm build)",
+      "Bash(node scripts/ci/verify-supply-chain.js)",
+      "Bash(docker ps)",
+      "Bash(gh pr view *)",
+      "Bash(gh pr list *)",
+      "Bash(gh pr checks *)"
+    ],
     "deny": [
       "Read(**/.env)",
       "Read(**/.env.local)",
@@ -66,7 +87,9 @@
       "Edit(/.claude/skills/**)",
       "Edit(/.claude/hooks/**)",
       "Edit(/.claude/agents/**)",
-      "Edit(/.githooks/**)"
+      "Edit(/.githooks/**)",
+      "Edit(/.git/**)",
+      "Write(/.git/**)"
     ]
   },
   "hooks": {
