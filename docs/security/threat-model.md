@@ -199,7 +199,7 @@ Notes:
 | API-5 | I | Error responses or logs reveal SQL errors, constraint names, stack traces or personal data. | M | M | Standard error shape (M0-14); pino secret redaction (M0-6, NFR-10). | Map database errors to generic codes; a test that a 500 carries only a correlation ID. | M0-6, M0-14 |
 | API-6 | R, T | Client-supplied correlation ID with line breaks or huge values pollutes logs or links unrelated events. | M | M | The server always generates and stores its own correlation ID; a client value is kept only as a separate field and only if it matches a strict pattern (M0-6). | None once built. | M0-6 |
 | API-7 | D | One tenant floods requests, runs expensive lists or `ListObjects` calls, or fills the job queue, and slows the rest (TEN-08). | M | M | Rate limits per tenant and per principal; keyset pagination with a maximum page size (M0-14, 02 D19); `statement_timeout`; BullMQ tenant fairness (M0-10); `ListObjects` result and time caps (M0-13). | Edge rate limits (WAF, SEC-06). | M0-10, M0-13, M0-14; task 16 (M1) |
-| API-8 | S | Cross-site requests once browser portals call the API. | L | M | Bearer tokens with PKCE, not cookies (SRS §19). | Exact CORS allowlist; CSRF tokens if a cookie-based layer is added in Next.js. | First portals (M1) |
+| API-8 | S | Cross-site requests once browser portals call the API. | L | M | Bearer tokens with PKCE, not cookies (SRS §19). | Direct CORS with an exact per-environment origin list, bearer only, no credentials, fixed allowed and exposed headers, `Vary: Origin` (decision log 2026-12-19); not built yet. CSRF tokens if a cookie-based layer is ever added in Next.js. | M0-14 |
 
 ### 4.3 OpenFGA (FGA)
 

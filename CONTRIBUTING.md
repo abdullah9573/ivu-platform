@@ -48,7 +48,7 @@ Built by the frontend developer in parallel with Milestone 0. The owner's design
   - TanStack Query for API calls.
   - TanStack Table for normal tables; AG Grid Community for heavy grids.
   - Zod schemas from `packages/contracts`.
-  - Vitest for unit tests; Playwright with axe for end-to-end and accessibility tests (WCAG 2.2 AA).
+  - Vitest with jsdom, Testing Library (`@testing-library/react`, `user-event`, `jest-dom`), `@vitejs/plugin-react` and `axe-core` for unit and component tests (decision log 2026-12-19); Playwright with axe for end-to-end and accessibility tests (WCAG 2.2 AA).
 - **Folders (ADR-009):** the app lives in `apps/web`. It may import `packages/*`, never `apps/api`. Until an ESLint boundary element for `apps/web` exists, "never `apps/api`" is a review rule; add that element with the app skeleton. Shared API schemas go in `packages/contracts/<module>/`; that package does not exist yet and is created on first use. The backend (the API) owns the contracts; the frontend developer proposes a new or changed contract in a pull request (decision log, 2026-12-18, `GET /v1/me` row).
 - **Next.js is a thin layer** (architecture section 12, items 12 and 16):
   - No business rules or permission decisions in Next.js. Every authorization decision is made in the NestJS API; a check in Next.js is only an extra layer. The UI shows or hides pages only from `GET /v1/me` (task 14: the caller's permission codes and object scopes per tenant), never from role names.
@@ -69,7 +69,7 @@ Built by the frontend developer in parallel with Milestone 0. The owner's design
     - Keycloak: `http://localhost:8180`, realm `ivu`
     - Web app: `http://localhost:3100` (`IVU_WEB_BASE_URL`, written `<web>` below)
   - The API accepts `Authorization: Bearer <access token>` issued by Keycloak for the audience `ivu-api`. Access tokens last 5 minutes and carry identity only: no roles.
-  - The browser-to-API path is still open: a CORS allowlist for the web origin, or a Next.js proxy. The API has no CORS today. The choice follows the owner's login design and is recorded in the decision log when the web app's sign-in is built.
+  - The browser calls the API directly with CORS (owner decision, 2026-12-19; full rule in the decision log): an exact per-environment origin list, bearer tokens only (no cookies or credentials), allowed headers `Authorization`, `Content-Type`, `Idempotency-Key` and `x-request-id`. The API adds CORS in M0 task 14. Until then, use mocks; never work around missing CORS with a Next.js rewrite or a dev proxy to the API.
 - **Keycloak realm today** (`docker/keycloak/realm-ivu.json`):
   - Clients `ivu-staff` and `ivu-applicant`: public clients, authorization code flow with PKCE (S256); implicit flow and direct (password) grants are off.
   - Exact redirect URIs `<web>/staff/auth/callback` and `<web>/applicant/auth/callback`; web origin `<web>`; post-logout redirect URIs `<web>/staff/auth/signed-out` and `<web>/applicant/auth/signed-out`.
