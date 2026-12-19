@@ -34,6 +34,89 @@ const todoNeedsTask = {
   },
 };
 
+// Tenant context (database design D21, threat model PG-3): only
+// platform/db/context/transaction-context.ts may set or reset an `app.*`
+// setting, build `SET LOCAL` / `SET SESSION` or call `set_config`;
+// everything else uses withTransactionContext(). Tests are exempt so they
+// can feed the helper hostile input. This lint is a hint, not a wall: code
+// can still assemble the text in ways it cannot see, so the task 8 policies
+// must fail closed when a setting is unset or empty.
+const TENANT_CONTEXT_SELECTORS = [
+  {
+    selector:
+      'Literal[value=/\\b(?:set|reset)\\b[\\s\\S]*\\bapp\\.|set_config|\\bset\\s+(?:local|session)\\b/i]',
+    message: 'Set the tenant context only through withTransactionContext() in platform/db (D21).',
+  },
+  {
+    selector:
+      'TemplateElement[value.raw=/\\b(?:set|reset)\\b[\\s\\S]*\\bapp\\.|set_config|\\bset\\s+(?:local|session)\\b/i]',
+    message: 'Set the tenant context only through withTransactionContext() in platform/db (D21).',
+  },
+  {
+    // Dynamic imports would slip past the import boundaries below and
+    // the global-scope rule (PR #17 security review).
+    selector: 'ImportExpression[source.value=/(?:^|\\/)global-scope(?:\\.js)?$/]',
+    message:
+      'No dynamic import of global-scope.js: only platform/authz mints all-tenant scope (D3).',
+  },
+  {
+    // A computed module path (a template, a variable, any expression)
+    // hides what it loads from every import rule (global-scope,
+    // testing/, the audit fakes), so dynamic imports take a plain
+    // string only (reviews R4-SN1, R5-N3, R5-S1).
+    selector: "ImportExpression:not([source.type='Literal'])",
+    message: 'Dynamic imports take a plain string path, so the import rules can check them.',
+  },
+  {
+    // The local audit fakes: no dynamic import either (review R3-7).
+    selector: 'ImportExpression[source.value=/(?:^|\\/)(?:audit\\/)?development\\//]',
+    message:
+      'No dynamic import of platform/audit/development: the fakes run only in the development worker.',
+  },
+  {
+    selector: 'ImportExpression[source.value=/(?:^|\\/)testing\\//]',
+    message: 'No dynamic import of a testing/ helper: test helpers are for tests only.',
+  },
+  {
+    // `SET ${x}app.tenant_ids`: the keyword and the setting in different parts.
+    selector:
+      'TemplateLiteral:has(TemplateElement[value.raw=/\\b(?:set|reset)\\b/i]):has(TemplateElement[value.raw=/^\\s*app\\./i])',
+    message: 'Set the tenant context only through withTransactionContext() in platform/db (D21).',
+  },
+];
+
+// Authorization (Milestone 0 task 13; threat model FGA-1, FGA-4, VK-3):
+// only platform/authz/openfga/ talks to OpenFGA (the pinned model, the
+// server-built query context, the per-process key), and only
+// platform/cache/cache-keys.ts builds cache keys (every key carries the
+// verified principal; the cache methods take only its branded CacheKey).
+// Tests and testing/ helpers are exempt.
+const AUTHZ_SELECTORS = [
+  {
+    selector: "ImportDeclaration[importKind!='type'][source.value=/^@openfga\\/sdk(?:\\/|$)/]",
+    message: 'Only platform/authz/openfga talks to OpenFGA (FGA-1, FGA-4); use the policy guard.',
+  },
+  {
+    selector: 'ImportExpression[source.value=/^@openfga\\/sdk(?:\\/|$)/]',
+    message: 'Only platform/authz/openfga talks to OpenFGA (FGA-1, FGA-4); use the policy guard.',
+  },
+  {
+    selector: 'Literal[value=/^ivu:/]',
+    message: 'Build cache keys only with platform/cache/cache-keys.ts (VK-3); no raw keys.',
+  },
+  {
+    selector: 'TemplateLiteral > TemplateElement:first-child[value.raw=/^ivu:/]',
+    message: 'Build cache keys only with platform/cache/cache-keys.ts (VK-3); no raw keys.',
+  },
+];
+
+/** Files allowed to break one of the AUTHZ_SELECTORS rules, each for its own reason. */
+const AUTHZ_EXEMPT_FILES = [
+  'apps/api/src/platform/authz/openfga/openfga-clients.ts',
+  'apps/api/src/platform/cache/cache-keys.ts',
+  'apps/api/src/**/testing/**',
+];
+
 export default tseslint.config(
   {
     ignores: ['**/dist/**', '**/coverage/**', '**/.turbo/**', '**/node_modules/**'],
@@ -265,66 +348,25 @@ export default tseslint.config(
     },
   },
   {
-    // Tenant context (database design D21, threat model PG-3): only
-    // platform/db/context/transaction-context.ts may set or reset an `app.*`
-    // setting, build `SET LOCAL` / `SET SESSION` or call `set_config`;
-    // everything else uses withTransactionContext(). Tests are exempt so
-    // they can feed the helper hostile input. This lint is a hint, not a
-    // wall: code can still assemble the text in ways it cannot see, so the
-    // task 8 policies must fail closed when a setting is unset or empty.
+    // TENANT_CONTEXT_SELECTORS and AUTHZ_SELECTORS (above) everywhere but
+    // the transaction-context helper and tests. One block, because a later
+    // no-restricted-syntax setting replaces an earlier one.
     files: ['apps/api/src/**/*.ts'],
     ignores: [
       'apps/api/src/platform/db/context/transaction-context.ts',
       'apps/api/src/**/*.spec.ts',
+      ...AUTHZ_EXEMPT_FILES,
     ],
     rules: {
-      'no-restricted-syntax': [
-        'error',
-        {
-          selector:
-            'Literal[value=/\\b(?:set|reset)\\b[\\s\\S]*\\bapp\\.|set_config|\\bset\\s+(?:local|session)\\b/i]',
-          message:
-            'Set the tenant context only through withTransactionContext() in platform/db (D21).',
-        },
-        {
-          selector:
-            'TemplateElement[value.raw=/\\b(?:set|reset)\\b[\\s\\S]*\\bapp\\.|set_config|\\bset\\s+(?:local|session)\\b/i]',
-          message:
-            'Set the tenant context only through withTransactionContext() in platform/db (D21).',
-        },
-        {
-          // Dynamic imports would slip past the import boundaries below and
-          // the global-scope rule (PR #17 security review).
-          selector: 'ImportExpression[source.value=/(?:^|\\/)global-scope(?:\\.js)?$/]',
-          message:
-            'No dynamic import of global-scope.js: only platform/authz mints all-tenant scope (D3).',
-        },
-        {
-          // A computed module path (a template, a variable, any expression)
-          // hides what it loads from every import rule (global-scope,
-          // testing/, the audit fakes), so dynamic imports take a plain
-          // string only (reviews R4-SN1, R5-N3, R5-S1).
-          selector: "ImportExpression:not([source.type='Literal'])",
-          message: 'Dynamic imports take a plain string path, so the import rules can check them.',
-        },
-        {
-          // The local audit fakes: no dynamic import either (review R3-7).
-          selector: 'ImportExpression[source.value=/(?:^|\\/)(?:audit\\/)?development\\//]',
-          message:
-            'No dynamic import of platform/audit/development: the fakes run only in the development worker.',
-        },
-        {
-          selector: 'ImportExpression[source.value=/(?:^|\\/)testing\\//]',
-          message: 'No dynamic import of a testing/ helper: test helpers are for tests only.',
-        },
-        {
-          // `SET ${x}app.tenant_ids`: the keyword and the setting in different parts.
-          selector:
-            'TemplateLiteral:has(TemplateElement[value.raw=/\\b(?:set|reset)\\b/i]):has(TemplateElement[value.raw=/^\\s*app\\./i])',
-          message:
-            'Set the tenant context only through withTransactionContext() in platform/db (D21).',
-        },
-      ],
+      'no-restricted-syntax': ['error', ...TENANT_CONTEXT_SELECTORS, ...AUTHZ_SELECTORS],
+    },
+  },
+  {
+    // The authorization-exempt files keep the tenant-context rules.
+    files: AUTHZ_EXEMPT_FILES,
+    ignores: ['apps/api/src/**/*.spec.ts'],
+    rules: {
+      'no-restricted-syntax': ['error', ...TENANT_CONTEXT_SELECTORS],
     },
   },
   prettier,

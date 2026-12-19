@@ -33,6 +33,7 @@ describe('buildTransactionContextSql (D21, threat model PG-3, TEN-01)', () => {
     expect(buildTransactionContextSql(context({ tenantIds: [TENANT_A, TENANT_B] }))).toBe(
       `SET LOCAL app.tenant_ids = '{${TENANT_A},${TENANT_B}}'; ` +
         `SET LOCAL app.person_id = '${PERSON}'; ` +
+        `SET LOCAL app.service_principal_id = ''; ` +
         `SET LOCAL app.scope_all = 'off'`,
     );
   });
@@ -41,8 +42,24 @@ describe('buildTransactionContextSql (D21, threat model PG-3, TEN-01)', () => {
     expect(
       buildTransactionContextSql(context({ tenantIds: [], personId: null, scopeAll: true })),
     ).toBe(
-      "SET LOCAL app.tenant_ids = '{}'; SET LOCAL app.person_id = ''; SET LOCAL app.scope_all = 'on'",
+      "SET LOCAL app.tenant_ids = '{}'; SET LOCAL app.person_id = ''; " +
+        "SET LOCAL app.service_principal_id = ''; SET LOCAL app.scope_all = 'on'",
     );
+  });
+
+  it('binds a service principal instead of a person, never both (task 13)', () => {
+    const service = '01900000-0000-7000-8000-0000000000f1';
+    expect(
+      buildTransactionContextSql(
+        context({ tenantIds: [TENANT_A], personId: null, servicePrincipalId: service }),
+      ),
+    ).toContain(`SET LOCAL app.service_principal_id = '${service}'; `);
+    expect(() => buildTransactionContextSql(context({ servicePrincipalId: service }))).toThrow(
+      'personId and servicePrincipalId are exclusive',
+    );
+    expect(() =>
+      buildTransactionContextSql(context({ personId: null, servicePrincipalId: "x'--" })),
+    ).toThrow(TransactionContextError);
   });
 
   it.each([
@@ -189,6 +206,7 @@ describe('withTransactionContext role rules (D3, review N1)', () => {
   function authorization() {
     const decision = authorizeGlobalScope({
       routeRequiresGlobalScope: true,
+      permission: 'sis.record.manage',
       now: DECIDED,
       grants: [
         {
@@ -200,7 +218,12 @@ describe('withTransactionContext role rules (D3, review N1)', () => {
           revokedAt: null,
           validFrom: new Date('2026-01-01T00:00:00Z'),
           validTo: null,
-          role: { code: 'registrar', inheritsDown: true, allowsGlobalScope: true },
+          role: {
+            code: 'registrar',
+            inheritsDown: true,
+            allowsGlobalScope: true,
+            permissions: ['sis.record.manage'],
+          },
         },
       ],
     });

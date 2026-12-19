@@ -9,6 +9,12 @@ export {
   exitOnConfigError,
   ConfigError,
   apiDatabaseSettings,
+  apiAuthzSettings,
+  apiCacheSettings,
+  parseAuthzDeployConfig,
+  parseAuthzSyncConfig,
+  removeAuthzForeignKeys,
+  removeWorkerForeignKeys,
   parseIdentityJobConfig,
 } from './config/config.js';
 export type {
@@ -83,6 +89,7 @@ export type {
   OffboardingJobRequest,
 } from './auth/identity-jobs/identity-job-scheduler.js';
 export * from './authz/index.js';
+export * from './cache/index.js';
 export * from './key-store/index.js';
 export type {
   AccountStatus,

@@ -7,7 +7,10 @@ import { AuditVerifier } from '../audit/sealing/verifier.js';
 import type { AuditSignatureVerifier, AuditSigner } from '../audit/signing/audit-signer.js';
 import { purgeExpiredIdempotencyKeys } from '../idempotency/retention.js';
 import { MaintenanceScheduler, type ScheduledTask } from '../jobs/maintenance-scheduler.js';
+import type { DomainEventConsumer } from '../jobs/domain-event-consumer.js';
 import type { TenantJobQueue } from '../jobs/tenant-job-queue.js';
+import type { TenantJobWorker } from '../jobs/tenant-job-worker.js';
+import type { AuthzTupleSync } from '../authz/sync/authz-tuple-sync.js';
 import {
   alertOnChildPartitionGrants,
   alertOnPartitionShortfall,
@@ -31,6 +34,12 @@ import { OutboxRelay } from '../outbox/relay/outbox-relay.js';
 //   long-transaction-check   app_worker        every minute (PG-11)
 //   idempotency-purge        app_worker        every 15 min (OBX-6)
 //   fairness-reconcile       Valkey only       every 5 min  (R2-D1; only with tenant queues)
+//   authz-drift-check        app_worker        hourly       (D16; with the OpenFGA sync)
+//   dead-letter-check        SQS only          every 5 min  (R2-D2; with the event consumer)
+//
+// With the event consumer (task 13) the runtime also polls the domain-events
+// queue in its own loop and runs the tenant job workers (the OpenFGA tuple
+// sync is the first handler).
 //
 // The audit tasks run only when a signer and an anchor are given: in
 // development the worker module passes the local fake signer and the
@@ -47,6 +56,8 @@ export interface WorkerSchedule {
   readonly partitionsAheadCheckMs: number;
   readonly longTransactionCheckMs: number;
   readonly idempotencyPurgeMs: number;
+  readonly authzDriftCheckMs: number;
+  readonly deadLetterCheckMs: number;
 }
 
 export const DEFAULT_WORKER_SCHEDULE: WorkerSchedule = {
@@ -58,6 +69,8 @@ export const DEFAULT_WORKER_SCHEDULE: WorkerSchedule = {
   partitionsAheadCheckMs: 3_600_000,
   longTransactionCheckMs: 60_000,
   idempotencyPurgeMs: 900_000,
+  authzDriftCheckMs: 3_600_000,
+  deadLetterCheckMs: 300_000,
 };
 
 /** Audit sealing inputs; all four come together or not at all. */
@@ -87,6 +100,18 @@ export interface WorkerRuntimeDependencies {
   readonly tenantQueues?: readonly TenantJobQueue[];
   /** Injected clock for the monitors. */
   readonly now?: () => Date;
+  /** The OpenFGA tuple sync: its hourly drift check is scheduled (D16, task 13). */
+  readonly authzSync?: AuthzTupleSync;
+  /** Domain events: the consumer loop, the tenant job workers and the dead-letter check. */
+  readonly events?: WorkerEventDependencies;
+}
+
+/** The event side of the worker (task 13). */
+export interface WorkerEventDependencies {
+  readonly consumer: Pick<DomainEventConsumer, 'pollOnce'>;
+  readonly workers: readonly Pick<TenantJobWorker, 'run' | 'close'>[];
+  /** Raises `events-dead-lettered` when the dead-letter queue holds messages. */
+  readonly checkDeadLetters: () => Promise<void>;
 }
 
 /** The relay cursor name of the SNS relay of core.outbox. */
@@ -160,8 +185,8 @@ export function buildWorkerTasks(deps: WorkerRuntimeDependencies): ScheduledTask
       },
     },
   ];
-  // TODO(M0-13): every tenant job queue is passed here once the first one
-  // exists, so its fairness counters are reconciled (R2-D1, R3-4).
+  // Every tenant job queue (the OpenFGA sync queue since task 13) is passed
+  // in tenantQueues, so its fairness counters are reconciled (R2-D1, R3-4).
   if (deps.tenantQueues !== undefined && deps.tenantQueues.length > 0) {
     const queues = deps.tenantQueues;
     tasks.push({
@@ -169,6 +194,27 @@ export function buildWorkerTasks(deps: WorkerRuntimeDependencies): ScheduledTask
       everyMs: 300_000,
       run: async () => {
         for (const queue of queues) await queue.reconcile(alert);
+      },
+    });
+  }
+  if (deps.authzSync !== undefined) {
+    const sync = deps.authzSync;
+    tasks.push({
+      name: 'authz-drift-check',
+      everyMs: schedule.authzDriftCheckMs,
+      run: async () => {
+        // Records its own run and alerts on drift or failure (D16).
+        await sync.checkDrift();
+      },
+    });
+  }
+  if (deps.events !== undefined) {
+    const events = deps.events;
+    tasks.push({
+      name: 'dead-letter-check',
+      everyMs: schedule.deadLetterCheckMs,
+      run: async () => {
+        await events.checkDeadLetters();
       },
     });
   }
@@ -212,24 +258,81 @@ export function buildWorkerTasks(deps: WorkerRuntimeDependencies): ScheduledTask
   return tasks;
 }
 
-/** The worker's scheduled work, started and stopped as one unit. */
+/** Pause of the event loop after an unexpected error. */
+const EVENT_LOOP_ERROR_PAUSE_MS = 5_000;
+
+/** The worker's scheduled work and event loop, started and stopped as one unit. */
 export class WorkerRuntime {
   readonly scheduler: MaintenanceScheduler;
   readonly tasks: readonly ScheduledTask[];
+  private readonly alert: AlertSink;
+  private running = false;
+  private eventLoop: Promise<void> | undefined;
+  private wake: (() => void) | undefined;
 
-  constructor(deps: WorkerRuntimeDependencies) {
+  constructor(private readonly deps: WorkerRuntimeDependencies) {
     this.tasks = buildWorkerTasks(deps);
+    this.alert = deps.alert ?? loggingAlertSink();
     this.scheduler = new MaintenanceScheduler(deps.connection, this.tasks, {
       ...(deps.queueName === undefined ? {} : { queueName: deps.queueName }),
-      alert: deps.alert ?? loggingAlertSink(),
+      alert: this.alert,
     });
   }
 
   async start(): Promise<void> {
     await this.scheduler.start();
+    const events = this.deps.events;
+    if (events === undefined) return;
+    this.running = true;
+    for (const worker of events.workers) {
+      void worker.run().catch((error: unknown) => {
+        this.alert({
+          source: 'jobs',
+          code: 'job-worker-stopped',
+          message: `a tenant job worker stopped (${error instanceof Error ? error.name : 'unknown error'})`,
+        });
+      });
+    }
+    this.eventLoop = this.pollEvents(events);
+  }
+
+  /**
+   * Polls the domain-events queue until close(). The consumer long-polls
+   * and pauses itself when the queue backend fails; an unexpected error is
+   * alerted and the loop waits before the next poll.
+   */
+  private async pollEvents(events: WorkerEventDependencies): Promise<void> {
+    while (this.running) {
+      let pauseMs = 0;
+      try {
+        const result = await events.consumer.pollOnce();
+        if (result.paused) pauseMs = 1_000;
+      } catch (error) {
+        this.alert({
+          source: 'events',
+          code: 'event-poll-failed',
+          message: `polling domain events failed (${error instanceof Error ? error.name : 'unknown error'})`,
+        });
+        pauseMs = EVENT_LOOP_ERROR_PAUSE_MS;
+      }
+      if (pauseMs > 0 && this.running) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, pauseMs);
+          this.wake = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+        });
+        this.wake = undefined;
+      }
+    }
   }
 
   async close(): Promise<void> {
+    this.running = false;
+    this.wake?.();
+    await this.eventLoop;
+    await Promise.all((this.deps.events?.workers ?? []).map((worker) => worker.close()));
     await this.scheduler.close();
   }
 }

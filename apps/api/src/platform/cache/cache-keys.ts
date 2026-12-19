@@ -1,0 +1,44 @@
+import { createHash } from 'node:crypto';
+import type { PersonPrincipal } from '../auth/principal.js';
+
+// The one cache-key helper (threat model VK-3; architecture 01 section 7;
+// Milestone 0 task 13). A cache key without a principal or tenant part
+// would hand one tenant's data to another, so every key is built here from
+// the verified caller, never from request input, and a raw key string
+// cannot reach the cache: CacheStore methods take only the branded CacheKey
+// type that this file creates, and ESLint bans literals starting with
+// `ivu:` everywhere else.
+//
+// Keys live under `ivu:api:`, the only prefix the API's Valkey ACL user
+// may touch (docker/valkey/start.sh, threat model VK-1).
+
+declare const cacheKeyBrand: unique symbol;
+
+/** A cache key built by this helper. Not constructible elsewhere without a cast. */
+export type CacheKey = string & { readonly [cacheKeyBrand]: true };
+
+/** The prefix of every API cache key (the Valkey ACL key pattern). */
+export const API_CACHE_PREFIX = 'ivu:api:';
+
+/** What a key is for; one entry per cached thing, versioned. */
+export type CachePurpose = 'authz-context-v2';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Thrown when a key part is not what the helper expects. */
+export class CacheKeyError extends Error {
+  override readonly name = 'CacheKeyError';
+}
+
+/**
+ * The key of a person's cached auth context: the person and a hash of the
+ * session ID, so each session has its own entry and the raw session ID
+ * never appears in a key listing.
+ */
+export function principalCacheKey(principal: PersonPrincipal, purpose: CachePurpose): CacheKey {
+  if (!UUID.test(principal.personId)) {
+    throw new CacheKeyError('the principal has no valid person id');
+  }
+  const session = createHash('sha256').update(principal.sessionId, 'utf8').digest('base64url');
+  return `${API_CACHE_PREFIX}${purpose}:person:${principal.personId}:session:${session}` as CacheKey;
+}

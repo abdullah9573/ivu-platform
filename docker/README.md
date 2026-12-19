@@ -27,7 +27,7 @@ Every port is published on `127.0.0.1` only. Inside the Compose network, service
 | `valkey` | `valkey/valkey:9.1.5-trixie` | `127.0.0.1:6379` | Cache and BullMQ queues (ElastiCache for Valkey in AWS). Per-service ACL users, default user off (see "Valkey" below); `noeviction`; append-only file on |
 | `keycloak` | `quay.io/keycloak/keycloak:26.8.3` | `http://localhost:8180` | Identity (OIDC). Realm `ivu` imported from `keycloak/realm-ivu.json`; admin console at `/admin` with `KEYCLOAK_ADMIN_*` |
 | `openfga-migrate` | `openfga/openfga:v1.23.1` | — | One-shot: creates or upgrades OpenFGA's tables in the `openfga` database, then exits |
-| `openfga` | `openfga/openfga:v1.23.1` | HTTP `127.0.0.1:8090`, gRPC `127.0.0.1:8091` | Authorization. Every call needs `Authorization: Bearer $OPENFGA_PRESHARED_KEY`; playground off |
+| `openfga` | `openfga/openfga:v1.23.1` | HTTP `127.0.0.1:8090`, gRPC `127.0.0.1:8091` | Authorization. Every call needs `Authorization: Bearer <key>` with one of `$OPENFGA_API_KEY` (API), `$OPENFGA_SYNC_KEY` (tuple sync worker) or `$OPENFGA_DEPLOY_KEY` (model deployment); deploy the model with `pnpm --filter @ivu/api authz:deploy-model --create-store`; playground off |
 | `aws-emulator` | `floci/floci:2.7.0-compat` | `http://localhost:4566` | Emulated S3, SNS and SQS (see "AWS emulator" below) |
 
 All images are pinned by tag and `@sha256:` digest. To update one, change both in the service's `compose.yaml` (or `postgres/Dockerfile`) and run `pnpm dev:up`.

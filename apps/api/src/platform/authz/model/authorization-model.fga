@@ -1,0 +1,89 @@
+model
+  schema 1.1
+
+# IVU authorization model (Milestone 0 task 13; SEC-02, FMS-09, TEN-05;
+# database design D16; data model 4.3; threat model FGA-2, FGA-4).
+#
+# OpenFGA is a projection of core (ADR-004): every tuple is generated from
+# core.role_grants, core.role_permissions, core.memberships and
+# core.tenant_closure by platform/authz/tuples, and the hourly drift check
+# deletes every other tuple. A change to this file needs the matching
+# change to authorization-model.json (its reviewed file snapshot, checked by
+# the model-diff test model.spec.ts).
+#
+# Who writes which condition parameter (FGA-4): the tuple persists
+# valid_from, valid_until, grant_id and role_permissions; the server sets
+# current_time, permission and live_grant_ids on every query from its own
+# clock, the route's declared permission and the caller's server-loaded
+# context. Persisted values win over request values, so a caller can never
+# widen a grant through the query context.
+
+# A person (core.persons id). Tokens carry identity only.
+type person
+
+# One approved, unrevoked standard or delegation grant (core.role_grants).
+type grant
+  relations
+    define holder: [person with grant_active]
+
+# One approved break-glass grant. Its own type, so it can be bound only
+# through acts_here: it never reaches below its tenant (02 D3 rule 3).
+type break_glass_grant
+  relations
+    define holder: [person with break_glass_active]
+
+# A tenant (core.tenants). parent mirrors core.tenant_closure depth 1.
+type tenant
+  relations
+    define parent: [tenant]
+    # Grants of roles that do not inherit down, and break-glass grants.
+    define acts_here: [grant#holder with role_permits, break_glass_grant#holder with role_permits]
+    # Grants of roles that inherit down (roles.inherits_down), from this
+    # tenant and every ancestor.
+    define acts_down: [grant#holder with role_permits] or acts_down from parent
+    define acts: acts_here or acts_down
+
+# Object scopes (roles.object_scope_type, D16). Each object belongs to one
+# tenant: platform/authz/tuples will generate that `tenant` tuple from facts
+# the owning module exposes, checked against core, when the module exists.
+# Until then the sync writes none and the drift check deletes any it finds.
+type course_offering
+  relations
+    define tenant: [tenant]
+    define acts_on_object: [grant#holder with role_permits]
+    define acts: acts_on_object or acts from tenant
+
+type section
+  relations
+    define tenant: [tenant]
+    define acts_on_object: [grant#holder with role_permits]
+    define acts: acts_on_object or acts from tenant
+
+type assessment_delivery
+  relations
+    define tenant: [tenant]
+    define acts_on_object: [grant#holder with role_permits]
+    define acts: acts_on_object or acts from tenant
+
+type exam_sitting
+  relations
+    define tenant: [tenant]
+    define acts_on_object: [grant#holder with role_permits]
+    define acts: acts_on_object or acts from tenant
+
+# RBAC: the permission the route declares is one of the role's permissions.
+condition role_permits(permission: string, role_permissions: list<string>) {
+  permission in role_permissions
+}
+
+# Time-bound grants and delegations (FMS-09): inside the validity window,
+# and still in the caller's live grants loaded from the database (so a
+# revoked grant stops even before its tuple is deleted, TEN-04).
+condition grant_active(current_time: timestamp, valid_from: timestamp, valid_until: timestamp, grant_id: string, live_grant_ids: list<string>) {
+  current_time >= valid_from && current_time < valid_until && grant_id in live_grant_ids
+}
+
+# Break-glass (TEN-05): the same, and the window can never exceed 24 hours.
+condition break_glass_active(current_time: timestamp, valid_from: timestamp, valid_until: timestamp, grant_id: string, live_grant_ids: list<string>) {
+  current_time >= valid_from && current_time < valid_until && valid_until - valid_from <= duration("24h") && grant_id in live_grant_ids
+}

@@ -79,10 +79,15 @@ describe('plain audit details (D12, threat model AUD-5)', () => {
     expect(message).toBe('audit.details_key_not_registered');
   });
 
-  it('registers only the tenant-tree actions so far, each with its migration row', () => {
+  it('registers only the tenant-tree and policy-guard actions so far, each with its migration row', () => {
     expect(
       AUDIT_DETAIL_SCHEMAS.map((schema) => `${schema.action}@${schema.schemaVersion}`),
-    ).toEqual(['core.tenant.created@1', 'core.tenant.reparented@1']);
+    ).toEqual([
+      'core.tenant.created@1',
+      'core.tenant.reparented@1',
+      'core.authz.denied@1',
+      'core.global_scope.used@1',
+    ]);
   });
 
   it.each(AUDIT_DETAIL_SCHEMAS.map((schema) => [schema.action, schema] as const))(

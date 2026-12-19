@@ -8,6 +8,12 @@ import {
   parseMigratorConfig,
   parseWorkerConfig,
   removeIdentityJobSecret,
+  apiAuthzSettings,
+  parseAuthzDeployConfig,
+  parseAuthzSyncConfig,
+  removeAuthzForeignKeys,
+  removeWorkerForeignKeys,
+  apiCacheSettings,
   removeMigratorSecret,
 } from './config.js';
 
@@ -45,6 +51,13 @@ describe('parseConfig', () => {
       DATABASE_PORT: 5432,
       DATABASE_NAME: 'ivu',
       DATABASE_POOL_MAX: 10,
+      OPENFGA_API_URL: 'http://localhost:8090',
+      OPENFGA_TIMEOUT_MS: 2000,
+      OPENFGA_LIST_OBJECTS_MAX_RESULTS: 500,
+      VALKEY_HOST: '127.0.0.1',
+      VALKEY_PORT: 6379,
+      VALKEY_TLS: false,
+      VALKEY_API_USERNAME: 'api',
     });
   });
 
@@ -343,6 +356,11 @@ describe('parseWorkerConfig (task 10)', () => {
     DATABASE_OUTBOX_RELAY_PASSWORD: 'local-relay-not-a-secret',
     VALKEY_WORKER_PASSWORD: 'local-valkey-worker-not-a-secret',
     DOMAIN_EVENTS_TOPIC_ARN: 'arn:aws:sns:us-east-1:000000000000:ivu-local-domain-events',
+    DOMAIN_EVENTS_QUEUE_URL: 'http://localhost:4566/000000000000/ivu-local-domain-events',
+    DOMAIN_EVENTS_DLQ_URL: 'http://localhost:4566/000000000000/ivu-local-domain-events-dlq',
+    OPENFGA_STORE_ID: '01JF0000000000000000000STA',
+    OPENFGA_AUTHORIZATION_MODEL_ID: '01JF0000000000000000000MDA',
+    OPENFGA_SYNC_KEY: 'local-openfga-sync-not-a-secret',
   };
 
   it('applies local defaults and needs only the passwords and the topic', () => {
@@ -374,7 +392,12 @@ describe('parseWorkerConfig (task 10)', () => {
     expect((error as ConfigError).variables).toEqual([
       'DATABASE_OUTBOX_RELAY_PASSWORD',
       'DATABASE_WORKER_PASSWORD',
+      'DOMAIN_EVENTS_DLQ_URL',
+      'DOMAIN_EVENTS_QUEUE_URL',
       'DOMAIN_EVENTS_TOPIC_ARN',
+      'OPENFGA_AUTHORIZATION_MODEL_ID',
+      'OPENFGA_STORE_ID',
+      'OPENFGA_SYNC_KEY',
       'VALKEY_WORKER_PASSWORD',
     ]);
   });
@@ -396,6 +419,7 @@ describe('parseWorkerConfig (task 10)', () => {
       'AUDIT_CLUSTER_CODE',
       'AWS_ENDPOINT_URL',
       'DATABASE_SSL',
+      'OPENFGA_API_URL',
       'VALKEY_TLS',
     ]);
     expect(
@@ -405,6 +429,7 @@ describe('parseWorkerConfig (task 10)', () => {
         NODE_ENV: 'production',
         VALKEY_TLS: 'true',
         AUDIT_CLUSTER_CODE: 'cell-1',
+        OPENFGA_API_URL: 'https://openfga.example.com',
       }).VALKEY_TLS,
     ).toBe(true);
   });
@@ -483,5 +508,162 @@ describe('identity job settings (decision log 2026-12-17)', () => {
       ),
     );
     expect(error.message).not.toContain(secret);
+  });
+});
+
+describe('authorization settings (task 13; threat model FGA-1, VK-1)', () => {
+  const STORE = '01JF0000000000000000000STA';
+  const MODEL = '01JF0000000000000000000MDA';
+  const apiKey = 'test-only-openfga-api-key-123';
+  const signingKey = 'test-only-context-signing-key-of-32-chars';
+
+  it('needs the store, the pinned model, the API key and the signing key to start', () => {
+    const error = captureError(() => apiAuthzSettings(parseConfig({ NODE_ENV: 'test' })));
+
+    expect(error.variables).toEqual([
+      'OPENFGA_STORE_ID',
+      'OPENFGA_AUTHORIZATION_MODEL_ID',
+      'OPENFGA_API_KEY',
+      'AUTHZ_CONTEXT_SIGNING_KEY',
+    ]);
+  });
+
+  it('reads them, treating an empty value as unset', () => {
+    const settings = apiAuthzSettings(
+      parseConfig({
+        NODE_ENV: 'test',
+        OPENFGA_STORE_ID: STORE,
+        OPENFGA_AUTHORIZATION_MODEL_ID: MODEL,
+        OPENFGA_API_KEY: apiKey,
+        AUTHZ_CONTEXT_SIGNING_KEY: signingKey,
+      }),
+    );
+
+    expect(settings).toMatchObject({
+      storeId: STORE,
+      authorizationModelId: MODEL,
+      timeoutMs: 2000,
+    });
+    expect(settings.contextSigningKey.length).toBe(signingKey.length);
+    expect(
+      parseConfig({ NODE_ENV: 'test', OPENFGA_STORE_ID: '' }).OPENFGA_STORE_ID,
+    ).toBeUndefined();
+  });
+
+  it('refuses a short signing key, a malformed model id and plain http in production', () => {
+    expect(
+      captureError(() => parseConfig({ NODE_ENV: 'test', AUTHZ_CONTEXT_SIGNING_KEY: 'short' }))
+        .variables,
+    ).toEqual(['AUTHZ_CONTEXT_SIGNING_KEY']);
+    expect(
+      captureError(() =>
+        parseConfig({ NODE_ENV: 'test', OPENFGA_AUTHORIZATION_MODEL_ID: 'latest' }),
+      ).variables,
+    ).toEqual(['OPENFGA_AUTHORIZATION_MODEL_ID']);
+    expect(
+      captureError(() =>
+        apiAuthzSettings(
+          parseConfig({
+            NODE_ENV: 'production',
+            ...HTTPS_AUTH,
+            OPENFGA_API_URL: 'http://openfga.example.com',
+            OPENFGA_STORE_ID: STORE,
+            OPENFGA_AUTHORIZATION_MODEL_ID: MODEL,
+            OPENFGA_API_KEY: apiKey,
+            AUTHZ_CONTEXT_SIGNING_KEY: signingKey,
+          }),
+        ),
+      ).variables,
+    ).toEqual(['OPENFGA_API_URL']);
+  });
+
+  it('keeps the sync and deploy keys out of the API schema and environment (FGA-1)', () => {
+    const env: Record<string, string | undefined> = {
+      NODE_ENV: 'development',
+      OPENFGA_SYNC_KEY: 'test-only-sync-key-1234567',
+      OPENFGA_DEPLOY_KEY: 'test-only-deploy-key-123456',
+    };
+    const warnings: string[] = [];
+    removeAuthzForeignKeys(env, (text) => warnings.push(text));
+
+    expect(env).not.toHaveProperty('OPENFGA_SYNC_KEY');
+    expect(env).not.toHaveProperty('OPENFGA_DEPLOY_KEY');
+    expect(warnings.join('')).not.toContain('test-only');
+    expect(Object.keys(configSchema.shape)).not.toContain('OPENFGA_SYNC_KEY');
+    const error = captureError(() =>
+      removeAuthzForeignKeys(
+        { NODE_ENV: 'production', OPENFGA_SYNC_KEY: 'test-only-sync-key-1234567' },
+        () => undefined,
+      ),
+    );
+    expect(error.message).not.toContain('test-only');
+  });
+
+  it('gives the sync worker and the deployment their own keys', () => {
+    expect(
+      parseAuthzSyncConfig({
+        NODE_ENV: 'test',
+        OPENFGA_STORE_ID: STORE,
+        OPENFGA_AUTHORIZATION_MODEL_ID: MODEL,
+        OPENFGA_SYNC_KEY: 'test-only-sync-key-1234567',
+      }).OPENFGA_SYNC_KEY,
+    ).toBe('test-only-sync-key-1234567');
+    expect(
+      parseAuthzDeployConfig({
+        NODE_ENV: 'test',
+        OPENFGA_DEPLOY_KEY: 'test-only-deploy-key-123456',
+      }).OPENFGA_STORE_ID,
+    ).toBeUndefined();
+    expect(captureError(() => parseAuthzSyncConfig({ NODE_ENV: 'test' })).variables).toContain(
+      'OPENFGA_SYNC_KEY',
+    );
+  });
+});
+
+describe('API cache settings and worker key separation (task 13; VK-1, FGA-1)', () => {
+  it('needs the Valkey api password to start, and TLS in production', () => {
+    expect(
+      captureError(() => apiCacheSettings(parseConfig({ NODE_ENV: 'test' }))).variables,
+    ).toEqual(['VALKEY_API_PASSWORD']);
+    expect(
+      apiCacheSettings(parseConfig({ NODE_ENV: 'test', VALKEY_API_PASSWORD: 'local-not-secret' })),
+    ).toEqual({
+      host: '127.0.0.1',
+      port: 6379,
+      username: 'api',
+      password: 'local-not-secret',
+      tls: false,
+    });
+    expect(
+      captureError(() =>
+        apiCacheSettings(
+          parseConfig({ NODE_ENV: 'production', ...HTTPS_AUTH, VALKEY_API_PASSWORD: 'x' }),
+        ),
+      ).variables,
+    ).toEqual(['VALKEY_TLS']);
+  });
+
+  it('removes the API keys from the worker environment, and refuses them in production', () => {
+    const env: Record<string, string | undefined> = {
+      NODE_ENV: 'development',
+      OPENFGA_API_KEY: 'test-only-api-key-1234567',
+      AUTHZ_CONTEXT_SIGNING_KEY: 'test-only-context-signing-key-of-32-chars',
+    };
+    const warnings: string[] = [];
+    removeWorkerForeignKeys(env, (text) => warnings.push(text));
+
+    expect(env).toEqual({ NODE_ENV: 'development' });
+    expect(warnings.join('')).not.toContain('test-only');
+    expect(
+      captureError(() =>
+        removeWorkerForeignKeys(
+          {
+            NODE_ENV: 'production',
+            AUTHZ_CONTEXT_SIGNING_KEY: 'test-only-context-signing-key-of-32-chars',
+          },
+          () => undefined,
+        ),
+      ).variables,
+    ).toEqual(['AUTHZ_CONTEXT_SIGNING_KEY']);
   });
 });

@@ -1,0 +1,424 @@
+{
+  "schema_version": "1.1",
+  "type_definitions": [
+    {
+      "type": "person",
+      "relations": {},
+      "metadata": null
+    },
+    {
+      "type": "grant",
+      "relations": {
+        "holder": {
+          "this": {}
+        }
+      },
+      "metadata": {
+        "relations": {
+          "holder": {
+            "directly_related_user_types": [
+              {
+                "type": "person",
+                "condition": "grant_active"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "break_glass_grant",
+      "relations": {
+        "holder": {
+          "this": {}
+        }
+      },
+      "metadata": {
+        "relations": {
+          "holder": {
+            "directly_related_user_types": [
+              {
+                "type": "person",
+                "condition": "break_glass_active"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "tenant",
+      "relations": {
+        "parent": {
+          "this": {}
+        },
+        "acts_here": {
+          "this": {}
+        },
+        "acts_down": {
+          "union": {
+            "child": [
+              {
+                "this": {}
+              },
+              {
+                "tupleToUserset": {
+                  "computedUserset": {
+                    "relation": "acts_down"
+                  },
+                  "tupleset": {
+                    "relation": "parent"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "acts": {
+          "union": {
+            "child": [
+              {
+                "computedUserset": {
+                  "relation": "acts_here"
+                }
+              },
+              {
+                "computedUserset": {
+                  "relation": "acts_down"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "relations": {
+          "parent": {
+            "directly_related_user_types": [
+              {
+                "type": "tenant"
+              }
+            ]
+          },
+          "acts_here": {
+            "directly_related_user_types": [
+              {
+                "type": "grant",
+                "condition": "role_permits",
+                "relation": "holder"
+              },
+              {
+                "type": "break_glass_grant",
+                "condition": "role_permits",
+                "relation": "holder"
+              }
+            ]
+          },
+          "acts_down": {
+            "directly_related_user_types": [
+              {
+                "type": "grant",
+                "condition": "role_permits",
+                "relation": "holder"
+              }
+            ]
+          },
+          "acts": {
+            "directly_related_user_types": []
+          }
+        }
+      }
+    },
+    {
+      "type": "course_offering",
+      "relations": {
+        "tenant": {
+          "this": {}
+        },
+        "acts_on_object": {
+          "this": {}
+        },
+        "acts": {
+          "union": {
+            "child": [
+              {
+                "computedUserset": {
+                  "relation": "acts_on_object"
+                }
+              },
+              {
+                "tupleToUserset": {
+                  "computedUserset": {
+                    "relation": "acts"
+                  },
+                  "tupleset": {
+                    "relation": "tenant"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "relations": {
+          "tenant": {
+            "directly_related_user_types": [
+              {
+                "type": "tenant"
+              }
+            ]
+          },
+          "acts_on_object": {
+            "directly_related_user_types": [
+              {
+                "type": "grant",
+                "condition": "role_permits",
+                "relation": "holder"
+              }
+            ]
+          },
+          "acts": {
+            "directly_related_user_types": []
+          }
+        }
+      }
+    },
+    {
+      "type": "section",
+      "relations": {
+        "tenant": {
+          "this": {}
+        },
+        "acts_on_object": {
+          "this": {}
+        },
+        "acts": {
+          "union": {
+            "child": [
+              {
+                "computedUserset": {
+                  "relation": "acts_on_object"
+                }
+              },
+              {
+                "tupleToUserset": {
+                  "computedUserset": {
+                    "relation": "acts"
+                  },
+                  "tupleset": {
+                    "relation": "tenant"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "relations": {
+          "tenant": {
+            "directly_related_user_types": [
+              {
+                "type": "tenant"
+              }
+            ]
+          },
+          "acts_on_object": {
+            "directly_related_user_types": [
+              {
+                "type": "grant",
+                "condition": "role_permits",
+                "relation": "holder"
+              }
+            ]
+          },
+          "acts": {
+            "directly_related_user_types": []
+          }
+        }
+      }
+    },
+    {
+      "type": "assessment_delivery",
+      "relations": {
+        "tenant": {
+          "this": {}
+        },
+        "acts_on_object": {
+          "this": {}
+        },
+        "acts": {
+          "union": {
+            "child": [
+              {
+                "computedUserset": {
+                  "relation": "acts_on_object"
+                }
+              },
+              {
+                "tupleToUserset": {
+                  "computedUserset": {
+                    "relation": "acts"
+                  },
+                  "tupleset": {
+                    "relation": "tenant"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "relations": {
+          "tenant": {
+            "directly_related_user_types": [
+              {
+                "type": "tenant"
+              }
+            ]
+          },
+          "acts_on_object": {
+            "directly_related_user_types": [
+              {
+                "type": "grant",
+                "condition": "role_permits",
+                "relation": "holder"
+              }
+            ]
+          },
+          "acts": {
+            "directly_related_user_types": []
+          }
+        }
+      }
+    },
+    {
+      "type": "exam_sitting",
+      "relations": {
+        "tenant": {
+          "this": {}
+        },
+        "acts_on_object": {
+          "this": {}
+        },
+        "acts": {
+          "union": {
+            "child": [
+              {
+                "computedUserset": {
+                  "relation": "acts_on_object"
+                }
+              },
+              {
+                "tupleToUserset": {
+                  "computedUserset": {
+                    "relation": "acts"
+                  },
+                  "tupleset": {
+                    "relation": "tenant"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "relations": {
+          "tenant": {
+            "directly_related_user_types": [
+              {
+                "type": "tenant"
+              }
+            ]
+          },
+          "acts_on_object": {
+            "directly_related_user_types": [
+              {
+                "type": "grant",
+                "condition": "role_permits",
+                "relation": "holder"
+              }
+            ]
+          },
+          "acts": {
+            "directly_related_user_types": []
+          }
+        }
+      }
+    }
+  ],
+  "conditions": {
+    "role_permits": {
+      "name": "role_permits",
+      "expression": "permission in role_permissions",
+      "parameters": {
+        "permission": {
+          "type_name": "TYPE_NAME_STRING"
+        },
+        "role_permissions": {
+          "type_name": "TYPE_NAME_LIST",
+          "generic_types": [
+            {
+              "type_name": "TYPE_NAME_STRING"
+            }
+          ]
+        }
+      }
+    },
+    "grant_active": {
+      "name": "grant_active",
+      "expression": "current_time >= valid_from && current_time < valid_until && grant_id in live_grant_ids",
+      "parameters": {
+        "current_time": {
+          "type_name": "TYPE_NAME_TIMESTAMP"
+        },
+        "valid_from": {
+          "type_name": "TYPE_NAME_TIMESTAMP"
+        },
+        "valid_until": {
+          "type_name": "TYPE_NAME_TIMESTAMP"
+        },
+        "grant_id": {
+          "type_name": "TYPE_NAME_STRING"
+        },
+        "live_grant_ids": {
+          "type_name": "TYPE_NAME_LIST",
+          "generic_types": [
+            {
+              "type_name": "TYPE_NAME_STRING"
+            }
+          ]
+        }
+      }
+    },
+    "break_glass_active": {
+      "name": "break_glass_active",
+      "expression": "current_time >= valid_from && current_time < valid_until && valid_until - valid_from <= duration(\"24h\") && grant_id in live_grant_ids",
+      "parameters": {
+        "current_time": {
+          "type_name": "TYPE_NAME_TIMESTAMP"
+        },
+        "valid_from": {
+          "type_name": "TYPE_NAME_TIMESTAMP"
+        },
+        "valid_until": {
+          "type_name": "TYPE_NAME_TIMESTAMP"
+        },
+        "grant_id": {
+          "type_name": "TYPE_NAME_STRING"
+        },
+        "live_grant_ids": {
+          "type_name": "TYPE_NAME_LIST",
+          "generic_types": [
+            {
+              "type_name": "TYPE_NAME_STRING"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

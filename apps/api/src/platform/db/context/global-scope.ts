@@ -9,9 +9,12 @@ import { HQ_TENANT_ID } from '../hq-tenant.js';
 //
 // The grants come from core.role_grants and the role catalog, loaded by
 // platform/authz loadCallerAccess() (task 12); the route flag from the
-// permission registry (task 13): platform/authz loads both itself and is the only production caller (an ESLint rule keeps every
-// other module from importing this file's functions). The audit event that
-// D3 asks for each time is written by the caller once audit exists (task 9).
+// permission registry (task 13): platform/authz loads both itself and is
+// the only production caller (an ESLint rule keeps every other module from
+// importing this file's functions). The qualifying grant's role must hold
+// the route's permission (task 13 review B1). The audit event that D3 asks
+// for each time (`core.global_scope.used`) is written by the policy guard
+// before the scope is used (task 13).
 //
 // An authorization is short-lived and bound to one request: it is valid for
 // GLOBAL_SCOPE_MAX_AGE_MS after the decision and only under the correlation
@@ -34,12 +37,20 @@ export interface GlobalScopeGrant {
     readonly code: string;
     readonly inheritsDown: boolean;
     readonly allowsGlobalScope: boolean;
+    /** The role's current permission codes (core.role_permissions), loaded with the grant. */
+    readonly permissions: readonly string[];
   };
 }
 
 export interface GlobalScopeRequest {
   /** The route's permission is marked `requires_global_scope` in code (rule 1). */
   readonly routeRequiresGlobalScope: boolean;
+  /**
+   * The route's declared permission: the qualifying grant's own role must
+   * hold it, so all-tenant scope never comes from a grant that does not
+   * permit this route (task 13 review B1).
+   */
+  readonly permission: string;
   readonly grants: readonly GlobalScopeGrant[];
   /** Injected clock. */
   readonly now: Date;
@@ -62,8 +73,9 @@ const NEVER_GLOBAL_ROLES: readonly string[] = ['platform_admin'];
 // copied object cannot switch on all-tenant scope.
 const issued = new WeakSet<object>();
 
-function qualifies(grant: GlobalScopeGrant, now: Date): boolean {
+function qualifies(grant: GlobalScopeGrant, permission: string, now: Date): boolean {
   return (
+    grant.role.permissions.includes(permission) &&
     grant.tenantId === HQ_TENANT_ID &&
     grant.scopeObjectId === null &&
     grant.status === 'approved' &&
@@ -84,7 +96,9 @@ function qualifies(grant: GlobalScopeGrant, now: Date): boolean {
  */
 export function authorizeGlobalScope(request: GlobalScopeRequest): GlobalScopeAuthorization | null {
   if (!request.routeRequiresGlobalScope) return null;
-  const grant = request.grants.find((candidate) => qualifies(candidate, request.now));
+  const grant = request.grants.find((candidate) =>
+    qualifies(candidate, request.permission, request.now),
+  );
   if (grant === undefined) return null;
   const authorization: GlobalScopeAuthorization = Object.freeze({
     grantId: grant.id,

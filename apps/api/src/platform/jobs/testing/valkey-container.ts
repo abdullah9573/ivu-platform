@@ -18,6 +18,8 @@ export const VALKEY_IMAGE =
 export interface StartedValkey {
   readonly container: StartedTestContainer;
   readonly worker: ValkeySettings;
+  /** The API's ACL user (keys ivu:api:* only), for the auth-context cache tests (task 13). */
+  readonly api: ValkeySettings;
 }
 
 function password(): string {
@@ -26,10 +28,11 @@ function password(): string {
 
 export async function startValkey(): Promise<StartedValkey> {
   const workerPassword = password();
+  const apiPassword = password();
   const container = await new GenericContainer(VALKEY_IMAGE)
     .withUser('999:999')
     .withEnvironment({
-      VALKEY_API_PASSWORD: password(),
+      VALKEY_API_PASSWORD: apiPassword,
       VALKEY_WORKER_PASSWORD: workerPassword,
       VALKEY_HEALTH_PASSWORD: password(),
     })
@@ -55,16 +58,29 @@ export async function startValkey(): Promise<StartedValkey> {
       password: workerPassword,
       tls: false,
     },
+    api: {
+      host: container.getHost(),
+      port: container.getMappedPort(6379),
+      username: 'api',
+      password: apiPassword,
+      tls: false,
+    },
   };
 }
 
 declare module 'vitest' {
   export interface ProvidedContext {
     valkey: ValkeySettings;
+    valkeyApi: ValkeySettings;
   }
 }
 
 /** The worker's Valkey settings, provided by the global setup. */
 export function valkeyInfo(): ValkeySettings {
   return inject('valkey');
+}
+
+/** The API's Valkey settings (ACL user `api`), provided by the global setup. */
+export function valkeyApiInfo(): ValkeySettings {
+  return inject('valkeyApi');
 }

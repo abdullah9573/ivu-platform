@@ -1,5 +1,6 @@
 // The worker process: scheduled maintenance (outbox relay, database checks,
-// long-transaction alert, idempotency purge) and, later, tenant jobs.
+// long-transaction alert, idempotency purge, OpenFGA drift check) and the
+// domain-event consumer with its tenant jobs (the OpenFGA tuple sync).
 // Start with: node --import ./dist/platform/tracing/register.js dist/worker.js
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
@@ -9,6 +10,7 @@ import {
   parseWorkerConfig,
   removeIdentityJobSecret,
   removeMigratorSecret,
+  removeWorkerForeignKeys,
   WorkerModule,
   type WorkerConfig,
 } from './platform/index.js';
@@ -19,6 +21,9 @@ function readConfig(): WorkerConfig {
     // The worker does not read the identity jobs' Keycloak secret until the
     // identity jobs are wired (TODO(M0-14)); until then it is removed here.
     removeIdentityJobSecret(process.env);
+    // The API's OpenFGA and cache-signing keys and the deploy key never
+    // reach the worker (threat model FGA-1, VK-1).
+    removeWorkerForeignKeys(process.env);
     return parseWorkerConfig(process.env);
   } catch (error) {
     return exitOnConfigError(error);

@@ -8,6 +8,15 @@ import {
   type OnApplicationShutdown,
 } from '@nestjs/common';
 import { SNSClient } from '@aws-sdk/client-sns';
+import { SQSClient } from '@aws-sdk/client-sqs';
+import { loggingAlertSink } from '../alerts/alerts.js';
+import { OpenFgaTupleStore } from '../authz/openfga/openfga-clients.js';
+import {
+  AUTHZ_SYNC_QUEUE,
+  AUTHZ_SYNC_SUBSCRIPTIONS,
+  authzSyncHandlers,
+} from '../authz/sync/authz-sync-jobs.js';
+import { AuthzTupleSync } from '../authz/sync/authz-tuple-sync.js';
 import {
   createLocalFakeSigner,
   DEV_SIGNING_KEY_FILE,
@@ -19,6 +28,10 @@ import {
   type WorkerConfig,
 } from '../config/config.js';
 import { createDatabaseClients, type DatabaseClients } from '../db/clients.js';
+import { DomainEventConsumer } from '../jobs/domain-event-consumer.js';
+import { SqsEventSource, alertOnDeadLetters } from '../jobs/sqs-event-source.js';
+import { TenantJobQueue } from '../jobs/tenant-job-queue.js';
+import { TenantJobWorker } from '../jobs/tenant-job-worker.js';
 import { bullConnection } from '../jobs/valkey-connection.js';
 import { SnsEventPublisher } from '../outbox/relay/sns-event-publisher.js';
 import { PlatformModule } from '../platform.module.js';
@@ -47,12 +60,24 @@ const SNS_REQUEST_HANDLER = {
   throwOnRequestTimeout: true,
 } as const;
 
+/**
+ * SQS calls of the event consumer: a receive long-polls up to 10 s
+ * (SqsEventSource), so each attempt may take up to 20 s.
+ */
+const SQS_REQUEST_HANDLER = {
+  connectionTimeout: 3_000,
+  requestTimeout: 20_000,
+  throwOnRequestTimeout: true,
+} as const;
+
 @Injectable()
 class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
   private readonly logger = new Logger('Worker');
   private runtime: WorkerRuntime | undefined;
   private clients: DatabaseClients[] = [];
   private sns: SNSClient | undefined;
+  private sqs: SQSClient | undefined;
+  private queues: TenantJobQueue[] = [];
 
   constructor(@Inject(WORKER_CONFIG) private readonly config: WorkerConfig) {}
 
@@ -89,23 +114,73 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
         ? {}
         : { endpoint: config.AWS_ENDPOINT_URL, credentials: EMULATOR_CREDENTIALS }),
     });
-    // TODO(M0-13): start the DomainEventConsumer on the domain-events queue,
-    // schedule alertOnDeadLetters() on its dead-letter queue and pass every
-    // tenant job queue in `tenantQueues`, with the first handler (the OpenFGA
-    // tuple sync); the worker needs sqs:SendMessage on its own queue for the
+    // Domain events (task 13): the consumer turns membership, grant and
+    // tenant-tree events into tenant jobs of the OpenFGA tuple sync, which
+    // runs as app_worker with the sync worker's own OpenFGA key (FGA-1).
+    // In AWS the worker needs sqs:SendMessage on its own queue for the
     // re-send of a full tenant's events (Milestone 1 IAM task).
+    const alert = loggingAlertSink();
+    const connection = bullConnection({
+      host: config.VALKEY_HOST,
+      port: config.VALKEY_PORT,
+      username: config.VALKEY_WORKER_USERNAME,
+      password: config.VALKEY_WORKER_PASSWORD,
+      tls: config.VALKEY_TLS,
+    });
+    const store = new OpenFgaTupleStore({
+      apiUrl: config.OPENFGA_API_URL,
+      storeId: config.OPENFGA_STORE_ID,
+      authorizationModelId: config.OPENFGA_AUTHORIZATION_MODEL_ID,
+      apiKey: config.OPENFGA_SYNC_KEY,
+      timeoutMs: config.OPENFGA_SYNC_TIMEOUT_MS,
+    });
+    // The sync never writes tuples for an unreviewed model (FGA-2).
+    await store.verifyPinnedModel();
+    const authzSync = new AuthzTupleSync({
+      db: worker.writer,
+      store,
+      alert: (event) => alert({ source: 'authz', code: event.code, message: event.message }),
+    });
+    const authzQueue = new TenantJobQueue(AUTHZ_SYNC_QUEUE, connection);
+    this.queues.push(authzQueue);
+    this.sqs = new SQSClient({
+      region: config.AWS_REGION,
+      requestHandler: SQS_REQUEST_HANDLER,
+      maxAttempts: 2,
+      ...(config.AWS_ENDPOINT_URL === undefined
+        ? {}
+        : { endpoint: config.AWS_ENDPOINT_URL, credentials: EMULATOR_CREDENTIALS }),
+    });
+    const sqs = this.sqs;
+    const consumer = new DomainEventConsumer(
+      new SqsEventSource(sqs, config.DOMAIN_EVENTS_QUEUE_URL),
+      authzQueue,
+      AUTHZ_SYNC_SUBSCRIPTIONS,
+      { alert },
+    );
+    const authzWorker = new TenantJobWorker(
+      authzQueue,
+      connection,
+      worker.writer,
+      authzSyncHandlers(authzSync),
+      { alert },
+    );
     const audit = this.auditDependencies(pool);
     this.runtime = new WorkerRuntime({
-      connection: bullConnection({
-        host: config.VALKEY_HOST,
-        port: config.VALKEY_PORT,
-        username: config.VALKEY_WORKER_USERNAME,
-        password: config.VALKEY_WORKER_PASSWORD,
-        tls: config.VALKEY_TLS,
-      }),
+      connection,
       workerPool: worker.writerPool,
       relayPool: relay.writerPool,
       publisher: new SnsEventPublisher(this.sns, config.DOMAIN_EVENTS_TOPIC_ARN),
+      alert,
+      tenantQueues: [authzQueue],
+      authzSync,
+      events: {
+        consumer,
+        workers: [authzWorker],
+        checkDeadLetters: async () => {
+          await alertOnDeadLetters(sqs, config.DOMAIN_EVENTS_DLQ_URL, alert);
+        },
+      },
       ...(audit === undefined ? {} : { audit }),
     });
     await this.runtime.start();
@@ -154,8 +229,10 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 
   async onApplicationShutdown(): Promise<void> {
     await this.runtime?.close();
+    await Promise.all(this.queues.map((queue) => queue.close()));
     await Promise.all(this.clients.map((clients) => clients.close()));
     this.sns?.destroy();
+    this.sqs?.destroy();
   }
 }
 

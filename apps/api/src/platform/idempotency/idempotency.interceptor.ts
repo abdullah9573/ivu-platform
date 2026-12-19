@@ -147,7 +147,7 @@ function toHttpError(error: unknown): unknown {
         message: 'a request with this idempotency key is still running; retry later',
       });
     case 'idempotency.principal_mismatch':
-      // Keys belong to a person; service principals get them with tasks 12-13.
+      // The key does not belong to the acting person or service principal.
       return new ForbiddenException({
         code: error.code,
         message: 'this caller cannot use idempotency keys',

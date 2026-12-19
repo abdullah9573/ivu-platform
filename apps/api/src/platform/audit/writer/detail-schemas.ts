@@ -68,6 +68,43 @@ export const AUDIT_DETAIL_SCHEMAS: readonly AuditDetailSchema[] = [
       },
     },
   },
+  // db/migrations/core/20261219002100_authz_audit_details.pre.sql (task 13)
+  {
+    action: 'core.authz.denied',
+    schemaVersion: 1,
+    allowedKeys: ['permission', 'reason'],
+    jsonSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['permission', 'reason'],
+      properties: {
+        permission: { type: 'string', format: 'code' },
+        reason: {
+          enum: [
+            'no_rule',
+            'wrong_principal',
+            'invalid_object',
+            'not_permitted',
+            'no_global_scope',
+            'service_not_permitted',
+          ],
+        },
+      },
+    },
+  },
+  {
+    action: 'core.global_scope.used',
+    schemaVersion: 1,
+    allowedKeys: ['permission'],
+    jsonSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['permission'],
+      properties: {
+        permission: { type: 'string', format: 'code' },
+      },
+    },
+  },
 ];
 
 /** Fixed error codes: messages never echo a key or a value (threat model AUD-5). */

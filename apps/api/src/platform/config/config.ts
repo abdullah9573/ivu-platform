@@ -23,6 +23,17 @@ function csvList<T extends z.ZodType<string, string>>(item: T) {
     .pipe(z.array(item).min(1));
 }
 
+/** An OpenFGA store or model id (a ULID, upper case). */
+const ulid = z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+
+/** An unset optional setting may also be written as `NAME=` (empty). */
+function optionalSetting<T extends z.ZodType>(schema: T) {
+  return z.preprocess((value) => (value === '' ? undefined : value), schema.optional());
+}
+
+/** `true` or `false`, exactly. */
+const booleanFlag = z.enum(['true', 'false']).transform((value) => value === 'true');
+
 const baseSchema = z.object({
   // Required: picks safe behaviour (JSON logs in production, readable logs in
   // development). There is no default, so a forgotten setting stops startup.
@@ -78,6 +89,36 @@ const baseSchema = z.object({
   // that only parse settings do not need it.
   DATABASE_API_PASSWORD: z.string().min(1).optional(),
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
+  // OpenFGA for the policy guard (platform/authz; task 13). The API holds
+  // only its own key (threat model FGA-1); store, model and key are
+  // required to start (apiAuthzSettings) and optional here so tools that
+  // only parse settings do not need them.
+  OPENFGA_API_URL: z.url({ protocol: /^https?$/ }).default('http://localhost:8090'),
+  OPENFGA_STORE_ID: optionalSetting(ulid),
+  // The reviewed model's id, deployed by CI (threat model FGA-2).
+  OPENFGA_AUTHORIZATION_MODEL_ID: optionalSetting(ulid),
+  OPENFGA_API_KEY: z.string().min(16).optional(),
+  // A slower OpenFGA answer counts as a failure: the request gets 503 (FGA-6).
+  OPENFGA_TIMEOUT_MS: z.coerce.number().int().min(100).max(10_000).default(2_000),
+  // ListObjects result cap (FGA-6): at most the OpenFGA server's own cap
+  // (OPENFGA_LIST_OBJECTS_MAX_RESULTS 500 in docker/openfga/compose.yaml).
+  OPENFGA_LIST_OBJECTS_MAX_RESULTS: z.coerce.number().int().min(1).max(500).default(500),
+  // HMAC key of the cached auth context, API only (threat model VK-1): at
+  // least 32 characters of random text, used as UTF-8 bytes.
+  AUTHZ_CONTEXT_SIGNING_KEY: optionalSetting(z.string().min(32)),
+  // Valkey (ElastiCache in AWS). Each process logs in as its own ACL user
+  // (threat model VK-1): the API as `api` (keys ivu:api:* only, the signed
+  // auth-context cache), the worker as `worker` (BullMQ keys only).
+  VALKEY_HOST: z.union([z.ipv4(), z.ipv6(), z.hostname()]).default('127.0.0.1'),
+  VALKEY_PORT: z.coerce.number().int().min(1).max(65535).default(6379),
+  // TLS to ElastiCache; production requires it.
+  VALKEY_TLS: booleanFlag.default(false),
+  VALKEY_API_USERNAME: z
+    .string()
+    .regex(/^[a-z][a-z0-9_-]{0,31}$/)
+    .default('api'),
+  // Required to start the API (apiCacheSettings).
+  VALKEY_API_PASSWORD: optionalSetting(z.string().min(1)),
 });
 
 function refineBase(config: z.infer<typeof baseSchema>, ctx: z.RefinementCtx): void {
@@ -131,9 +172,6 @@ export const configSchema = baseSchema.superRefine(refineBase);
 
 export type AppConfig = Readonly<z.infer<typeof configSchema>>;
 
-/** `true` or `false`, exactly. */
-const booleanFlag = z.enum(['true', 'false']).transform((value) => value === 'true');
-
 // The worker process (src/worker.ts) reads these on top of the shared ones.
 // The API never reads them: it has no use for the worker's database or
 // Valkey passwords (least privilege, D17).
@@ -152,16 +190,13 @@ const workerSchema = baseSchema.extend({
     .string()
     .regex(/^[a-z0-9][a-z0-9-]{0,31}$/)
     .optional(),
-  // Valkey (BullMQ), as the worker's own ACL user (threat model VK-1).
-  VALKEY_HOST: z.union([z.ipv4(), z.ipv6(), z.hostname()]).default('127.0.0.1'),
-  VALKEY_PORT: z.coerce.number().int().min(1).max(65535).default(6379),
+  // Valkey (BullMQ), as the worker's own ACL user (threat model VK-1); host,
+  // port and VALKEY_TLS are the shared settings of the base schema.
   VALKEY_WORKER_USERNAME: z
     .string()
     .regex(/^[a-z][a-z0-9_-]{0,31}$/)
     .default('worker'),
   VALKEY_WORKER_PASSWORD: z.string().min(1),
-  // TLS to ElastiCache; production requires it.
-  VALKEY_TLS: booleanFlag.default(false),
   // SNS for domain events (the outbox relay, D13).
   AWS_REGION: z
     .string()
@@ -170,6 +205,16 @@ const workerSchema = baseSchema.extend({
   // Only for the local AWS emulator (docker/aws-emulator); refused in production.
   AWS_ENDPOINT_URL: z.url({ protocol: /^https?$/ }).optional(),
   DOMAIN_EVENTS_TOPIC_ARN: z.string().regex(/^arn:aws:sns:[a-z0-9-]+:\d{12}:[A-Za-z0-9_-]{1,256}$/),
+  // The SQS queue the domain-event consumer reads, and its dead-letter queue
+  // (docker/aws-emulator; task 13 starts the consumer with the OpenFGA sync).
+  DOMAIN_EVENTS_QUEUE_URL: z.url({ protocol: /^https?$/ }),
+  DOMAIN_EVENTS_DLQ_URL: z.url({ protocol: /^https?$/ }),
+  // The OpenFGA tuple sync (task 13): the store, the pinned model and the
+  // sync worker's own key (threat model FGA-1); never the API's key.
+  OPENFGA_STORE_ID: ulid,
+  OPENFGA_AUTHORIZATION_MODEL_ID: ulid,
+  OPENFGA_SYNC_KEY: z.string().min(16),
+  OPENFGA_SYNC_TIMEOUT_MS: z.coerce.number().int().min(100).max(60_000).default(10_000),
 });
 
 /** The cluster code a development worker uses when none is set. */
@@ -195,6 +240,13 @@ export const workerConfigSchema = workerSchema.superRefine((config, ctx) => {
       code: 'custom',
       path: ['AWS_ENDPOINT_URL'],
       message: 'is for the local AWS emulator only; unset it in production',
+    });
+  }
+  if (URL.parse(config.OPENFGA_API_URL)?.protocol !== 'https:') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['OPENFGA_API_URL'],
+      message: 'must use https in production',
     });
   }
 });
@@ -263,6 +315,137 @@ export function apiDatabaseSettings(config: AppConfig): ApiDatabaseSettings {
     ssl: ssl === 'on' ? { rejectUnauthorized: true } : false,
     max: config.DATABASE_POOL_MAX,
   };
+}
+
+/** The policy guard's OpenFGA and cache-signing settings. */
+export interface ApiAuthzSettings {
+  readonly apiUrl: string;
+  readonly storeId: string;
+  readonly authorizationModelId: string;
+  readonly apiKey: string;
+  readonly timeoutMs: number;
+  readonly listObjectsMaxResults: number;
+  readonly contextSigningKey: Buffer;
+}
+
+/**
+ * The policy guard's settings. Throws a ConfigError (startup stops) when one
+ * is missing: without OpenFGA or the signing key every request would be
+ * refused, and the guard must never fall back to letting requests through.
+ */
+export function apiAuthzSettings(config: AppConfig): ApiAuthzSettings {
+  const required = [
+    'OPENFGA_STORE_ID',
+    'OPENFGA_AUTHORIZATION_MODEL_ID',
+    'OPENFGA_API_KEY',
+    'AUTHZ_CONTEXT_SIGNING_KEY',
+  ] as const;
+  const missing = required.filter((name) => config[name] === undefined);
+  if (missing.length > 0) {
+    throw new ConfigError(
+      missing,
+      missing.map((name) => `  - ${name}: missing (the policy guard needs it)`).join('\n'),
+    );
+  }
+  // Authorization decisions and the API key must not travel in clear text.
+  requireHttpsInProduction(config);
+  return {
+    apiUrl: config.OPENFGA_API_URL,
+    storeId: config.OPENFGA_STORE_ID!,
+    authorizationModelId: config.OPENFGA_AUTHORIZATION_MODEL_ID!,
+    apiKey: config.OPENFGA_API_KEY!,
+    timeoutMs: config.OPENFGA_TIMEOUT_MS,
+    listObjectsMaxResults: config.OPENFGA_LIST_OBJECTS_MAX_RESULTS,
+    contextSigningKey: Buffer.from(config.AUTHZ_CONTEXT_SIGNING_KEY!, 'utf8'),
+  };
+}
+
+/** The API's Valkey connection, as the `api` ACL user (VK-1). */
+export interface ApiCacheSettings {
+  readonly host: string;
+  readonly port: number;
+  readonly username: string;
+  readonly password: string;
+  readonly tls: boolean;
+}
+
+/**
+ * The API's Valkey settings. Throws a ConfigError (startup stops) when the
+ * password is missing, or when TLS is off in production: the cache carries
+ * the signed auth context.
+ */
+export function apiCacheSettings(config: AppConfig): ApiCacheSettings {
+  if (config.VALKEY_API_PASSWORD === undefined) {
+    throw new ConfigError(
+      ['VALKEY_API_PASSWORD'],
+      '  - VALKEY_API_PASSWORD: missing (the auth-context cache needs it)',
+    );
+  }
+  if (config.NODE_ENV === 'production' && !config.VALKEY_TLS) {
+    throw new ConfigError(['VALKEY_TLS'], '  - VALKEY_TLS: must be true in production');
+  }
+  return {
+    host: config.VALKEY_HOST,
+    port: config.VALKEY_PORT,
+    username: config.VALKEY_API_USERNAME,
+    password: config.VALKEY_API_PASSWORD,
+    tls: config.VALKEY_TLS,
+  };
+}
+
+// The OpenFGA tuple sync (worker) and the model deployment (CI) have their
+// own keys, never read by the API (threat model FGA-1): the API's key is
+// used only for Check and ListObjects.
+const openFgaTargetSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']),
+  OPENFGA_API_URL: z.url({ protocol: /^https?$/ }).default('http://localhost:8090'),
+  OPENFGA_STORE_ID: ulid,
+  OPENFGA_TIMEOUT_MS: z.coerce.number().int().min(100).max(60_000).default(10_000),
+});
+
+/** Settings of the OpenFGA tuple sync outside the worker process (tools, tests). */
+export const authzSyncConfigSchema = openFgaTargetSchema.extend({
+  OPENFGA_AUTHORIZATION_MODEL_ID: ulid,
+  OPENFGA_SYNC_KEY: z.string().min(16),
+});
+
+/** Validated tuple-sync settings. */
+export type AuthzSyncConfig = Readonly<z.infer<typeof authzSyncConfigSchema>>;
+
+/** The sync worker's OpenFGA settings; the message never holds the key. */
+export function parseAuthzSyncConfig(
+  env: Readonly<Record<string, string | undefined>>,
+): AuthzSyncConfig {
+  return Object.freeze(requireHttpsInProduction(parseWith(authzSyncConfigSchema, env)));
+}
+
+/** Settings of the model deployment command (CI only, FGA-2). */
+export const authzDeployConfigSchema = openFgaTargetSchema.extend({
+  // Unset only for a first local deployment with --create-store.
+  OPENFGA_STORE_ID: optionalSetting(ulid),
+  OPENFGA_DEPLOY_KEY: z.string().min(16),
+});
+
+/** Validated model-deployment settings. */
+export type AuthzDeployConfig = Readonly<z.infer<typeof authzDeployConfigSchema>>;
+
+/** The model deployment's settings (run by CI only, FGA-2). */
+export function parseAuthzDeployConfig(
+  env: Readonly<Record<string, string | undefined>>,
+): AuthzDeployConfig {
+  return Object.freeze(requireHttpsInProduction(parseWith(authzDeployConfigSchema, env)));
+}
+
+function requireHttpsInProduction<T extends { NODE_ENV: string; OPENFGA_API_URL: string }>(
+  config: T,
+): T {
+  if (
+    config.NODE_ENV === 'production' &&
+    URL.parse(config.OPENFGA_API_URL)?.protocol !== 'https:'
+  ) {
+    throw new ConfigError(['OPENFGA_API_URL'], '  - OPENFGA_API_URL: must use https in production');
+  }
+  return config;
 }
 
 // The identity jobs (MFA enrolment, offboarding; task 12) have their own
@@ -386,6 +569,65 @@ export function removeIdentityJobSecret(
   );
 }
 
+/** OpenFGA keys that only the sync worker and the deploy command hold (FGA-1). */
+const AUTHZ_FOREIGN_KEYS = ['OPENFGA_SYNC_KEY', 'OPENFGA_DEPLOY_KEY'] as const;
+
+/**
+ * The tuple-sync and model-deploy keys can write to OpenFGA, so they must
+ * never reach the API process (threat model FGA-1). Outside production they
+ * are removed with a warning; in production the API refuses to start.
+ */
+export function removeAuthzForeignKeys(
+  env: Record<string, string | undefined>,
+  warn: (text: string) => unknown = (text) => writeSync(2, text),
+): void {
+  const present = AUTHZ_FOREIGN_KEYS.filter((name) => env[name] !== undefined);
+  if (present.length === 0) return;
+  if (env.NODE_ENV === 'production') {
+    throw new ConfigError(
+      present,
+      present
+        .map((name) => `  - ${name}: must not be set for the API in production (FGA-1)`)
+        .join('\n'),
+    );
+  }
+  for (const name of present) delete env[name];
+  warn(
+    `Warning: ${present.join(', ')} was set for the API and has been removed; only the OpenFGA sync worker and the deploy command read it.\n`,
+  );
+}
+
+/** Secrets of the API that the worker never holds (FGA-1, VK-1). */
+const WORKER_FOREIGN_KEYS = [
+  'OPENFGA_API_KEY',
+  'OPENFGA_DEPLOY_KEY',
+  'AUTHZ_CONTEXT_SIGNING_KEY',
+] as const;
+
+/**
+ * The API's OpenFGA key and cache-signing key, and the model-deploy key,
+ * must never reach the worker process: with the signing key the worker could
+ * forge cached auth contexts (VK-1). Outside production they are removed
+ * with a warning; in production the worker refuses to start.
+ */
+export function removeWorkerForeignKeys(
+  env: Record<string, string | undefined>,
+  warn: (text: string) => unknown = (text) => writeSync(2, text),
+): void {
+  const present = WORKER_FOREIGN_KEYS.filter((name) => env[name] !== undefined);
+  if (present.length === 0) return;
+  if (env.NODE_ENV === 'production') {
+    throw new ConfigError(
+      present,
+      present
+        .map((name) => `  - ${name}: must not be set for the worker in production (FGA-1, VK-1)`)
+        .join('\n'),
+    );
+  }
+  for (const name of present) delete env[name];
+  warn(`Warning: ${present.join(', ')} was set for the worker and has been removed.\n`);
+}
+
 let loaded: AppConfig | undefined;
 
 /**
@@ -396,6 +638,7 @@ export function loadConfig(): AppConfig {
   if (loaded === undefined) {
     removeMigratorSecret(process.env);
     removeIdentityJobSecret(process.env);
+    removeAuthzForeignKeys(process.env);
     loaded = parseConfig(process.env);
   }
   return loaded;

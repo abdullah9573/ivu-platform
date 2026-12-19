@@ -176,6 +176,11 @@ const CORE_OUTBOX_WRITERS: readonly string[] = [
   'app_api_hq',
   'app_worker',
   TENANCY_OWNER,
+  // Membership, grant and account events, from triggers inside the identity
+  // functions (task 13, migration 20261219002200).
+  MEMBERSHIPS_OWNER,
+  GRANTS_OWNER,
+  IDENTITY_OWNER,
 ];
 
 /**
@@ -419,6 +424,8 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
       // policy's WITH CHECK (false) keeps it from ever changing it.
       [GRANTS_OWNER]: { ...MEMBERSHIP_READ_COLUMNS, row_version: ['UPDATE'] },
       [IDENTITY_OWNER]: MEMBERSHIP_READ_COLUMNS,
+      // The OpenFGA sync jobs re-read the source row under RLS (task 13).
+      app_worker: columns('SELECT', ['tenant_id', 'id', 'person_id']),
     },
   },
   {
@@ -444,7 +451,17 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
         'row_version',
         'updated_at',
       ]),
+      // The OpenFGA sync jobs re-read the source row under RLS (task 13).
+      app_worker: columns('SELECT', ['tenant_id', 'id', 'membership_id']),
     },
+  },
+  // OpenFGA drift check runs (task 13, D16): only the sync worker writes
+  // and reads them.
+  {
+    table: 'core.authz_sync_runs',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { app_worker: ['SELECT', 'INSERT'] },
   },
 ];
 
@@ -641,6 +658,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'app.person_id()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
   'app.scope_all()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
   'app.hq_tenant_id()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
+  // The acting service principal (task 13): every login role, as policies need it.
+  'app.service_principal_id()': [...ALL_LOGIN_ROLES],
   // A trigger function: triggers run it without an EXECUTE check.
   'app.refuse_tenant_key_change()': [],
   'core.tenant_parent_type_allowed(text, text)': [TENANCY_OWNER],
@@ -699,6 +718,15 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.offboard_person(uuid, text)': ['app_worker'],
   'core.grant_job_target(uuid, uuid)': ['app_worker'],
   'core.revoke_grantee_tokens(uuid, uuid)': ['app_worker'],
+  // OpenFGA tuple sync (task 13): cross-tenant reads for the sync worker only.
+  'core.authz_grant_facts(uuid)': ['app_worker'],
+  // A trigger function: identity outbox events (task 13).
+  'core.outbox_identity_change()': [],
+  'core.outbox_role_catalog_change()': [],
+  // Runs only inside the catalog trigger, as its owner.
+  'core.write_role_access_changed(uuid)': [],
+  'core.authz_role_holders(uuid)': ['app_worker'],
+  'core.authz_tenant_edges(uuid)': ['app_worker'],
 };
 
 /**

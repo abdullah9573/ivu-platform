@@ -58,7 +58,19 @@
         "DATABASE_NAME",
         "DATABASE_SSL",
         "DATABASE_API_PASSWORD",
-        "DATABASE_POOL_MAX"
+        "DATABASE_POOL_MAX",
+        "OPENFGA_API_URL",
+        "OPENFGA_STORE_ID",
+        "OPENFGA_AUTHORIZATION_MODEL_ID",
+        "OPENFGA_API_KEY",
+        "OPENFGA_TIMEOUT_MS",
+        "OPENFGA_LIST_OBJECTS_MAX_RESULTS",
+        "AUTHZ_CONTEXT_SIGNING_KEY",
+        "VALKEY_HOST",
+        "VALKEY_PORT",
+        "VALKEY_TLS",
+        "VALKEY_API_USERNAME",
+        "VALKEY_API_PASSWORD"
       ]
     },
     "worker:dev": {
@@ -97,7 +109,14 @@
         "VALKEY_TLS",
         "AWS_REGION",
         "AWS_ENDPOINT_URL",
-        "DOMAIN_EVENTS_TOPIC_ARN"
+        "DOMAIN_EVENTS_TOPIC_ARN",
+        "DOMAIN_EVENTS_QUEUE_URL",
+        "DOMAIN_EVENTS_DLQ_URL",
+        "OPENFGA_API_URL",
+        "OPENFGA_STORE_ID",
+        "OPENFGA_AUTHORIZATION_MODEL_ID",
+        "OPENFGA_SYNC_KEY",
+        "OPENFGA_SYNC_TIMEOUT_MS"
       ]
     }
   }

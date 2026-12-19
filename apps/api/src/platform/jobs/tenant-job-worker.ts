@@ -23,7 +23,9 @@ import { BULL_PREFIX } from './valkey-connection.js';
 //    the job without retry and raises an alert (`job-tenant-mismatch`). So a
 //    forged or stale job can never make the worker act on another tenant's
 //    data: what the worker does is decided by the row, not by the job;
-// 4. only then the handler acts, in the same transaction.
+// 4. only then the handler acts, in the same transaction;
+// 5. a handler whose work opens its own transactions does it in
+//    afterCommit(), after the job's transaction has ended (task 13 R3-S1).
 
 const jobDataSchema = z.strictObject({
   tenantId: z.uuid(),
@@ -47,6 +49,14 @@ export interface TenantJobHandler<Row extends TenantSourceRow = TenantSourceRow>
   load(tx: ContextTransaction, sourceId: string): Promise<Row | null>;
   /** Acts on the verified row, in the same transaction. */
   handle(tx: ContextTransaction, row: Row, job: TenantJobData): Promise<void>;
+  /**
+   * Optional work after the job's transaction has committed and returned
+   * its pool connection, for a handler whose work opens transactions of its
+   * own (task 13 review R3-S1): it never runs while the job still holds a
+   * connection, so concurrent jobs cannot exhaust the pool. It acts only on
+   * the row verified above; a failure fails the job (retried).
+   */
+  afterCommit?(row: Row, job: TenantJobData): Promise<void>;
 }
 
 export interface TenantJobWorkerOptions {
@@ -143,22 +153,25 @@ export class TenantJobWorker {
     if (handler === undefined) {
       return this.refuse('job-handler-unknown', job, `no handler for job name ${job.name}`);
     }
-    await runWithCorrelationId(data.correlationId, () =>
-      withTransactionContext(
+    await runWithCorrelationId(data.correlationId, async () => {
+      const row = await withTransactionContext(
         this.db,
         { tenantIds: [data.tenantId], personId: null, scopeAll: false },
         async (tx) => {
-          const row = await handler.load(tx, data.sourceId);
-          if (row === null || row.tenantId !== data.tenantId) {
+          const loaded = await handler.load(tx, data.sourceId);
+          if (loaded === null || loaded.tenantId !== data.tenantId) {
             this.refuse(
               'job-tenant-mismatch',
               job,
               'the source row is not visible in the job tenant; the job is refused',
             );
           }
-          await handler.handle(tx, row, data);
+          await handler.handle(tx, loaded, data);
+          return loaded;
         },
-      ),
-    );
+      );
+      // After the commit: the job's connection is back in the pool (R3-S1).
+      await handler.afterCommit?.(row, data);
+    });
   }
 }

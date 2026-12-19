@@ -23,11 +23,19 @@ services:
     command: run
     environment:
       <<: *openfga-datastore
-      # Every API call needs this key (Authorization: Bearer <key>).
+      # Every API call needs one of these keys (Authorization: Bearer <key>).
+      # One key per role (threat model FGA-1, Milestone 0 task 13): the API
+      # (Check, ListObjects), the tuple sync worker (Read, Write) and the
+      # model deployment (CI). OpenFGA does not limit a preshared key to
+      # methods; each process holds only its own key.
       OPENFGA_AUTHN_METHOD: preshared
-      OPENFGA_AUTHN_PRESHARED_KEYS: ${OPENFGA_PRESHARED_KEY:?set OPENFGA_PRESHARED_KEY in .env}
+      OPENFGA_AUTHN_PRESHARED_KEYS: ${OPENFGA_API_KEY:?set OPENFGA_API_KEY in .env},${OPENFGA_SYNC_KEY:?set OPENFGA_SYNC_KEY in .env},${OPENFGA_DEPLOY_KEY:?set OPENFGA_DEPLOY_KEY in .env}
       OPENFGA_PLAYGROUND_ENABLED: 'false'
       OPENFGA_LOG_FORMAT: json
+      # ListObjects caps (threat model FGA-6): at most this many results and
+      # this much time per call; the API applies the same result cap.
+      OPENFGA_LIST_OBJECTS_MAX_RESULTS: '500'
+      OPENFGA_LIST_OBJECTS_DEADLINE: 2s
     ports:
       - '127.0.0.1:${OPENFGA_HTTP_PORT:-8090}:8080'
       - '127.0.0.1:${OPENFGA_GRPC_PORT:-8091}:8081'

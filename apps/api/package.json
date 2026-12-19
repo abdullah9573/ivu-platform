@@ -16,7 +16,8 @@
     "check-types": "tsc -p tsconfig.json --noEmit",
     "db:migrate": "node --env-file-if-exists=../../.env.migrator dist/platform/db/migrations/cli.js",
     "db:maintain": "node --env-file-if-exists=../../.env.migrator dist/platform/db/migrations/maintain-cli.js",
-    "db:draft": "drizzle-kit generate --config drizzle.config.ts"
+    "db:draft": "drizzle-kit generate --config drizzle.config.ts",
+    "authz:deploy-model": "node --env-file-if-exists=../../.env dist/platform/authz/openfga/deploy-model-cli.js"
   },
   "dependencies": {
     "@aws-sdk/client-sns": "3.1192.0",
@@ -25,6 +26,7 @@
     "@nestjs/common": "12.6.3",
     "@nestjs/core": "12.6.3",
     "@nestjs/platform-fastify": "12.6.3",
+    "@openfga/sdk": "0.9.8",
     "@opentelemetry/api": "1.10.0",
     "@opentelemetry/context-async-hooks": "3.1.1",
     "@opentelemetry/exporter-trace-otlp-proto": "0.301.2",
@@ -49,6 +51,7 @@
     "@ivu/tsconfig": "workspace:*",
     "@nestjs/cli": "12.0.15",
     "@nestjs/testing": "12.6.3",
+    "@openfga/syntax-transformer": "0.2.3",
     "@swc/core": "1.16.30",
     "@types/node": "24.19.5",
     "@types/pg": "8.23.1",

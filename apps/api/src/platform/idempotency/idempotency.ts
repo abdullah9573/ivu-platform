@@ -218,7 +218,7 @@ async function findStored(
  * a repeat with another request throws
  * IdempotencyError('idempotency.request_mismatch'). `context` sets the
  * tenant context exactly as withTransactionContext does, and its person
- * must be the key's principal. `work` must have no effect outside the
+ * (or, for service work, its service principal) must be the key's principal. `work` must have no effect outside the
  * transaction (rollback undoes only database work).
  */
 export async function executeIdempotent<T>(
@@ -231,11 +231,12 @@ export async function executeIdempotent<T>(
   options: TransactionContextOptions = {},
 ): Promise<IdempotentOutcome<T>> {
   checkRequest(request);
-  // Keys belong to the acting person (RLS binds principal_id to it); say so
-  // before any work instead of failing on the insert (review nit).
-  // TODO(M0-13): accept a service principal from the context, bound the same
-  // way (principal_id = the context's service principal), never looser.
-  if (context.personId === null || context.personId !== request.principalId) {
+  // Keys belong to the acting person or service principal (RLS binds
+  // principal_id to app.person_id() or, with no person, to
+  // app.service_principal_id(); task 13); say so before any work instead
+  // of failing on the insert (review nit).
+  const actor = context.personId ?? context.servicePrincipalId ?? null;
+  if (actor === null || actor !== request.principalId) {
     throw new IdempotencyError('idempotency.principal_mismatch');
   }
   try {

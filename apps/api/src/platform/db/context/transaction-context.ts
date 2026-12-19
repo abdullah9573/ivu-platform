@@ -30,6 +30,13 @@ export interface TransactionContext {
   readonly tenantIds: readonly string[];
   /** The acting person, for self scope; null for service work without a person. */
   readonly personId: string | null;
+  /**
+   * The acting service principal (core.service_principals id, from the
+   * verified service token), for service work without a person; never set
+   * together with `personId`. Outbox events and idempotency keys of a
+   * service are bound to it (decision log 2026-12-19, task 13).
+   */
+  readonly servicePrincipalId?: string | null;
   /** All-tenant scope; only on the `app_api_hq` pool and with `globalScope` (D3). */
   readonly scopeAll: boolean;
   /** Required when `scopeAll` is true: the result of authorizeGlobalScope(). */
@@ -58,10 +65,11 @@ function requireUuid(value: unknown, field: string): string {
  * `withTransactionContext` in code.
  */
 export function buildTransactionContextSql(context: TransactionContext): string {
-  const { tenantIds, personId, scopeAll } = context as {
+  const { tenantIds, personId, scopeAll, servicePrincipalId } = context as {
     tenantIds: unknown;
     personId: unknown;
     scopeAll: unknown;
+    servicePrincipalId?: unknown;
   };
   if (!Array.isArray(tenantIds)) {
     throw new TransactionContextError('tenantIds must be an array');
@@ -73,12 +81,21 @@ export function buildTransactionContextSql(context: TransactionContext): string 
   }
   const tenants = tenantIds.map((id: unknown) => requireUuid(id, 'tenantIds[]'));
   const person = personId === null ? '' : requireUuid(personId, 'personId');
+  const service =
+    servicePrincipalId === undefined || servicePrincipalId === null
+      ? ''
+      : requireUuid(servicePrincipalId, 'servicePrincipalId');
+  // One actor per transaction: a person or a service, never both.
+  if (person !== '' && service !== '') {
+    throw new TransactionContextError('personId and servicePrincipalId are exclusive');
+  }
   if (typeof scopeAll !== 'boolean') {
     throw new TransactionContextError('scopeAll must be a boolean');
   }
   return (
     `SET LOCAL app.tenant_ids = '{${tenants.join(',')}}'; ` +
     `SET LOCAL app.person_id = '${person}'; ` +
+    `SET LOCAL app.service_principal_id = '${service}'; ` +
     `SET LOCAL app.scope_all = '${scopeAll ? 'on' : 'off'}'`
   );
 }

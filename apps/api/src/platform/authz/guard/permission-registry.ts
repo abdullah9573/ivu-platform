@@ -1,0 +1,78 @@
+// Permission codes the API's routes may declare (data model 2.2
+// `permissions`: "defined in code next to the endpoints"; D3 rule 1; SEC-02;
+// Milestone 0 task 13). Each code here, except the self rules, must exist
+// in core.permissions (an integration test compares them), because the
+// OpenFGA tuples carry the role's permission codes from the catalog.
+//
+// `requiresGlobalScope` is D3 rule 1: only a route whose permission is
+// marked here may run with all-tenant scope on the app_api_hq pool, and
+// platform/authz reads the flag itself (task 8 review SEC-1).
+
+/** How a permission is decided. */
+export interface PermissionDefinition {
+  /**
+   * A self rule: every signed-in, active person passes it without a role
+   * grant, and it never reaches another person's data (decision log
+   * 2026-12-18, `core.self.read`).
+   */
+  readonly self: boolean;
+  /** D3 rule 1: the route may run with all-tenant scope. */
+  readonly requiresGlobalScope: boolean;
+}
+
+const role = { self: false, requiresGlobalScope: false } as const;
+
+/** Every permission a route may declare. */
+export const PERMISSION_REGISTRY = {
+  // GET /v1/me (task 14): the caller's own access only.
+  'core.self.read': { self: true, requiresGlobalScope: false },
+  // The starter catalog (db/migrations/core/20261219001200_role_catalog.pre.sql).
+  'classroom.session.join': role,
+  'assessment.attempt.submit': role,
+  'sis.record.read_own': role,
+  'admissions.application.write_own': role,
+  'admissions.lead.manage': role,
+  'admissions.application.review': role,
+  'franchise.room.manage': role,
+  'franchise.booking.manage': role,
+  'assessment.session.open': role,
+  'assessment.incident.record': role,
+  'core.role_grant.manage': role,
+  'franchise.dashboard.read': role,
+  'finance.invoice.issue': role,
+  'finance.refund.approve': role,
+  'sis.record.manage': role,
+  'assessment.grade.release': role,
+  'credentials.credential.issue': role,
+  'curriculum.version.review': role,
+  'assessment.moderation.resolve': role,
+  'assessment.grade.propose': role,
+  'curriculum.version.approve': role,
+  'credentials.award.approve': role,
+  'privacy.dsr.manage': role,
+  'privacy.legal_hold.manage': role,
+  'audit.event.read': role,
+  'core.access_review.read': role,
+  'core.membership.manage': role,
+  'core.person.offboard': role,
+  'core.session.revoke': role,
+} as const satisfies Readonly<Record<string, PermissionDefinition>>;
+
+/** A permission code a route may declare. */
+export type PermissionCode = keyof typeof PERMISSION_REGISTRY;
+
+/** The definition of a code, or undefined for an unknown one (deny). */
+export function permissionDefinition(code: string): PermissionDefinition | undefined {
+  return Object.hasOwn(PERMISSION_REGISTRY, code)
+    ? PERMISSION_REGISTRY[code as PermissionCode]
+    : undefined;
+}
+
+/**
+ * Permissions of each service principal, by Keycloak client ID: "a fixed
+ * permission list in code" (data model 4.1). Empty until a service route
+ * exists.
+ */
+export const SERVICE_PERMISSIONS: Readonly<Record<string, readonly PermissionCode[]>> = {
+  'ivu-worker': [],
+};

@@ -74,6 +74,7 @@ All main tools come from the approved architecture. This milestone adds only sma
 ## Left for later
 
 - S3 Object Lock anchors for audit seals (the real implementation of the `AuditAnchor` port from task 9, signed with the KMS key; Milestone 1), pgaudit / Database Activity Streams, and a SIEM (with production, Milestone 1 or 2).
+- Server-side per-method OpenFGA limits (access control with client credentials, or a proxy allowing only Check, BatchCheck and ListObjects for the API key; FGA-1): Milestone 1 (decision log 2026-12-19, task 13).
 - Access review campaigns, the `privacy` schema and the rest of the v2 data model: built by the module tasks that need them (`docs/architecture/03-data-model.md` section 6).
 - Rehearsal of moving a module to its own database (Milestone 1, staging).
 - Production environment, disaster recovery drill and load tests.

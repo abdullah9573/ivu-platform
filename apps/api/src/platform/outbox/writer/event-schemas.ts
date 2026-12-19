@@ -46,6 +46,65 @@ export const OUTBOX_EVENT_SCHEMAS: Readonly<Record<string, OutboxEventSchema>> =
     aggregateType: 'core.tenant',
     fields: { tenant_id: 'uuid', old_parent_tenant_id: 'uuid', new_parent_tenant_id: 'uuid' },
   },
+  // Membership, grant and account changes, written by the database trigger
+  // core.outbox_identity_change() (migration 20261219002200, task 13). The
+  // OpenFGA tuple sync consumes the membership and grant events.
+  'core.membership.created@1': {
+    eventType: 'core.membership.created',
+    schemaVersion: 1,
+    aggregateType: 'core.membership',
+    fields: { membership_id: 'uuid', person_id: 'uuid', status: 'code' },
+  },
+  'core.membership.changed@1': {
+    eventType: 'core.membership.changed',
+    schemaVersion: 1,
+    aggregateType: 'core.membership',
+    fields: { membership_id: 'uuid', person_id: 'uuid', status: 'code' },
+  },
+  'core.role_grant.approved@1': {
+    eventType: 'core.role_grant.approved',
+    schemaVersion: 1,
+    aggregateType: 'core.role_grant',
+    fields: {
+      grant_id: 'uuid',
+      membership_id: 'uuid',
+      person_id: 'uuid',
+      role_code: 'code',
+      status: 'code',
+    },
+  },
+  'core.role_grant.revoked@1': {
+    eventType: 'core.role_grant.revoked',
+    schemaVersion: 1,
+    aggregateType: 'core.role_grant',
+    fields: {
+      grant_id: 'uuid',
+      membership_id: 'uuid',
+      person_id: 'uuid',
+      role_code: 'code',
+      status: 'code',
+    },
+  },
+  'core.account.status_changed@1': {
+    eventType: 'core.account.status_changed',
+    schemaVersion: 1,
+    aggregateType: 'core.account',
+    fields: { account_id: 'uuid', person_id: 'uuid', status: 'code' },
+  },
+  // Role catalog changes (trigger core.outbox_role_catalog_change(),
+  // migration 20261219002600): the OpenFGA sync re-syncs the role's holders.
+  'core.role.access_changed@1': {
+    eventType: 'core.role.access_changed',
+    schemaVersion: 1,
+    aggregateType: 'core.role',
+    fields: { role_id: 'uuid' },
+  },
+  'core.account.tokens_revoked@1': {
+    eventType: 'core.account.tokens_revoked',
+    schemaVersion: 1,
+    aggregateType: 'core.account',
+    fields: { account_id: 'uuid', person_id: 'uuid' },
+  },
 };
 
 /** Error codes of payload validation; messages never echo a value (TOP-8). */

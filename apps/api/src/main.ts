@@ -6,6 +6,8 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module.js';
 import {
+  apiAuthzSettings,
+  apiCacheSettings,
   apiDatabaseSettings,
   createFastifyAdapter,
   exitOnConfigError,
@@ -17,9 +19,12 @@ import {
 function readConfig(): AppConfig {
   try {
     const config = loadConfig();
-    // The database settings are checked here too, so a missing password
-    // stops startup with the same clear message as any other setting.
+    // The database, authorization and cache settings are checked here too,
+    // so a missing one stops startup with the same clear message as any
+    // other setting.
     apiDatabaseSettings(config);
+    apiAuthzSettings(config);
+    apiCacheSettings(config);
     return config;
   } catch (error) {
     return exitOnConfigError(error);

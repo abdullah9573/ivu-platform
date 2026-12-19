@@ -19,6 +19,7 @@ import { HQ_TENANT_ID } from '../hq-tenant.js';
 export function hqGlobalScope(now: Date = new Date()): GlobalScopeAuthorization {
   const authorization = authorizeGlobalScope({
     routeRequiresGlobalScope: true,
+    permission: 'sis.record.manage',
     now,
     grants: [
       {
@@ -30,7 +31,12 @@ export function hqGlobalScope(now: Date = new Date()): GlobalScopeAuthorization 
         revokedAt: null,
         validFrom: new Date('2026-01-01T00:00:00Z'),
         validTo: null,
-        role: { code: 'registrar', inheritsDown: true, allowsGlobalScope: true },
+        role: {
+          code: 'registrar',
+          inheritsDown: true,
+          allowsGlobalScope: true,
+          permissions: ['sis.record.manage'],
+        },
       },
     ],
   });

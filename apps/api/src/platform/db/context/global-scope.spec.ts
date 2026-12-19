@@ -22,11 +22,21 @@ const GOOD: GlobalScopeGrant = {
   revokedAt: null,
   validFrom: new Date('2026-01-01T00:00:00Z'),
   validTo: null,
-  role: { code: 'registrar', inheritsDown: true, allowsGlobalScope: true },
+  role: {
+    code: 'registrar',
+    inheritsDown: true,
+    allowsGlobalScope: true,
+    permissions: ['sis.record.manage'],
+  },
 };
 
 function decide(grants: readonly GlobalScopeGrant[], routeRequiresGlobalScope = true) {
-  return authorizeGlobalScope({ routeRequiresGlobalScope, grants, now: NOW });
+  return authorizeGlobalScope({
+    routeRequiresGlobalScope,
+    permission: 'sis.record.manage',
+    grants,
+    now: NOW,
+  });
 }
 
 describe('authorizeGlobalScope (D3)', () => {
@@ -36,6 +46,12 @@ describe('authorizeGlobalScope (D3)', () => {
     expect(decision).not.toBeNull();
     expect(decision?.grantId).toBe(GOOD.id);
     expect(isGlobalScopeAuthorization(decision)).toBe(true);
+  });
+
+  it('refuses a grant whose role does not hold the route permission (task 13 review B1)', () => {
+    expect(
+      decide([{ ...GOOD, role: { ...GOOD.role, permissions: ['curriculum.version.review'] } }]),
+    ).toBeNull();
   });
 
   it('refuses a route that is not marked requires_global_scope (rule 1)', () => {

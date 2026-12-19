@@ -170,6 +170,7 @@ export default async function setup(project: TestProject): Promise<() => Promise
   };
   project.provide('database', info);
   project.provide('valkey', valkey.worker);
+  project.provide('valkeyApi', valkey.api);
 
   return async () => {
     await valkey.container.stop();

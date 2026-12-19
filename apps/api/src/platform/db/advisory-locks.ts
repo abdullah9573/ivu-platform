@@ -27,6 +27,12 @@ export const ADVISORY_LOCK_KEYS = {
    * `pg_advisory_xact_lock(IDEMPOTENCY_LOCK_CLASS, hashtext(...))` (D13, SF-5).
    */
   idempotencyKeys: 5,
+  /**
+   * AuthzTupleSync (platform/authz): one OpenFGA tuple sync or drift repair
+   * at a time, so a full repair never writes back a tuple an event-driven
+   * sync has just deleted (D16, task 13).
+   */
+  authzTupleSync: 6,
 } as const;
 
 /**

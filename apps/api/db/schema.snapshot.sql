@@ -281,6 +281,22 @@ ALTER FUNCTION app.scope_all() OWNER TO app_migrator;
 COMMENT ON FUNCTION app.scope_all() IS 'All-tenant scope (D3): app.scope_all = on, and only in an app_api_hq session; false otherwise.';
 
 --
+-- Name: service_principal_id(); Type: FUNCTION; Schema: app; Owner: app_migrator
+--
+
+CREATE FUNCTION app.service_principal_id() RETURNS uuid
+    LANGUAGE sql STABLE PARALLEL SAFE
+    RETURN (NULLIF(current_setting('app.service_principal_id'::text, true), ''::text))::uuid;
+
+ALTER FUNCTION app.service_principal_id() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION service_principal_id(); Type: COMMENT; Schema: app; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION app.service_principal_id() IS 'The acting service principal (task 13), from app.service_principal_id; NULL when unset (fails closed).';
+
+--
 -- Name: tenant_ids(); Type: FUNCTION; Schema: app; Owner: app_migrator
 --
 
@@ -1302,6 +1318,101 @@ ALTER FUNCTION core.authentication_level_for(p_person_id uuid) OWNER TO app_migr
 COMMENT ON FUNCTION core.authentication_level_for(p_person_id uuid) IS 'Sign-in strength a person needs from their current grants (IDN-1, decision log 2026-12-17).';
 
 --
+-- Name: authz_grant_facts(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.authz_grant_facts(p_person_id uuid) RETURNS TABLE(grant_id uuid, person_id uuid, tenant_id uuid, kind text, inherits_down boolean, scope_object_type text, scope_object_id uuid, valid_from timestamp with time zone, valid_until timestamp with time zone, permissions text[])
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+    SELECT g.id, m.person_id, g.tenant_id, g.kind, r.inherits_down,
+           g.scope_object_type, g.scope_object_id,
+           GREATEST(g.valid_from, m.valid_from),
+           -- LEAST ignores NULL: an open grant in an ending membership ends with it.
+           LEAST(g.valid_to, m.valid_to),
+           coalesce((SELECT pg_catalog.array_agg(rp.permission_code ORDER BY rp.permission_code)
+                       FROM core.role_permissions rp
+                      WHERE rp.role_id = r.id), '{}'::text[])
+      FROM core.role_grants g
+      JOIN core.memberships m ON m.tenant_id = g.tenant_id AND m.id = g.membership_id
+      JOIN core.roles r ON r.id = g.role_id
+     WHERE (p_person_id IS NULL OR m.person_id = p_person_id)
+       AND g.status = 'approved'
+       AND g.revoked_at IS NULL
+       AND (g.valid_to IS NULL OR g.valid_to > pg_catalog.now())
+       AND m.status = 'active'
+       AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now())
+       AND r.status = 'active'
+     ORDER BY g.id;
+END
+$$;
+
+ALTER FUNCTION core.authz_grant_facts(p_person_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION authz_grant_facts(p_person_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.authz_grant_facts(p_person_id uuid) IS 'Grants that give access, for the OpenFGA tuple sync (D16, task 13). IDs, codes and times only.';
+
+--
+-- Name: authz_role_holders(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.authz_role_holders(p_role_id uuid) RETURNS TABLE(person_id uuid)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+    SELECT DISTINCT m.person_id
+      FROM core.role_grants g
+      JOIN core.memberships m ON m.tenant_id = g.tenant_id AND m.id = g.membership_id
+     WHERE g.role_id = p_role_id
+       AND g.status = 'approved'
+       AND g.revoked_at IS NULL
+       AND (g.valid_to IS NULL OR g.valid_to > pg_catalog.now())
+     ORDER BY m.person_id;
+END
+$$;
+
+ALTER FUNCTION core.authz_role_holders(p_role_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION authz_role_holders(p_role_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.authz_role_holders(p_role_id uuid) IS 'Persons holding a role, for the OpenFGA re-sync after a catalog change (D16, task 13). IDs only.';
+
+--
+-- Name: authz_tenant_edges(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.authz_tenant_edges(p_tenant_id uuid) RETURNS TABLE(parent_id uuid, child_id uuid)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+    SELECT c.ancestor_id, c.descendant_id
+      FROM core.tenant_closure c
+     WHERE c.depth = 1
+       AND (p_tenant_id IS NULL OR c.descendant_id = p_tenant_id)
+     ORDER BY c.descendant_id;
+END
+$$;
+
+ALTER FUNCTION core.authz_tenant_edges(p_tenant_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION authz_tenant_edges(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.authz_tenant_edges(p_tenant_id uuid) IS 'Parent edges of the current tenant tree, for the OpenFGA tuple sync (D16, task 13).';
+
+--
 -- Name: role_grantability; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -2076,6 +2187,183 @@ ALTER FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text) OWNER 
 --
 
 COMMENT ON FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text) IS 'Offboarding (OPS-05, core.person.offboard): ends memberships, locks accounts, refuses tokens.';
+
+--
+-- Name: outbox_identity_change(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.outbox_identity_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_person uuid := app.person_id();
+  v_actor text;
+  v_writer name;
+  v_tenant uuid;
+  v_event text;
+  v_aggregate text;
+  v_payload jsonb;
+  v_grantee uuid;
+  v_role text;
+BEGIN
+  v_writer := CASE TG_TABLE_NAME
+                WHEN 'memberships' THEN 'fn_core_memberships'::name
+                WHEN 'role_grants' THEN 'fn_core_grants'::name
+                WHEN 'accounts' THEN 'fn_core_identity'::name
+              END;
+  IF v_writer IS NULL OR TG_TABLE_SCHEMA <> 'core' THEN
+    RAISE EXCEPTION 'outbox.identity_trigger_misplaced: unexpected table'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- Changes that do not give or take access emit nothing, whoever makes
+  -- them (app roles may update a membership's title, D3).
+  -- Each branch reads only its own table's columns (a PL/pgSQL expression
+  -- naming a column the row lacks fails).
+  IF TG_OP = 'UPDATE' THEN
+    IF TG_TABLE_NAME = 'memberships' THEN
+      IF NEW.status IS NOT DISTINCT FROM OLD.status
+         AND NEW.valid_to IS NOT DISTINCT FROM OLD.valid_to THEN
+        RETURN NULL;
+      END IF;
+    ELSIF TG_TABLE_NAME = 'role_grants' THEN
+      IF NEW.status IS NOT DISTINCT FROM OLD.status OR NEW.status NOT IN ('approved', 'revoked') THEN
+        RETURN NULL;
+      END IF;
+    ELSIF NEW.status IS NOT DISTINCT FROM OLD.status
+          AND NEW.tokens_revoked_before IS NOT DISTINCT FROM OLD.tokens_revoked_before THEN
+      RETURN NULL;
+    END IF;
+  END IF;
+  IF CURRENT_USER <> v_writer THEN
+    IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
+                         FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
+      RETURN NULL;
+    END IF;
+    RAISE EXCEPTION 'outbox.identity_unrecorded_writer: only the identity functions change access'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  v_actor := CASE WHEN v_person IS NULL THEN 'system' ELSE 'person' END;
+
+  IF TG_TABLE_NAME = 'memberships' THEN
+    v_tenant := NEW.tenant_id;
+    v_aggregate := 'core.membership';
+    v_event := CASE TG_OP WHEN 'INSERT' THEN 'core.membership.created'
+                          ELSE 'core.membership.changed' END;
+    v_payload := pg_catalog.jsonb_build_object(
+      'membership_id', NEW.id, 'person_id', NEW.person_id, 'status', NEW.status);
+  ELSIF TG_TABLE_NAME = 'role_grants' THEN
+    SELECT m.person_id INTO v_grantee
+      FROM core.memberships m
+     WHERE m.tenant_id = NEW.tenant_id AND m.id = NEW.membership_id;
+    SELECT r.code INTO v_role FROM core.roles r WHERE r.id = NEW.role_id;
+    v_tenant := NEW.tenant_id;
+    v_aggregate := 'core.role_grant';
+    v_event := 'core.role_grant.' || NEW.status;
+    v_payload := pg_catalog.jsonb_build_object(
+      'grant_id', NEW.id, 'membership_id', NEW.membership_id, 'person_id', v_grantee,
+      'role_code', v_role, 'status', NEW.status);
+  ELSE
+    v_tenant := app.hq_tenant_id();
+    v_aggregate := 'core.account';
+    IF NEW.status IS DISTINCT FROM OLD.status THEN
+      INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
+                               aggregate_type, aggregate_id, payload)
+      VALUES (v_tenant, v_actor, v_person, 'core.account.status_changed', 1, v_aggregate,
+              NEW.id, pg_catalog.jsonb_build_object(
+                'account_id', NEW.id, 'person_id', NEW.person_id, 'status', NEW.status));
+    END IF;
+    IF NEW.tokens_revoked_before IS DISTINCT FROM OLD.tokens_revoked_before THEN
+      INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
+                               aggregate_type, aggregate_id, payload)
+      VALUES (v_tenant, v_actor, v_person, 'core.account.tokens_revoked', 1, v_aggregate,
+              NEW.id, pg_catalog.jsonb_build_object(
+                'account_id', NEW.id, 'person_id', NEW.person_id));
+    END IF;
+    RETURN NULL;
+  END IF;
+
+  INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
+                           aggregate_type, aggregate_id, payload)
+  VALUES (v_tenant, v_actor, v_person, v_event, 1, v_aggregate, NEW.id, v_payload);
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION core.outbox_identity_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION outbox_identity_change(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.outbox_identity_change() IS 'Writes the outbox event of a membership, role-grant or account change in the same transaction (D13, task 13).';
+
+--
+-- Name: outbox_role_catalog_change(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.outbox_role_catalog_change() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_role uuid;
+BEGIN
+  IF TG_TABLE_SCHEMA <> 'core' OR TG_TABLE_NAME NOT IN ('roles', 'role_permissions')
+     OR TG_LEVEL <> 'STATEMENT' THEN
+    RAISE EXCEPTION 'outbox.role_trigger_misplaced: unexpected table or level'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- SESSION_USER is the login role even inside this definer function. The
+  -- control-plane sync and reviewed migrations (the table owner) are the
+  -- only catalog writers; both emit, so a migration that changes a role
+  -- re-syncs its holders at once (review R2-N3). Anyone else fails closed.
+  IF SESSION_USER <> 'app_refdata_sync'::name
+     AND SESSION_USER <> (SELECT pg_catalog.pg_get_userbyid(c.relowner)
+                            FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
+    RAISE EXCEPTION 'outbox.role_catalog_unrecorded_writer: only app_refdata_sync and migrations write the catalog'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- One event per changed role per statement (review R2-DN3). Each branch
+  -- reads only the transition tables its trigger defines.
+  IF TG_TABLE_NAME = 'roles' THEN
+    FOR v_role IN
+      SELECT n.id FROM new_rows n JOIN old_rows o ON o.id = n.id
+       WHERE n.inherits_down IS DISTINCT FROM o.inherits_down
+          OR n.status IS DISTINCT FROM o.status
+          OR n.object_scope_type IS DISTINCT FROM o.object_scope_type
+       ORDER BY n.id
+    LOOP
+      PERFORM core.write_role_access_changed(v_role);
+    END LOOP;
+  ELSIF TG_OP = 'INSERT' THEN
+    FOR v_role IN SELECT DISTINCT n.role_id FROM new_rows n ORDER BY n.role_id LOOP
+      PERFORM core.write_role_access_changed(v_role);
+    END LOOP;
+  ELSIF TG_OP = 'DELETE' THEN
+    FOR v_role IN SELECT DISTINCT o.role_id FROM old_rows o ORDER BY o.role_id LOOP
+      PERFORM core.write_role_access_changed(v_role);
+    END LOOP;
+  ELSE
+    FOR v_role IN
+      SELECT DISTINCT r.role_id
+        FROM (SELECT n.role_id FROM new_rows n UNION SELECT o.role_id FROM old_rows o) r
+       ORDER BY r.role_id
+    LOOP
+      PERFORM core.write_role_access_changed(v_role);
+    END LOOP;
+  END IF;
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION core.outbox_role_catalog_change() OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION outbox_role_catalog_change(); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.outbox_role_catalog_change() IS 'Writes core.role.access_changed, once per changed role and statement, when a role''s permissions or inheritance change (D16, task 13).';
 
 --
 -- Name: outbox_tenant_tree_change(); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -2857,6 +3145,28 @@ ALTER FUNCTION core.write_identity_audit(p_tenant_id uuid, p_category text, p_ac
 --
 
 COMMENT ON FUNCTION core.write_identity_audit(p_tenant_id uuid, p_category text, p_action text, p_target_type text, p_target_id uuid, p_subject_person_id uuid, p_reason_code text, p_outcome text) IS 'Writes the audit event of an identity write in the same transaction (D3 rule 5).';
+
+--
+-- Name: write_role_access_changed(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.write_role_access_changed(p_role_id uuid) RETURNS void
+    LANGUAGE sql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
+                           aggregate_type, aggregate_id, payload)
+  VALUES (app.hq_tenant_id(), 'system', NULL, 'core.role.access_changed', 1, 'core.role',
+          p_role_id, pg_catalog.jsonb_build_object('role_id', p_role_id));
+$$;
+
+ALTER FUNCTION core.write_role_access_changed(p_role_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION write_role_access_changed(p_role_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.write_role_access_changed(p_role_id uuid) IS 'Helper of core.outbox_role_catalog_change(): one core.role.access_changed event (task 13).';
 
 --
 -- Name: chain_entries; Type: TABLE; Schema: audit; Owner: app_migrator
@@ -3682,6 +3992,109 @@ COMMENT ON COLUMN core.accounts.created_at IS 'class=internal';
 --
 
 COMMENT ON COLUMN core.accounts.updated_at IS 'class=internal';
+
+--
+-- Name: authz_sync_runs; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.authz_sync_runs (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    started_at timestamp with time zone NOT NULL,
+    finished_at timestamp with time zone NOT NULL,
+    expected_tuples bigint NOT NULL,
+    missing bigint NOT NULL,
+    extra bigint NOT NULL,
+    repaired bigint NOT NULL,
+    skipped bigint DEFAULT 0 NOT NULL,
+    status text NOT NULL,
+    error_code text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT authz_sync_runs_error_code_format CHECK ((error_code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT authz_sync_runs_expected_nonneg CHECK ((expected_tuples >= 0)),
+    CONSTRAINT authz_sync_runs_extra_nonneg CHECK ((extra >= 0)),
+    CONSTRAINT authz_sync_runs_missing_nonneg CHECK ((missing >= 0)),
+    CONSTRAINT authz_sync_runs_period CHECK ((finished_at >= started_at)),
+    CONSTRAINT authz_sync_runs_repaired_nonneg CHECK ((repaired >= 0)),
+    CONSTRAINT authz_sync_runs_skipped_nonneg CHECK ((skipped >= 0)),
+    CONSTRAINT authz_sync_runs_status_known CHECK ((status = ANY (ARRAY['in_sync'::text, 'repaired'::text, 'failed'::text]))),
+    CONSTRAINT authz_sync_runs_status_matches CHECK ((((status = 'in_sync'::text) AND (missing = 0) AND (extra = 0) AND (error_code IS NULL)) OR ((status = 'repaired'::text) AND ((missing + extra) > 0) AND (error_code IS NULL)) OR ((status = 'failed'::text) AND (error_code IS NOT NULL))))
+);
+
+ALTER TABLE ONLY core.authz_sync_runs FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.authz_sync_runs OWNER TO app_migrator;
+
+--
+-- Name: TABLE authz_sync_runs; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.authz_sync_runs IS 'Hourly OpenFGA drift check runs (D16): counts and a status code only.';
+
+--
+-- Name: COLUMN authz_sync_runs.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.authz_sync_runs.id IS 'class=internal';
+
+--
+-- Name: COLUMN authz_sync_runs.started_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.authz_sync_runs.started_at IS 'class=internal';
+
+--
+-- Name: COLUMN authz_sync_runs.finished_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.authz_sync_runs.finished_at IS 'class=internal';
+
+--
+-- Name: COLUMN authz_sync_runs.expected_tuples; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.authz_sync_runs.expected_tuples IS 'class=internal';
+
+--
+-- Name: COLUMN authz_sync_runs.missing; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.authz_sync_runs.missing IS 'class=internal';
+
+--
+-- Name: COLUMN authz_sync_runs.extra; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.authz_sync_runs.extra IS 'class=internal';
+
+--
+-- Name: COLUMN authz_sync_runs.repaired; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.authz_sync_runs.repaired IS 'class=internal';
+
+--
+-- Name: COLUMN authz_sync_runs.skipped; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.authz_sync_runs.skipped IS 'class=internal';
+
+--
+-- Name: COLUMN authz_sync_runs.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.authz_sync_runs.status IS 'class=internal';
+
+--
+-- Name: COLUMN authz_sync_runs.error_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.authz_sync_runs.error_code IS 'class=internal';
+
+--
+-- Name: COLUMN authz_sync_runs.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.authz_sync_runs.created_at IS 'class=internal';
 
 --
 -- Name: idempotency_keys; Type: TABLE; Schema: core; Owner: app_migrator
@@ -5095,6 +5508,13 @@ ALTER TABLE ONLY core.accounts
     ADD CONSTRAINT accounts_pkey PRIMARY KEY (id);
 
 --
+-- Name: authz_sync_runs authz_sync_runs_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.authz_sync_runs
+    ADD CONSTRAINT authz_sync_runs_pkey PRIMARY KEY (id);
+
+--
 -- Name: idempotency_keys idempotency_keys_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
 --
 
@@ -5562,10 +5982,52 @@ CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON core.memberships FOR EACH ROW EX
 CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON core.role_grants FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
 
 --
+-- Name: accounts outbox_account_change; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER outbox_account_change AFTER UPDATE ON core.accounts FOR EACH ROW EXECUTE FUNCTION core.outbox_identity_change();
+
+--
 -- Name: outbox outbox_insert_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
 --
 
 CREATE TRIGGER outbox_insert_guard BEFORE INSERT ON core.outbox FOR EACH ROW EXECUTE FUNCTION app.outbox_insert_guard();
+
+--
+-- Name: memberships outbox_membership_change; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER outbox_membership_change AFTER INSERT OR UPDATE ON core.memberships FOR EACH ROW EXECUTE FUNCTION core.outbox_identity_change();
+
+--
+-- Name: roles outbox_role_change; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER outbox_role_change AFTER UPDATE ON core.roles REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION core.outbox_role_catalog_change();
+
+--
+-- Name: role_grants outbox_role_grant_change; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER outbox_role_grant_change AFTER UPDATE ON core.role_grants FOR EACH ROW EXECUTE FUNCTION core.outbox_identity_change();
+
+--
+-- Name: role_permissions outbox_role_permissions_delete; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER outbox_role_permissions_delete AFTER DELETE ON core.role_permissions REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION core.outbox_role_catalog_change();
+
+--
+-- Name: role_permissions outbox_role_permissions_insert; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER outbox_role_permissions_insert AFTER INSERT ON core.role_permissions REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION core.outbox_role_catalog_change();
+
+--
+-- Name: role_permissions outbox_role_permissions_update; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER outbox_role_permissions_update AFTER UPDATE ON core.role_permissions REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION core.outbox_role_catalog_change();
 
 --
 -- Name: tenant_parents outbox_tree_change; Type: TRIGGER; Schema: core; Owner: app_migrator
@@ -6018,6 +6480,12 @@ CREATE POLICY accounts_hq_select ON core.accounts FOR SELECT TO app_api_hq USING
 CREATE POLICY accounts_select ON core.accounts FOR SELECT TO app_api USING ((person_id = ( SELECT app.person_id() AS person_id)));
 
 --
+-- Name: authz_sync_runs; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.authz_sync_runs ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: memberships fn_grants_lock; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
@@ -6132,6 +6600,12 @@ CREATE POLICY idempotency_keys_insert ON core.idempotency_keys FOR INSERT TO app
 CREATE POLICY idempotency_keys_insert_self ON core.idempotency_keys FOR INSERT TO app_api WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (principal_id = ( SELECT app.person_id() AS person_id))));
 
 --
+-- Name: idempotency_keys idempotency_keys_insert_service; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_insert_service ON core.idempotency_keys FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (( SELECT app.person_id() AS person_id) IS NULL) AND (principal_id = ( SELECT app.service_principal_id() AS service_principal_id))));
+
+--
 -- Name: idempotency_keys idempotency_keys_purge_delete; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
@@ -6156,6 +6630,12 @@ CREATE POLICY idempotency_keys_select ON core.idempotency_keys FOR SELECT TO app
 CREATE POLICY idempotency_keys_select_self ON core.idempotency_keys FOR SELECT TO app_api USING (((tenant_id = app.hq_tenant_id()) AND (principal_id = ( SELECT app.person_id() AS person_id))));
 
 --
+-- Name: idempotency_keys idempotency_keys_select_service; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_select_service ON core.idempotency_keys FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (( SELECT app.person_id() AS person_id) IS NULL) AND (principal_id = ( SELECT app.service_principal_id() AS service_principal_id))));
+
+--
 -- Name: invitations; Type: ROW SECURITY; Schema: core; Owner: app_migrator
 --
 
@@ -6174,10 +6654,34 @@ ALTER TABLE core.memberships ENABLE ROW LEVEL SECURITY;
 ALTER TABLE core.outbox ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: outbox outbox_insert_grants; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY outbox_insert_grants ON core.outbox FOR INSERT TO fn_core_grants WITH CHECK (((aggregate_type = 'core.role_grant'::text) AND (event_type = ANY (ARRAY['core.role_grant.approved'::text, 'core.role_grant.revoked'::text]))));
+
+--
 -- Name: outbox outbox_insert_hq; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
 CREATE POLICY outbox_insert_hq ON core.outbox FOR INSERT TO app_api_hq WITH CHECK ((( SELECT app.scope_all() AS scope_all) AND (actor_type = 'person'::text) AND (actor_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: outbox outbox_insert_identity; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY outbox_insert_identity ON core.outbox FOR INSERT TO fn_core_identity WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (aggregate_type = 'core.account'::text) AND (event_type = ANY (ARRAY['core.account.status_changed'::text, 'core.account.tokens_revoked'::text]))));
+
+--
+-- Name: outbox outbox_insert_memberships; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY outbox_insert_memberships ON core.outbox FOR INSERT TO fn_core_memberships WITH CHECK (((aggregate_type = 'core.membership'::text) AND (event_type = ANY (ARRAY['core.membership.created'::text, 'core.membership.changed'::text]))));
+
+--
+-- Name: outbox outbox_insert_role_catalog; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY outbox_insert_role_catalog ON core.outbox FOR INSERT TO fn_core_identity WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (aggregate_type = 'core.role'::text) AND (event_type = 'core.role.access_changed'::text) AND (actor_type = 'system'::text) AND (actor_id IS NULL)));
 
 --
 -- Name: outbox outbox_insert_scoped; Type: POLICY; Schema: core; Owner: app_migrator
@@ -6190,6 +6694,12 @@ CREATE POLICY outbox_insert_scoped ON core.outbox FOR INSERT TO app_api WITH CHE
 --
 
 CREATE POLICY outbox_insert_self ON core.outbox FOR INSERT TO app_api WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (actor_type = 'person'::text) AND (actor_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: outbox outbox_insert_service; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY outbox_insert_service ON core.outbox FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (( SELECT app.person_id() AS person_id) IS NULL) AND (actor_type = 'service'::text) AND (actor_id = ( SELECT app.service_principal_id() AS service_principal_id))));
 
 --
 -- Name: outbox outbox_insert_tenancy; Type: POLICY; Schema: core; Owner: app_migrator
@@ -6397,6 +6907,30 @@ CREATE POLICY tenants_hq_select ON core.tenants FOR SELECT TO app_api_hq USING (
 CREATE POLICY tenants_select ON core.tenants FOR SELECT TO app_api USING ((id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: authz_sync_runs worker_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY worker_insert ON core.authz_sync_runs FOR INSERT TO app_worker WITH CHECK (true);
+
+--
+-- Name: authz_sync_runs worker_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY worker_select ON core.authz_sync_runs FOR SELECT TO app_worker USING (true);
+
+--
+-- Name: memberships worker_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY worker_select ON core.memberships FOR SELECT TO app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: role_grants worker_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY worker_select ON core.role_grants FOR SELECT TO app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
 -- Name: SCHEMA app; Type: ACL; Schema: -; Owner: app_migrator
 --
 
@@ -6555,6 +7089,26 @@ GRANT ALL ON FUNCTION app.scope_all() TO fn_core_grants;
 GRANT ALL ON FUNCTION app.scope_all() TO fn_core_identity;
 
 --
+-- Name: FUNCTION service_principal_id(); Type: ACL; Schema: app; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION app.service_principal_id() FROM PUBLIC;
+GRANT ALL ON FUNCTION app.service_principal_id() TO app_api;
+GRANT ALL ON FUNCTION app.service_principal_id() TO app_api_hq;
+GRANT ALL ON FUNCTION app.service_principal_id() TO app_worker;
+GRANT ALL ON FUNCTION app.service_principal_id() TO app_ai_gateway;
+GRANT ALL ON FUNCTION app.service_principal_id() TO app_ai_tutor;
+GRANT ALL ON FUNCTION app.service_principal_id() TO app_ai_grader;
+GRANT ALL ON FUNCTION app.service_principal_id() TO app_scoring;
+GRANT ALL ON FUNCTION app.service_principal_id() TO app_ai_ingest;
+GRANT ALL ON FUNCTION app.service_principal_id() TO app_outbox_relay;
+GRANT ALL ON FUNCTION app.service_principal_id() TO app_audit_sealer;
+GRANT ALL ON FUNCTION app.service_principal_id() TO app_audit_reader;
+GRANT ALL ON FUNCTION app.service_principal_id() TO app_reporting;
+GRANT ALL ON FUNCTION app.service_principal_id() TO app_consistency;
+GRANT ALL ON FUNCTION app.service_principal_id() TO app_refdata_sync;
+
+--
 -- Name: FUNCTION tenant_ids(); Type: ACL; Schema: app; Owner: app_migrator
 --
 
@@ -6678,6 +7232,7 @@ GRANT SELECT,INSERT ON TABLE core.memberships TO fn_core_memberships;
 GRANT SELECT(tenant_id) ON TABLE core.memberships TO fn_core_person_links;
 GRANT SELECT(tenant_id) ON TABLE core.memberships TO fn_core_grants;
 GRANT SELECT(tenant_id) ON TABLE core.memberships TO fn_core_identity;
+GRANT SELECT(tenant_id) ON TABLE core.memberships TO app_worker;
 
 --
 -- Name: COLUMN memberships.id; Type: ACL; Schema: core; Owner: app_migrator
@@ -6686,6 +7241,7 @@ GRANT SELECT(tenant_id) ON TABLE core.memberships TO fn_core_identity;
 GRANT SELECT(id) ON TABLE core.memberships TO fn_core_person_links;
 GRANT SELECT(id) ON TABLE core.memberships TO fn_core_grants;
 GRANT SELECT(id) ON TABLE core.memberships TO fn_core_identity;
+GRANT SELECT(id) ON TABLE core.memberships TO app_worker;
 
 --
 -- Name: COLUMN memberships.person_id; Type: ACL; Schema: core; Owner: app_migrator
@@ -6694,6 +7250,7 @@ GRANT SELECT(id) ON TABLE core.memberships TO fn_core_identity;
 GRANT SELECT(person_id) ON TABLE core.memberships TO fn_core_person_links;
 GRANT SELECT(person_id) ON TABLE core.memberships TO fn_core_grants;
 GRANT SELECT(person_id) ON TABLE core.memberships TO fn_core_identity;
+GRANT SELECT(person_id) ON TABLE core.memberships TO app_worker;
 
 --
 -- Name: COLUMN memberships.kind; Type: ACL; Schema: core; Owner: app_migrator
@@ -6786,6 +7343,24 @@ GRANT SELECT ON TABLE core.role_grants TO fn_core_identity;
 GRANT SELECT ON TABLE core.role_grants TO fn_core_memberships;
 
 --
+-- Name: COLUMN role_grants.tenant_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(tenant_id) ON TABLE core.role_grants TO app_worker;
+
+--
+-- Name: COLUMN role_grants.id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE core.role_grants TO app_worker;
+
+--
+-- Name: COLUMN role_grants.membership_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(membership_id) ON TABLE core.role_grants TO app_worker;
+
+--
 -- Name: COLUMN role_grants.status; Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -6858,6 +7433,27 @@ GRANT SELECT ON TABLE core.roles TO fn_core_memberships;
 REVOKE ALL ON FUNCTION core.authentication_level_for(p_person_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.authentication_level_for(p_person_id uuid) TO fn_core_grants;
 GRANT ALL ON FUNCTION core.authentication_level_for(p_person_id uuid) TO fn_core_identity;
+
+--
+-- Name: FUNCTION authz_grant_facts(p_person_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.authz_grant_facts(p_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.authz_grant_facts(p_person_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION authz_role_holders(p_role_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.authz_role_holders(p_role_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.authz_role_holders(p_role_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION authz_tenant_edges(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.authz_tenant_edges(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.authz_tenant_edges(p_tenant_id uuid) TO app_worker;
 
 --
 -- Name: TABLE role_grantability; Type: ACL; Schema: core; Owner: app_migrator
@@ -7018,6 +7614,18 @@ REVOKE ALL ON FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text
 GRANT ALL ON FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text) TO app_worker;
 
 --
+-- Name: FUNCTION outbox_identity_change(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.outbox_identity_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION outbox_role_catalog_change(); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.outbox_role_catalog_change() FROM PUBLIC;
+
+--
 -- Name: FUNCTION outbox_tenant_tree_change(); Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -7119,6 +7727,12 @@ GRANT ALL ON FUNCTION core.write_identity_audit(p_tenant_id uuid, p_category tex
 GRANT ALL ON FUNCTION core.write_identity_audit(p_tenant_id uuid, p_category text, p_action text, p_target_type text, p_target_id uuid, p_subject_person_id uuid, p_reason_code text, p_outcome text) TO fn_core_person_links;
 GRANT ALL ON FUNCTION core.write_identity_audit(p_tenant_id uuid, p_category text, p_action text, p_target_type text, p_target_id uuid, p_subject_person_id uuid, p_reason_code text, p_outcome text) TO fn_core_grants;
 GRANT ALL ON FUNCTION core.write_identity_audit(p_tenant_id uuid, p_category text, p_action text, p_target_type text, p_target_id uuid, p_subject_person_id uuid, p_reason_code text, p_outcome text) TO fn_core_identity;
+
+--
+-- Name: FUNCTION write_role_access_changed(p_role_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.write_role_access_changed(p_role_id uuid) FROM PUBLIC;
 
 --
 -- Name: TABLE chain_entries; Type: ACL; Schema: audit; Owner: app_migrator
@@ -7589,6 +8203,12 @@ GRANT UPDATE(row_version) ON TABLE core.accounts TO fn_core_identity;
 GRANT UPDATE(updated_at) ON TABLE core.accounts TO fn_core_identity;
 
 --
+-- Name: TABLE authz_sync_runs; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE core.authz_sync_runs TO app_worker;
+
+--
 -- Name: TABLE idempotency_keys; Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -7717,6 +8337,9 @@ GRANT INSERT(tenant_id) ON TABLE core.outbox TO app_api;
 GRANT INSERT(tenant_id) ON TABLE core.outbox TO app_api_hq;
 GRANT INSERT(tenant_id) ON TABLE core.outbox TO app_worker;
 GRANT INSERT(tenant_id) ON TABLE core.outbox TO fn_core_tenancy;
+GRANT INSERT(tenant_id) ON TABLE core.outbox TO fn_core_memberships;
+GRANT INSERT(tenant_id) ON TABLE core.outbox TO fn_core_grants;
+GRANT INSERT(tenant_id) ON TABLE core.outbox TO fn_core_identity;
 
 --
 -- Name: COLUMN outbox.actor_type; Type: ACL; Schema: core; Owner: app_migrator
@@ -7726,6 +8349,9 @@ GRANT INSERT(actor_type) ON TABLE core.outbox TO app_api;
 GRANT INSERT(actor_type) ON TABLE core.outbox TO app_api_hq;
 GRANT INSERT(actor_type) ON TABLE core.outbox TO app_worker;
 GRANT INSERT(actor_type) ON TABLE core.outbox TO fn_core_tenancy;
+GRANT INSERT(actor_type) ON TABLE core.outbox TO fn_core_memberships;
+GRANT INSERT(actor_type) ON TABLE core.outbox TO fn_core_grants;
+GRANT INSERT(actor_type) ON TABLE core.outbox TO fn_core_identity;
 
 --
 -- Name: COLUMN outbox.actor_id; Type: ACL; Schema: core; Owner: app_migrator
@@ -7735,6 +8361,9 @@ GRANT INSERT(actor_id) ON TABLE core.outbox TO app_api;
 GRANT INSERT(actor_id) ON TABLE core.outbox TO app_api_hq;
 GRANT INSERT(actor_id) ON TABLE core.outbox TO app_worker;
 GRANT INSERT(actor_id) ON TABLE core.outbox TO fn_core_tenancy;
+GRANT INSERT(actor_id) ON TABLE core.outbox TO fn_core_memberships;
+GRANT INSERT(actor_id) ON TABLE core.outbox TO fn_core_grants;
+GRANT INSERT(actor_id) ON TABLE core.outbox TO fn_core_identity;
 
 --
 -- Name: COLUMN outbox.event_type; Type: ACL; Schema: core; Owner: app_migrator
@@ -7744,6 +8373,9 @@ GRANT INSERT(event_type) ON TABLE core.outbox TO app_api;
 GRANT INSERT(event_type) ON TABLE core.outbox TO app_api_hq;
 GRANT INSERT(event_type) ON TABLE core.outbox TO app_worker;
 GRANT INSERT(event_type) ON TABLE core.outbox TO fn_core_tenancy;
+GRANT INSERT(event_type) ON TABLE core.outbox TO fn_core_memberships;
+GRANT INSERT(event_type) ON TABLE core.outbox TO fn_core_grants;
+GRANT INSERT(event_type) ON TABLE core.outbox TO fn_core_identity;
 
 --
 -- Name: COLUMN outbox.schema_version; Type: ACL; Schema: core; Owner: app_migrator
@@ -7753,6 +8385,9 @@ GRANT INSERT(schema_version) ON TABLE core.outbox TO app_api;
 GRANT INSERT(schema_version) ON TABLE core.outbox TO app_api_hq;
 GRANT INSERT(schema_version) ON TABLE core.outbox TO app_worker;
 GRANT INSERT(schema_version) ON TABLE core.outbox TO fn_core_tenancy;
+GRANT INSERT(schema_version) ON TABLE core.outbox TO fn_core_memberships;
+GRANT INSERT(schema_version) ON TABLE core.outbox TO fn_core_grants;
+GRANT INSERT(schema_version) ON TABLE core.outbox TO fn_core_identity;
 
 --
 -- Name: COLUMN outbox.aggregate_type; Type: ACL; Schema: core; Owner: app_migrator
@@ -7762,6 +8397,9 @@ GRANT INSERT(aggregate_type) ON TABLE core.outbox TO app_api;
 GRANT INSERT(aggregate_type) ON TABLE core.outbox TO app_api_hq;
 GRANT INSERT(aggregate_type) ON TABLE core.outbox TO app_worker;
 GRANT INSERT(aggregate_type) ON TABLE core.outbox TO fn_core_tenancy;
+GRANT INSERT(aggregate_type) ON TABLE core.outbox TO fn_core_memberships;
+GRANT INSERT(aggregate_type) ON TABLE core.outbox TO fn_core_grants;
+GRANT INSERT(aggregate_type) ON TABLE core.outbox TO fn_core_identity;
 
 --
 -- Name: COLUMN outbox.aggregate_id; Type: ACL; Schema: core; Owner: app_migrator
@@ -7771,6 +8409,9 @@ GRANT INSERT(aggregate_id) ON TABLE core.outbox TO app_api;
 GRANT INSERT(aggregate_id) ON TABLE core.outbox TO app_api_hq;
 GRANT INSERT(aggregate_id) ON TABLE core.outbox TO app_worker;
 GRANT INSERT(aggregate_id) ON TABLE core.outbox TO fn_core_tenancy;
+GRANT INSERT(aggregate_id) ON TABLE core.outbox TO fn_core_memberships;
+GRANT INSERT(aggregate_id) ON TABLE core.outbox TO fn_core_grants;
+GRANT INSERT(aggregate_id) ON TABLE core.outbox TO fn_core_identity;
 
 --
 -- Name: COLUMN outbox.payload; Type: ACL; Schema: core; Owner: app_migrator
@@ -7780,6 +8421,9 @@ GRANT INSERT(payload) ON TABLE core.outbox TO app_api;
 GRANT INSERT(payload) ON TABLE core.outbox TO app_api_hq;
 GRANT INSERT(payload) ON TABLE core.outbox TO app_worker;
 GRANT INSERT(payload) ON TABLE core.outbox TO fn_core_tenancy;
+GRANT INSERT(payload) ON TABLE core.outbox TO fn_core_memberships;
+GRANT INSERT(payload) ON TABLE core.outbox TO fn_core_grants;
+GRANT INSERT(payload) ON TABLE core.outbox TO fn_core_identity;
 
 --
 -- Name: COLUMN outbox.correlation_id; Type: ACL; Schema: core; Owner: app_migrator
@@ -7789,6 +8433,9 @@ GRANT INSERT(correlation_id) ON TABLE core.outbox TO app_api;
 GRANT INSERT(correlation_id) ON TABLE core.outbox TO app_api_hq;
 GRANT INSERT(correlation_id) ON TABLE core.outbox TO app_worker;
 GRANT INSERT(correlation_id) ON TABLE core.outbox TO fn_core_tenancy;
+GRANT INSERT(correlation_id) ON TABLE core.outbox TO fn_core_memberships;
+GRANT INSERT(correlation_id) ON TABLE core.outbox TO fn_core_grants;
+GRANT INSERT(correlation_id) ON TABLE core.outbox TO fn_core_identity;
 
 --
 -- Name: TABLE outbox_relay_state; Type: ACL; Schema: core; Owner: app_migrator

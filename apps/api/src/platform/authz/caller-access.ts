@@ -62,6 +62,7 @@ interface GrantRow extends Record<string, unknown> {
   role_code: string;
   inherits_down: boolean;
   allows_global_scope: boolean;
+  permissions: string[];
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -96,7 +97,15 @@ export async function loadCallerAccess(db: Database, personId: string): Promise<
                  (extract(epoch FROM g.revoked_at) * 1000)::float8 AS revoked_at_ms,
                  (extract(epoch FROM g.valid_from) * 1000)::float8 AS valid_from_ms,
                  (extract(epoch FROM g.valid_to) * 1000)::float8 AS valid_to_ms,
-                 r.code AS role_code, r.inherits_down, r.allows_global_scope
+                 r.code AS role_code, r.inherits_down, r.allows_global_scope,
+                 -- The role's current permissions (the same aggregate as
+                 -- core.authz_grant_facts): the policy guard sends only the
+                 -- grants that hold the route's permission to OpenFGA, so a
+                 -- catalog change applies within the context lifetime
+                 -- (task 13 review S1, B1).
+                 coalesce((SELECT array_agg(rp.permission_code ORDER BY rp.permission_code)
+                             FROM core.role_permissions rp
+                            WHERE rp.role_id = r.id), '{}'::text[]) AS permissions
             FROM core.role_grants g
             JOIN core.memberships m ON m.tenant_id = g.tenant_id AND m.id = g.membership_id
             JOIN core.roles r ON r.id = g.role_id
@@ -160,6 +169,7 @@ export async function loadCallerAccess(db: Database, personId: string): Promise<
           code: row.role_code,
           inheritsDown: row.inherits_down,
           allowsGlobalScope: row.allows_global_scope,
+          permissions: row.permissions,
         },
       })),
       tenantIds,
