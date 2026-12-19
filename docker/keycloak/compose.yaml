@@ -22,6 +22,12 @@ services:
       # Read by the ${...} placeholders in realm-ivu.json: the exact redirect URIs
       # of the "ivu-applicant" and "ivu-staff" clients (no wildcards).
       IVU_WEB_BASE_URL: ${IVU_WEB_BASE_URL:?set IVU_WEB_BASE_URL in .env}
+      # Read by the back-channel logout URL of the web clients in realm-ivu.json:
+      # the API as this container reaches it (task 14, IDN-4).
+      IVU_API_BASE_URL: ${IVU_API_BASE_URL:?set IVU_API_BASE_URL in .env}
+    # Linux has no host.docker.internal by default; Docker Desktop has it.
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
     ports:
       - '127.0.0.1:${KEYCLOAK_PORT:-8180}:8080'
     volumes:

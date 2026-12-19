@@ -514,6 +514,9 @@
       "attributes": {
         "pkce.code.challenge.method": "S256",
         "post.logout.redirect.uris": "${IVU_WEB_BASE_URL}/applicant/auth/signed-out",
+        "backchannel.logout.url": "${IVU_API_BASE_URL}/v1/auth/backchannel-logout",
+        "backchannel.logout.session.required": "true",
+        "backchannel.logout.revoke.offline.tokens": "false",
         "access.token.header.type.rfc9068": "true",
         "use.refresh.tokens": "true",
         "client_credentials.use_refresh_token": "false"
@@ -566,6 +569,9 @@
       "attributes": {
         "pkce.code.challenge.method": "S256",
         "post.logout.redirect.uris": "${IVU_WEB_BASE_URL}/staff/auth/signed-out",
+        "backchannel.logout.url": "${IVU_API_BASE_URL}/v1/auth/backchannel-logout",
+        "backchannel.logout.session.required": "true",
+        "backchannel.logout.revoke.offline.tokens": "false",
         "access.token.header.type.rfc9068": "true",
         "use.refresh.tokens": "true",
         "client_credentials.use_refresh_token": "false",
