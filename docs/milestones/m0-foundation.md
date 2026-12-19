@@ -1,6 +1,6 @@
 # Milestone 0: Foundation
 
-**Status:** Approved on 2026-12-14
+**Status:** Complete on 2026-12-19 (approved on 2026-12-14; tasks 15–16 moved to Milestone 1)
 **Milestone:** Phase 0, Foundation (`docs/architecture/01-tech-stack-and-architecture.md`, section 10)
 **Done when:**
 - A thin, working slice runs end to end locally (staging moved to Milestone 1, Q-2): a signed-in HQ staff user creates a child tenant (for example a country under a region; franchise and centre tenants also need an approved application or centre request, built with the franchise module) through `POST /v1/tenants`, with the permission check, row-level security, audit entry, outbox event and idempotency all working.

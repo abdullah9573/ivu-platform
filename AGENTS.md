@@ -4,11 +4,11 @@ Shared context and rules for every AI coding agent and every person working in t
 
 ## 1. Current phase
 
-**Phase: Phase 0, Foundation** (repository, CI/CD with security gates, AWS accounts, identity, authorization, tenant isolation, audit log, core data model). See `docs/architecture/01-tech-stack-and-architecture.md` section 10.
+**Phase: Phase 1, HQ + direct franchise pilot** (Phase 0, Foundation, complete). See `docs/architecture/01-tech-stack-and-architecture.md` section 10.
 
-**Step now: build Milestone 0 (Foundation), approved task list in `docs/milestones/m0-foundation.md`. Local only (no AWS yet). Done: tasks 1-13; task 14 (the last local task) in review (PR #27); its realm change, PR #26 (back-channel logout URL), was approved by the owner and merged on 2026-12-19. Next: merge task 14, then plan Milestone 1 (tasks 15 and 16 moved there); its task list goes to the owner before any Milestone 1 code.**
+**Step now: Milestone 0 (Foundation, `docs/milestones/m0-foundation.md`) is complete: all 14 tasks merged on 2026-12-19 (tasks 15 and 16 moved to Milestone 1). Next: Milestone 1 (`docs/milestones/m1-pilot.md`), approved by the owner on 2026-12-19 as one milestone; start with wave 1, and waves 1–6 run locally. Wave 7 (cloud and staging, tasks 9–14) and wave 8 are blocked until the owner decides the cloud provider, account and region. AI agents build the backend; one frontend developer builds `apps/web`.**
 
-**Frontend track (owner decision 2026-12-18):** the frontend developer builds `apps/web` in this repository in parallel with Milestone 0. The owner's design, handed to the developer, is the approved scope of this track. Same rules as all work: one branch and pull request per task, green local CI rerun by the owner or lead agent before merge, English only, approved stack. AI agents do not write `apps/web` code unless the owner asks. Developer guide: `CONTRIBUTING.md`.
+**Frontend track (owner decision 2026-12-18):** the frontend developer builds `apps/web` in this repository; in Milestone 1 the track continues with tasks 37–44 of `docs/milestones/m1-pilot.md`, within the owner's design, which is the approved scope of this track. Same rules as all work: one branch and pull request per task, green local CI rerun by the owner or lead agent before merge, English only, approved stack. AI agents do not write `apps/web` code unless the owner asks. Developer guide: `CONTRIBUTING.md`.
 
 Before each milestone, its task list goes to the user for approval in `docs/milestones/`. Until it is approved, agents must NOT write that milestone's code, add its dependencies, or change infrastructure for it.
 
@@ -76,6 +76,7 @@ Stack rule: follow the choice most teams make, unless it has a specific problem 
 - **Review and merge:** run both reviewer agents (`domain-reviewer`, `security-reviewer`) before each pull request and fix every finding. The agent merges its own pull request once both reviewers report no open findings and CI passes.
 - Destructive or irreversible actions need the user's confirmation first.
 - **Standing authority (owner, 2026-12-18):** the lead agent finishes Milestone 0, then plans Milestone 1 without waiting for the owner: it decides with its own recommendation, logs each such decision as "Taken under standing authority" for later review, and merges a task once both reviewers have no open findings and CI (local CI while Actions is blocked) is green. It still stops for: the owner's approval of each milestone task list (section 1 phase gate; the Milestone 1 list goes to the owner before any Milestone 1 code), billing and the paid GitHub plan, cloud accounts (AWS tasks), legal or accreditation questions, spending money, and anything destructive or irreversible. Standing authority never covers changes to `.claude/` settings, hooks, agents or skills, `.githooks/`, CI security gates, Dependabot or supply-chain settings, or the reviewer agents: each needs the owner's explicit approval.
+- **Sensitive reference data** (country policies, program authorizations, curriculum, role-catalog permissions, grantability, removability, conflicts): agents prepare the change; it merges only after the owner approves on the pull request (owner decision 2026-12-19).
 
 ## 7. Context management
 

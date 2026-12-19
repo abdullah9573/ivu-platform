@@ -354,7 +354,7 @@ Key rules:
 
 Aligned with SRS §20 and §27. Each phase ends with a working, tested slice.
 
-Task lists: Phase 0 → [`docs/milestones/m0-foundation.md`](../milestones/m0-foundation.md).
+Task lists: Phase 0 → [`docs/milestones/m0-foundation.md`](../milestones/m0-foundation.md); Phase 1 → [`docs/milestones/m1-pilot.md`](../milestones/m1-pilot.md) (approved on 2026-12-19).
 
 | Phase | Goal | Scope (SRS IDs) | Exit criteria |
 |---|---|---|---|
