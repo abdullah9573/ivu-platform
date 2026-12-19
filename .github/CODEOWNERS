@@ -14,3 +14,5 @@
 /apps/api/src/platform/auth/      @MuhammadAbdullah95
 /apps/api/src/platform/authz/     @MuhammadAbdullah95
 /apps/api/src/platform/db/        @MuhammadAbdullah95
+/apps/api/refdata/                @MuhammadAbdullah95
+/apps/api/src/platform/refdata/   @MuhammadAbdullah95
