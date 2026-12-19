@@ -88,7 +88,24 @@ const baseSchema = z.object({
   // Required to start the API (apiDatabaseSettings); optional here so tools
   // that only parse settings do not need it.
   DATABASE_API_PASSWORD: z.string().min(1).optional(),
+  // The API's second login, app_api_hq (D17, D3): the only pool that may run
+  // with all-tenant scope, used only by routes whose permission is marked
+  // requires_global_scope (task 14: POST /v1/tenants). Required to start
+  // (apiHqDatabaseSettings).
+  DATABASE_API_HQ_PASSWORD: z.string().min(1).optional(),
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
+  // Browser origins allowed to call the API with CORS (owner decision
+  // 2026-12-19; threat model API-8): exact origins only, comma-separated
+  // (`http://localhost:3100` locally). Unset means no origin is allowed.
+  // Never `*`, `null`, a pattern or a path; production refuses http and
+  // localhost origins.
+  CORS_ALLOWED_ORIGINS: optionalSetting(csvList(z.string().min(1))),
+  // Rate limits (threat model API-2, API-4, API-7, AUD-7): requests per
+  // minute per signed-in principal (checked before the policy guard, so a
+  // flood of denied requests is throttled before its audit writes) and per
+  // tenant the request acts on.
+  RATE_LIMIT_PRINCIPAL_PER_MINUTE: z.coerce.number().int().min(10).max(100_000).default(300),
+  RATE_LIMIT_TENANT_PER_MINUTE: z.coerce.number().int().min(10).max(1_000_000).default(3_000),
   // OpenFGA for the policy guard (platform/authz; task 13). The API holds
   // only its own key (threat model FGA-1); store, model and key are
   // required to start (apiAuthzSettings) and optional here so tools that
@@ -166,6 +183,59 @@ function refineBase(config: z.infer<typeof baseSchema>, ctx: z.RefinementCtx): v
       message: 'must not share a client ID with AUTH_PERSON_CLIENT_IDS',
     });
   }
+  for (const origin of config.CORS_ALLOWED_ORIGINS ?? []) {
+    const problem = corsOriginProblem(origin, config.NODE_ENV);
+    if (problem !== undefined) {
+      // The message names the rule, never the value (a value is not a
+      // secret here, but the rule is the same for every setting).
+      ctx.addIssue({ code: 'custom', path: ['CORS_ALLOWED_ORIGINS'], message: problem });
+    }
+  }
+}
+
+/**
+ * True for a host only a developer's own machine (or nothing) serves:
+ * localhost and *.localhost, 127.0.0.0/8, 0.0.0.0, the IPv6 loopback and
+ * unspecified addresses, and IPv4-mapped loopback (task 14 review N1).
+ */
+export function isLoopbackHost(hostname: string): boolean {
+  // A fully qualified name may end in one dot (`localhost.`): the same host (R2-N1).
+  const host = hostname.toLowerCase().replace(/\.$/, '');
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) || host === '0.0.0.0') return true;
+  if (host === '[::1]' || host === '[::]') return true;
+  // URL keeps IPv4-mapped and IPv4-compatible addresses in hex form:
+  // [::ffff:7f00:1] and [::7f00:1] (R2-N1).
+  return /^\[::(?:ffff:)?(?:7f[0-9a-f]{2}:[0-9a-f]{1,4}|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0:0)\]$/.test(
+    host,
+  );
+}
+
+/**
+ * Why a CORS origin is not allowed, or undefined when it is (owner decision
+ * 2026-12-19): an exact `scheme://host[:port]` with nothing after it, http
+ * or https; never `*` or `null`; production allows only https and no
+ * loopback host.
+ */
+export function corsOriginProblem(origin: string, nodeEnv: string): string | undefined {
+  const url = URL.parse(origin);
+  if (url === null || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
+    return 'each origin must be an http or https origin';
+  }
+  // Host names and IP literals only: never a wildcard or other pattern.
+  if (!/^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*|\[[0-9a-f:.]+\])$/.test(url.hostname)) {
+    return 'each origin must name one host: no wildcard or pattern';
+  }
+  if (url.origin !== origin) {
+    return 'each origin must be exactly scheme://host[:port], lower case, without a path or a trailing slash';
+  }
+  if (nodeEnv === 'production' && url.protocol !== 'https:') {
+    return 'each origin must use https in production';
+  }
+  if (nodeEnv === 'production' && isLoopbackHost(url.hostname)) {
+    return 'a localhost origin is not allowed in production';
+  }
+  return undefined;
 }
 
 export const configSchema = baseSchema.superRefine(refineBase);
@@ -317,6 +387,31 @@ export function apiDatabaseSettings(config: AppConfig): ApiDatabaseSettings {
   };
 }
 
+/** Connection settings of the API's `app_api_hq` pool (all-tenant routes, D3). */
+export interface ApiHqDatabaseSettings extends Omit<ApiDatabaseSettings, 'user'> {
+  readonly user: 'app_api_hq';
+}
+
+/**
+ * The `app_api_hq` pool settings. Throws a ConfigError (startup stops) when
+ * the password is missing: the routes that need all-tenant scope (D3 rule 1)
+ * would otherwise fail on every call.
+ */
+export function apiHqDatabaseSettings(config: AppConfig): ApiHqDatabaseSettings {
+  if (config.DATABASE_API_HQ_PASSWORD === undefined) {
+    throw new ConfigError(
+      ['DATABASE_API_HQ_PASSWORD'],
+      '  - DATABASE_API_HQ_PASSWORD: missing (routes with all-tenant scope need the app_api_hq pool)',
+    );
+  }
+  const base = apiDatabaseSettings({
+    ...config,
+    DATABASE_API_PASSWORD: config.DATABASE_API_HQ_PASSWORD,
+  });
+  // Few routes use it; a small pool keeps all-tenant sessions rare (D17).
+  return { ...base, user: 'app_api_hq', max: Math.min(base.max, 4) };
+}
+
 /** The policy guard's OpenFGA and cache-signing settings. */
 export interface ApiAuthzSettings {
   readonly apiUrl: string;
@@ -448,12 +543,13 @@ function requireHttpsInProduction<T extends { NODE_ENV: string; OPENFGA_API_URL:
   return config;
 }
 
-// The identity jobs (MFA enrolment, offboarding; task 12) have their own
-// settings, read only by the job runner, never by the API: the Keycloak
-// client `ivu-api-identity-admin` holds realm-management `manage-users`, so
-// its secret must stay out of the API process (decision log 2026-12-17).
-// TODO(M0-14): the worker process reads them when it runs the identity jobs
-// (wired with task 14; decision log 2026-12-19, R6-S2).
+// The identity jobs (MFA enrolment, login-policy sync, offboarding; tasks
+// 12 and 14) have their own settings, read only by the worker process,
+// never by the API: the Keycloak client `ivu-api-identity-admin` holds
+// realm-management `manage-users`, so its secret must stay out of the API
+// process (decision log 2026-12-17). Locally the worker reads it from its
+// own git-ignored file `/.env.identity-jobs` (placeholder
+// `identity-jobs.env.example`), so the API never sees it (task 14).
 export const identityJobConfigSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']),
   // The realm key set URL; the admin API base and realm are derived from it.
@@ -475,6 +571,31 @@ export function parseIdentityJobConfig(
     throw new ConfigError(['AUTH_JWKS_URI'], '  - AUTH_JWKS_URI: must use https in production');
   }
   return Object.freeze(config);
+}
+
+/**
+ * The worker's identity job settings (task 14): parsed when the secret is
+ * set; refused when it is missing in production, because without the jobs
+ * a new MFA-role holder is never enrolled and an offboarded person's
+ * Keycloak sessions stay open. Outside production a missing secret only
+ * turns the identity jobs off (the worker logs a warning). The secret is
+ * removed from `env` once read, so nothing else in the process sees it.
+ */
+export function workerIdentityJobConfig(
+  env: Record<string, string | undefined>,
+): IdentityJobConfig | undefined {
+  if (env[IDENTITY_JOB_SECRET] === undefined) {
+    if (env.NODE_ENV === 'production') {
+      throw new ConfigError(
+        [IDENTITY_JOB_SECRET],
+        `  - ${IDENTITY_JOB_SECRET}: missing (the worker's identity jobs need it in production)`,
+      );
+    }
+    return undefined;
+  }
+  const config = parseIdentityJobConfig(env);
+  delete env[IDENTITY_JOB_SECRET];
+  return config;
 }
 
 // The migration CLI (src/platform/db/migrations/cli.ts) has its own settings,
@@ -549,8 +670,9 @@ const IDENTITY_JOB_SECRET = 'IDENTITY_JOBS_KEYCLOAK_ADMIN_SECRET';
 
 /**
  * The identity job secret (Keycloak `manage-users`) must never reach the
- * API process (decision log 2026-12-17). Outside production it is removed
- * with a warning; in production the API refuses to start.
+ * API process (decision log 2026-12-17); only the worker reads it (task 14).
+ * Outside production it is removed with a warning; in production the API
+ * refuses to start.
  */
 export function removeIdentityJobSecret(
   env: Record<string, string | undefined>,
@@ -560,12 +682,12 @@ export function removeIdentityJobSecret(
   if (env.NODE_ENV === 'production') {
     throw new ConfigError(
       [IDENTITY_JOB_SECRET],
-      `  - ${IDENTITY_JOB_SECRET}: must not be set for the API or the worker in production; only the identity jobs read it, and they are wired in task 14`,
+      `  - ${IDENTITY_JOB_SECRET}: must not be set for the API in production; only the worker's identity jobs read it`,
     );
   }
   delete env[IDENTITY_JOB_SECRET];
   warn(
-    `Warning: ${IDENTITY_JOB_SECRET} was set and has been removed; only the identity jobs read it, and they are wired in task 14.\n`,
+    `Warning: ${IDENTITY_JOB_SECRET} was set for the API and has been removed; only the worker's identity jobs read it (keep it in /.env.identity-jobs).\n`,
   );
 }
 
@@ -602,11 +724,15 @@ const WORKER_FOREIGN_KEYS = [
   'OPENFGA_API_KEY',
   'OPENFGA_DEPLOY_KEY',
   'AUTHZ_CONTEXT_SIGNING_KEY',
+  // The API's database logins (task 14 review S2): the worker has its own
+  // and must never act as app_api or, with all-tenant scope, app_api_hq.
+  'DATABASE_API_PASSWORD',
+  'DATABASE_API_HQ_PASSWORD',
 ] as const;
 
 /**
- * The API's OpenFGA key and cache-signing key, and the model-deploy key,
- * must never reach the worker process: with the signing key the worker could
+ * The API's OpenFGA key, cache-signing key and database passwords, and the
+ * model-deploy key, must never reach the worker process: with the signing key the worker could
  * forge cached auth contexts (VK-1). Outside production they are removed
  * with a warning; in production the worker refuses to start.
  */

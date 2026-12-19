@@ -18,7 +18,7 @@ const GRANT = {
 
 function fakeStore(
   level: GrantJobTarget['requiredLevel'],
-  options: { status?: string; current?: boolean; issuer?: string } = {},
+  options: { status?: string; current?: boolean; issuer?: string; raised?: boolean } = {},
 ): IdentityJobStore & { revoked: number } {
   const store = {
     revoked: 0,
@@ -35,6 +35,7 @@ function fakeStore(
           },
         ],
       }),
+    grantNeedsEnrolment: () => Promise.resolve(options.raised ?? true),
     revokeGranteeTokens: () => {
       store.revoked += 1;
       return Promise.resolve();
@@ -69,6 +70,19 @@ describe('MFA enrolment job (decision log 2026-12-17, IDN-1, IDN-4)', () => {
     expect(keycloak.credentials(SUBJECT)).toEqual([]);
     expect(keycloak.useEnrolmentLink(SUBJECT)).toBe(true);
     expect(keycloak.credentials(SUBJECT)).toEqual([{ type: 'otp', source: 'link' }]);
+  });
+
+  it('does nothing when the grant did not raise the level: the person is enrolled already (R2-S3)', async () => {
+    const keycloak = new FakeKeycloak().addUser(SUBJECT);
+
+    const result = await new MfaEnrolmentJob(
+      fakeStore('mfa', { raised: false }),
+      keycloak,
+      ISSUER,
+    ).run(GRANT);
+
+    expect(result).toEqual({ outcome: 'not_needed' });
+    expect(keycloak.calls).toEqual([]);
   });
 
   it('maps both roles directly and asks for a security key for an HQ privileged role', async () => {

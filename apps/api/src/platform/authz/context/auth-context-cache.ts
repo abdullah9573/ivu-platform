@@ -136,6 +136,23 @@ export class AuthContextCache {
   }
 
   /**
+   * Drops the cached context of this person and session, so the next
+   * request loads it from the database (task 14: after the caller created a
+   * tenant, it is in their scope at once). A failure only means the entry
+   * lives out its lifetime (at most 60 s); it is logged, never thrown.
+   */
+  async forget(principal: PersonPrincipal): Promise<void> {
+    try {
+      await this.options.cache.delete(principalCacheKey(principal, 'authz-context-v2'));
+    } catch (error) {
+      this.logger.warn(
+        { err: error },
+        'Auth-context cache delete failed; the entry expires by itself',
+      );
+    }
+  }
+
+  /**
    * The context of this verified person and session: from the cache when a
    * valid, signed, unexpired entry for exactly this principal exists,
    * otherwise from the database (and cached again).

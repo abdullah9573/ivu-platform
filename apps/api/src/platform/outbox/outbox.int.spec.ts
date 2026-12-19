@@ -291,6 +291,10 @@ describe('transactional outbox (D13, OBX-1 to OBX-4)', () => {
         /* drain */
       }
       publisher.delivered.length = 0;
+      // Draining may raise `outbox-lag` for events the migrations wrote (the
+      // role-catalog events of 20261219002700, task 14); only the alerts of
+      // this test's own events count.
+      alerts.length = 0;
       const tenant = newTenantId();
       const ids = [
         await commitFixtureEvent(worker, tenant),

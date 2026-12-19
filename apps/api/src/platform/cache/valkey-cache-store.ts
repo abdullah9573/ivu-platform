@@ -1,6 +1,6 @@
 import { Redis } from 'ioredis';
 import type { CacheKey } from './cache-keys.js';
-import type { CacheStore } from './cache-store.js';
+import type { CacheStore, CounterHit, CounterStore } from './cache-store.js';
 
 // The API's cache on Valkey (ElastiCache for Valkey in AWS; architecture
 // section 12), as the `api` ACL user that may touch only `ivu:api:*` keys
@@ -20,8 +20,8 @@ export interface ValkeyCacheSettings {
 /** Longest wait for one cache command before the caller falls back to the database. */
 const COMMAND_TIMEOUT_MS = 500;
 
-/** CacheStore on Valkey. */
-export class ValkeyCacheStore implements CacheStore {
+/** CacheStore and rate-limit counters on Valkey. */
+export class ValkeyCacheStore implements CacheStore, CounterStore {
   private readonly client: Redis;
 
   constructor(settings: ValkeyCacheSettings) {
@@ -57,6 +57,24 @@ export class ValkeyCacheStore implements CacheStore {
   async delete(key: CacheKey): Promise<void> {
     await this.connect();
     await this.client.del(key);
+  }
+
+  /**
+   * INCR and, only for a new key, PEXPIRE NX in one MULTI, so a counter
+   * always expires and a later hit never extends its window.
+   */
+  async increment(key: CacheKey, ttlMs: number): Promise<CounterHit> {
+    await this.connect();
+    const replies = await this.client
+      .multi()
+      .incr(key)
+      .pexpire(key, Math.max(1, Math.trunc(ttlMs)), 'NX')
+      .exec();
+    const [error, count] = replies?.[0] ?? [new Error('no reply'), null];
+    if (error !== null || typeof count !== 'number') {
+      throw new Error('the rate-limit counter did not answer');
+    }
+    return { count };
   }
 
   /** Closes the connection (application shutdown). */

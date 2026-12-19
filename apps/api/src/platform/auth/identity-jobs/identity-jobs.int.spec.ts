@@ -7,6 +7,7 @@ import {
 } from '../../db/context/transaction-context.js';
 import { HQ_TENANT_ID } from '../../db/hq-tenant.js';
 import {
+  asOwnerRole,
   bootstrapGrant,
   createNetworkTenant,
   failureOf,
@@ -20,11 +21,12 @@ import {
   type FakePerson,
   type SeededOperator,
 } from '../../db/testing/identity-fixtures.js';
-import { createTestClients } from '../../db/testing/test-database.js';
+import { connect, createTestClients } from '../../db/testing/test-database.js';
 import { LocalKeyStore } from '../../key-store/testing/local-key-store.js';
 import { DatabaseIdentityStore } from '../database-identity-store.js';
 import { FakeKeycloak } from '../testing/fake-keycloak.js';
-import { IdentityJobStore } from './identity-job-store.js';
+import { purgeExpiredSessionRevocations } from '../session-retention.js';
+import { IdentityJobBusyError, IdentityJobLock, IdentityJobStore } from './identity-job-store.js';
 import { MfaEnrolmentJob } from './mfa-enrolment-job.js';
 import { OffboardingJob } from './offboarding-job.js';
 
@@ -32,8 +34,9 @@ import { OffboardingJob } from './offboarding-job.js';
 // model IDN-4, TOP-5; reviews S2, D3): jobs carry IDs only and the worker
 // re-reads everything. After a first MFA-role grant the grantee's old
 // sessions, old tokens and self-enrolled factors are gone and only the
-// enrolment link adds a factor; offboarding runs as the administrator who
-// asked, whose permission is checked when the job runs. Keycloak is the fake
+// enrolment link adds a factor; offboarding runs from a request row written
+// in the asking administrator's own transaction, as that administrator,
+// whose permission is checked again when the job runs (task 14, R2-S3). Keycloak is the fake
 // realm model; the HTTP adapter is tested in keycloak-identity-admin.spec.ts.
 
 const DB = 'scratch_identity_jobs';
@@ -220,17 +223,45 @@ describe('identity jobs (IDN-4, TOP-5, S2)', () => {
     expect(result).toMatchObject({ outcome: 'enrolment_sent' });
   });
 
-  it('offboarding disables the user, locks the account, ends memberships and sessions', async () => {
+  it('does not enrol again when a second MFA role adds nothing to the level (R2-S3)', async () => {
+    const person = await member(franchiseA);
+    const keycloak = new FakeKeycloak().addUser(person.subject);
+    await jobs(keycloak).mfa.run({
+      tenantId: franchiseA,
+      grantId: await grant(franchiseA, person, 'counsellor'),
+    });
+    keycloak.calls.length = 0;
+
+    const second = await grant(franchiseA, person, 'finance_officer');
+    const result = await jobs(keycloak).mfa.run({ tenantId: franchiseA, grantId: second });
+
+    expect(result).toEqual({ outcome: 'not_needed' });
+    expect(keycloak.calls).toEqual([]);
+  });
+
+  /** core.request_offboarding() in the asking person's own API transaction. */
+  async function requestOffboarding(
+    context: TransactionContext,
+    personId: string,
+  ): Promise<string> {
+    return withTransactionContext(api.writer, context, async (tx) => {
+      const result = await tx.execute<{ id: string }>(
+        sql`SELECT core.request_offboarding(${personId}::uuid, 'contract_ended')::text AS id`,
+      );
+      return result.rows[0]!.id;
+    });
+  }
+
+  it('offboarding from a request disables the user, locks the account, ends memberships and sessions', async () => {
     const leaver = await member(franchiseA);
     const keycloak = new FakeKeycloak().addUser(leaver.subject);
     keycloak.startPasswordSignIn(leaver.subject).complete();
-    const request = {
-      actorPersonId: admins[0]!.personId,
-      personId: leaver.personId,
-      reasonCode: 'contract_ended',
-    };
+    const requestId = await requestOffboarding(
+      staffContext(admins[0]!.personId, [franchiseA]),
+      leaver.personId,
+    );
 
-    const result = await jobs(keycloak).offboarding.run(request);
+    const result = await jobs(keycloak).offboarding.run({ requestId });
 
     expect(result).toEqual({ sessionsEnded: 1 });
     expect(keycloak.sessionCount(leaver.subject)).toBe(0);
@@ -240,15 +271,27 @@ describe('identity jobs (IDN-4, TOP-5, S2)', () => {
       await store.findPersonAccount({ issuer: FAKE_ISSUER, subject: leaver.subject }),
     ).toMatchObject({ status: 'locked' });
     expect((await loadCallerAccess(api.writer, leaver.personId)).memberships).toEqual([]);
-    // A second run without the checkpoint finds nothing left to offboard.
-    const again = await failureOf(jobs(keycloak).offboarding.run(request));
-    expect(again.message).toContain('core.person_out_of_scope');
+    expect(await new IdentityJobStore(worker.writer).offboardingRequest(requestId)).toMatchObject({
+      actorPersonId: admins[0]!.personId,
+      status: 'consumed',
+    });
+    // A retry (the Keycloak step failed) repeats only the Keycloak step.
+    keycloak.calls.length = 0;
+    expect(await jobs(keycloak).offboarding.run({ requestId })).toEqual({ sessionsEnded: 1 });
+    expect(keycloak.calls.map((call) => call.split(' ')[0])).toEqual([
+      'disableUser',
+      'endAllSessions',
+    ]);
   });
 
   it('refuses offboarding when the administrator lost the permission before the job ran (S2)', async () => {
     const { admin, grantId } = await franchiseAdmin(franchiseA);
     const leaver = await member(franchiseA);
     const keycloak = new FakeKeycloak().addUser(leaver.subject);
+    const requestId = await requestOffboarding(
+      staffContext(admin.personId, [franchiseA]),
+      leaver.personId,
+    );
     await withTransactionContext(api.writer, await operatorContext(), (tx) =>
       tx.execute(
         sql`SELECT * FROM core.revoke_role_grant(${franchiseA}::uuid, ${grantId}::uuid,
@@ -256,27 +299,61 @@ describe('identity jobs (IDN-4, TOP-5, S2)', () => {
       ),
     );
 
-    const failure = await failureOf(
-      jobs(keycloak).offboarding.run({
-        actorPersonId: admin.personId,
-        personId: leaver.personId,
-        reasonCode: 'contract_ended',
-      }),
-    );
+    const failure = await failureOf(jobs(keycloak).offboarding.run({ requestId }));
 
     expect(failure.message).toContain('core.person_out_of_scope');
     expect(keycloak.calls).toEqual([]);
+    // Rolled back with the refusal: the request was not consumed.
+    expect(await new IdentityJobStore(worker.writer).offboardingRequest(requestId)).toMatchObject({
+      status: 'pending',
+    });
+  });
+
+  it('refuses a request by someone without the permission when it is asked for (R2-S3)', async () => {
+    const leaver = await member(franchiseA);
+    const outsider = await member(franchiseA);
+
+    const failure = await failureOf(
+      requestOffboarding(staffContext(outsider.personId, [franchiseA]), leaver.personId),
+    );
+
+    expect(failure.message).toContain('core.person_out_of_scope');
+  });
+
+  it('refuses a franchise admin offboarding staff of another franchise, writing nothing (TEN-01, review D3)', async () => {
+    const elsewhere = await member(franchiseB);
+
+    const failure = await failureOf(
+      requestOffboarding(staffContext(admins[0]!.personId, [franchiseA]), elsewhere.personId),
+    );
+
+    expect(failure.message).toContain('core.person_out_of_scope');
+    const requests = await asOwnerRole(DB, 'fn_core_identity', (client) =>
+      client.query('SELECT 1 FROM core.offboarding_requests WHERE person_id = $1', [
+        elsewhere.personId,
+      ]),
+    );
+    expect(requests.rowCount).toBe(0);
+    const relay = await connect('app_outbox_relay', DB);
+    try {
+      const events = await relay.query(
+        `SELECT 1 FROM core.outbox
+          WHERE event_type = 'core.offboarding.requested' AND payload->>'person_id' = $1`,
+        [elsewhere.personId],
+      );
+      expect(events.rowCount).toBe(0);
+    } finally {
+      await relay.end();
+    }
+    expect((await loadCallerAccess(api.writer, elsewhere.personId)).memberships).toHaveLength(1);
   });
 
   it('lets HQ offboard through its inherited permission, without an all-tenant context (S2)', async () => {
     const leaver = await member(franchiseB);
     const keycloak = new FakeKeycloak().addUser(leaver.subject);
+    const requestId = await requestOffboarding(await operatorContext(), leaver.personId);
 
-    await jobs(keycloak).offboarding.run({
-      actorPersonId: seeded.operator.personId,
-      personId: leaver.personId,
-      reasonCode: 'contract_ended',
-    });
+    await jobs(keycloak).offboarding.run({ requestId });
 
     expect(keycloak.isEnabled(leaver.subject)).toBe(false);
   });
@@ -284,20 +361,181 @@ describe('identity jobs (IDN-4, TOP-5, S2)', () => {
   it('refuses to offboard a person who also works for another tenant', async () => {
     const shared = await member(franchiseA);
     await joinTenant(api, await operatorContext(), api, keyStore, shared, franchiseB);
-    const keycloak = new FakeKeycloak().addUser(shared.subject);
 
     const failure = await failureOf(
-      jobs(keycloak).offboarding.run({
-        actorPersonId: admins[0]!.personId,
-        personId: shared.personId,
-        reasonCode: 'contract_ended',
-      }),
+      requestOffboarding(staffContext(admins[0]!.personId, [franchiseA]), shared.personId),
     );
 
     expect(failure.message).toContain('core.offboard_other_tenants');
-    expect(keycloak.calls).toEqual([]);
     expect((await loadCallerAccess(api.writer, shared.personId)).tenantIds).toEqual(
       [franchiseA, franchiseB].sort(),
     );
+  });
+
+  /** The `core.offboarding.requested` outbox events of a request, read as the relay. */
+  async function requestEvents(requestId: string): Promise<number> {
+    const relay = await connect('app_outbox_relay', DB);
+    try {
+      const events = await relay.query(
+        `SELECT 1 FROM core.outbox
+          WHERE event_type = 'core.offboarding.requested' AND aggregate_id = $1`,
+        [requestId],
+      );
+      return events.rowCount ?? 0;
+    } finally {
+      await relay.end();
+    }
+  }
+
+  it('publishes a stuck pending request again only after the retry window (review R2-S2)', async () => {
+    const leaver = await member(franchiseA);
+    const context = staffContext(admins[0]!.personId, [franchiseA]);
+    const requestId = await requestOffboarding(context, leaver.personId);
+
+    // Asked again inside the window: the same request, no second event.
+    expect(await requestOffboarding(context, leaver.personId)).toBe(requestId);
+    expect(await requestEvents(requestId)).toBe(1);
+
+    // The job used up its retries before its database step (pending).
+    await asOwnerRole(DB, 'fn_core_identity', (client) =>
+      client.query(
+        `UPDATE core.offboarding_requests SET published_at = now() - interval '11 minutes'
+          WHERE id = $1`,
+        [requestId],
+      ),
+    );
+    expect(await requestOffboarding(context, leaver.personId)).toBe(requestId);
+    expect(await requestEvents(requestId)).toBe(2);
+    expect(await requestOffboarding(context, leaver.personId)).toBe(requestId);
+    expect(await requestEvents(requestId)).toBe(2);
+  });
+
+  it('finishes a consumed offboarding by hand, on locked accounts only, with an audit event (R2-S1, R2-S3)', async () => {
+    const leaver = await member(franchiseA);
+    const requestId = await requestOffboarding(
+      staffContext(admins[0]!.personId, [franchiseA]),
+      leaver.personId,
+    );
+    await new IdentityJobStore(worker.writer).runOffboardingRequest(requestId, admins[0]!.personId);
+    const keycloak = new FakeKeycloak().addUser(leaver.subject);
+
+    expect(await jobs(keycloak).offboarding.finishKeycloakStep(requestId)).toEqual({
+      sessionsEnded: 1,
+    });
+
+    expect(keycloak.isEnabled(leaver.subject)).toBe(false);
+    const sealer = await connect('app_audit_sealer', DB);
+    try {
+      const audit = await sealer.query(
+        `SELECT outcome, actor_type, reason_code FROM audit.events
+          WHERE action = 'core.offboarding.finished' AND target_id = $1 AND tenant_id = $2`,
+        [requestId, HQ_TENANT_ID],
+      );
+      expect(audit.rows).toEqual([
+        { outcome: 'success', actor_type: 'system', reason_code: 'owner_command' },
+      ]);
+    } finally {
+      await sealer.end();
+    }
+    // An account unlocked since (another way back in) is never touched again.
+    await asOwnerRole(DB, 'fn_core_identity', (client) =>
+      client.query(`UPDATE core.accounts SET status = 'active' WHERE person_id = $1`, [
+        leaver.personId,
+      ]),
+    );
+    expect(await new IdentityJobStore(worker.writer).offboardedIdentities(requestId)).toEqual([]);
+  });
+
+  it('refuses to finish an offboarding after the person was rehired (R2-S1)', async () => {
+    const leaver = await member(franchiseA);
+    const requestId = await requestOffboarding(
+      staffContext(admins[0]!.personId, [franchiseA]),
+      leaver.personId,
+    );
+    await new IdentityJobStore(worker.writer).runOffboardingRequest(requestId, admins[0]!.personId);
+    await joinTenant(api, await operatorContext(), api, keyStore, leaver, franchiseB);
+    const keycloak = new FakeKeycloak().addUser(leaver.subject);
+
+    const failure = await failureOf(jobs(keycloak).offboarding.finishKeycloakStep(requestId));
+
+    expect(failure.message).toContain('core.offboarding_rehired');
+    expect(keycloak.calls).toEqual([]);
+  });
+
+  it('the worker cannot offboard by naming an administrator without a request (R2-S3)', async () => {
+    const leaver = await member(franchiseA);
+
+    const failure = await failureOf(
+      withTransactionContext(
+        worker.writer,
+        { tenantIds: [], personId: admins[0]!.personId, scopeAll: false },
+        (tx) =>
+          tx.execute(
+            sql`SELECT * FROM core.offboard_person(${leaver.personId}::uuid, 'contract_ended')`,
+          ),
+      ),
+    );
+
+    expect(failure.message).toContain('core.offboarding_without_request');
+    expect((await loadCallerAccess(api.writer, leaver.personId)).memberships).toHaveLength(1);
+  });
+
+  it('a request runs only as the administrator who asked (R2-S3)', async () => {
+    const leaver = await member(franchiseA);
+    const requestId = await requestOffboarding(
+      staffContext(admins[0]!.personId, [franchiseA]),
+      leaver.personId,
+    );
+
+    const failure = await failureOf(
+      new IdentityJobStore(worker.writer).runOffboardingRequest(requestId, admins[1]!.personId),
+    );
+
+    expect(failure.message).toContain('core.request_actor_mismatch');
+  });
+
+  it('runs one identity job per person at a time (R2-N3)', async () => {
+    const person = await member(franchiseA);
+    const lock = new IdentityJobLock(worker.writerPool);
+    let release: () => void = () => undefined;
+    const holding = lock.run(
+      person.personId,
+      () => new Promise<void>((resolve) => (release = resolve)),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const second = await lock
+      .run(person.personId, () => Promise.resolve('ran'))
+      .catch((error: unknown) => error);
+    const other = await lock.run((await member(franchiseA)).personId, () => Promise.resolve('ran'));
+    release();
+    await holding;
+
+    expect(second).toBeInstanceOf(IdentityJobBusyError);
+    expect(other).toBe('ran');
+    expect(await lock.run(person.personId, () => Promise.resolve('ran'))).toBe('ran');
+  });
+
+  it('purges only the denylist rows whose session can no longer be alive (IDN-4)', async () => {
+    const migrator = await connect('app_migrator', DB);
+    try {
+      await migrator.query(
+        `INSERT INTO core.session_revocations (idp_issuer, session_id, revoked_at, expires_at)
+         VALUES ($1, 'example-expired', now() - interval '12 hours', now() - interval '1 hour'),
+                ($1, 'example-live', now(), now() + interval '11 hours')`,
+        [FAKE_ISSUER],
+      );
+
+      const purged = await purgeExpiredSessionRevocations(worker.writerPool);
+
+      expect(purged).toBeGreaterThanOrEqual(1);
+      const left = await migrator.query<{ session_id: string }>(
+        `SELECT session_id FROM core.session_revocations
+          WHERE session_id IN ('example-expired', 'example-live') ORDER BY session_id`,
+      );
+      expect(left.rows.map((row) => row.session_id)).toEqual(['example-live']);
+    } finally {
+      await migrator.end();
+    }
   });
 });

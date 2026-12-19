@@ -5,14 +5,14 @@
 
 ## Why this exists
 
-Every role grant needs an approver who may grant that role (`core.role_grantability`, data model 4.4). In the starter catalog no role may grant the HQ privileged roles (`registrar`, `hq_staff_admin`, `academic_board`, `privacy_officer`, `security_auditor`, `platform_admin`), so their first holders cannot come from the application. A cell starts with nobody who could approve them. This runbook creates those first grants once, through the same database guards the application uses, and leaves evidence.
+Every role grant needs an approver who may grant that role (`core.role_grantability`, data model 4.4). In the starter catalog no role may grant the HQ privileged roles (`registrar`, `hq_staff_admin`, `hq_network_admin`, `academic_board`, `privacy_officer`, `security_auditor`, `platform_admin`), so their first holders cannot come from the application. A cell starts with nobody who could approve them. This runbook creates those first grants once, through the same database guards the application uses, and leaves evidence.
 
 Afterwards every further grant goes through `core.request_role_grant()` and `core.approve_role_grant()`.
 
 ## Rules
 
 - Never for break-glass access: break-glass grants are always requested and approved in the application (two approvers, at most 24 hours, never on an inheriting HQ role).
-- Never more holders than the owner named. Never two conflicting roles for one person (for example `platform_admin` and `security_auditor`, or `hq_staff_admin` and `registrar` or `security_auditor`); the guard refuses it anyway.
+- Never more holders than the owner named. Never two conflicting roles for one person (for example `platform_admin` and `security_auditor`, or `hq_staff_admin` and `registrar` or `security_auditor`, or `hq_network_admin` and `hq_staff_admin`, `registrar`, `security_auditor`, `franchise_admin` or `finance_approver`); the guard refuses it anyway.
 - The two people running it may not be among the new holders, and the requester and approver recorded in each grant must be two different people from the grantee.
 - Only `app_migrator` can act as the owner roles (`SET ROLE`), and its credentials live in the approval-gated migration environment. Use it only for this runbook.
 
@@ -45,9 +45,9 @@ Roll back the transaction; nothing is written. A wrong grant that was committed 
 
 ## Remove or emergency-lock an HQ privileged holder
 
-No role may remove the holder of an HQ privileged role in the application yet (target protection, `core.role_removability`). Until the in-app two-person removal exists (a Milestone 1 requirement, decision log 2026-12-19), use these steps, for example when a holder leaves or an account is suspected to be taken over. Two operators, as above; neither may be the person being removed. If the second operator cannot be reached in time, a holder of `privacy_officer` or `security_auditor` stands in as the second person (decision log 2026-12-19, flagged for owner review); the decision-log row names them.
+No role may remove the holder of an HQ privileged role in the application yet (target protection, `core.role_removability`). Until the in-app two-person removal exists (a Milestone 1 requirement, decision log 2026-12-19), use these steps, for example when a holder leaves or an account is suspected to be taken over. Two operators, as above, with one more rule (owner decision 2026-12-19): the second operator (operator 2) must hold `privacy_officer` or `security_auditor`, and is never the person who asked for the removal. Neither operator is the person being removed. The decision-log row names both operators and operator 2's role. The in-app two-person removal of Milestone 1 follows the same rule.
 
-1. **Record the decision first** in the decision log: who is removed, why (a reason code such as `left_hq` or `suspected_takeover`), and the two operators. In an emergency (suspected takeover), do step 2 at once and write the row right after.
+1. **Record the decision first** in the decision log: who is removed, why (a reason code such as `left_hq` or `suspected_takeover`), who asked, and the two operators, with operator 2's role (`privacy_officer` or `security_auditor`, owner decision 2026-12-19); the row shows that neither operator is the person removed and operator 2 is not the person who asked. In an emergency (suspected takeover), do step 2 at once and write the row right after.
 2. **Stop the person at Keycloak** (operator 1, admin console or the identity admin client): disable the user and end all their sessions. New sign-ins and refresh tokens stop at once. Steps 3 to 7 follow at once, without a pause.
 3. **Open one transaction** as `app_migrator`, READ COMMITTED, and set `app.person_id` to the acting operator before each step, as in the bootstrap steps. As `fn_core_memberships`, first lock every live membership of the person with `SELECT ... FROM core.memberships WHERE person_id = <person> AND status <> 'ended' FOR UPDATE`, so no grant can be approved on them while the removal runs (the role-grant guard waits on this lock).
 4. **Revoke and reject grants**, as `fn_core_grants`, with `app.person_id` = operator 2:
@@ -61,5 +61,5 @@ No role may remove the holder of an HQ privileged role in the application yet (t
    - set the pending invitations the person sent in that tenant (`invited_by = <person>`) to `status = 'revoked'`, with one `core.invitation.revoked` audit event each (reason code `inviter_left`);
    - write the `core.membership.ended` audit event (category `admin`, target the membership, subject the person, the reason code).
 7. **Commit**, `RESET ROLE`, close the connection.
-8. **Check:** the person's tokens are refused by the API (`account_not_active` or `session_revoked` in the sign-in guard logs); no open staff link remains (`SELECT ... FROM core.person_tenant_links WHERE person_id = <person> AND reason = 'staff' AND (valid_to IS NULL OR valid_to > now())` returns nothing); and the audit verifier reports the events as sealed. Queue the login-policy sync job for the revoked grants so the Keycloak roles follow.
+8. **Check:** the person's tokens are refused by the API (`account_not_active` or `session_revoked` in the sign-in guard logs); no open staff link remains (`SELECT ... FROM core.person_tenant_links WHERE person_id = <person> AND reason = 'staff' AND (valid_to IS NULL OR valid_to > now())` returns nothing); and the audit verifier reports the events as sealed. The revocations write `core.role_grant.revoked` outbox events, so the worker's login-policy sync jobs follow by themselves (task 14); check the worker log for them.
 9. **Complete the decision-log row** with the grant ids and the commit time.

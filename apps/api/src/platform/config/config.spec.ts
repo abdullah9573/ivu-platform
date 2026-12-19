@@ -15,6 +15,9 @@ import {
   removeWorkerForeignKeys,
   apiCacheSettings,
   removeMigratorSecret,
+  apiHqDatabaseSettings,
+  workerIdentityJobConfig,
+  isLoopbackHost,
 } from './config.js';
 
 // Smallest valid environment outside production: only NODE_ENV has no
@@ -33,6 +36,8 @@ describe('parseConfig', () => {
       NODE_ENV: 'test',
       HOST: '127.0.0.1',
       PORT: 3000,
+      RATE_LIMIT_PRINCIPAL_PER_MINUTE: 300,
+      RATE_LIMIT_TENANT_PER_MINUTE: 3000,
       LOG_LEVEL: 'info',
       OTEL_SERVICE_NAME: 'ivu-api',
       OTEL_TRACES_EXPORTER: 'none',
@@ -665,5 +670,139 @@ describe('API cache settings and worker key separation (task 13; VK-1, FGA-1)', 
         ),
       ).variables,
     ).toEqual(['AUTHZ_CONTEXT_SIGNING_KEY']);
+  });
+});
+
+describe('CORS origins (owner decision 2026-12-19, threat model API-8)', () => {
+  const parse = (origins: string, nodeEnv = 'test') =>
+    parseConfig({ NODE_ENV: nodeEnv, CORS_ALLOWED_ORIGINS: origins });
+
+  it('accepts an exact list of origins', () => {
+    expect(parse('http://localhost:3100, https://portal.example.com').CORS_ALLOWED_ORIGINS).toEqual(
+      ['http://localhost:3100', 'https://portal.example.com'],
+    );
+  });
+
+  it('means no origin when unset or empty', () => {
+    expect(parseConfig({ NODE_ENV: 'test' }).CORS_ALLOWED_ORIGINS).toBeUndefined();
+    expect(parse('').CORS_ALLOWED_ORIGINS).toBeUndefined();
+  });
+
+  it.each([
+    ['a wildcard', '*'],
+    ['the null origin', 'null'],
+    ['a pattern', 'https://*.example.com'],
+    ['a path', 'https://portal.example.com/app'],
+    ['a trailing slash', 'https://portal.example.com/'],
+    ['upper case', 'https://Portal.example.com'],
+    ['another scheme', 'ftp://portal.example.com'],
+  ])('refuses %s', (_label, origin) => {
+    const error = (() => {
+      try {
+        parse(origin);
+        return undefined;
+      } catch (caught) {
+        return caught;
+      }
+    })();
+    expect(error).toBeInstanceOf(ConfigError);
+    expect((error as ConfigError).variables).toEqual(['CORS_ALLOWED_ORIGINS']);
+  });
+
+  it.each([
+    ['http in production', 'http://portal.example.com'],
+    ['localhost in production', 'https://localhost:3100'],
+  ])('refuses %s', (_label, origin) => {
+    expect(() => parse(origin, 'production')).toThrow(ConfigError);
+  });
+});
+
+describe('the API HQ pool and the worker identity jobs (task 14)', () => {
+  it('needs DATABASE_API_HQ_PASSWORD and logs in as app_api_hq', () => {
+    expect(() => apiHqDatabaseSettings(parseConfig({ NODE_ENV: 'test' }))).toThrow(ConfigError);
+    expect(
+      apiHqDatabaseSettings(
+        parseConfig({ NODE_ENV: 'test', DATABASE_API_HQ_PASSWORD: 'test-only-hq-password' }),
+      ),
+    ).toMatchObject({ user: 'app_api_hq', password: 'test-only-hq-password', max: 4 });
+  });
+
+  it('turns the identity jobs off without a secret outside production, and refuses that in production', () => {
+    expect(workerIdentityJobConfig({ NODE_ENV: 'development' })).toBeUndefined();
+    expect(() => workerIdentityJobConfig({ NODE_ENV: 'production' })).toThrow(ConfigError);
+  });
+
+  it('reads the secret once and removes it from the environment', () => {
+    const env: Record<string, string | undefined> = {
+      NODE_ENV: 'development',
+      IDENTITY_JOBS_KEYCLOAK_ADMIN_SECRET: 'test-only-identity-secret',
+    };
+
+    const config = workerIdentityJobConfig(env);
+
+    expect(config?.IDENTITY_JOBS_KEYCLOAK_ADMIN_SECRET).toBe('test-only-identity-secret');
+    expect(env).not.toHaveProperty('IDENTITY_JOBS_KEYCLOAK_ADMIN_SECRET');
+  });
+});
+
+describe('worker never holds the API database passwords (task 14 review S2)', () => {
+  it('removes them with a warning outside production and refuses them in production', () => {
+    const env: Record<string, string | undefined> = {
+      NODE_ENV: 'development',
+      DATABASE_API_PASSWORD: 'test-only-api-password',
+      DATABASE_API_HQ_PASSWORD: 'test-only-hq-password',
+    };
+    const warnings: string[] = [];
+
+    removeWorkerForeignKeys(env, (text) => warnings.push(text));
+
+    expect(env).toEqual({ NODE_ENV: 'development' });
+    expect(warnings.join('')).toContain('DATABASE_API_HQ_PASSWORD');
+    expect(warnings.join('')).not.toContain('test-only');
+    expect(() =>
+      removeWorkerForeignKeys(
+        { NODE_ENV: 'production', DATABASE_API_HQ_PASSWORD: 'test-only-hq-password' },
+        () => undefined,
+      ),
+    ).toThrow(ConfigError);
+  });
+});
+
+describe('loopback hosts in production CORS origins (task 14 review N1)', () => {
+  it.each([
+    'localhost',
+    'portal.localhost',
+    '127.0.0.1',
+    '127.1.2.3',
+    '0.0.0.0',
+    '[::1]',
+    '[::]',
+    '[::ffff:7f00:1]',
+    '[::7f00:1]',
+    'localhost.',
+    'portal.localhost.',
+  ])('treats %s as loopback', (host) => {
+    expect(isLoopbackHost(host)).toBe(true);
+  });
+
+  it.each(['portal.example.com', '10.0.0.1', '[2001:db8::1]', 'localhost.example.com'])(
+    'does not treat %s as loopback',
+    (host) => {
+      expect(isLoopbackHost(host)).toBe(false);
+    },
+  );
+
+  it.each([
+    'https://127.0.0.2',
+    'https://0.0.0.0',
+    'https://portal.localhost',
+    'https://[::ffff:127.0.0.1]',
+    'https://[::1]:3100',
+    'https://[::127.0.0.1]',
+    'https://localhost.',
+  ])('refuses %s in production', (origin) => {
+    expect(() => parseConfig({ NODE_ENV: 'production', CORS_ALLOWED_ORIGINS: origin })).toThrow(
+      ConfigError,
+    );
   });
 });

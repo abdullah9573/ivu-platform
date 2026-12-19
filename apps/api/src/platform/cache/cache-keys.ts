@@ -21,7 +21,7 @@ export type CacheKey = string & { readonly [cacheKeyBrand]: true };
 export const API_CACHE_PREFIX = 'ivu:api:';
 
 /** What a key is for; one entry per cached thing, versioned. */
-export type CachePurpose = 'authz-context-v2';
+export type CachePurpose = 'authz-context-v2' | 'rate-limit-v1';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -41,4 +41,28 @@ export function principalCacheKey(principal: PersonPrincipal, purpose: CachePurp
   }
   const session = createHash('sha256').update(principal.sessionId, 'utf8').digest('base64url');
   return `${API_CACHE_PREFIX}${purpose}:person:${principal.personId}:session:${session}` as CacheKey;
+}
+
+/** Whose request counter a rate-limit key holds (task 14, threat model API-7). */
+export interface RateLimitSubject {
+  /** A signed-in principal (person or service), or the tenant a request acts on. */
+  readonly kind: 'person' | 'service' | 'tenant';
+  /** The server-side id: core.persons, core.service_principals or core.tenants. */
+  readonly id: string;
+}
+
+/**
+ * The key of one rate-limit window: the subject (from the verified caller or
+ * the authorized object, never raw request input) and the window's start in
+ * epoch milliseconds, so each window has its own counter.
+ */
+export function rateLimitKey(subject: RateLimitSubject, windowStartMs: number): CacheKey {
+  if (!['person', 'service', 'tenant'].includes(subject.kind) || !UUID.test(subject.id)) {
+    throw new CacheKeyError('a rate-limit subject needs a known kind and a lower-case UUID');
+  }
+  if (!Number.isSafeInteger(windowStartMs) || windowStartMs < 0) {
+    throw new CacheKeyError('a rate-limit window starts at a whole, non-negative millisecond');
+  }
+  const purpose: CachePurpose = 'rate-limit-v1';
+  return `${API_CACHE_PREFIX}${purpose}:${subject.kind}:${subject.id}:${windowStartMs}` as CacheKey;
 }

@@ -11,11 +11,14 @@ export {
   apiDatabaseSettings,
   apiAuthzSettings,
   apiCacheSettings,
+  apiHqDatabaseSettings,
+  corsOriginProblem,
   parseAuthzDeployConfig,
   parseAuthzSyncConfig,
   removeAuthzForeignKeys,
   removeWorkerForeignKeys,
   parseIdentityJobConfig,
+  workerIdentityJobConfig,
 } from './config/config.js';
 export type {
   AppConfig,
@@ -33,6 +36,29 @@ export {
 export type { CorrelationContext, JobContext } from './context/correlation-context.js';
 export { CORRELATION_ID_HEADER, CLIENT_REQUEST_ID_HEADER } from './http/correlation-id.js';
 export { createFastifyAdapter } from './http/fastify-adapter.js';
+export { configureApiApp, API_PREFIX, API_PREFIX_EXCLUDE } from './http/api-app.js';
+export type { ApiAppSettings } from './http/api-app.js';
+export { ApiRoute, ApiValidationPipe, ResponseContractInterceptor } from './http/api-contract.js';
+export type { ApiRouteContract } from './http/api-contract.js';
+export { BodyLimit, DEFAULT_BODY_LIMIT_BYTES } from './http/body-limit.js';
+export {
+  corsOptions,
+  CORS_ALLOWED_HEADERS,
+  CORS_ALLOWED_METHODS,
+  CORS_EXPOSED_HEADERS,
+  CORS_MAX_AGE_SECONDS,
+} from './http/cors.js';
+export { ProblemExceptionFilter, problemFor } from './http/problem-filter.js';
+export type { ProblemBody } from './http/problem-filter.js';
+export { decodeIdCursor, encodeIdCursor, pageOf } from './http/pagination.js';
+export { buildOpenApiDocument, OpenApiContractError } from './http/openapi.js';
+export type { OpenApiOptions } from './http/openapi.js';
+export {
+  PrincipalRateLimitModule,
+  TenantRateLimitModule,
+  RATE_LIMIT_WINDOW_MS,
+} from './http/rate-limit.js';
+export type { RateLimitOptions, RateLimitSettings } from './http/rate-limit.js';
 export { isTracingStarted } from './tracing/tracing.js';
 export { PlatformModule } from './platform.module.js';
 export * from './db/index.js';
@@ -61,15 +87,22 @@ export type {
 export {
   BACKCHANNEL_LOGOUT_EVENT,
   InvalidLogoutTokenError,
+  LOGOUT_TOKEN_VERIFIER,
   LogoutTokenVerifier,
   recordLogout,
 } from './auth/backchannel-logout.js';
 export type { LogoutTokenVerifierOptions, VerifiedLogoutToken } from './auth/backchannel-logout.js';
 export {
+  IdentityJobBusyError,
+  IdentityJobLock,
   IdentityJobStore,
   IdentityJobStoreError,
 } from './auth/identity-jobs/identity-job-store.js';
-export type { GrantJobTarget, ProviderIdentity } from './auth/identity-jobs/identity-job-store.js';
+export type {
+  GrantJobTarget,
+  OffboardingRequestRow,
+  ProviderIdentity,
+} from './auth/identity-jobs/identity-job-store.js';
 export {
   ENROLMENT_LINK_LIFESPAN_SECONDS,
   LoginPolicySyncJob,
@@ -80,14 +113,27 @@ export type { MfaEnrolmentJobResult } from './auth/identity-jobs/mfa-enrolment-j
 export {
   OffboardingIncompleteError,
   OffboardingJob,
+  OffboardingRequestMissingError,
 } from './auth/identity-jobs/offboarding-job.js';
-export type { OffboardingJobInput } from './auth/identity-jobs/offboarding-job.js';
-export { IDENTITY_JOB_SCHEDULER } from './auth/identity-jobs/identity-job-scheduler.js';
 export type {
   GrantJobRequest,
-  IdentityJobScheduler,
   OffboardingJobRequest,
-} from './auth/identity-jobs/identity-job-scheduler.js';
+} from './auth/identity-jobs/identity-job-inputs.js';
+export {
+  IDENTITY_JOB_ATTEMPTS,
+  IDENTITY_JOB_RETRY_WINDOW_MS,
+  OFFBOARDING_REPUBLISH_AFTER_MS,
+  IDENTITY_JOB_EXHAUSTED_ALERTS,
+  IDENTITY_JOBS,
+  IDENTITY_JOBS_QUEUE,
+  identityJobHandlers,
+  identityJobSubscriptions,
+} from './auth/identity-jobs/identity-job-handlers.js';
+export type { IdentityJobRunners } from './auth/identity-jobs/identity-job-handlers.js';
+export {
+  purgeExpiredSessionRevocations,
+  SESSION_DENYLIST_PURGE_BATCH,
+} from './auth/session-retention.js';
 export * from './authz/index.js';
 export * from './cache/index.js';
 export * from './key-store/index.js';

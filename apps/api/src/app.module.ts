@@ -1,6 +1,8 @@
 import { Module, type DynamicModule } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { HealthModule } from './modules/health/index.js';
+import { IdentityModule } from './modules/identity/index.js';
+import { TenancyModule } from './modules/tenancy/index.js';
 import {
   AuthContextCache,
   AuthModule,
@@ -11,10 +13,14 @@ import {
   IdempotencyInterceptor,
   OpenFgaChecker,
   PlatformModule,
+  PrincipalRateLimitModule,
+  ResponseContractInterceptor,
+  TenantRateLimitModule,
   ValkeyCacheStore,
   apiAuthzSettings,
   apiCacheSettings,
   apiDatabaseSettings,
+  apiHqDatabaseSettings,
   createDatabaseClients,
   loadCallerAccess,
   type AppConfig,
@@ -30,6 +36,12 @@ export class AppModule {
       role: 'app_api',
       writer: apiDatabaseSettings(config),
     });
+    // The HQ pool (D3, D17): only routes whose permission is marked
+    // requires_global_scope use it, with the guard's authorization (task 14).
+    const hqDatabase = createDatabaseClients({
+      role: 'app_api_hq',
+      writer: apiHqDatabaseSettings(config),
+    });
     // The policy guard (task 13, SEC-02): OpenFGA with the API's own key and
     // the pinned model, and the caller context from the signed Valkey cache.
     const authz = apiAuthzSettings(config);
@@ -44,30 +56,51 @@ export class AppModule {
       authz.listObjectsMaxResults,
     );
     const cache = new ValkeyCacheStore(apiCacheSettings(config));
+    const contexts = new AuthContextCache({
+      cache,
+      load: (personId) => loadCallerAccess(database.writer, personId),
+      signingKey: authz.contextSigningKey,
+    });
+    // Rate limits (task 14; API-2, API-4, API-7, AUD-7), counted in Valkey.
+    const rateLimits = {
+      counters: cache,
+      principalPerMinute: config.RATE_LIMIT_PRINCIPAL_PER_MINUTE,
+      tenantPerMinute: config.RATE_LIMIT_TENANT_PER_MINUTE,
+    };
+    // Global guards run in the order of these imports: sign-in, the
+    // per-principal limit (so denial floods are throttled before their
+    // audit writes, task 13 review N3), the policy guard, the per-tenant
+    // limit (only authorized work counts against a tenant).
     return {
       module: AppModule,
       imports: [
         PlatformModule.forRoot(config),
-        DatabaseModule.forRoot(database),
+        DatabaseModule.forRoot(database, hqDatabase),
         // Every route needs a valid token unless marked @PublicRoute().
         AuthModule.forRoot(config, { identityStore: new DatabaseIdentityStore(database.writer) }),
+        PrincipalRateLimitModule.forRoot(rateLimits),
         // After AuthModule: the policy guard runs on the verified principal,
         // and every route needs an explicit permission rule.
         AuthzModule.forRoot({
           checker,
-          contexts: new AuthContextCache({
-            cache,
-            load: (personId) => loadCallerAccess(database.writer, personId),
-            signingKey: authz.contextSigningKey,
-          }),
+          contexts,
           audit: new AuthzAuditWriter(database.writer),
           verifyOnStartup: () => checker.verifyPinnedModel(),
           onShutdown: () => cache.close(),
         }),
+        TenantRateLimitModule.forRoot(rateLimits),
         HealthModule,
+        IdentityModule,
+        // A creator sees the new tenant at once (task 14 review).
+        TenancyModule.forRoot({ forgetCallerContext: (principal) => contexts.forget(principal) }),
       ],
-      // Idempotency keys on routes marked @Idempotent() (SRS §19, D13).
-      providers: [{ provide: APP_INTERCEPTOR, useClass: IdempotencyInterceptor }],
+      providers: [
+        // Registered first, so it checks the body last, after the
+        // idempotency interceptor has unwrapped it (task 14, API-5).
+        { provide: APP_INTERCEPTOR, useClass: ResponseContractInterceptor },
+        // Idempotency keys on routes marked @Idempotent() (SRS §19, D13).
+        { provide: APP_INTERCEPTOR, useClass: IdempotencyInterceptor },
+      ],
     };
   }
 }

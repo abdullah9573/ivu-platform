@@ -1,15 +1,20 @@
 import { sql } from 'drizzle-orm';
+import type pg from 'pg';
 import type { Database } from '../../db/clients.js';
 import { withTransactionContext } from '../../db/context/transaction-context.js';
+import { IDENTITY_JOB_LOCK_CLASS } from '../../db/advisory-locks.js';
 import { AUTHENTICATION_LEVELS, type AuthenticationLevel } from '../principal.js';
 
-// Database side of the identity jobs (Milestone 0 task 12). The jobs run in
-// the worker as `app_worker` and carry IDs only (threat model OBX-6; review
-// S2, D3). No tenant scope is taken from the job: the grant jobs act on what
-// the grant row says now (core.grant_job_target, core.revoke_grantee_tokens),
-// and offboarding runs as the administrator who asked, whose grants the
-// database checks now (core.offboard_person with core.has_permission). An
-// administrator who lost the permission before the job ran is refused.
+// Database side of the identity jobs (Milestone 0 tasks 12 and 14). The jobs
+// run in the worker as `app_worker` and carry IDs only (threat model OBX-6;
+// review S2, D3, R2-S3). No tenant scope is taken from the job: the grant
+// jobs act on what the grant row says now (core.grant_job_target,
+// core.grant_needs_enrolment, core.revoke_grantee_tokens), and offboarding
+// runs as the administrator named in the request row that
+// core.request_offboarding() wrote in that administrator's own transaction;
+// core.offboard_person() checks their grants again when the job runs, and a
+// database trigger refuses any offboarding write of app_worker that a
+// request consumed in the same transaction does not explain.
 
 /** What a grant job needs about the grantee. */
 export interface GrantJobTarget {
@@ -31,7 +36,14 @@ export interface ProviderIdentity {
   readonly subject: string;
 }
 
-/** Thrown when the database returns a level the code does not know (fail closed). */
+/** An offboarding request as the worker reads it. */
+export interface OffboardingRequestRow {
+  readonly personId: string;
+  readonly actorPersonId: string;
+  readonly status: 'pending' | 'consumed';
+}
+
+/** Thrown when the database returns a level or state the code does not know (fail closed). */
 export class IdentityJobStoreError extends Error {
   override readonly name = 'IdentityJobStoreError';
 }
@@ -79,6 +91,21 @@ export class IdentityJobStore {
     };
   }
 
+  /**
+   * True when the grant, current now, raised its person's needed sign-in
+   * level over every current grant approved before it
+   * (core.grant_needs_enrolment): only then does the MFA enrolment job
+   * delete factors and send a link (R2-S3).
+   */
+  async grantNeedsEnrolment(tenantId: string, grantId: string): Promise<boolean> {
+    return withTransactionContext(this.db, NO_CONTEXT, async (tx) => {
+      const result = await tx.execute<{ needed: boolean }>(
+        sql`SELECT core.grant_needs_enrolment(${tenantId}::uuid, ${grantId}::uuid) AS needed`,
+      );
+      return result.rows[0]?.needed === true;
+    });
+  }
+
   /** Refuses the grantee's tokens issued before now (core.revoke_grantee_tokens). */
   async revokeGranteeTokens(tenantId: string, grantId: string): Promise<void> {
     await withTransactionContext(this.db, NO_CONTEXT, (tx) =>
@@ -86,26 +113,144 @@ export class IdentityJobStore {
     );
   }
 
+  /** The request's person, actor and state (core.offboarding_request), or undefined. */
+  async offboardingRequest(requestId: string): Promise<OffboardingRequestRow | undefined> {
+    const row = await withTransactionContext(this.db, NO_CONTEXT, async (tx) => {
+      const result = await tx.execute<{
+        person_id_out: string;
+        actor_person_id_out: string;
+        status_out: string;
+      }>(
+        sql`SELECT person_id_out::text, actor_person_id_out::text, status_out
+              FROM core.offboarding_request(${requestId}::uuid)`,
+      );
+      return result.rows[0];
+    });
+    if (row === undefined) return undefined;
+    if (row.status_out !== 'pending' && row.status_out !== 'consumed') {
+      throw new IdentityJobStoreError('unknown offboarding request state');
+    }
+    return {
+      personId: row.person_id_out,
+      actorPersonId: row.actor_person_id_out,
+      status: row.status_out,
+    };
+  }
+
   /**
-   * Ends the person's memberships, locks their accounts and moves the token
-   * cut-off (core.offboard_person) as the administrator who asked; returns
-   * their Keycloak identities.
+   * Runs a pending request in one transaction whose context person is the
+   * request's actor: consumes it (core.consume_offboarding_request, which
+   * refuses any other actor), then ends every live membership, locks the
+   * accounts and moves the token cut-off (core.offboard_person, which checks
+   * the actor's grants now). Returns the person's Keycloak identities.
    */
-  async offboard(
+  async runOffboardingRequest(
+    requestId: string,
     actorPersonId: string,
-    personId: string,
-    reasonCode: string,
   ): Promise<ProviderIdentity[]> {
     const context = { tenantIds: [], personId: actorPersonId, scopeAll: false };
     return withTransactionContext(this.db, context, async (tx) => {
+      const consumed = await tx.execute<{ person_id_out: string; reason_code_out: string }>(
+        sql`SELECT person_id_out::text, reason_code_out
+              FROM core.consume_offboarding_request(${requestId}::uuid)`,
+      );
+      const request = consumed.rows[0];
+      if (request === undefined) throw new IdentityJobStoreError('offboarding request missing');
       const result = await tx.execute<{ idp_issuer_out: string; idp_subject_out: string }>(
         sql`SELECT idp_issuer_out, idp_subject_out
-              FROM core.offboard_person(${personId}::uuid, ${reasonCode})`,
+              FROM core.offboard_person(${request.person_id_out}::uuid, ${request.reason_code_out})`,
       );
       return result.rows.map((row) => ({
         issuer: row.idp_issuer_out,
         subject: row.idp_subject_out,
       }));
     });
+  }
+
+  /**
+   * Writes the audit event of the owner's finish command
+   * (core.record_offboarding_finished: HQ stream, actor `system`, the
+   * request as target; task 14 review R2-S3).
+   */
+  async recordOffboardingFinished(requestId: string, succeeded: boolean): Promise<void> {
+    await withTransactionContext(this.db, NO_CONTEXT, (tx) =>
+      tx.execute(sql`SELECT core.record_offboarding_finished(${requestId}::uuid, ${succeeded})`),
+    );
+  }
+
+  /**
+   * The locked Keycloak identities of a consumed request's person, for a
+   * retried Keycloak step; the database refuses after a rehire (R2-S1).
+   */
+  async offboardedIdentities(requestId: string): Promise<ProviderIdentity[]> {
+    return withTransactionContext(this.db, NO_CONTEXT, async (tx) => {
+      const result = await tx.execute<{ idp_issuer_out: string; idp_subject_out: string }>(
+        sql`SELECT idp_issuer_out, idp_subject_out
+              FROM core.offboarding_request_identities(${requestId}::uuid)`,
+      );
+      return result.rows.map((row) => ({
+        issuer: row.idp_issuer_out,
+        subject: row.idp_subject_out,
+      }));
+    });
+  }
+}
+
+/** Thrown when another identity job of the same person holds the lock; the job is retried. */
+export class IdentityJobBusyError extends Error {
+  override readonly name = 'IdentityJobBusyError';
+
+  constructor() {
+    super('Another identity job of this person is running; this one is retried later');
+  }
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * One identity job per person at a time, across worker instances (task 12
+ * review R2-N3; advisory lock key 7, apps/api/AGENTS.md). A session-level
+ * advisory lock on one pooled connection held for the whole job, including
+ * the Keycloak calls, which no transaction may span; the job's own database
+ * work runs on other connections. The lock is released in `finally`, and a
+ * lost connection releases it too. A busy lock fails the job, which BullMQ
+ * retries with backoff, instead of waiting and holding a connection.
+ */
+export class IdentityJobLock {
+  /** @param pool The app_worker pool (a separate pool from the jobs' own work). */
+  constructor(private readonly pool: Pick<pg.Pool, 'connect'>) {}
+
+  async run<T>(personId: string, work: () => Promise<T>): Promise<T> {
+    if (!UUID.test(personId))
+      throw new IdentityJobStoreError('person id must be a lower-case UUID');
+    const client = await this.pool.connect();
+    let locked = false;
+    // A connection whose unlock failed is closed, never returned to the
+    // pool: a session lock left on a pooled connection would block the
+    // person's jobs for as long as that connection lives.
+    let discard = false;
+    try {
+      const result = await client.query<{ locked: boolean }>(
+        'SELECT pg_catalog.pg_try_advisory_lock($1::int, pg_catalog.hashtext($2)) AS locked',
+        [IDENTITY_JOB_LOCK_CLASS, personId],
+      );
+      locked = result.rows[0]?.locked === true;
+      if (!locked) throw new IdentityJobBusyError();
+      return await work();
+    } finally {
+      if (locked) {
+        const unlocked = await client
+          .query<{ unlocked: boolean }>(
+            'SELECT pg_catalog.pg_advisory_unlock($1::int, pg_catalog.hashtext($2)) AS unlocked',
+            [IDENTITY_JOB_LOCK_CLASS, personId],
+          )
+          .then(
+            (result) => result.rows[0]?.unlocked === true,
+            () => false,
+          );
+        discard = !unlocked;
+      }
+      client.release(discard);
+    }
   }
 }

@@ -95,6 +95,18 @@ describe('signed auth-context cache (VK-1, D16)', () => {
     expect(second.grants[0]!.validFrom).toBeInstanceOf(Date);
   });
 
+  it('forgets only the given session, so its next request loads from the database (task 14)', async () => {
+    const { contexts, loads } = setup(() => access(null));
+    await contexts.load(principal());
+    await contexts.load(principal(PERSON, 'example-session-2'));
+
+    await contexts.forget(principal());
+    await contexts.load(principal());
+    await contexts.load(principal(PERSON, 'example-session-2'));
+
+    expect(loads).toHaveLength(3);
+  });
+
   it('reloads from the database after 60 seconds at most (TEN-04, FGA-3)', async () => {
     const { contexts, loads, advance } = setup(() => access(null));
 

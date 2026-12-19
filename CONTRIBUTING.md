@@ -69,7 +69,7 @@ Built by the frontend developer in parallel with Milestone 0. The owner's design
     - Keycloak: `http://localhost:8180`, realm `ivu`
     - Web app: `http://localhost:3100` (`IVU_WEB_BASE_URL`, written `<web>` below)
   - The API accepts `Authorization: Bearer <access token>` issued by Keycloak for the audience `ivu-api`. Access tokens last 5 minutes and carry identity only: no roles.
-  - The browser calls the API directly with CORS (owner decision, 2026-12-19; full rule in the decision log): an exact per-environment origin list, bearer tokens only (no cookies or credentials), allowed headers `Authorization`, `Content-Type`, `Idempotency-Key` and `x-request-id`. The API adds CORS in M0 task 14. Until then, use mocks; never work around missing CORS with a Next.js rewrite or a dev proxy to the API.
+  - The browser calls the API directly with CORS (owner decision, 2026-12-19; full rule in the decision log): an exact per-environment origin list, bearer tokens only (no cookies or credentials), allowed headers `Authorization`, `Content-Type`, `Idempotency-Key` and `x-request-id`; readable response headers `x-request-id`, `x-client-request-id`, `Idempotency-Replayed` and `Retry-After`. Built in M0 task 14: the API's `CORS_ALLOWED_ORIGINS` lists the exact web origins (`http://localhost:3100` locally). Never work around CORS with a Next.js rewrite or a dev proxy to the API.
 - **Keycloak realm today** (`docker/keycloak/realm-ivu.json`):
   - Clients `ivu-staff` and `ivu-applicant`: public clients, authorization code flow with PKCE (S256); implicit flow and direct (password) grants are off.
   - Exact redirect URIs `<web>/staff/auth/callback` and `<web>/applicant/auth/callback`; web origin `<web>`; post-logout redirect URIs `<web>/staff/auth/signed-out` and `<web>/applicant/auth/signed-out`.
@@ -79,7 +79,7 @@ Built by the frontend developer in parallel with Milestone 0. The owner's design
   - The client secret is never in the realm file or the repository: it is generated on import (like `ivu-worker`) or read from an environment variable with a placeholder in `.env.example`.
   - Keep the standard flow with PKCE S256, exact redirect URIs and web origins, and implicit flow and direct grants off.
   - Session cookies are `HttpOnly`, `Secure`, `SameSite=Lax` or stricter, with the `__Host-` prefix, and every state-changing request carries a CSRF token.
-- **Until task 14 lands**, every API route except `/health` refuses all requests, and there are no test accounts. The first callable routes are `GET /v1/me` and `/v1/tenants` (task 14). Until then, use mock data shaped only by contracts that are merged or proposed in an open pull request.
+- **API routes (task 14):** `GET /v1/me`, `POST /v1/tenants`, `GET /v1/tenants/{id}`, `GET /v1/tenants?parentId=...` (keyset pages: `limit` up to 100, opaque `cursor`). Their Zod schemas are in `packages/contracts` (`@ivu/contracts`); the OpenAPI document is `apps/api/openapi/openapi.json`. Every error is an RFC 9457 problem (`application/problem+json`) with a fixed `code` and the `correlationId`; a 404 may mean "not in your scope". State-changing calls need an `Idempotency-Key` header. A tenant you just created may answer 404 on `GET` for a few seconds, until the permission sync has it: retry, do not treat it as missing. Use mock data shaped only by these contracts (or ones proposed in an open pull request) until the routes you need exist.
 
 ## 5. Where things are decided
 

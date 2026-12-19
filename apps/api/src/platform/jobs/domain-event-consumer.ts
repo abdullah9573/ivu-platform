@@ -137,6 +137,12 @@ export interface EventSubscription {
   readonly jobName: string;
   /** The source row the worker re-reads: an id from the event, never a scope. */
   sourceId(event: OutboxEnvelope): string;
+  /**
+   * The queue of this subscription's jobs; the consumer's own queue when
+   * unset. The identity jobs have their own queue (task 14), so their
+   * Keycloak calls never hold up the OpenFGA sync.
+   */
+  readonly queue?: ConsumerQueue;
 }
 
 const uuid = z.uuid();
@@ -283,7 +289,7 @@ export class DomainEventConsumer {
           // dedupes. Bounded, so a backend that drops mid-batch makes the
           // call fail (and pause) instead of hang (R4-N2).
           const added = await withTimeout(
-            this.queue.add(
+            (subscription.queue ?? this.queue).add(
               subscription.jobName,
               { tenantId: event.tenantId, sourceId },
               { jobId: `${subscription.consumer}--${event.id}` },

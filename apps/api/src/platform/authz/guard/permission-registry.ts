@@ -56,6 +56,11 @@ export const PERMISSION_REGISTRY = {
   'core.membership.manage': role,
   'core.person.offboard': role,
   'core.session.revoke': role,
+  // The tenant API (task 14, db/migrations/core/20261219002700_tenant_api_catalog.pre.sql).
+  // core.create_tenant() creates regions and countries only with all-tenant
+  // scope on the HQ pool (task 8), so creating a tenant is D3 rule 1.
+  'core.tenant.create': { self: false, requiresGlobalScope: true },
+  'core.tenant.read': role,
 } as const satisfies Readonly<Record<string, PermissionDefinition>>;
 
 /** A permission code a route may declare. */

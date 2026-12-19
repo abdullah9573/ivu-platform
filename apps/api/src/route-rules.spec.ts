@@ -15,6 +15,7 @@ describe('every route has an explicit permission rule (SEC-02)', () => {
     const config = parseConfig({
       NODE_ENV: 'test',
       DATABASE_API_PASSWORD: 'test-only-not-used',
+      DATABASE_API_HQ_PASSWORD: 'test-only-not-used',
       OPENFGA_STORE_ID: '01JF0000000000000000000STA',
       OPENFGA_AUTHORIZATION_MODEL_ID: '01JF0000000000000000000MDA',
       OPENFGA_API_KEY: 'test-only-openfga-api-key-1',

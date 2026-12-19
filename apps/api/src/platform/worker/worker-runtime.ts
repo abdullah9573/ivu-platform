@@ -5,6 +5,7 @@ import type { AuditAnchor } from '../audit/anchoring/audit-anchor.js';
 import { AuditSealer, type AuditAlert } from '../audit/sealing/sealer.js';
 import { AuditVerifier } from '../audit/sealing/verifier.js';
 import type { AuditSignatureVerifier, AuditSigner } from '../audit/signing/audit-signer.js';
+import { purgeExpiredSessionRevocations } from '../auth/session-retention.js';
 import { purgeExpiredIdempotencyKeys } from '../idempotency/retention.js';
 import { MaintenanceScheduler, type ScheduledTask } from '../jobs/maintenance-scheduler.js';
 import type { DomainEventConsumer } from '../jobs/domain-event-consumer.js';
@@ -33,13 +34,15 @@ import { OutboxRelay } from '../outbox/relay/outbox-relay.js';
 //                                                          partitions not dropped)
 //   long-transaction-check   app_worker        every minute (PG-11)
 //   idempotency-purge        app_worker        every 15 min (OBX-6)
+//   session-denylist-purge   app_worker        every 15 min (IDN-4, task 14)
 //   fairness-reconcile       Valkey only       every 5 min  (R2-D1; only with tenant queues)
 //   authz-drift-check        app_worker        hourly       (D16; with the OpenFGA sync)
 //   dead-letter-check        SQS only          every 5 min  (R2-D2; with the event consumer)
 //
 // With the event consumer (task 13) the runtime also polls the domain-events
 // queue in its own loop and runs the tenant job workers (the OpenFGA tuple
-// sync is the first handler).
+// sync, and from task 14 the identity jobs: MFA enrolment, login-policy
+// sync and offboarding).
 //
 // The audit tasks run only when a signer and an anchor are given: in
 // development the worker module passes the local fake signer and the
@@ -56,6 +59,7 @@ export interface WorkerSchedule {
   readonly partitionsAheadCheckMs: number;
   readonly longTransactionCheckMs: number;
   readonly idempotencyPurgeMs: number;
+  readonly sessionDenylistPurgeMs: number;
   readonly authzDriftCheckMs: number;
   readonly deadLetterCheckMs: number;
 }
@@ -69,6 +73,7 @@ export const DEFAULT_WORKER_SCHEDULE: WorkerSchedule = {
   partitionsAheadCheckMs: 3_600_000,
   longTransactionCheckMs: 60_000,
   idempotencyPurgeMs: 900_000,
+  sessionDenylistPurgeMs: 900_000,
   authzDriftCheckMs: 3_600_000,
   deadLetterCheckMs: 300_000,
 };
@@ -182,6 +187,13 @@ export function buildWorkerTasks(deps: WorkerRuntimeDependencies): ScheduledTask
       everyMs: schedule.idempotencyPurgeMs,
       run: async () => {
         await purgeExpiredIdempotencyKeys(deps.workerPool);
+      },
+    },
+    {
+      name: 'session-denylist-purge',
+      everyMs: schedule.sessionDenylistPurgeMs,
+      run: async () => {
+        await purgeExpiredSessionRevocations(deps.workerPool);
       },
     },
   ];

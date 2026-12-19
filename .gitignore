@@ -4,6 +4,9 @@
 !.env.example
 # Migrator credentials, read only by db:migrate (example: migrator.env.example).
 .env.migrator
+# The identity jobs' Keycloak secret, read only by the worker (example:
+# identity-jobs.env.example).
+.env.identity-jobs
 secrets/
 *.pem
 *.key

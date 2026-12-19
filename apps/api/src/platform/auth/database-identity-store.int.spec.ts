@@ -31,6 +31,7 @@ import { CurrentPrincipal, ServiceRoute } from './auth.decorators.js';
 import { AuthModule } from './auth.module.js';
 import { recordLogout } from './backchannel-logout.js';
 import { DatabaseIdentityStore } from './database-identity-store.js';
+import { IdentityJobStore } from './identity-jobs/identity-job-store.js';
 import type { PersonPrincipal, Principal } from './principal.js';
 import { TEST_ISSUER, TokenFactory } from './testing/token-factory.js';
 
@@ -189,14 +190,24 @@ describe('sign-in guard with the database identity store (IDN-4, TEN-01, TEN-04)
     const token = await tokenFor(staff.subject);
     expect((await call('/probe/person', token)).statusCode).toBe(200);
 
-    // The offboarding job runs as the worker on behalf of the operator.
+    // The operator asks for the offboarding; the worker runs the request as
+    // the operator (task 14, R2-S3).
+    const requestId = await withTransactionContext(
+      database.writer,
+      staffContext(
+        operator.personId,
+        (await loadCallerAccess(database.writer, operator.personId)).tenantIds,
+      ),
+      async (tx) =>
+        (
+          await tx.execute<{ id: string }>(
+            sql`SELECT core.request_offboarding(${staff.personId}::uuid, 'contract_ended')::text AS id`,
+          )
+        ).rows[0]!.id,
+    );
     const worker = createTestClients('app_worker', DB);
     try {
-      await withTransactionContext(worker.writer, selfContext(operator.personId), (tx) =>
-        tx.execute(
-          sql`SELECT * FROM core.offboard_person(${staff.personId}::uuid, 'contract_ended')`,
-        ),
-      );
+      await new IdentityJobStore(worker.writer).runOffboardingRequest(requestId, operator.personId);
     } finally {
       await worker.close();
     }

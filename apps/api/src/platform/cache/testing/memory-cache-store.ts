@@ -1,10 +1,10 @@
 import type { CacheKey } from '../cache-keys.js';
-import type { CacheStore } from '../cache-store.js';
+import type { CacheStore, CounterHit, CounterStore } from '../cache-store.js';
 
 /**
  * An in-process cache with an injected clock, for tests only.
  */
-export class MemoryCacheStore implements CacheStore {
+export class MemoryCacheStore implements CacheStore, CounterStore {
   private readonly entries = new Map<string, { value: string; expiresAt: number }>();
 
   constructor(private readonly now: () => Date = () => new Date()) {}
@@ -26,6 +26,18 @@ export class MemoryCacheStore implements CacheStore {
   delete(key: CacheKey): Promise<void> {
     this.entries.delete(key);
     return Promise.resolve();
+  }
+
+  increment(key: CacheKey, ttlMs: number): Promise<CounterHit> {
+    const now = this.now().getTime();
+    const entry = this.entries.get(key);
+    const live = entry !== undefined && entry.expiresAt > now;
+    const count = (live ? Number(entry.value) : 0) + 1;
+    this.entries.set(key, {
+      value: String(count),
+      expiresAt: live ? entry.expiresAt : now + Math.max(1, ttlMs),
+    });
+    return Promise.resolve({ count });
   }
 
   /** Test helper: the raw stored value, to simulate tampering. */

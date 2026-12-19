@@ -1562,6 +1562,46 @@ ALTER FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_i
 COMMENT ON FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) IS 'Removability (R3-3): a current grant of a remover role on the tenant or an ancestor.';
 
 --
+-- Name: consume_offboarding_request(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.consume_offboarding_request(p_request_id uuid) RETURNS TABLE(person_id_out uuid, reason_code_out text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_request core.offboarding_requests%ROWTYPE;
+BEGIN
+  SELECT * INTO v_request FROM core.offboarding_requests r
+   WHERE r.id = p_request_id
+     FOR UPDATE;
+  IF NOT FOUND OR v_request.status <> 'pending' THEN
+    RAISE EXCEPTION 'core.request_not_pending: no pending offboarding request with this id'
+      USING ERRCODE = '22023';
+  END IF;
+  IF app.person_id() IS DISTINCT FROM v_request.actor_person_id THEN
+    RAISE EXCEPTION 'core.request_actor_mismatch: the request runs only as the person who asked'
+      USING ERRCODE = '42501';
+  END IF;
+  UPDATE core.offboarding_requests r
+     SET status = 'consumed', consumed_xid = pg_catalog.pg_current_xact_id(),
+         consumed_at = pg_catalog.now()
+   WHERE r.id = p_request_id;
+  person_id_out := v_request.person_id;
+  reason_code_out := v_request.reason_code;
+  RETURN NEXT;
+END
+$$;
+
+ALTER FUNCTION core.consume_offboarding_request(p_request_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION consume_offboarding_request(p_request_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.consume_offboarding_request(p_request_id uuid) IS 'Consumes an offboarding request as its actor, in the transaction that offboards (R2-S3).';
+
+--
 -- Name: create_staff_person(uuid, text, text, bytea, integer, uuid, bytea, bytea, bytea, bytea, bytea, bytea, integer, timestamp with time zone); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
 --
 
@@ -1957,6 +1997,62 @@ ALTER FUNCTION core.grant_job_target(p_tenant_id uuid, p_grant_id uuid) OWNER TO
 COMMENT ON FUNCTION core.grant_job_target(p_tenant_id uuid, p_grant_id uuid) IS 'Grantee identities and needed level for the grant jobs, from the grant itself (S2, D3).';
 
 --
+-- Name: grant_needs_enrolment(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.grant_needs_enrolment(p_tenant_id uuid, p_grant_id uuid) RETURNS boolean
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_person uuid;
+  v_approved_at timestamptz;
+  v_level integer;
+  v_before integer;
+BEGIN
+  SELECT m.person_id, g.approved_at,
+         CASE WHEN r.scope_level = 'hq' AND r.is_privileged THEN 2
+              WHEN r.requires_mfa THEN 1
+              ELSE 0 END
+    INTO v_person, v_approved_at, v_level
+    FROM core.role_grants g
+    JOIN core.memberships m ON m.tenant_id = g.tenant_id AND m.id = g.membership_id
+    JOIN core.roles r ON r.id = g.role_id
+   WHERE g.tenant_id = p_tenant_id AND g.id = p_grant_id
+     AND g.status = 'approved' AND g.revoked_at IS NULL
+     AND (g.valid_to IS NULL OR g.valid_to > pg_catalog.now())
+     AND m.status = 'active'
+     AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now());
+  IF NOT FOUND OR v_level = 0 THEN
+    RETURN false;
+  END IF;
+  SELECT coalesce(max(CASE WHEN r.scope_level = 'hq' AND r.is_privileged THEN 2
+                           WHEN r.requires_mfa THEN 1
+                           ELSE 0 END), 0)
+    INTO v_before
+    FROM core.role_grants g
+    JOIN core.memberships m ON m.tenant_id = g.tenant_id AND m.id = g.membership_id
+    JOIN core.roles r ON r.id = g.role_id
+   WHERE m.person_id = v_person
+     AND NOT (g.tenant_id = p_tenant_id AND g.id = p_grant_id)
+     AND g.status = 'approved' AND g.revoked_at IS NULL
+     AND (g.valid_to IS NULL OR g.valid_to > pg_catalog.now())
+     AND m.status = 'active'
+     AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now())
+     AND (g.approved_at < v_approved_at OR (g.approved_at = v_approved_at AND g.id < p_grant_id));
+  RETURN v_level > v_before;
+END
+$$;
+
+ALTER FUNCTION core.grant_needs_enrolment(p_tenant_id uuid, p_grant_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION grant_needs_enrolment(p_tenant_id uuid, p_grant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.grant_needs_enrolment(p_tenant_id uuid, p_grant_id uuid) IS 'True when a current grant raised its person''s needed sign-in level (MFA enrolment job, R2-S3).';
+
+--
 -- Name: role_permissions; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -2187,6 +2283,109 @@ ALTER FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text) OWNER 
 --
 
 COMMENT ON FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text) IS 'Offboarding (OPS-05, core.person.offboard): ends memberships, locks accounts, refuses tokens.';
+
+--
+-- Name: offboarding_request(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.offboarding_request(p_request_id uuid) RETURNS TABLE(person_id_out uuid, actor_person_id_out uuid, status_out text)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+    SELECT r.person_id, r.actor_person_id, r.status
+      FROM core.offboarding_requests r
+     WHERE r.id = p_request_id;
+END
+$$;
+
+ALTER FUNCTION core.offboarding_request(p_request_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION offboarding_request(p_request_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.offboarding_request(p_request_id uuid) IS 'The person, actor and state of an offboarding request, for the worker (R2-S3).';
+
+--
+-- Name: offboarding_request_identities(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.offboarding_request_identities(p_request_id uuid) RETURNS TABLE(idp_issuer_out text, idp_subject_out text)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM core.offboarding_requests r
+               JOIN core.memberships m ON m.person_id = r.person_id
+              WHERE r.id = p_request_id AND r.status = 'consumed'
+                AND m.status <> 'ended' AND m.valid_from > r.consumed_at) THEN
+    RAISE EXCEPTION 'core.offboarding_rehired: the person works again since the offboarding'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+    SELECT a.idp_issuer, a.idp_subject
+      FROM core.offboarding_requests r
+      JOIN core.accounts a ON a.person_id = r.person_id
+     WHERE r.id = p_request_id AND r.status = 'consumed' AND a.status = 'locked'
+     ORDER BY a.id;
+END
+$$;
+
+ALTER FUNCTION core.offboarding_request_identities(p_request_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION offboarding_request_identities(p_request_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.offboarding_request_identities(p_request_id uuid) IS 'Locked Keycloak identities of the person of a consumed offboarding request; refused after a rehire (R2-S1).';
+
+--
+-- Name: offboarding_write_guard(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.offboarding_write_guard() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF SESSION_USER <> 'app_worker' THEN
+    RETURN NEW;
+  END IF;
+  -- Each branch reads only its own table's columns.
+  IF TG_TABLE_NAME = 'memberships' THEN
+    IF NEW.status IS NOT DISTINCT FROM OLD.status OR NEW.status <> 'ended' THEN
+      RETURN NEW;
+    END IF;
+  ELSIF TG_TABLE_NAME = 'accounts' THEN
+    IF NEW.status IS NOT DISTINCT FROM OLD.status THEN
+      RETURN NEW;
+    END IF;
+  ELSE
+    RAISE EXCEPTION 'core.offboarding_guard_misplaced: unexpected table'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NOT EXISTS (
+       SELECT 1 FROM core.offboarding_requests r
+        WHERE r.person_id = NEW.person_id
+          AND r.actor_person_id = app.person_id()
+          AND r.status = 'consumed'
+          AND r.consumed_xid = pg_catalog.pg_current_xact_id()) THEN
+    RAISE EXCEPTION 'core.offboarding_without_request: the worker offboards only through a consumed request'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.offboarding_write_guard() OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION offboarding_write_guard(); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.offboarding_write_guard() IS 'Binds the worker''s offboarding writes to a request consumed in the same transaction (R2-S3).';
 
 --
 -- Name: outbox_identity_change(); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -2462,6 +2661,41 @@ ALTER FUNCTION core.purge_expired_idempotency_keys(p_limit integer) OWNER TO fn_
 COMMENT ON FUNCTION core.purge_expired_idempotency_keys(p_limit integer) IS 'Retention purge of core.idempotency_keys (OBX-6): deletes up to p_limit expired rows.';
 
 --
+-- Name: purge_expired_session_revocations(integer); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.purge_expired_session_revocations(p_limit integer) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  purged integer;
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 10000 THEN
+    RAISE EXCEPTION 'core.purge_limit: the batch size is 1 to 10000'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  DELETE FROM core.session_revocations s
+   WHERE (s.idp_issuer, s.session_id) IN (
+           SELECT e.idp_issuer, e.session_id
+             FROM core.session_revocations e
+            WHERE e.expires_at < pg_catalog.now()
+            ORDER BY e.expires_at
+            LIMIT p_limit);
+  GET DIAGNOSTICS purged = ROW_COUNT;
+  RETURN purged;
+END
+$$;
+
+ALTER FUNCTION core.purge_expired_session_revocations(p_limit integer) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION purge_expired_session_revocations(p_limit integer); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.purge_expired_session_revocations(p_limit integer) IS 'Retention purge of the session denylist (IDN-4): deletes up to p_limit expired rows.';
+
+--
 -- Name: record_idp_logout(text, text, text, timestamp with time zone); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -2497,6 +2731,40 @@ ALTER FUNCTION core.record_idp_logout(p_idp_issuer text, p_idp_subject text, p_s
 --
 
 COMMENT ON FUNCTION core.record_idp_logout(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone) IS 'Feeds the session denylist and token cut-off from Keycloak logouts (IDN-4).';
+
+--
+-- Name: record_offboarding_finished(uuid, boolean); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.record_offboarding_finished(p_request_id uuid, p_succeeded boolean) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_person uuid;
+BEGIN
+  SELECT r.person_id INTO v_person FROM core.offboarding_requests r
+   WHERE r.id = p_request_id AND r.status = 'consumed';
+  IF NOT FOUND OR p_succeeded IS NULL THEN
+    RAISE EXCEPTION 'core.request_not_consumed: no consumed offboarding request with this id'
+      USING ERRCODE = '22023';
+  END IF;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, subject_person_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'account_change', 'core.offboarding.finished',
+          CASE WHEN p_succeeded THEN 'success' ELSE 'failure' END, 'owner_command', 'system',
+          NULL, 'core.offboarding_request', p_request_id, app.hq_tenant_id(), v_person);
+END
+$$;
+
+ALTER FUNCTION core.record_offboarding_finished(p_request_id uuid, p_succeeded boolean) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION record_offboarding_finished(p_request_id uuid, p_succeeded boolean); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.record_offboarding_finished(p_request_id uuid, p_succeeded boolean) IS 'Audit event of the owner command that finishes an offboarding (R2-S3).';
 
 --
 -- Name: register_person(text, text, bytea, integer, uuid, bytea, bytea, bytea, bytea, integer); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
@@ -2691,6 +2959,98 @@ ALTER FUNCTION core.reparent_tenant(p_tenant_id uuid, p_new_parent_id uuid, p_va
 --
 
 COMMENT ON FUNCTION core.reparent_tenant(p_tenant_id uuid, p_new_parent_id uuid, p_valid_from timestamp with time zone) IS 'The only way to move a tenant (D13): HQ scope, type and cycle checks under the tree lock.';
+
+--
+-- Name: request_offboarding(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.request_offboarding(p_person_id uuid, p_reason_code text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+  v_me uuid := app.person_id();
+  v_id uuid;
+  v_reason text;
+BEGIN
+  IF p_reason_code IS NULL OR p_reason_code !~ '^[a-z][a-z0-9_]{0,63}$' THEN
+    RAISE EXCEPTION 'core.reason_invalid: a reason code is required' USING ERRCODE = '22023';
+  END IF;
+  IF v_me IS NULL OR p_person_id IS NULL OR NOT EXISTS (
+       SELECT 1 FROM core.memberships m
+        WHERE m.person_id = p_person_id AND m.status <> 'ended'
+          AND core.has_permission(v_me, m.tenant_id, 'core.person.offboard')) THEN
+    RAISE EXCEPTION 'core.person_out_of_scope: the caller may not offboard this person'
+      USING ERRCODE = '42501';
+  END IF;
+  IF EXISTS (SELECT 1 FROM core.memberships m
+              WHERE m.person_id = p_person_id AND m.status <> 'ended'
+                AND NOT core.has_permission(v_me, m.tenant_id, 'core.person.offboard')) THEN
+    RAISE EXCEPTION 'core.offboard_other_tenants: the person also works for another tenant'
+      USING ERRCODE = '42501';
+  END IF;
+  IF EXISTS (SELECT 1 FROM core.memberships m
+              WHERE m.person_id = p_person_id AND m.status <> 'ended' AND m.kind = 'owner')
+     AND NOT core.has_permission(v_me, app.hq_tenant_id(), 'core.person.offboard') THEN
+    RAISE EXCEPTION 'core.permission_denied: offboarding an owner needs the HQ permission'
+      USING ERRCODE = '42501';
+  END IF;
+  IF core.holds_unremovable_role(v_me, p_person_id) THEN
+    RAISE EXCEPTION 'core.target_protected: the person holds a role the caller may not remove'
+      USING ERRCODE = '42501';
+  END IF;
+  IF EXISTS (SELECT 1 FROM core.person_tenant_links l
+              WHERE l.person_id = p_person_id AND l.reason <> 'staff'
+                AND (l.valid_to IS NULL OR l.valid_to > pg_catalog.now())) THEN
+    RAISE EXCEPTION 'core.offboard_learner: a student or applicant keeps their account'
+      USING ERRCODE = '42501';
+  END IF;
+  SELECT r.id, r.reason_code INTO v_id, v_reason FROM core.offboarding_requests r
+   WHERE r.person_id = p_person_id AND r.actor_person_id = v_me AND r.status = 'pending'
+   ORDER BY r.id
+   LIMIT 1
+     FOR UPDATE;
+  IF FOUND THEN
+    UPDATE core.offboarding_requests r
+       SET published_at = pg_catalog.now()
+     WHERE r.id = v_id AND r.published_at < pg_catalog.now() - interval '10 minutes';
+    IF FOUND THEN
+      INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
+                               aggregate_type, aggregate_id, payload)
+      -- The event repeats the request as stored, never this call's reason (R3-N1).
+      VALUES (app.hq_tenant_id(), 'person', v_me, 'core.offboarding.requested', 1,
+              'core.offboarding_request', v_id,
+              pg_catalog.jsonb_build_object('request_id', v_id, 'person_id', p_person_id,
+                                            'reason_code', v_reason));
+    END IF;
+    RETURN v_id;
+  END IF;
+  INSERT INTO core.offboarding_requests (person_id, actor_person_id, reason_code)
+  VALUES (p_person_id, v_me, p_reason_code)
+  RETURNING id INTO v_id;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, subject_person_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'account_change',
+          'core.offboarding.requested', 'success', p_reason_code, 'person', v_me,
+          'core.person', p_person_id, app.hq_tenant_id(), p_person_id);
+  INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
+                           aggregate_type, aggregate_id, payload)
+  VALUES (app.hq_tenant_id(), 'person', v_me, 'core.offboarding.requested', 1,
+          'core.offboarding_request', v_id,
+          pg_catalog.jsonb_build_object('request_id', v_id, 'person_id', p_person_id,
+                                        'reason_code', p_reason_code));
+  RETURN v_id;
+END
+$_$;
+
+ALTER FUNCTION core.request_offboarding(p_person_id uuid, p_reason_code text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION request_offboarding(p_person_id uuid, p_reason_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.request_offboarding(p_person_id uuid, p_reason_code text) IS 'Writes an offboarding request for the calling administrator after the offboarding checks (OPS-05, R2-S3).';
 
 --
 -- Name: request_role_grant(uuid, uuid, text, text, uuid, text, text, text, timestamp with time zone, timestamp with time zone); Type: FUNCTION; Schema: core; Owner: fn_core_grants
@@ -4322,6 +4682,87 @@ COMMENT ON COLUMN core.invitations.created_at IS 'class=internal';
 COMMENT ON COLUMN core.invitations.updated_at IS 'class=internal';
 
 --
+-- Name: offboarding_requests; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.offboarding_requests (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    person_id uuid NOT NULL,
+    actor_person_id uuid NOT NULL,
+    reason_code text NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    consumed_xid xid8,
+    consumed_at timestamp with time zone,
+    published_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT offboarding_requests_consumed CHECK (((status = 'consumed'::text) = ((consumed_xid IS NOT NULL) AND (consumed_at IS NOT NULL)))),
+    CONSTRAINT offboarding_requests_reason_format CHECK ((reason_code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT offboarding_requests_status_known CHECK ((status = ANY (ARRAY['pending'::text, 'consumed'::text])))
+);
+
+ALTER TABLE core.offboarding_requests OWNER TO app_migrator;
+
+--
+-- Name: TABLE offboarding_requests; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.offboarding_requests IS 'Offboarding asked by an administrator (OPS-05, R2-S3): the authority of the worker job. Written only by fn_core_identity functions.';
+
+--
+-- Name: COLUMN offboarding_requests.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.offboarding_requests.id IS 'class=internal';
+
+--
+-- Name: COLUMN offboarding_requests.person_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.offboarding_requests.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN offboarding_requests.actor_person_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.offboarding_requests.actor_person_id IS 'class=internal';
+
+--
+-- Name: COLUMN offboarding_requests.reason_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.offboarding_requests.reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN offboarding_requests.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.offboarding_requests.status IS 'class=internal';
+
+--
+-- Name: COLUMN offboarding_requests.consumed_xid; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.offboarding_requests.consumed_xid IS 'class=internal';
+
+--
+-- Name: COLUMN offboarding_requests.consumed_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.offboarding_requests.consumed_at IS 'class=internal';
+
+--
+-- Name: COLUMN offboarding_requests.published_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.offboarding_requests.published_at IS 'class=internal';
+
+--
+-- Name: COLUMN offboarding_requests.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.offboarding_requests.created_at IS 'class=internal';
+
+--
 -- Name: outbox; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -5557,6 +5998,13 @@ ALTER TABLE ONLY core.memberships
     ADD CONSTRAINT memberships_pkey PRIMARY KEY (tenant_id, id);
 
 --
+-- Name: offboarding_requests offboarding_requests_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.offboarding_requests
+    ADD CONSTRAINT offboarding_requests_pkey PRIMARY KEY (id);
+
+--
 -- Name: outbox outbox_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
 --
 
@@ -5784,6 +6232,18 @@ CREATE INDEX accounts_person_idx ON core.accounts USING btree (person_id);
 CREATE INDEX idempotency_keys_expiry_idx ON core.idempotency_keys USING btree (tenant_id, expires_at);
 
 --
+-- Name: offboarding_requests_actor_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX offboarding_requests_actor_idx ON core.offboarding_requests USING btree (actor_person_id);
+
+--
+-- Name: offboarding_requests_person_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX offboarding_requests_person_idx ON core.offboarding_requests USING btree (person_id, status);
+
+--
 -- Name: outbox_relay_idx; Type: INDEX; Schema: core; Owner: app_migrator
 --
 
@@ -5982,6 +6442,18 @@ CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON core.memberships FOR EACH ROW EX
 CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON core.role_grants FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
 
 --
+-- Name: accounts offboarding_write_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER offboarding_write_guard BEFORE UPDATE ON core.accounts FOR EACH ROW EXECUTE FUNCTION core.offboarding_write_guard();
+
+--
+-- Name: memberships offboarding_write_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER offboarding_write_guard BEFORE UPDATE ON core.memberships FOR EACH ROW EXECUTE FUNCTION core.offboarding_write_guard();
+
+--
 -- Name: accounts outbox_account_change; Type: TRIGGER; Schema: core; Owner: app_migrator
 --
 
@@ -6089,6 +6561,20 @@ ALTER TABLE ONLY core.memberships
 
 ALTER TABLE ONLY core.memberships
     ADD CONSTRAINT memberships_tenant_id_invitation_id_fkey FOREIGN KEY (tenant_id, invitation_id) REFERENCES core.invitations(tenant_id, id);
+
+--
+-- Name: offboarding_requests offboarding_requests_actor_person_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.offboarding_requests
+    ADD CONSTRAINT offboarding_requests_actor_person_id_fkey FOREIGN KEY (actor_person_id) REFERENCES core.persons(id);
+
+--
+-- Name: offboarding_requests offboarding_requests_person_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.offboarding_requests
+    ADD CONSTRAINT offboarding_requests_person_id_fkey FOREIGN KEY (person_id) REFERENCES core.persons(id);
 
 --
 -- Name: person_pii person_pii_person_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
@@ -6334,6 +6820,12 @@ CREATE POLICY events_insert_identity ON audit.events FOR INSERT TO fn_core_ident
 --
 
 CREATE POLICY events_insert_memberships ON audit.events FOR INSERT TO fn_core_memberships WITH CHECK (((category = ANY (ARRAY['admin'::text, 'account_change'::text])) AND (action = ANY (ARRAY['core.person.registered'::text, 'core.invitation.created'::text, 'core.invitation.refused'::text, 'core.invitation.revoked'::text, 'core.membership.created'::text, 'core.membership.ended'::text]))));
+
+--
+-- Name: events events_insert_offboarding; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_offboarding ON audit.events FOR INSERT TO fn_core_identity WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (category = 'account_change'::text) AND (action = ANY (ARRAY['core.offboarding.requested'::text, 'core.offboarding.finished'::text]))));
 
 --
 -- Name: events events_insert_person_links; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -6676,6 +7168,12 @@ CREATE POLICY outbox_insert_identity ON core.outbox FOR INSERT TO fn_core_identi
 --
 
 CREATE POLICY outbox_insert_memberships ON core.outbox FOR INSERT TO fn_core_memberships WITH CHECK (((aggregate_type = 'core.membership'::text) AND (event_type = ANY (ARRAY['core.membership.created'::text, 'core.membership.changed'::text]))));
+
+--
+-- Name: outbox outbox_insert_offboarding; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY outbox_insert_offboarding ON core.outbox FOR INSERT TO fn_core_identity WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (aggregate_type = 'core.offboarding_request'::text) AND (event_type = 'core.offboarding.requested'::text)));
 
 --
 -- Name: outbox outbox_insert_role_catalog; Type: POLICY; Schema: core; Owner: app_migrator
@@ -7505,6 +8003,13 @@ GRANT ALL ON FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p
 GRANT ALL ON FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) TO fn_core_identity;
 
 --
+-- Name: FUNCTION consume_offboarding_request(p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.consume_offboarding_request(p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.consume_offboarding_request(p_request_id uuid) TO app_worker;
+
+--
 -- Name: FUNCTION create_staff_person(p_tenant_id uuid, p_kind text, p_title text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_phone_enc bytea, p_phone_hmac bytea, p_hmac_key_version integer, p_valid_to timestamp with time zone); Type: ACL; Schema: core; Owner: fn_core_memberships
 --
 
@@ -7556,6 +8061,13 @@ GRANT ALL ON FUNCTION core.find_service_principal(p_idp_issuer text, p_client_id
 
 REVOKE ALL ON FUNCTION core.grant_job_target(p_tenant_id uuid, p_grant_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.grant_job_target(p_tenant_id uuid, p_grant_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION grant_needs_enrolment(p_tenant_id uuid, p_grant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.grant_needs_enrolment(p_tenant_id uuid, p_grant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.grant_needs_enrolment(p_tenant_id uuid, p_grant_id uuid) TO app_worker;
 
 --
 -- Name: TABLE role_permissions; Type: ACL; Schema: core; Owner: app_migrator
@@ -7614,6 +8126,26 @@ REVOKE ALL ON FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text
 GRANT ALL ON FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text) TO app_worker;
 
 --
+-- Name: FUNCTION offboarding_request(p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.offboarding_request(p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.offboarding_request(p_request_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION offboarding_request_identities(p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.offboarding_request_identities(p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.offboarding_request_identities(p_request_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION offboarding_write_guard(); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.offboarding_write_guard() FROM PUBLIC;
+
+--
 -- Name: FUNCTION outbox_identity_change(); Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -7639,11 +8171,25 @@ REVOKE ALL ON FUNCTION core.purge_expired_idempotency_keys(p_limit integer) FROM
 GRANT ALL ON FUNCTION core.purge_expired_idempotency_keys(p_limit integer) TO app_worker;
 
 --
+-- Name: FUNCTION purge_expired_session_revocations(p_limit integer); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.purge_expired_session_revocations(p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.purge_expired_session_revocations(p_limit integer) TO app_worker;
+
+--
 -- Name: FUNCTION record_idp_logout(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
 REVOKE ALL ON FUNCTION core.record_idp_logout(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.record_idp_logout(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone) TO app_api;
+
+--
+-- Name: FUNCTION record_offboarding_finished(p_request_id uuid, p_succeeded boolean); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.record_offboarding_finished(p_request_id uuid, p_succeeded boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.record_offboarding_finished(p_request_id uuid, p_succeeded boolean) TO app_worker;
 
 --
 -- Name: FUNCTION register_person(p_idp_issuer text, p_idp_subject text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_hmac_key_version integer); Type: ACL; Schema: core; Owner: fn_core_memberships
@@ -7666,6 +8212,14 @@ GRANT ALL ON FUNCTION core.reject_role_grant(p_tenant_id uuid, p_grant_id uuid) 
 
 REVOKE ALL ON FUNCTION core.reparent_tenant(p_tenant_id uuid, p_new_parent_id uuid, p_valid_from timestamp with time zone) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.reparent_tenant(p_tenant_id uuid, p_new_parent_id uuid, p_valid_from timestamp with time zone) TO app_api_hq;
+
+--
+-- Name: FUNCTION request_offboarding(p_person_id uuid, p_reason_code text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.request_offboarding(p_person_id uuid, p_reason_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.request_offboarding(p_person_id uuid, p_reason_code text) TO app_api;
+GRANT ALL ON FUNCTION core.request_offboarding(p_person_id uuid, p_reason_code text) TO app_api_hq;
 
 --
 -- Name: FUNCTION request_role_grant(p_tenant_id uuid, p_membership_id uuid, p_role_code text, p_scope_object_type text, p_scope_object_id uuid, p_kind text, p_purpose text, p_reason text, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone); Type: ACL; Schema: core; Owner: fn_core_grants
@@ -8324,6 +8878,36 @@ GRANT UPDATE(row_version) ON TABLE core.invitations TO fn_core_memberships;
 GRANT UPDATE(updated_at) ON TABLE core.invitations TO fn_core_memberships;
 
 --
+-- Name: TABLE offboarding_requests; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE core.offboarding_requests TO fn_core_identity;
+
+--
+-- Name: COLUMN offboarding_requests.status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE core.offboarding_requests TO fn_core_identity;
+
+--
+-- Name: COLUMN offboarding_requests.consumed_xid; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(consumed_xid) ON TABLE core.offboarding_requests TO fn_core_identity;
+
+--
+-- Name: COLUMN offboarding_requests.consumed_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(consumed_at) ON TABLE core.offboarding_requests TO fn_core_identity;
+
+--
+-- Name: COLUMN offboarding_requests.published_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(published_at) ON TABLE core.offboarding_requests TO fn_core_identity;
+
+--
 -- Name: TABLE outbox; Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -8527,7 +9111,7 @@ GRANT SELECT ON TABLE core.service_principals TO fn_core_identity;
 -- Name: TABLE session_revocations; Type: ACL; Schema: core; Owner: app_migrator
 --
 
-GRANT SELECT,INSERT ON TABLE core.session_revocations TO fn_core_identity;
+GRANT SELECT,INSERT,DELETE ON TABLE core.session_revocations TO fn_core_identity;
 
 --
 -- Name: TABLE status_history; Type: ACL; Schema: core; Owner: app_migrator

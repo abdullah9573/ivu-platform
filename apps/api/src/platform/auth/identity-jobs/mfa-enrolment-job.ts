@@ -4,7 +4,7 @@ import type {
   LoginPolicyRole,
 } from '../keycloak-identity-admin.js';
 import type { AuthenticationLevel } from '../principal.js';
-import type { GrantJobRequest } from './identity-job-scheduler.js';
+import type { GrantJobRequest } from './identity-job-inputs.js';
 import type { IdentityJobStore } from './identity-job-store.js';
 
 // The MFA enrolment job (decision log 2026-12-17 "Task 12 rule", owner
@@ -29,15 +29,19 @@ import type { IdentityJobStore } from './identity-job-store.js';
 //
 // The job carries the grant's ids only (review S2, D3) and runs only while
 // that grant is current: the grant row, not the approver's later scope, is
-// the authority. Only identities of the configured realm issuer are touched
+// the authority. The worker queues it once per `core.role_grant.approved`
+// outbox event (job id by event id, R2-S3), and it acts only when the grant
+// raised the person's needed level over every current grant approved
+// before it (core.grant_needs_enrolment): a second MFA role for someone
+// already enrolled never deletes their factors again. Only identities of the configured realm issuer are touched
 // (review N4). Every step is idempotent, so a failed run is retried from
 // step 1. A retry after step 4 sends a fresh link; a factor enrolled
 // through the first link in between would be deleted by step 3 and the
 // person uses the new link (accepted: the job fails after step 4 only if
 // Keycloak accepted the email but the response was lost).
 //
-// TODO(M0-14): the worker runs this from the `core.role_grant.approved`
-// outbox event (identity jobs are wired in task 14; decision log 2026-12-19).
+// In the worker (task 14) each identity job holds the person's lock
+// (IdentityJobLock, advisory key 7), so jobs of one person never overlap.
 
 /** The link lives one hour (decision log 2026-12-17). */
 export const ENROLMENT_LINK_LIFESPAN_SECONDS = 3_600;
@@ -100,6 +104,11 @@ export class MfaEnrolmentJob {
     if (target === undefined || !target.grantCurrent || target.requiredLevel === 'password') {
       return { outcome: 'not_needed' };
     }
+    // Only a grant that raised the level enrols (R2-S3): the person is
+    // otherwise enrolled already, by the job of an earlier grant.
+    if (!(await this.store.grantNeedsEnrolment(input.tenantId, input.grantId))) {
+      return { outcome: 'not_needed' };
+    }
     const subjects = target.identities
       .filter((identity) => identity.issuer === this.issuer && identity.status === 'active')
       .map((identity) => identity.subject);
@@ -154,7 +163,7 @@ export class MfaEnrolmentJob {
  * both. A rising level is the MfaEnrolmentJob's work, never this job's.
  */
 export class LoginPolicySyncJob {
-  // TODO(M0-14): run one identity job per person at a time, so this sync
+  // The worker runs it under the person's IdentityJobLock (task 14), so it
   // never reads a level that a concurrent job is about to change (R2-N3).
   constructor(
     private readonly store: IdentityJobStore,

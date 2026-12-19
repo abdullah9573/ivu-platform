@@ -16,8 +16,10 @@ export type {
   TenantJobData,
   TenantJobQueueOptions,
 } from './tenant-job-queue.js';
-export { TenantJobWorker } from './tenant-job-worker.js';
+export { TenantJobWorker, exhaustedJobAlert } from './tenant-job-worker.js';
 export type {
+  ExhaustedAlertCode,
+  FinishedJob,
   RefusedJobCode,
   TenantJobHandler,
   TenantJobWorkerOptions,

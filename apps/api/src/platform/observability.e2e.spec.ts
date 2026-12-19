@@ -13,6 +13,7 @@ import { Writable } from 'node:stream';
 import { getCorrelationId } from './context/correlation-context.js';
 import { parseConfig } from './config/config.js';
 import { ConfigModule } from './config/config.module.js';
+import { BodyLimit } from './http/body-limit.js';
 import { createFastifyAdapter } from './http/fastify-adapter.js';
 import { LoggingModule } from './logging/logging.module.js';
 import {
@@ -34,6 +35,8 @@ class ProbeController {
   }
 
   @Post('echo')
+  // The chunked-body test sends 256 KiB, above the 16 KiB default (task 14).
+  @BodyLimit(512 * 1024)
   async echo(@Body() body: { size: number }): Promise<Record<string, unknown>> {
     await new Promise((resolve) => setTimeout(resolve, 1));
     this.logger.log('handling body');

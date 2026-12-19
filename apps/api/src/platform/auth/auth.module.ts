@@ -4,6 +4,7 @@ import { createRemoteJWKSet, type JWTVerifyGetKey } from 'jose';
 import type { AppConfig } from '../config/config.js';
 import { AccessTokenVerifier } from './access-token-verifier.js';
 import { ACCESS_TOKEN_VERIFIER, AUTH_POLICY, AuthGuard, type AuthPolicy } from './auth.guard.js';
+import { LOGOUT_TOKEN_VERIFIER, LogoutTokenVerifier } from './backchannel-logout.js';
 import { IDENTITY_STORE, type IdentityStore } from './identity-store.js';
 
 export interface AuthModuleOptions {
@@ -43,6 +44,16 @@ export class AuthModule {
       keySet,
       now,
     });
+    // Keycloak back-channel logout tokens are signed with the same realm keys
+    // and addressed to the web clients (task 14, IDN-4).
+    const logoutVerifier = new LogoutTokenVerifier({
+      issuer: config.AUTH_ISSUER,
+      clientIds: config.AUTH_PERSON_CLIENT_IDS,
+      algorithms: config.AUTH_ALGORITHMS,
+      clockToleranceSeconds: config.AUTH_CLOCK_TOLERANCE_SECONDS,
+      keySet,
+      now,
+    });
     const policy: AuthPolicy = {
       stepUpMaxAgeSeconds: config.AUTH_STEP_UP_MAX_AGE_SECONDS,
       clockToleranceSeconds: config.AUTH_CLOCK_TOLERANCE_SECONDS,
@@ -50,13 +61,16 @@ export class AuthModule {
     };
     return {
       module: AuthModule,
+      // Global: modules inject the logout token verifier (task 14).
+      global: true,
       providers: [
         { provide: ACCESS_TOKEN_VERIFIER, useValue: verifier },
+        { provide: LOGOUT_TOKEN_VERIFIER, useValue: logoutVerifier },
         { provide: IDENTITY_STORE, useValue: options.identityStore },
         { provide: AUTH_POLICY, useValue: policy },
         { provide: APP_GUARD, useClass: AuthGuard },
       ],
-      exports: [IDENTITY_STORE],
+      exports: [IDENTITY_STORE, LOGOUT_TOKEN_VERIFIER],
     };
   }
 }

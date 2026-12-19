@@ -6,7 +6,7 @@ Shared context and rules for every AI coding agent and every person working in t
 
 **Phase: Phase 0, Foundation** (repository, CI/CD with security gates, AWS accounts, identity, authorization, tenant isolation, audit log, core data model). See `docs/architecture/01-tech-stack-and-architecture.md` section 10.
 
-**Step now: build Milestone 0 (Foundation), approved task list in `docs/milestones/m0-foundation.md`. Local only (no AWS yet). Done: tasks 1-7 and 11. Next: tasks 8, 9, 10, 12, 13 and 14 (15 and 16 moved to Milestone 1).**
+**Step now: build Milestone 0 (Foundation), approved task list in `docs/milestones/m0-foundation.md`. Local only (no AWS yet). Done: tasks 1-13; task 14 (the last local task) in review (PR #27); its realm change, PR #26 (back-channel logout URL), was approved by the owner and merged on 2026-12-19. Next: merge task 14, then plan Milestone 1 (tasks 15 and 16 moved there); its task list goes to the owner before any Milestone 1 code.**
 
 **Frontend track (owner decision 2026-12-18):** the frontend developer builds `apps/web` in this repository in parallel with Milestone 0. The owner's design, handed to the developer, is the approved scope of this track. Same rules as all work: one branch and pull request per task, green local CI rerun by the owner or lead agent before merge, English only, approved stack. AI agents do not write `apps/web` code unless the owner asks. Developer guide: `CONTRIBUTING.md`.
 

@@ -1,7 +1,14 @@
 // Public entry point of the identity module (persons, staff memberships and
 // role grants in the `core` schema; Milestone 0 task 12). Other code
-// imports it only through this file (ADR-009). HTTP endpoints come with
-// task 14.
+// imports it only through this file (ADR-009). Task 14 adds its first HTTP
+// routes (GET /v1/me, the Keycloak back-channel logout) and the offboarding
+// request that feeds the worker's offboarding job.
+export { IdentityModule } from './identity.module.js';
+export { describeMe } from './me/application/me.js';
+export {
+  OffboardingRequestError,
+  requestOffboarding,
+} from './offboarding/application/offboarding.js';
 export {
   createStaffPerson,
   findPersonsByEmail,
@@ -31,7 +38,6 @@ export {
   rejectRoleGrant,
   requestRoleGrant,
   revokeRoleGrant,
-  scheduleFollowUp,
 } from './role-grants/application/role-grants.js';
 export type {
   GrantLevelChange,

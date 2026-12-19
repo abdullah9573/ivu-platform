@@ -5,6 +5,7 @@ import {
   SignJWT,
   type CryptoKey,
   type JWTPayload,
+  type JSONWebKeySet,
   type JWTVerifyGetKey,
 } from 'jose';
 
@@ -36,19 +37,22 @@ export class TokenFactory {
     /** An ES256 key published under its own kid. */
     readonly ecKey: CryptoKey,
     readonly keySet: JWTVerifyGetKey,
+    /** The published public keys, for a test that serves them over HTTP (task 14). */
+    readonly jwks: JSONWebKeySet,
   ) {}
 
   static async create(): Promise<TokenFactory> {
     const rsa = await generateKeyPair('RS256');
     const impostor = await generateKeyPair('RS256');
     const ec = await generateKeyPair('ES256');
-    const keySet = createLocalJWKSet({
+    const jwks: JSONWebKeySet = {
       keys: [
         { ...(await exportJWK(rsa.publicKey)), kid: TEST_KID, alg: 'RS256', use: 'sig' },
         { ...(await exportJWK(ec.publicKey)), kid: 'test-key-ec', alg: 'ES256', use: 'sig' },
       ],
-    });
-    return new TokenFactory(rsa.privateKey, impostor.privateKey, ec.privateKey, keySet);
+    };
+    const keySet = createLocalJWKSet(jwks);
+    return new TokenFactory(rsa.privateKey, impostor.privateKey, ec.privateKey, keySet, jwks);
   }
 
   /** A person access token as Keycloak issues it for the applicant client. */
@@ -107,6 +111,28 @@ export class TokenFactory {
         acr: 'pwd',
       },
       { ...options, header: { typ: 'JWT', ...options.header } },
+    );
+  }
+
+  /**
+   * A Keycloak back-channel logout token for a web client (OpenID Connect
+   * Back-Channel Logout 1.0): header typ logout+jwt, the logout event, no
+   * nonce (task 14).
+   */
+  logoutToken(options: TokenOptions = {}): Promise<string> {
+    return this.sign(
+      {
+        iat: TEST_NOW_SECONDS - 5,
+        exp: TEST_NOW_SECONDS + 115,
+        jti: '00000000-0000-4000-8000-000000000003',
+        iss: TEST_ISSUER,
+        aud: 'ivu-staff',
+        sub: '00000000-0000-4000-8000-00000000a001',
+        typ: 'Logout',
+        sid: 'fake-session-1',
+        events: { 'http://schemas.openid.net/event/backchannel-logout': {} },
+      },
+      { ...options, header: { typ: 'logout+jwt', ...options.header } },
     );
   }
 

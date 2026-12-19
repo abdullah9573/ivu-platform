@@ -1,6 +1,6 @@
 import { UnrecoverableError, Worker, type Job, type RedisOptions } from 'bullmq';
 import * as z from 'zod';
-import { loggingAlertSink, type AlertSink } from '../alerts/alerts.js';
+import { loggingAlertSink, type AlertSink, type OperationalAlert } from '../alerts/alerts.js';
 import { runWithCorrelationId } from '../context/correlation-context.js';
 import { databaseRole } from '../db/database-role.js';
 import {
@@ -63,6 +63,50 @@ export interface TenantJobWorkerOptions {
   /** Jobs processed at the same time by this instance. Default 4. */
   readonly concurrency?: number;
   readonly alert?: AlertSink;
+  /**
+   * Alert code per job name for a job whose retries are all used up
+   * (task 14 review D2, S1); other job names use `job-exhausted`.
+   */
+  readonly exhaustedAlertCodes?: Readonly<Record<string, ExhaustedAlertCode>>;
+}
+
+/**
+ * The alert code of an exhausted job: fixed, or chosen from the last error
+ * (an offboarding that failed before or after its database step, R2-S2).
+ */
+export type ExhaustedAlertCode = string | ((error: unknown) => string);
+
+/** The job fields the exhaustion check reads. */
+export interface FinishedJob {
+  readonly name: string;
+  readonly data: unknown;
+  readonly attemptsMade: number;
+  readonly opts: { readonly attempts?: number };
+}
+
+/**
+ * The alert for a job that failed for the last time after using all its
+ * retries, or undefined (a job that will be retried, or one refused on
+ * purpose with UnrecoverableError, which has its own alert). Job name and
+ * source id only (task 14 review D2, S1).
+ */
+export function exhaustedJobAlert(
+  queueName: string,
+  job: FinishedJob,
+  error: unknown,
+  codes: Readonly<Record<string, ExhaustedAlertCode>> = {},
+): OperationalAlert | undefined {
+  if (error instanceof UnrecoverableError) return undefined;
+  if (job.attemptsMade < (job.opts.attempts ?? 1)) return undefined;
+  const parsed = jobDataSchema.safeParse(job.data);
+  const source = parsed.success ? parsed.data.sourceId : 'invalid-data';
+  const code = codes[job.name] ?? 'job-exhausted';
+  return {
+    source: 'jobs',
+    code: typeof code === 'function' ? code(error) : code,
+    subject: `${queueName}/${job.name}/${source}`,
+    message: `a job failed after all its retries (${error instanceof Error ? error.name : 'unknown error'})`,
+  };
 }
 
 /** Codes of refused jobs; refused jobs are never retried. */
@@ -97,7 +141,12 @@ export class TenantJobWorker {
     this.worker.on('completed', (job) => {
       void this.release(job);
     });
+    const exhaustedCodes = options.exhaustedAlertCodes ?? {};
     this.worker.on('failed', (job, error) => {
+      if (job !== undefined) {
+        const alert = exhaustedJobAlert(queue.name, job, error, exhaustedCodes);
+        if (alert !== undefined) this.alert(alert);
+      }
       // A job that will be retried stays pending for fairness.
       if (
         job !== undefined &&

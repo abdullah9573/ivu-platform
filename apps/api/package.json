@@ -8,7 +8,7 @@
     "build": "tsc -p tsconfig.build.json && node ../../scripts/ci/check-api-dist.js dist",
     "dev": "nest start --watch --exec \"node --env-file-if-exists=../../.env --import ./dist/platform/tracing/register.js\"",
     "start": "node --import ./dist/platform/tracing/register.js dist/main.js",
-    "worker:dev": "nest start --watch --entryFile worker --exec \"node --env-file-if-exists=../../.env --import ./dist/platform/tracing/register.js\"",
+    "worker:dev": "nest start --watch --entryFile worker --exec \"node --env-file-if-exists=../../.env --env-file-if-exists=../../.env.identity-jobs --import ./dist/platform/tracing/register.js\"",
     "worker:start": "node --import ./dist/platform/tracing/register.js dist/worker.js",
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.ts",
@@ -17,12 +17,14 @@
     "db:migrate": "node --env-file-if-exists=../../.env.migrator dist/platform/db/migrations/cli.js",
     "db:maintain": "node --env-file-if-exists=../../.env.migrator dist/platform/db/migrations/maintain-cli.js",
     "db:draft": "drizzle-kit generate --config drizzle.config.ts",
-    "authz:deploy-model": "node --env-file-if-exists=../../.env dist/platform/authz/openfga/deploy-model-cli.js"
+    "authz:deploy-model": "node --env-file-if-exists=../../.env dist/platform/authz/openfga/deploy-model-cli.js",
+    "identity:finish-offboarding": "node --env-file-if-exists=../../.env --env-file-if-exists=../../.env.identity-jobs dist/platform/auth/identity-jobs/finish-offboarding-cli.js"
   },
   "dependencies": {
     "@aws-sdk/client-sns": "3.1192.0",
     "@aws-sdk/client-sqs": "3.1192.0",
     "@fastify/otel": "1.0.3",
+    "@ivu/contracts": "workspace:*",
     "@nestjs/common": "12.6.3",
     "@nestjs/core": "12.6.3",
     "@nestjs/platform-fastify": "12.6.3",
@@ -40,6 +42,7 @@
     "ioredis": "6.1.1",
     "jose": "6.3.1",
     "nestjs-pino": "5.3.2",
+    "nestjs-zod": "5.6.0",
     "pg": "8.23.1",
     "pino": "10.4.0",
     "pino-http": "11.0.0",

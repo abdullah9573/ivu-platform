@@ -77,7 +77,7 @@ export interface RegisterPersonInput {
   readonly subject: string;
   /**
    * From the verified token's claims only.
-   * TODO(M0-14): the registration endpoint reads `email` and `email_verified`
+   * TODO(M1-2): the registration endpoint reads `email` and `email_verified`
    * from the verified Keycloak token (the realm adds the email scope for the
    * applicant client in a reviewed realm change); the body never carries them.
    */

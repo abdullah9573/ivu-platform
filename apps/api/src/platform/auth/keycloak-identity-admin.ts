@@ -28,9 +28,10 @@ import {
 // Response bodies are read only where the API returns the data we need, and
 // never copied into errors or logs.
 //
-// TODO(M0-14): an opt-in Testcontainers Keycloak test of this adapter (role
-// mapping, credentials, disable, logout; the email up to the SMTP error),
-// required before the worker runs these jobs (decision log 2026-12-19).
+// keycloak-identity-admin.live.int.spec.ts tests this adapter against the
+// pinned Keycloak image with the repository's realm (opt-in,
+// IVU_KEYCLOAK_LIVE_TEST=1; task 14): role mappings, credentials, the
+// enrolment email and its one-hour lifespan, disabling, ending sessions.
 
 /** Realm roles that only steer the login flow (decision log 2026-12-17); never in tokens. */
 export type LoginPolicyRole = 'ivu-mfa-required' | 'ivu-mfa-phishing-resistant';

@@ -7,7 +7,6 @@ import {
   type DatabaseClients,
   type TransactionContext,
 } from '../../../platform/index.js';
-import { InMemoryIdentityJobScheduler } from '../../../platform/auth/testing/in-memory-identity-job-scheduler.js';
 import { LocalKeyStore } from '../../../platform/key-store/testing/local-key-store.js';
 import { checkCrossTenantIsolation } from '../../../platform/db/testing/cross-tenant-kit.js';
 import {
@@ -32,7 +31,6 @@ import {
   inviteMember,
   requestRoleGrant,
   revokeRoleGrant,
-  scheduleFollowUp,
   type RequestRoleGrantInput,
 } from '../index.js';
 
@@ -651,9 +649,10 @@ describe('role grants (D16, 2.19.8, TOP-6)', () => {
     });
   });
 
-  describe('revocation and follow-up jobs', () => {
-    it('starts the MFA enrolment job on a first MFA-role grant, and the sync on revocation', async () => {
-      const scheduler = new InMemoryIdentityJobScheduler();
+  describe('revocation and the level change the identity jobs follow', () => {
+    // The worker starts the MFA enrolment job and the login-policy sync from
+    // the outbox events of these changes (task 14; identity-jobs.int.spec.ts).
+    it('reports the level rise of a first MFA-role grant and the fall on revocation', async () => {
       const worker = await newStaff(master);
       const context = await contextOf(admins[1]!);
       const first = await request(admins[0]!, {
@@ -662,9 +661,11 @@ describe('role grants (D16, 2.19.8, TOP-6)', () => {
         roleCode: 'counsellor',
       });
       const firstChange = await approve(admins[1]!, master, first);
-      expect(
-        await scheduleFollowUp(scheduler, firstChange, { tenantId: master, grantId: first }),
-      ).toBe('mfa_enrolment');
+      expect(firstChange).toEqual({
+        personId: worker.personId,
+        levelBefore: 'password',
+        levelAfter: 'mfa',
+      });
 
       const second = await request(admins[0]!, {
         tenantId: master,
@@ -683,14 +684,6 @@ describe('role grants (D16, 2.19.8, TOP-6)', () => {
         levelBefore: 'mfa',
         levelAfter: 'password',
       });
-      expect(await scheduleFollowUp(scheduler, revoked, { tenantId: master, grantId: first })).toBe(
-        'login_policy_sync',
-      );
-      // IDs only: no scope or person context travels with a job (S2, D3).
-      expect(scheduler.jobs).toEqual([
-        { type: 'mfa_enrolment', request: { tenantId: master, grantId: first } },
-        { type: 'login_policy_sync', request: { tenantId: master, grantId: first } },
-      ]);
       expect((await loadCallerAccess(api.writer, worker.personId)).grants).toEqual([]);
     });
   });

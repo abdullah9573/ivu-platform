@@ -35,6 +35,7 @@ describe('role catalog (D2 kind R, D16)', () => {
         finance_approver: 'franchise - mfa',
         finance_officer: 'franchise - mfa',
         franchise_admin: 'franchise - mfa',
+        hq_network_admin: 'hq - mfa global',
         hq_staff_admin: 'hq - mfa',
         invigilator: 'centre exam_sitting mfa',
         marker: 'hq section mfa',

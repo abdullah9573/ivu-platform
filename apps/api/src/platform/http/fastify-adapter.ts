@@ -1,6 +1,7 @@
 import { FastifyAdapter } from '@nestjs/platform-fastify';
 import type { IncomingMessage } from 'node:http';
 import { AsyncResource } from 'node:async_hooks';
+import { DEFAULT_BODY_LIMIT_BYTES, declaredBodyLimit } from './body-limit.js';
 import { rememberRoutePattern } from './request-route.js';
 import { runWithCorrelationId } from '../context/correlation-context.js';
 import {
@@ -19,7 +20,9 @@ import {
  * - a valid incoming x-request-id is kept only as clientRequestId and echoed
  *   in x-client-request-id; an invalid one is dropped (clientRequestIdRejected);
  * - the rest of the request runs inside the correlation context, so every log
- *   line carries correlationId (and the client fields).
+ *   line carries correlationId (and the client fields);
+ * - every route has a body limit: DEFAULT_BODY_LIMIT_BYTES, or the one it
+ *   declares with @BodyLimit() (threat model API-4; task 14).
  */
 // Keyed by the raw Node request; entries go away with the request.
 const requestScopes = new WeakMap<IncomingMessage, AsyncResource>();
@@ -31,6 +34,14 @@ export function createFastifyAdapter(): FastifyAdapter {
     requestIdHeader: false,
     // Nest's own logger (nestjs-pino) logs requests; Fastify's stays off.
     logger: false,
+    // A body over the limit is refused with 413 while it is read (API-4).
+    bodyLimit: DEFAULT_BODY_LIMIT_BYTES,
+  });
+
+  // Added before Nest registers its routes, so it sees every one of them.
+  adapter.getInstance().addHook('onRoute', (routeOptions) => {
+    const limit = declaredBodyLimit(routeOptions.config);
+    if (limit !== undefined) routeOptions.bodyLimit = limit;
   });
 
   // Registered on the instance before Nest adds its middleware, so it runs

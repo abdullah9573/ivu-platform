@@ -306,7 +306,24 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
     table: 'core.session_revocations',
     kind: 'G',
     scopeColumns: [],
+    // DELETE for the expired-row purge (task 14, migration 20261219002800).
+    grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT', 'DELETE'] },
+  },
+  // Offboarding requests (task 14, R2-S3): the authority of the worker's
+  // offboarding job, written and read only through fn_core_identity functions.
+  {
+    table: 'core.offboarding_requests',
+    kind: 'G',
+    scopeColumns: [],
     grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: {
+      [IDENTITY_OWNER]: columns('UPDATE', [
+        'status',
+        'consumed_xid',
+        'consumed_at',
+        'published_at',
+      ]),
+    },
   },
   {
     table: 'core.service_principals',
@@ -727,6 +744,17 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.write_role_access_changed(uuid)': [],
   'core.authz_role_holders(uuid)': ['app_worker'],
   'core.authz_tenant_edges(uuid)': ['app_worker'],
+  // Identity jobs in the worker (task 14, migration 20261219002800, R2-S3).
+  'core.request_offboarding(uuid, text)': ['app_api', 'app_api_hq'],
+  'core.offboarding_request(uuid)': ['app_worker'],
+  'core.consume_offboarding_request(uuid)': ['app_worker'],
+  'core.offboarding_request_identities(uuid)': ['app_worker'],
+  'core.grant_needs_enrolment(uuid, uuid)': ['app_worker'],
+  'core.purge_expired_session_revocations(integer)': ['app_worker'],
+  // Evidence of the owner's finish-offboarding command (task 14 review R2-S3).
+  'core.record_offboarding_finished(uuid, boolean)': ['app_worker'],
+  // A trigger function: the offboarding write guard.
+  'core.offboarding_write_guard()': [],
 };
 
 /**

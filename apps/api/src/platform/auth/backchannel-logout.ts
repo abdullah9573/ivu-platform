@@ -17,10 +17,14 @@ import type { Database } from '../db/clients.js';
 // "backchannel logout session required" is on. A logout token never holds
 // a `nonce` (spec section 2.6).
 //
-// TODO(M0-14): expose `POST /v1/auth/backchannel-logout` (a public route
-// authenticated by the token signature) and set `backchannel.logout.url`
-// and `backchannel.logout.session.required` on the realm's web clients in
-// a reviewed realm change.
+// The public route `POST /v1/auth/backchannel-logout` (modules/identity,
+// task 14) is authenticated by the token signature alone. The realm's
+// `backchannel.logout.url` and "backchannel logout session required" on the
+// web clients come in a separate realm pull request that the owner reviews
+// (decision log 2026-12-19).
+
+/** Injection token of the API's LogoutTokenVerifier (AuthModule). */
+export const LOGOUT_TOKEN_VERIFIER = Symbol('LOGOUT_TOKEN_VERIFIER');
 
 /** Header `typ` of a logout token (Keycloak TokenUtil.TOKEN_TYPE_JWT_LOGOUT_TOKEN). */
 export const LOGOUT_TOKEN_HEADER_TYPE = 'logout+jwt';

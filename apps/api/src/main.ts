@@ -9,6 +9,8 @@ import {
   apiAuthzSettings,
   apiCacheSettings,
   apiDatabaseSettings,
+  apiHqDatabaseSettings,
+  configureApiApp,
   createFastifyAdapter,
   exitOnConfigError,
   isTracingStarted,
@@ -23,6 +25,7 @@ function readConfig(): AppConfig {
     // so a missing one stops startup with the same clear message as any
     // other setting.
     apiDatabaseSettings(config);
+    apiHqDatabaseSettings(config);
     apiAuthzSettings(config);
     apiCacheSettings(config);
     return config;
@@ -40,6 +43,8 @@ async function bootstrap(): Promise<void> {
     createFastifyAdapter(),
     { bufferLogs: true },
   );
+  // /v1 routes, CORS, the error shape, validation and body limits (task 14).
+  configureApiApp(app, { corsAllowedOrigins: config.CORS_ALLOWED_ORIGINS ?? [] });
   const logger = app.get(Logger);
   app.useLogger(logger);
   app.enableShutdownHooks();

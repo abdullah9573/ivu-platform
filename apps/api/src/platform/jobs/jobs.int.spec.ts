@@ -240,6 +240,30 @@ describe('tenant jobs on BullMQ (API-7, VK-2, OBX-4)', () => {
     await waitFor(async () => (await target.pendingCount(forged)) === 0);
   });
 
+  it('raises one alert, name and source id only, when a job uses up its retries (task 14 review D2)', async () => {
+    const tenant = newTenantId();
+    const id = await source(tenant);
+    const target = queue({ attempts: 2 });
+    const alerts: OperationalAlert[] = [];
+    afterHandle = async () => {
+      throw new Error('example outage');
+    };
+    start(target, alerts);
+
+    const added = await target.add(JOB, { tenantId: tenant, sourceId: id });
+
+    await waitFor(async () => (await target.queue.getJobState(added.jobId)) === 'failed', 20_000);
+    await waitFor(async () => alerts.length > 0);
+    expect(alerts).toEqual([
+      {
+        source: 'jobs',
+        code: 'job-exhausted',
+        subject: `${target.name}/${JOB}/${id}`,
+        message: 'a job failed after all its retries (Error)',
+      },
+    ]);
+  });
+
   it('refuses a job that carries anything but IDs (VK-2)', async () => {
     const tenant = newTenantId();
     const id = await source(tenant);

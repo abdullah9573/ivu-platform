@@ -105,6 +105,15 @@ export const OUTBOX_EVENT_SCHEMAS: Readonly<Record<string, OutboxEventSchema>> =
     aggregateType: 'core.account',
     fields: { account_id: 'uuid', person_id: 'uuid' },
   },
+  // An administrator asked for a person's offboarding (task 14, R2-S3):
+  // written by core.request_offboarding() (migration 20261219002800); the
+  // worker's offboarding job reads the request row, never the payload alone.
+  'core.offboarding.requested@1': {
+    eventType: 'core.offboarding.requested',
+    schemaVersion: 1,
+    aggregateType: 'core.offboarding_request',
+    fields: { request_id: 'uuid', person_id: 'uuid', reason_code: 'code' },
+  },
 };
 
 /** Error codes of payload validation; messages never echo a value (TOP-8). */

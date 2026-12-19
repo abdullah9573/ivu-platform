@@ -72,7 +72,7 @@ export async function inviteMember(
  * when the token belongs to another person: the database has written a
  * `denied` audit event, so the caller COMMITS the transaction and only then
  * answers exactly as for an invalid invitation (InvitationError, review N1).
- * TODO(M0-14): the endpoint takes the token only in a POST body and its page
+ * TODO(M1-2): the endpoint takes the token only in a POST body and its page
  * sends `Referrer-Policy: no-referrer` (IDN-12).
  * @returns the new membership id, or undefined (see above).
  */

@@ -1,0 +1,45 @@
+import { Controller, Get, Header, Inject } from '@nestjs/common';
+import { MeResponseSchema, type MeResponse } from '@ivu/contracts';
+import {
+  API_DATABASE,
+  ApiRoute,
+  CurrentAuthorization,
+  SelfPermission,
+  type DatabaseClients,
+  type RequestAuthorization,
+} from '../../../../platform/index.js';
+import { describeMe } from '../application/me.js';
+
+/** Thrown when the policy guard left no caller context (a wiring bug, 500). */
+class CallerContextMissingError extends Error {
+  override readonly name = 'CallerContextMissingError';
+}
+
+/**
+ * GET /v1/me: a person route with the self rule `core.self.read`, which
+ * every signed-in, active person passes and which never reaches another
+ * person (decision log 2026-12-18). Service tokens are refused by the
+ * sign-in guard (person route, IDN-9).
+ */
+@Controller('me')
+export class MeController {
+  constructor(@Inject(API_DATABASE) private readonly api: DatabaseClients) {}
+
+  @Get()
+  @SelfPermission('core.self.read')
+  // The payload is per person and changes with their grants: never cached.
+  @Header('Cache-Control', 'no-store')
+  @ApiRoute({
+    summary: 'The signed-in person: memberships and permissions per tenant',
+    status: 200,
+    response: MeResponseSchema,
+    errors: [403, 503],
+  })
+  async me(
+    @CurrentAuthorization() authorization: RequestAuthorization | undefined,
+  ): Promise<MeResponse> {
+    const access = authorization?.access;
+    if (access === undefined) throw new CallerContextMissingError('no caller context');
+    return describeMe(this.api.reader, access);
+  }
+}

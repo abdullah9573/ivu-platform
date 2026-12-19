@@ -1,19 +1,17 @@
 import { sql } from 'drizzle-orm';
-import {
-  type AuthenticationLevel,
-  type ContextTransaction,
-  type IdentityJobScheduler,
-} from '../../../../platform/index.js';
+import { type AuthenticationLevel, type ContextTransaction } from '../../../../platform/index.js';
 
 // Role grants (database design D16; data model 2.19.8, 4.4; FMS-09, TEN-05;
 // threat model TOP-6; Milestone 0 task 12). Every rule is enforced in the
 // database: grantability and the tenant type in core.request_role_grant(),
 // the approver rules, write-once fields and separation of duties in the
-// core.role_grants_guard() trigger. This service only adds the follow-up
-// jobs: when a grant raises the grantee's needed sign-in level, the MFA
-// enrolment job; when a revocation lowers it, the login-policy sync.
-
-const LEVEL_ORDER: readonly AuthenticationLevel[] = ['password', 'mfa', 'phishing_resistant'];
+// core.role_grants_guard() trigger. The follow-up identity jobs (MFA
+// enrolment after an approval that raised the grantee's needed sign-in
+// level, the login-policy sync after a revocation) are not queued here: the
+// worker starts them from the `core.role_grant.approved` and
+// `core.role_grant.revoked` outbox events written in the same transaction,
+// so a job is never lost between the commit and the enqueue (task 14,
+// decision log 2026-12-19 R2-S3).
 
 /** A grant request. */
 export interface RequestRoleGrantInput {
@@ -101,29 +99,4 @@ export async function rejectRoleGrant(
   await tx.execute(
     sql`SELECT core.reject_role_grant(${input.tenantId}::uuid, ${input.grantId}::uuid)`,
   );
-}
-
-/**
- * Queues the identity job a committed grant change needs: the MFA
- * enrolment job when the needed level rose (the first MFA-role grant, or a
- * first HQ privileged role), the login-policy sync when it fell. Call it
- * only after the transaction that made the change has committed.
- */
-export async function scheduleFollowUp(
-  scheduler: IdentityJobScheduler,
-  change: GrantLevelChange,
-  grant: { readonly tenantId: string; readonly grantId: string },
-): Promise<'mfa_enrolment' | 'login_policy_sync' | 'none'> {
-  const before = LEVEL_ORDER.indexOf(change.levelBefore);
-  const after = LEVEL_ORDER.indexOf(change.levelAfter);
-  // Jobs carry the grant's ids only; the worker re-reads the grant (S2, D3).
-  if (after > before) {
-    await scheduler.scheduleMfaEnrolment(grant);
-    return 'mfa_enrolment';
-  }
-  if (after < before) {
-    await scheduler.scheduleLoginPolicySync(grant);
-    return 'login_policy_sync';
-  }
-  return 'none';
 }

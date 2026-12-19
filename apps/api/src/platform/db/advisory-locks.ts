@@ -33,6 +33,14 @@ export const ADVISORY_LOCK_KEYS = {
    * sync has just deleted (D16, task 13).
    */
   authzTupleSync: 6,
+  /**
+   * IdentityJobLock (platform/auth/identity-jobs): a keyed lock class, not a
+   * single lock. The identity jobs of one person (MFA enrolment, login-policy
+   * sync, offboarding) run one at a time across worker instances, so a sync
+   * never acts on a level a concurrent job is changing (task 12 review R2-N3,
+   * task 14). Session-level, held while the job calls Keycloak.
+   */
+  identityJobs: 7,
 } as const;
 
 /**
@@ -42,3 +50,10 @@ export const ADVISORY_LOCK_KEYS = {
  * for each other, which is harmless.
  */
 export const IDEMPOTENCY_LOCK_CLASS = 7_386_855;
+
+/**
+ * First key of the identity-job lock class (key 7): the IVU namespace digits
+ * followed by 7. The second key is hashtext(person id); two people sharing
+ * a hash only wait for each other, which is harmless.
+ */
+export const IDENTITY_JOB_LOCK_CLASS = 7_386_857;

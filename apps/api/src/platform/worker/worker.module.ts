@@ -9,7 +9,18 @@ import {
 } from '@nestjs/common';
 import { SNSClient } from '@aws-sdk/client-sns';
 import { SQSClient } from '@aws-sdk/client-sqs';
-import { loggingAlertSink } from '../alerts/alerts.js';
+import { loggingAlertSink, type AlertSink } from '../alerts/alerts.js';
+import {
+  IDENTITY_JOB_ATTEMPTS,
+  IDENTITY_JOB_EXHAUSTED_ALERTS,
+  IDENTITY_JOBS_QUEUE,
+  identityJobHandlers,
+  identityJobSubscriptions,
+} from '../auth/identity-jobs/identity-job-handlers.js';
+import { IdentityJobLock, IdentityJobStore } from '../auth/identity-jobs/identity-job-store.js';
+import { LoginPolicySyncJob, MfaEnrolmentJob } from '../auth/identity-jobs/mfa-enrolment-job.js';
+import { OffboardingJob } from '../auth/identity-jobs/offboarding-job.js';
+import { KeycloakIdentityAdmin } from '../auth/keycloak-identity-admin.js';
 import { OpenFgaTupleStore } from '../authz/openfga/openfga-clients.js';
 import {
   AUTHZ_SYNC_QUEUE,
@@ -25,6 +36,7 @@ import { InMemoryAuditAnchor } from '../audit/development/in-memory-anchor.js';
 import {
   DEVELOPMENT_AUDIT_CLUSTER_CODE,
   workerDatabaseTls,
+  type IdentityJobConfig,
   type WorkerConfig,
 } from '../config/config.js';
 import { createDatabaseClients, type DatabaseClients } from '../db/clients.js';
@@ -44,6 +56,14 @@ import { WorkerRuntime, type WorkerAuditDependencies } from './worker-runtime.js
 
 /** Injection token of the validated worker configuration. */
 export const WORKER_CONFIG = Symbol('WORKER_CONFIG');
+/** Injection token of the worker's identity job settings (undefined: jobs off). */
+const IDENTITY_JOB_CONFIG = Symbol('IDENTITY_JOB_CONFIG');
+
+/** Worker options beyond the validated base configuration. */
+export interface WorkerModuleOptions {
+  /** The identity jobs' Keycloak settings (workerIdentityJobConfig); unset turns them off. */
+  readonly identityJobs?: IdentityJobConfig | undefined;
+}
 
 /** Credentials for the local AWS emulator only; AWS uses the task role. */
 const EMULATOR_CREDENTIALS = { accessKeyId: 'test', secretAccessKey: 'test' } as const;
@@ -79,7 +99,10 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
   private sqs: SQSClient | undefined;
   private queues: TenantJobQueue[] = [];
 
-  constructor(@Inject(WORKER_CONFIG) private readonly config: WorkerConfig) {}
+  constructor(
+    @Inject(WORKER_CONFIG) private readonly config: WorkerConfig,
+    @Inject(IDENTITY_JOB_CONFIG) private readonly identityJobs: IdentityJobConfig | undefined,
+  ) {}
 
   async onApplicationBootstrap(): Promise<void> {
     const config = this.config;
@@ -152,10 +175,11 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
         : { endpoint: config.AWS_ENDPOINT_URL, credentials: EMULATOR_CREDENTIALS }),
     });
     const sqs = this.sqs;
+    const identity = this.identityJobWiring(pool, worker, connection, alert);
     const consumer = new DomainEventConsumer(
       new SqsEventSource(sqs, config.DOMAIN_EVENTS_QUEUE_URL),
       authzQueue,
-      AUTHZ_SYNC_SUBSCRIPTIONS,
+      [...AUTHZ_SYNC_SUBSCRIPTIONS, ...(identity?.subscriptions ?? [])],
       { alert },
     );
     const authzWorker = new TenantJobWorker(
@@ -172,11 +196,11 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
       relayPool: relay.writerPool,
       publisher: new SnsEventPublisher(this.sns, config.DOMAIN_EVENTS_TOPIC_ARN),
       alert,
-      tenantQueues: [authzQueue],
+      tenantQueues: [authzQueue, ...(identity === undefined ? [] : [identity.queue])],
       authzSync,
       events: {
         consumer,
-        workers: [authzWorker],
+        workers: [authzWorker, ...(identity === undefined ? [] : [identity.worker])],
         checkDeadLetters: async () => {
           await alertOnDeadLetters(sqs, config.DOMAIN_EVENTS_DLQ_URL, alert);
         },
@@ -185,6 +209,62 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
     });
     await this.runtime.start();
     this.logger.log(`worker started with ${this.runtime.tasks.length} scheduled tasks`);
+  }
+
+  /**
+   * The identity jobs (task 14; decision log 2026-12-19, R2-S3, R2-N3,
+   * R6-S2): MFA enrolment, login-policy sync and offboarding, on their own
+   * tenant job queue, with the Keycloak admin client whose secret only the
+   * worker holds. Without the secret (allowed outside production only) they
+   * do not run, and the worker says so.
+   */
+  private identityJobWiring(
+    pool: (role: 'app_worker', password: string) => DatabaseClients,
+    worker: DatabaseClients,
+    connection: ReturnType<typeof bullConnection>,
+    alert: AlertSink,
+  ):
+    | {
+        readonly queue: TenantJobQueue;
+        readonly worker: TenantJobWorker;
+        readonly subscriptions: ReturnType<typeof identityJobSubscriptions>;
+      }
+    | undefined {
+    const settings = this.identityJobs;
+    if (settings === undefined) {
+      this.logger.warn(
+        'identity jobs are not running: IDENTITY_JOBS_KEYCLOAK_ADMIN_SECRET is not set (/.env.identity-jobs); grant and offboarding events are acknowledged without their identity jobs, which are not started later',
+      );
+      return undefined;
+    }
+    const keycloak = new KeycloakIdentityAdmin({
+      jwksUri: settings.AUTH_JWKS_URI,
+      clientId: settings.IDENTITY_JOBS_KEYCLOAK_ADMIN_CLIENT_ID,
+      clientSecret: settings.IDENTITY_JOBS_KEYCLOAK_ADMIN_SECRET,
+    });
+    const store = new IdentityJobStore(worker.writer);
+    // The person locks sit on their own small pool, so a job holding one
+    // never takes a connection the jobs' own transactions need.
+    const locks = pool('app_worker', this.config.DATABASE_WORKER_PASSWORD);
+    const issuer = this.config.AUTH_ISSUER;
+    const queue = new TenantJobQueue(IDENTITY_JOBS_QUEUE, connection, {
+      attempts: IDENTITY_JOB_ATTEMPTS,
+    });
+    this.queues.push(queue);
+    const jobWorker = new TenantJobWorker(
+      queue,
+      connection,
+      worker.writer,
+      identityJobHandlers({
+        mfaEnrolment: new MfaEnrolmentJob(store, keycloak, issuer),
+        loginPolicySync: new LoginPolicySyncJob(store, keycloak, issuer),
+        offboarding: new OffboardingJob(store, keycloak, issuer),
+        lock: new IdentityJobLock(locks.writerPool),
+        alert,
+      }),
+      { alert, concurrency: 2, exhaustedAlertCodes: IDENTITY_JOB_EXHAUSTED_ALERTS },
+    );
+    return { queue, worker: jobWorker, subscriptions: identityJobSubscriptions(queue) };
   }
 
   /**
@@ -239,11 +319,15 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 /** Root module of the worker process. */
 @Module({})
 export class WorkerModule {
-  static forRoot(config: WorkerConfig): DynamicModule {
+  static forRoot(config: WorkerConfig, options: WorkerModuleOptions = {}): DynamicModule {
     return {
       module: WorkerModule,
       imports: [PlatformModule.forRoot(config)],
-      providers: [{ provide: WORKER_CONFIG, useValue: config }, WorkerLifecycle],
+      providers: [
+        { provide: WORKER_CONFIG, useValue: config },
+        { provide: IDENTITY_JOB_CONFIG, useValue: options.identityJobs },
+        WorkerLifecycle,
+      ],
     };
   }
 }

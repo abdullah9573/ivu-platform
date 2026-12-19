@@ -14,3 +14,15 @@ export interface CacheStore {
   set(key: CacheKey, value: string, ttlMs: number): Promise<void>;
   delete(key: CacheKey): Promise<void>;
 }
+
+/** A counter in one rate-limit window. */
+export interface CounterHit {
+  /** The count after this hit. */
+  readonly count: number;
+}
+
+/** Counts hits per key; the first hit starts the key's expiry (rate limits, task 14). */
+export interface CounterStore {
+  /** Adds one to the counter of `key` and returns the new count. The key expires after `ttlMs`. */
+  increment(key: CacheKey, ttlMs: number): Promise<CounterHit>;
+}
