@@ -199,6 +199,72 @@ export default tseslint.config(
     },
   },
   {
+    // Local audit fakes (decision log 2026-12-19, review R2-N2): the fake
+    // signer and the in-memory anchor live in platform/audit/development/
+    // because the worker runs them in development; only the worker module
+    // may import them (tests import them through testing/). This block
+    // repeats the patterns of the block above, because a later
+    // no-restricted-imports setting replaces an earlier one.
+    files: ['apps/api/src/**/*.ts'],
+    ignores: [
+      'apps/api/src/platform/worker/worker.module.ts',
+      'apps/api/src/platform/audit/development/**',
+      'apps/api/src/**/testing/**',
+      'apps/api/src/**/*.spec.ts',
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/testing/**', './testing/*', '../testing/*'],
+              message:
+                'testing/ helpers are for tests only; never import them from production code.',
+            },
+            {
+              group: ['**/encryption/envelope.js', './envelope.js'],
+              importNames: ['createCiphertextFromKeyStore'],
+              message:
+                'Only key-store code may create a Ciphertext (createCiphertextFromKeyStore); take one from the AuditKeyStore.',
+            },
+            {
+              group: ['**/audit/development/**', './development/*', '../development/*'],
+              message:
+                'The local audit fakes run only in the development worker; only platform/worker/worker.module.ts imports them.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    // Key-store code may create a Ciphertext, so the block above (which
+    // also covers it) is replaced here by the same rules without that one
+    // (review R3-7): no testing/ helpers and no local audit fakes.
+    files: ['apps/api/src/platform/key-store/**/*.ts'],
+    ignores: ['apps/api/src/**/*.spec.ts', 'apps/api/src/**/testing/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/testing/**', './testing/*', '../testing/*'],
+              message:
+                'testing/ helpers are for tests only; never import them from production code.',
+            },
+            {
+              group: ['**/audit/development/**', './development/*', '../development/*'],
+              message:
+                'The local audit fakes run only in the development worker; only platform/worker/worker.module.ts imports them.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     // Tenant context (database design D21, threat model PG-3): only
     // platform/db/context/transaction-context.ts may set or reset an `app.*`
     // setting, build `SET LOCAL` / `SET SESSION` or call `set_config`;
@@ -232,6 +298,20 @@ export default tseslint.config(
           selector: 'ImportExpression[source.value=/(?:^|\\/)global-scope(?:\\.js)?$/]',
           message:
             'No dynamic import of global-scope.js: only platform/authz mints all-tenant scope (D3).',
+        },
+        {
+          // A computed module path (a template, a variable, any expression)
+          // hides what it loads from every import rule (global-scope,
+          // testing/, the audit fakes), so dynamic imports take a plain
+          // string only (reviews R4-SN1, R5-N3, R5-S1).
+          selector: "ImportExpression:not([source.type='Literal'])",
+          message: 'Dynamic imports take a plain string path, so the import rules can check them.',
+        },
+        {
+          // The local audit fakes: no dynamic import either (review R3-7).
+          selector: 'ImportExpression[source.value=/(?:^|\\/)(?:audit\\/)?development\\//]',
+          message:
+            'No dynamic import of platform/audit/development: the fakes run only in the development worker.',
         },
         {
           selector: 'ImportExpression[source.value=/(?:^|\\/)testing\\//]',

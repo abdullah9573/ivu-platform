@@ -19,4 +19,20 @@ export const ADVISORY_LOCK_KEYS = {
    * persons: approvals are rare human actions.
    */
   coreRoleGrants: 3,
+  /** OutboxRelay.relayOnce() on core.outbox: one active relay (D13, task 10). */
+  coreOutboxRelay: 4,
+  /**
+   * executeIdempotent(): a keyed lock class, not a single lock. Requests with
+   * one (tenant, principal, key) serialise on
+   * `pg_advisory_xact_lock(IDEMPOTENCY_LOCK_CLASS, hashtext(...))` (D13, SF-5).
+   */
+  idempotencyKeys: 5,
 } as const;
+
+/**
+ * First key of the idempotency lock class (key 5): the IVU namespace digits
+ * followed by 5, so it cannot meet the single-namespace locks above. The
+ * second key is a hash of the scoped key; two keys sharing a hash only wait
+ * for each other, which is harmless.
+ */
+export const IDEMPOTENCY_LOCK_CLASS = 7_386_855;

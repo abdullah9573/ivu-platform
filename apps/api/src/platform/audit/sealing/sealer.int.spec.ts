@@ -37,7 +37,7 @@ interface Harness {
 async function harness(database: TestDatabase, emptySealAfterMs = 3_600_000): Promise<Harness> {
   const { signer, verifier: signatures } = createLocalFakeSigner({ environment: 'test' });
   const alerts: AuditAlert[] = [];
-  const anchor = new InMemoryAuditAnchor();
+  const anchor = new InMemoryAuditAnchor({ environment: 'test' });
   const sealerClients = createTestClients('app_audit_sealer', database);
   return {
     migrator: await connect('app_migrator', database),

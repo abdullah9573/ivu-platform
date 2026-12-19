@@ -30,3 +30,6 @@ allowBuilds:
   cpu-features: false
   protobufjs: false
   ssh2: false
+  # Refused (Milestone 0 task 10, decision log 2026-12-19): an optional native
+  # speed-up of msgpackr, pulled in by bullmq; the JavaScript code is used.
+  msgpackr-extract: false

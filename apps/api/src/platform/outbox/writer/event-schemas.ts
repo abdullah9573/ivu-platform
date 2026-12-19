@@ -1,0 +1,112 @@
+// Registered outbox event types (database design D13; threat model OBX-1,
+// OBX-2, TOP-8). Events are thin: every payload key holds an ID or a code,
+// never personal data or free text. The writer refuses an unregistered type
+// or a payload that breaks its schema, and the database insert guard
+// (app.outbox_insert_guard) repeats the IDs-and-codes rule for any writer.
+
+/**
+ * What a payload value may be: a UUID, or a short code without spaces or '@'.
+ * The pattern cannot tell a code from a phone or ID number, so every new
+ * field is reviewed here (review N-1): codes are enumerated values such as a
+ * type or a status, never values typed by a person.
+ */
+export type OutboxFieldKind = 'uuid' | 'code';
+
+/** The schema of one event type and version: every key is required. */
+export interface OutboxEventSchema {
+  readonly eventType: string;
+  readonly schemaVersion: number;
+  readonly aggregateType: string;
+  readonly fields: Readonly<Record<string, OutboxFieldKind>>;
+}
+
+/** Plain payload of a registered event: IDs and codes only. */
+export type OutboxPayload = Readonly<Record<string, string>>;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** The same code shape the database guard accepts for string values. */
+const CODE = /^[A-Za-z0-9_.:+/-]{1,128}$/;
+
+/**
+ * Every event type a module may write, keyed `<event type>@<version>`. The
+ * tenant-tree events are written by the database trigger
+ * core.outbox_tenant_tree_change() (migration 20261219000400) and are listed
+ * here so consumers validate them with the same schema.
+ */
+export const OUTBOX_EVENT_SCHEMAS: Readonly<Record<string, OutboxEventSchema>> = {
+  'core.tenant.created@1': {
+    eventType: 'core.tenant.created',
+    schemaVersion: 1,
+    aggregateType: 'core.tenant',
+    fields: { tenant_id: 'uuid', parent_tenant_id: 'uuid', tenant_type: 'code' },
+  },
+  'core.tenant.reparented@1': {
+    eventType: 'core.tenant.reparented',
+    schemaVersion: 1,
+    aggregateType: 'core.tenant',
+    fields: { tenant_id: 'uuid', old_parent_tenant_id: 'uuid', new_parent_tenant_id: 'uuid' },
+  },
+};
+
+/** Error codes of payload validation; messages never echo a value (TOP-8). */
+export type OutboxPayloadErrorCode =
+  | 'outbox.event_unregistered'
+  | 'outbox.aggregate_type_mismatch'
+  | 'outbox.payload_key_unknown'
+  | 'outbox.payload_key_missing'
+  | 'outbox.payload_value_invalid';
+
+/** Thrown when an event breaks its registered schema. */
+export class OutboxPayloadError extends Error {
+  override readonly name = 'OutboxPayloadError';
+
+  constructor(readonly code: OutboxPayloadErrorCode) {
+    super(code);
+  }
+}
+
+/** The registered schema of an event type and version, if any. */
+export function outboxEventSchema(
+  eventType: string,
+  schemaVersion: number,
+  schemas: Readonly<Record<string, OutboxEventSchema>> = OUTBOX_EVENT_SCHEMAS,
+): OutboxEventSchema | undefined {
+  return schemas[`${eventType}@${schemaVersion}`];
+}
+
+/**
+ * Checks an event against its registered schema: known type and version,
+ * the registered aggregate type, exactly the registered keys, and each value
+ * a UUID or a code. Returns the schema; throws OutboxPayloadError otherwise.
+ */
+export function validateOutboxPayload(
+  eventType: string,
+  schemaVersion: number,
+  aggregateType: string,
+  payload: unknown,
+  schemas: Readonly<Record<string, OutboxEventSchema>> = OUTBOX_EVENT_SCHEMAS,
+): OutboxEventSchema {
+  const schema = outboxEventSchema(eventType, schemaVersion, schemas);
+  if (schema === undefined) throw new OutboxPayloadError('outbox.event_unregistered');
+  if (schema.aggregateType !== aggregateType) {
+    throw new OutboxPayloadError('outbox.aggregate_type_mismatch');
+  }
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+    throw new OutboxPayloadError('outbox.payload_value_invalid');
+  }
+  const values = payload as Record<string, unknown>;
+  for (const key of Object.keys(values)) {
+    if (!Object.hasOwn(schema.fields, key)) {
+      throw new OutboxPayloadError('outbox.payload_key_unknown');
+    }
+  }
+  for (const [key, kind] of Object.entries(schema.fields)) {
+    if (!Object.hasOwn(values, key)) throw new OutboxPayloadError('outbox.payload_key_missing');
+    const value = values[key];
+    const pattern = kind === 'uuid' ? UUID : CODE;
+    if (typeof value !== 'string' || !pattern.test(value)) {
+      throw new OutboxPayloadError('outbox.payload_value_invalid');
+    }
+  }
+  return schema;
+}

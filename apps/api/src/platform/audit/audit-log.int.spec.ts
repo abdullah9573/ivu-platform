@@ -729,7 +729,11 @@ describe('audit partitions (D10)', () => {
 
   it('alerts when 2 or fewer partitions are left ahead', async () => {
     const inFiveMonths = new Date(Date.now() + 150 * 86_400_000);
-    const findings = await findPartitionShortfall(migrator, { now: inFiveMonths });
+    // The audit sets only: the daily core.outbox set is short too by then.
+    const findings = await findPartitionShortfall(migrator, {
+      now: inFiveMonths,
+      schemas: ['audit'],
+    });
 
     expect(findings.map((finding) => finding.subject).sort()).toEqual([
       'audit.chain_entries',

@@ -80,7 +80,7 @@ const baseSchema = z.object({
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
 });
 
-export const configSchema = baseSchema.superRefine((config, ctx) => {
+function refineBase(config: z.infer<typeof baseSchema>, ctx: z.RefinementCtx): void {
   // Spans can hold route names, IDs and error messages: encrypt them in
   // transit outside the task (security review, 2026-12-17).
   const endpoint = URL.parse(config.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT);
@@ -125,9 +125,91 @@ export const configSchema = baseSchema.superRefine((config, ctx) => {
       message: 'must not share a client ID with AUTH_PERSON_CLIENT_IDS',
     });
   }
-});
+}
+
+export const configSchema = baseSchema.superRefine(refineBase);
 
 export type AppConfig = Readonly<z.infer<typeof configSchema>>;
+
+/** `true` or `false`, exactly. */
+const booleanFlag = z.enum(['true', 'false']).transform((value) => value === 'true');
+
+// The worker process (src/worker.ts) reads these on top of the shared ones.
+// The API never reads them: it has no use for the worker's database or
+// Valkey passwords (least privilege, D17).
+const workerSchema = baseSchema.extend({
+  // PostgreSQL: host, port, name and TLS (DATABASE_SSL on/off) are the
+  // shared settings of the base schema; one login role per pool (D17, D21),
+  // each with its own password.
+  DATABASE_WORKER_PASSWORD: z.string().min(1),
+  DATABASE_OUTBOX_RELAY_PASSWORD: z.string().min(1),
+  // The audit sealer login (app_audit_sealer). Used in development only until
+  // the KMS signer exists (Milestone 1); without it the worker does not seal.
+  DATABASE_AUDIT_SEALER_PASSWORD: z.string().min(1).optional(),
+  // This database cluster's code on every audit seal (D12). Required outside
+  // development, where a wrong default would mislabel real seals (R2 nit).
+  AUDIT_CLUSTER_CODE: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9-]{0,31}$/)
+    .optional(),
+  // Valkey (BullMQ), as the worker's own ACL user (threat model VK-1).
+  VALKEY_HOST: z.union([z.ipv4(), z.ipv6(), z.hostname()]).default('127.0.0.1'),
+  VALKEY_PORT: z.coerce.number().int().min(1).max(65535).default(6379),
+  VALKEY_WORKER_USERNAME: z
+    .string()
+    .regex(/^[a-z][a-z0-9_-]{0,31}$/)
+    .default('worker'),
+  VALKEY_WORKER_PASSWORD: z.string().min(1),
+  // TLS to ElastiCache; production requires it.
+  VALKEY_TLS: booleanFlag.default(false),
+  // SNS for domain events (the outbox relay, D13).
+  AWS_REGION: z
+    .string()
+    .regex(/^[a-z]{2}(?:-[a-z]+)+-\d$/)
+    .default('us-east-1'),
+  // Only for the local AWS emulator (docker/aws-emulator); refused in production.
+  AWS_ENDPOINT_URL: z.url({ protocol: /^https?$/ }).optional(),
+  DOMAIN_EVENTS_TOPIC_ARN: z.string().regex(/^arn:aws:sns:[a-z0-9-]+:\d{12}:[A-Za-z0-9_-]{1,256}$/),
+});
+
+/** The cluster code a development worker uses when none is set. */
+export const DEVELOPMENT_AUDIT_CLUSTER_CODE = 'cell-local';
+
+export const workerConfigSchema = workerSchema.superRefine((config, ctx) => {
+  refineBase(config, ctx);
+  if (config.NODE_ENV !== 'development' && config.AUDIT_CLUSTER_CODE === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['AUDIT_CLUSTER_CODE'],
+      message: 'must be set outside development',
+    });
+  }
+  if (config.NODE_ENV !== 'production') return;
+  // Passwords and job data must not cross the network in clear text; the
+  // base rule already refuses DATABASE_SSL=off in production.
+  if (!config.VALKEY_TLS) {
+    ctx.addIssue({ code: 'custom', path: ['VALKEY_TLS'], message: 'must be true in production' });
+  }
+  if (config.AWS_ENDPOINT_URL !== undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['AWS_ENDPOINT_URL'],
+      message: 'is for the local AWS emulator only; unset it in production',
+    });
+  }
+});
+
+export type WorkerConfig = Readonly<z.infer<typeof workerConfigSchema>>;
+
+/** True when the worker's database connections use TLS (unset: on in production). */
+export function workerDatabaseTls(config: WorkerConfig): boolean {
+  return (config.DATABASE_SSL ?? (config.NODE_ENV === 'production' ? 'on' : 'off')) === 'on';
+}
+
+/** Parses the worker's environment; throws ConfigError on any problem. */
+export function parseWorkerConfig(env: Readonly<Record<string, string | undefined>>): WorkerConfig {
+  return Object.freeze(parseWith(workerConfigSchema, env));
+}
 
 /**
  * Thrown when the environment is invalid. The message names each bad variable
@@ -187,7 +269,8 @@ export function apiDatabaseSettings(config: AppConfig): ApiDatabaseSettings {
 // settings, read only by the job runner, never by the API: the Keycloak
 // client `ivu-api-identity-admin` holds realm-management `manage-users`, so
 // its secret must stay out of the API process (decision log 2026-12-17).
-// TODO(M0-10): the worker process reads them when it runs the jobs.
+// TODO(M0-14): the worker process reads them when it runs the identity jobs
+// (wired with task 14; decision log 2026-12-19, R6-S2).
 export const identityJobConfigSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']),
   // The realm key set URL; the admin API base and realm are derived from it.
@@ -294,12 +377,12 @@ export function removeIdentityJobSecret(
   if (env.NODE_ENV === 'production') {
     throw new ConfigError(
       [IDENTITY_JOB_SECRET],
-      `  - ${IDENTITY_JOB_SECRET}: must not be set for the API in production; only the identity jobs use it`,
+      `  - ${IDENTITY_JOB_SECRET}: must not be set for the API or the worker in production; only the identity jobs read it, and they are wired in task 14`,
     );
   }
   delete env[IDENTITY_JOB_SECRET];
   warn(
-    `Warning: ${IDENTITY_JOB_SECRET} was set for the API and has been removed; only the identity jobs read it.\n`,
+    `Warning: ${IDENTITY_JOB_SECRET} was set and has been removed; only the identity jobs read it, and they are wired in task 14.\n`,
   );
 }
 

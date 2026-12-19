@@ -6,6 +6,7 @@ import {
   parseConfig,
   parseIdentityJobConfig,
   parseMigratorConfig,
+  parseWorkerConfig,
   removeIdentityJobSecret,
   removeMigratorSecret,
 } from './config.js';
@@ -331,6 +332,85 @@ describe('removeMigratorSecret (D17, review S6)', () => {
 
     expect(env).toEqual({ NODE_ENV: 'production' });
     expect(warnings).toEqual([]);
+  });
+});
+
+describe('parseWorkerConfig (task 10)', () => {
+  // Obviously fake local values only.
+  const workerEnv = {
+    NODE_ENV: 'development',
+    DATABASE_WORKER_PASSWORD: 'local-worker-not-a-secret',
+    DATABASE_OUTBOX_RELAY_PASSWORD: 'local-relay-not-a-secret',
+    VALKEY_WORKER_PASSWORD: 'local-valkey-worker-not-a-secret',
+    DOMAIN_EVENTS_TOPIC_ARN: 'arn:aws:sns:us-east-1:000000000000:ivu-local-domain-events',
+  };
+
+  it('applies local defaults and needs only the passwords and the topic', () => {
+    const config = parseWorkerConfig(workerEnv);
+
+    expect(config).toMatchObject({
+      DATABASE_HOST: '127.0.0.1',
+      DATABASE_PORT: 5432,
+      DATABASE_NAME: 'ivu',
+      VALKEY_HOST: '127.0.0.1',
+      VALKEY_PORT: 6379,
+      VALKEY_WORKER_USERNAME: 'worker',
+      VALKEY_TLS: false,
+      AWS_REGION: 'us-east-1',
+    });
+    expect(config.AUDIT_CLUSTER_CODE).toBeUndefined();
+    expect(config.AWS_ENDPOINT_URL).toBeUndefined();
+    expect(config.DATABASE_AUDIT_SEALER_PASSWORD).toBeUndefined();
+  });
+
+  it('stops startup without the passwords or the topic, naming only the variables', () => {
+    let error: unknown;
+    try {
+      parseWorkerConfig({ NODE_ENV: 'development' });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(ConfigError);
+    expect((error as ConfigError).variables).toEqual([
+      'DATABASE_OUTBOX_RELAY_PASSWORD',
+      'DATABASE_WORKER_PASSWORD',
+      'DOMAIN_EVENTS_TOPIC_ARN',
+      'VALKEY_WORKER_PASSWORD',
+    ]);
+  });
+
+  it('requires TLS to PostgreSQL and Valkey in production and refuses the emulator endpoint', () => {
+    let error: unknown;
+    try {
+      parseWorkerConfig({
+        ...workerEnv,
+        ...HTTPS_AUTH,
+        NODE_ENV: 'production',
+        AWS_ENDPOINT_URL: 'http://localhost:4566',
+        DATABASE_SSL: 'off',
+      });
+    } catch (caught) {
+      error = caught;
+    }
+    expect((error as ConfigError).variables).toEqual([
+      'AUDIT_CLUSTER_CODE',
+      'AWS_ENDPOINT_URL',
+      'DATABASE_SSL',
+      'VALKEY_TLS',
+    ]);
+    expect(
+      parseWorkerConfig({
+        ...workerEnv,
+        ...HTTPS_AUTH,
+        NODE_ENV: 'production',
+        VALKEY_TLS: 'true',
+        AUDIT_CLUSTER_CODE: 'cell-1',
+      }).VALKEY_TLS,
+    ).toBe(true);
+  });
+
+  it('is not read by the API: the API schema ignores the worker variables', () => {
+    expect(parseConfig({ ...workerEnv })).not.toHaveProperty('DATABASE_WORKER_PASSWORD');
   });
 });
 

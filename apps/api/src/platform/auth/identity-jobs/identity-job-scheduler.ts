@@ -15,7 +15,7 @@
 // jobs of one person run one at a time (a BullMQ group or a lock keyed by
 // the person), so a sync never acts on a stale read (R2-N3).
 //
-// TODO(M0-10): the BullMQ implementation, fed from the outbox so a job is
+// TODO(M0-14): the BullMQ implementation (task 14), fed from the outbox so a job is
 // never lost when the process stops between the commit and the enqueue.
 // Until then only the in-memory fake in ../testing/ exists, and nothing in
 // production calls the grant or offboarding paths (no endpoint before task 14).

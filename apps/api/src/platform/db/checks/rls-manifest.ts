@@ -9,9 +9,10 @@
 // and student, Pn person-keyed.
 //
 // Task 8 adds the first entries (`ref.*` and the tenant tree), task 9 the
-// `audit` tables, task 12 persons, accounts, memberships, grants and the
-// role catalog. Every later table adds its own entry in the same pull
-// request as its migration.
+// `audit` tables, task 10 the core outbox, idempotency keys and status
+// history, task 12 persons, accounts, memberships, grants and the role
+// catalog. Every later table adds its own entry in the same pull request as
+// its migration.
 
 export const TABLE_KINDS = ['R', 'G', 'Gr', 'Gx', 'C', 'T', 'S', 'H', 'M', 'Pn'] as const;
 export type TableKind = (typeof TABLE_KINDS)[number];
@@ -68,6 +69,17 @@ export interface ManifestTable {
    * any other owner policy fails the check.
    */
   readonly ownerPolicies?: readonly ('SELECT' | 'INSERT' | 'UPDATE' | 'DELETE')[];
+  /**
+   * Indexes on a kind T table that may lead with another column than
+   * tenant_id, each with its exact column list. Each needs a decision-log
+   * row (D3 exception); the only one is the cross-tenant relay index of an
+   * outbox. The check refuses it on a table any role but app_outbox_relay
+   * can read, and a unit test allows it only on core.outbox (R2-N1).
+   */
+  readonly tenantKeyExceptions?: readonly {
+    readonly index: string;
+    readonly columns: readonly string[];
+  }[];
   readonly columnGrants?: Readonly<
     Record<string, Readonly<Record<string, readonly TablePrivilege[]>>>
   >;
@@ -140,6 +152,62 @@ const auditWriterColumnGrants = Object.fromEntries(
     Object.fromEntries(AUDIT_EVENT_WRITER_COLUMNS.map((column) => [column, ['INSERT'] as const])),
   ]),
 );
+
+/**
+ * Columns of every `<module>.outbox` that writers may insert (column grants,
+ * data model 2.19.6): every column except id, writer_xid and created_at,
+ * whose defaults must always apply. The outbox writer declares exactly these.
+ */
+export const OUTBOX_WRITER_COLUMNS: readonly string[] = [
+  'tenant_id',
+  'actor_type',
+  'actor_id',
+  'event_type',
+  'schema_version',
+  'aggregate_type',
+  'aggregate_id',
+  'payload',
+  'correlation_id',
+];
+
+/** Roles that write core outbox events (data model 2.19.5; the tree functions, D3 rule 5). */
+const CORE_OUTBOX_WRITERS: readonly string[] = [
+  'app_api',
+  'app_api_hq',
+  'app_worker',
+  TENANCY_OWNER,
+];
+
+/**
+ * Columns of `<module>.idempotency_keys` that the API inserts: everything
+ * but created_at and expires_at, so the retention period is never the
+ * caller's choice (threat model OBX-6).
+ */
+export const IDEMPOTENCY_WRITER_COLUMNS: readonly string[] = [
+  'tenant_id',
+  'principal_id',
+  'key',
+  'route',
+  'request_hash',
+  'status_code',
+  'resource_type',
+  'resource_id',
+];
+
+function insertColumnGrants(
+  roles: readonly string[],
+  columns: readonly string[],
+): Record<string, Record<string, readonly TablePrivilege[]>> {
+  return Object.fromEntries(
+    roles.map((role) => [
+      role,
+      Object.fromEntries(columns.map((column) => [column, ['INSERT'] as const])),
+    ]),
+  );
+}
+
+/** The NOLOGIN owner of core.purge_expired_idempotency_keys() (task 10). */
+const IDEMPOTENCY_OWNER = 'fn_core_idempotency';
 
 const REFERENCE_READERS = {
   app_api: ['SELECT'],
@@ -496,6 +564,42 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
       fn_core_tenancy: ['SELECT'],
     },
   },
+  // Per-module tables of core (database design D9, D13; data model 2.18).
+  {
+    table: 'core.outbox',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    // Only the relay reads the outbox (D13, D17).
+    grants: { app_outbox_relay: ['SELECT'] },
+    // The relay reads across tenants in (writer_xid, id) order (D13); the
+    // D3 exception of decision log 2026-12-19.
+    tenantKeyExceptions: [{ index: 'outbox_relay_idx', columns: ['writer_xid', 'id'] }],
+    columnGrants: insertColumnGrants(CORE_OUTBOX_WRITERS, OUTBOX_WRITER_COLUMNS),
+  },
+  {
+    table: 'core.outbox_relay_state',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { app_outbox_relay: ['SELECT', 'INSERT', 'UPDATE'] },
+  },
+  {
+    table: 'core.idempotency_keys',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'principal_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [IDEMPOTENCY_OWNER]: ['SELECT', 'DELETE'],
+    },
+    columnGrants: insertColumnGrants(['app_api', 'app_api_hq'], IDEMPOTENCY_WRITER_COLUMNS),
+  },
+  {
+    table: 'core.status_history',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    // App roles read only; reviewed definer functions write (review S6).
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], app_worker: ['SELECT'] },
+  },
 ];
 
 /**
@@ -550,6 +654,16 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'audit.maintain_partitions()': [],
   // Tenant-tree audit events (task 9): a trigger function.
   'core.audit_tenant_tree_change()': [],
+  // Outbox, idempotency and status history (task 10). Trigger functions run
+  // without an EXECUTE check; the partition helpers run only as the owner.
+  'app.refuse_append_only_change()': [],
+  'app.outbox_insert_guard()': [],
+  'core.outbox_tenant_tree_change()': [],
+  'core.add_outbox_truncate_guards()': [],
+  'core.drop_published_outbox_partitions(interval, integer)': [],
+  'core.maintain_outbox(interval)': [],
+  // The retention purge, a definer function owned by fn_core_idempotency.
+  'core.purge_expired_idempotency_keys(integer)': ['app_worker'],
   // Identity (task 12). Helpers run with the calling owner's rights.
   'core.write_identity_audit(uuid, text, text, text, uuid, uuid, text, text)': [
     ...IDENTITY_FUNCTION_OWNERS,
@@ -586,3 +700,16 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.grant_job_target(uuid, uuid)': ['app_worker'],
   'core.revoke_grantee_tokens(uuid, uuid)': ['app_worker'],
 };
+
+/**
+ * Functions that this release creates in its post-deploy phase (D20), so
+ * they are missing between the pre and post phases. Like `dropping` on a
+ * table, an entry only relaxes the "stale" rule while the function is
+ * absent; once it exists, its grants are checked as usual. Remove each entry
+ * in the next release.
+ */
+export const POST_DEPLOY_FUNCTIONS: readonly string[] = [
+  // Their bodies hold DROP TABLE, which pre-deploy files may not (task 10).
+  'core.drop_published_outbox_partitions(interval, integer)',
+  'core.maintain_outbox(interval)',
+];

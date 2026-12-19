@@ -3,6 +3,7 @@ import pg from 'pg';
 import { exitOnConfigError, parseMigratorConfig } from '../../config/config.js';
 import { runDatabaseChecks } from '../checks/database-checks.js';
 import { loadMigrations } from './migration-files.js';
+import { maintainOutbox } from './maintenance.js';
 import { checkMigrationSafety } from './migration-safety.js';
 import { MIGRATIONS_DIR } from './paths.js';
 import { runMigrations, type RunPhase } from './runner.js';
@@ -61,11 +62,22 @@ async function main(): Promise<number> {
       },
     });
     write(process.stdout, `${result.applied.length} migration(s) applied (phase ${phase}).`);
+    // Keep outbox partitions ahead, so a local database never runs out of
+    // them (task 10, Q5). Only once the post phase created the functions.
+    if (phase !== 'pre') {
+      const outbox = await maintainOutbox(client);
+      if (outbox.lockBusy) {
+        write(
+          process.stderr,
+          `outbox maintenance skipped ${outbox.skipped} partition(s) on busy locks; run db:maintain later`,
+        );
+      }
+    }
     // The database must still follow the role, RLS and grant rules after
     // every phase (D3, D17); a finding fails the deploy step.
     // The full checks run after every phase. A table that this release drops
     // in its post phase is marked `dropping` in the manifest (D20).
-    const violations = await runDatabaseChecks(client);
+    const violations = await runDatabaseChecks(client, { phase });
     for (const finding of violations) {
       write(process.stderr, `${finding.check}: ${finding.subject}: ${finding.message}`);
     }

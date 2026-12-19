@@ -8,6 +8,7 @@ import { MANAGED_SCHEMAS } from '../schemas.js';
 import {
   FUNCTION_GRANTS,
   KINDS_WITHOUT_RLS,
+  POST_DEPLOY_FUNCTIONS,
   RLS_MANIFEST,
   SEQUENCE_GRANTS,
   type ManifestTable,
@@ -40,6 +41,12 @@ export interface DatabaseCheckOptions {
   readonly loginRoles?: readonly string[];
   /** Expected `ALTER ROLE ... SET` values per login role. */
   readonly roleSettings?: Readonly<Record<string, readonly string[]>>;
+  /**
+   * The migration phase just applied. Only after `pre` may a function this
+   * release creates in its post phase be missing (POST_DEPLOY_FUNCTIONS);
+   * unset means the strict rule.
+   */
+  readonly phase?: 'pre' | 'post' | 'all';
 }
 
 const CLASSIFICATION =
@@ -56,6 +63,8 @@ const EXAM_CONTENT_EXCLUDED_ROLES: readonly string[] = [
   'app_reporting',
   'app_worker',
 ];
+/** The only role that may read a table with a tenant-key exception (D3, R2-N1). */
+const TENANT_KEY_EXCEPTION_READER = 'app_outbox_relay';
 /** Kinds that must name their scope columns (D2). */
 const KINDS_WITH_SCOPE: Readonly<Partial<Record<string, string>>> = {
   T: 'tenant_id',
@@ -366,10 +375,16 @@ export async function checkRlsManifest(
     index: string;
     primary: boolean;
     first_column: string | null;
+    columns: string[];
   }>(
     `SELECT n.nspname || '.' || c.relname AS name, ic.relname AS index, i.indisprimary AS primary,
             (SELECT a.attname FROM pg_catalog.pg_attribute a
-              WHERE a.attrelid = i.indrelid AND a.attnum = i.indkey[0]) AS first_column
+              WHERE a.attrelid = i.indrelid AND a.attnum = i.indkey[0]) AS first_column,
+            ARRAY(SELECT a.attname::text
+                    FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS k (attnum, position)
+                    JOIN pg_catalog.pg_attribute a
+                      ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                   ORDER BY k.position) AS columns
        FROM pg_catalog.pg_index i
        JOIN pg_catalog.pg_class c ON c.oid = i.indrelid
        JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
@@ -513,7 +528,12 @@ export async function checkRlsManifest(
 function checkKind(
   entry: ManifestTable,
   columns: readonly { column: string; comment: string | null }[],
-  indexes: readonly { index: string; primary: boolean; first_column: string | null }[],
+  indexes: readonly {
+    index: string;
+    primary: boolean;
+    first_column: string | null;
+    columns: readonly string[];
+  }[],
   policies: readonly { policyname: string; cmd: string; roles: string[] }[],
   grants: readonly GrantRow[],
   add: (check: string, subject: string, message: string) => void,
@@ -533,17 +553,39 @@ function checkKind(
   }
 
   switch (entry.kind) {
-    case 'T':
-      for (const index of indexes) {
-        if (index.first_column !== 'tenant_id') {
-          add(
-            'tenant-key',
-            table,
-            `${index.primary ? 'primary key' : 'index'} ${index.index} does not start with tenant_id`,
-          );
+    case 'T': {
+      const exceptions = entry.tenantKeyExceptions ?? [];
+      // An exception is valid only on exactly the declared columns, and only
+      // while no role but the outbox relay can read the table (review R2-N1).
+      if (exceptions.length > 0) {
+        for (const grant of grants) {
+          if (grant.privilege === 'SELECT' && grant.grantee !== TENANT_KEY_EXCEPTION_READER) {
+            add(
+              'tenant-key-exception',
+              table,
+              `${describeGrant(grant)}; a tenant-key exception needs a table only ${TENANT_KEY_EXCEPTION_READER} reads`,
+            );
+          }
         }
       }
+      for (const index of indexes) {
+        if (index.first_column === 'tenant_id') continue;
+        const exception = exceptions.find((candidate) => candidate.index === index.index);
+        if (
+          exception !== undefined &&
+          exception.columns.length === index.columns.length &&
+          exception.columns.every((column, position) => index.columns[position] === column)
+        ) {
+          continue;
+        }
+        add(
+          'tenant-key',
+          table,
+          `${index.primary ? 'primary key' : 'index'} ${index.index} does not start with tenant_id`,
+        );
+      }
       break;
+    }
     case 'S':
       if (!indexes.some((index) => index.first_column === 'student_id')) {
         add('student-key', table, 'no index starts with student_id');
@@ -939,13 +981,19 @@ export async function checkFunctionOwnerRoles(
 
 /**
  * Review SF-2 / SEC-N4: every function in a managed schema is listed in
- * FUNCTION_GRANTS with the exact roles that may EXECUTE it.
+ * FUNCTION_GRANTS with the exact roles that may EXECUTE it. A listed
+ * function that this release creates in its post-deploy phase
+ * (`postDeployFunctions`) may be missing only right after the `pre` phase
+ * (D20, review S9); after `post` or `all` a missing one is stale as usual.
  */
 export async function checkFunctionGrants(
   db: Queryable,
   functionGrants: Readonly<Record<string, readonly string[]>> = FUNCTION_GRANTS,
   schemas: readonly string[] = MANAGED_SCHEMAS,
+  postDeployFunctions: readonly string[] = POST_DEPLOY_FUNCTIONS,
+  phase?: 'pre' | 'post' | 'all',
 ): Promise<CheckFinding[]> {
+  const mayBeMissing = phase === 'pre' ? postDeployFunctions : [];
   const { rows } = await db.query<{ name: string; grantees: string[] }>(
     `SELECT pg_catalog.format('%s.%s(%s)', n.nspname, p.proname,
                               pg_catalog.oidvectortypes(p.proargtypes)) AS name,
@@ -987,7 +1035,7 @@ export async function checkFunctionGrants(
   }
   for (const name of Object.keys(functionGrants)) {
     const schema = name.slice(0, name.indexOf('.'));
-    if (schemas.includes(schema) && !seen.has(name)) {
+    if (schemas.includes(schema) && !seen.has(name) && !mayBeMissing.includes(name)) {
       findings.push({
         check: 'function-manifest-stale',
         subject: name,
@@ -1123,18 +1171,25 @@ export async function checkPartitionTruncateGuards(
   }));
 }
 
-/** Partition sets whose partitions pg_partman must never drop by itself. */
+/**
+ * Partition sets whose partitions pg_partman must never drop by itself:
+ * audit partitions go only when sealed and archived, outbox partitions only
+ * when every relay cursor is past them (core.drop_published_outbox_partitions).
+ */
 export const NO_RETENTION_PARTITION_SETS: readonly string[] = [
   'audit.events',
   'audit.chain_entries',
+  'core.outbox',
 ];
 
 /**
  * D10 / threat model AUD-1: audit partitions are dropped only after they are
- * sealed and archived, by a reviewed job, never by pg_partman retention. Fails
- * when `partman.part_config.retention` is set for an audit partition set, or
- * when an existing audit parent is not registered with pg_partman at all (its
+ * sealed and archived, and outbox partitions only after every relay is past
+ * them, each by a reviewed job, never by pg_partman retention. Fails when
+ * `partman.part_config.retention` is set for one of these partition sets, or
+ * when an existing parent is not registered with pg_partman at all (its
  * partitions would then never be made ahead). Skipped without pg_partman.
+ * The check code `audit-partition-retention` is kept for existing alerts.
  */
 export async function checkAuditPartitionRetention(
   db: Queryable,
@@ -1169,7 +1224,7 @@ export async function checkAuditPartitionRetention(
         check: 'audit-partition-retention',
         subject: row.parent,
         message:
-          'pg_partman retention is set; audit partitions drop only when sealed and archived (D10)',
+          'pg_partman retention is set; these partitions drop only through their reviewed job (D10)',
       });
     }
   }
@@ -1277,7 +1332,13 @@ export async function runDatabaseChecks(
     ...(await checkAuditPartitionRetention(db)),
     ...(await checkAuditProtections(db)),
     ...(await checkFunctionOwnerRoles(db)),
-    ...(await checkFunctionGrants(db, FUNCTION_GRANTS, schemas)),
+    ...(await checkFunctionGrants(
+      db,
+      FUNCTION_GRANTS,
+      schemas,
+      POST_DEPLOY_FUNCTIONS,
+      options.phase,
+    )),
     ...(await checkContextRoleSettings(db)),
   ];
 }

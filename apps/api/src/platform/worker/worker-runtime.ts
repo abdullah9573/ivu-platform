@@ -1,0 +1,235 @@
+import type { RedisOptions } from 'bullmq';
+import type pg from 'pg';
+import { loggingAlertSink, type AlertSink } from '../alerts/alerts.js';
+import type { AuditAnchor } from '../audit/anchoring/audit-anchor.js';
+import { AuditSealer, type AuditAlert } from '../audit/sealing/sealer.js';
+import { AuditVerifier } from '../audit/sealing/verifier.js';
+import type { AuditSignatureVerifier, AuditSigner } from '../audit/signing/audit-signer.js';
+import { purgeExpiredIdempotencyKeys } from '../idempotency/retention.js';
+import { MaintenanceScheduler, type ScheduledTask } from '../jobs/maintenance-scheduler.js';
+import type { TenantJobQueue } from '../jobs/tenant-job-queue.js';
+import {
+  alertOnChildPartitionGrants,
+  alertOnPartitionShortfall,
+  alertOnStaleOutboxPartitions,
+} from '../monitoring/database-alerts.js';
+import { HorizonMonitor } from '../monitoring/horizon-monitor.js';
+import type { EventPublisher } from '../outbox/relay/event-publisher.js';
+import { OutboxRelay } from '../outbox/relay/outbox-relay.js';
+
+// What the worker process runs on a schedule (Milestone 0 task 10; database
+// design D3, D10, D12, D13; threat model PG-7, PG-11, OBX-3, OBX-6, SEC-07).
+// Each task runs on the login role its work needs (D17):
+//
+//   outbox-relay             app_outbox_relay  every second
+//   audit-seal               app_audit_sealer  every 30 s   (D12: 30-60 s)
+//   audit-check-unsealed     app_audit_sealer  every 5 min
+//   audit-verify-all         app_audit_sealer  daily 03:00 UTC
+//   partition-grant-check    app_worker        hourly       (PG-7)
+//   partitions-ahead-check   app_worker        hourly       (D10; also old outbox
+//                                                          partitions not dropped)
+//   long-transaction-check   app_worker        every minute (PG-11)
+//   idempotency-purge        app_worker        every 15 min (OBX-6)
+//   fairness-reconcile       Valkey only       every 5 min  (R2-D1; only with tenant queues)
+//
+// The audit tasks run only when a signer and an anchor are given: in
+// development the worker module passes the local fake signer and the
+// in-memory anchor (decision log 2026-12-19); elsewhere they wait for the
+// KMS signer and the S3 Object Lock anchor (Milestone 1).
+
+/** How often each task runs; tests shorten these. */
+export interface WorkerSchedule {
+  readonly outboxRelayMs: number;
+  readonly auditSealMs: number;
+  readonly auditCheckUnsealedMs: number;
+  readonly auditVerifyAllCron: string;
+  readonly partitionGrantCheckMs: number;
+  readonly partitionsAheadCheckMs: number;
+  readonly longTransactionCheckMs: number;
+  readonly idempotencyPurgeMs: number;
+}
+
+export const DEFAULT_WORKER_SCHEDULE: WorkerSchedule = {
+  outboxRelayMs: 1_000,
+  auditSealMs: 30_000,
+  auditCheckUnsealedMs: 300_000,
+  auditVerifyAllCron: '0 0 3 * * *',
+  partitionGrantCheckMs: 3_600_000,
+  partitionsAheadCheckMs: 3_600_000,
+  longTransactionCheckMs: 60_000,
+  idempotencyPurgeMs: 900_000,
+};
+
+/** Audit sealing inputs; all four come together or not at all. */
+export interface WorkerAuditDependencies {
+  /** Pool logged in as app_audit_sealer. */
+  readonly sealerPool: pg.Pool;
+  readonly clusterCode: string;
+  readonly signer: AuditSigner;
+  readonly signatures: AuditSignatureVerifier;
+  readonly anchor: AuditAnchor;
+}
+
+export interface WorkerRuntimeDependencies {
+  readonly connection: RedisOptions;
+  /** Pool logged in as app_worker. */
+  readonly workerPool: pg.Pool;
+  /** Pool logged in as app_outbox_relay. */
+  readonly relayPool: pg.Pool;
+  readonly publisher: EventPublisher;
+  readonly audit?: WorkerAuditDependencies;
+  readonly alert?: AlertSink;
+  readonly schedule?: Partial<WorkerSchedule>;
+  /** The long-transaction threshold; default 5 minutes (PG-11). */
+  readonly longTransactionThresholdMs?: number;
+  readonly queueName?: string;
+  /** Tenant job queues whose fairness counters are reconciled every 5 minutes (R2-D1). */
+  readonly tenantQueues?: readonly TenantJobQueue[];
+  /** Injected clock for the monitors. */
+  readonly now?: () => Date;
+}
+
+/** The relay cursor name of the SNS relay of core.outbox. */
+export const CORE_OUTBOX_RELAY_NAME = 'core-sns';
+
+function auditAlert(alert: AlertSink): (event: AuditAlert) => void {
+  return (event) => {
+    const subject = event.tenantId ?? event.eventId;
+    alert({
+      source: 'audit',
+      code: event.code,
+      ...(subject === undefined ? {} : { subject }),
+      message: event.message,
+    });
+  };
+}
+
+/** The scheduled tasks for the given dependencies. */
+export function buildWorkerTasks(deps: WorkerRuntimeDependencies): ScheduledTask[] {
+  const alert = deps.alert ?? loggingAlertSink();
+  const schedule = { ...DEFAULT_WORKER_SCHEDULE, ...deps.schedule };
+  const now = deps.now ?? (() => new Date());
+  const relay = new OutboxRelay(deps.relayPool, {
+    relayName: CORE_OUTBOX_RELAY_NAME,
+    publisher: deps.publisher,
+    alert,
+    now,
+  });
+  const horizon = new HorizonMonitor(deps.workerPool, {
+    ...(deps.longTransactionThresholdMs === undefined
+      ? {}
+      : { thresholdMs: deps.longTransactionThresholdMs }),
+    alert,
+    now,
+  });
+  const tasks: ScheduledTask[] = [
+    {
+      name: 'outbox-relay',
+      everyMs: schedule.outboxRelayMs,
+      run: async () => {
+        await relay.relayOnce();
+      },
+    },
+    {
+      name: 'partition-grant-check',
+      everyMs: schedule.partitionGrantCheckMs,
+      run: async () => {
+        await alertOnChildPartitionGrants(deps.workerPool, alert);
+      },
+    },
+    {
+      name: 'partitions-ahead-check',
+      everyMs: schedule.partitionsAheadCheckMs,
+      run: async () => {
+        await alertOnPartitionShortfall(deps.workerPool, alert, now());
+        await alertOnStaleOutboxPartitions(deps.workerPool, alert, now());
+      },
+    },
+    {
+      name: 'long-transaction-check',
+      everyMs: schedule.longTransactionCheckMs,
+      run: async () => {
+        await horizon.check();
+      },
+    },
+    {
+      name: 'idempotency-purge',
+      everyMs: schedule.idempotencyPurgeMs,
+      run: async () => {
+        await purgeExpiredIdempotencyKeys(deps.workerPool);
+      },
+    },
+  ];
+  // TODO(M0-13): every tenant job queue is passed here once the first one
+  // exists, so its fairness counters are reconciled (R2-D1, R3-4).
+  if (deps.tenantQueues !== undefined && deps.tenantQueues.length > 0) {
+    const queues = deps.tenantQueues;
+    tasks.push({
+      name: 'fairness-reconcile',
+      everyMs: 300_000,
+      run: async () => {
+        for (const queue of queues) await queue.reconcile(alert);
+      },
+    });
+  }
+  if (deps.audit !== undefined) {
+    const sealer = new AuditSealer(deps.audit.sealerPool, {
+      clusterCode: deps.audit.clusterCode,
+      signer: deps.audit.signer,
+      anchor: deps.audit.anchor,
+      alert: auditAlert(alert),
+    });
+    const verifier = new AuditVerifier(deps.audit.sealerPool, {
+      clusterCode: deps.audit.clusterCode,
+      signatures: deps.audit.signatures,
+      anchor: deps.audit.anchor,
+      alert: auditAlert(alert),
+    });
+    tasks.push(
+      {
+        name: 'audit-seal',
+        everyMs: schedule.auditSealMs,
+        run: async () => {
+          await sealer.sealOnce();
+        },
+      },
+      {
+        name: 'audit-check-unsealed',
+        everyMs: schedule.auditCheckUnsealedMs,
+        run: async () => {
+          await verifier.checkUnsealed();
+        },
+      },
+      {
+        name: 'audit-verify-all',
+        cron: schedule.auditVerifyAllCron,
+        run: async () => {
+          await verifier.verifyAll();
+        },
+      },
+    );
+  }
+  return tasks;
+}
+
+/** The worker's scheduled work, started and stopped as one unit. */
+export class WorkerRuntime {
+  readonly scheduler: MaintenanceScheduler;
+  readonly tasks: readonly ScheduledTask[];
+
+  constructor(deps: WorkerRuntimeDependencies) {
+    this.tasks = buildWorkerTasks(deps);
+    this.scheduler = new MaintenanceScheduler(deps.connection, this.tasks, {
+      ...(deps.queueName === undefined ? {} : { queueName: deps.queueName }),
+      alert: deps.alert ?? loggingAlertSink(),
+    });
+  }
+
+  async start(): Promise<void> {
+    await this.scheduler.start();
+  }
+
+  async close(): Promise<void> {
+    await this.scheduler.close();
+  }
+}

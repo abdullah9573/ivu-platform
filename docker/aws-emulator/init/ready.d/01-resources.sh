@@ -31,7 +31,7 @@ create_bucket "$PREFIX-files"
 aws s3api put-bucket-versioning --bucket "$PREFIX-files" --versioning-configuration Status=Enabled
 
 # Domain events: outbox relay -> SNS topic -> SQS queue (with dead-letter queue).
-# Placeholder names: Milestone 0 task 10 (outbox relay) may change them.
+# The outbox relay (Milestone 0 task 10) publishes to this topic (DOMAIN_EVENTS_TOPIC_ARN).
 topic_arn=$(aws sns create-topic --name "$PREFIX-domain-events" --query TopicArn --output text)
 
 dlq_url=$(aws sqs create-queue --queue-name "$PREFIX-domain-events-dlq" --query QueueUrl --output text)

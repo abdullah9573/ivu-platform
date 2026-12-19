@@ -193,7 +193,7 @@ describe('tenant-tree audit events (D3 rule 5, AUD-4)', () => {
     const sealer = new AuditSealer(sealerClients.writerPool, {
       clusterCode: 'local',
       signer,
-      anchor: new InMemoryAuditAnchor(),
+      anchor: new InMemoryAuditAnchor({ environment: 'test' }),
       alert: () => undefined,
     });
 

@@ -20,7 +20,7 @@ import {
   runDatabaseChecks,
   type CheckFinding,
 } from './database-checks.js';
-import type { ManifestTable } from './rls-manifest.js';
+import { RLS_MANIFEST, type ManifestTable } from './rls-manifest.js';
 
 function subjects(findings: readonly CheckFinding[], check: string): string[] {
   return findings
@@ -42,6 +42,38 @@ describe('database checks on the migrated database (D3, D17, D18; threat model P
 
   it('finds no violation of any rule', async () => {
     expect(await runDatabaseChecks(migrator)).toEqual([]);
+  });
+
+  it('accepts a tenant-key exception only on its exact columns and on a table only the relay reads (D3, R2-N1)', async () => {
+    const withEntry = (table: string, change: Partial<ManifestTable>): ManifestTable[] =>
+      RLS_MANIFEST.map((entry) => (entry.table === table ? { ...entry, ...change } : entry));
+
+    const wrongColumns = await checkRlsManifest(
+      migrator,
+      withEntry('core.outbox', {
+        tenantKeyExceptions: [{ index: 'outbox_relay_idx', columns: ['writer_xid'] }],
+      }),
+    );
+    expect(wrongColumns).toEqual([
+      {
+        check: 'tenant-key',
+        subject: 'core.outbox',
+        message: 'index outbox_relay_idx does not start with tenant_id',
+      },
+    ]);
+
+    // status_history is readable by app roles: no exception may apply there.
+    const readable = await checkRlsManifest(
+      migrator,
+      withEntry('core.status_history', {
+        tenantKeyExceptions: [{ index: 'status_history_entity_idx', columns: ['entity_type'] }],
+      }),
+    );
+    expect(subjects(readable, 'tenant-key-exception')).toEqual([
+      'core.status_history',
+      'core.status_history',
+      'core.status_history',
+    ]);
   });
 
   it.each(LOGIN_ROLES)(
@@ -687,6 +719,49 @@ describe('function owners, function grants and context settings (task 8 review)'
       ]),
     );
     expect(findings).toHaveLength(3);
+  });
+
+  it('accepts a missing post-deploy function only right after the pre phase, and checks it once it exists (D20, S9)', async () => {
+    const grants = {
+      'finance.listed(integer)': ['app_api', 'app_worker'],
+      'finance.unlisted()': [],
+      'finance.gone()': [],
+    };
+    const afterPre = await checkFunctionGrants(
+      migrator,
+      grants,
+      ['finance'],
+      ['finance.gone()'],
+      'pre',
+    );
+    expect(afterPre).toEqual([]);
+
+    for (const phase of ['post', 'all', undefined] as const) {
+      expect(
+        await checkFunctionGrants(migrator, grants, ['finance'], ['finance.gone()'], phase),
+      ).toEqual([
+        {
+          check: 'function-manifest-stale',
+          subject: 'finance.gone()',
+          message: 'listed in FUNCTION_GRANTS but not in the database',
+        },
+      ]);
+    }
+
+    const present = await checkFunctionGrants(
+      migrator,
+      { 'finance.listed(integer)': ['app_api'], 'finance.unlisted()': [] },
+      ['finance'],
+      ['finance.listed(integer)'],
+      'pre',
+    );
+    expect(present).toEqual([
+      {
+        check: 'function-grant-not-in-manifest',
+        subject: 'finance.listed(integer)',
+        message: 'app_worker has EXECUTE, which the manifest does not list',
+      },
+    ]);
   });
 
   it('fails a stored role or database setting for an app.* context key (SEC-N5)', async () => {

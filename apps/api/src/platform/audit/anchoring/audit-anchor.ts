@@ -7,7 +7,8 @@ import { createHash } from 'node:crypto';
 // is missing or older, so deleting the tail of a stream (or a whole stream,
 // with its state) is detected even by someone who can rewrite every audit
 // table. The real anchor is S3 Object Lock in compliance mode, with the KMS
-// signing key (Milestone 1); testing/in-memory-anchor.ts is the local fake.
+// signing key (Milestone 1); development/in-memory-anchor.ts is the local
+// fake (development and test only).
 
 export interface AnchoredHead {
   readonly tenantId: string;

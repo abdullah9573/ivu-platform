@@ -1,0 +1,172 @@
+import {
+  Inject,
+  Injectable,
+  Logger,
+  Module,
+  type DynamicModule,
+  type OnApplicationBootstrap,
+  type OnApplicationShutdown,
+} from '@nestjs/common';
+import { SNSClient } from '@aws-sdk/client-sns';
+import {
+  createLocalFakeSigner,
+  DEV_SIGNING_KEY_FILE,
+} from '../audit/development/local-fake-signer.js';
+import { InMemoryAuditAnchor } from '../audit/development/in-memory-anchor.js';
+import {
+  DEVELOPMENT_AUDIT_CLUSTER_CODE,
+  workerDatabaseTls,
+  type WorkerConfig,
+} from '../config/config.js';
+import { createDatabaseClients, type DatabaseClients } from '../db/clients.js';
+import { bullConnection } from '../jobs/valkey-connection.js';
+import { SnsEventPublisher } from '../outbox/relay/sns-event-publisher.js';
+import { PlatformModule } from '../platform.module.js';
+import { WorkerRuntime, type WorkerAuditDependencies } from './worker-runtime.js';
+
+// The worker process's Nest module (architecture: one NestJS code base, an
+// API process and a worker process). It opens one pool per login role the
+// scheduled work needs (D17, D21), the BullMQ connection as the worker's
+// Valkey ACL user, and the SNS client, then starts the WorkerRuntime.
+
+/** Injection token of the validated worker configuration. */
+export const WORKER_CONFIG = Symbol('WORKER_CONFIG');
+
+/** Credentials for the local AWS emulator only; AWS uses the task role. */
+const EMULATOR_CREDENTIALS = { accessKeyId: 'test', secretAccessKey: 'test' } as const;
+
+/**
+ * Bounded SNS calls (reviews SF-4, R2-S1): 3 s to connect and 10 s per
+ * attempt, at most 2 attempts; together with the relay's 30 s budget per
+ * pass the relay's transaction ends inside app_outbox_relay's 60 s idle and
+ * statement limits.
+ */
+const SNS_REQUEST_HANDLER = {
+  connectionTimeout: 3_000,
+  requestTimeout: 10_000,
+  throwOnRequestTimeout: true,
+} as const;
+
+@Injectable()
+class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
+  private readonly logger = new Logger('Worker');
+  private runtime: WorkerRuntime | undefined;
+  private clients: DatabaseClients[] = [];
+  private sns: SNSClient | undefined;
+
+  constructor(@Inject(WORKER_CONFIG) private readonly config: WorkerConfig) {}
+
+  async onApplicationBootstrap(): Promise<void> {
+    const config = this.config;
+    const pool = (
+      role: 'app_worker' | 'app_outbox_relay' | 'app_audit_sealer',
+      password: string,
+    ): DatabaseClients => {
+      const clients = createDatabaseClients({
+        role,
+        writer: {
+          host: config.DATABASE_HOST,
+          port: config.DATABASE_PORT,
+          database: config.DATABASE_NAME,
+          user: role,
+          password,
+          ssl: workerDatabaseTls(config) ? { rejectUnauthorized: true } : false,
+          max: 4,
+        },
+      });
+      this.clients.push(clients);
+      return clients;
+    };
+    const worker = pool('app_worker', config.DATABASE_WORKER_PASSWORD);
+    const relay = pool('app_outbox_relay', config.DATABASE_OUTBOX_RELAY_PASSWORD);
+    this.sns = new SNSClient({
+      region: config.AWS_REGION,
+      requestHandler: SNS_REQUEST_HANDLER,
+      // At most one retry inside a call; the relay's 30 s budget bounds the
+      // whole pass (review R2-S1).
+      maxAttempts: 2,
+      ...(config.AWS_ENDPOINT_URL === undefined
+        ? {}
+        : { endpoint: config.AWS_ENDPOINT_URL, credentials: EMULATOR_CREDENTIALS }),
+    });
+    // TODO(M0-13): start the DomainEventConsumer on the domain-events queue,
+    // schedule alertOnDeadLetters() on its dead-letter queue and pass every
+    // tenant job queue in `tenantQueues`, with the first handler (the OpenFGA
+    // tuple sync); the worker needs sqs:SendMessage on its own queue for the
+    // re-send of a full tenant's events (Milestone 1 IAM task).
+    const audit = this.auditDependencies(pool);
+    this.runtime = new WorkerRuntime({
+      connection: bullConnection({
+        host: config.VALKEY_HOST,
+        port: config.VALKEY_PORT,
+        username: config.VALKEY_WORKER_USERNAME,
+        password: config.VALKEY_WORKER_PASSWORD,
+        tls: config.VALKEY_TLS,
+      }),
+      workerPool: worker.writerPool,
+      relayPool: relay.writerPool,
+      publisher: new SnsEventPublisher(this.sns, config.DOMAIN_EVENTS_TOPIC_ARN),
+      ...(audit === undefined ? {} : { audit }),
+    });
+    await this.runtime.start();
+    this.logger.log(`worker started with ${this.runtime.tasks.length} scheduled tasks`);
+  }
+
+  /**
+   * Audit sealing (D12, SEC-07). In development the worker seals with the
+   * local fake signer (key kept in apps/api/.local/) and the in-memory anchor
+   * (lead decision 2026-12-19); the fake refuses any other environment. In
+   * every other environment sealing waits for the KMS signer and the S3
+   * Object Lock anchor.
+   */
+  private auditDependencies(
+    pool: (role: 'app_audit_sealer', password: string) => DatabaseClients,
+  ): WorkerAuditDependencies | undefined {
+    const config = this.config;
+    if (config.NODE_ENV !== 'development') {
+      // TODO(M0-15): pass the KMS signer and the S3 anchor here (task 15,
+      // moved to Milestone 1).
+      this.logger.warn('audit sealing is not scheduled: it needs the KMS signer and S3 anchor');
+      return undefined;
+    }
+    // A TLS database is a shared or remote one, never a developer's own
+    // container: the fakes must not seal it (review R2-N2).
+    if (workerDatabaseTls(config)) {
+      this.logger.warn('audit sealing is not scheduled: the local fakes never seal a TLS database');
+      return undefined;
+    }
+    if (config.DATABASE_AUDIT_SEALER_PASSWORD === undefined) {
+      this.logger.warn('audit sealing is not scheduled: DATABASE_AUDIT_SEALER_PASSWORD is not set');
+      return undefined;
+    }
+    const { signer, verifier } = createLocalFakeSigner({
+      environment: config.NODE_ENV,
+      keyFile: DEV_SIGNING_KEY_FILE,
+    });
+    return {
+      sealerPool: pool('app_audit_sealer', config.DATABASE_AUDIT_SEALER_PASSWORD).writerPool,
+      clusterCode: config.AUDIT_CLUSTER_CODE ?? DEVELOPMENT_AUDIT_CLUSTER_CODE,
+      signer,
+      signatures: verifier,
+      anchor: new InMemoryAuditAnchor({ environment: config.NODE_ENV }),
+    };
+  }
+
+  async onApplicationShutdown(): Promise<void> {
+    await this.runtime?.close();
+    await Promise.all(this.clients.map((clients) => clients.close()));
+    this.sns?.destroy();
+  }
+}
+
+/** Root module of the worker process. */
+@Module({})
+export class WorkerModule {
+  static forRoot(config: WorkerConfig): DynamicModule {
+    return {
+      module: WorkerModule,
+      imports: [PlatformModule.forRoot(config)],
+      providers: [{ provide: WORKER_CONFIG, useValue: config }, WorkerLifecycle],
+    };
+  }
+}

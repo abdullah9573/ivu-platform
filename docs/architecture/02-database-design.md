@@ -108,7 +108,7 @@ Each step is taken only when its trigger appears. The design rules in section 3 
 | `Gr` | Global registry with RLS | `core.tenants` | RLS and `FORCE`; app roles have `SELECT` policies only; writes only through the `SECURITY DEFINER` functions named in the manifest (D3, D13) |
 | `Gx` | Restricted exam content | `assessment.items`, `item_versions`, `delivery_items`, `assessment_secure.item_keys` | No grant at all to `app_api`, `app_ai_tutor`, `app_reporting` or `app_worker`. Read only by the roles in the manifest (`app_api_hq` for authors, `app_scoring`, `app_ai_grader` for keys). Students get items only through `assessment.serve_attempt_items()` (03 §2.19). A CI test connects as each excluded role and expects `permission denied` |
 | `C` | Section-scoped shared data | `classroom.posts`, `classroom.recordings` | RLS and `FORCE`; policies through `app.scope_sections` (D4); no `FOR ALL` policy |
-| `T` | Tenant-owned | Leads, invoices, tickets | D3 rules: `tenant_id` first in PK and indexes, RLS, `FORCE`, per-command policies |
+| `T` | Tenant-owned | Leads, invoices, tickets | D3 rules: `tenant_id` first in PK and indexes (one exception, below), RLS, `FORCE`, per-command policies |
 | `S` | Student-keyed academic | Attempts, grade revisions, course results | RLS, `FORCE`, the academic policy (D4), an index leading with `student_id` |
 | `H` | HQ-owned with a handling tenant | `admissions.applications` and its children | RLS, `FORCE`; policies for self, `handling_tenant_id = ANY(...)`, and `app_api_hq`; children use `IN (parent)` policies |
 | `M` | Mixed tenant and student | `ai.agent_runs`, `ai.conversations`, `ai.agent_run_citations`, `ai.tool_calls` | RLS, `FORCE`; the DM-6 policy form `(student_id IS NULL AND tenant_id = ANY(...)) OR student_id IN (SELECT … app.scope_students)`. A policy that grants access on `tenant_id` alone for a row with a `student_id` fails the check |
@@ -122,7 +122,7 @@ The manifest also carries a **`scope_defining`** flag for the four tables that d
 - **Person-keyed data** (`core.person_pii`, identifiers, notification preferences) is scoped by person through `core.person_tenant_links` (D14).
 
 ### D3. Tenant walls inside the database
-- **Every tenant-owned table:** `tenant_id NOT NULL`, first column of the primary key, RLS enabled **and forced**, at least one policy, and every index leads with `tenant_id`.
+- **Every tenant-owned table:** `tenant_id NOT NULL`, first column of the primary key, RLS enabled **and forced**, at least one policy, and every index leads with `tenant_id`. The only exception is the relay index `(writer_xid, id)` of each module's outbox: the relay is its only reader, across tenants, in exactly that order, and app roles have no `SELECT` on the outbox (decision log 2026-12-19; the RLS manifest lists it in `tenantKeyExceptions`, and a unit test allows it only there: a new module's outbox adds its entry to that test with a decision-log row).
 - **The database refuses cross-tenant pointers** through composite foreign keys (D1), even if application code has a bug.
 - **Policy template.** Context values are read once per statement through `(SELECT …)` wrappers, so PostgreSQL evaluates them as an InitPlan and can use the index (Supabase measured 170 ms → under 0.1 ms with the index, and up to 170,000 ms → 16 ms with the wrapper). Every policy names its role with `TO`. **Policies are per command** (`FOR SELECT`, `FOR INSERT`, `FOR UPDATE`, `FOR DELETE`); `FOR ALL` is not used, so a read rule can never become a write rule by accident. A table gets a `DELETE` policy only if the manifest says it allows deletes (almost none do, D8).
 
@@ -518,7 +518,7 @@ LIMIT 500;
 
 ### D19. Indexes and query discipline
 - Every foreign key and every loose reference that is queried has an index.
-- Tenant-owned tables: every index starts with `tenant_id`.
+- Tenant-owned tables: every index starts with `tenant_id` (except the outbox relay index, D3).
 - **Academic tables need two access paths:** by student (`student_id` first) for RLS and student screens, and by the parent (`delivery_id`, `course_offering_id`, `section_id`) for staff lists.
 - Partial indexes for active rows (`WHERE status = 'active'`).
 - No index without a query that needs it. `pg_stat_statements` is reviewed monthly; queries over 200 ms are logged.

@@ -3,12 +3,20 @@
 export {
   loadConfig,
   parseConfig,
+  parseWorkerConfig,
+  removeMigratorSecret,
+  removeIdentityJobSecret,
   exitOnConfigError,
   ConfigError,
   apiDatabaseSettings,
   parseIdentityJobConfig,
 } from './config/config.js';
-export type { AppConfig, ApiDatabaseSettings, IdentityJobConfig } from './config/config.js';
+export type {
+  AppConfig,
+  ApiDatabaseSettings,
+  IdentityJobConfig,
+  WorkerConfig,
+} from './config/config.js';
 export { APP_CONFIG } from './config/config.module.js';
 export {
   runWithCorrelationId,
@@ -98,3 +106,27 @@ export type {
   PrincipalKind,
   ServicePrincipal,
 } from './auth/principal.js';
+export { loggingAlertSink } from './alerts/alerts.js';
+export type { AlertSink, OperationalAlert } from './alerts/alerts.js';
+export * from './outbox/index.js';
+export * from './idempotency/index.js';
+export * from './jobs/index.js';
+export { HorizonMonitor } from './monitoring/horizon-monitor.js';
+export type { HorizonMonitorOptions, HorizonObservation } from './monitoring/horizon-monitor.js';
+export {
+  alertOnChildPartitionGrants,
+  alertOnPartitionShortfall,
+  alertOnStaleOutboxPartitions,
+} from './monitoring/database-alerts.js';
+export { WorkerModule, WORKER_CONFIG } from './worker/worker.module.js';
+export {
+  WorkerRuntime,
+  buildWorkerTasks,
+  DEFAULT_WORKER_SCHEDULE,
+  CORE_OUTBOX_RELAY_NAME,
+} from './worker/worker-runtime.js';
+export type {
+  WorkerAuditDependencies,
+  WorkerRuntimeDependencies,
+  WorkerSchedule,
+} from './worker/worker-runtime.js';

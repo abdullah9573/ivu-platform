@@ -27,6 +27,11 @@
       "dependsOn": ["build"],
       "env": ["MIGRATOR_DATABASE_URL"]
     },
+    "db:maintain": {
+      "cache": false,
+      "dependsOn": ["build"],
+      "env": ["MIGRATOR_DATABASE_URL"]
+    },
     "dev": {
       "cache": false,
       "persistent": true,
@@ -54,6 +59,45 @@
         "DATABASE_SSL",
         "DATABASE_API_PASSWORD",
         "DATABASE_POOL_MAX"
+      ]
+    },
+    "worker:dev": {
+      "cache": false,
+      "persistent": true,
+      "env": [
+        "NODE_ENV",
+        "HOST",
+        "PORT",
+        "LOG_LEVEL",
+        "OTEL_SERVICE_NAME",
+        "OTEL_TRACES_EXPORTER",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+        "AUTH_ISSUER",
+        "AUTH_JWKS_URI",
+        "AUTH_PERSON_AUDIENCE",
+        "AUTH_SERVICE_AUDIENCE",
+        "AUTH_PERSON_CLIENT_IDS",
+        "AUTH_SERVICE_CLIENT_IDS",
+        "AUTH_ALGORITHMS",
+        "AUTH_CLOCK_TOLERANCE_SECONDS",
+        "AUTH_MAX_TOKEN_AGE_SECONDS",
+        "AUTH_STEP_UP_MAX_AGE_SECONDS",
+        "DATABASE_HOST",
+        "DATABASE_PORT",
+        "DATABASE_NAME",
+        "DATABASE_SSL",
+        "DATABASE_WORKER_PASSWORD",
+        "DATABASE_OUTBOX_RELAY_PASSWORD",
+        "DATABASE_AUDIT_SEALER_PASSWORD",
+        "AUDIT_CLUSTER_CODE",
+        "VALKEY_HOST",
+        "VALKEY_PORT",
+        "VALKEY_WORKER_USERNAME",
+        "VALKEY_WORKER_PASSWORD",
+        "VALKEY_TLS",
+        "AWS_REGION",
+        "AWS_ENDPOINT_URL",
+        "DOMAIN_EVENTS_TOPIC_ARN"
       ]
     }
   }

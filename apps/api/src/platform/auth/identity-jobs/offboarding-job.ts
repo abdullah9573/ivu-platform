@@ -19,7 +19,7 @@ import type { IdentityJobStore, ProviderIdentity } from './identity-job-store.js
 // secret is read only by the identity job runner (parseIdentityJobConfig),
 // never by the API.
 //
-// TODO(M0-10): the worker runs this from a queued job and stores the
+// TODO(M0-14): the worker runs this from a queued job and stores the
 // checkpoint in the job data between attempts.
 // TODO(M0-14): the job carries a request id written by an app_api function
 // that checked the real caller; the actor is read from that row, never from

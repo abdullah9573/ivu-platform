@@ -1,0 +1,164 @@
+import { UnrecoverableError, Worker, type Job, type RedisOptions } from 'bullmq';
+import * as z from 'zod';
+import { loggingAlertSink, type AlertSink } from '../alerts/alerts.js';
+import { runWithCorrelationId } from '../context/correlation-context.js';
+import { databaseRole } from '../db/database-role.js';
+import {
+  withTransactionContext,
+  type ContextDatabase,
+  type ContextTransaction,
+} from '../db/index.js';
+import type { TenantJobData, TenantJobQueue } from './tenant-job-queue.js';
+import { BULL_PREFIX } from './valkey-connection.js';
+
+// The worker side of tenant jobs (database design D17; threat model VK-2,
+// PG-4, OBX-6; Milestone 0 task 10). For every job, as app_worker:
+//
+// 1. the job data must be exactly { tenantId, sourceId, correlationId }, all
+//    UUIDs; anything else is refused (jobs carry IDs only);
+// 2. one transaction is opened whose tenant scope is ONLY the job's tenant
+//    (never scope_all, never empty: D17);
+// 3. the handler re-reads the source row by id under RLS; a row that is not
+//    visible in that scope, or whose tenant differs from the job's, refuses
+//    the job without retry and raises an alert (`job-tenant-mismatch`). So a
+//    forged or stale job can never make the worker act on another tenant's
+//    data: what the worker does is decided by the row, not by the job;
+// 4. only then the handler acts, in the same transaction.
+
+const jobDataSchema = z.strictObject({
+  tenantId: z.uuid(),
+  sourceId: z.uuid(),
+  correlationId: z.uuid(),
+});
+
+/** A source row as the handler loaded it: it must name its own tenant. */
+export interface TenantSourceRow {
+  readonly tenantId: string;
+}
+
+/** Handles one job name. */
+export interface TenantJobHandler<Row extends TenantSourceRow = TenantSourceRow> {
+  /** The BullMQ job name it handles. */
+  readonly jobName: string;
+  /**
+   * Reads the source row by id in `tx`, whose RLS scope is the job's tenant
+   * only. Returns null when the row is not visible.
+   */
+  load(tx: ContextTransaction, sourceId: string): Promise<Row | null>;
+  /** Acts on the verified row, in the same transaction. */
+  handle(tx: ContextTransaction, row: Row, job: TenantJobData): Promise<void>;
+}
+
+export interface TenantJobWorkerOptions {
+  /** Jobs processed at the same time by this instance. Default 4. */
+  readonly concurrency?: number;
+  readonly alert?: AlertSink;
+}
+
+/** Codes of refused jobs; refused jobs are never retried. */
+export type RefusedJobCode = 'job-data-invalid' | 'job-handler-unknown' | 'job-tenant-mismatch';
+
+/** Processes a TenantJobQueue with re-validation under RLS. */
+export class TenantJobWorker {
+  readonly worker: Worker<TenantJobData>;
+  private readonly handlers: ReadonlyMap<string, TenantJobHandler<TenantSourceRow>>;
+  private readonly alert: AlertSink;
+
+  constructor(
+    private readonly queue: TenantJobQueue,
+    connection: RedisOptions,
+    private readonly db: ContextDatabase,
+    handlers: readonly TenantJobHandler<TenantSourceRow>[],
+    options: TenantJobWorkerOptions = {},
+  ) {
+    // Tenant jobs run on the worker's own login (D17), never on a role with
+    // wider policies such as the relay or the HQ pool.
+    if (databaseRole(db) !== 'app_worker') {
+      throw new Error('tenant jobs run only on the app_worker database clients (D17)');
+    }
+    this.handlers = new Map(handlers.map((handler) => [handler.jobName, handler]));
+    this.alert = options.alert ?? loggingAlertSink();
+    this.worker = new Worker<TenantJobData>(queue.name, (job) => this.process(job), {
+      connection,
+      prefix: BULL_PREFIX,
+      concurrency: Math.max(1, Math.trunc(options.concurrency ?? 4)),
+      autorun: false,
+    });
+    this.worker.on('completed', (job) => {
+      void this.release(job);
+    });
+    this.worker.on('failed', (job, error) => {
+      // A job that will be retried stays pending for fairness.
+      if (
+        job !== undefined &&
+        (error instanceof UnrecoverableError || job.attemptsMade >= (job.opts.attempts ?? 1))
+      ) {
+        void this.release(job);
+      }
+    });
+  }
+
+  /** Starts processing (resolves when the worker stops). */
+  run(): Promise<void> {
+    return this.worker.run();
+  }
+
+  async close(): Promise<void> {
+    await this.worker.close();
+  }
+
+  private async release(job: Job<TenantJobData>): Promise<void> {
+    const parsed = jobDataSchema.safeParse(job.data);
+    if (parsed.success && job.id !== undefined) {
+      await this.queue.release(parsed.data.tenantId, job.id).catch(() => {
+        // reconcile() repairs the count later (R2-D1); say that it drifted.
+        this.alert({
+          source: 'jobs',
+          code: 'fairness-release-failed',
+          subject: this.queue.name,
+          message: 'a finished job was not removed from its tenant count',
+        });
+      });
+    }
+  }
+
+  private refuse(code: RefusedJobCode, job: Job, message: string): never {
+    this.alert({ source: 'jobs', code, subject: `${this.queue.name}/${job.id ?? '?'}`, message });
+    throw new UnrecoverableError(code);
+  }
+
+  private async process(job: Job<TenantJobData>): Promise<void> {
+    const parsed = jobDataSchema.safeParse(job.data);
+    if (!parsed.success) {
+      return this.refuse(
+        'job-data-invalid',
+        job,
+        'job data must be exactly the tenant, source and correlation IDs',
+      );
+    }
+    const data = parsed.data;
+    // The round of this job is now being served (fairness, tenant-job-queue.ts).
+    await this.queue.started(job.priority ?? job.opts.priority ?? 0);
+    const handler = this.handlers.get(job.name);
+    if (handler === undefined) {
+      return this.refuse('job-handler-unknown', job, `no handler for job name ${job.name}`);
+    }
+    await runWithCorrelationId(data.correlationId, () =>
+      withTransactionContext(
+        this.db,
+        { tenantIds: [data.tenantId], personId: null, scopeAll: false },
+        async (tx) => {
+          const row = await handler.load(tx, data.sourceId);
+          if (row === null || row.tenantId !== data.tenantId) {
+            this.refuse(
+              'job-tenant-mismatch',
+              job,
+              'the source row is not visible in the job tenant; the job is refused',
+            );
+          }
+          await handler.handle(tx, row, data);
+        },
+      ),
+    );
+  }
+}

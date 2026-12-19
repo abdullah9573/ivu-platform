@@ -137,6 +137,72 @@ ALTER FUNCTION app.hq_tenant_id() OWNER TO app_migrator;
 COMMENT ON FUNCTION app.hq_tenant_id() IS 'The HQ tenant id of this cell (D2, D3).';
 
 --
+-- Name: outbox_insert_guard(); Type: FUNCTION; Schema: app; Owner: app_migrator
+--
+
+CREATE FUNCTION app.outbox_insert_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+  entry record;
+  keys integer := 0;
+BEGIN
+  IF NEW.writer_xid IS DISTINCT FROM pg_catalog.pg_current_xact_id() THEN
+    RAISE EXCEPTION 'outbox.writer_xid_forged: writer_xid must be the current transaction'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF pg_catalog.uuid_extract_version(NEW.id) IS DISTINCT FROM 7 THEN
+    RAISE EXCEPTION 'outbox.event_id_not_uuidv7: event id must be a UUIDv7'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF (pg_catalog.abs(EXTRACT(EPOCH FROM
+        pg_catalog.uuid_extract_timestamp(NEW.id) - pg_catalog.clock_timestamp())) > 5)
+     IS NOT FALSE THEN
+    RAISE EXCEPTION 'outbox.event_id_time: event id time is out of range'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF pg_catalog.jsonb_typeof(NEW.payload) IS DISTINCT FROM 'object' THEN
+    RAISE EXCEPTION 'outbox.payload_not_object: the payload must be a JSON object'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  FOR entry IN SELECT e.key, e.value FROM pg_catalog.jsonb_each(NEW.payload) AS e LOOP
+    keys := keys + 1;
+    IF keys > 32 OR entry.key !~ '^[a-z][a-z0-9_]{0,62}$' THEN
+      RAISE EXCEPTION 'outbox.payload_key_invalid: payload keys are at most 32 lower-case codes'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    CASE pg_catalog.jsonb_typeof(entry.value)
+      WHEN 'string' THEN
+        IF (entry.value #>> '{}') !~ '^[A-Za-z0-9_.:+/-]{0,128}$' THEN
+          RAISE EXCEPTION 'outbox.payload_value_invalid: payload values are IDs and codes only'
+            USING ERRCODE = 'check_violation';
+        END IF;
+      WHEN 'number' THEN
+        IF (entry.value #>> '{}') !~ '^-?(0|[1-9][0-9]{0,15})$' THEN
+          RAISE EXCEPTION 'outbox.payload_value_invalid: payload values are IDs and codes only'
+            USING ERRCODE = 'check_violation';
+        END IF;
+      WHEN 'boolean', 'null' THEN
+        NULL;
+      ELSE
+        RAISE EXCEPTION 'outbox.payload_value_invalid: payload values are IDs and codes only'
+          USING ERRCODE = 'check_violation';
+    END CASE;
+  END LOOP;
+  RETURN NEW;
+END
+$_$;
+
+ALTER FUNCTION app.outbox_insert_guard() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION outbox_insert_guard(); Type: COMMENT; Schema: app; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION app.outbox_insert_guard() IS 'BEFORE INSERT trigger of every outbox (D12, D13): defaults-only id and writer_xid, thin payloads.';
+
+--
 -- Name: person_id(); Type: FUNCTION; Schema: app; Owner: app_migrator
 --
 
@@ -151,6 +217,28 @@ ALTER FUNCTION app.person_id() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION app.person_id() IS 'The acting person (D4), from app.person_id; NULL when unset (fails closed).';
+
+--
+-- Name: refuse_append_only_change(); Type: FUNCTION; Schema: app; Owner: app_migrator
+--
+
+CREATE FUNCTION app.refuse_append_only_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RAISE EXCEPTION 'table %.% is append-only: % is not allowed', TG_TABLE_SCHEMA, TG_TABLE_NAME, TG_OP
+    USING ERRCODE = 'insufficient_privilege';
+END
+$$;
+
+ALTER FUNCTION app.refuse_append_only_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION refuse_append_only_change(); Type: COMMENT; Schema: app; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION app.refuse_append_only_change() IS 'Trigger for append-only tables (D8): refuses row changes and truncation for every role.';
 
 --
 -- Name: refuse_tenant_key_change(); Type: FUNCTION; Schema: app; Owner: app_migrator
@@ -494,6 +582,42 @@ ALTER FUNCTION core.accept_invitation(p_token text) OWNER TO fn_core_memberships
 --
 
 COMMENT ON FUNCTION core.accept_invitation(p_token text) IS 'Creates a staff membership from an invitation, only in the invitee''s own verified session (V-N1, IDN-12).';
+
+--
+-- Name: add_outbox_truncate_guards(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.add_outbox_truncate_guards() RETURNS integer
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  child regclass;
+  added integer := 0;
+BEGIN
+  FOR child IN
+    SELECT i.inhrelid::regclass
+      FROM pg_catalog.pg_inherits i
+     WHERE i.inhparent = 'core.outbox'::regclass
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
+                        WHERE t.tgrelid = i.inhrelid AND t.tgname = 'append_only_truncate')
+     ORDER BY 1
+  LOOP
+    EXECUTE pg_catalog.format(
+      'CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON %s '
+      'FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change()', child);
+    added := added + 1;
+  END LOOP;
+  RETURN added;
+END
+$$;
+
+ALTER FUNCTION core.add_outbox_truncate_guards() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION add_outbox_truncate_guards(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.add_outbox_truncate_guards() IS 'Adds the append-only TRUNCATE guard to every core.outbox partition that lacks it (D8).';
 
 --
 -- Name: apply_person_link(uuid, uuid, text, uuid, uuid, timestamp with time zone, timestamp with time zone); Type: FUNCTION; Schema: core; Owner: fn_core_person_links
@@ -1475,6 +1599,94 @@ ALTER FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name text, p_
 COMMENT ON FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name text, p_source_type text, p_source_id uuid, p_legal_name text, p_country_code text, p_timezone text) IS 'The only way to create a tenant (D13): scope, type and parent checks under the tree lock.';
 
 --
+-- Name: drop_published_outbox_partitions(interval, integer); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.drop_published_outbox_partitions(p_keep interval, p_limit integer) RETURNS TABLE(dropped integer, skipped integer)
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    SET lock_timeout TO '200ms'
+    AS $$
+DECLARE
+  part record;
+  upper_id uuid;
+  upper_time timestamptz;
+  pending boolean;
+  attempt integer;
+  locked boolean;
+  busy boolean := false;
+BEGIN
+  dropped := 0;
+  skipped := 0;
+  IF p_keep IS NULL OR p_keep < interval '1 day' THEN
+    RAISE EXCEPTION 'outbox.keep_too_short: keep outbox partitions for at least 1 day'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 100 THEN
+    RAISE EXCEPTION 'outbox.drop_limit: drop 1 to 100 partitions per call'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  FOR part IN
+    SELECT i.inhrelid::regclass AS child,
+           pg_catalog.pg_get_expr(c.relpartbound, c.oid) AS bound
+      FROM pg_catalog.pg_inherits i
+      JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
+     WHERE i.inhparent = 'core.outbox'::regclass
+     ORDER BY 1
+  LOOP
+    EXIT WHEN dropped >= p_limit;
+    upper_id := pg_catalog.substring(part.bound, 'TO \(''([0-9a-f-]{36})''\)')::uuid;
+    -- pg_partman's bounds are not version-7 UUIDs (uuid_extract_timestamp
+    -- returns NULL for them), so the time is read from the first 48 bits.
+    upper_time := pg_catalog.to_timestamp(
+      ('x' || pg_catalog.substr(pg_catalog.replace(upper_id::text, '-', ''), 1, 12))::bit(48)::bigint
+      / 1000.0);
+    -- Fail closed: a bound that cannot be read keeps its partition.
+    CONTINUE WHEN (upper_time <= pg_catalog.now() - p_keep) IS NOT TRUE;
+    IF busy THEN
+      skipped := skipped + 1;
+      CONTINUE;
+    END IF;
+    locked := false;
+    FOR attempt IN 1..3 LOOP
+      BEGIN
+        LOCK TABLE core.outbox IN ACCESS EXCLUSIVE MODE;
+        EXECUTE pg_catalog.format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE', part.child);
+        locked := true;
+        EXECUTE pg_catalog.format(
+          'SELECT EXISTS (SELECT 1 FROM %s o
+                           WHERE NOT EXISTS (SELECT 1 FROM core.outbox_relay_state)
+                              OR EXISTS (SELECT 1 FROM core.outbox_relay_state s
+                                          WHERE (o.writer_xid, o.id) > (s.last_xid, s.last_id)))',
+          part.child) INTO pending;
+        IF NOT pending THEN
+          EXECUTE pg_catalog.format('DROP TABLE %s', part.child);
+          dropped := dropped + 1;
+        END IF;
+        EXIT;
+      EXCEPTION WHEN lock_not_available THEN
+        -- Busy: release (the block rolls back) and try again.
+        NULL;
+      END;
+    END LOOP;
+    IF NOT locked THEN
+      skipped := skipped + 1;
+      busy := true;
+    END IF;
+  END LOOP;
+  RETURN NEXT;
+END
+$$;
+
+ALTER FUNCTION core.drop_published_outbox_partitions(p_keep interval, p_limit integer) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION drop_published_outbox_partitions(p_keep interval, p_limit integer); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.drop_published_outbox_partitions(p_keep interval, p_limit integer) IS 'Drops up to p_limit core.outbox partitions older than p_keep whose rows every relay has published (D10); counts partitions skipped on busy locks.';
+
+--
 -- Name: end_membership(uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
 --
 
@@ -1772,6 +1984,29 @@ ALTER FUNCTION core.is_session_revoked(p_idp_issuer text, p_idp_subject text, p_
 COMMENT ON FUNCTION core.is_session_revoked(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone) IS 'Session denylist and per-account token cut-off (decision log 2026-12-17, IDN-4).';
 
 --
+-- Name: maintain_outbox(interval); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.maintain_outbox(p_keep interval) RETURNS TABLE(dropped integer, skipped integer)
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM partman.run_maintenance(p_parent_table := 'core.outbox');
+  PERFORM core.add_outbox_truncate_guards();
+  RETURN QUERY SELECT d.dropped, d.skipped FROM core.drop_published_outbox_partitions(p_keep, 1) d;
+END
+$$;
+
+ALTER FUNCTION core.maintain_outbox(p_keep interval) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION maintain_outbox(p_keep interval); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.maintain_outbox(p_keep interval) IS 'Owner-run outbox maintenance (D10): make partitions ahead, guard them, drop at most one published partition.';
+
+--
 -- Name: offboard_person(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -1841,6 +2076,102 @@ ALTER FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text) OWNER 
 --
 
 COMMENT ON FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text) IS 'Offboarding (OPS-05, core.person.offboard): ends memberships, locks accounts, refuses tokens.';
+
+--
+-- Name: outbox_tenant_tree_change(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.outbox_tenant_tree_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_previous_parent uuid;
+  v_type text;
+  v_person uuid := app.person_id();
+  v_event text;
+  v_payload jsonb;
+BEGIN
+  -- Only the tree functions are application actions; a direct write by the
+  -- table owner (a migration or a repair) is not, and any other role fails
+  -- closed, as in core.audit_tenant_tree_change().
+  IF CURRENT_USER <> 'fn_core_tenancy'::name THEN
+    IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
+                         FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
+      RETURN NULL;
+    END IF;
+    RAISE EXCEPTION 'outbox.tenant_tree_unrecorded_writer: only the tenant-tree functions write the tree'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  SELECT p.parent_id INTO v_previous_parent
+    FROM core.tenant_parents p
+   WHERE p.tenant_id = NEW.tenant_id
+     AND p.valid_to = NEW.valid_from
+     AND p.valid_from < NEW.valid_from;
+  IF FOUND THEN
+    v_event := 'core.tenant.reparented';
+    v_payload := pg_catalog.jsonb_build_object(
+      'tenant_id', NEW.tenant_id,
+      'old_parent_tenant_id', v_previous_parent,
+      'new_parent_tenant_id', NEW.parent_id);
+  ELSE
+    SELECT t.type INTO v_type FROM core.tenants t WHERE t.id = NEW.tenant_id;
+    v_event := 'core.tenant.created';
+    v_payload := pg_catalog.jsonb_build_object(
+      'tenant_id', NEW.tenant_id,
+      'parent_tenant_id', NEW.parent_id,
+      'tenant_type', v_type);
+  END IF;
+  INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
+                           aggregate_type, aggregate_id, payload)
+  VALUES (app.hq_tenant_id(), CASE WHEN v_person IS NULL THEN 'system' ELSE 'person' END,
+          v_person, v_event, 1, 'core.tenant', NEW.tenant_id, v_payload);
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION core.outbox_tenant_tree_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION outbox_tenant_tree_change(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.outbox_tenant_tree_change() IS 'Writes the outbox event of a tenant-tree change in the same transaction (D3 rule 5, D13).';
+
+--
+-- Name: purge_expired_idempotency_keys(integer); Type: FUNCTION; Schema: core; Owner: fn_core_idempotency
+--
+
+CREATE FUNCTION core.purge_expired_idempotency_keys(p_limit integer) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  purged integer;
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 10000 THEN
+    RAISE EXCEPTION 'idempotency.purge_limit: the batch size is 1 to 10000'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  DELETE FROM core.idempotency_keys k
+   WHERE (k.tenant_id, k.principal_id, k.key) IN (
+           SELECT e.tenant_id, e.principal_id, e.key
+             FROM core.idempotency_keys e
+            WHERE e.expires_at < pg_catalog.now()
+            ORDER BY e.expires_at
+            LIMIT p_limit);
+  GET DIAGNOSTICS purged = ROW_COUNT;
+  RETURN purged;
+END
+$$;
+
+ALTER FUNCTION core.purge_expired_idempotency_keys(p_limit integer) OWNER TO fn_core_idempotency;
+
+--
+-- Name: FUNCTION purge_expired_idempotency_keys(p_limit integer); Type: COMMENT; Schema: core; Owner: fn_core_idempotency
+--
+
+COMMENT ON FUNCTION core.purge_expired_idempotency_keys(p_limit integer) IS 'Retention purge of core.idempotency_keys (OBX-6): deletes up to p_limit expired rows.';
 
 --
 -- Name: record_idp_logout(text, text, text, timestamp with time zone); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -3353,6 +3684,100 @@ COMMENT ON COLUMN core.accounts.created_at IS 'class=internal';
 COMMENT ON COLUMN core.accounts.updated_at IS 'class=internal';
 
 --
+-- Name: idempotency_keys; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.idempotency_keys (
+    tenant_id uuid NOT NULL,
+    principal_id uuid NOT NULL,
+    key text NOT NULL,
+    route text NOT NULL,
+    request_hash bytea NOT NULL,
+    status_code smallint NOT NULL,
+    resource_type text,
+    resource_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '24:00:00'::interval) NOT NULL,
+    CONSTRAINT idempotency_keys_hash_size CHECK ((length(request_hash) = 32)),
+    CONSTRAINT idempotency_keys_key_format CHECK ((key ~ '^[A-Za-z0-9_.:-]{8,128}$'::text)),
+    CONSTRAINT idempotency_keys_resource_pair CHECK (((resource_type IS NULL) = (resource_id IS NULL))),
+    CONSTRAINT idempotency_keys_resource_type_format CHECK ((resource_type ~ '^[a-z][a-z0-9_.]{0,63}$'::text)),
+    CONSTRAINT idempotency_keys_retention CHECK (((expires_at > created_at) AND (expires_at <= (created_at + '7 days'::interval)))),
+    CONSTRAINT idempotency_keys_route_format CHECK ((route ~ '^(POST|PUT|PATCH|DELETE) /[A-Za-z0-9_/:{}.-]{0,199}$'::text)),
+    CONSTRAINT idempotency_keys_status_success CHECK (((status_code >= 200) AND (status_code <= 299)))
+);
+
+ALTER TABLE ONLY core.idempotency_keys FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.idempotency_keys OWNER TO app_migrator;
+
+--
+-- Name: TABLE idempotency_keys; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.idempotency_keys IS 'Idempotency keys of core routes, scoped by (tenant, principal, key), with the request hash and result; no response body (D13, SRS §19).';
+
+--
+-- Name: COLUMN idempotency_keys.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.idempotency_keys.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.principal_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.idempotency_keys.principal_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.key; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.idempotency_keys.key IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.route; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.idempotency_keys.route IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.request_hash; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.idempotency_keys.request_hash IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.status_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.idempotency_keys.status_code IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.resource_type; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.idempotency_keys.resource_type IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.resource_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.idempotency_keys.resource_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.idempotency_keys.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.expires_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.idempotency_keys.expires_at IS 'class=internal';
+
+--
 -- Name: invitations; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -3482,6 +3907,165 @@ COMMENT ON COLUMN core.invitations.created_at IS 'class=internal';
 --
 
 COMMENT ON COLUMN core.invitations.updated_at IS 'class=internal';
+
+--
+-- Name: outbox; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.outbox (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    writer_xid xid8 DEFAULT pg_current_xact_id() NOT NULL,
+    actor_type text NOT NULL,
+    actor_id uuid,
+    event_type text NOT NULL,
+    schema_version bigint DEFAULT 1 NOT NULL,
+    aggregate_type text NOT NULL,
+    aggregate_id uuid NOT NULL,
+    payload jsonb DEFAULT '{}'::jsonb NOT NULL,
+    correlation_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT outbox_actor_id_present CHECK (((actor_type = 'system'::text) OR (actor_id IS NOT NULL))),
+    CONSTRAINT outbox_actor_type_known CHECK ((actor_type = ANY (ARRAY['person'::text, 'service'::text, 'agent'::text, 'system'::text]))),
+    CONSTRAINT outbox_aggregate_type_format CHECK ((aggregate_type ~ '^[a-z][a-z0-9_.]{0,63}$'::text)),
+    CONSTRAINT outbox_event_type_format CHECK ((event_type ~ '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){1,5}$'::text)),
+    CONSTRAINT outbox_payload_size CHECK ((pg_column_size(payload) <= 4096)),
+    CONSTRAINT outbox_schema_version_positive CHECK ((schema_version >= 1))
+)
+PARTITION BY RANGE (id);
+
+ALTER TABLE ONLY core.outbox FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.outbox OWNER TO app_migrator;
+
+--
+-- Name: TABLE outbox; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.outbox IS 'Thin domain events of the core module, written in the business transaction and relayed in xid8 horizon order (D13).';
+
+--
+-- Name: COLUMN outbox.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.outbox.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN outbox.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.outbox.id IS 'class=internal';
+
+--
+-- Name: COLUMN outbox.writer_xid; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.outbox.writer_xid IS 'class=internal';
+
+--
+-- Name: COLUMN outbox.actor_type; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.outbox.actor_type IS 'class=internal';
+
+--
+-- Name: COLUMN outbox.actor_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.outbox.actor_id IS 'class=internal';
+
+--
+-- Name: COLUMN outbox.event_type; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.outbox.event_type IS 'class=internal';
+
+--
+-- Name: COLUMN outbox.schema_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.outbox.schema_version IS 'class=internal';
+
+--
+-- Name: COLUMN outbox.aggregate_type; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.outbox.aggregate_type IS 'class=internal';
+
+--
+-- Name: COLUMN outbox.aggregate_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.outbox.aggregate_id IS 'class=internal';
+
+--
+-- Name: COLUMN outbox.payload; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.outbox.payload IS 'class=internal; IDs and codes only (D13)';
+
+--
+-- Name: COLUMN outbox.correlation_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.outbox.correlation_id IS 'class=internal';
+
+--
+-- Name: COLUMN outbox.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.outbox.created_at IS 'class=internal';
+
+--
+-- Name: outbox_relay_state; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.outbox_relay_state (
+    relay_name text NOT NULL,
+    last_xid xid8 NOT NULL,
+    last_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT outbox_relay_state_name_format CHECK ((relay_name ~ '^[a-z][a-z0-9_.-]{0,62}$'::text))
+);
+
+ALTER TABLE core.outbox_relay_state OWNER TO app_migrator;
+
+--
+-- Name: TABLE outbox_relay_state; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.outbox_relay_state IS 'The cursor (last_xid, last_id) of each relay of core.outbox; partition drops check it (D10, D13).';
+
+--
+-- Name: COLUMN outbox_relay_state.relay_name; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.outbox_relay_state.relay_name IS 'class=internal';
+
+--
+-- Name: COLUMN outbox_relay_state.last_xid; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.outbox_relay_state.last_xid IS 'class=internal';
+
+--
+-- Name: COLUMN outbox_relay_state.last_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.outbox_relay_state.last_id IS 'class=internal';
+
+--
+-- Name: COLUMN outbox_relay_state.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.outbox_relay_state.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN outbox_relay_state.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.outbox_relay_state.updated_at IS 'class=internal';
 
 --
 -- Name: permissions; Type: TABLE; Schema: core; Owner: app_migrator
@@ -4034,6 +4618,123 @@ COMMENT ON COLUMN core.session_revocations.expires_at IS 'class=internal';
 COMMENT ON COLUMN core.session_revocations.created_at IS 'class=internal';
 
 --
+-- Name: status_history; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.status_history (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    entity_type text NOT NULL,
+    entity_id uuid NOT NULL,
+    from_status text,
+    to_status text NOT NULL,
+    effective_at timestamp with time zone NOT NULL,
+    reason_code text,
+    reason text,
+    actor_type text NOT NULL,
+    actor_id uuid,
+    correlation_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT status_history_actor_id_present CHECK (((actor_type = 'system'::text) OR (actor_id IS NOT NULL))),
+    CONSTRAINT status_history_actor_type_known CHECK ((actor_type = ANY (ARRAY['person'::text, 'service'::text, 'agent'::text, 'system'::text]))),
+    CONSTRAINT status_history_effective_at_range CHECK ((isfinite(effective_at) AND ((effective_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (effective_at <= '2200-01-01 00:00:00+00'::timestamp with time zone)))),
+    CONSTRAINT status_history_entity_type_format CHECK ((entity_type ~ '^[a-z][a-z0-9_.]{0,63}$'::text)),
+    CONSTRAINT status_history_from_status_format CHECK ((from_status ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT status_history_reason_code_format CHECK ((reason_code ~ '^[a-z0-9][a-z0-9_.:-]{0,63}$'::text)),
+    CONSTRAINT status_history_reason_shape CHECK ((((char_length(reason) >= 1) AND (char_length(reason) <= 1000)) AND (reason !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT status_history_status_changes CHECK ((from_status IS DISTINCT FROM to_status)),
+    CONSTRAINT status_history_to_status_format CHECK ((to_status ~ '^[a-z][a-z0-9_]{0,63}$'::text))
+);
+
+ALTER TABLE ONLY core.status_history FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.status_history OWNER TO app_migrator;
+
+--
+-- Name: TABLE status_history; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.status_history IS 'Append-only business status timeline of core entities (D8); security events go to the audit log.';
+
+--
+-- Name: COLUMN status_history.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.status_history.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.status_history.id IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.entity_type; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.status_history.entity_type IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.entity_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.status_history.entity_id IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.from_status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.status_history.from_status IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.to_status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.status_history.to_status IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.effective_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.status_history.effective_at IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.reason_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.status_history.reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.reason; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.status_history.reason IS 'class=confidential; free text written by staff';
+
+--
+-- Name: COLUMN status_history.actor_type; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.status_history.actor_type IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.actor_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.status_history.actor_id IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.correlation_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.status_history.correlation_id IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.status_history.created_at IS 'class=internal';
+
+--
 -- Name: tenant_parents; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -4394,6 +5095,13 @@ ALTER TABLE ONLY core.accounts
     ADD CONSTRAINT accounts_pkey PRIMARY KEY (id);
 
 --
+-- Name: idempotency_keys idempotency_keys_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.idempotency_keys
+    ADD CONSTRAINT idempotency_keys_pkey PRIMARY KEY (tenant_id, principal_id, key);
+
+--
 -- Name: invitations invitations_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
 --
 
@@ -4427,6 +5135,20 @@ ALTER TABLE ONLY core.memberships
 
 ALTER TABLE ONLY core.memberships
     ADD CONSTRAINT memberships_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: outbox outbox_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.outbox
+    ADD CONSTRAINT outbox_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: outbox_relay_state outbox_relay_state_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.outbox_relay_state
+    ADD CONSTRAINT outbox_relay_state_pkey PRIMARY KEY (relay_name);
 
 --
 -- Name: permissions permissions_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
@@ -4548,6 +5270,13 @@ ALTER TABLE ONLY core.session_revocations
     ADD CONSTRAINT session_revocations_pkey PRIMARY KEY (idp_issuer, session_id);
 
 --
+-- Name: status_history status_history_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.status_history
+    ADD CONSTRAINT status_history_pkey PRIMARY KEY (tenant_id, id);
+
+--
 -- Name: tenant_closure tenant_closure_one_ancestor_per_depth; Type: CONSTRAINT; Schema: core; Owner: app_migrator
 --
 
@@ -4629,6 +5358,18 @@ CREATE INDEX events_stream_xid_idx ON ONLY audit.events USING btree (tenant_id, 
 CREATE INDEX accounts_person_idx ON core.accounts USING btree (person_id);
 
 --
+-- Name: idempotency_keys_expiry_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX idempotency_keys_expiry_idx ON core.idempotency_keys USING btree (tenant_id, expires_at);
+
+--
+-- Name: outbox_relay_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX outbox_relay_idx ON ONLY core.outbox USING btree (writer_xid, id);
+
+--
 -- Name: person_pii_email_hmac_idx; Type: INDEX; Schema: core; Owner: app_migrator
 --
 
@@ -4681,6 +5422,12 @@ CREATE INDEX role_permissions_permission_idx ON core.role_permissions USING btre
 --
 
 CREATE INDEX role_removability_removable_idx ON core.role_removability USING btree (removable_role_id);
+
+--
+-- Name: status_history_entity_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX status_history_entity_idx ON core.status_history USING btree (tenant_id, entity_type, entity_id, effective_at);
 
 --
 -- Name: tenant_parents_parent_idx; Type: INDEX; Schema: core; Owner: app_migrator
@@ -4767,6 +5514,30 @@ CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON audit.verifications FOR E
 CREATE TRIGGER events_insert_guard BEFORE INSERT ON audit.events FOR EACH ROW EXECUTE FUNCTION audit.events_insert_guard();
 
 --
+-- Name: outbox append_only_row; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON core.outbox FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: status_history append_only_row; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON core.status_history FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: outbox append_only_truncate; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON core.outbox FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: status_history append_only_truncate; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON core.status_history FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: tenant_parents audit_tree_change; Type: TRIGGER; Schema: core; Owner: app_migrator
 --
 
@@ -4789,6 +5560,18 @@ CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON core.memberships FOR EACH ROW EX
 --
 
 CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON core.role_grants FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: outbox outbox_insert_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER outbox_insert_guard BEFORE INSERT ON core.outbox FOR EACH ROW EXECUTE FUNCTION app.outbox_insert_guard();
+
+--
+-- Name: tenant_parents outbox_tree_change; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER outbox_tree_change AFTER INSERT ON core.tenant_parents FOR EACH ROW EXECUTE FUNCTION core.outbox_tenant_tree_change();
 
 --
 -- Name: role_grants role_grants_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
@@ -5319,6 +6102,60 @@ CREATE POLICY hq_select ON core.role_grants FOR SELECT TO app_api_hq USING (( SE
 CREATE POLICY hq_update ON core.memberships FOR UPDATE TO app_api_hq USING (( SELECT app.scope_all() AS scope_all)) WITH CHECK (( SELECT app.scope_all() AS scope_all));
 
 --
+-- Name: idempotency_keys; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.idempotency_keys ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: idempotency_keys idempotency_keys_hq_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_hq_insert ON core.idempotency_keys FOR INSERT TO app_api_hq WITH CHECK ((( SELECT app.scope_all() AS scope_all) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: idempotency_keys idempotency_keys_hq_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_hq_select ON core.idempotency_keys FOR SELECT TO app_api_hq USING ((( SELECT app.scope_all() AS scope_all) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: idempotency_keys idempotency_keys_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_insert ON core.idempotency_keys FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: idempotency_keys idempotency_keys_insert_self; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_insert_self ON core.idempotency_keys FOR INSERT TO app_api WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: idempotency_keys idempotency_keys_purge_delete; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_purge_delete ON core.idempotency_keys FOR DELETE TO fn_core_idempotency USING ((expires_at < now()));
+
+--
+-- Name: idempotency_keys idempotency_keys_purge_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_purge_select ON core.idempotency_keys FOR SELECT TO fn_core_idempotency USING ((expires_at < now()));
+
+--
+-- Name: idempotency_keys idempotency_keys_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_select ON core.idempotency_keys FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: idempotency_keys idempotency_keys_select_self; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_select_self ON core.idempotency_keys FOR SELECT TO app_api USING (((tenant_id = app.hq_tenant_id()) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
 -- Name: invitations; Type: ROW SECURITY; Schema: core; Owner: app_migrator
 --
 
@@ -5329,6 +6166,54 @@ ALTER TABLE core.invitations ENABLE ROW LEVEL SECURITY;
 --
 
 ALTER TABLE core.memberships ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: outbox; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.outbox ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: outbox outbox_insert_hq; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY outbox_insert_hq ON core.outbox FOR INSERT TO app_api_hq WITH CHECK ((( SELECT app.scope_all() AS scope_all) AND (actor_type = 'person'::text) AND (actor_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: outbox outbox_insert_scoped; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY outbox_insert_scoped ON core.outbox FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (actor_type = 'person'::text) AND (actor_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: outbox outbox_insert_self; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY outbox_insert_self ON core.outbox FOR INSERT TO app_api WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (actor_type = 'person'::text) AND (actor_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: outbox outbox_insert_tenancy; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY outbox_insert_tenancy ON core.outbox FOR INSERT TO fn_core_tenancy WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (aggregate_type = 'core.tenant'::text) AND (event_type = ANY (ARRAY['core.tenant.created'::text, 'core.tenant.reparented'::text]))));
+
+--
+-- Name: outbox outbox_insert_worker; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY outbox_insert_worker ON core.outbox FOR INSERT TO app_worker WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (actor_type = 'system'::text) AND (actor_id IS NULL)));
+
+--
+-- Name: outbox outbox_no_tree_events; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY outbox_no_tree_events ON core.outbox AS RESTRICTIVE FOR INSERT TO app_api, app_api_hq, app_worker WITH CHECK ((event_type !~ '^core\.tenant\.'::text));
+
+--
+-- Name: outbox outbox_select_relay; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY outbox_select_relay ON core.outbox FOR SELECT TO app_outbox_relay USING (true);
 
 --
 -- Name: person_pii; Type: ROW SECURITY; Schema: core; Owner: app_migrator
@@ -5429,6 +6314,24 @@ CREATE POLICY persons_select ON core.persons FOR SELECT TO app_api USING (((id =
 --
 
 ALTER TABLE core.role_grants ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: status_history; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.status_history ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: status_history status_history_hq_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY status_history_hq_select ON core.status_history FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: status_history status_history_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY status_history_select ON core.status_history FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: invitations t_select; Type: POLICY; Schema: core; Owner: app_migrator
@@ -5539,11 +6442,13 @@ GRANT USAGE ON SCHEMA audit TO fn_core_identity;
 GRANT USAGE ON SCHEMA core TO app_api;
 GRANT USAGE ON SCHEMA core TO app_api_hq;
 GRANT USAGE ON SCHEMA core TO fn_core_tenancy;
+GRANT USAGE ON SCHEMA core TO app_worker;
+GRANT USAGE ON SCHEMA core TO app_outbox_relay;
+GRANT USAGE ON SCHEMA core TO fn_core_idempotency;
 GRANT USAGE ON SCHEMA core TO fn_core_memberships;
 GRANT USAGE ON SCHEMA core TO fn_core_person_links;
 GRANT USAGE ON SCHEMA core TO fn_core_grants;
 GRANT USAGE ON SCHEMA core TO fn_core_identity;
-GRANT USAGE ON SCHEMA core TO app_worker;
 GRANT USAGE ON SCHEMA core TO app_refdata_sync;
 
 --
@@ -5582,6 +6487,12 @@ GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_grants;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_identity;
 
 --
+-- Name: FUNCTION outbox_insert_guard(); Type: ACL; Schema: app; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION app.outbox_insert_guard() FROM PUBLIC;
+
+--
 -- Name: FUNCTION person_id(); Type: ACL; Schema: app; Owner: app_migrator
 --
 
@@ -5605,6 +6516,12 @@ GRANT ALL ON FUNCTION app.person_id() TO fn_core_memberships;
 GRANT ALL ON FUNCTION app.person_id() TO fn_core_person_links;
 GRANT ALL ON FUNCTION app.person_id() TO fn_core_grants;
 GRANT ALL ON FUNCTION app.person_id() TO fn_core_identity;
+
+--
+-- Name: FUNCTION refuse_append_only_change(); Type: ACL; Schema: app; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION app.refuse_append_only_change() FROM PUBLIC;
 
 --
 -- Name: FUNCTION refuse_tenant_key_change(); Type: ACL; Schema: app; Owner: app_migrator
@@ -5717,6 +6634,12 @@ REVOKE ALL ON FUNCTION audit.refuse_change() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION core.accept_invitation(p_token text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.accept_invitation(p_token text) TO app_api;
+
+--
+-- Name: FUNCTION add_outbox_truncate_guards(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.add_outbox_truncate_guards() FROM PUBLIC;
 
 --
 -- Name: FUNCTION apply_person_link(p_tenant_id uuid, p_person_id uuid, p_reason text, p_source_ref_id uuid, p_source_event_id uuid, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone); Type: ACL; Schema: core; Owner: fn_core_person_links
@@ -6001,6 +6924,12 @@ REVOKE ALL ON FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name 
 GRANT ALL ON FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name text, p_source_type text, p_source_id uuid, p_legal_name text, p_country_code text, p_timezone text) TO app_api_hq;
 
 --
+-- Name: FUNCTION drop_published_outbox_partitions(p_keep interval, p_limit integer); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.drop_published_outbox_partitions(p_keep interval, p_limit integer) FROM PUBLIC;
+
+--
 -- Name: FUNCTION end_membership(p_tenant_id uuid, p_membership_id uuid, p_reason_code text); Type: ACL; Schema: core; Owner: fn_core_memberships
 --
 
@@ -6076,11 +7005,30 @@ GRANT ALL ON FUNCTION core.is_session_revoked(p_idp_issuer text, p_idp_subject t
 GRANT ALL ON FUNCTION core.is_session_revoked(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone) TO app_api_hq;
 
 --
+-- Name: FUNCTION maintain_outbox(p_keep interval); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.maintain_outbox(p_keep interval) FROM PUBLIC;
+
+--
 -- Name: FUNCTION offboard_person(p_person_id uuid, p_reason_code text); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
 REVOKE ALL ON FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text) TO app_worker;
+
+--
+-- Name: FUNCTION outbox_tenant_tree_change(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.outbox_tenant_tree_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION purge_expired_idempotency_keys(p_limit integer); Type: ACL; Schema: core; Owner: fn_core_idempotency
+--
+
+REVOKE ALL ON FUNCTION core.purge_expired_idempotency_keys(p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.purge_expired_idempotency_keys(p_limit integer) TO app_worker;
 
 --
 -- Name: FUNCTION record_idp_logout(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -6641,6 +7589,70 @@ GRANT UPDATE(row_version) ON TABLE core.accounts TO fn_core_identity;
 GRANT UPDATE(updated_at) ON TABLE core.accounts TO fn_core_identity;
 
 --
+-- Name: TABLE idempotency_keys; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.idempotency_keys TO app_api;
+GRANT SELECT ON TABLE core.idempotency_keys TO app_api_hq;
+GRANT SELECT,DELETE ON TABLE core.idempotency_keys TO fn_core_idempotency;
+
+--
+-- Name: COLUMN idempotency_keys.tenant_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE core.idempotency_keys TO app_api;
+GRANT INSERT(tenant_id) ON TABLE core.idempotency_keys TO app_api_hq;
+
+--
+-- Name: COLUMN idempotency_keys.principal_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(principal_id) ON TABLE core.idempotency_keys TO app_api;
+GRANT INSERT(principal_id) ON TABLE core.idempotency_keys TO app_api_hq;
+
+--
+-- Name: COLUMN idempotency_keys.key; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(key) ON TABLE core.idempotency_keys TO app_api;
+GRANT INSERT(key) ON TABLE core.idempotency_keys TO app_api_hq;
+
+--
+-- Name: COLUMN idempotency_keys.route; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(route) ON TABLE core.idempotency_keys TO app_api;
+GRANT INSERT(route) ON TABLE core.idempotency_keys TO app_api_hq;
+
+--
+-- Name: COLUMN idempotency_keys.request_hash; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(request_hash) ON TABLE core.idempotency_keys TO app_api;
+GRANT INSERT(request_hash) ON TABLE core.idempotency_keys TO app_api_hq;
+
+--
+-- Name: COLUMN idempotency_keys.status_code; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(status_code) ON TABLE core.idempotency_keys TO app_api;
+GRANT INSERT(status_code) ON TABLE core.idempotency_keys TO app_api_hq;
+
+--
+-- Name: COLUMN idempotency_keys.resource_type; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(resource_type) ON TABLE core.idempotency_keys TO app_api;
+GRANT INSERT(resource_type) ON TABLE core.idempotency_keys TO app_api_hq;
+
+--
+-- Name: COLUMN idempotency_keys.resource_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(resource_id) ON TABLE core.idempotency_keys TO app_api;
+GRANT INSERT(resource_id) ON TABLE core.idempotency_keys TO app_api_hq;
+
+--
 -- Name: TABLE invitations; Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -6690,6 +7702,99 @@ GRANT UPDATE(row_version) ON TABLE core.invitations TO fn_core_memberships;
 --
 
 GRANT UPDATE(updated_at) ON TABLE core.invitations TO fn_core_memberships;
+
+--
+-- Name: TABLE outbox; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.outbox TO app_outbox_relay;
+
+--
+-- Name: COLUMN outbox.tenant_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE core.outbox TO app_api;
+GRANT INSERT(tenant_id) ON TABLE core.outbox TO app_api_hq;
+GRANT INSERT(tenant_id) ON TABLE core.outbox TO app_worker;
+GRANT INSERT(tenant_id) ON TABLE core.outbox TO fn_core_tenancy;
+
+--
+-- Name: COLUMN outbox.actor_type; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(actor_type) ON TABLE core.outbox TO app_api;
+GRANT INSERT(actor_type) ON TABLE core.outbox TO app_api_hq;
+GRANT INSERT(actor_type) ON TABLE core.outbox TO app_worker;
+GRANT INSERT(actor_type) ON TABLE core.outbox TO fn_core_tenancy;
+
+--
+-- Name: COLUMN outbox.actor_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(actor_id) ON TABLE core.outbox TO app_api;
+GRANT INSERT(actor_id) ON TABLE core.outbox TO app_api_hq;
+GRANT INSERT(actor_id) ON TABLE core.outbox TO app_worker;
+GRANT INSERT(actor_id) ON TABLE core.outbox TO fn_core_tenancy;
+
+--
+-- Name: COLUMN outbox.event_type; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(event_type) ON TABLE core.outbox TO app_api;
+GRANT INSERT(event_type) ON TABLE core.outbox TO app_api_hq;
+GRANT INSERT(event_type) ON TABLE core.outbox TO app_worker;
+GRANT INSERT(event_type) ON TABLE core.outbox TO fn_core_tenancy;
+
+--
+-- Name: COLUMN outbox.schema_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(schema_version) ON TABLE core.outbox TO app_api;
+GRANT INSERT(schema_version) ON TABLE core.outbox TO app_api_hq;
+GRANT INSERT(schema_version) ON TABLE core.outbox TO app_worker;
+GRANT INSERT(schema_version) ON TABLE core.outbox TO fn_core_tenancy;
+
+--
+-- Name: COLUMN outbox.aggregate_type; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(aggregate_type) ON TABLE core.outbox TO app_api;
+GRANT INSERT(aggregate_type) ON TABLE core.outbox TO app_api_hq;
+GRANT INSERT(aggregate_type) ON TABLE core.outbox TO app_worker;
+GRANT INSERT(aggregate_type) ON TABLE core.outbox TO fn_core_tenancy;
+
+--
+-- Name: COLUMN outbox.aggregate_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(aggregate_id) ON TABLE core.outbox TO app_api;
+GRANT INSERT(aggregate_id) ON TABLE core.outbox TO app_api_hq;
+GRANT INSERT(aggregate_id) ON TABLE core.outbox TO app_worker;
+GRANT INSERT(aggregate_id) ON TABLE core.outbox TO fn_core_tenancy;
+
+--
+-- Name: COLUMN outbox.payload; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(payload) ON TABLE core.outbox TO app_api;
+GRANT INSERT(payload) ON TABLE core.outbox TO app_api_hq;
+GRANT INSERT(payload) ON TABLE core.outbox TO app_worker;
+GRANT INSERT(payload) ON TABLE core.outbox TO fn_core_tenancy;
+
+--
+-- Name: COLUMN outbox.correlation_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(correlation_id) ON TABLE core.outbox TO app_api;
+GRANT INSERT(correlation_id) ON TABLE core.outbox TO app_api_hq;
+GRANT INSERT(correlation_id) ON TABLE core.outbox TO app_worker;
+GRANT INSERT(correlation_id) ON TABLE core.outbox TO fn_core_tenancy;
+
+--
+-- Name: TABLE outbox_relay_state; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT,UPDATE ON TABLE core.outbox_relay_state TO app_outbox_relay;
 
 --
 -- Name: TABLE permissions; Type: ACL; Schema: core; Owner: app_migrator
@@ -6778,6 +7883,14 @@ GRANT SELECT ON TABLE core.service_principals TO fn_core_identity;
 GRANT SELECT,INSERT ON TABLE core.session_revocations TO fn_core_identity;
 
 --
+-- Name: TABLE status_history; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.status_history TO app_api;
+GRANT SELECT ON TABLE core.status_history TO app_api_hq;
+GRANT SELECT ON TABLE core.status_history TO app_worker;
+
+--
 -- Name: TABLE tenant_parents; Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -6847,13 +7960,14 @@ GRANT SELECT,INSERT,UPDATE ON TABLE ref.currencies TO app_refdata_sync;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_core_grants [admin], fn_core_grants [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_tenancy [admin], fn_core_tenancy [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_tenancy [admin], fn_core_tenancy [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_scoring LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_worker LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- fn_core_grants NOLOGIN NOINHERIT
+-- fn_core_idempotency NOLOGIN NOINHERIT
 -- fn_core_identity NOLOGIN NOINHERIT
 -- fn_core_memberships NOLOGIN NOINHERIT
 -- fn_core_person_links NOLOGIN NOINHERIT

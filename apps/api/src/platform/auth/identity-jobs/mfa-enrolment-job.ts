@@ -36,8 +36,8 @@ import type { IdentityJobStore } from './identity-job-store.js';
 // person uses the new link (accepted: the job fails after step 4 only if
 // Keycloak accepted the email but the response was lost).
 //
-// TODO(M0-10): the worker runs this from the `core.role_grant.approved`
-// outbox event.
+// TODO(M0-14): the worker runs this from the `core.role_grant.approved`
+// outbox event (identity jobs are wired in task 14; decision log 2026-12-19).
 
 /** The link lives one hour (decision log 2026-12-17). */
 export const ENROLMENT_LINK_LIFESPAN_SECONDS = 3_600;

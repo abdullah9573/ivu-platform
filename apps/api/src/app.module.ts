@@ -1,9 +1,11 @@
 import { Module, type DynamicModule } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
 import { HealthModule } from './modules/health/index.js';
 import {
   AuthModule,
   DatabaseIdentityStore,
   DatabaseModule,
+  IdempotencyInterceptor,
   PlatformModule,
   apiDatabaseSettings,
   createDatabaseClients,
@@ -29,6 +31,8 @@ export class AppModule {
         AuthModule.forRoot(config, { identityStore: new DatabaseIdentityStore(database.writer) }),
         HealthModule,
       ],
+      // Idempotency keys on routes marked @Idempotent() (SRS §19, D13).
+      providers: [{ provide: APP_INTERCEPTOR, useClass: IdempotencyInterceptor }],
     };
   }
 }

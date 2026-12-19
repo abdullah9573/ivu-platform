@@ -12,6 +12,7 @@ import {
   startPostgres,
 } from './postgres-container.js';
 import { MANAGED_SCHEMAS } from '../schemas.js';
+import { startValkey } from '../../jobs/testing/valkey-container.js';
 import { FIXTURE_DATABASES, SCRATCH_DATABASES, type DatabaseTestInfo } from './test-database.js';
 
 // Vitest global setup for the integration tests (vitest.integration.config.ts).
@@ -19,7 +20,8 @@ import { FIXTURE_DATABASES, SCRATCH_DATABASES, type DatabaseTestInfo } from './t
 // database as app_migrator (D20: "migrations run up on a fresh database"),
 // gives the login roles throwaway passwords, takes the schema dump for the
 // snapshot test, and creates scratch databases (copies of the migrated
-// database, plus one empty) for tests that need their own fixtures.
+// database, plus one empty) for tests that need their own fixtures. It also
+// starts one Valkey container for the BullMQ tests.
 
 /** Normalizes `pg_dump --schema-only` output so it is stable between runs. */
 export function normalizeSchemaDump(dump: string): string {
@@ -70,6 +72,8 @@ SELECT r.rolname || ' ' || concat_ws(' ',
 
 export default async function setup(project: TestProject): Promise<() => Promise<void>> {
   const postgres = await startPostgres();
+  // Valkey for the BullMQ tests (task 10), started once for the whole run.
+  const valkey = await startValkey();
   const loginPassword = `test-only-${randomBytes(16).toString('hex')}`;
 
   const client = new pg.Client({
@@ -165,8 +169,10 @@ export default async function setup(project: TestProject): Promise<() => Promise
     migrationCount: (await loadMigrations(MIGRATIONS_DIR)).length,
   };
   project.provide('database', info);
+  project.provide('valkey', valkey.worker);
 
   return async () => {
+    await valkey.container.stop();
     await postgres.container.stop();
   };
 }
