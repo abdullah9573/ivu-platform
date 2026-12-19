@@ -521,7 +521,7 @@
         "use.refresh.tokens": "true",
         "client_credentials.use_refresh_token": "false"
       },
-      "defaultClientScopes": ["basic", "acr", "ivu-applicant-registration"],
+      "defaultClientScopes": ["basic", "acr", "email", "ivu-applicant-registration"],
       "optionalClientScopes": [],
       "protocolMappers": [
         {
