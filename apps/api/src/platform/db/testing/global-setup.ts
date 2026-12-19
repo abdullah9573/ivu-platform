@@ -59,7 +59,8 @@ SELECT r.rolname || ' ' || concat_ws(' ',
             SELECT string_agg(g.rolname || ' [' || concat_ws(',',
                      CASE WHEN m.admin_option THEN 'admin' END,
                      CASE WHEN m.inherit_option THEN 'inherit' END,
-                     CASE WHEN m.set_option THEN 'set' END) || ']', ', ' ORDER BY g.rolname)
+                     CASE WHEN m.set_option THEN 'set' END) || ']', ', '
+                     ORDER BY g.rolname, m.admin_option DESC, m.inherit_option, m.set_option)
               FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
              WHERE m.member = r.oid), '')
   FROM pg_roles r

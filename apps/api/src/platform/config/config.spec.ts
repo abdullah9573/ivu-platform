@@ -1,9 +1,12 @@
 import {
+  apiDatabaseSettings,
   ConfigError,
   configSchema,
   exitOnConfigError,
   parseConfig,
+  parseIdentityJobConfig,
   parseMigratorConfig,
+  removeIdentityJobSecret,
   removeMigratorSecret,
 } from './config.js';
 
@@ -37,6 +40,10 @@ describe('parseConfig', () => {
       AUTH_CLOCK_TOLERANCE_SECONDS: 10,
       AUTH_MAX_TOKEN_AGE_SECONDS: 300,
       AUTH_STEP_UP_MAX_AGE_SECONDS: 300,
+      DATABASE_HOST: '127.0.0.1',
+      DATABASE_PORT: 5432,
+      DATABASE_NAME: 'ivu',
+      DATABASE_POOL_MAX: 10,
     });
   });
 
@@ -324,5 +331,77 @@ describe('removeMigratorSecret (D17, review S6)', () => {
 
     expect(env).toEqual({ NODE_ENV: 'production' });
     expect(warnings).toEqual([]);
+  });
+});
+
+describe('API database settings (D17, D21; task 12)', () => {
+  it('logs in as app_api only, with TLS off locally by default', () => {
+    const settings = apiDatabaseSettings(
+      parseConfig({ ...validEnv, DATABASE_API_PASSWORD: 'test-only-not-a-secret' }),
+    );
+
+    expect(settings).toEqual({
+      host: '127.0.0.1',
+      port: 5432,
+      database: 'ivu',
+      user: 'app_api',
+      password: 'test-only-not-a-secret',
+      ssl: false,
+      max: 10,
+    });
+  });
+
+  it('uses verified TLS in production by default and refuses TLS off there', () => {
+    const production = { NODE_ENV: 'production', ...HTTPS_AUTH, DATABASE_API_PASSWORD: 'x' };
+
+    expect(apiDatabaseSettings(parseConfig(production)).ssl).toEqual({ rejectUnauthorized: true });
+    expect(
+      captureError(() => parseConfig({ ...production, DATABASE_SSL: 'off' })).variables,
+    ).toEqual(['DATABASE_SSL']);
+  });
+
+  it('stops startup without the password: the sign-in guard needs the database', () => {
+    const error = captureError(() => apiDatabaseSettings(parseConfig(validEnv)));
+
+    expect(error.variables).toEqual(['DATABASE_API_PASSWORD']);
+  });
+});
+
+describe('identity job settings (decision log 2026-12-17)', () => {
+  const secret = 'test-only-identity-admin-secret';
+
+  it('reads the Keycloak admin client secret for the jobs only', () => {
+    const config = parseIdentityJobConfig({
+      NODE_ENV: 'test',
+      IDENTITY_JOBS_KEYCLOAK_ADMIN_SECRET: secret,
+    });
+
+    expect(config.IDENTITY_JOBS_KEYCLOAK_ADMIN_CLIENT_ID).toBe('ivu-api-identity-admin');
+    expect(Object.keys(configSchema.shape)).not.toContain('IDENTITY_JOBS_KEYCLOAK_ADMIN_SECRET');
+  });
+
+  it('stops when the secret is missing, without printing values', () => {
+    const error = captureError(() => parseIdentityJobConfig({ NODE_ENV: 'test' }));
+
+    expect(error.variables).toEqual(['IDENTITY_JOBS_KEYCLOAK_ADMIN_SECRET']);
+  });
+
+  it('removes the secret from the API environment, and refuses it in production', () => {
+    const env: Record<string, string | undefined> = {
+      NODE_ENV: 'development',
+      IDENTITY_JOBS_KEYCLOAK_ADMIN_SECRET: secret,
+    };
+    const warnings: string[] = [];
+    removeIdentityJobSecret(env, (text) => warnings.push(text));
+
+    expect(env).not.toHaveProperty('IDENTITY_JOBS_KEYCLOAK_ADMIN_SECRET');
+    expect(warnings.join('')).not.toContain(secret);
+    const error = captureError(() =>
+      removeIdentityJobSecret(
+        { NODE_ENV: 'production', IDENTITY_JOBS_KEYCLOAK_ADMIN_SECRET: secret },
+        () => undefined,
+      ),
+    );
+    expect(error.message).not.toContain(secret);
   });
 });

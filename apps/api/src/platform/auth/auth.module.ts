@@ -7,7 +7,7 @@ import { ACCESS_TOKEN_VERIFIER, AUTH_POLICY, AuthGuard, type AuthPolicy } from '
 import { IDENTITY_STORE, type IdentityStore } from './identity-store.js';
 
 export interface AuthModuleOptions {
-  /** Account, session and service lookups (task 12 provides the real one). */
+  /** Account, session and service lookups (the API uses DatabaseIdentityStore). */
   readonly identityStore: IdentityStore;
   /** Signing keys; defaults to the realm key set at AUTH_JWKS_URI. */
   readonly keySet?: JWTVerifyGetKey;

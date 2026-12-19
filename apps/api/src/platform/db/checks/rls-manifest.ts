@@ -9,7 +9,8 @@
 // and student, Pn person-keyed.
 //
 // Task 8 adds the first entries (`ref.*` and the tenant tree), task 9 the
-// `audit` tables. Every later table adds its own entry in the same pull
+// `audit` tables, task 12 persons, accounts, memberships, grants and the
+// role catalog. Every later table adds its own entry in the same pull
 // request as its migration.
 
 export const TABLE_KINDS = ['R', 'G', 'Gr', 'Gx', 'C', 'T', 'S', 'H', 'M', 'Pn'] as const;
@@ -74,6 +75,21 @@ export interface ManifestTable {
 
 /** The NOLOGIN owner of core.create_tenant() and core.reparent_tenant(). */
 const TENANCY_OWNER = 'fn_core_tenancy';
+/** Owner of the person, invitation and membership write functions (task 12). */
+const MEMBERSHIPS_OWNER = 'fn_core_memberships';
+/** Owner of core.apply_person_link(), the only writer of person links (task 12). */
+const PERSON_LINKS_OWNER = 'fn_core_person_links';
+/** Owner of the role-grant functions and the role-grant guard (task 12). */
+const GRANTS_OWNER = 'fn_core_grants';
+/** Owner of the account, session and service lookups and offboarding (task 12). */
+const IDENTITY_OWNER = 'fn_core_identity';
+/** Every function owner of the identity write paths (task 12). */
+const IDENTITY_FUNCTION_OWNERS = [
+  MEMBERSHIPS_OWNER,
+  PERSON_LINKS_OWNER,
+  GRANTS_OWNER,
+  IDENTITY_OWNER,
+] as const;
 
 /**
  * Columns of audit.events that writers may insert (column grants, data model
@@ -117,12 +133,252 @@ export const AUDIT_EVENT_WRITER_COLUMNS: readonly string[] = [
 export const AUDIT_EVENT_WRITERS: readonly string[] = ['app_api', 'app_api_hq', 'app_worker'];
 
 const auditWriterColumnGrants = Object.fromEntries(
-  // fn_core_tenancy writes the tenant-tree events (D3 rule 5, task 9).
-  [...AUDIT_EVENT_WRITERS, 'fn_core_tenancy'].map((role) => [
+  // fn_core_tenancy writes the tenant-tree events (D3 rule 5, task 9); the
+  // identity function owners write their own events (task 12).
+  [...AUDIT_EVENT_WRITERS, 'fn_core_tenancy', ...IDENTITY_FUNCTION_OWNERS].map((role) => [
     role,
     Object.fromEntries(AUDIT_EVENT_WRITER_COLUMNS.map((column) => [column, ['INSERT'] as const])),
   ]),
 );
+
+const REFERENCE_READERS = {
+  app_api: ['SELECT'],
+  app_api_hq: ['SELECT'],
+  app_worker: ['SELECT'],
+} as const;
+
+/** Membership columns the other identity owners read (task 12). */
+const MEMBERSHIP_READ_COLUMNS = Object.fromEntries(
+  [
+    'tenant_id',
+    'id',
+    'person_id',
+    'kind',
+    'origin',
+    'invitation_id',
+    'status',
+    'valid_from',
+    'valid_to',
+  ].map((column) => [column, ['SELECT'] as const]),
+);
+
+function columns(
+  privilege: TablePrivilege,
+  names: readonly string[],
+): Readonly<Record<string, readonly TablePrivilege[]>> {
+  return Object.fromEntries(names.map((name) => [name, [privilege]]));
+}
+
+/**
+ * Persons, accounts, memberships, grants and the role catalog (Milestone 0
+ * task 12; database design D2, D3, D14, D16). App roles read; only the
+ * fn_core_* owners write, and the catalog (kind R) only app_refdata_sync.
+ */
+const IDENTITY_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'core.persons',
+    kind: 'Pn',
+    scopeColumns: ['id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [MEMBERSHIPS_OWNER]: ['INSERT'] },
+  },
+  {
+    table: 'core.person_pii',
+    kind: 'Pn',
+    scopeColumns: ['person_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [MEMBERSHIPS_OWNER]: ['INSERT'] },
+    // core.accept_invitation() compares only the verified email blind index (V-N1).
+    columnGrants: {
+      [MEMBERSHIPS_OWNER]: columns('SELECT', [
+        'person_id',
+        'email_hmac',
+        'email_verified_at',
+        'hmac_key_version',
+      ]),
+    },
+  },
+  {
+    table: 'core.accounts',
+    kind: 'Pn',
+    scopeColumns: ['person_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [MEMBERSHIPS_OWNER]: ['INSERT'],
+      [IDENTITY_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      [IDENTITY_OWNER]: columns('UPDATE', [
+        'status',
+        'tokens_revoked_before',
+        'row_version',
+        'updated_at',
+      ]),
+    },
+  },
+  {
+    table: 'core.person_tenant_links',
+    kind: 'Pn',
+    scopeColumns: ['tenant_id', 'person_id'],
+    scopeDefining: { functionOwner: PERSON_LINKS_OWNER },
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [PERSON_LINKS_OWNER]: ['SELECT', 'INSERT'],
+      [IDENTITY_OWNER]: ['SELECT'],
+    },
+    // A link is only ever closed.
+    columnGrants: { [PERSON_LINKS_OWNER]: { valid_to: ['UPDATE'] } },
+  },
+  {
+    table: 'core.session_revocations',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
+  },
+  {
+    table: 'core.service_principals',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [IDENTITY_OWNER]: ['SELECT'] },
+  },
+  // The role catalog (kind R, D16, D23): synced by app_refdata_sync.
+  {
+    table: 'core.roles',
+    kind: 'R',
+    scopeColumns: [],
+    grants: {
+      ...REFERENCE_READERS,
+      app_refdata_sync: ['SELECT', 'INSERT', 'UPDATE'],
+      [GRANTS_OWNER]: ['SELECT'],
+      [IDENTITY_OWNER]: ['SELECT'],
+      [MEMBERSHIPS_OWNER]: ['SELECT'],
+    },
+  },
+  {
+    table: 'core.permissions',
+    kind: 'R',
+    scopeColumns: [],
+    grants: { ...REFERENCE_READERS, app_refdata_sync: ['SELECT', 'INSERT', 'UPDATE'] },
+  },
+  {
+    table: 'core.role_permissions',
+    kind: 'R',
+    scopeColumns: [],
+    grants: {
+      ...REFERENCE_READERS,
+      app_refdata_sync: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
+      // core.has_permission() runs as these owners (review S1).
+      [MEMBERSHIPS_OWNER]: ['SELECT'],
+      [IDENTITY_OWNER]: ['SELECT'],
+    },
+  },
+  {
+    table: 'core.role_grantability',
+    kind: 'R',
+    scopeColumns: [],
+    grants: {
+      ...REFERENCE_READERS,
+      app_refdata_sync: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
+      [GRANTS_OWNER]: ['SELECT'],
+    },
+  },
+  {
+    table: 'core.role_removability',
+    kind: 'R',
+    scopeColumns: [],
+    grants: {
+      ...REFERENCE_READERS,
+      app_refdata_sync: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
+      // Target protection and revocation run as these owners (R3-3).
+      [GRANTS_OWNER]: ['SELECT'],
+      [MEMBERSHIPS_OWNER]: ['SELECT'],
+      [IDENTITY_OWNER]: ['SELECT'],
+    },
+  },
+  {
+    table: 'core.role_conflicts',
+    kind: 'R',
+    scopeColumns: [],
+    grants: {
+      ...REFERENCE_READERS,
+      app_refdata_sync: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
+      [GRANTS_OWNER]: ['SELECT'],
+    },
+  },
+  // Staff memberships, invitations and grants (kind T): written only by
+  // the function owners; app roles update only a membership's title.
+  {
+    table: 'core.invitations',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [MEMBERSHIPS_OWNER]: ['SELECT', 'INSERT'],
+    },
+    columnGrants: {
+      [MEMBERSHIPS_OWNER]: columns('UPDATE', [
+        'status',
+        'accepted_at',
+        'accepted_person_id',
+        'row_version',
+        'updated_at',
+      ]),
+      [PERSON_LINKS_OWNER]: columns('SELECT', ['tenant_id', 'id', 'accepted_person_id']),
+    },
+  },
+  {
+    table: 'core.memberships',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [MEMBERSHIPS_OWNER]: ['SELECT', 'INSERT'],
+    },
+    columnGrants: {
+      app_api: columns('UPDATE', ['title', 'row_version', 'updated_at']),
+      app_api_hq: columns('UPDATE', ['title', 'row_version', 'updated_at']),
+      [MEMBERSHIPS_OWNER]: columns('UPDATE', [
+        'status',
+        'valid_to',
+        'ended_reason',
+        'row_version',
+        'updated_at',
+      ]),
+      [PERSON_LINKS_OWNER]: MEMBERSHIP_READ_COLUMNS,
+      // The role-grant guard locks the row FOR KEY SHARE (R3-8); its
+      // policy's WITH CHECK (false) keeps it from ever changing it.
+      [GRANTS_OWNER]: { ...MEMBERSHIP_READ_COLUMNS, row_version: ['UPDATE'] },
+      [IDENTITY_OWNER]: MEMBERSHIP_READ_COLUMNS,
+    },
+  },
+  {
+    table: 'core.role_grants',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [GRANTS_OWNER]: ['SELECT', 'INSERT'],
+      [IDENTITY_OWNER]: ['SELECT'],
+      [MEMBERSHIPS_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      [GRANTS_OWNER]: columns('UPDATE', [
+        'status',
+        'approved_by',
+        'approved_at',
+        'second_approver_id',
+        'revoked_at',
+        'revoked_by',
+        'revoke_reason',
+        'row_version',
+        'updated_at',
+      ]),
+    },
+  },
+];
 
 export const RLS_MANIFEST: readonly ManifestTable[] = [
   // Global reference data (D2 kind R): app roles read, app_refdata_sync writes.
@@ -161,6 +417,8 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
       app_api_hq: ['SELECT'],
       [TENANCY_OWNER]: ['SELECT', 'INSERT'],
     },
+    // The role-grant functions check the tenant type (task 12).
+    columnGrants: { [GRANTS_OWNER]: { id: ['SELECT'], type: ['SELECT'] } },
   },
   {
     table: 'core.tenant_parents',
@@ -184,8 +442,13 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
       app_api: ['SELECT'],
       app_api_hq: ['SELECT'],
       [TENANCY_OWNER]: ['SELECT', 'INSERT', 'DELETE'],
+      // Grantability, permissions and separation of duties follow the tree (D16).
+      [GRANTS_OWNER]: ['SELECT'],
+      [MEMBERSHIPS_OWNER]: ['SELECT'],
+      [IDENTITY_OWNER]: ['SELECT'],
     },
   },
+  ...IDENTITY_TABLES,
   // Audit log (database design D12; data model 2.17). One stream per tenant.
   {
     table: 'audit.events',
@@ -269,11 +532,11 @@ const ALL_LOGIN_ROLES = [
  * appears (checked separately); the owner is implied.
  */
 export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
-  'app.uuidv7()': [...ALL_LOGIN_ROLES, TENANCY_OWNER],
-  'app.tenant_ids()': [...ALL_LOGIN_ROLES, TENANCY_OWNER],
-  'app.person_id()': [...ALL_LOGIN_ROLES, TENANCY_OWNER],
-  'app.scope_all()': [...ALL_LOGIN_ROLES, TENANCY_OWNER],
-  'app.hq_tenant_id()': [...ALL_LOGIN_ROLES, TENANCY_OWNER],
+  'app.uuidv7()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
+  'app.tenant_ids()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
+  'app.person_id()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
+  'app.scope_all()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
+  'app.hq_tenant_id()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
   // A trigger function: triggers run it without an EXECUTE check.
   'app.refuse_tenant_key_change()': [],
   'core.tenant_parent_type_allowed(text, text)': [TENANCY_OWNER],
@@ -287,4 +550,39 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'audit.maintain_partitions()': [],
   // Tenant-tree audit events (task 9): a trigger function.
   'core.audit_tenant_tree_change()': [],
+  // Identity (task 12). Helpers run with the calling owner's rights.
+  'core.write_identity_audit(uuid, text, text, text, uuid, uuid, text, text)': [
+    ...IDENTITY_FUNCTION_OWNERS,
+  ],
+  'core.authentication_level_for(uuid)': [GRANTS_OWNER, IDENTITY_OWNER],
+  'core.can_grant_role(uuid, uuid, uuid)': [GRANTS_OWNER],
+  'core.can_remove_role(uuid, uuid, uuid)': [GRANTS_OWNER, MEMBERSHIPS_OWNER, IDENTITY_OWNER],
+  'core.holds_unremovable_role(uuid, uuid)': [MEMBERSHIPS_OWNER, IDENTITY_OWNER],
+  'core.has_permission(uuid, uuid, text)': [MEMBERSHIPS_OWNER, IDENTITY_OWNER],
+  // A trigger function: the role-grant guard.
+  'core.role_grants_guard()': [],
+  'core.apply_person_link(uuid, uuid, text, uuid, uuid, timestamp with time zone, timestamp with time zone)':
+    [MEMBERSHIPS_OWNER, 'app_worker'],
+  'core.register_person(text, text, bytea, integer, uuid, bytea, bytea, bytea, bytea, integer)': [
+    'app_api',
+  ],
+  'core.accept_invitation(text)': ['app_api'],
+  'core.invite_member(uuid, text, text, bytea, integer, bytea)': ['app_api', 'app_api_hq'],
+  'core.revoke_invitation(uuid, uuid)': ['app_api', 'app_api_hq'],
+  'core.create_staff_person(uuid, text, text, bytea, integer, uuid, bytea, bytea, bytea, bytea, bytea, bytea, integer, timestamp with time zone)':
+    ['app_api', 'app_api_hq'],
+  'core.end_membership(uuid, uuid, text)': ['app_api', 'app_api_hq', IDENTITY_OWNER],
+  'core.request_role_grant(uuid, uuid, text, text, uuid, text, text, text, timestamp with time zone, timestamp with time zone)':
+    ['app_api', 'app_api_hq'],
+  'core.approve_role_grant(uuid, uuid)': ['app_api', 'app_api_hq'],
+  'core.reject_role_grant(uuid, uuid)': ['app_api', 'app_api_hq'],
+  'core.revoke_role_grant(uuid, uuid, text)': ['app_api', 'app_api_hq'],
+  'core.find_account(text, text)': ['app_api', 'app_api_hq'],
+  'core.is_session_revoked(text, text, text, timestamp with time zone)': ['app_api', 'app_api_hq'],
+  'core.find_service_principal(text, text)': ['app_api', 'app_api_hq'],
+  'core.record_idp_logout(text, text, text, timestamp with time zone)': ['app_api'],
+  'core.revoke_account_tokens(uuid)': ['app_api'],
+  'core.offboard_person(uuid, text)': ['app_worker'],
+  'core.grant_job_target(uuid, uuid)': ['app_worker'],
+  'core.revoke_grantee_tokens(uuid, uuid)': ['app_worker'],
 };

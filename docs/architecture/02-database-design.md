@@ -169,7 +169,7 @@ GRANT SELECT, INSERT, UPDATE ON admissions.leads TO app_api, app_api_hq;   -- no
 - **When `scope_all` may be set.** The data layer sets `app.scope_all = 'on'` (and so uses the `app_api_hq` pool) only when **all** of these hold, and writes an audit event each time:
   1. the route's permission is marked `requires_global_scope` in code (most routes are not);
   2. the caller holds an active, approved grant on the **HQ tenant** with **no object scope** (`scope_object_id IS NULL`), on a role with `inherits_down = true` **and** `allows_global_scope = true` (a new flag on `core.roles`, false by default);
-  3. the grant is not `kind = 'break_glass'` and the role is not `platform_admin`. Break-glass access is always a narrow `uuid[]` scope on `app_api`, never all tenants.
+  3. the grant is not `kind = 'break_glass'` and the role is not `platform_admin`. Break-glass access is always a narrow `uuid[]` scope on `app_api`, never all tenants: a break-glass grant covers only its own tenant, is never on an HQ role that inherits down, and lasts at most 24 hours; HQ emergency access to a franchise is a break-glass grant of a franchise-level role on a temporary membership in that franchise (decision log 2026-12-19, flagged for owner review).
 
   Every other caller, including HQ staff with object-scoped roles, runs on `app_api` with an explicit array.
 - **Application queries also filter explicitly** (`WHERE tenant_id = $1` or `= ANY($1)`) through one Drizzle helper. Supabase measured this separately; it lets the planner use the index even if the policy is not pushed down.

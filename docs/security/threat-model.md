@@ -397,7 +397,7 @@ Threats not in the top 10 (IDN-6 to IDN-8, IDN-11, API-3, API-4, API-7, API-8, F
 
 | # | Question | Decision |
 |---|---|---|
-| Q-1 | Phishing-resistant MFA for HQ privileged roles? | **Yes:** passkeys or security keys for `registrar`, `academic_board`, `privacy_officer`, `security_auditor`, `platform_admin` and break-glass approvers; one-time codes allowed for franchise staff at the start. |
+| Q-1 | Phishing-resistant MFA for HQ privileged roles? | **Yes:** passkeys or security keys for `registrar`, `hq_staff_admin` (added 2026-12-19), `academic_board`, `privacy_officer`, `security_auditor`, `platform_admin` and break-glass approvers; one-time codes allowed for franchise staff at the start. |
 | Q-2 | Is up to 60 s acceptable for grant revocation, given "immediately" in OPS-05? | **Yes for grant changes.** Offboarding disables the account and ends Keycloak sessions at once; `accounts.status` is read on every request, not from the cache. |
 | Q-3 | Franchise identity providers in the first pilot? | **No.** When added: never link by email; issuer bound to its tenant (IDN-11). |
 | Q-4 | Add `exam_content` to `core.files.classification`? | **Yes**, when the assessment module adds item uploads. |

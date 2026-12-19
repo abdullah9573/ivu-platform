@@ -187,6 +187,7 @@ export class AuthGuard implements CanActivate {
     return {
       kind: 'person',
       accountId: account.accountId,
+      personId: account.personId,
       issuer: token.issuer,
       subject: token.subject,
       sessionId,

@@ -7,9 +7,9 @@ import { HQ_TENANT_ID } from '../hq-tenant.js';
 // app_api_hq pool; the database adds its own wall (app.scope_all() is false
 // in any session that is not app_api_hq).
 //
-// The grants come from core.role_grants and the role catalog (task 12); the
-// route flag from the permission registry (task 13): platform/authz loads
-// both itself and is the only production caller (an ESLint rule keeps every
+// The grants come from core.role_grants and the role catalog, loaded by
+// platform/authz loadCallerAccess() (task 12); the route flag from the
+// permission registry (task 13): platform/authz loads both itself and is the only production caller (an ESLint rule keeps every
 // other module from importing this file's functions). The audit event that
 // D3 asks for each time is written by the caller once audit exists (task 9).
 //

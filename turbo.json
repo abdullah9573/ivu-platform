@@ -47,7 +47,13 @@
         "AUTH_ALGORITHMS",
         "AUTH_CLOCK_TOLERANCE_SECONDS",
         "AUTH_MAX_TOKEN_AGE_SECONDS",
-        "AUTH_STEP_UP_MAX_AGE_SECONDS"
+        "AUTH_STEP_UP_MAX_AGE_SECONDS",
+        "DATABASE_HOST",
+        "DATABASE_PORT",
+        "DATABASE_NAME",
+        "DATABASE_SSL",
+        "DATABASE_API_PASSWORD",
+        "DATABASE_POOL_MAX"
       ]
     }
   }

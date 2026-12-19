@@ -287,7 +287,7 @@ Signed webhook → verify signature → **idempotency key = provider event ID** 
 ## 7. Security, tenancy and compliance design
 
 - **Defense in depth for tenants:** policy check (OpenFGA) **plus** PostgreSQL RLS **plus** tenant-prefixed S3 keys **plus** tenant-tagged cache keys, queues and logs. Automated **cross-tenant negative tests** run in CI for every new endpoint (TEN-02 acceptance).
-- **HQ break-glass access:** time-limited, purpose-bound grants stored as OpenFGA tuples with expiry. They raise an alert and an independent review (TEN-05).
+- **HQ break-glass access:** time-limited (at most 24 hours), purpose-bound grants with two approvers, stored as OpenFGA tuples with expiry. A break-glass grant covers only its own tenant and is never on an inheriting HQ role: HQ emergency access to a franchise is a break-glass grant of a franchise-level role on a temporary membership in that franchise (decision log 2026-12-19, flagged for owner review). They raise an alert and an independent review (TEN-05).
 - **Audit log:** append-only table. Each row includes a hash of the previous row (hash chain) and is exported continuously to S3 with **Object Lock** (cannot be changed or deleted). Any break in the chain raises an alert (SEC-07).
 - **Encryption:** TLS 1.3 at the edge; KMS-encrypted database, S3 and backups. **Separate KMS keys** for sensitive data classes (biometric, counseling, safeguarding) per §16.
 - **Secrets:** AWS Secrets Manager; short-lived IAM roles for services; no long-lived keys.

@@ -416,6 +416,236 @@ $$;
 ALTER FUNCTION audit.refuse_change() OWNER TO app_migrator;
 
 --
+-- Name: accept_invitation(text); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
+--
+
+CREATE FUNCTION core.accept_invitation(p_token text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+  v_me uuid := app.person_id();
+  v_tenant uuid;
+  v_invitation uuid;
+  v_kind text;
+  v_title text;
+  v_email_hmac bytea;
+  v_key_version integer;
+  v_inviter uuid;
+  v_membership uuid := app.uuidv7();
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.sign_in_required: sign in first' USING ERRCODE = '42501';
+  END IF;
+  -- `<tenant uuid>.<43 base64url characters>` (32 random bytes).
+  IF p_token IS NULL OR p_token !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[A-Za-z0-9_-]{43}$' THEN
+    RAISE EXCEPTION 'core.invitation_invalid: invalid or expired invitation' USING ERRCODE = '42501';
+  END IF;
+  v_tenant := pg_catalog.split_part(p_token, '.', 1)::uuid;
+  SELECT i.id, i.kind, i.title, i.email_hmac, i.email_hmac_key_version, i.invited_by
+    INTO v_invitation, v_kind, v_title, v_email_hmac, v_key_version, v_inviter
+    FROM core.invitations i
+   WHERE i.tenant_id = v_tenant
+     AND i.token_sha256 = pg_catalog.sha256(pg_catalog.convert_to(p_token, 'UTF8'))
+     AND i.status = 'pending'
+     AND i.expires_at > pg_catalog.now()
+     FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'core.invitation_invalid: invalid or expired invitation' USING ERRCODE = '42501';
+  END IF;
+  -- An invitation lives no longer than its inviter's permission (review
+  -- round 2, P2-2): the inviter must still hold `core.membership.manage`
+  -- on the tenant, and on the HQ tenant for an owner.
+  IF NOT core.has_permission(v_inviter, v_tenant, 'core.membership.manage')
+     OR (v_kind = 'owner'
+         AND NOT core.has_permission(v_inviter, app.hq_tenant_id(), 'core.membership.manage')) THEN
+    RAISE EXCEPTION 'core.invitation_invalid: invalid or expired invitation' USING ERRCODE = '42501';
+  END IF;
+  -- The invitation was sent to an email address; the signed-in person must
+  -- own it, proven by the identity provider.
+  PERFORM 1 FROM core.person_pii p
+   WHERE p.person_id = v_me AND p.email_hmac = v_email_hmac
+     AND p.hmac_key_version = v_key_version AND p.email_verified_at IS NOT NULL;
+  IF NOT FOUND THEN
+    PERFORM core.write_identity_audit(v_tenant, 'admin', 'core.invitation.refused',
+                                      'core.invitation', v_invitation, v_me, 'other_person',
+                                      'denied');
+    RETURN NULL;
+  END IF;
+  UPDATE core.invitations i
+     SET status = 'accepted', accepted_at = pg_catalog.now(), accepted_person_id = v_me,
+         row_version = i.row_version + 1, updated_at = pg_catalog.now()
+   WHERE i.tenant_id = v_tenant AND i.id = v_invitation;
+  INSERT INTO core.memberships (tenant_id, id, person_id, kind, title, origin, invitation_id,
+                                valid_from, status)
+  VALUES (v_tenant, v_membership, v_me, v_kind, v_title, 'invitation', v_invitation,
+          pg_catalog.now(), 'active');
+  PERFORM core.apply_person_link(v_tenant, v_me, 'staff', v_membership, NULL, NULL, NULL);
+  PERFORM core.write_identity_audit(v_tenant, 'admin', 'core.membership.created',
+                                    'core.membership', v_membership, v_me, 'invitation');
+  RETURN v_membership;
+END
+$_$;
+
+ALTER FUNCTION core.accept_invitation(p_token text) OWNER TO fn_core_memberships;
+
+--
+-- Name: FUNCTION accept_invitation(p_token text); Type: COMMENT; Schema: core; Owner: fn_core_memberships
+--
+
+COMMENT ON FUNCTION core.accept_invitation(p_token text) IS 'Creates a staff membership from an invitation, only in the invitee''s own verified session (V-N1, IDN-12).';
+
+--
+-- Name: apply_person_link(uuid, uuid, text, uuid, uuid, timestamp with time zone, timestamp with time zone); Type: FUNCTION; Schema: core; Owner: fn_core_person_links
+--
+
+CREATE FUNCTION core.apply_person_link(p_tenant_id uuid, p_person_id uuid, p_reason text, p_source_ref_id uuid, p_source_event_id uuid, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_person uuid;
+  v_origin text;
+  v_invitation uuid;
+  v_status text;
+  v_from timestamptz;
+  v_to timestamptz;
+  v_accepted uuid;
+BEGIN
+  IF p_reason IN ('student', 'applicant', 'guardian') THEN
+    RAISE EXCEPTION 'core.link_source_unavailable: no source module for this link reason yet'
+      USING ERRCODE = '42501';
+  ELSIF p_reason IS DISTINCT FROM 'staff' THEN
+    RAISE EXCEPTION 'core.link_reason_invalid: unknown link reason' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT m.person_id, m.origin, m.invitation_id, m.status, m.valid_from, m.valid_to
+    INTO v_person, v_origin, v_invitation, v_status, v_from, v_to
+    FROM core.memberships m
+   WHERE m.tenant_id = p_tenant_id AND m.id = p_source_ref_id;
+  IF NOT FOUND OR v_person IS DISTINCT FROM p_person_id THEN
+    RAISE EXCEPTION 'core.link_source_invalid: no valid source for this link' USING ERRCODE = '42501';
+  END IF;
+  IF v_origin = 'invitation' THEN
+    SELECT i.accepted_person_id INTO v_accepted
+      FROM core.invitations i
+     WHERE i.tenant_id = p_tenant_id AND i.id = v_invitation;
+    IF v_accepted IS DISTINCT FROM p_person_id THEN
+      RAISE EXCEPTION 'core.link_source_invalid: no valid source for this link' USING ERRCODE = '42501';
+    END IF;
+  ELSIF v_origin IS DISTINCT FROM 'new_person' THEN
+    RAISE EXCEPTION 'core.link_source_invalid: no valid source for this link' USING ERRCODE = '42501';
+  END IF;
+
+  IF v_status = 'ended' THEN
+    UPDATE core.person_tenant_links l
+       SET valid_to = v_to
+     WHERE l.tenant_id = p_tenant_id AND l.person_id = p_person_id AND l.reason = 'staff'
+       AND l.source_ref_id = p_source_ref_id
+       AND (l.valid_to IS NULL OR l.valid_to > v_to);
+    IF FOUND THEN
+      PERFORM core.write_identity_audit(p_tenant_id, 'authorization', 'core.person_link.closed',
+                                        'core.membership', p_source_ref_id, p_person_id, 'staff');
+    END IF;
+  ELSE
+    PERFORM 1 FROM core.person_tenant_links l
+     WHERE l.tenant_id = p_tenant_id AND l.person_id = p_person_id AND l.reason = 'staff'
+       AND l.source_ref_id = p_source_ref_id;
+    IF NOT FOUND THEN
+      INSERT INTO core.person_tenant_links (tenant_id, person_id, reason, source_ref_id,
+                                            valid_from, valid_to)
+      VALUES (p_tenant_id, p_person_id, 'staff', p_source_ref_id, v_from, v_to);
+      PERFORM core.write_identity_audit(p_tenant_id, 'authorization', 'core.person_link.opened',
+                                        'core.membership', p_source_ref_id, p_person_id, 'staff');
+    END IF;
+  END IF;
+END
+$$;
+
+ALTER FUNCTION core.apply_person_link(p_tenant_id uuid, p_person_id uuid, p_reason text, p_source_ref_id uuid, p_source_event_id uuid, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone) OWNER TO fn_core_person_links;
+
+--
+-- Name: FUNCTION apply_person_link(p_tenant_id uuid, p_person_id uuid, p_reason text, p_source_ref_id uuid, p_source_event_id uuid, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone); Type: COMMENT; Schema: core; Owner: fn_core_person_links
+--
+
+COMMENT ON FUNCTION core.apply_person_link(p_tenant_id uuid, p_person_id uuid, p_reason text, p_source_ref_id uuid, p_source_event_id uuid, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone) IS 'The only writer of core.person_tenant_links (D3, D14): checks the source before writing.';
+
+--
+-- Name: approve_role_grant(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_grants
+--
+
+CREATE FUNCTION core.approve_role_grant(p_tenant_id uuid, p_grant_id uuid) RETURNS TABLE(grantee_person_id uuid, level_before text, level_after text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_role uuid;
+  v_kind text;
+  v_status text;
+  v_first_approver uuid;
+  v_person uuid;
+  v_before text;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.sign_in_required: sign in first' USING ERRCODE = '42501';
+  END IF;
+  IF p_tenant_id IS NULL OR NOT (p_tenant_id = ANY (app.tenant_ids()) OR app.scope_all()) THEN
+    RAISE EXCEPTION 'core.tenant_out_of_scope: the tenant is not in the caller''s scope'
+      USING ERRCODE = '42501';
+  END IF;
+  SELECT g.role_id, g.kind, g.status, g.approved_by, m.person_id
+    INTO v_role, v_kind, v_status, v_first_approver, v_person
+    FROM core.role_grants g
+    JOIN core.memberships m ON m.tenant_id = g.tenant_id AND m.id = g.membership_id
+   WHERE g.tenant_id = p_tenant_id AND g.id = p_grant_id
+     FOR UPDATE OF g;
+  IF NOT FOUND OR v_status <> 'requested' THEN
+    RAISE EXCEPTION 'core.grant_not_pending: no pending grant with this id' USING ERRCODE = '22023';
+  END IF;
+  IF NOT core.can_grant_role(v_me, p_tenant_id, v_role) THEN
+    RAISE EXCEPTION 'core.grant_not_allowed: the caller may not approve this role here'
+      USING ERRCODE = '42501';
+  END IF;
+  v_before := core.authentication_level_for(v_person);
+  IF v_kind = 'break_glass' AND v_first_approver IS NULL THEN
+    UPDATE core.role_grants g
+       SET approved_by = v_me, approved_at = pg_catalog.now(),
+           row_version = g.row_version + 1, updated_at = pg_catalog.now()
+     WHERE g.tenant_id = p_tenant_id AND g.id = p_grant_id;
+    PERFORM core.write_identity_audit(p_tenant_id, 'authorization', 'core.role_grant.approved',
+                                      'core.role_grant', p_grant_id, v_person, 'first_of_two');
+  ELSIF v_kind = 'break_glass' THEN
+    UPDATE core.role_grants g
+       SET second_approver_id = v_me, status = 'approved',
+           row_version = g.row_version + 1, updated_at = pg_catalog.now()
+     WHERE g.tenant_id = p_tenant_id AND g.id = p_grant_id;
+    PERFORM core.write_identity_audit(p_tenant_id, 'authorization', 'core.role_grant.approved',
+                                      'core.role_grant', p_grant_id, v_person, 'second_of_two');
+  ELSE
+    UPDATE core.role_grants g
+       SET status = 'approved', approved_by = v_me, approved_at = pg_catalog.now(),
+           row_version = g.row_version + 1, updated_at = pg_catalog.now()
+     WHERE g.tenant_id = p_tenant_id AND g.id = p_grant_id;
+    PERFORM core.write_identity_audit(p_tenant_id, 'authorization', 'core.role_grant.approved',
+                                      'core.role_grant', p_grant_id, v_person, NULL);
+  END IF;
+  grantee_person_id := v_person;
+  level_before := v_before;
+  level_after := core.authentication_level_for(v_person);
+  RETURN NEXT;
+END
+$$;
+
+ALTER FUNCTION core.approve_role_grant(p_tenant_id uuid, p_grant_id uuid) OWNER TO fn_core_grants;
+
+--
+-- Name: FUNCTION approve_role_grant(p_tenant_id uuid, p_grant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_grants
+--
+
+COMMENT ON FUNCTION core.approve_role_grant(p_tenant_id uuid, p_grant_id uuid) IS 'Approves a requested grant (D16): grantability, approver rules and separation of duties.';
+
+--
 -- Name: audit_tenant_tree_change(); Type: FUNCTION; Schema: core; Owner: app_migrator
 --
 
@@ -476,6 +706,678 @@ ALTER FUNCTION core.audit_tenant_tree_change() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION core.audit_tenant_tree_change() IS 'Writes the audit event of a tenant-tree change in the same transaction (D3 rule 5, D12).';
+
+SET default_table_access_method = heap;
+
+--
+-- Name: memberships; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.memberships (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    person_id uuid NOT NULL,
+    kind text NOT NULL,
+    title text,
+    origin text NOT NULL,
+    invitation_id uuid,
+    valid_from timestamp with time zone NOT NULL,
+    valid_to timestamp with time zone,
+    status text DEFAULT 'active'::text NOT NULL,
+    ended_reason text,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT memberships_ended_fields CHECK ((((status = 'ended'::text) = (ended_reason IS NOT NULL)) AND ((status <> 'ended'::text) OR (valid_to IS NOT NULL)))),
+    CONSTRAINT memberships_ended_reason_format CHECK ((ended_reason ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT memberships_invitation_by_origin CHECK (((origin = 'invitation'::text) = (invitation_id IS NOT NULL))),
+    CONSTRAINT memberships_kind_known CHECK ((kind = ANY (ARRAY['staff'::text, 'contractor'::text, 'owner'::text]))),
+    CONSTRAINT memberships_origin_known CHECK ((origin = ANY (ARRAY['invitation'::text, 'new_person'::text, 'seed'::text]))),
+    CONSTRAINT memberships_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT memberships_status_known CHECK ((status = ANY (ARRAY['active'::text, 'suspended'::text, 'ended'::text]))),
+    CONSTRAINT memberships_title_shape CHECK ((((char_length(title) >= 1) AND (char_length(title) <= 200)) AND (title !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT memberships_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))
+);
+
+ALTER TABLE ONLY core.memberships FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.memberships OWNER TO app_migrator;
+
+--
+-- Name: TABLE memberships; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.memberships IS 'Staff memberships only (D4). Created only by core.accept_invitation() or core.create_staff_person().';
+
+--
+-- Name: COLUMN memberships.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.memberships.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN memberships.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.memberships.id IS 'class=internal';
+
+--
+-- Name: COLUMN memberships.person_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.memberships.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN memberships.kind; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.memberships.kind IS 'class=internal';
+
+--
+-- Name: COLUMN memberships.title; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.memberships.title IS 'class=internal';
+
+--
+-- Name: COLUMN memberships.origin; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.memberships.origin IS 'class=internal';
+
+--
+-- Name: COLUMN memberships.invitation_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.memberships.invitation_id IS 'class=internal';
+
+--
+-- Name: COLUMN memberships.valid_from; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.memberships.valid_from IS 'class=internal';
+
+--
+-- Name: COLUMN memberships.valid_to; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.memberships.valid_to IS 'class=internal';
+
+--
+-- Name: COLUMN memberships.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.memberships.status IS 'class=internal';
+
+--
+-- Name: COLUMN memberships.ended_reason; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.memberships.ended_reason IS 'class=internal';
+
+--
+-- Name: COLUMN memberships.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.memberships.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN memberships.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.memberships.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN memberships.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.memberships.updated_at IS 'class=internal';
+
+--
+-- Name: role_grants; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.role_grants (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    membership_id uuid NOT NULL,
+    role_id uuid NOT NULL,
+    scope_object_type text,
+    scope_object_id uuid,
+    scope_key uuid GENERATED ALWAYS AS (COALESCE(scope_object_id, '00000000-0000-0000-0000-000000000000'::uuid)) STORED,
+    kind text DEFAULT 'standard'::text NOT NULL,
+    status text DEFAULT 'requested'::text NOT NULL,
+    purpose text,
+    reason text,
+    valid_from timestamp with time zone NOT NULL,
+    valid_to timestamp with time zone,
+    requested_by uuid NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    approved_by uuid,
+    approved_at timestamp with time zone,
+    second_approver_id uuid,
+    revoked_at timestamp with time zone,
+    revoked_by uuid,
+    revoke_reason text,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT approved_has_approver CHECK (((status = ANY (ARRAY['requested'::text, 'rejected'::text])) OR ((approved_by IS NOT NULL) AND (approved_at IS NOT NULL)))),
+    CONSTRAINT break_glass_rules CHECK (((kind <> 'break_glass'::text) OR ((purpose IS NOT NULL) AND (valid_to IS NOT NULL) AND (valid_to <= (valid_from + '24:00:00'::interval)) AND ((status = ANY (ARRAY['requested'::text, 'rejected'::text])) OR ((second_approver_id IS NOT NULL) AND (second_approver_id IS DISTINCT FROM approved_by) AND (second_approver_id IS DISTINCT FROM requested_by)))))),
+    CONSTRAINT revoked_has_fields CHECK ((((status = 'revoked'::text) = (revoked_at IS NOT NULL)) AND ((status <> 'revoked'::text) OR ((revoked_by IS NOT NULL) AND (revoke_reason IS NOT NULL))))),
+    CONSTRAINT role_grants_kind_known CHECK ((kind = ANY (ARRAY['standard'::text, 'delegation'::text, 'break_glass'::text]))),
+    CONSTRAINT role_grants_object_pair CHECK (((scope_object_type IS NULL) = (scope_object_id IS NULL))),
+    CONSTRAINT role_grants_object_type_known CHECK ((scope_object_type = ANY (ARRAY['course_offering'::text, 'section'::text, 'assessment_delivery'::text, 'exam_sitting'::text]))),
+    CONSTRAINT role_grants_purpose_shape CHECK ((((char_length(purpose) >= 1) AND (char_length(purpose) <= 500)) AND (purpose !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT role_grants_reason_shape CHECK ((((char_length(reason) >= 1) AND (char_length(reason) <= 500)) AND (reason !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT role_grants_revoke_reason_format CHECK ((revoke_reason ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT role_grants_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT role_grants_status_known CHECK ((status = ANY (ARRAY['requested'::text, 'approved'::text, 'rejected'::text, 'revoked'::text]))),
+    CONSTRAINT role_grants_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from))),
+    CONSTRAINT second_approver_only_break_glass CHECK (((kind = 'break_glass'::text) OR (second_approver_id IS NULL)))
+);
+
+ALTER TABLE ONLY core.role_grants FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.role_grants OWNER TO app_migrator;
+
+--
+-- Name: TABLE role_grants; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.role_grants IS 'Role grants with a lifecycle (D16): only approved, unrevoked rows give access. Never deleted.';
+
+--
+-- Name: COLUMN role_grants.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.id IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.membership_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.membership_id IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.role_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.role_id IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.scope_object_type; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.scope_object_type IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.scope_object_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.scope_object_id IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.scope_key; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.scope_key IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.kind; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.kind IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.status IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.purpose; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.purpose IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.reason; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.reason IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.valid_from; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.valid_from IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.valid_to; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.valid_to IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.requested_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.requested_by IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.requested_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.requested_at IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.approved_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.approved_by IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.approved_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.approved_at IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.second_approver_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.second_approver_id IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.revoked_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.revoked_at IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.revoked_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.revoked_by IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.revoke_reason; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.revoke_reason IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN role_grants.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grants.updated_at IS 'class=internal';
+
+--
+-- Name: roles; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.roles (
+    id uuid NOT NULL,
+    code text NOT NULL,
+    name text NOT NULL,
+    description text DEFAULT ''::text NOT NULL,
+    scope_level text NOT NULL,
+    object_scope_type text,
+    inherits_down boolean DEFAULT false NOT NULL,
+    allows_global_scope boolean DEFAULT false NOT NULL,
+    requires_mfa boolean DEFAULT true NOT NULL,
+    is_privileged boolean DEFAULT false NOT NULL,
+    requires_approval boolean DEFAULT false NOT NULL,
+    max_grant_days integer,
+    status text DEFAULT 'active'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT roles_code_format CHECK ((code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT roles_description_shape CHECK ((char_length(description) <= 2000)),
+    CONSTRAINT roles_global_needs_inherit CHECK (((NOT allows_global_scope) OR (inherits_down AND (scope_level = 'hq'::text) AND (object_scope_type IS NULL)))),
+    CONSTRAINT roles_max_grant_days_positive CHECK (((max_grant_days >= 1) AND (max_grant_days <= 3660))),
+    CONSTRAINT roles_name_shape CHECK ((((char_length(name) >= 1) AND (char_length(name) <= 200)) AND (name !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT roles_object_scope_known CHECK ((object_scope_type = ANY (ARRAY['course_offering'::text, 'section'::text, 'assessment_delivery'::text, 'exam_sitting'::text]))),
+    CONSTRAINT roles_platform_admin_not_global CHECK (((code <> 'platform_admin'::text) OR (NOT allows_global_scope))),
+    CONSTRAINT roles_privileged_needs_mfa CHECK (((NOT is_privileged) OR requires_mfa)),
+    CONSTRAINT roles_scope_level_known CHECK ((scope_level = ANY (ARRAY['hq'::text, 'region'::text, 'country'::text, 'franchise'::text, 'centre'::text, 'self'::text]))),
+    CONSTRAINT roles_status_known CHECK ((status = ANY (ARRAY['active'::text, 'retired'::text])))
+);
+
+ALTER TABLE core.roles OWNER TO app_migrator;
+
+--
+-- Name: TABLE roles; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.roles IS 'Role catalog (D16, kind R): HQ-defined, synced by app_refdata_sync.';
+
+--
+-- Name: COLUMN roles.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.id IS 'class=public';
+
+--
+-- Name: COLUMN roles.code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.code IS 'class=public';
+
+--
+-- Name: COLUMN roles.name; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.name IS 'class=public';
+
+--
+-- Name: COLUMN roles.description; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.description IS 'class=public';
+
+--
+-- Name: COLUMN roles.scope_level; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.scope_level IS 'class=public';
+
+--
+-- Name: COLUMN roles.object_scope_type; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.object_scope_type IS 'class=public';
+
+--
+-- Name: COLUMN roles.inherits_down; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.inherits_down IS 'class=public';
+
+--
+-- Name: COLUMN roles.allows_global_scope; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.allows_global_scope IS 'class=internal';
+
+--
+-- Name: COLUMN roles.requires_mfa; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.requires_mfa IS 'class=public';
+
+--
+-- Name: COLUMN roles.is_privileged; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.is_privileged IS 'class=internal';
+
+--
+-- Name: COLUMN roles.requires_approval; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.requires_approval IS 'class=internal';
+
+--
+-- Name: COLUMN roles.max_grant_days; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.max_grant_days IS 'class=internal';
+
+--
+-- Name: COLUMN roles.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.status IS 'class=public';
+
+--
+-- Name: COLUMN roles.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN roles.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.updated_at IS 'class=internal';
+
+--
+-- Name: authentication_level_for(uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.authentication_level_for(p_person_id uuid) RETURNS text
+    LANGUAGE sql STABLE
+    RETURN (SELECT CASE WHEN bool_or(((r.scope_level = 'hq'::text) AND r.is_privileged)) THEN 'phishing_resistant'::text WHEN bool_or(r.requires_mfa) THEN 'mfa'::text ELSE 'password'::text END AS "case" FROM ((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles r ON ((r.id = g.role_id))) WHERE ((m.person_id = authentication_level_for.p_person_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.status = 'approved'::text) AND (g.revoked_at IS NULL) AND ((g.valid_to IS NULL) OR (g.valid_to > now()))));
+
+ALTER FUNCTION core.authentication_level_for(p_person_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION authentication_level_for(p_person_id uuid); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.authentication_level_for(p_person_id uuid) IS 'Sign-in strength a person needs from their current grants (IDN-1, decision log 2026-12-17).';
+
+--
+-- Name: role_grantability; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.role_grantability (
+    grantor_role_id uuid NOT NULL,
+    grantable_role_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE core.role_grantability OWNER TO app_migrator;
+
+--
+-- Name: TABLE role_grantability; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.role_grantability IS 'Which role may grant which role (D16, kind R); replaces the v1 uuid[] array.';
+
+--
+-- Name: COLUMN role_grantability.grantor_role_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grantability.grantor_role_id IS 'class=public';
+
+--
+-- Name: COLUMN role_grantability.grantable_role_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grantability.grantable_role_id IS 'class=public';
+
+--
+-- Name: COLUMN role_grantability.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grantability.created_at IS 'class=internal';
+
+--
+-- Name: tenant_closure; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.tenant_closure (
+    ancestor_id uuid NOT NULL,
+    descendant_id uuid NOT NULL,
+    depth integer NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT tenant_closure_depth_positive CHECK ((depth >= 0)),
+    CONSTRAINT tenant_closure_self_at_zero CHECK (((depth = 0) = (ancestor_id = descendant_id)))
+);
+
+ALTER TABLE core.tenant_closure OWNER TO app_migrator;
+
+--
+-- Name: TABLE tenant_closure; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.tenant_closure IS 'Current tenant tree (D13). Scope-defining: written only by fn_core_tenancy.';
+
+--
+-- Name: COLUMN tenant_closure.ancestor_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_closure.ancestor_id IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_closure.descendant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_closure.descendant_id IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_closure.depth; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_closure.depth IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_closure.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_closure.created_at IS 'class=internal';
+
+--
+-- Name: can_grant_role(uuid, uuid, uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.can_grant_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    RETURN (EXISTS (SELECT 1 FROM (((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles gr ON ((gr.id = g.role_id))) JOIN core.role_grantability x ON (((x.grantor_role_id = g.role_id) AND (x.grantable_role_id = can_grant_role.p_role_id)))) WHERE ((m.person_id = can_grant_role.p_person_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.status = 'approved'::text) AND (g.revoked_at IS NULL) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (gr.status = 'active'::text) AND ((g.tenant_id = can_grant_role.p_tenant_id) OR (gr.inherits_down AND (g.kind <> 'break_glass'::text) AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE ((c.ancestor_id = g.tenant_id) AND (c.descendant_id = can_grant_role.p_tenant_id)))))))));
+
+ALTER FUNCTION core.can_grant_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION can_grant_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.can_grant_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) IS 'Grantability (D16, 4.4): a current grant of a grantor role on the tenant or an ancestor.';
+
+--
+-- Name: role_removability; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.role_removability (
+    remover_role_id uuid NOT NULL,
+    removable_role_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE core.role_removability OWNER TO app_migrator;
+
+--
+-- Name: TABLE role_removability; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.role_removability IS 'Which role may remove holders of which role (target protection, R3-3; kind R).';
+
+--
+-- Name: COLUMN role_removability.remover_role_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_removability.remover_role_id IS 'class=public';
+
+--
+-- Name: COLUMN role_removability.removable_role_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_removability.removable_role_id IS 'class=public';
+
+--
+-- Name: COLUMN role_removability.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_removability.created_at IS 'class=internal';
+
+--
+-- Name: can_remove_role(uuid, uuid, uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    RETURN (EXISTS (SELECT 1 FROM (((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles gr ON ((gr.id = g.role_id))) JOIN core.role_removability x ON (((x.remover_role_id = g.role_id) AND (x.removable_role_id = can_remove_role.p_role_id)))) WHERE ((m.person_id = can_remove_role.p_person_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.status = 'approved'::text) AND (g.revoked_at IS NULL) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (gr.status = 'active'::text) AND ((g.tenant_id = can_remove_role.p_tenant_id) OR (gr.inherits_down AND (g.kind <> 'break_glass'::text) AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE ((c.ancestor_id = g.tenant_id) AND (c.descendant_id = can_remove_role.p_tenant_id)))))))));
+
+ALTER FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) IS 'Removability (R3-3): a current grant of a remover role on the tenant or an ancestor.';
+
+--
+-- Name: create_staff_person(uuid, text, text, bytea, integer, uuid, bytea, bytea, bytea, bytea, bytea, bytea, integer, timestamp with time zone); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
+--
+
+CREATE FUNCTION core.create_staff_person(p_tenant_id uuid, p_kind text, p_title text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_phone_enc bytea, p_phone_hmac bytea, p_hmac_key_version integer, p_valid_to timestamp with time zone) RETURNS TABLE(new_person_id uuid, new_membership_id uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_person uuid := app.uuidv7();
+  v_membership uuid := app.uuidv7();
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.sign_in_required: sign in first' USING ERRCODE = '42501';
+  END IF;
+  IF p_tenant_id IS NULL OR NOT (p_tenant_id = ANY (app.tenant_ids()) OR app.scope_all()) THEN
+    RAISE EXCEPTION 'core.tenant_out_of_scope: the tenant is not in the caller''s scope'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NOT core.has_permission(v_me, p_tenant_id, 'core.membership.manage')
+     OR (p_kind = 'owner'
+         AND NOT core.has_permission(v_me, app.hq_tenant_id(), 'core.membership.manage')) THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not create staff here'
+      USING ERRCODE = '42501';
+  END IF;
+  INSERT INTO core.persons (id, identity_hmac, identity_hmac_key_version)
+  VALUES (v_person, p_identity_hmac, p_identity_hmac_key_version);
+  INSERT INTO core.person_pii (person_id, dek_id, given_name_enc, family_name_enc, email_enc,
+                               email_hmac, phone_enc, phone_hmac, hmac_key_version)
+  VALUES (v_person, p_dek_id, p_given_name_enc, p_family_name_enc, p_email_enc, p_email_hmac,
+          p_phone_enc, p_phone_hmac, p_hmac_key_version);
+  INSERT INTO core.memberships (tenant_id, id, person_id, kind, title, origin, valid_from,
+                                valid_to, status)
+  VALUES (p_tenant_id, v_membership, v_person, p_kind, p_title, 'new_person', pg_catalog.now(),
+          p_valid_to, 'active');
+  PERFORM core.apply_person_link(p_tenant_id, v_person, 'staff', v_membership, NULL, NULL, NULL);
+  PERFORM core.write_identity_audit(p_tenant_id, 'admin', 'core.membership.created',
+                                    'core.membership', v_membership, v_person, 'new_person');
+  new_person_id := v_person;
+  new_membership_id := v_membership;
+  RETURN NEXT;
+END
+$$;
+
+ALTER FUNCTION core.create_staff_person(p_tenant_id uuid, p_kind text, p_title text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_phone_enc bytea, p_phone_hmac bytea, p_hmac_key_version integer, p_valid_to timestamp with time zone) OWNER TO fn_core_memberships;
+
+--
+-- Name: FUNCTION create_staff_person(p_tenant_id uuid, p_kind text, p_title text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_phone_enc bytea, p_phone_hmac bytea, p_hmac_key_version integer, p_valid_to timestamp with time zone); Type: COMMENT; Schema: core; Owner: fn_core_memberships
+--
+
+COMMENT ON FUNCTION core.create_staff_person(p_tenant_id uuid, p_kind text, p_title text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_phone_enc bytea, p_phone_hmac bytea, p_hmac_key_version integer, p_valid_to timestamp with time zone) IS 'Creates a new staff person with their membership in one call (2.19.3, core.membership.manage).';
 
 --
 -- Name: create_tenant(text, uuid, text, text, uuid, text, text, text); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
@@ -571,6 +1473,500 @@ ALTER FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name text, p_
 --
 
 COMMENT ON FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name text, p_source_type text, p_source_id uuid, p_legal_name text, p_country_code text, p_timezone text) IS 'The only way to create a tenant (D13): scope, type and parent checks under the tree lock.';
+
+--
+-- Name: end_membership(uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
+--
+
+CREATE FUNCTION core.end_membership(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_person uuid;
+  v_kind text;
+  v_revoked uuid;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.sign_in_required: sign in first' USING ERRCODE = '42501';
+  END IF;
+  IF p_tenant_id IS NULL
+     OR NOT (core.has_permission(v_me, p_tenant_id, 'core.membership.manage')
+             OR core.has_permission(v_me, p_tenant_id, 'core.person.offboard')) THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not end memberships here'
+      USING ERRCODE = '42501';
+  END IF;
+  -- FOR UPDATE: the role-grant guard's FOR KEY SHARE waits, so no grant is
+  -- approved on this membership while it ends (R3-8).
+  SELECT m.person_id, m.kind INTO v_person, v_kind
+    FROM core.memberships m
+   WHERE m.tenant_id = p_tenant_id AND m.id = p_membership_id AND m.status <> 'ended'
+     FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'core.membership_not_found: no live membership with this id' USING ERRCODE = '22023';
+  END IF;
+  -- An owner membership needs the HQ permission, as inviting one does
+  -- (review round 2, P2-1).
+  IF v_kind = 'owner'
+     AND NOT (core.has_permission(v_me, app.hq_tenant_id(), 'core.membership.manage')
+              OR core.has_permission(v_me, app.hq_tenant_id(), 'core.person.offboard')) THEN
+    RAISE EXCEPTION 'core.permission_denied: an owner membership needs the HQ permission'
+      USING ERRCODE = '42501';
+  END IF;
+  -- Only the grants of THIS membership matter (R3-1): a franchise may end
+  -- its own membership of a person who holds roles elsewhere.
+  IF EXISTS (SELECT 1 FROM core.role_grants g
+              WHERE g.tenant_id = p_tenant_id AND g.membership_id = p_membership_id
+                AND g.status = 'approved' AND g.revoked_at IS NULL
+                AND (g.valid_to IS NULL OR g.valid_to > pg_catalog.now())
+                AND NOT core.can_remove_role(v_me, g.tenant_id, g.role_id)) THEN
+    RAISE EXCEPTION 'core.target_protected: the membership holds a role the caller may not remove'
+      USING ERRCODE = '42501';
+  END IF;
+  UPDATE core.memberships m
+     SET status = 'ended',
+         valid_to = CASE WHEN m.valid_to IS NULL OR m.valid_to > pg_catalog.now()
+                         THEN pg_catalog.now() ELSE m.valid_to END,
+         ended_reason = p_reason_code,
+         row_version = m.row_version + 1,
+         updated_at = pg_catalog.now()
+   WHERE m.tenant_id = p_tenant_id AND m.id = p_membership_id AND m.status <> 'ended';
+  PERFORM core.apply_person_link(p_tenant_id, v_person, 'staff', p_membership_id, NULL, NULL, NULL);
+  -- One audit event per invitation revoked with its inviter (R2-D3).
+  FOR v_revoked IN
+    UPDATE core.invitations i
+       SET status = 'revoked', row_version = i.row_version + 1, updated_at = pg_catalog.now()
+     WHERE i.tenant_id = p_tenant_id AND i.invited_by = v_person AND i.status = 'pending'
+    RETURNING i.id
+  LOOP
+    PERFORM core.write_identity_audit(p_tenant_id, 'admin', 'core.invitation.revoked',
+                                      'core.invitation', v_revoked, NULL, 'inviter_left');
+  END LOOP;
+  PERFORM core.write_identity_audit(p_tenant_id, 'admin', 'core.membership.ended',
+                                    'core.membership', p_membership_id, v_person, p_reason_code);
+END
+$$;
+
+ALTER FUNCTION core.end_membership(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) OWNER TO fn_core_memberships;
+
+--
+-- Name: FUNCTION end_membership(p_tenant_id uuid, p_membership_id uuid, p_reason_code text); Type: COMMENT; Schema: core; Owner: fn_core_memberships
+--
+
+COMMENT ON FUNCTION core.end_membership(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) IS 'Ends a membership, closes its person link and revokes its pending invitations (TEN-04).';
+
+--
+-- Name: find_account(text, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.find_account(p_idp_issuer text, p_idp_subject text) RETURNS TABLE(account_id uuid, account_person_id uuid, account_status text, required_level text)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+    SELECT a.id, a.person_id, a.status, core.authentication_level_for(a.person_id)
+      FROM core.accounts a
+     WHERE a.idp_issuer = p_idp_issuer AND a.idp_subject = p_idp_subject;
+END
+$$;
+
+ALTER FUNCTION core.find_account(p_idp_issuer text, p_idp_subject text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION find_account(p_idp_issuer text, p_idp_subject text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.find_account(p_idp_issuer text, p_idp_subject text) IS 'Account status and needed sign-in level for the sign-in guard (4.2, IDN-4).';
+
+--
+-- Name: find_service_principal(text, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.find_service_principal(p_idp_issuer text, p_client_id text) RETURNS TABLE(principal_id uuid, principal_status text)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+    SELECT s.id, s.status FROM core.service_principals s WHERE s.idp_client_id = p_client_id;
+END
+$$;
+
+ALTER FUNCTION core.find_service_principal(p_idp_issuer text, p_client_id text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION find_service_principal(p_idp_issuer text, p_client_id text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.find_service_principal(p_idp_issuer text, p_client_id text) IS 'The service principal of a Keycloak client, for the sign-in guard (4.1, IDN-9).';
+
+--
+-- Name: grant_job_target(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.grant_job_target(p_tenant_id uuid, p_grant_id uuid) RETURNS TABLE(grantee_person_id uuid, grant_current boolean, target_issuer text, target_subject text, target_status text, target_level text)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+    SELECT m.person_id,
+           (g.status = 'approved' AND g.revoked_at IS NULL
+            AND (g.valid_to IS NULL OR g.valid_to > pg_catalog.now())
+            AND m.status = 'active'
+            AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now())),
+           a.idp_issuer, a.idp_subject, a.status, core.authentication_level_for(m.person_id)
+      FROM core.role_grants g
+      JOIN core.memberships m ON m.tenant_id = g.tenant_id AND m.id = g.membership_id
+      LEFT JOIN core.accounts a ON a.person_id = m.person_id
+     WHERE g.tenant_id = p_tenant_id AND g.id = p_grant_id;
+END
+$$;
+
+ALTER FUNCTION core.grant_job_target(p_tenant_id uuid, p_grant_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION grant_job_target(p_tenant_id uuid, p_grant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.grant_job_target(p_tenant_id uuid, p_grant_id uuid) IS 'Grantee identities and needed level for the grant jobs, from the grant itself (S2, D3).';
+
+--
+-- Name: role_permissions; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.role_permissions (
+    role_id uuid NOT NULL,
+    permission_code text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE core.role_permissions OWNER TO app_migrator;
+
+--
+-- Name: TABLE role_permissions; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.role_permissions IS 'Permissions of each role (kind R).';
+
+--
+-- Name: COLUMN role_permissions.role_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_permissions.role_id IS 'class=public';
+
+--
+-- Name: COLUMN role_permissions.permission_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_permissions.permission_code IS 'class=public';
+
+--
+-- Name: COLUMN role_permissions.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_permissions.created_at IS 'class=internal';
+
+--
+-- Name: has_permission(uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) RETURNS boolean
+    LANGUAGE sql STABLE
+    RETURN (EXISTS (SELECT 1 FROM (((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles r ON ((r.id = g.role_id))) JOIN core.role_permissions rp ON (((rp.role_id = g.role_id) AND (rp.permission_code = has_permission.p_permission_code)))) WHERE ((m.person_id = has_permission.p_person_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.status = 'approved'::text) AND (g.revoked_at IS NULL) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (r.status = 'active'::text) AND ((g.tenant_id = has_permission.p_tenant_id) OR (r.inherits_down AND (g.kind <> 'break_glass'::text) AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE ((c.ancestor_id = g.tenant_id) AND (c.descendant_id = has_permission.p_tenant_id)))))))));
+
+ALTER FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) IS 'In-database permission check (review S1): a current grant holding the permission on the tenant or an ancestor.';
+
+--
+-- Name: holds_unremovable_role(uuid, uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.holds_unremovable_role(p_actor_id uuid, p_target_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    RETURN (EXISTS (SELECT 1 FROM (core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) WHERE ((m.person_id = holds_unremovable_role.p_target_id) AND (m.status <> 'ended'::text) AND (g.status = 'approved'::text) AND (g.revoked_at IS NULL) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (NOT core.can_remove_role(holds_unremovable_role.p_actor_id, g.tenant_id, g.role_id)))));
+
+ALTER FUNCTION core.holds_unremovable_role(p_actor_id uuid, p_target_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION holds_unremovable_role(p_actor_id uuid, p_target_id uuid); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.holds_unremovable_role(p_actor_id uuid, p_target_id uuid) IS 'Target protection (R2-S2, R3-3): the target holds a current grant the actor may not remove.';
+
+--
+-- Name: invite_member(uuid, text, text, bytea, integer, bytea); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
+--
+
+CREATE FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_id uuid := app.uuidv7();
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.sign_in_required: sign in first' USING ERRCODE = '42501';
+  END IF;
+  IF p_tenant_id IS NULL OR NOT (p_tenant_id = ANY (app.tenant_ids()) OR app.scope_all()) THEN
+    RAISE EXCEPTION 'core.tenant_out_of_scope: the tenant is not in the caller''s scope'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NOT core.has_permission(v_me, p_tenant_id, 'core.membership.manage')
+     OR (p_kind = 'owner'
+         AND NOT core.has_permission(v_me, app.hq_tenant_id(), 'core.membership.manage')) THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not invite members here'
+      USING ERRCODE = '42501';
+  END IF;
+  INSERT INTO core.invitations (tenant_id, id, kind, title, email_hmac, email_hmac_key_version,
+                                token_sha256, invited_by, expires_at)
+  VALUES (p_tenant_id, v_id, p_kind, p_title, p_email_hmac, p_email_hmac_key_version,
+          p_token_sha256, v_me, pg_catalog.now() + interval '7 days');
+  PERFORM core.write_identity_audit(p_tenant_id, 'admin', 'core.invitation.created',
+                                    'core.invitation', v_id, NULL, NULL);
+  RETURN v_id;
+END
+$$;
+
+ALTER FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) OWNER TO fn_core_memberships;
+
+--
+-- Name: FUNCTION invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea); Type: COMMENT; Schema: core; Owner: fn_core_memberships
+--
+
+COMMENT ON FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) IS 'Creates an invitation (core.membership.manage); stores only the token hash (IDN-12).';
+
+--
+-- Name: is_session_revoked(text, text, text, timestamp with time zone); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.is_session_revoked(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone) RETURNS boolean
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN EXISTS (SELECT 1 FROM core.session_revocations s
+                  WHERE s.idp_issuer = p_idp_issuer AND s.session_id = p_session_id)
+      OR NOT EXISTS (SELECT 1 FROM core.accounts a
+                      WHERE a.idp_issuer = p_idp_issuer AND a.idp_subject = p_idp_subject
+                        AND p_issued_at IS NOT NULL
+                        AND (a.tokens_revoked_before IS NULL
+                             OR p_issued_at >= a.tokens_revoked_before));
+END
+$$;
+
+ALTER FUNCTION core.is_session_revoked(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION is_session_revoked(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.is_session_revoked(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone) IS 'Session denylist and per-account token cut-off (decision log 2026-12-17, IDN-4).';
+
+--
+-- Name: offboard_person(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text) RETURNS TABLE(idp_issuer_out text, idp_subject_out text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+  v_me uuid := app.person_id();
+  v_membership record;
+BEGIN
+  IF p_reason_code IS NULL OR p_reason_code !~ '^[a-z][a-z0-9_]{0,63}$' THEN
+    RAISE EXCEPTION 'core.reason_invalid: a reason code is required' USING ERRCODE = '22023';
+  END IF;
+  IF v_me IS NULL OR p_person_id IS NULL OR NOT EXISTS (
+       SELECT 1 FROM core.memberships m
+        WHERE m.person_id = p_person_id AND m.status <> 'ended'
+          AND core.has_permission(v_me, m.tenant_id, 'core.person.offboard')) THEN
+    RAISE EXCEPTION 'core.person_out_of_scope: the caller may not offboard this person'
+      USING ERRCODE = '42501';
+  END IF;
+  IF EXISTS (SELECT 1 FROM core.memberships m
+              WHERE m.person_id = p_person_id AND m.status <> 'ended'
+                AND NOT core.has_permission(v_me, m.tenant_id, 'core.person.offboard')) THEN
+    RAISE EXCEPTION 'core.offboard_other_tenants: the person also works for another tenant'
+      USING ERRCODE = '42501';
+  END IF;
+  -- An owner needs the HQ permission (P2-1); a person holding, in any
+  -- tenant, a role the actor may not remove is protected (R2-S2, R3-3).
+  IF EXISTS (SELECT 1 FROM core.memberships m
+              WHERE m.person_id = p_person_id AND m.status <> 'ended' AND m.kind = 'owner')
+     AND NOT core.has_permission(v_me, app.hq_tenant_id(), 'core.person.offboard') THEN
+    RAISE EXCEPTION 'core.permission_denied: offboarding an owner needs the HQ permission'
+      USING ERRCODE = '42501';
+  END IF;
+  IF core.holds_unremovable_role(v_me, p_person_id) THEN
+    RAISE EXCEPTION 'core.target_protected: the person holds a role the caller may not remove'
+      USING ERRCODE = '42501';
+  END IF;
+  IF EXISTS (SELECT 1 FROM core.person_tenant_links l
+              WHERE l.person_id = p_person_id AND l.reason <> 'staff'
+                AND (l.valid_to IS NULL OR l.valid_to > pg_catalog.now())) THEN
+    RAISE EXCEPTION 'core.offboard_learner: a student or applicant keeps their account'
+      USING ERRCODE = '42501';
+  END IF;
+  FOR v_membership IN
+    SELECT m.tenant_id, m.id FROM core.memberships m
+     WHERE m.person_id = p_person_id AND m.status <> 'ended'
+  LOOP
+    PERFORM core.end_membership(v_membership.tenant_id, v_membership.id, p_reason_code);
+  END LOOP;
+  UPDATE core.accounts a
+     SET status = 'locked', tokens_revoked_before = pg_catalog.now(),
+         row_version = a.row_version + 1, updated_at = pg_catalog.now()
+   WHERE a.person_id = p_person_id;
+  PERFORM core.write_identity_audit(app.hq_tenant_id(), 'account_change', 'core.account.locked',
+                                    'core.person', p_person_id, p_person_id, p_reason_code);
+  RETURN QUERY
+    SELECT a.idp_issuer, a.idp_subject FROM core.accounts a WHERE a.person_id = p_person_id;
+END
+$_$;
+
+ALTER FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION offboard_person(p_person_id uuid, p_reason_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text) IS 'Offboarding (OPS-05, core.person.offboard): ends memberships, locks accounts, refuses tokens.';
+
+--
+-- Name: record_idp_logout(text, text, text, timestamp with time zone); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.record_idp_logout(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF p_session_id IS NOT NULL THEN
+    INSERT INTO core.session_revocations (idp_issuer, session_id, expires_at)
+    VALUES (p_idp_issuer, p_session_id, pg_catalog.now() + interval '11 hours')
+    ON CONFLICT DO NOTHING;
+  ELSIF p_idp_subject IS NOT NULL AND p_issued_at IS NOT NULL THEN
+    UPDATE core.accounts a
+       SET tokens_revoked_before = GREATEST(coalesce(a.tokens_revoked_before, '-infinity'),
+                                            LEAST(p_issued_at, pg_catalog.now())
+                                              + interval '1 second'),
+           row_version = a.row_version + 1, updated_at = pg_catalog.now()
+     WHERE a.idp_issuer = p_idp_issuer AND a.idp_subject = p_idp_subject;
+  ELSE
+    RAISE EXCEPTION 'core.logout_target_missing: a session id or a subject is required'
+      USING ERRCODE = '22023';
+  END IF;
+  PERFORM core.write_identity_audit(app.hq_tenant_id(), 'authentication', 'core.session.revoked',
+                                    'core.session', NULL, NULL, 'idp_logout');
+END
+$$;
+
+ALTER FUNCTION core.record_idp_logout(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION record_idp_logout(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.record_idp_logout(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone) IS 'Feeds the session denylist and token cut-off from Keycloak logouts (IDN-4).';
+
+--
+-- Name: register_person(text, text, bytea, integer, uuid, bytea, bytea, bytea, bytea, integer); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
+--
+
+CREATE FUNCTION core.register_person(p_idp_issuer text, p_idp_subject text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_hmac_key_version integer) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_person uuid := app.uuidv7();
+BEGIN
+  IF app.person_id() IS NOT NULL OR pg_catalog.cardinality(app.tenant_ids()) > 0
+     OR app.scope_all() THEN
+    RAISE EXCEPTION 'core.register_fresh_session: register only from a session without a person or scope'
+      USING ERRCODE = '42501';
+  END IF;
+  IF p_email_enc IS NULL OR p_email_hmac IS NULL THEN
+    RAISE EXCEPTION 'core.register_email_required: a verified email is required' USING ERRCODE = '22023';
+  END IF;
+  INSERT INTO core.persons (id, identity_hmac, identity_hmac_key_version)
+  VALUES (v_person, p_identity_hmac, p_identity_hmac_key_version);
+  INSERT INTO core.person_pii (person_id, dek_id, given_name_enc, family_name_enc, email_enc,
+                               email_hmac, email_verified_at, hmac_key_version)
+  VALUES (v_person, p_dek_id, p_given_name_enc, p_family_name_enc, p_email_enc, p_email_hmac,
+          pg_catalog.now(), p_hmac_key_version);
+  INSERT INTO core.accounts (person_id, idp_issuer, idp_subject)
+  VALUES (v_person, p_idp_issuer, p_idp_subject);
+  PERFORM core.write_identity_audit(app.hq_tenant_id(), 'account_change', 'core.person.registered',
+                                    'core.person', v_person, v_person, NULL);
+  RETURN v_person;
+END
+$$;
+
+ALTER FUNCTION core.register_person(p_idp_issuer text, p_idp_subject text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_hmac_key_version integer) OWNER TO fn_core_memberships;
+
+--
+-- Name: FUNCTION register_person(p_idp_issuer text, p_idp_subject text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_hmac_key_version integer); Type: COMMENT; Schema: core; Owner: fn_core_memberships
+--
+
+COMMENT ON FUNCTION core.register_person(p_idp_issuer text, p_idp_subject text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_hmac_key_version integer) IS 'Creates a self-registered person with a verified email and their account (IDN-3).';
+
+--
+-- Name: reject_role_grant(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_grants
+--
+
+CREATE FUNCTION core.reject_role_grant(p_tenant_id uuid, p_grant_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_role uuid;
+  v_status text;
+  v_requester uuid;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.sign_in_required: sign in first' USING ERRCODE = '42501';
+  END IF;
+  IF p_tenant_id IS NULL OR NOT (p_tenant_id = ANY (app.tenant_ids()) OR app.scope_all()) THEN
+    RAISE EXCEPTION 'core.tenant_out_of_scope: the tenant is not in the caller''s scope'
+      USING ERRCODE = '42501';
+  END IF;
+  SELECT g.role_id, g.status, g.requested_by INTO v_role, v_status, v_requester
+    FROM core.role_grants g
+   WHERE g.tenant_id = p_tenant_id AND g.id = p_grant_id
+     FOR UPDATE;
+  IF NOT FOUND OR v_status <> 'requested' THEN
+    RAISE EXCEPTION 'core.grant_not_pending: no pending grant with this id' USING ERRCODE = '22023';
+  END IF;
+  IF v_requester <> v_me AND NOT core.can_grant_role(v_me, p_tenant_id, v_role) THEN
+    RAISE EXCEPTION 'core.grant_not_allowed: the caller may not reject this grant'
+      USING ERRCODE = '42501';
+  END IF;
+  UPDATE core.role_grants g
+     SET status = 'rejected', row_version = g.row_version + 1, updated_at = pg_catalog.now()
+   WHERE g.tenant_id = p_tenant_id AND g.id = p_grant_id;
+  PERFORM core.write_identity_audit(p_tenant_id, 'authorization', 'core.role_grant.rejected',
+                                    'core.role_grant', p_grant_id, NULL, NULL);
+END
+$$;
+
+ALTER FUNCTION core.reject_role_grant(p_tenant_id uuid, p_grant_id uuid) OWNER TO fn_core_grants;
+
+--
+-- Name: FUNCTION reject_role_grant(p_tenant_id uuid, p_grant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_grants
+--
+
+COMMENT ON FUNCTION core.reject_role_grant(p_tenant_id uuid, p_grant_id uuid) IS 'Rejects or withdraws a requested grant (D16).';
 
 --
 -- Name: reparent_tenant(uuid, uuid, timestamp with time zone); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
@@ -678,6 +2074,416 @@ ALTER FUNCTION core.reparent_tenant(p_tenant_id uuid, p_new_parent_id uuid, p_va
 COMMENT ON FUNCTION core.reparent_tenant(p_tenant_id uuid, p_new_parent_id uuid, p_valid_from timestamp with time zone) IS 'The only way to move a tenant (D13): HQ scope, type and cycle checks under the tree lock.';
 
 --
+-- Name: request_role_grant(uuid, uuid, text, text, uuid, text, text, text, timestamp with time zone, timestamp with time zone); Type: FUNCTION; Schema: core; Owner: fn_core_grants
+--
+
+CREATE FUNCTION core.request_role_grant(p_tenant_id uuid, p_membership_id uuid, p_role_code text, p_scope_object_type text, p_scope_object_id uuid, p_kind text, p_purpose text, p_reason text, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_id uuid := app.uuidv7();
+  v_role uuid;
+  v_level text;
+  v_object_type text;
+  v_role_status text;
+  v_tenant_type text;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.sign_in_required: sign in first' USING ERRCODE = '42501';
+  END IF;
+  IF p_tenant_id IS NULL OR NOT (p_tenant_id = ANY (app.tenant_ids()) OR app.scope_all()) THEN
+    RAISE EXCEPTION 'core.tenant_out_of_scope: the tenant is not in the caller''s scope'
+      USING ERRCODE = '42501';
+  END IF;
+  SELECT r.id, r.scope_level, r.object_scope_type, r.status
+    INTO v_role, v_level, v_object_type, v_role_status
+    FROM core.roles r
+   WHERE r.code = p_role_code;
+  IF NOT FOUND OR v_role_status <> 'active' OR v_level = 'self' THEN
+    RAISE EXCEPTION 'core.role_not_grantable: the role cannot be granted' USING ERRCODE = '22023';
+  END IF;
+  SELECT t.type INTO v_tenant_type FROM core.tenants t WHERE t.id = p_tenant_id;
+  IF NOT (v_level = v_tenant_type OR (v_level = 'franchise' AND v_tenant_type = 'master_franchise')) THEN
+    RAISE EXCEPTION 'core.role_scope_mismatch: the role does not apply to this tenant type'
+      USING ERRCODE = '22023';
+  END IF;
+  IF p_scope_object_type IS DISTINCT FROM v_object_type
+     OR ((p_scope_object_id IS NULL) <> (v_object_type IS NULL)) THEN
+    RAISE EXCEPTION 'core.role_object_scope: the object scope does not match the role'
+      USING ERRCODE = '22023';
+  END IF;
+  IF NOT core.can_grant_role(v_me, p_tenant_id, v_role) THEN
+    RAISE EXCEPTION 'core.grant_not_allowed: the caller may not grant this role here'
+      USING ERRCODE = '42501';
+  END IF;
+  INSERT INTO core.role_grants (tenant_id, id, membership_id, role_id, scope_object_type,
+                                scope_object_id, kind, purpose, reason, valid_from, valid_to,
+                                requested_by)
+  VALUES (p_tenant_id, v_id, p_membership_id, v_role, p_scope_object_type, p_scope_object_id,
+          coalesce(p_kind, 'standard'), p_purpose, p_reason,
+          coalesce(p_valid_from, pg_catalog.now()), p_valid_to, v_me);
+  PERFORM core.write_identity_audit(p_tenant_id, 'authorization', 'core.role_grant.requested',
+                                    'core.role_grant', v_id, NULL, NULL);
+  RETURN v_id;
+END
+$$;
+
+ALTER FUNCTION core.request_role_grant(p_tenant_id uuid, p_membership_id uuid, p_role_code text, p_scope_object_type text, p_scope_object_id uuid, p_kind text, p_purpose text, p_reason text, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone) OWNER TO fn_core_grants;
+
+--
+-- Name: FUNCTION request_role_grant(p_tenant_id uuid, p_membership_id uuid, p_role_code text, p_scope_object_type text, p_scope_object_id uuid, p_kind text, p_purpose text, p_reason text, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone); Type: COMMENT; Schema: core; Owner: fn_core_grants
+--
+
+COMMENT ON FUNCTION core.request_role_grant(p_tenant_id uuid, p_membership_id uuid, p_role_code text, p_scope_object_type text, p_scope_object_id uuid, p_kind text, p_purpose text, p_reason text, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone) IS 'Requests a role grant: scope, role level and grantability checked (D16, 4.4).';
+
+--
+-- Name: revoke_account_tokens(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.revoke_account_tokens(p_person_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF v_me IS NULL OR p_person_id IS NULL THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not end this person''s sessions'
+      USING ERRCODE = '42501';
+  END IF;
+  -- Someone else's sessions: every live staff link of the target lies in a
+  -- tenant where the caller holds `core.session.revoke` (R2-N4), and the
+  -- target holds no role the caller may not remove (R2-S2, R3-3).
+  IF p_person_id <> v_me AND (
+       NOT EXISTS (SELECT 1 FROM core.person_tenant_links l
+                    WHERE l.person_id = p_person_id AND l.reason = 'staff'
+                      AND l.valid_from <= pg_catalog.now()
+                      AND (l.valid_to IS NULL OR l.valid_to > pg_catalog.now()))
+       OR EXISTS (SELECT 1 FROM core.person_tenant_links l
+                   WHERE l.person_id = p_person_id AND l.reason = 'staff'
+                     AND l.valid_from <= pg_catalog.now()
+                     AND (l.valid_to IS NULL OR l.valid_to > pg_catalog.now())
+                     AND NOT core.has_permission(v_me, l.tenant_id, 'core.session.revoke'))
+       OR core.holds_unremovable_role(v_me, p_person_id)) THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not end this person''s sessions'
+      USING ERRCODE = '42501';
+  END IF;
+  UPDATE core.accounts a
+     SET tokens_revoked_before = pg_catalog.now(), row_version = a.row_version + 1,
+         updated_at = pg_catalog.now()
+   WHERE a.person_id = p_person_id;
+  PERFORM core.write_identity_audit(app.hq_tenant_id(), 'account_change',
+                                    'core.account.tokens_revoked', 'core.person', p_person_id,
+                                    p_person_id, NULL);
+END
+$$;
+
+ALTER FUNCTION core.revoke_account_tokens(p_person_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION revoke_account_tokens(p_person_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.revoke_account_tokens(p_person_id uuid) IS 'Moves the token cut-off of every account of a person to now (IDN-4, core.session.revoke).';
+
+--
+-- Name: revoke_grantee_tokens(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.revoke_grantee_tokens(p_tenant_id uuid, p_grant_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_person uuid;
+BEGIN
+  SELECT m.person_id INTO v_person
+    FROM core.role_grants g
+    JOIN core.memberships m ON m.tenant_id = g.tenant_id AND m.id = g.membership_id
+   WHERE g.tenant_id = p_tenant_id AND g.id = p_grant_id
+     AND g.status = 'approved' AND g.revoked_at IS NULL
+     AND (g.valid_to IS NULL OR g.valid_to > pg_catalog.now());
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'core.grant_not_active: no current grant with this id' USING ERRCODE = '22023';
+  END IF;
+  UPDATE core.accounts a
+     SET tokens_revoked_before = pg_catalog.now(), row_version = a.row_version + 1,
+         updated_at = pg_catalog.now()
+   WHERE a.person_id = v_person;
+  PERFORM core.write_identity_audit(app.hq_tenant_id(), 'account_change',
+                                    'core.account.tokens_revoked', 'core.person', v_person,
+                                    v_person, 'mfa_enrolment');
+END
+$$;
+
+ALTER FUNCTION core.revoke_grantee_tokens(p_tenant_id uuid, p_grant_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION revoke_grantee_tokens(p_tenant_id uuid, p_grant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.revoke_grantee_tokens(p_tenant_id uuid, p_grant_id uuid) IS 'MFA enrolment job: token cut-off for the grantee of a current grant (IDN-4).';
+
+--
+-- Name: revoke_invitation(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
+--
+
+CREATE FUNCTION core.revoke_invitation(p_tenant_id uuid, p_invitation_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF v_me IS NULL OR p_tenant_id IS NULL
+     OR NOT core.has_permission(v_me, p_tenant_id, 'core.membership.manage') THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not revoke invitations here'
+      USING ERRCODE = '42501';
+  END IF;
+  UPDATE core.invitations i
+     SET status = 'revoked', row_version = i.row_version + 1, updated_at = pg_catalog.now()
+   WHERE i.tenant_id = p_tenant_id AND i.id = p_invitation_id AND i.status = 'pending';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'core.invitation_not_pending: no pending invitation with this id'
+      USING ERRCODE = '22023';
+  END IF;
+  PERFORM core.write_identity_audit(p_tenant_id, 'admin', 'core.invitation.revoked',
+                                    'core.invitation', p_invitation_id, NULL, NULL);
+END
+$$;
+
+ALTER FUNCTION core.revoke_invitation(p_tenant_id uuid, p_invitation_id uuid) OWNER TO fn_core_memberships;
+
+--
+-- Name: FUNCTION revoke_invitation(p_tenant_id uuid, p_invitation_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_memberships
+--
+
+COMMENT ON FUNCTION core.revoke_invitation(p_tenant_id uuid, p_invitation_id uuid) IS 'Revokes a pending invitation (core.membership.manage).';
+
+--
+-- Name: revoke_role_grant(uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_grants
+--
+
+CREATE FUNCTION core.revoke_role_grant(p_tenant_id uuid, p_grant_id uuid, p_reason_code text) RETURNS TABLE(grantee_person_id uuid, level_before text, level_after text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_role uuid;
+  v_status text;
+  v_person uuid;
+  v_before text;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.sign_in_required: sign in first' USING ERRCODE = '42501';
+  END IF;
+  IF p_tenant_id IS NULL OR NOT (p_tenant_id = ANY (app.tenant_ids()) OR app.scope_all()) THEN
+    RAISE EXCEPTION 'core.tenant_out_of_scope: the tenant is not in the caller''s scope'
+      USING ERRCODE = '42501';
+  END IF;
+  SELECT g.role_id, g.status, m.person_id INTO v_role, v_status, v_person
+    FROM core.role_grants g
+    JOIN core.memberships m ON m.tenant_id = g.tenant_id AND m.id = g.membership_id
+   WHERE g.tenant_id = p_tenant_id AND g.id = p_grant_id
+     FOR UPDATE OF g;
+  IF NOT FOUND OR v_status <> 'approved' THEN
+    RAISE EXCEPTION 'core.grant_not_active: no approved grant with this id' USING ERRCODE = '22023';
+  END IF;
+  -- All-tenant scope is no authority here (R3-2): only someone who may
+  -- grant or remove the role revokes it.
+  IF NOT (core.can_grant_role(v_me, p_tenant_id, v_role)
+          OR core.can_remove_role(v_me, p_tenant_id, v_role)) THEN
+    RAISE EXCEPTION 'core.grant_not_allowed: the caller may not revoke this grant'
+      USING ERRCODE = '42501';
+  END IF;
+  v_before := core.authentication_level_for(v_person);
+  UPDATE core.role_grants g
+     SET status = 'revoked', revoked_at = pg_catalog.now(), revoked_by = v_me,
+         revoke_reason = p_reason_code, row_version = g.row_version + 1,
+         updated_at = pg_catalog.now()
+   WHERE g.tenant_id = p_tenant_id AND g.id = p_grant_id;
+  PERFORM core.write_identity_audit(p_tenant_id, 'authorization', 'core.role_grant.revoked',
+                                    'core.role_grant', p_grant_id, v_person, p_reason_code);
+  grantee_person_id := v_person;
+  level_before := v_before;
+  level_after := core.authentication_level_for(v_person);
+  RETURN NEXT;
+END
+$$;
+
+ALTER FUNCTION core.revoke_role_grant(p_tenant_id uuid, p_grant_id uuid, p_reason_code text) OWNER TO fn_core_grants;
+
+--
+-- Name: FUNCTION revoke_role_grant(p_tenant_id uuid, p_grant_id uuid, p_reason_code text); Type: COMMENT; Schema: core; Owner: fn_core_grants
+--
+
+COMMENT ON FUNCTION core.revoke_role_grant(p_tenant_id uuid, p_grant_id uuid, p_reason_code text) IS 'Revokes an approved grant (D16); grants are never deleted.';
+
+--
+-- Name: role_grants_guard(); Type: FUNCTION; Schema: core; Owner: fn_core_grants
+--
+
+CREATE FUNCTION core.role_grants_guard() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_grantee uuid;
+  v_member_status text;
+  v_member_to timestamptz;
+  v_role_status text;
+  v_role_hq_inheriting boolean;
+  v_needs_two boolean;
+  v_max_days integer;
+  v_conflict uuid;
+BEGIN
+  -- FOR KEY SHARE: a concurrent core.end_membership() (FOR UPDATE) waits,
+  -- so a grant is never approved on a membership being ended (R3-8).
+  SELECT m.person_id, m.status, m.valid_to
+    INTO v_grantee, v_member_status, v_member_to
+    FROM core.memberships m
+   WHERE m.tenant_id = NEW.tenant_id AND m.id = NEW.membership_id
+     FOR KEY SHARE;
+  SELECT (r.requires_approval OR r.is_privileged), r.status, r.max_grant_days,
+         (r.scope_level = 'hq' AND r.inherits_down)
+    INTO v_needs_two, v_role_status, v_max_days, v_role_hq_inheriting
+    FROM core.roles r
+   WHERE r.id = NEW.role_id;
+  IF v_grantee IS NULL OR v_needs_two IS NULL THEN
+    RAISE EXCEPTION 'core.grant_target_missing: membership or role not found'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'requested' OR NEW.approved_by IS NOT NULL
+       OR NEW.second_approver_id IS NOT NULL OR NEW.revoked_at IS NOT NULL THEN
+      RAISE EXCEPTION 'core.grant_starts_requested: a grant starts as requested'
+        USING ERRCODE = '23514';
+    END IF;
+    -- No back-dating (review D6), as for re-parenting: a small tolerance
+    -- for clock and request time only.
+    IF NEW.valid_from < pg_catalog.now() - interval '5 minutes' THEN
+      RAISE EXCEPTION 'core.grant_backdated: a grant cannot start in the past'
+        USING ERRCODE = '23514';
+    END IF;
+    -- Break-glass starts now, not later (review round 2, R2-D4): at most 5
+    -- minutes ahead, for clock and request time only.
+    IF NEW.kind = 'break_glass' AND NEW.valid_from > pg_catalog.now() + interval '5 minutes' THEN
+      RAISE EXCEPTION 'core.break_glass_future: a break-glass grant starts now'
+        USING ERRCODE = '23514';
+    END IF;
+    -- Break-glass stays narrow (02 D3, TEN-05; review B1): never on an HQ
+    -- role that inherits down, which would cover every tenant.
+    IF NEW.kind = 'break_glass' AND v_role_hq_inheriting THEN
+      RAISE EXCEPTION 'core.break_glass_too_wide: break-glass is never on an inheriting HQ role'
+        USING ERRCODE = '42501';
+    END IF;
+  ELSE
+    IF NEW.membership_id IS DISTINCT FROM OLD.membership_id
+       OR NEW.role_id IS DISTINCT FROM OLD.role_id
+       OR NEW.scope_object_type IS DISTINCT FROM OLD.scope_object_type
+       OR NEW.scope_object_id IS DISTINCT FROM OLD.scope_object_id
+       OR NEW.kind IS DISTINCT FROM OLD.kind
+       OR NEW.purpose IS DISTINCT FROM OLD.purpose
+       OR NEW.reason IS DISTINCT FROM OLD.reason
+       OR NEW.valid_from IS DISTINCT FROM OLD.valid_from
+       OR NEW.valid_to IS DISTINCT FROM OLD.valid_to
+       OR NEW.requested_by IS DISTINCT FROM OLD.requested_by
+       OR NEW.requested_at IS DISTINCT FROM OLD.requested_at THEN
+      RAISE EXCEPTION 'core.grant_immutable: a grant''s role, scope and validity never change'
+        USING ERRCODE = '23514';
+    END IF;
+    IF (OLD.approved_by IS NOT NULL AND NEW.approved_by IS DISTINCT FROM OLD.approved_by)
+       OR (OLD.approved_at IS NOT NULL AND NEW.approved_at IS DISTINCT FROM OLD.approved_at)
+       OR (OLD.second_approver_id IS NOT NULL
+           AND NEW.second_approver_id IS DISTINCT FROM OLD.second_approver_id)
+       OR (OLD.revoked_at IS NOT NULL AND NEW.revoked_at IS DISTINCT FROM OLD.revoked_at)
+       OR (OLD.revoked_by IS NOT NULL AND NEW.revoked_by IS DISTINCT FROM OLD.revoked_by)
+       OR (OLD.revoke_reason IS NOT NULL AND NEW.revoke_reason IS DISTINCT FROM OLD.revoke_reason) THEN
+      RAISE EXCEPTION 'core.grant_write_once: approval and revocation fields are written once'
+        USING ERRCODE = '23514';
+    END IF;
+    IF NOT (NEW.status = OLD.status
+            OR (OLD.status = 'requested' AND NEW.status IN ('approved', 'rejected'))
+            OR (OLD.status = 'approved' AND NEW.status = 'revoked')) THEN
+      RAISE EXCEPTION 'core.grant_transition: status % cannot become %', OLD.status, NEW.status
+        USING ERRCODE = '23514';
+    END IF;
+  END IF;
+
+  -- IS NOT DISTINCT FROM: v_grantee is never NULL here, so a NULL approver
+  -- (a grant still requested) does not match, and a set one is compared
+  -- exactly (2.19.8).
+  IF NEW.approved_by IS NOT DISTINCT FROM v_grantee
+     OR NEW.second_approver_id IS NOT DISTINCT FROM v_grantee THEN
+    RAISE EXCEPTION 'core.grant_self_approval: a person cannot approve a grant to themselves'
+      USING ERRCODE = '42501';
+  END IF;
+  IF (v_needs_two OR NEW.kind <> 'standard')
+     AND NEW.approved_by IS NOT DISTINCT FROM NEW.requested_by THEN
+    RAISE EXCEPTION 'core.grant_approver_is_requester: the approver must differ from the requester'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF NEW.status = 'approved' AND (TG_OP = 'INSERT' OR OLD.status <> 'approved') THEN
+    IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN
+      RAISE EXCEPTION 'core.grant_isolation: grants are approved only in READ COMMITTED'
+        USING ERRCODE = '25001';
+    END IF;
+    IF v_member_status <> 'active' OR (v_member_to IS NOT NULL AND v_member_to <= pg_catalog.now()) THEN
+      RAISE EXCEPTION 'core.grant_membership_inactive: the membership is not active'
+        USING ERRCODE = '42501';
+    END IF;
+    IF v_role_status <> 'active' THEN
+      RAISE EXCEPTION 'core.grant_role_retired: the role is retired' USING ERRCODE = '42501';
+    END IF;
+    IF v_max_days IS NOT NULL
+       AND (NEW.valid_to IS NULL
+            OR NEW.valid_to > NEW.valid_from + pg_catalog.make_interval(days => v_max_days)) THEN
+      RAISE EXCEPTION 'core.grant_too_long: the grant is longer than the role allows'
+        USING ERRCODE = '23514';
+    END IF;
+
+    -- Two-key form: the IVU namespace and the role-grant key (apps/api/AGENTS.md,
+    -- platform/db/advisory-locks.ts).
+    PERFORM pg_catalog.pg_advisory_xact_lock(738685, 3);
+    SELECT g.id INTO v_conflict
+      FROM core.role_grants g
+      JOIN core.memberships m ON m.tenant_id = g.tenant_id AND m.id = g.membership_id
+      JOIN core.role_conflicts c
+        ON c.role_a_id = LEAST(g.role_id, NEW.role_id)
+       AND c.role_b_id = GREATEST(g.role_id, NEW.role_id)
+     WHERE m.person_id = v_grantee
+       AND g.status = 'approved'
+       AND g.revoked_at IS NULL
+       AND NOT (g.tenant_id = NEW.tenant_id AND g.id = NEW.id)
+       AND tstzrange(g.valid_from, g.valid_to) && tstzrange(NEW.valid_from, NEW.valid_to)
+       AND (EXISTS (SELECT 1 FROM core.tenant_closure t
+                     WHERE (t.ancestor_id = g.tenant_id AND t.descendant_id = NEW.tenant_id)
+                        OR (t.ancestor_id = NEW.tenant_id AND t.descendant_id = g.tenant_id))
+            OR (g.scope_object_id IS NOT NULL AND g.scope_object_id = NEW.scope_object_id))
+     LIMIT 1;
+    IF FOUND THEN
+      RAISE EXCEPTION 'core.grant_conflict: the role conflicts with an existing grant (separation of duties)'
+        USING ERRCODE = '23514';
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.role_grants_guard() OWNER TO fn_core_grants;
+
+--
+-- Name: FUNCTION role_grants_guard(); Type: COMMENT; Schema: core; Owner: fn_core_grants
+--
+
+COMMENT ON FUNCTION core.role_grants_guard() IS 'Role-grant backstop (2.19.8, D16): lifecycle, approver rules and separation of duties.';
+
+--
 -- Name: tenant_parent_type_allowed(text, text); Type: FUNCTION; Schema: core; Owner: app_migrator
 --
 
@@ -692,6 +2498,34 @@ ALTER FUNCTION core.tenant_parent_type_allowed(p_child_type text, p_parent_type 
 --
 
 COMMENT ON FUNCTION core.tenant_parent_type_allowed(p_child_type text, p_parent_type text) IS 'Allowed parent type per tenant type (FMS-01); used by the tenant-tree functions.';
+
+--
+-- Name: write_identity_audit(uuid, text, text, text, uuid, uuid, text, text); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.write_identity_audit(p_tenant_id uuid, p_category text, p_action text, p_target_type text, p_target_id uuid, p_subject_person_id uuid, p_reason_code text, p_outcome text DEFAULT 'success'::text) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_person uuid := app.person_id();
+BEGIN
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, subject_person_id)
+  VALUES (p_tenant_id, pg_catalog.now(), 1, p_category, p_action, p_outcome, p_reason_code,
+          CASE WHEN v_person IS NULL THEN 'system' ELSE 'person' END, v_person,
+          p_target_type, p_target_id, p_tenant_id, p_subject_person_id);
+END
+$$;
+
+ALTER FUNCTION core.write_identity_audit(p_tenant_id uuid, p_category text, p_action text, p_target_type text, p_target_id uuid, p_subject_person_id uuid, p_reason_code text, p_outcome text) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION write_identity_audit(p_tenant_id uuid, p_category text, p_action text, p_target_type text, p_target_id uuid, p_subject_person_id uuid, p_reason_code text, p_outcome text); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.write_identity_audit(p_tenant_id uuid, p_category text, p_action text, p_target_type text, p_target_id uuid, p_subject_person_id uuid, p_reason_code text, p_outcome text) IS 'Writes the audit event of an identity write in the same transaction (D3 rule 5).';
 
 --
 -- Name: chain_entries; Type: TABLE; Schema: audit; Owner: app_migrator
@@ -755,8 +2589,6 @@ COMMENT ON COLUMN audit.chain_entries.seal_no IS 'class=internal';
 --
 
 COMMENT ON COLUMN audit.chain_entries.created_at IS 'class=internal';
-
-SET default_table_access_method = heap;
 
 --
 -- Name: detail_schemas; Type: TABLE; Schema: audit; Owner: app_migrator
@@ -1437,49 +3269,769 @@ COMMENT ON COLUMN audit.verifications.details IS 'class=internal';
 COMMENT ON COLUMN audit.verifications.created_at IS 'class=internal';
 
 --
--- Name: tenant_closure; Type: TABLE; Schema: core; Owner: app_migrator
+-- Name: accounts; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
-CREATE TABLE core.tenant_closure (
-    ancestor_id uuid NOT NULL,
-    descendant_id uuid NOT NULL,
-    depth integer NOT NULL,
+CREATE TABLE core.accounts (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    person_id uuid NOT NULL,
+    idp_issuer text NOT NULL,
+    idp_subject text NOT NULL,
+    status text DEFAULT 'active'::text NOT NULL,
+    tokens_revoked_before timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT tenant_closure_depth_positive CHECK ((depth >= 0)),
-    CONSTRAINT tenant_closure_self_at_zero CHECK (((depth = 0) = (ancestor_id = descendant_id)))
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT accounts_issuer_format CHECK ((idp_issuer ~ '^https?://[^[:space:][:cntrl:]]{1,250}$'::text)),
+    CONSTRAINT accounts_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT accounts_status_known CHECK ((status = ANY (ARRAY['active'::text, 'locked'::text, 'closed'::text]))),
+    CONSTRAINT accounts_subject_format CHECK ((idp_subject ~ '^[A-Za-z0-9_.:-]{1,128}$'::text))
 );
 
-ALTER TABLE core.tenant_closure OWNER TO app_migrator;
+ALTER TABLE ONLY core.accounts FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.accounts OWNER TO app_migrator;
 
 --
--- Name: TABLE tenant_closure; Type: COMMENT; Schema: core; Owner: app_migrator
+-- Name: TABLE accounts; Type: COMMENT; Schema: core; Owner: app_migrator
 --
 
-COMMENT ON TABLE core.tenant_closure IS 'Current tenant tree (D13). Scope-defining: written only by fn_core_tenancy.';
+COMMENT ON TABLE core.accounts IS 'Keycloak identities of a person (4.2). Status and cut-off read on every request (IDN-4).';
 
 --
--- Name: COLUMN tenant_closure.ancestor_id; Type: COMMENT; Schema: core; Owner: app_migrator
+-- Name: COLUMN accounts.id; Type: COMMENT; Schema: core; Owner: app_migrator
 --
 
-COMMENT ON COLUMN core.tenant_closure.ancestor_id IS 'class=internal';
+COMMENT ON COLUMN core.accounts.id IS 'class=internal';
 
 --
--- Name: COLUMN tenant_closure.descendant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+-- Name: COLUMN accounts.person_id; Type: COMMENT; Schema: core; Owner: app_migrator
 --
 
-COMMENT ON COLUMN core.tenant_closure.descendant_id IS 'class=internal';
+COMMENT ON COLUMN core.accounts.person_id IS 'class=internal';
 
 --
--- Name: COLUMN tenant_closure.depth; Type: COMMENT; Schema: core; Owner: app_migrator
+-- Name: COLUMN accounts.idp_issuer; Type: COMMENT; Schema: core; Owner: app_migrator
 --
 
-COMMENT ON COLUMN core.tenant_closure.depth IS 'class=internal';
+COMMENT ON COLUMN core.accounts.idp_issuer IS 'class=internal';
 
 --
--- Name: COLUMN tenant_closure.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+-- Name: COLUMN accounts.idp_subject; Type: COMMENT; Schema: core; Owner: app_migrator
 --
 
-COMMENT ON COLUMN core.tenant_closure.created_at IS 'class=internal';
+COMMENT ON COLUMN core.accounts.idp_subject IS 'class=internal';
+
+--
+-- Name: COLUMN accounts.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.accounts.status IS 'class=internal';
+
+--
+-- Name: COLUMN accounts.tokens_revoked_before; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.accounts.tokens_revoked_before IS 'class=internal';
+
+--
+-- Name: COLUMN accounts.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.accounts.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN accounts.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.accounts.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN accounts.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.accounts.updated_at IS 'class=internal';
+
+--
+-- Name: invitations; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.invitations (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    kind text NOT NULL,
+    title text,
+    email_hmac bytea NOT NULL,
+    email_hmac_key_version integer NOT NULL,
+    token_sha256 bytea NOT NULL,
+    invited_by uuid NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    accepted_at timestamp with time zone,
+    accepted_person_id uuid,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT invitations_accepted_fields CHECK ((((status = 'accepted'::text) = (accepted_at IS NOT NULL)) AND ((accepted_at IS NULL) = (accepted_person_id IS NULL)))),
+    CONSTRAINT invitations_email_hmac_size CHECK ((length(email_hmac) = 32)),
+    CONSTRAINT invitations_expiry CHECK (((expires_at > created_at) AND (expires_at <= (created_at + '7 days'::interval)))),
+    CONSTRAINT invitations_key_version_positive CHECK ((email_hmac_key_version >= 1)),
+    CONSTRAINT invitations_kind_known CHECK ((kind = ANY (ARRAY['staff'::text, 'contractor'::text, 'owner'::text]))),
+    CONSTRAINT invitations_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT invitations_status_known CHECK ((status = ANY (ARRAY['pending'::text, 'accepted'::text, 'revoked'::text, 'expired'::text]))),
+    CONSTRAINT invitations_title_shape CHECK ((((char_length(title) >= 1) AND (char_length(title) <= 200)) AND (title !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT invitations_token_size CHECK ((length(token_sha256) = 32))
+);
+
+ALTER TABLE ONLY core.invitations FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.invitations OWNER TO app_migrator;
+
+--
+-- Name: TABLE invitations; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.invitations IS 'Invitations to join a tenant as staff (D3). Written only by fn_core_memberships functions.';
+
+--
+-- Name: COLUMN invitations.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN invitations.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.id IS 'class=internal';
+
+--
+-- Name: COLUMN invitations.kind; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.kind IS 'class=internal';
+
+--
+-- Name: COLUMN invitations.title; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.title IS 'class=internal';
+
+--
+-- Name: COLUMN invitations.email_hmac; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.email_hmac IS 'class=confidential; keyed HMAC blind index, key outside the database';
+
+--
+-- Name: COLUMN invitations.email_hmac_key_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.email_hmac_key_version IS 'class=internal';
+
+--
+-- Name: COLUMN invitations.token_sha256; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.token_sha256 IS 'class=confidential; hash of a one-time token';
+
+--
+-- Name: COLUMN invitations.invited_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.invited_by IS 'class=internal';
+
+--
+-- Name: COLUMN invitations.expires_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.expires_at IS 'class=internal';
+
+--
+-- Name: COLUMN invitations.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.status IS 'class=internal';
+
+--
+-- Name: COLUMN invitations.accepted_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.accepted_at IS 'class=internal';
+
+--
+-- Name: COLUMN invitations.accepted_person_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.accepted_person_id IS 'class=internal';
+
+--
+-- Name: COLUMN invitations.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN invitations.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN invitations.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.updated_at IS 'class=internal';
+
+--
+-- Name: permissions; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.permissions (
+    code text NOT NULL,
+    module text NOT NULL,
+    description text DEFAULT ''::text NOT NULL,
+    is_sensitive boolean DEFAULT false NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT permissions_code_format CHECK ((code ~ '^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$'::text)),
+    CONSTRAINT permissions_description_shape CHECK ((char_length(description) <= 2000)),
+    CONSTRAINT permissions_module_format CHECK ((module ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT permissions_module_prefix CHECK ((split_part(code, '.'::text, 1) = module))
+);
+
+ALTER TABLE core.permissions OWNER TO app_migrator;
+
+--
+-- Name: TABLE permissions; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.permissions IS 'Permission codes module.resource.action (D16, kind R), defined in code next to the endpoints.';
+
+--
+-- Name: COLUMN permissions.code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.permissions.code IS 'class=public';
+
+--
+-- Name: COLUMN permissions.module; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.permissions.module IS 'class=public';
+
+--
+-- Name: COLUMN permissions.description; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.permissions.description IS 'class=public';
+
+--
+-- Name: COLUMN permissions.is_sensitive; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.permissions.is_sensitive IS 'class=internal';
+
+--
+-- Name: COLUMN permissions.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.permissions.created_at IS 'class=internal';
+
+--
+-- Name: person_pii; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.person_pii (
+    person_id uuid NOT NULL,
+    dek_id uuid NOT NULL,
+    given_name_enc bytea,
+    family_name_enc bytea,
+    preferred_name_enc bytea,
+    date_of_birth_enc bytea,
+    email_enc bytea,
+    email_hmac bytea,
+    email_verified_at timestamp with time zone,
+    phone_enc bytea,
+    phone_hmac bytea,
+    address_enc bytea,
+    emergency_contact_enc bytea,
+    nationality_code text,
+    hmac_key_version integer NOT NULL,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT person_pii_address_envelope CHECK (((substr(address_enc, 1, 4) = '\x49564501'::bytea) AND ((length(address_enc) >= 32) AND (length(address_enc) <= 8192)))),
+    CONSTRAINT person_pii_date_of_birth_envelope CHECK (((substr(date_of_birth_enc, 1, 4) = '\x49564501'::bytea) AND ((length(date_of_birth_enc) >= 32) AND (length(date_of_birth_enc) <= 4096)))),
+    CONSTRAINT person_pii_email_envelope CHECK (((substr(email_enc, 1, 4) = '\x49564501'::bytea) AND ((length(email_enc) >= 32) AND (length(email_enc) <= 4096)))),
+    CONSTRAINT person_pii_email_hmac_size CHECK ((length(email_hmac) = 32)),
+    CONSTRAINT person_pii_email_pair CHECK (((email_hmac IS NULL) OR (email_enc IS NOT NULL))),
+    CONSTRAINT person_pii_emergency_contact_envelope CHECK (((substr(emergency_contact_enc, 1, 4) = '\x49564501'::bytea) AND ((length(emergency_contact_enc) >= 32) AND (length(emergency_contact_enc) <= 8192)))),
+    CONSTRAINT person_pii_family_name_envelope CHECK (((substr(family_name_enc, 1, 4) = '\x49564501'::bytea) AND ((length(family_name_enc) >= 32) AND (length(family_name_enc) <= 4096)))),
+    CONSTRAINT person_pii_given_name_envelope CHECK (((substr(given_name_enc, 1, 4) = '\x49564501'::bytea) AND ((length(given_name_enc) >= 32) AND (length(given_name_enc) <= 4096)))),
+    CONSTRAINT person_pii_key_version_positive CHECK ((hmac_key_version >= 1)),
+    CONSTRAINT person_pii_nationality_format CHECK ((nationality_code ~ '^[A-Z]{2}$'::text)),
+    CONSTRAINT person_pii_phone_envelope CHECK (((substr(phone_enc, 1, 4) = '\x49564501'::bytea) AND ((length(phone_enc) >= 32) AND (length(phone_enc) <= 4096)))),
+    CONSTRAINT person_pii_phone_hmac_size CHECK ((length(phone_hmac) = 32)),
+    CONSTRAINT person_pii_phone_pair CHECK (((phone_hmac IS NULL) OR (phone_enc IS NOT NULL))),
+    CONSTRAINT person_pii_preferred_name_envelope CHECK (((substr(preferred_name_enc, 1, 4) = '\x49564501'::bytea) AND ((length(preferred_name_enc) >= 32) AND (length(preferred_name_enc) <= 4096)))),
+    CONSTRAINT person_pii_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT person_pii_verified_needs_email CHECK (((email_verified_at IS NULL) OR (email_hmac IS NOT NULL)))
+);
+
+ALTER TABLE ONLY core.person_pii FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.person_pii OWNER TO app_migrator;
+
+--
+-- Name: TABLE person_pii; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.person_pii IS 'The one record of a person''s personal data, encrypted per person (D14).';
+
+--
+-- Name: COLUMN person_pii.person_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN person_pii.dek_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.dek_id IS 'class=internal';
+
+--
+-- Name: COLUMN person_pii.given_name_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.given_name_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.family_name_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.family_name_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.preferred_name_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.preferred_name_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.date_of_birth_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.date_of_birth_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.email_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.email_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.email_hmac; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.email_hmac IS 'class=confidential; keyed HMAC blind index, key outside the database';
+
+--
+-- Name: COLUMN person_pii.email_verified_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.email_verified_at IS 'class=internal';
+
+--
+-- Name: COLUMN person_pii.phone_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.phone_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.phone_hmac; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.phone_hmac IS 'class=confidential; keyed HMAC blind index, key outside the database';
+
+--
+-- Name: COLUMN person_pii.address_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.address_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.emergency_contact_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.emergency_contact_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.nationality_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.nationality_code IS 'class=pii';
+
+--
+-- Name: COLUMN person_pii.hmac_key_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.hmac_key_version IS 'class=internal';
+
+--
+-- Name: COLUMN person_pii.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN person_pii.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN person_pii.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.updated_at IS 'class=internal';
+
+--
+-- Name: person_tenant_links; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.person_tenant_links (
+    tenant_id uuid NOT NULL,
+    person_id uuid NOT NULL,
+    reason text NOT NULL,
+    source_ref_id uuid NOT NULL,
+    source_event_id uuid,
+    valid_from timestamp with time zone NOT NULL,
+    valid_to timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT person_tenant_links_event_by_reason CHECK (((reason = 'staff'::text) = (source_event_id IS NULL))),
+    CONSTRAINT person_tenant_links_reason_known CHECK ((reason = ANY (ARRAY['staff'::text, 'student'::text, 'applicant'::text, 'guardian'::text]))),
+    CONSTRAINT person_tenant_links_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))
+);
+
+ALTER TABLE ONLY core.person_tenant_links FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.person_tenant_links OWNER TO app_migrator;
+
+--
+-- Name: TABLE person_tenant_links; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.person_tenant_links IS 'Personal-data scope (D14), a projection. Scope-defining: written only by core.apply_person_link().';
+
+--
+-- Name: COLUMN person_tenant_links.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_tenant_links.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN person_tenant_links.person_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_tenant_links.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN person_tenant_links.reason; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_tenant_links.reason IS 'class=internal';
+
+--
+-- Name: COLUMN person_tenant_links.source_ref_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_tenant_links.source_ref_id IS 'class=internal';
+
+--
+-- Name: COLUMN person_tenant_links.source_event_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_tenant_links.source_event_id IS 'class=internal';
+
+--
+-- Name: COLUMN person_tenant_links.valid_from; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_tenant_links.valid_from IS 'class=internal';
+
+--
+-- Name: COLUMN person_tenant_links.valid_to; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_tenant_links.valid_to IS 'class=internal';
+
+--
+-- Name: COLUMN person_tenant_links.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_tenant_links.created_at IS 'class=internal';
+
+--
+-- Name: persons; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.persons (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    identity_hmac bytea,
+    identity_hmac_key_version integer,
+    status text DEFAULT 'active'::text NOT NULL,
+    erased_at timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT persons_erased CHECK ((((status = 'erased'::text) = (erased_at IS NOT NULL)) AND ((status <> 'erased'::text) OR (identity_hmac IS NULL)))),
+    CONSTRAINT persons_identity_hmac_size CHECK ((length(identity_hmac) = 32)),
+    CONSTRAINT persons_identity_key_version_positive CHECK ((identity_hmac_key_version >= 1)),
+    CONSTRAINT persons_identity_pair CHECK (((identity_hmac IS NULL) = (identity_hmac_key_version IS NULL))),
+    CONSTRAINT persons_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT persons_status_known CHECK ((status = ANY (ARRAY['active'::text, 'deceased'::text, 'erased'::text])))
+);
+
+ALTER TABLE ONLY core.persons FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.persons OWNER TO app_migrator;
+
+--
+-- Name: TABLE persons; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.persons IS 'One row per human being, no names (D14). Written only by fn_core_memberships functions.';
+
+--
+-- Name: COLUMN persons.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.id IS 'class=internal';
+
+--
+-- Name: COLUMN persons.identity_hmac; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.identity_hmac IS 'class=confidential; keyed HMAC, key outside the database';
+
+--
+-- Name: COLUMN persons.identity_hmac_key_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.identity_hmac_key_version IS 'class=internal';
+
+--
+-- Name: COLUMN persons.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.status IS 'class=internal';
+
+--
+-- Name: COLUMN persons.erased_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.erased_at IS 'class=internal';
+
+--
+-- Name: COLUMN persons.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN persons.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN persons.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.updated_at IS 'class=internal';
+
+--
+-- Name: role_conflicts; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.role_conflicts (
+    role_a_id uuid NOT NULL,
+    role_b_id uuid NOT NULL,
+    reason text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT role_conflicts_ordered CHECK ((role_a_id < role_b_id)),
+    CONSTRAINT role_conflicts_reason_format CHECK ((reason ~ '^[a-z][a-z0-9_]{0,63}$'::text))
+);
+
+ALTER TABLE core.role_conflicts OWNER TO app_migrator;
+
+--
+-- Name: TABLE role_conflicts; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.role_conflicts IS 'Static separation of duties (D16, kind R), checked across overlapping scopes.';
+
+--
+-- Name: COLUMN role_conflicts.role_a_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_conflicts.role_a_id IS 'class=public';
+
+--
+-- Name: COLUMN role_conflicts.role_b_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_conflicts.role_b_id IS 'class=public';
+
+--
+-- Name: COLUMN role_conflicts.reason; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_conflicts.reason IS 'class=public';
+
+--
+-- Name: COLUMN role_conflicts.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_conflicts.created_at IS 'class=internal';
+
+--
+-- Name: service_principals; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.service_principals (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    code text NOT NULL,
+    kind text NOT NULL,
+    db_role text,
+    owner_team text NOT NULL,
+    status text DEFAULT 'active'::text NOT NULL,
+    idp_client_id text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT service_principals_client_format CHECK ((idp_client_id ~ '^[a-z][a-z0-9_-]{0,63}$'::text)),
+    CONSTRAINT service_principals_code_format CHECK ((code ~ '^[a-z][a-z0-9_-]{0,63}$'::text)),
+    CONSTRAINT service_principals_db_role_format CHECK ((db_role ~ '^app_[a-z_]{1,60}$'::text)),
+    CONSTRAINT service_principals_kind_known CHECK ((kind = ANY (ARRAY['service'::text, 'agent_runtime'::text, 'job'::text]))),
+    CONSTRAINT service_principals_owner_format CHECK ((owner_team ~ '^[a-z][a-z0-9_-]{0,63}$'::text)),
+    CONSTRAINT service_principals_status_known CHECK ((status = ANY (ARRAY['active'::text, 'disabled'::text])))
+);
+
+ALTER TABLE core.service_principals OWNER TO app_migrator;
+
+--
+-- Name: TABLE service_principals; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.service_principals IS 'Services, agent runtimes and jobs (4.1): the audit actor of non-person callers.';
+
+--
+-- Name: COLUMN service_principals.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.service_principals.id IS 'class=internal';
+
+--
+-- Name: COLUMN service_principals.code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.service_principals.code IS 'class=internal';
+
+--
+-- Name: COLUMN service_principals.kind; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.service_principals.kind IS 'class=internal';
+
+--
+-- Name: COLUMN service_principals.db_role; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.service_principals.db_role IS 'class=internal';
+
+--
+-- Name: COLUMN service_principals.owner_team; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.service_principals.owner_team IS 'class=internal';
+
+--
+-- Name: COLUMN service_principals.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.service_principals.status IS 'class=internal';
+
+--
+-- Name: COLUMN service_principals.idp_client_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.service_principals.idp_client_id IS 'class=internal';
+
+--
+-- Name: COLUMN service_principals.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.service_principals.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN service_principals.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.service_principals.updated_at IS 'class=internal';
+
+--
+-- Name: session_revocations; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.session_revocations (
+    idp_issuer text NOT NULL,
+    session_id text NOT NULL,
+    revoked_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT session_revocations_expiry CHECK ((expires_at > revoked_at)),
+    CONSTRAINT session_revocations_issuer_format CHECK ((idp_issuer ~ '^https?://[^[:space:][:cntrl:]]{1,250}$'::text)),
+    CONSTRAINT session_revocations_session_format CHECK ((session_id ~ '^[A-Za-z0-9_.:-]{1,128}$'::text))
+);
+
+ALTER TABLE core.session_revocations OWNER TO app_migrator;
+
+--
+-- Name: TABLE session_revocations; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.session_revocations IS 'Revoked Keycloak sessions (sid denylist, IDN-4). Written only by fn_core_identity functions.';
+
+--
+-- Name: COLUMN session_revocations.idp_issuer; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.session_revocations.idp_issuer IS 'class=internal';
+
+--
+-- Name: COLUMN session_revocations.session_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.session_revocations.session_id IS 'class=internal';
+
+--
+-- Name: COLUMN session_revocations.revoked_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.session_revocations.revoked_at IS 'class=internal';
+
+--
+-- Name: COLUMN session_revocations.expires_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.session_revocations.expires_at IS 'class=internal';
+
+--
+-- Name: COLUMN session_revocations.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.session_revocations.created_at IS 'class=internal';
 
 --
 -- Name: tenant_parents; Type: TABLE; Schema: core; Owner: app_migrator
@@ -1828,6 +4380,174 @@ ALTER TABLE ONLY audit.verifications
     ADD CONSTRAINT verifications_pkey PRIMARY KEY (id);
 
 --
+-- Name: accounts accounts_identity; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.accounts
+    ADD CONSTRAINT accounts_identity UNIQUE (idp_issuer, idp_subject);
+
+--
+-- Name: accounts accounts_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.accounts
+    ADD CONSTRAINT accounts_pkey PRIMARY KEY (id);
+
+--
+-- Name: invitations invitations_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.invitations
+    ADD CONSTRAINT invitations_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: invitations invitations_token_unique; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.invitations
+    ADD CONSTRAINT invitations_token_unique UNIQUE (tenant_id, token_sha256);
+
+--
+-- Name: memberships memberships_no_overlap; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.memberships
+    ADD CONSTRAINT memberships_no_overlap EXCLUDE USING gist (tenant_id WITH =, person_id WITH =, kind WITH =, tstzrange(valid_from, valid_to) WITH &&);
+
+--
+-- Name: memberships memberships_one_per_invitation; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.memberships
+    ADD CONSTRAINT memberships_one_per_invitation UNIQUE (tenant_id, invitation_id);
+
+--
+-- Name: memberships memberships_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.memberships
+    ADD CONSTRAINT memberships_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: permissions permissions_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.permissions
+    ADD CONSTRAINT permissions_pkey PRIMARY KEY (code);
+
+--
+-- Name: person_pii person_pii_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.person_pii
+    ADD CONSTRAINT person_pii_pkey PRIMARY KEY (person_id);
+
+--
+-- Name: person_tenant_links person_tenant_links_one_per_event; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.person_tenant_links
+    ADD CONSTRAINT person_tenant_links_one_per_event UNIQUE (source_event_id);
+
+--
+-- Name: person_tenant_links person_tenant_links_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.person_tenant_links
+    ADD CONSTRAINT person_tenant_links_pkey PRIMARY KEY (tenant_id, person_id, reason, valid_from);
+
+--
+-- Name: persons persons_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.persons
+    ADD CONSTRAINT persons_pkey PRIMARY KEY (id);
+
+--
+-- Name: role_conflicts role_conflicts_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_conflicts
+    ADD CONSTRAINT role_conflicts_pkey PRIMARY KEY (role_a_id, role_b_id);
+
+--
+-- Name: role_grantability role_grantability_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_grantability
+    ADD CONSTRAINT role_grantability_pkey PRIMARY KEY (grantor_role_id, grantable_role_id);
+
+--
+-- Name: role_grants role_grants_no_overlap; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_grants
+    ADD CONSTRAINT role_grants_no_overlap EXCLUDE USING gist (tenant_id WITH =, membership_id WITH =, role_id WITH =, scope_key WITH =, tstzrange(valid_from, valid_to) WITH &&) WHERE ((status = ANY (ARRAY['requested'::text, 'approved'::text])));
+
+--
+-- Name: role_grants role_grants_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_grants
+    ADD CONSTRAINT role_grants_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: role_permissions role_permissions_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_permissions
+    ADD CONSTRAINT role_permissions_pkey PRIMARY KEY (role_id, permission_code);
+
+--
+-- Name: role_removability role_removability_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_removability
+    ADD CONSTRAINT role_removability_pkey PRIMARY KEY (remover_role_id, removable_role_id);
+
+--
+-- Name: roles roles_code_unique; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.roles
+    ADD CONSTRAINT roles_code_unique UNIQUE (code);
+
+--
+-- Name: roles roles_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.roles
+    ADD CONSTRAINT roles_pkey PRIMARY KEY (id);
+
+--
+-- Name: service_principals service_principals_client_unique; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.service_principals
+    ADD CONSTRAINT service_principals_client_unique UNIQUE (idp_client_id);
+
+--
+-- Name: service_principals service_principals_code_unique; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.service_principals
+    ADD CONSTRAINT service_principals_code_unique UNIQUE (code);
+
+--
+-- Name: service_principals service_principals_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.service_principals
+    ADD CONSTRAINT service_principals_pkey PRIMARY KEY (id);
+
+--
+-- Name: session_revocations session_revocations_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.session_revocations
+    ADD CONSTRAINT session_revocations_pkey PRIMARY KEY (idp_issuer, session_id);
+
+--
 -- Name: tenant_closure tenant_closure_one_ancestor_per_depth; Type: CONSTRAINT; Schema: core; Owner: app_migrator
 --
 
@@ -1901,6 +4621,66 @@ CREATE INDEX chain_entries_stream_seq_idx ON ONLY audit.chain_entries USING btre
 --
 
 CREATE INDEX events_stream_xid_idx ON ONLY audit.events USING btree (tenant_id, writer_xid, id);
+
+--
+-- Name: accounts_person_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX accounts_person_idx ON core.accounts USING btree (person_id);
+
+--
+-- Name: person_pii_email_hmac_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX person_pii_email_hmac_idx ON core.person_pii USING btree (email_hmac);
+
+--
+-- Name: person_pii_phone_hmac_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX person_pii_phone_hmac_idx ON core.person_pii USING btree (phone_hmac);
+
+--
+-- Name: person_tenant_links_person_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX person_tenant_links_person_idx ON core.person_tenant_links USING btree (person_id);
+
+--
+-- Name: person_tenant_links_source_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX person_tenant_links_source_idx ON core.person_tenant_links USING btree (source_ref_id);
+
+--
+-- Name: persons_identity_hmac_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX persons_identity_hmac_idx ON core.persons USING btree (identity_hmac);
+
+--
+-- Name: role_conflicts_b_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX role_conflicts_b_idx ON core.role_conflicts USING btree (role_b_id);
+
+--
+-- Name: role_grantability_grantable_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX role_grantability_grantable_idx ON core.role_grantability USING btree (grantable_role_id);
+
+--
+-- Name: role_permissions_permission_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX role_permissions_permission_idx ON core.role_permissions USING btree (permission_code);
+
+--
+-- Name: role_removability_removable_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX role_removability_removable_idx ON core.role_removability USING btree (removable_role_id);
 
 --
 -- Name: tenant_parents_parent_idx; Type: INDEX; Schema: core; Owner: app_migrator
@@ -1991,6 +4771,205 @@ CREATE TRIGGER events_insert_guard BEFORE INSERT ON audit.events FOR EACH ROW EX
 --
 
 CREATE TRIGGER audit_tree_change AFTER INSERT ON core.tenant_parents FOR EACH ROW EXECUTE FUNCTION core.audit_tenant_tree_change();
+
+--
+-- Name: invitations keep_tenant_key; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON core.invitations FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: memberships keep_tenant_key; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON core.memberships FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: role_grants keep_tenant_key; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON core.role_grants FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: role_grants role_grants_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER role_grants_guard BEFORE INSERT OR UPDATE ON core.role_grants FOR EACH ROW EXECUTE FUNCTION core.role_grants_guard();
+
+--
+-- Name: accounts accounts_person_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.accounts
+    ADD CONSTRAINT accounts_person_id_fkey FOREIGN KEY (person_id) REFERENCES core.persons(id);
+
+--
+-- Name: invitations invitations_accepted_person_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.invitations
+    ADD CONSTRAINT invitations_accepted_person_id_fkey FOREIGN KEY (accepted_person_id) REFERENCES core.persons(id);
+
+--
+-- Name: invitations invitations_invited_by_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.invitations
+    ADD CONSTRAINT invitations_invited_by_fkey FOREIGN KEY (invited_by) REFERENCES core.persons(id);
+
+--
+-- Name: invitations invitations_tenant_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.invitations
+    ADD CONSTRAINT invitations_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES core.tenants(id);
+
+--
+-- Name: memberships memberships_person_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.memberships
+    ADD CONSTRAINT memberships_person_id_fkey FOREIGN KEY (person_id) REFERENCES core.persons(id);
+
+--
+-- Name: memberships memberships_tenant_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.memberships
+    ADD CONSTRAINT memberships_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES core.tenants(id);
+
+--
+-- Name: memberships memberships_tenant_id_invitation_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.memberships
+    ADD CONSTRAINT memberships_tenant_id_invitation_id_fkey FOREIGN KEY (tenant_id, invitation_id) REFERENCES core.invitations(tenant_id, id);
+
+--
+-- Name: person_pii person_pii_person_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.person_pii
+    ADD CONSTRAINT person_pii_person_id_fkey FOREIGN KEY (person_id) REFERENCES core.persons(id);
+
+--
+-- Name: person_tenant_links person_tenant_links_person_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.person_tenant_links
+    ADD CONSTRAINT person_tenant_links_person_id_fkey FOREIGN KEY (person_id) REFERENCES core.persons(id);
+
+--
+-- Name: person_tenant_links person_tenant_links_tenant_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.person_tenant_links
+    ADD CONSTRAINT person_tenant_links_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES core.tenants(id);
+
+--
+-- Name: role_conflicts role_conflicts_role_a_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_conflicts
+    ADD CONSTRAINT role_conflicts_role_a_id_fkey FOREIGN KEY (role_a_id) REFERENCES core.roles(id);
+
+--
+-- Name: role_conflicts role_conflicts_role_b_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_conflicts
+    ADD CONSTRAINT role_conflicts_role_b_id_fkey FOREIGN KEY (role_b_id) REFERENCES core.roles(id);
+
+--
+-- Name: role_grantability role_grantability_grantable_role_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_grantability
+    ADD CONSTRAINT role_grantability_grantable_role_id_fkey FOREIGN KEY (grantable_role_id) REFERENCES core.roles(id);
+
+--
+-- Name: role_grantability role_grantability_grantor_role_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_grantability
+    ADD CONSTRAINT role_grantability_grantor_role_id_fkey FOREIGN KEY (grantor_role_id) REFERENCES core.roles(id);
+
+--
+-- Name: role_grants role_grants_approved_by_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_grants
+    ADD CONSTRAINT role_grants_approved_by_fkey FOREIGN KEY (approved_by) REFERENCES core.persons(id);
+
+--
+-- Name: role_grants role_grants_requested_by_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_grants
+    ADD CONSTRAINT role_grants_requested_by_fkey FOREIGN KEY (requested_by) REFERENCES core.persons(id);
+
+--
+-- Name: role_grants role_grants_revoked_by_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_grants
+    ADD CONSTRAINT role_grants_revoked_by_fkey FOREIGN KEY (revoked_by) REFERENCES core.persons(id);
+
+--
+-- Name: role_grants role_grants_role_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_grants
+    ADD CONSTRAINT role_grants_role_id_fkey FOREIGN KEY (role_id) REFERENCES core.roles(id);
+
+--
+-- Name: role_grants role_grants_second_approver_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_grants
+    ADD CONSTRAINT role_grants_second_approver_id_fkey FOREIGN KEY (second_approver_id) REFERENCES core.persons(id);
+
+--
+-- Name: role_grants role_grants_tenant_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_grants
+    ADD CONSTRAINT role_grants_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES core.tenants(id);
+
+--
+-- Name: role_grants role_grants_tenant_id_membership_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_grants
+    ADD CONSTRAINT role_grants_tenant_id_membership_id_fkey FOREIGN KEY (tenant_id, membership_id) REFERENCES core.memberships(tenant_id, id);
+
+--
+-- Name: role_permissions role_permissions_permission_code_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_permissions
+    ADD CONSTRAINT role_permissions_permission_code_fkey FOREIGN KEY (permission_code) REFERENCES core.permissions(code);
+
+--
+-- Name: role_permissions role_permissions_role_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_permissions
+    ADD CONSTRAINT role_permissions_role_id_fkey FOREIGN KEY (role_id) REFERENCES core.roles(id);
+
+--
+-- Name: role_removability role_removability_removable_role_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_removability
+    ADD CONSTRAINT role_removability_removable_role_id_fkey FOREIGN KEY (removable_role_id) REFERENCES core.roles(id);
+
+--
+-- Name: role_removability role_removability_remover_role_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.role_removability
+    ADD CONSTRAINT role_removability_remover_role_id_fkey FOREIGN KEY (remover_role_id) REFERENCES core.roles(id);
 
 --
 -- Name: tenant_closure tenant_closure_ancestor_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
@@ -2088,10 +5067,34 @@ CREATE POLICY detail_schemas_select_tenancy ON audit.detail_schemas FOR SELECT T
 ALTER TABLE audit.events ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: events events_insert_grants; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_grants ON audit.events FOR INSERT TO fn_core_grants WITH CHECK (((category = 'authorization'::text) AND (action = ANY (ARRAY['core.role_grant.requested'::text, 'core.role_grant.approved'::text, 'core.role_grant.rejected'::text, 'core.role_grant.revoked'::text]))));
+
+--
 -- Name: events events_insert_hq; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
 CREATE POLICY events_insert_hq ON audit.events FOR INSERT TO app_api_hq WITH CHECK (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: events events_insert_identity; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_identity ON audit.events FOR INSERT TO fn_core_identity WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (category = ANY (ARRAY['authentication'::text, 'account_change'::text])) AND (action = ANY (ARRAY['core.session.revoked'::text, 'core.account.tokens_revoked'::text, 'core.account.locked'::text]))));
+
+--
+-- Name: events events_insert_memberships; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_memberships ON audit.events FOR INSERT TO fn_core_memberships WITH CHECK (((category = ANY (ARRAY['admin'::text, 'account_change'::text])) AND (action = ANY (ARRAY['core.person.registered'::text, 'core.invitation.created'::text, 'core.invitation.refused'::text, 'core.invitation.revoked'::text, 'core.membership.created'::text, 'core.membership.ended'::text]))));
+
+--
+-- Name: events events_insert_person_links; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_person_links ON audit.events FOR INSERT TO fn_core_person_links WITH CHECK (((category = 'authorization'::text) AND (action = ANY (ARRAY['core.person_link.opened'::text, 'core.person_link.closed'::text]))));
 
 --
 -- Name: events events_insert_scoped; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -2196,10 +5199,275 @@ CREATE POLICY verifications_select_reader ON audit.verifications FOR SELECT TO a
 CREATE POLICY verifications_select_sealer ON audit.verifications FOR SELECT TO app_audit_sealer USING (true);
 
 --
+-- Name: accounts; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.accounts ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: accounts accounts_fn_identity_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY accounts_fn_identity_select ON core.accounts FOR SELECT TO fn_core_identity USING (true);
+
+--
+-- Name: accounts accounts_fn_identity_update; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY accounts_fn_identity_update ON core.accounts FOR UPDATE TO fn_core_identity USING (true) WITH CHECK (true);
+
+--
+-- Name: accounts accounts_fn_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY accounts_fn_insert ON core.accounts FOR INSERT TO fn_core_memberships WITH CHECK (true);
+
+--
+-- Name: accounts accounts_hq_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY accounts_hq_select ON core.accounts FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: accounts accounts_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY accounts_select ON core.accounts FOR SELECT TO app_api USING ((person_id = ( SELECT app.person_id() AS person_id)));
+
+--
+-- Name: memberships fn_grants_lock; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY fn_grants_lock ON core.memberships FOR UPDATE TO fn_core_grants USING (true) WITH CHECK (false);
+
+--
+-- Name: invitations fn_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY fn_insert ON core.invitations FOR INSERT TO fn_core_memberships WITH CHECK (true);
+
+--
+-- Name: memberships fn_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY fn_insert ON core.memberships FOR INSERT TO fn_core_memberships WITH CHECK (true);
+
+--
+-- Name: role_grants fn_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY fn_insert ON core.role_grants FOR INSERT TO fn_core_grants WITH CHECK (true);
+
+--
+-- Name: invitations fn_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY fn_select ON core.invitations FOR SELECT TO fn_core_memberships, fn_core_person_links USING (true);
+
+--
+-- Name: memberships fn_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY fn_select ON core.memberships FOR SELECT TO fn_core_memberships, fn_core_person_links, fn_core_grants, fn_core_identity USING (true);
+
+--
+-- Name: role_grants fn_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY fn_select ON core.role_grants FOR SELECT TO fn_core_memberships, fn_core_grants, fn_core_identity USING (true);
+
+--
+-- Name: invitations fn_update; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY fn_update ON core.invitations FOR UPDATE TO fn_core_memberships USING (true) WITH CHECK (true);
+
+--
+-- Name: memberships fn_update; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY fn_update ON core.memberships FOR UPDATE TO fn_core_memberships USING (true) WITH CHECK (true);
+
+--
+-- Name: role_grants fn_update; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY fn_update ON core.role_grants FOR UPDATE TO fn_core_grants USING (true) WITH CHECK (true);
+
+--
+-- Name: invitations hq_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON core.invitations FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: memberships hq_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON core.memberships FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: role_grants hq_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON core.role_grants FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: memberships hq_update; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY hq_update ON core.memberships FOR UPDATE TO app_api_hq USING (( SELECT app.scope_all() AS scope_all)) WITH CHECK (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: invitations; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.invitations ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: memberships; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.memberships ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: person_pii; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.person_pii ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: person_pii person_pii_fn_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY person_pii_fn_insert ON core.person_pii FOR INSERT TO fn_core_memberships WITH CHECK (true);
+
+--
+-- Name: person_pii person_pii_fn_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY person_pii_fn_select ON core.person_pii FOR SELECT TO fn_core_memberships USING (true);
+
+--
+-- Name: person_pii person_pii_hq_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY person_pii_hq_select ON core.person_pii FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: person_pii person_pii_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY person_pii_select ON core.person_pii FOR SELECT TO app_api USING (((person_id = ( SELECT app.person_id() AS person_id)) OR (person_id IN ( SELECT l.person_id
+   FROM core.person_tenant_links l
+  WHERE ((l.tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (l.valid_from <= now()) AND ((l.valid_to IS NULL) OR (l.valid_to > now())))))));
+
+--
+-- Name: person_tenant_links; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.person_tenant_links ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: person_tenant_links person_tenant_links_fn_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY person_tenant_links_fn_insert ON core.person_tenant_links FOR INSERT TO fn_core_person_links WITH CHECK (true);
+
+--
+-- Name: person_tenant_links person_tenant_links_fn_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY person_tenant_links_fn_select ON core.person_tenant_links FOR SELECT TO fn_core_person_links, fn_core_identity USING (true);
+
+--
+-- Name: person_tenant_links person_tenant_links_fn_update; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY person_tenant_links_fn_update ON core.person_tenant_links FOR UPDATE TO fn_core_person_links USING (true) WITH CHECK (true);
+
+--
+-- Name: person_tenant_links person_tenant_links_hq_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY person_tenant_links_hq_select ON core.person_tenant_links FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: person_tenant_links person_tenant_links_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY person_tenant_links_select ON core.person_tenant_links FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) OR (person_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: persons; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.persons ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: persons persons_fn_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY persons_fn_insert ON core.persons FOR INSERT TO fn_core_memberships WITH CHECK (true);
+
+--
+-- Name: persons persons_hq_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY persons_hq_select ON core.persons FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: persons persons_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY persons_select ON core.persons FOR SELECT TO app_api USING (((id = ( SELECT app.person_id() AS person_id)) OR (id IN ( SELECT l.person_id
+   FROM core.person_tenant_links l
+  WHERE ((l.tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (l.valid_from <= now()) AND ((l.valid_to IS NULL) OR (l.valid_to > now())))))));
+
+--
+-- Name: role_grants; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.role_grants ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: invitations t_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON core.invitations FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: memberships t_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON core.memberships FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) OR (person_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: role_grants t_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON core.role_grants FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) OR ((tenant_id, membership_id) IN ( SELECT m.tenant_id,
+    m.id
+   FROM core.memberships m
+  WHERE (m.person_id = ( SELECT app.person_id() AS person_id))))));
+
+--
+-- Name: memberships t_update; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY t_update ON core.memberships FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
 -- Name: tenants; Type: ROW SECURITY; Schema: core; Owner: app_migrator
 --
 
 ALTER TABLE core.tenants ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: tenants tenants_fn_grants_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY tenants_fn_grants_select ON core.tenants FOR SELECT TO fn_core_grants USING (true);
 
 --
 -- Name: tenants tenants_fn_insert; Type: POLICY; Schema: core; Owner: app_migrator
@@ -2244,6 +5512,10 @@ GRANT USAGE ON SCHEMA app TO app_reporting;
 GRANT USAGE ON SCHEMA app TO app_consistency;
 GRANT USAGE ON SCHEMA app TO app_refdata_sync;
 GRANT USAGE ON SCHEMA app TO fn_core_tenancy;
+GRANT USAGE ON SCHEMA app TO fn_core_memberships;
+GRANT USAGE ON SCHEMA app TO fn_core_person_links;
+GRANT USAGE ON SCHEMA app TO fn_core_grants;
+GRANT USAGE ON SCHEMA app TO fn_core_identity;
 
 --
 -- Name: SCHEMA audit; Type: ACL; Schema: -; Owner: app_migrator
@@ -2255,6 +5527,10 @@ GRANT USAGE ON SCHEMA audit TO app_worker;
 GRANT USAGE ON SCHEMA audit TO app_audit_sealer;
 GRANT USAGE ON SCHEMA audit TO app_audit_reader;
 GRANT USAGE ON SCHEMA audit TO fn_core_tenancy;
+GRANT USAGE ON SCHEMA audit TO fn_core_memberships;
+GRANT USAGE ON SCHEMA audit TO fn_core_person_links;
+GRANT USAGE ON SCHEMA audit TO fn_core_grants;
+GRANT USAGE ON SCHEMA audit TO fn_core_identity;
 
 --
 -- Name: SCHEMA core; Type: ACL; Schema: -; Owner: app_migrator
@@ -2263,6 +5539,12 @@ GRANT USAGE ON SCHEMA audit TO fn_core_tenancy;
 GRANT USAGE ON SCHEMA core TO app_api;
 GRANT USAGE ON SCHEMA core TO app_api_hq;
 GRANT USAGE ON SCHEMA core TO fn_core_tenancy;
+GRANT USAGE ON SCHEMA core TO fn_core_memberships;
+GRANT USAGE ON SCHEMA core TO fn_core_person_links;
+GRANT USAGE ON SCHEMA core TO fn_core_grants;
+GRANT USAGE ON SCHEMA core TO fn_core_identity;
+GRANT USAGE ON SCHEMA core TO app_worker;
+GRANT USAGE ON SCHEMA core TO app_refdata_sync;
 
 --
 -- Name: SCHEMA ref; Type: ACL; Schema: -; Owner: app_migrator
@@ -2294,6 +5576,10 @@ GRANT ALL ON FUNCTION app.hq_tenant_id() TO app_reporting;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO app_consistency;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO app_refdata_sync;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_tenancy;
+GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_memberships;
+GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_person_links;
+GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_grants;
+GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_identity;
 
 --
 -- Name: FUNCTION person_id(); Type: ACL; Schema: app; Owner: app_migrator
@@ -2315,6 +5601,10 @@ GRANT ALL ON FUNCTION app.person_id() TO app_reporting;
 GRANT ALL ON FUNCTION app.person_id() TO app_consistency;
 GRANT ALL ON FUNCTION app.person_id() TO app_refdata_sync;
 GRANT ALL ON FUNCTION app.person_id() TO fn_core_tenancy;
+GRANT ALL ON FUNCTION app.person_id() TO fn_core_memberships;
+GRANT ALL ON FUNCTION app.person_id() TO fn_core_person_links;
+GRANT ALL ON FUNCTION app.person_id() TO fn_core_grants;
+GRANT ALL ON FUNCTION app.person_id() TO fn_core_identity;
 
 --
 -- Name: FUNCTION refuse_tenant_key_change(); Type: ACL; Schema: app; Owner: app_migrator
@@ -2342,6 +5632,10 @@ GRANT ALL ON FUNCTION app.scope_all() TO app_reporting;
 GRANT ALL ON FUNCTION app.scope_all() TO app_consistency;
 GRANT ALL ON FUNCTION app.scope_all() TO app_refdata_sync;
 GRANT ALL ON FUNCTION app.scope_all() TO fn_core_tenancy;
+GRANT ALL ON FUNCTION app.scope_all() TO fn_core_memberships;
+GRANT ALL ON FUNCTION app.scope_all() TO fn_core_person_links;
+GRANT ALL ON FUNCTION app.scope_all() TO fn_core_grants;
+GRANT ALL ON FUNCTION app.scope_all() TO fn_core_identity;
 
 --
 -- Name: FUNCTION tenant_ids(); Type: ACL; Schema: app; Owner: app_migrator
@@ -2363,6 +5657,10 @@ GRANT ALL ON FUNCTION app.tenant_ids() TO app_reporting;
 GRANT ALL ON FUNCTION app.tenant_ids() TO app_consistency;
 GRANT ALL ON FUNCTION app.tenant_ids() TO app_refdata_sync;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_core_tenancy;
+GRANT ALL ON FUNCTION app.tenant_ids() TO fn_core_memberships;
+GRANT ALL ON FUNCTION app.tenant_ids() TO fn_core_person_links;
+GRANT ALL ON FUNCTION app.tenant_ids() TO fn_core_grants;
+GRANT ALL ON FUNCTION app.tenant_ids() TO fn_core_identity;
 
 --
 -- Name: FUNCTION uuidv7(); Type: ACL; Schema: app; Owner: app_migrator
@@ -2384,6 +5682,10 @@ GRANT ALL ON FUNCTION app.uuidv7() TO app_reporting;
 GRANT ALL ON FUNCTION app.uuidv7() TO app_consistency;
 GRANT ALL ON FUNCTION app.uuidv7() TO app_refdata_sync;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_core_tenancy;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_core_memberships;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_core_person_links;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_core_grants;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_core_identity;
 
 --
 -- Name: FUNCTION add_truncate_guards(); Type: ACL; Schema: audit; Owner: app_migrator
@@ -2410,10 +5712,286 @@ REVOKE ALL ON FUNCTION audit.maintain_partitions() FROM PUBLIC;
 REVOKE ALL ON FUNCTION audit.refuse_change() FROM PUBLIC;
 
 --
+-- Name: FUNCTION accept_invitation(p_token text); Type: ACL; Schema: core; Owner: fn_core_memberships
+--
+
+REVOKE ALL ON FUNCTION core.accept_invitation(p_token text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.accept_invitation(p_token text) TO app_api;
+
+--
+-- Name: FUNCTION apply_person_link(p_tenant_id uuid, p_person_id uuid, p_reason text, p_source_ref_id uuid, p_source_event_id uuid, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone); Type: ACL; Schema: core; Owner: fn_core_person_links
+--
+
+REVOKE ALL ON FUNCTION core.apply_person_link(p_tenant_id uuid, p_person_id uuid, p_reason text, p_source_ref_id uuid, p_source_event_id uuid, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.apply_person_link(p_tenant_id uuid, p_person_id uuid, p_reason text, p_source_ref_id uuid, p_source_event_id uuid, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone) TO fn_core_memberships;
+GRANT ALL ON FUNCTION core.apply_person_link(p_tenant_id uuid, p_person_id uuid, p_reason text, p_source_ref_id uuid, p_source_event_id uuid, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone) TO app_worker;
+
+--
+-- Name: FUNCTION approve_role_grant(p_tenant_id uuid, p_grant_id uuid); Type: ACL; Schema: core; Owner: fn_core_grants
+--
+
+REVOKE ALL ON FUNCTION core.approve_role_grant(p_tenant_id uuid, p_grant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.approve_role_grant(p_tenant_id uuid, p_grant_id uuid) TO app_api;
+GRANT ALL ON FUNCTION core.approve_role_grant(p_tenant_id uuid, p_grant_id uuid) TO app_api_hq;
+
+--
 -- Name: FUNCTION audit_tenant_tree_change(); Type: ACL; Schema: core; Owner: app_migrator
 --
 
 REVOKE ALL ON FUNCTION core.audit_tenant_tree_change() FROM PUBLIC;
+
+--
+-- Name: TABLE memberships; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.memberships TO app_api;
+GRANT SELECT ON TABLE core.memberships TO app_api_hq;
+GRANT SELECT,INSERT ON TABLE core.memberships TO fn_core_memberships;
+
+--
+-- Name: COLUMN memberships.tenant_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(tenant_id) ON TABLE core.memberships TO fn_core_person_links;
+GRANT SELECT(tenant_id) ON TABLE core.memberships TO fn_core_grants;
+GRANT SELECT(tenant_id) ON TABLE core.memberships TO fn_core_identity;
+
+--
+-- Name: COLUMN memberships.id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE core.memberships TO fn_core_person_links;
+GRANT SELECT(id) ON TABLE core.memberships TO fn_core_grants;
+GRANT SELECT(id) ON TABLE core.memberships TO fn_core_identity;
+
+--
+-- Name: COLUMN memberships.person_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(person_id) ON TABLE core.memberships TO fn_core_person_links;
+GRANT SELECT(person_id) ON TABLE core.memberships TO fn_core_grants;
+GRANT SELECT(person_id) ON TABLE core.memberships TO fn_core_identity;
+
+--
+-- Name: COLUMN memberships.kind; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(kind) ON TABLE core.memberships TO fn_core_person_links;
+GRANT SELECT(kind) ON TABLE core.memberships TO fn_core_grants;
+GRANT SELECT(kind) ON TABLE core.memberships TO fn_core_identity;
+
+--
+-- Name: COLUMN memberships.title; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(title) ON TABLE core.memberships TO app_api;
+GRANT UPDATE(title) ON TABLE core.memberships TO app_api_hq;
+
+--
+-- Name: COLUMN memberships.origin; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(origin) ON TABLE core.memberships TO fn_core_person_links;
+GRANT SELECT(origin) ON TABLE core.memberships TO fn_core_grants;
+GRANT SELECT(origin) ON TABLE core.memberships TO fn_core_identity;
+
+--
+-- Name: COLUMN memberships.invitation_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(invitation_id) ON TABLE core.memberships TO fn_core_person_links;
+GRANT SELECT(invitation_id) ON TABLE core.memberships TO fn_core_grants;
+GRANT SELECT(invitation_id) ON TABLE core.memberships TO fn_core_identity;
+
+--
+-- Name: COLUMN memberships.valid_from; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(valid_from) ON TABLE core.memberships TO fn_core_person_links;
+GRANT SELECT(valid_from) ON TABLE core.memberships TO fn_core_grants;
+GRANT SELECT(valid_from) ON TABLE core.memberships TO fn_core_identity;
+
+--
+-- Name: COLUMN memberships.valid_to; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(valid_to) ON TABLE core.memberships TO fn_core_memberships;
+GRANT SELECT(valid_to) ON TABLE core.memberships TO fn_core_person_links;
+GRANT SELECT(valid_to) ON TABLE core.memberships TO fn_core_grants;
+GRANT SELECT(valid_to) ON TABLE core.memberships TO fn_core_identity;
+
+--
+-- Name: COLUMN memberships.status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE core.memberships TO fn_core_memberships;
+GRANT SELECT(status) ON TABLE core.memberships TO fn_core_person_links;
+GRANT SELECT(status) ON TABLE core.memberships TO fn_core_grants;
+GRANT SELECT(status) ON TABLE core.memberships TO fn_core_identity;
+
+--
+-- Name: COLUMN memberships.ended_reason; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(ended_reason) ON TABLE core.memberships TO fn_core_memberships;
+
+--
+-- Name: COLUMN memberships.row_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(row_version) ON TABLE core.memberships TO app_api;
+GRANT UPDATE(row_version) ON TABLE core.memberships TO app_api_hq;
+GRANT UPDATE(row_version) ON TABLE core.memberships TO fn_core_memberships;
+GRANT UPDATE(row_version) ON TABLE core.memberships TO fn_core_grants;
+
+--
+-- Name: COLUMN memberships.updated_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE core.memberships TO app_api;
+GRANT UPDATE(updated_at) ON TABLE core.memberships TO app_api_hq;
+GRANT UPDATE(updated_at) ON TABLE core.memberships TO fn_core_memberships;
+
+--
+-- Name: TABLE role_grants; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.role_grants TO app_api;
+GRANT SELECT ON TABLE core.role_grants TO app_api_hq;
+GRANT SELECT,INSERT ON TABLE core.role_grants TO fn_core_grants;
+GRANT SELECT ON TABLE core.role_grants TO fn_core_identity;
+GRANT SELECT ON TABLE core.role_grants TO fn_core_memberships;
+
+--
+-- Name: COLUMN role_grants.status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE core.role_grants TO fn_core_grants;
+
+--
+-- Name: COLUMN role_grants.approved_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(approved_by) ON TABLE core.role_grants TO fn_core_grants;
+
+--
+-- Name: COLUMN role_grants.approved_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(approved_at) ON TABLE core.role_grants TO fn_core_grants;
+
+--
+-- Name: COLUMN role_grants.second_approver_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(second_approver_id) ON TABLE core.role_grants TO fn_core_grants;
+
+--
+-- Name: COLUMN role_grants.revoked_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(revoked_at) ON TABLE core.role_grants TO fn_core_grants;
+
+--
+-- Name: COLUMN role_grants.revoked_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(revoked_by) ON TABLE core.role_grants TO fn_core_grants;
+
+--
+-- Name: COLUMN role_grants.revoke_reason; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(revoke_reason) ON TABLE core.role_grants TO fn_core_grants;
+
+--
+-- Name: COLUMN role_grants.row_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(row_version) ON TABLE core.role_grants TO fn_core_grants;
+
+--
+-- Name: COLUMN role_grants.updated_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE core.role_grants TO fn_core_grants;
+
+--
+-- Name: TABLE roles; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.roles TO app_api;
+GRANT SELECT ON TABLE core.roles TO app_api_hq;
+GRANT SELECT ON TABLE core.roles TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE core.roles TO app_refdata_sync;
+GRANT SELECT ON TABLE core.roles TO fn_core_grants;
+GRANT SELECT ON TABLE core.roles TO fn_core_identity;
+GRANT SELECT ON TABLE core.roles TO fn_core_memberships;
+
+--
+-- Name: FUNCTION authentication_level_for(p_person_id uuid); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.authentication_level_for(p_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.authentication_level_for(p_person_id uuid) TO fn_core_grants;
+GRANT ALL ON FUNCTION core.authentication_level_for(p_person_id uuid) TO fn_core_identity;
+
+--
+-- Name: TABLE role_grantability; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.role_grantability TO app_api;
+GRANT SELECT ON TABLE core.role_grantability TO app_api_hq;
+GRANT SELECT ON TABLE core.role_grantability TO app_worker;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE core.role_grantability TO app_refdata_sync;
+GRANT SELECT ON TABLE core.role_grantability TO fn_core_grants;
+
+--
+-- Name: TABLE tenant_closure; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.tenant_closure TO app_api;
+GRANT SELECT ON TABLE core.tenant_closure TO app_api_hq;
+GRANT SELECT,INSERT,DELETE ON TABLE core.tenant_closure TO fn_core_tenancy;
+GRANT SELECT ON TABLE core.tenant_closure TO fn_core_grants;
+GRANT SELECT ON TABLE core.tenant_closure TO fn_core_memberships;
+GRANT SELECT ON TABLE core.tenant_closure TO fn_core_identity;
+
+--
+-- Name: FUNCTION can_grant_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.can_grant_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.can_grant_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) TO fn_core_grants;
+
+--
+-- Name: TABLE role_removability; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.role_removability TO app_api;
+GRANT SELECT ON TABLE core.role_removability TO app_api_hq;
+GRANT SELECT ON TABLE core.role_removability TO app_worker;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE core.role_removability TO app_refdata_sync;
+GRANT SELECT ON TABLE core.role_removability TO fn_core_memberships;
+GRANT SELECT ON TABLE core.role_removability TO fn_core_identity;
+GRANT SELECT ON TABLE core.role_removability TO fn_core_grants;
+
+--
+-- Name: FUNCTION can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) TO fn_core_grants;
+GRANT ALL ON FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) TO fn_core_memberships;
+GRANT ALL ON FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) TO fn_core_identity;
+
+--
+-- Name: FUNCTION create_staff_person(p_tenant_id uuid, p_kind text, p_title text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_phone_enc bytea, p_phone_hmac bytea, p_hmac_key_version integer, p_valid_to timestamp with time zone); Type: ACL; Schema: core; Owner: fn_core_memberships
+--
+
+REVOKE ALL ON FUNCTION core.create_staff_person(p_tenant_id uuid, p_kind text, p_title text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_phone_enc bytea, p_phone_hmac bytea, p_hmac_key_version integer, p_valid_to timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.create_staff_person(p_tenant_id uuid, p_kind text, p_title text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_phone_enc bytea, p_phone_hmac bytea, p_hmac_key_version integer, p_valid_to timestamp with time zone) TO app_api;
+GRANT ALL ON FUNCTION core.create_staff_person(p_tenant_id uuid, p_kind text, p_title text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_phone_enc bytea, p_phone_hmac bytea, p_hmac_key_version integer, p_valid_to timestamp with time zone) TO app_api_hq;
 
 --
 -- Name: FUNCTION create_tenant(p_type text, p_parent_id uuid, p_name text, p_source_type text, p_source_id uuid, p_legal_name text, p_country_code text, p_timezone text); Type: ACL; Schema: core; Owner: fn_core_tenancy
@@ -2423,6 +6001,110 @@ REVOKE ALL ON FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name 
 GRANT ALL ON FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name text, p_source_type text, p_source_id uuid, p_legal_name text, p_country_code text, p_timezone text) TO app_api_hq;
 
 --
+-- Name: FUNCTION end_membership(p_tenant_id uuid, p_membership_id uuid, p_reason_code text); Type: ACL; Schema: core; Owner: fn_core_memberships
+--
+
+REVOKE ALL ON FUNCTION core.end_membership(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.end_membership(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) TO app_api;
+GRANT ALL ON FUNCTION core.end_membership(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) TO app_api_hq;
+GRANT ALL ON FUNCTION core.end_membership(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) TO fn_core_identity;
+
+--
+-- Name: FUNCTION find_account(p_idp_issuer text, p_idp_subject text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.find_account(p_idp_issuer text, p_idp_subject text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.find_account(p_idp_issuer text, p_idp_subject text) TO app_api;
+GRANT ALL ON FUNCTION core.find_account(p_idp_issuer text, p_idp_subject text) TO app_api_hq;
+
+--
+-- Name: FUNCTION find_service_principal(p_idp_issuer text, p_client_id text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.find_service_principal(p_idp_issuer text, p_client_id text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.find_service_principal(p_idp_issuer text, p_client_id text) TO app_api;
+GRANT ALL ON FUNCTION core.find_service_principal(p_idp_issuer text, p_client_id text) TO app_api_hq;
+
+--
+-- Name: FUNCTION grant_job_target(p_tenant_id uuid, p_grant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.grant_job_target(p_tenant_id uuid, p_grant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.grant_job_target(p_tenant_id uuid, p_grant_id uuid) TO app_worker;
+
+--
+-- Name: TABLE role_permissions; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.role_permissions TO app_api;
+GRANT SELECT ON TABLE core.role_permissions TO app_api_hq;
+GRANT SELECT ON TABLE core.role_permissions TO app_worker;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE core.role_permissions TO app_refdata_sync;
+GRANT SELECT ON TABLE core.role_permissions TO fn_core_memberships;
+GRANT SELECT ON TABLE core.role_permissions TO fn_core_identity;
+
+--
+-- Name: FUNCTION has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) TO fn_core_memberships;
+GRANT ALL ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) TO fn_core_identity;
+
+--
+-- Name: FUNCTION holds_unremovable_role(p_actor_id uuid, p_target_id uuid); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.holds_unremovable_role(p_actor_id uuid, p_target_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.holds_unremovable_role(p_actor_id uuid, p_target_id uuid) TO fn_core_memberships;
+GRANT ALL ON FUNCTION core.holds_unremovable_role(p_actor_id uuid, p_target_id uuid) TO fn_core_identity;
+
+--
+-- Name: FUNCTION invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea); Type: ACL; Schema: core; Owner: fn_core_memberships
+--
+
+REVOKE ALL ON FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) TO app_api;
+GRANT ALL ON FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) TO app_api_hq;
+
+--
+-- Name: FUNCTION is_session_revoked(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.is_session_revoked(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.is_session_revoked(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone) TO app_api;
+GRANT ALL ON FUNCTION core.is_session_revoked(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone) TO app_api_hq;
+
+--
+-- Name: FUNCTION offboard_person(p_person_id uuid, p_reason_code text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text) TO app_worker;
+
+--
+-- Name: FUNCTION record_idp_logout(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.record_idp_logout(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.record_idp_logout(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone) TO app_api;
+
+--
+-- Name: FUNCTION register_person(p_idp_issuer text, p_idp_subject text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_hmac_key_version integer); Type: ACL; Schema: core; Owner: fn_core_memberships
+--
+
+REVOKE ALL ON FUNCTION core.register_person(p_idp_issuer text, p_idp_subject text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_hmac_key_version integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.register_person(p_idp_issuer text, p_idp_subject text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_hmac_key_version integer) TO app_api;
+
+--
+-- Name: FUNCTION reject_role_grant(p_tenant_id uuid, p_grant_id uuid); Type: ACL; Schema: core; Owner: fn_core_grants
+--
+
+REVOKE ALL ON FUNCTION core.reject_role_grant(p_tenant_id uuid, p_grant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.reject_role_grant(p_tenant_id uuid, p_grant_id uuid) TO app_api;
+GRANT ALL ON FUNCTION core.reject_role_grant(p_tenant_id uuid, p_grant_id uuid) TO app_api_hq;
+
+--
 -- Name: FUNCTION reparent_tenant(p_tenant_id uuid, p_new_parent_id uuid, p_valid_from timestamp with time zone); Type: ACL; Schema: core; Owner: fn_core_tenancy
 --
 
@@ -2430,11 +6112,65 @@ REVOKE ALL ON FUNCTION core.reparent_tenant(p_tenant_id uuid, p_new_parent_id uu
 GRANT ALL ON FUNCTION core.reparent_tenant(p_tenant_id uuid, p_new_parent_id uuid, p_valid_from timestamp with time zone) TO app_api_hq;
 
 --
+-- Name: FUNCTION request_role_grant(p_tenant_id uuid, p_membership_id uuid, p_role_code text, p_scope_object_type text, p_scope_object_id uuid, p_kind text, p_purpose text, p_reason text, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone); Type: ACL; Schema: core; Owner: fn_core_grants
+--
+
+REVOKE ALL ON FUNCTION core.request_role_grant(p_tenant_id uuid, p_membership_id uuid, p_role_code text, p_scope_object_type text, p_scope_object_id uuid, p_kind text, p_purpose text, p_reason text, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.request_role_grant(p_tenant_id uuid, p_membership_id uuid, p_role_code text, p_scope_object_type text, p_scope_object_id uuid, p_kind text, p_purpose text, p_reason text, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone) TO app_api;
+GRANT ALL ON FUNCTION core.request_role_grant(p_tenant_id uuid, p_membership_id uuid, p_role_code text, p_scope_object_type text, p_scope_object_id uuid, p_kind text, p_purpose text, p_reason text, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone) TO app_api_hq;
+
+--
+-- Name: FUNCTION revoke_account_tokens(p_person_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.revoke_account_tokens(p_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.revoke_account_tokens(p_person_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION revoke_grantee_tokens(p_tenant_id uuid, p_grant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.revoke_grantee_tokens(p_tenant_id uuid, p_grant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.revoke_grantee_tokens(p_tenant_id uuid, p_grant_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION revoke_invitation(p_tenant_id uuid, p_invitation_id uuid); Type: ACL; Schema: core; Owner: fn_core_memberships
+--
+
+REVOKE ALL ON FUNCTION core.revoke_invitation(p_tenant_id uuid, p_invitation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.revoke_invitation(p_tenant_id uuid, p_invitation_id uuid) TO app_api;
+GRANT ALL ON FUNCTION core.revoke_invitation(p_tenant_id uuid, p_invitation_id uuid) TO app_api_hq;
+
+--
+-- Name: FUNCTION revoke_role_grant(p_tenant_id uuid, p_grant_id uuid, p_reason_code text); Type: ACL; Schema: core; Owner: fn_core_grants
+--
+
+REVOKE ALL ON FUNCTION core.revoke_role_grant(p_tenant_id uuid, p_grant_id uuid, p_reason_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.revoke_role_grant(p_tenant_id uuid, p_grant_id uuid, p_reason_code text) TO app_api;
+GRANT ALL ON FUNCTION core.revoke_role_grant(p_tenant_id uuid, p_grant_id uuid, p_reason_code text) TO app_api_hq;
+
+--
+-- Name: FUNCTION role_grants_guard(); Type: ACL; Schema: core; Owner: fn_core_grants
+--
+
+REVOKE ALL ON FUNCTION core.role_grants_guard() FROM PUBLIC;
+
+--
 -- Name: FUNCTION tenant_parent_type_allowed(p_child_type text, p_parent_type text); Type: ACL; Schema: core; Owner: app_migrator
 --
 
 REVOKE ALL ON FUNCTION core.tenant_parent_type_allowed(p_child_type text, p_parent_type text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.tenant_parent_type_allowed(p_child_type text, p_parent_type text) TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION write_identity_audit(p_tenant_id uuid, p_category text, p_action text, p_target_type text, p_target_id uuid, p_subject_person_id uuid, p_reason_code text, p_outcome text); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.write_identity_audit(p_tenant_id uuid, p_category text, p_action text, p_target_type text, p_target_id uuid, p_subject_person_id uuid, p_reason_code text, p_outcome text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.write_identity_audit(p_tenant_id uuid, p_category text, p_action text, p_target_type text, p_target_id uuid, p_subject_person_id uuid, p_reason_code text, p_outcome text) TO fn_core_memberships;
+GRANT ALL ON FUNCTION core.write_identity_audit(p_tenant_id uuid, p_category text, p_action text, p_target_type text, p_target_id uuid, p_subject_person_id uuid, p_reason_code text, p_outcome text) TO fn_core_person_links;
+GRANT ALL ON FUNCTION core.write_identity_audit(p_tenant_id uuid, p_category text, p_action text, p_target_type text, p_target_id uuid, p_subject_person_id uuid, p_reason_code text, p_outcome text) TO fn_core_grants;
+GRANT ALL ON FUNCTION core.write_identity_audit(p_tenant_id uuid, p_category text, p_action text, p_target_type text, p_target_id uuid, p_subject_person_id uuid, p_reason_code text, p_outcome text) TO fn_core_identity;
 
 --
 -- Name: TABLE chain_entries; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2469,6 +6205,10 @@ GRANT INSERT(tenant_id) ON TABLE audit.events TO app_api;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO app_worker;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.occurred_at; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2478,6 +6218,10 @@ GRANT INSERT(occurred_at) ON TABLE audit.events TO app_api;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO app_worker;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.schema_version; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2487,6 +6231,10 @@ GRANT INSERT(schema_version) ON TABLE audit.events TO app_api;
 GRANT INSERT(schema_version) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(schema_version) ON TABLE audit.events TO app_worker;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.category; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2496,6 +6244,10 @@ GRANT INSERT(category) ON TABLE audit.events TO app_api;
 GRANT INSERT(category) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(category) ON TABLE audit.events TO app_worker;
 GRANT INSERT(category) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(category) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(category) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(category) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(category) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.action; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2505,6 +6257,10 @@ GRANT INSERT(action) ON TABLE audit.events TO app_api;
 GRANT INSERT(action) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(action) ON TABLE audit.events TO app_worker;
 GRANT INSERT(action) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(action) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(action) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(action) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(action) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.outcome; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2514,6 +6270,10 @@ GRANT INSERT(outcome) ON TABLE audit.events TO app_api;
 GRANT INSERT(outcome) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(outcome) ON TABLE audit.events TO app_worker;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.reason_code; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2523,6 +6283,10 @@ GRANT INSERT(reason_code) ON TABLE audit.events TO app_api;
 GRANT INSERT(reason_code) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(reason_code) ON TABLE audit.events TO app_worker;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.severity; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2532,6 +6296,10 @@ GRANT INSERT(severity) ON TABLE audit.events TO app_api;
 GRANT INSERT(severity) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(severity) ON TABLE audit.events TO app_worker;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(severity) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(severity) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(severity) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(severity) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.actor_type; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2541,6 +6309,10 @@ GRANT INSERT(actor_type) ON TABLE audit.events TO app_api;
 GRANT INSERT(actor_type) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(actor_type) ON TABLE audit.events TO app_worker;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.actor_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2550,6 +6322,10 @@ GRANT INSERT(actor_id) ON TABLE audit.events TO app_api;
 GRANT INSERT(actor_id) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(actor_id) ON TABLE audit.events TO app_worker;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.actor_session_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2559,6 +6335,10 @@ GRANT INSERT(actor_session_id) ON TABLE audit.events TO app_api;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO app_worker;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.auth_method; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2568,6 +6348,10 @@ GRANT INSERT(auth_method) ON TABLE audit.events TO app_api;
 GRANT INSERT(auth_method) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(auth_method) ON TABLE audit.events TO app_worker;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.mfa_level; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2577,6 +6361,10 @@ GRANT INSERT(mfa_level) ON TABLE audit.events TO app_api;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO app_worker;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.role_grant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2586,6 +6374,10 @@ GRANT INSERT(role_grant_id) ON TABLE audit.events TO app_api;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO app_worker;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.on_behalf_of_actor_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2595,6 +6387,10 @@ GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO app_api;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO app_worker;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.agent_config_version_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2604,6 +6400,10 @@ GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO app_api;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO app_worker;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.agent_run_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2613,6 +6413,10 @@ GRANT INSERT(agent_run_id) ON TABLE audit.events TO app_api;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO app_worker;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.target_type; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2622,6 +6426,10 @@ GRANT INSERT(target_type) ON TABLE audit.events TO app_api;
 GRANT INSERT(target_type) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(target_type) ON TABLE audit.events TO app_worker;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.target_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2631,6 +6439,10 @@ GRANT INSERT(target_id) ON TABLE audit.events TO app_api;
 GRANT INSERT(target_id) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(target_id) ON TABLE audit.events TO app_worker;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.target_tenant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2640,6 +6452,10 @@ GRANT INSERT(target_tenant_id) ON TABLE audit.events TO app_api;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO app_worker;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.acting_scope_tenant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2649,6 +6465,10 @@ GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO app_api;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO app_worker;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.request_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2658,6 +6478,10 @@ GRANT INSERT(request_id) ON TABLE audit.events TO app_api;
 GRANT INSERT(request_id) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(request_id) ON TABLE audit.events TO app_worker;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.correlation_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2667,6 +6491,10 @@ GRANT INSERT(correlation_id) ON TABLE audit.events TO app_api;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO app_worker;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.route; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2676,6 +6504,10 @@ GRANT INSERT(route) ON TABLE audit.events TO app_api;
 GRANT INSERT(route) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(route) ON TABLE audit.events TO app_worker;
 GRANT INSERT(route) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(route) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(route) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(route) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(route) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.context_key_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2685,6 +6517,10 @@ GRANT INSERT(context_key_id) ON TABLE audit.events TO app_api;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO app_worker;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.src_ip_enc; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2694,6 +6530,10 @@ GRANT INSERT(src_ip_enc) ON TABLE audit.events TO app_api;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO app_worker;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.user_agent_enc; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2703,6 +6543,10 @@ GRANT INSERT(user_agent_enc) ON TABLE audit.events TO app_api;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO app_worker;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.subject_person_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2712,6 +6556,10 @@ GRANT INSERT(subject_person_id) ON TABLE audit.events TO app_api;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO app_worker;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.details_dek_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2721,6 +6569,10 @@ GRANT INSERT(details_dek_id) ON TABLE audit.events TO app_api;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO app_worker;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: COLUMN events.details; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2730,6 +6582,10 @@ GRANT INSERT(details) ON TABLE audit.events TO app_api;
 GRANT INSERT(details) ON TABLE audit.events TO app_api_hq;
 GRANT INSERT(details) ON TABLE audit.events TO app_worker;
 GRANT INSERT(details) ON TABLE audit.events TO fn_core_tenancy;
+GRANT INSERT(details) ON TABLE audit.events TO fn_core_memberships;
+GRANT INSERT(details) ON TABLE audit.events TO fn_core_person_links;
+GRANT INSERT(details) ON TABLE audit.events TO fn_core_grants;
+GRANT INSERT(details) ON TABLE audit.events TO fn_core_identity;
 
 --
 -- Name: TABLE sealer_state; Type: ACL; Schema: audit; Owner: app_migrator
@@ -2752,12 +6608,174 @@ GRANT SELECT,INSERT ON TABLE audit.verifications TO app_audit_sealer;
 GRANT SELECT ON TABLE audit.verifications TO app_audit_reader;
 
 --
--- Name: TABLE tenant_closure; Type: ACL; Schema: core; Owner: app_migrator
+-- Name: TABLE accounts; Type: ACL; Schema: core; Owner: app_migrator
 --
 
-GRANT SELECT ON TABLE core.tenant_closure TO app_api;
-GRANT SELECT ON TABLE core.tenant_closure TO app_api_hq;
-GRANT SELECT,INSERT,DELETE ON TABLE core.tenant_closure TO fn_core_tenancy;
+GRANT SELECT ON TABLE core.accounts TO app_api;
+GRANT SELECT ON TABLE core.accounts TO app_api_hq;
+GRANT INSERT ON TABLE core.accounts TO fn_core_memberships;
+GRANT SELECT ON TABLE core.accounts TO fn_core_identity;
+
+--
+-- Name: COLUMN accounts.status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE core.accounts TO fn_core_identity;
+
+--
+-- Name: COLUMN accounts.tokens_revoked_before; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(tokens_revoked_before) ON TABLE core.accounts TO fn_core_identity;
+
+--
+-- Name: COLUMN accounts.row_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(row_version) ON TABLE core.accounts TO fn_core_identity;
+
+--
+-- Name: COLUMN accounts.updated_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE core.accounts TO fn_core_identity;
+
+--
+-- Name: TABLE invitations; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.invitations TO app_api;
+GRANT SELECT ON TABLE core.invitations TO app_api_hq;
+GRANT SELECT,INSERT ON TABLE core.invitations TO fn_core_memberships;
+
+--
+-- Name: COLUMN invitations.tenant_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(tenant_id) ON TABLE core.invitations TO fn_core_person_links;
+
+--
+-- Name: COLUMN invitations.id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE core.invitations TO fn_core_person_links;
+
+--
+-- Name: COLUMN invitations.status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE core.invitations TO fn_core_memberships;
+
+--
+-- Name: COLUMN invitations.accepted_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(accepted_at) ON TABLE core.invitations TO fn_core_memberships;
+
+--
+-- Name: COLUMN invitations.accepted_person_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(accepted_person_id) ON TABLE core.invitations TO fn_core_memberships;
+GRANT SELECT(accepted_person_id) ON TABLE core.invitations TO fn_core_person_links;
+
+--
+-- Name: COLUMN invitations.row_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(row_version) ON TABLE core.invitations TO fn_core_memberships;
+
+--
+-- Name: COLUMN invitations.updated_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE core.invitations TO fn_core_memberships;
+
+--
+-- Name: TABLE permissions; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.permissions TO app_api;
+GRANT SELECT ON TABLE core.permissions TO app_api_hq;
+GRANT SELECT ON TABLE core.permissions TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE core.permissions TO app_refdata_sync;
+
+--
+-- Name: TABLE person_pii; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.person_pii TO app_api;
+GRANT SELECT ON TABLE core.person_pii TO app_api_hq;
+GRANT INSERT ON TABLE core.person_pii TO fn_core_memberships;
+
+--
+-- Name: COLUMN person_pii.person_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(person_id) ON TABLE core.person_pii TO fn_core_memberships;
+
+--
+-- Name: COLUMN person_pii.email_hmac; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(email_hmac) ON TABLE core.person_pii TO fn_core_memberships;
+
+--
+-- Name: COLUMN person_pii.email_verified_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(email_verified_at) ON TABLE core.person_pii TO fn_core_memberships;
+
+--
+-- Name: COLUMN person_pii.hmac_key_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(hmac_key_version) ON TABLE core.person_pii TO fn_core_memberships;
+
+--
+-- Name: TABLE person_tenant_links; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.person_tenant_links TO app_api;
+GRANT SELECT ON TABLE core.person_tenant_links TO app_api_hq;
+GRANT SELECT,INSERT ON TABLE core.person_tenant_links TO fn_core_person_links;
+GRANT SELECT ON TABLE core.person_tenant_links TO fn_core_identity;
+
+--
+-- Name: COLUMN person_tenant_links.valid_to; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(valid_to) ON TABLE core.person_tenant_links TO fn_core_person_links;
+
+--
+-- Name: TABLE persons; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.persons TO app_api;
+GRANT SELECT ON TABLE core.persons TO app_api_hq;
+GRANT INSERT ON TABLE core.persons TO fn_core_memberships;
+
+--
+-- Name: TABLE role_conflicts; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.role_conflicts TO app_api;
+GRANT SELECT ON TABLE core.role_conflicts TO app_api_hq;
+GRANT SELECT ON TABLE core.role_conflicts TO app_worker;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE core.role_conflicts TO app_refdata_sync;
+GRANT SELECT ON TABLE core.role_conflicts TO fn_core_grants;
+
+--
+-- Name: TABLE service_principals; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.service_principals TO fn_core_identity;
+
+--
+-- Name: TABLE session_revocations; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE core.session_revocations TO fn_core_identity;
 
 --
 -- Name: TABLE tenant_parents; Type: ACL; Schema: core; Owner: app_migrator
@@ -2780,6 +6798,18 @@ GRANT UPDATE(valid_to) ON TABLE core.tenant_parents TO fn_core_tenancy;
 GRANT SELECT ON TABLE core.tenants TO app_api;
 GRANT SELECT ON TABLE core.tenants TO app_api_hq;
 GRANT SELECT,INSERT ON TABLE core.tenants TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenants.id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE core.tenants TO fn_core_grants;
+
+--
+-- Name: COLUMN tenants.type; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(type) ON TABLE core.tenants TO fn_core_grants;
 
 --
 -- Name: TABLE countries; Type: ACL; Schema: ref; Owner: app_migrator
@@ -2817,10 +6847,14 @@ GRANT SELECT,INSERT,UPDATE ON TABLE ref.currencies TO app_refdata_sync;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_core_tenancy [set], fn_core_tenancy [admin]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_core_grants [admin], fn_core_grants [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_tenancy [admin], fn_core_tenancy [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_scoring LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_worker LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
+-- fn_core_grants NOLOGIN NOINHERIT
+-- fn_core_identity NOLOGIN NOINHERIT
+-- fn_core_memberships NOLOGIN NOINHERIT
+-- fn_core_person_links NOLOGIN NOINHERIT
 -- fn_core_tenancy NOLOGIN NOINHERIT

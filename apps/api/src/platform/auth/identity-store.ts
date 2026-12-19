@@ -2,10 +2,10 @@ import type { AuthenticationLevel } from './principal.js';
 
 /**
  * Server-side facts about a caller that are read on EVERY request, never from
- * a cache (03-data-model 4.2, threat model IDN-4, TOP-5). Milestone 0 task 12
- * implements it over `core.accounts`, `core.role_grants` and
- * `core.service_principals`; until then the API runs with
- * FailClosedIdentityStore, and tests use InMemoryIdentityStore.
+ * a cache (03-data-model 4.2, threat model IDN-4, TOP-5). The API uses
+ * DatabaseIdentityStore (database-identity-store.ts) over `core.accounts`,
+ * `core.session_revocations`, `core.role_grants` and
+ * `core.service_principals` (task 12); unit tests use InMemoryIdentityStore.
  */
 export interface IdentityStore {
   /** The account for `(idp_issuer, idp_subject)`, or undefined if none. */
@@ -42,6 +42,8 @@ export type AccountStatus = 'active' | 'locked' | 'closed';
 
 export interface PersonAccount {
   readonly accountId: string;
+  /** `core.persons` id: the person behind the account, for self scope (D4). */
+  readonly personId: string;
   readonly status: AccountStatus;
   /**
    * The strongest sign-in any of the person's current grants needs, from
@@ -60,9 +62,9 @@ export interface ServiceAccount {
 export const IDENTITY_STORE = Symbol('IDENTITY_STORE');
 
 /**
- * Used by the app until task 12 provides the database store: knows no
- * account and no service, so every authenticated request is refused (fail
- * closed). Public routes still work.
+ * Knows no account and no service, so every authenticated request is
+ * refused (fail closed); public routes still work. For processes that serve
+ * only public routes and for tests; the API uses DatabaseIdentityStore.
  */
 export class FailClosedIdentityStore implements IdentityStore {
   findPersonAccount(): Promise<undefined> {

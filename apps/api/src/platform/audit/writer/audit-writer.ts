@@ -26,7 +26,7 @@ import {
 //
 // No raw personal data (threat model AUD-5): text fields take codes, IDs are
 // UUIDs, source IP and user agent arrive only as ciphertext from the key
-// store (task 12), and details are either a registered plain schema of IDs
+// store (AuditKeyStore), and details are either a registered plain schema of IDs
 // and codes or ciphertext under the subject's person key.
 
 const audit = pgSchema('audit');

@@ -1547,6 +1547,7 @@ The conventions in section 0 apply to every table and are not repeated. "Kind" u
 | `permissions` | R | `code text` PK (`module.resource.action`), `module`, `description`, `is_sensitive` | Defined in code next to the endpoints; registered in the control plane and synced to cells by `app_refdata_sync` |
 | `role_permissions` | R | `role_id` → roles, `permission_code` → permissions; PK both | Junction |
 | `role_grantability` | R | `grantor_role_id` → roles, `grantable_role_id` → roles; PK both | Junction; replaces the v1 `uuid[]` array |
+| `role_removability` | R | `remover_role_id` → roles, `removable_role_id` → roles; PK both | Who may end the membership of, offboard or sign out a holder of a role, and revoke its grants (target protection; added 2026-12-19). Separate from grantability: appointing and removing are different duties |
 | `role_conflicts` | R | `role_a_id`, `role_b_id`, `reason`; PK both; `CHECK (role_a_id < role_b_id)` | Static separation of duties, checked across overlapping scopes (D16) |
 | `sod_rules` | R | `action_a`, `action_b` (permission codes), `same_object bool`, `reason` | Object-level separation (approver ≠ requester) as data |
 | `role_grants` | T | `membership_id` (composite FK), `role_id` → roles, `scope_object_type`, `scope_object_id` (loose), `scope_key uuid GENERATED ALWAYS AS (coalesce(scope_object_id, '00000000-0000-0000-0000-000000000000')) STORED`, `kind` (standard / delegation / break_glass), `status` (requested / approved / rejected / revoked), `purpose`, `reason`, `valid_from`, `valid_to`, `requested_by`, `requested_at`, `approved_by`, `approved_at`, `second_approver_id`, `revoked_at`, `revoked_by`, `revoke_reason`, `row_version` | One table for normal, delegated and break-glass grants (FMS-09, TEN-05). Only `status = 'approved'` and `revoked_at IS NULL` gives access. Approval `CHECK`s that fail on NULL, the approver ≠ grantee trigger and the break-glass rules are in 2.19; approval and revocation columns are write-once (trigger); `EXCLUDE USING gist (tenant_id WITH =, membership_id WITH =, role_id WITH =, scope_key WITH =, tstzrange(valid_from, valid_to) WITH &&) WHERE (revoked_at IS NULL)`. Never deleted |
@@ -2448,7 +2449,8 @@ CREATE POLICY hq_select ON core.person_pii FOR SELECT TO app_api_hq
 4. **Sensitive data.** Only permissions marked `is_sensitive`, only through `SECURITY DEFINER` read functions that write an audit event (D15).
 
 ### 4.4 Rules that keep RBAC safe
-- **Least privilege:** small job roles; no daily "super admin". HQ emergency access is a break-glass grant: purpose-bound, time-limited, second approver, reviewed (TEN-05).
+- **Least privilege:** small job roles; no daily "super admin". HQ emergency access is a break-glass grant: purpose-bound, at most 24 hours, two approvers other than the requester, reviewed (TEN-05). A break-glass grant never covers more than its own tenant and is never on an HQ role that inherits down, so HQ emergency access to one franchise is a break-glass grant of a franchise-level role on a temporary membership of the HQ person in that franchise tenant (decision log 2026-12-19, flagged for owner review); whether a franchise-level records role is needed is decided with the SIS module.
+- **Who may act on whom:** the identity functions check the caller's permission in the database (`core.membership.manage`, `core.person.offboard`, `core.session.revoke`), and nobody may offboard or sign out a person who holds a role the caller may not remove (`role_removability`), nor end a membership that carries such a role (target protection, decision log 2026-12-19). Holders of HQ privileged roles are removed through the runbook until the in-app two-person removal exists (Milestone 1).
 - **Object scope:** course- and exam-level roles (examiner, marker, invigilator) are granted on an offering, section, delivery or sitting, not tenant-wide.
 - **Separation of duties:** *static* through `role_conflicts`, checked across overlapping scopes under a per-person advisory lock, with a trigger backstop; *object-level* (approver ≠ requester) through `sod_rules` and `CHECK` constraints.
 - **Who may grant:** only roles listed in `role_grantability` for one of the granter's roles, only inside the granter's scope, never longer than `max_grant_days`; privileged roles need `approved_by`.
@@ -2465,7 +2467,7 @@ CREATE POLICY hq_select ON core.person_pii FOR SELECT TO app_api_hq
 | `counsellor` | franchise | — | `admissions.lead.manage`, `admissions.application.review` | Yes |
 | `centre_manager` | centre | — | `franchise.room.manage`, `franchise.booking.manage` | Yes |
 | `invigilator` | centre | exam_sitting | `assessment.session.open`, `assessment.incident.record` | Yes |
-| `franchise_admin` | franchise | — | `core.role_grant.manage` (local roles only), `franchise.dashboard.read` | Yes |
+| `franchise_admin` | franchise | — | `core.role_grant.manage` (local roles only), `franchise.dashboard.read`, `core.membership.manage`, `core.person.offboard`, `core.session.revoke` (own franchise and below) | Yes |
 | `finance_officer` / `finance_approver` | hq / franchise | — | `finance.invoice.issue` / `finance.refund.approve` (in conflict with each other) | Yes |
 | `registrar` | hq | — | `sis.record.manage`, `assessment.grade.release`, `credentials.credential.issue` | Yes |
 | `academic_reviewer` / `examiner` | hq | course_offering (examiner) | `curriculum.version.review`, `assessment.moderation.resolve` | Yes |
@@ -2474,6 +2476,7 @@ CREATE POLICY hq_select ON core.person_pii FOR SELECT TO app_api_hq
 | `privacy_officer` | hq | — | `privacy.dsr.manage`, `privacy.legal_hold.manage` | Yes |
 | `security_auditor` | hq | — | `audit.event.read`, `core.access_review.read` (read only) | Yes |
 | `platform_admin` | hq | — | Infrastructure only; no academic or finance permissions | Yes |
+| `hq_staff_admin` | hq | — | `core.membership.manage`, `core.person.offboard`, `core.session.revoke` (every tenant by inheritance). Grants `franchise_admin`, `counsellor`, `centre_manager`, `invigilator` and `finance_officer` (the only role that appoints franchise admins); removes those plus `finance_approver`, `academic_reviewer`, `examiner` and `marker` (`role_removability`); appointing academic staff stays with `registrar`. In conflict with `registrar`, `security_auditor`, `examiner`, `marker`, `academic_reviewer` and `finance_approver`. Added 2026-12-19, flagged for owner review | Yes |
 
 ---
 

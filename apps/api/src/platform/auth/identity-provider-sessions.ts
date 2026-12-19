@@ -15,7 +15,15 @@ export class IdentityProviderError extends Error {
   override readonly name = 'IdentityProviderError';
 
   constructor(
-    readonly step: 'configuration' | 'token' | 'logout',
+    readonly step:
+      | 'configuration'
+      | 'token'
+      | 'logout'
+      | 'role'
+      | 'credentials'
+      | 'enrolment'
+      | 'user'
+      | 'response',
     readonly status?: number,
   ) {
     super(`Identity provider call failed at ${step}${status === undefined ? '' : ` (${status})`}`);
@@ -32,7 +40,7 @@ export interface KeycloakSessionsOptions {
 }
 
 // Keycloak user IDs are UUIDs; anything else could change the admin URL path.
-const SUBJECT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const KEYCLOAK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const JWKS_PATH =
   /^(?<base>https?:\/\/.+)\/realms\/(?<realm>[^/]+)\/protocol\/openid-connect\/certs$/;
 
@@ -45,17 +53,19 @@ const JWKS_PATH =
  * The client holds realm-management `manage-users`, the narrowest permission
  * Keycloak accepts for this endpoint (it calls requireManage(user); admin
  * permissions v2 has no logout-only scope). That credential can change any
- * user of the realm, so its secret is NOT an API setting: only the offboarding
- * job (task 12) receives it, under its own clearly named key, from Secrets
- * Manager, rotated on a schedule (decision log 2026-12-17).
+ * user of the realm, so its secret is NOT an API setting: only the identity
+ * jobs (offboarding and MFA enrolment) receive it, under their own key
+ * IDENTITY_JOBS_KEYCLOAK_ADMIN_SECRET (parseIdentityJobConfig), from Secrets
+ * Manager, rotated on a schedule (decision log 2026-12-17). The jobs use the
+ * subclass KeycloakIdentityAdmin.
  */
 export class KeycloakIdentityProviderSessions implements IdentityProviderSessions {
-  private readonly base: string;
-  private readonly realm: string;
-  private readonly fetch: typeof globalThis.fetch;
-  private readonly timeoutMs: number;
+  protected readonly base: string;
+  protected readonly realm: string;
+  protected readonly fetch: typeof globalThis.fetch;
+  protected readonly timeoutMs: number;
 
-  constructor(private readonly options: KeycloakSessionsOptions) {
+  constructor(protected readonly options: KeycloakSessionsOptions) {
     const match = JWKS_PATH.exec(options.jwksUri);
     if (match?.groups?.base === undefined || match.groups.realm === undefined) {
       throw new IdentityProviderError('configuration');
@@ -67,7 +77,7 @@ export class KeycloakIdentityProviderSessions implements IdentityProviderSession
   }
 
   async endAllSessions(subject: string): Promise<void> {
-    if (!SUBJECT.test(subject) || this.options.clientSecret === undefined) {
+    if (!KEYCLOAK_ID.test(subject) || this.options.clientSecret === undefined) {
       throw new IdentityProviderError('configuration');
     }
     const token = await this.adminToken(this.options.clientSecret);
@@ -84,7 +94,11 @@ export class KeycloakIdentityProviderSessions implements IdentityProviderSession
     if (response.status !== 204) throw new IdentityProviderError('logout', response.status);
   }
 
-  private async adminToken(secret: string): Promise<string> {
+  /** A client-credentials token of the admin client; throws without a secret. */
+  protected async adminToken(
+    secret: string | undefined = this.options.clientSecret,
+  ): Promise<string> {
+    if (secret === undefined) throw new IdentityProviderError('configuration');
     const realm = encodeURIComponent(this.realm);
     const credentials = Buffer.from(
       `${encodeURIComponent(this.options.clientId)}:${encodeURIComponent(secret)}`,

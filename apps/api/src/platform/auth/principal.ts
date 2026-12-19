@@ -22,6 +22,8 @@ export interface PersonPrincipal {
   readonly kind: 'person';
   /** `core.accounts` id of the signed-in account. */
   readonly accountId: string;
+  /** `core.persons` id of the signed-in person, from the server (never the token). */
+  readonly personId: string;
   readonly issuer: string;
   /** Keycloak user ID (`sub`); unique only per issuer. */
   readonly subject: string;

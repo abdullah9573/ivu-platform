@@ -73,21 +73,25 @@ describe('sign-in guard (SEC-01; threat model IDN-2, IDN-4, IDN-9, IDN-10)', () 
     store = new InMemoryIdentityStore()
       .addPerson(APPLICANT, {
         accountId: 'account-applicant',
+        personId: 'person-applicant',
         status: 'active',
         requiredAuthenticationLevel: 'password',
       })
       .addPerson(STAFF, {
         accountId: 'account-staff',
+        personId: 'person-staff',
         status: 'active',
         requiredAuthenticationLevel: 'mfa',
       })
       .addPerson(HQ_STAFF, {
         accountId: 'account-hq',
+        personId: 'person-hq',
         status: 'active',
         requiredAuthenticationLevel: 'phishing_resistant',
       })
       .addPerson(LOCKED, {
         accountId: 'account-locked',
+        personId: 'person-locked',
         status: 'locked',
         requiredAuthenticationLevel: 'password',
       })
@@ -102,6 +106,7 @@ describe('sign-in guard (SEC-01; threat model IDN-2, IDN-4, IDN-9, IDN-10)', () 
         { issuer: TEST_ISSUER, subject: '00000000-0000-4000-8000-00000000b001' },
         {
           accountId: 'account-lookalike',
+          personId: 'person-lookalike',
           status: 'active',
           requiredAuthenticationLevel: 'password',
         },
@@ -154,6 +159,7 @@ describe('sign-in guard (SEC-01; threat model IDN-2, IDN-4, IDN-9, IDN-10)', () 
       expect(response.json()).toEqual({
         kind: 'person',
         accountId: 'account-applicant',
+        personId: 'person-applicant',
         issuer: TEST_ISSUER,
         subject: APPLICANT.subject,
         sessionId: 'fake-session-1',

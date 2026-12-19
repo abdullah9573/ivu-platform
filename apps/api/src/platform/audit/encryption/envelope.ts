@@ -13,8 +13,10 @@
 // security-context key (source IP and user agent, destroyed after 13 months).
 //
 // `Ciphertext` is a branded type: only a key store implementation creates
-// one, through createCiphertextFromKeyStore(). Task 12 brings the real key
-// store; testing/fake-key-store.ts is the local fake.
+// one, through createCiphertextFromKeyStore(). The personal-data key store
+// port (platform/key-store, task 12) extends AuditKeyStore; its KMS-backed
+// implementation comes with Milestone 1. Locally and in tests,
+// testing/fake-key-store.ts and platform/key-store/testing are the fakes.
 
 export const ENVELOPE_HEADER: Buffer = Buffer.from([0x49, 0x56, 0x45, 0x01]);
 export const ENVELOPE_NONCE_BYTES = 12;
@@ -58,7 +60,7 @@ export function createCiphertextFromKeyStore(keyId: string, bytes: Uint8Array): 
   return { keyId, bytes: Uint8Array.from(bytes) } as Ciphertext;
 }
 
-/** The key store port the audit writer's callers use (task 12 implements it). */
+/** The key store port the audit writer's callers use (PersonalDataKeyStore extends it). */
 export interface AuditKeyStore {
   encrypt(keyId: string, plaintext: Uint8Array): Promise<Ciphertext>;
 }

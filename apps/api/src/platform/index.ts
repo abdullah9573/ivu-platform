@@ -1,7 +1,14 @@
 // Public entry point of the shared technical code (ADR-009). platform/ holds
 // no business rules and never imports from modules/ (enforced by ESLint).
-export { loadConfig, parseConfig, exitOnConfigError, ConfigError } from './config/config.js';
-export type { AppConfig } from './config/config.js';
+export {
+  loadConfig,
+  parseConfig,
+  exitOnConfigError,
+  ConfigError,
+  apiDatabaseSettings,
+  parseIdentityJobConfig,
+} from './config/config.js';
+export type { AppConfig, ApiDatabaseSettings, IdentityJobConfig } from './config/config.js';
 export { APP_CONFIG } from './config/config.module.js';
 export {
   runWithCorrelationId,
@@ -25,6 +32,50 @@ export {
   ServiceRoute,
 } from './auth/auth.decorators.js';
 export { FailClosedIdentityStore, IDENTITY_STORE } from './auth/identity-store.js';
+export { DatabaseIdentityStore, IdentityStoreError } from './auth/database-identity-store.js';
+export {
+  IDENTITY_PROVIDER_ADMIN,
+  KeycloakIdentityAdmin,
+  SECOND_FACTOR_TYPES,
+} from './auth/keycloak-identity-admin.js';
+export type {
+  EnrolmentAction,
+  IdentityProviderAdmin,
+  LoginPolicyRole,
+  SecondFactor,
+} from './auth/keycloak-identity-admin.js';
+export {
+  BACKCHANNEL_LOGOUT_EVENT,
+  InvalidLogoutTokenError,
+  LogoutTokenVerifier,
+  recordLogout,
+} from './auth/backchannel-logout.js';
+export type { LogoutTokenVerifierOptions, VerifiedLogoutToken } from './auth/backchannel-logout.js';
+export {
+  IdentityJobStore,
+  IdentityJobStoreError,
+} from './auth/identity-jobs/identity-job-store.js';
+export type { GrantJobTarget, ProviderIdentity } from './auth/identity-jobs/identity-job-store.js';
+export {
+  ENROLMENT_LINK_LIFESPAN_SECONDS,
+  LoginPolicySyncJob,
+  MfaEnrolmentJob,
+  MfaEnrolmentRaceError,
+} from './auth/identity-jobs/mfa-enrolment-job.js';
+export type { MfaEnrolmentJobResult } from './auth/identity-jobs/mfa-enrolment-job.js';
+export {
+  OffboardingIncompleteError,
+  OffboardingJob,
+} from './auth/identity-jobs/offboarding-job.js';
+export type { OffboardingJobInput } from './auth/identity-jobs/offboarding-job.js';
+export { IDENTITY_JOB_SCHEDULER } from './auth/identity-jobs/identity-job-scheduler.js';
+export type {
+  GrantJobRequest,
+  IdentityJobScheduler,
+  OffboardingJobRequest,
+} from './auth/identity-jobs/identity-job-scheduler.js';
+export * from './authz/index.js';
+export * from './key-store/index.js';
 export type {
   AccountStatus,
   IdentityRef,

@@ -62,6 +62,22 @@ const baseSchema = z.object({
   AUTH_MAX_TOKEN_AGE_SECONDS: z.coerce.number().int().min(60).max(900).default(300),
   // A privileged approval needs a sign-in no older than this (step-up).
   AUTH_STEP_UP_MAX_AGE_SECONDS: z.coerce.number().int().min(30).max(900).default(300),
+  // PostgreSQL for the API's `app_api` login (database design D17, D21;
+  // task 12: the sign-in guard reads accounts on every request). The user is
+  // always app_api (one login role per pool); only its password is a setting.
+  DATABASE_HOST: z.union([z.ipv4(), z.ipv6(), z.hostname()]).default('127.0.0.1'),
+  DATABASE_PORT: z.coerce.number().int().min(1).max(65535).default(5432),
+  DATABASE_NAME: z
+    .string()
+    .regex(/^[a-z][a-z0-9_]{0,62}$/)
+    .default('ivu'),
+  // TLS to the database: `on` (certificate verified) or `off` (local
+  // containers only). Unset means on in production and off elsewhere.
+  DATABASE_SSL: z.enum(['on', 'off']).optional(),
+  // Required to start the API (apiDatabaseSettings); optional here so tools
+  // that only parse settings do not need it.
+  DATABASE_API_PASSWORD: z.string().min(1).optional(),
+  DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
 });
 
 export const configSchema = baseSchema.superRefine((config, ctx) => {
@@ -88,6 +104,10 @@ export const configSchema = baseSchema.superRefine((config, ctx) => {
         ctx.addIssue({ code: 'custom', path: [name], message: 'must use https in production' });
       }
     }
+  }
+  // Database traffic holds personal data: never in clear text in production.
+  if (config.NODE_ENV === 'production' && config.DATABASE_SSL === 'off') {
+    ctx.addIssue({ code: 'custom', path: ['DATABASE_SSL'], message: 'must be on in production' });
   }
   // Person and service tokens are told apart by audience and client ID, so
   // the two sets must not overlap (threat model IDN-9).
@@ -126,6 +146,69 @@ export class ConfigError extends Error {
 
 export function parseConfig(env: Readonly<Record<string, string | undefined>>): AppConfig {
   return Object.freeze(parseWith(configSchema, env));
+}
+
+/** Connection settings of the API's `app_api` pool, from the validated config. */
+export interface ApiDatabaseSettings {
+  readonly host: string;
+  readonly port: number;
+  readonly database: string;
+  readonly user: 'app_api';
+  readonly password: string;
+  readonly ssl: false | { readonly rejectUnauthorized: true };
+  readonly max: number;
+}
+
+/**
+ * The `app_api` pool settings. Throws a ConfigError (startup stops) when the
+ * password is missing: without the database the sign-in guard cannot read
+ * accounts, and it must never fall back to letting requests through.
+ */
+export function apiDatabaseSettings(config: AppConfig): ApiDatabaseSettings {
+  if (config.DATABASE_API_PASSWORD === undefined) {
+    throw new ConfigError(
+      ['DATABASE_API_PASSWORD'],
+      '  - DATABASE_API_PASSWORD: missing (the API reads accounts on every request)',
+    );
+  }
+  const ssl = config.DATABASE_SSL ?? (config.NODE_ENV === 'production' ? 'on' : 'off');
+  return {
+    host: config.DATABASE_HOST,
+    port: config.DATABASE_PORT,
+    database: config.DATABASE_NAME,
+    user: 'app_api',
+    password: config.DATABASE_API_PASSWORD,
+    ssl: ssl === 'on' ? { rejectUnauthorized: true } : false,
+    max: config.DATABASE_POOL_MAX,
+  };
+}
+
+// The identity jobs (MFA enrolment, offboarding; task 12) have their own
+// settings, read only by the job runner, never by the API: the Keycloak
+// client `ivu-api-identity-admin` holds realm-management `manage-users`, so
+// its secret must stay out of the API process (decision log 2026-12-17).
+// TODO(M0-10): the worker process reads them when it runs the jobs.
+export const identityJobConfigSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']),
+  // The realm key set URL; the admin API base and realm are derived from it.
+  AUTH_JWKS_URI: z
+    .url({ protocol: /^https?$/ })
+    .default('http://localhost:8180/realms/ivu/protocol/openid-connect/certs'),
+  IDENTITY_JOBS_KEYCLOAK_ADMIN_CLIENT_ID: z.string().min(1).default('ivu-api-identity-admin'),
+  IDENTITY_JOBS_KEYCLOAK_ADMIN_SECRET: z.string().min(16),
+});
+
+export type IdentityJobConfig = Readonly<z.infer<typeof identityJobConfigSchema>>;
+
+/** Parses the identity job settings; the message never holds the secret. */
+export function parseIdentityJobConfig(
+  env: Readonly<Record<string, string | undefined>>,
+): IdentityJobConfig {
+  const config = parseWith(identityJobConfigSchema, env);
+  if (config.NODE_ENV === 'production' && URL.parse(config.AUTH_JWKS_URI)?.protocol !== 'https:') {
+    throw new ConfigError(['AUTH_JWKS_URI'], '  - AUTH_JWKS_URI: must use https in production');
+  }
+  return Object.freeze(config);
 }
 
 // The migration CLI (src/platform/db/migrations/cli.ts) has its own settings,
@@ -196,6 +279,30 @@ export function removeMigratorSecret(
   );
 }
 
+const IDENTITY_JOB_SECRET = 'IDENTITY_JOBS_KEYCLOAK_ADMIN_SECRET';
+
+/**
+ * The identity job secret (Keycloak `manage-users`) must never reach the
+ * API process (decision log 2026-12-17). Outside production it is removed
+ * with a warning; in production the API refuses to start.
+ */
+export function removeIdentityJobSecret(
+  env: Record<string, string | undefined>,
+  warn: (text: string) => unknown = (text) => writeSync(2, text),
+): void {
+  if (env[IDENTITY_JOB_SECRET] === undefined) return;
+  if (env.NODE_ENV === 'production') {
+    throw new ConfigError(
+      [IDENTITY_JOB_SECRET],
+      `  - ${IDENTITY_JOB_SECRET}: must not be set for the API in production; only the identity jobs use it`,
+    );
+  }
+  delete env[IDENTITY_JOB_SECRET];
+  warn(
+    `Warning: ${IDENTITY_JOB_SECRET} was set for the API and has been removed; only the identity jobs read it.\n`,
+  );
+}
+
 let loaded: AppConfig | undefined;
 
 /**
@@ -205,6 +312,7 @@ let loaded: AppConfig | undefined;
 export function loadConfig(): AppConfig {
   if (loaded === undefined) {
     removeMigratorSecret(process.env);
+    removeIdentityJobSecret(process.env);
     loaded = parseConfig(process.env);
   }
   return loaded;

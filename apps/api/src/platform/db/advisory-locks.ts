@@ -13,4 +13,10 @@ export const ADVISORY_LOCK_KEYS = {
   coreTenantTree: 1,
   /** AuditSealer.sealOnce(): one sealer per database (D12, task 9). */
   auditSealer: 2,
+  /**
+   * core.role_grants_guard(): approving a role grant, so the separation-of-
+   * duties check sees every earlier approval (D16, task 12). One key for all
+   * persons: approvals are rare human actions.
+   */
+  coreRoleGrants: 3,
 } as const;
