@@ -13,7 +13,10 @@ async function lint(source: string, file = 'apps/api/src/modules/health/probe.ts
   return (result?.messages ?? []).filter((message) => message.ruleId === RULE_ID);
 }
 
-describe('todo-needs-task lint rule', () => {
+/** ESLint runs the whole config per test; under CI load 5 s is not enough (as in boundaries.spec.ts). */
+const ESLINT_TEST_TIMEOUT_MS = 30_000;
+
+describe('todo-needs-task lint rule', { timeout: ESLINT_TEST_TIMEOUT_MS }, () => {
   it.each([
     ['a bare line marker', '// TODO: add retries\nexport const a = 1;'],
     ['a marker with a colon and no task', '// FIXME fix this later\nexport const a = 1;'],
