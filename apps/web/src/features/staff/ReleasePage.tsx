@@ -97,9 +97,7 @@ export function ReleasePage() {
                   render: (r) => {
                     const m = r as unknown as ModItem;
                     return m.decision?.byPersonId === viewer.personId ? (
-                      <StatusChip tone="neutral" dot>
-                        You decided this one
-                      </StatusChip>
+                      <StatusChip tone="neutral">You decided this one</StatusChip>
                     ) : (
                       <Button variant="primary" onClick={() => setTarget(m)}>
                         Release grade

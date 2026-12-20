@@ -1,9 +1,11 @@
 /*
  * The Design folder's components/bundle.css, the rendered reference (decision log 2026-12-21).
- * Two changes only, so the look at the default text size is identical:
+ * The look at the default text size is identical. The changes:
  * - font sizes and text-sized heights are rem (16px base, 15px = 0.9375rem) so the Text size
  *   control scales them (Design principle 6);
- * - the colours bundle.css writes as raw hex are named once, below.
+ * - the colours bundle.css writes as raw hex are named once, below;
+ * - two selectors added, each marked "Added" in place (design alignment PR 2): the
+ *   SegmentedControl's selected radio (aria-checked, conflict C7) and a disabled Button link.
  */
 
 /*
@@ -88,7 +90,9 @@ body {
   min-height: var(--control-height-lg);
   font-size: 1rem;
 }
-.ivu-btn[disabled] {
+.ivu-btn[disabled],
+/* Added: a disabled or refused Button link has no href and aria-disabled (PR 2). */
+.ivu-btn[aria-disabled='true'] {
   background: var(--bundle-disabled);
   border-color: var(--bundle-disabled);
   color: var(--ink-secondary);
@@ -249,7 +253,9 @@ body {
   cursor: pointer;
 }
 .ivu-seg button[aria-selected='true'],
-.ivu-seg button[aria-pressed='true'] {
+.ivu-seg button[aria-pressed='true'],
+/* Added: the SegmentedControl's radios set aria-checked, which bundle.css never selects (C7). */
+.ivu-seg button[aria-checked='true'] {
   color: var(--ink);
   font-weight: 600;
   border-bottom-color: var(--primary);

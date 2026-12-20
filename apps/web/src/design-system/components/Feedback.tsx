@@ -5,7 +5,7 @@ import { Icon } from '../icons/Icon';
 import { Button } from './Button';
 import { cx } from './cx';
 
-/** Props of ProgressBar. */
+/** Props of ProgressBar, as the Design folder's `index.d.ts` (`ProgressBarProps`). */
 export interface ProgressBarProps {
   value: number;
   label?: string;
@@ -17,13 +17,21 @@ const FILL = {
   good: 'var(--success-solid)',
   warn: 'var(--warning-solid)',
 };
-/** Progress of one thing, with its label. */
+/** How far something is, with the value also written as text ("64% complete"). */
 export function ProgressBar({ value, label, valueText, tone = 'default' }: ProgressBarProps) {
   const pct = Math.max(0, Math.min(100, value));
   return (
     <div className="ivu-progress">
       {label ? (
-        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 'var(--space-3)' }}>
+        // As bundle.js: a 14px label row (0.875rem, so the Text size control scales it).
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            fontSize: '0.875rem',
+            gap: 'var(--space-3)',
+          }}
+        >
           <span>{label}</span>
           <span style={{ fontWeight: 600 }}>{valueText ?? `${pct}%`}</span>
         </div>
@@ -34,6 +42,7 @@ export function ProgressBar({ value, label, valueText, tone = 'default' }: Progr
         aria-valuenow={pct}
         aria-valuemin={0}
         aria-valuemax={100}
+        aria-valuetext={valueText}
         aria-label={label}
       >
         <div className="ivu-progress-fill" style={{ width: `${pct}%`, background: FILL[tone] }} />
@@ -42,13 +51,13 @@ export function ProgressBar({ value, label, valueText, tone = 'default' }: Progr
   );
 }
 
-/** Props of Stepper. */
+/** Props of Stepper, as the Design folder's `index.d.ts` (`StepperProps`). */
 export interface StepperProps {
   steps: string[];
   current: number;
   label?: string;
 }
-/** The steps of a form and where the person is. */
+/** Numbered steps of a 3 to 5 part flow: done steps show a tick, the current one is navy. */
 export function Stepper({ steps, current, label = 'Steps' }: StepperProps) {
   return (
     <ol className="ivu-steps" aria-label={label}>
@@ -70,14 +79,17 @@ export function Stepper({ steps, current, label = 'Steps' }: StepperProps) {
   );
 }
 
-/** Props of Banner. */
+/** Props of Banner, as the Design folder's `index.d.ts` (`BannerProps`). */
 export interface BannerProps {
   tone?: 'info' | 'warning' | 'danger' | 'success';
   title?: string;
   children: ReactNode;
 }
 const BANNER_ICON = { info: 'info', warning: 'alert', danger: 'alert', success: 'check' } as const;
-/** A message about the whole page. */
+/**
+ * A short message inside the page. As the rendered reference, radius-md (4px), not the README's
+ * radius-lg for alerts (design conflict C4, decision log 2026-12-21). `danger` is announced.
+ */
 export function Banner({ tone = 'info', title, children }: BannerProps) {
   return (
     <div className={`ivu-banner ivu-banner-${tone}`} role={tone === 'danger' ? 'alert' : 'note'}>
@@ -90,7 +102,7 @@ export function Banner({ tone = 'info', title, children }: BannerProps) {
   );
 }
 
-/** Props of EmptyState. */
+/** Props of EmptyState, as the Design folder's `index.d.ts` (`EmptyStateProps`). */
 export interface EmptyStateProps {
   title: string;
   text?: string;
@@ -99,7 +111,12 @@ export interface EmptyStateProps {
   href?: string;
   onAction?: () => void;
 }
-/** Says why there is nothing to show and what to do. */
+/**
+ * What a screen shows when there is nothing yet, with at most one way forward. As the rendered
+ * reference: a dashed box with the icon in a tinted circle and a primary action, although the
+ * icon rules say no filled tiles behind icons (design conflict C9, decision log 2026-12-21).
+ * `onAction` fires on click with or without `href`.
+ */
 export function EmptyState({
   title,
   text,

@@ -10,7 +10,7 @@ export interface DataTableColumn<R = Record<string, unknown>> {
   align?: 'left' | 'right';
   render?: (row: R) => ReactNode;
 }
-/** Props of DataTable. */
+/** Props of DataTable, as the Design folder's `index.d.ts` (`DataTableProps`), typed by row. */
 export interface DataTableProps<R = Record<string, unknown>> {
   columns: DataTableColumn<R>[];
   rows: R[];

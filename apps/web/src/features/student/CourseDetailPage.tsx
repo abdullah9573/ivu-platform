@@ -77,9 +77,7 @@ export function CourseDetailPage() {
                     </span>
                   </div>
                   <div className="row" style={{ gap: 'var(--space-3)', alignItems: 'center' }}>
-                    <StatusChip tone={LESSON[l.status][0]} dot>
-                      {LESSON[l.status][1]}
-                    </StatusChip>
+                    <StatusChip tone={LESSON[l.status][0]}>{LESSON[l.status][1]}</StatusChip>
                     <Button
                       variant={l.status === 'resume' ? 'primary' : 'secondary'}
                       href={`/app/courses/${c.id}/lessons/${l.id}`}
@@ -112,9 +110,7 @@ export function CourseDetailPage() {
                       </span>
                     </div>
                     <div className="row">
-                      <StatusChip tone={DUE[a.status][0]} dot>
-                        {DUE[a.status][1]}
-                      </StatusChip>
+                      <StatusChip tone={DUE[a.status][0]}>{DUE[a.status][1]}</StatusChip>
                       {a.status !== 'submitted' ? (
                         <Button
                           variant="primary"

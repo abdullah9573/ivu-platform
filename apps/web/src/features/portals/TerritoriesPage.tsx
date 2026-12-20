@@ -13,9 +13,7 @@ function Node({ node }: { node: TerritoryNode }) {
       <span className="row" style={{ gap: 'var(--space-3)' }}>
         <strong>{node.name}</strong>
         <span className="muted">{node.kind}</span>
-        <StatusChip tone={tone(node.status)} dot>
-          {node.status}
-        </StatusChip>
+        <StatusChip tone={tone(node.status)}>{node.status}</StatusChip>
       </span>
       {node.children?.length ? (
         <ul

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { TestRouter } from '@/test-utils/test-router';
@@ -83,5 +83,21 @@ describe('live class', () => {
     await userEvent.type(screen.getByLabelText('Ask a question'), 'Why slot 3?');
     await userEvent.click(screen.getByRole('button', { name: 'Send my question' }));
     expect(await screen.findByText('Why slot 3?')).toBeInTheDocument();
+  });
+
+  it('REG-06: text-only mode keeps the whiteboard steps and note as plain text', async () => {
+    setup('/live/cs201', '/live/:id', <LiveClassPage />);
+    const note = 'Two keys can land in slot 3. We call that a collision.';
+    expect(await screen.findByText(note)).toHaveClass('ivu-wb-note');
+    await userEvent.click(screen.getByLabelText('Text only (uses less data)'));
+    const board = screen.getByRole('region', { name: 'Whiteboard' });
+    expect(board.querySelector('.ivu-board')).toBeNull();
+    const steps = within(board).getAllByRole('listitem');
+    expect(steps.map((s) => s.textContent)).toEqual([
+      "Key ('example')",
+      'Function (hash(key) mod 8)',
+      'Index (slot 3)',
+    ]);
+    expect(within(board).getByText(note)).not.toHaveClass('ivu-wb-note');
   });
 });

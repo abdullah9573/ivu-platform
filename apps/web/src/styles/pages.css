@@ -437,6 +437,27 @@
   color: var(--on-stage);
 }
 
+/*
+ * The live class layout sets --ff-hand (Caveat) on this wrapper only. The font tokens are computed
+ * on :root, where --ff-hand is not set, so they are declared again here, where it is.
+ */
+.hand-font-scope {
+  display: contents;
+  --font-hand: var(--ff-hand), 'Comic Sans MS', cursive;
+  --text-handwriting: 600 1.5rem/1.3 var(--font-hand);
+}
+
+.board-text {
+  display: grid;
+  gap: var(--space-2);
+  font: var(--text-body);
+}
+
+.board-text ol,
+.board-text p {
+  margin: 0;
+}
+
 .stage-top {
   display: flex;
   align-items: center;
@@ -445,26 +466,6 @@
 
 .on-stage-muted {
   color: var(--on-stage-muted);
-}
-
-.stage-board {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  flex-wrap: wrap;
-}
-
-.stage-arrow {
-  font-size: 1.5rem;
-  color: var(--on-stage-muted);
-}
-
-.stage-note {
-  margin: 0;
-  font-family: var(--font-hand);
-  font-size: 1.75rem;
-  line-height: 1.3;
-  color: var(--on-stage);
 }
 
 .stage-captions {
@@ -695,7 +696,7 @@
   }
 
   .app-page .row,
-  .app-page .shell-tabs,
+  .app-page .ivu-tabs,
   .app-page .schedule li {
     flex-wrap: wrap;
   }

@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AIBadge,
   Avatar,
@@ -9,7 +9,9 @@ import {
   Checkbox,
   StatusChip,
   TextField,
+  Whiteboard,
   WhiteboardNode,
+  WhiteboardNote,
 } from '@/design-system';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 import { api } from '@/lib/api';
@@ -112,38 +114,49 @@ function Room({ c }: { c: LiveClass }) {
           ) : null}
           <div className="stage" role="region" aria-label="Class stage">
             <div className="stage-top">
-              <Avatar initials="AI" name={c.professor} ai size={56} />
+              <Avatar
+                initials={c.professor.split(' ').pop() || 'A'}
+                name={c.professor}
+                ai
+                size={56}
+              />
               <div>
                 <strong>{c.professor}</strong>
                 <div className="on-stage-muted">Teaching now</div>
               </div>
             </div>
-            {!textOnly ? (
-              <div
-                className="stage-board"
-                aria-label={`Whiteboard: ${c.board.map((n) => n.label).join(', then ')}`}
-              >
-                {c.board.map((node, n) => (
-                  <Fragment key={node.label}>
-                    {n > 0 ? (
-                      <span className="stage-arrow" aria-hidden="true">
-                        →
-                      </span>
-                    ) : null}
-                    <WhiteboardNode kind={node.kind} sub={node.sub}>
-                      {node.label}
-                    </WhiteboardNode>
-                  </Fragment>
-                ))}
-              </div>
-            ) : null}
-            <p className="stage-note">{c.boardNote}</p>
             {captionsOn ? (
               <p className="stage-captions" aria-live="off">
                 {c.captions[i]?.text}
               </p>
             ) : null}
           </div>
+          {/* The whiteboard is its own dotted white surface, not part of the dark stage (Design
+              WhiteboardNode preview; the stage is for the professor and code only). Text-only
+              mode drops the drawing but never the teaching: the same steps and note as plain
+              text (AGENTS.md section 4, students are protected; README, text-only mode). */}
+          {textOnly ? (
+            <section aria-label="Whiteboard" className="board-text">
+              <ol>
+                {c.board.map((node) => (
+                  <li key={node.label}>
+                    {node.label}
+                    {node.sub ? <span className="muted"> ({node.sub})</span> : null}
+                  </li>
+                ))}
+              </ol>
+              <p>{c.boardNote}</p>
+            </section>
+          ) : (
+            <Whiteboard label={`Whiteboard: ${c.board.map((n) => n.label).join(', then ')}`}>
+              {c.board.map((node) => (
+                <WhiteboardNode key={node.label} kind={node.kind} sub={node.sub}>
+                  {node.label}
+                </WhiteboardNode>
+              ))}
+              <WhiteboardNote>{c.boardNote}</WhiteboardNote>
+            </Whiteboard>
+          )}
           <div className="row" style={{ gap: 'var(--space-6)' }}>
             <Checkbox label="Captions" checked={captionsOn} onChange={setCaptionsOn} />
             <Checkbox
@@ -166,9 +179,7 @@ function Room({ c }: { c: LiveClass }) {
                 <span>
                   {q.text}
                   <br />
-                  <StatusChip tone={STATE[q.state][0]} dot>
-                    {STATE[q.state][1]}
-                  </StatusChip>
+                  <StatusChip tone={STATE[q.state][0]}>{STATE[q.state][1]}</StatusChip>
                 </span>
               </li>
             ))}
@@ -178,9 +189,7 @@ function Room({ c }: { c: LiveClass }) {
                 <span>
                   {question}
                   <br />
-                  <StatusChip tone="neutral" dot>
-                    Waiting
-                  </StatusChip>
+                  <StatusChip tone="neutral">Waiting</StatusChip>
                 </span>
               </li>
             ))}

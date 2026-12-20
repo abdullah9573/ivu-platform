@@ -1,5 +1,6 @@
 @import './tokens.css';
 @import '../design-system/components.css';
+@import '../design-system/app-components.css';
 @import '../design-system/shell.css';
 @import './pages.css';
 @import 'tailwindcss/theme.css' layer(theme);

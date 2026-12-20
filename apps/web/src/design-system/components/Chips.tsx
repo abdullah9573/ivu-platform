@@ -3,13 +3,15 @@
 import type { ReactNode } from 'react';
 import { Icon } from '../icons/Icon';
 
-/** Props of StatusChip. */
+/** Props of StatusChip, as the Design folder's `index.d.ts` (`StatusChipProps`). */
 export interface StatusChipProps {
+  /** neutral: not started; info: new; success: done; warning: due soon; danger: overdue. */
   tone?: 'neutral' | 'info' | 'success' | 'warning' | 'danger';
+  /** The small square. Only for live states ("Live"), as the StatusChip README and preview. */
   dot?: boolean;
   children: ReactNode;
 }
-/** Status is a word: coloured text with a small square. */
+/** Status is a word in colour (principle 5), never colour alone, never a pill. */
 export function StatusChip({ tone = 'neutral', dot, children }: StatusChipProps) {
   return (
     <span className={`ivu-chip ivu-chip-${tone}`}>
@@ -19,7 +21,7 @@ export function StatusChip({ tone = 'neutral', dot, children }: StatusChipProps)
   );
 }
 
-/** Props of AIBadge. */
+/** Props of AIBadge, as the Design folder's `index.d.ts` (`AIBadgeProps`). */
 export interface AIBadgeProps {
   checkedBy?: string;
   children?: ReactNode;

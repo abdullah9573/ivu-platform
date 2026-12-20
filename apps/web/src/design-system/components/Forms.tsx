@@ -3,15 +3,46 @@
 import { onArrowKeys } from './arrowKeys';
 import { useId, useState, type ChangeEvent, type InputHTMLAttributes } from 'react';
 
-/** Props of TextField. */
+/**
+ * The ids a field's `aria-describedby` names: the hint's and the error's, only when they are
+ * shown, so it never points at an element that does not exist (design conflict C8).
+ */
+function describedBy(id: string, hint?: string, error?: string, extra?: string) {
+  const ids = [extra, hint ? `${id}-hint` : '', error ? `${id}-error` : ''].filter(Boolean);
+  return ids.length ? ids.join(' ') : undefined;
+}
+
+/** The error line under a field; `describedBy` names it. */
+function FieldError({ id, error }: { id: string; error?: string }) {
+  return error ? (
+    <span className="ivu-error" id={`${id}-error`} role="alert">
+      {error}
+    </span>
+  ) : null;
+}
+
+/**
+ * Props of TextField: the Design folder's `index.d.ts` (`TextFieldProps`: label, hint, error,
+ * type, defaultValue, placeholder, id, onChange), plus the other input attributes the screens
+ * need (`name`, `value`, `autoComplete`, `required`).
+ */
 export interface TextFieldProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 'onChange'> {
   label: string;
   hint?: string;
   error?: string;
   onChange?: (e: ChangeEvent<HTMLInputElement>) => void;
 }
-/** A labelled one-line input with its hint and error. */
-export function TextField({ label, hint, error, id, onChange, ...rest }: TextFieldProps) {
+/** A labelled one-line input with its hint and error; 48px high, 16px text. */
+export function TextField({
+  label,
+  hint,
+  error,
+  id,
+  onChange,
+  type = 'text',
+  'aria-describedby': extra,
+  ...rest
+}: TextFieldProps) {
   const auto = useId();
   const fid = id ?? auto;
   const hid = `${fid}-hint`;
@@ -26,30 +57,30 @@ export function TextField({ label, hint, error, id, onChange, ...rest }: TextFie
         </span>
       ) : null}
       <input
+        {...rest}
         id={fid}
+        type={type}
         className="ivu-input"
         aria-invalid={error ? true : undefined}
-        aria-describedby={hint || error ? hid : undefined}
+        aria-describedby={describedBy(fid, hint, error, extra)}
         onChange={onChange}
-        {...rest}
       />
-      {error ? (
-        <span className="ivu-error" role="alert">
-          {error}
-        </span>
-      ) : null}
+      <FieldError id={fid} error={error} />
     </div>
   );
 }
 
-/** Props of SegmentedControl. */
+/** Props of SegmentedControl, as the Design folder's `index.d.ts` (`SegmentedControlProps`). */
 export interface SegmentedControlProps {
   label: string;
   options: string[];
   value?: string;
   onChange?: (v: string) => void;
 }
-/** A small set of choices, one of them active. */
+/**
+ * Two to four options, exactly one on: a radio group of underlined text buttons. The app adds a
+ * controlled `value` and arrow keys with one tab stop (WCAG 2.1.1).
+ */
 export function SegmentedControl({ label, options, value, onChange }: SegmentedControlProps) {
   // A value from outside wins, so a choice saved earlier shows after the page loads.
   const [own, setOwn] = useState(value ?? options[0]);
@@ -102,7 +133,7 @@ export function Select({ label, options, value, onChange, error, hint }: SelectP
         className="ivu-input"
         value={value}
         aria-invalid={error ? true : undefined}
-        aria-describedby={hint || error ? `${id}-hint` : undefined}
+        aria-describedby={describedBy(id, hint, error)}
         onChange={(e) => onChange(e.target.value)}
       >
         <option value="">Choose one</option>
@@ -112,11 +143,7 @@ export function Select({ label, options, value, onChange, error, hint }: SelectP
           </option>
         ))}
       </select>
-      {error ? (
-        <span className="ivu-error" role="alert">
-          {error}
-        </span>
-      ) : null}
+      <FieldError id={id} error={error} />
     </div>
   );
 }
@@ -134,28 +161,25 @@ export function Checkbox({ label, checked, onChange, hint, error }: CheckboxProp
   const id = useId();
   return (
     <div className="ivu-field">
-      <label className="ds-check" htmlFor={id}>
+      <label className="ivu-check" htmlFor={id}>
         <input
           id={id}
           type="checkbox"
           checked={checked}
           aria-invalid={error ? true : undefined}
+          aria-describedby={describedBy(id, hint, error)}
           onChange={(e) => onChange(e.target.checked)}
         />
         <span>
           {label}
           {hint ? (
-            <span className="ivu-hint" style={{ display: 'block' }}>
+            <span className="ivu-hint ivu-check-hint" id={`${id}-hint`}>
               {hint}
             </span>
           ) : null}
         </span>
       </label>
-      {error ? (
-        <span className="ivu-error" role="alert">
-          {error}
-        </span>
-      ) : null}
+      <FieldError id={id} error={error} />
     </div>
   );
 }
@@ -176,27 +200,28 @@ export function FileField({ label, hint, files, onChange, error }: FileFieldProp
       <label className="ivu-label" htmlFor={id}>
         {label}
       </label>
-      {hint ? <span className="ivu-hint">{hint}</span> : null}
+      {hint ? (
+        <span className="ivu-hint" id={`${id}-hint`}>
+          {hint}
+        </span>
+      ) : null}
       <input
         id={id}
-        className="ivu-input"
+        className="ivu-input ivu-file"
         type="file"
         multiple
         aria-invalid={error ? true : undefined}
+        aria-describedby={describedBy(id, hint, error)}
         onChange={(e) => onChange(Array.from(e.target.files ?? []).map((f) => f.name))}
       />
       {files.length ? (
-        <ul className="ds-files">
+        <ul className="ivu-files">
           {files.map((f) => (
             <li key={f}>{f}</li>
           ))}
         </ul>
       ) : null}
-      {error ? (
-        <span className="ivu-error" role="alert">
-          {error}
-        </span>
-      ) : null}
+      <FieldError id={id} error={error} />
     </div>
   );
 }
@@ -212,10 +237,10 @@ export interface RadioGroupProps {
 export function RadioGroup({ legend, options, value, onChange }: RadioGroupProps) {
   const name = useId();
   return (
-    <fieldset className="ds-radio">
+    <fieldset className="ivu-radio">
       <legend>{legend}</legend>
       {options.map((o) => (
-        <label key={o.value} className="ds-check ds-radio-row" data-checked={o.value === value}>
+        <label key={o.value} className="ivu-check ivu-radio-row" data-checked={o.value === value}>
           <input
             type="radio"
             name={name}
@@ -254,19 +279,14 @@ export function TextArea({ label, hint, error, value, onChange, rows = 4 }: Text
       ) : null}
       <textarea
         id={id}
-        className="ivu-input"
-        style={{ height: 'auto', paddingBlock: 'var(--space-3)' }}
+        className="ivu-input ivu-textarea"
         rows={rows}
         value={value}
         aria-invalid={error ? true : undefined}
-        aria-describedby={hint ? `${id}-hint` : undefined}
+        aria-describedby={describedBy(id, hint, error)}
         onChange={(e) => onChange(e.target.value)}
       />
-      {error ? (
-        <span className="ivu-error" role="alert">
-          {error}
-        </span>
-      ) : null}
+      <FieldError id={id} error={error} />
     </div>
   );
 }

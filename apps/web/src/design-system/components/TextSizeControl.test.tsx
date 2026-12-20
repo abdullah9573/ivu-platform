@@ -8,6 +8,7 @@ const src = path.resolve(import.meta.dirname, '../..');
 const css = (p: string) => fs.readFileSync(path.join(src, p), 'utf8');
 const STYLESHEETS = [
   'design-system/components.css',
+  'design-system/app-components.css',
   'design-system/shell.css',
   'styles/pages.css',
   'styles/globals.css',

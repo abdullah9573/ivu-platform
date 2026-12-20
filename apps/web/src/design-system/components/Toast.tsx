@@ -55,7 +55,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             <span>{t.text}</span>
             <button
               type="button"
-              className="ivu-toast-close"
+              className="ivu-text-btn"
               onClick={() => dismiss(t.id)}
               aria-label="Close message"
             >

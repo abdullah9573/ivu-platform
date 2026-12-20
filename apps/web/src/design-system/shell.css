@@ -33,40 +33,6 @@
   gap: var(--space-4);
 }
 
-.shell-tabs {
-  display: flex;
-  gap: var(--space-6);
-  border-bottom: 1px solid var(--line);
-}
-
-.shell-tabs button {
-  min-height: var(--control-height);
-  padding: 0;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: none;
-  color: var(--ink-secondary);
-  font: inherit;
-  cursor: pointer;
-}
-
-.shell-tabs button[aria-selected='true'] {
-  border-bottom-color: var(--primary);
-  color: var(--primary);
-  font-weight: 600;
-}
-
-.shell-skeleton {
-  display: grid;
-  gap: var(--space-3);
-}
-
-.shell-skeleton span {
-  height: 1rem;
-  border-radius: var(--radius-md);
-  background: var(--line-soft);
-}
-
 .app-shell {
   display: flex;
   min-height: 100vh;
@@ -228,35 +194,6 @@
   }
 }
 
-/* The shipped bundle.css styles aria-selected/aria-pressed but the radio buttons use aria-checked. */
-.ivu-seg button[aria-checked='true'] {
-  color: var(--ink);
-  font-weight: 600;
-  border-bottom-color: var(--primary);
-}
-
-.ds-check {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-3);
-  min-height: var(--control-height);
-  cursor: pointer;
-}
-
-.ds-check input {
-  flex: none;
-  width: 1.25rem;
-  height: 1.25rem;
-  margin-top: 0.15rem;
-  accent-color: var(--primary);
-}
-
-.ds-files {
-  margin: var(--space-2) 0 0;
-  padding-inline-start: var(--space-5);
-  color: var(--ink-secondary);
-}
-
 .form-narrow {
   display: grid;
   gap: var(--space-6);
@@ -271,130 +208,6 @@
   flex-wrap: wrap;
   padding-block: var(--space-3);
   border-bottom: 1px solid var(--line-soft);
-}
-
-.ds-radio {
-  margin: 0;
-  padding: 0;
-  border: 0;
-  display: grid;
-  gap: var(--space-2);
-}
-
-.ds-radio legend {
-  margin-bottom: var(--space-3);
-  padding: 0;
-  font-size: 1.25rem;
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-.ds-radio-row {
-  align-items: center;
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-md);
-}
-
-.ds-radio-row[data-checked='true'] {
-  border-color: var(--primary);
-  background: var(--primary-wash);
-}
-
-.ds-radio-row input {
-  margin-top: 0;
-}
-
-.ds-dialog {
-  width: min(32rem, calc(100vw - 2rem));
-  padding: var(--space-6);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  color: var(--ink);
-}
-
-.ds-dialog::backdrop {
-  background: var(--stage);
-  opacity: 0.6;
-}
-
-.ds-dialog h2 {
-  margin-bottom: var(--space-4);
-  font-size: 1.25rem;
-}
-
-/* Toast, pagination, timeline */
-.ivu-toasts {
-  position: fixed;
-  inset-block-end: var(--space-6);
-  inset-inline-end: var(--space-6);
-  display: grid;
-  gap: var(--space-3);
-  max-inline-size: 24rem;
-  z-index: 50;
-}
-
-.ivu-toast {
-  display: flex;
-  gap: var(--space-4);
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--space-3) var(--space-4);
-  background: var(--surface);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-lg);
-  border-inline-start-width: 4px;
-}
-
-.ivu-toast-success {
-  border-inline-start-color: var(--success-solid);
-}
-
-.ivu-toast-info {
-  border-inline-start-color: var(--primary);
-}
-
-.ivu-toast-danger {
-  border-inline-start-color: var(--danger-solid);
-}
-
-.ivu-toast-close {
-  min-block-size: var(--control-height);
-  padding-inline: var(--space-3);
-  background: none;
-  border: 0;
-  color: var(--primary);
-  font: inherit;
-  text-decoration: underline;
-  cursor: pointer;
-}
-
-.ivu-pagination {
-  display: flex;
-  gap: var(--space-4);
-  align-items: center;
-  justify-content: space-between;
-  padding-block: var(--space-3);
-}
-
-.ivu-timeline {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: var(--space-4);
-  border-inline-start: 2px solid var(--line);
-  padding-inline-start: var(--space-5);
-}
-
-.ivu-timeline li[data-state='next'] {
-  color: var(--ink-muted);
-}
-
-.ivu-timeline li[data-state='now'] strong::after {
-  content: ' (now)';
-  font-weight: 400;
 }
 
 /* Phone: the menu becomes a bottom bar that scrolls sideways, so seven items never get squeezed. */

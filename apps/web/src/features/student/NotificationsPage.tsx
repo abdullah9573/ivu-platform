@@ -49,9 +49,7 @@ export function NotificationsPage() {
                       <a href={safeHref(n.href)}>{n.title}</a>
                     </strong>{' '}
                     {n.unread && !read.includes(n.id) ? (
-                      <StatusChip tone="info" dot>
-                        New
-                      </StatusChip>
+                      <StatusChip tone="info">New</StatusChip>
                     ) : null}
                     <br />
                     {n.text}
@@ -70,7 +68,7 @@ export function NotificationsPage() {
           Important messages about your fees and exams are always sent in the portal.
         </p>
         {TOPICS.map((t) => (
-          <fieldset className="ds-radio" key={t}>
+          <fieldset className="ivu-radio" key={t}>
             <legend style={{ fontSize: '1rem' }}>{t}</legend>
             <div className="row" style={{ gap: 'var(--space-6)' }}>
               {CHANNELS.map((c) => (

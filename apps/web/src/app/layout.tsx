@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { Atkinson_Hyperlegible_Next, Caveat, Newsreader } from 'next/font/google';
+import { Atkinson_Hyperlegible_Next, Newsreader } from 'next/font/google';
 import type { ReactNode } from 'react';
 import '@/styles/globals.css';
 import { Providers } from './providers';
@@ -24,15 +24,8 @@ const serif = Newsreader({
   variable: '--ff-serif',
   display: 'swap',
 });
-// Only the whiteboard uses Caveat. Not preloaded: the browser fetches it only for a page that
-// shows handwriting, so other pages never download it.
-const hand = Caveat({
-  subsets: ['latin'],
-  weight: '600',
-  variable: '--ff-hand',
-  display: 'swap',
-  preload: false,
-});
+// Caveat, the whiteboard's handwriting, is loaded only by the live class layout, the one place
+// that shows it (app/(focus)/live/layout.tsx).
 
 /** Title and description of every page. */
 export const metadata: Metadata = {
@@ -43,7 +36,7 @@ export const metadata: Metadata = {
 /** The document around every page. */
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" className={`${sans.variable} ${serif.variable} ${hand.variable}`}>
+    <html lang="en" className={`${sans.variable} ${serif.variable}`}>
       <body>
         <Providers>{children}</Providers>
       </body>

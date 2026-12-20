@@ -140,11 +140,7 @@ function cell(spec: ColumnSpec, row: ListRow): ReactNode {
   if (spec.href)
     return <a href={spec.href.replace('{id}', encodeURIComponent(row.id))}>{String(v)}</a>;
   if (spec.kind === 'status')
-    return (
-      <StatusChip tone={TONES[String(v)] ?? 'neutral'} dot>
-        {String(v)}
-      </StatusChip>
-    );
+    return <StatusChip tone={TONES[String(v)] ?? 'neutral'}>{String(v)}</StatusChip>;
   if (spec.kind === 'date') return formatDateTime(String(v));
   if (spec.kind === 'money')
     return formatMinor(String(v), String(row[spec.currencyKey ?? 'currency'] ?? ''));

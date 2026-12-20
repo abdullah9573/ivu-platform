@@ -79,9 +79,7 @@ export function AppealDetailPage() {
           <>
             <h1>Appeal: {detail.what}</h1>
             <p>
-              <StatusChip tone={decided ? 'success' : 'info'} dot>
-                {String(row.status)}
-              </StatusChip>{' '}
+              <StatusChip tone={decided ? 'success' : 'info'}>{String(row.status)}</StatusChip>{' '}
               <span className="muted">Decide by {formatDateTime(String(row.due))}</span>
             </p>
             <div className="split">

@@ -272,7 +272,7 @@ export function FeesPage() {
                   key: 'status',
                   label: 'Status',
                   render: (r) => (
-                    <StatusChip tone={TONE[r.status as keyof typeof TONE]} dot>
+                    <StatusChip tone={TONE[r.status as keyof typeof TONE]}>
                       {LABEL[r.status as keyof typeof LABEL]}
                     </StatusChip>
                   ),
@@ -316,7 +316,7 @@ export function TutorPage() {
         </div>
         {asked ? (
           <div style={{ display: 'flex', gap: 'var(--space-3)', marginTop: 'var(--space-4)' }}>
-            <Avatar initials="AI" name="AI tutor" ai />
+            <Avatar initials="A" name="AI tutor" ai />
             <div>
               <AIBadge />
               <p>

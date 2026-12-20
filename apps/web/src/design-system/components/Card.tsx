@@ -4,14 +4,18 @@ import type { CSSProperties, ReactNode } from 'react';
 import { cx } from './cx';
 import { Button } from './Button';
 
-/** Props of Card. */
+/** Props of Card, as the Design folder's `index.d.ts` (`CardProps`). */
 export interface CardProps {
   title?: string;
   className?: string;
   style?: CSSProperties;
   children?: ReactNode;
 }
-/** A boxed surface, only for things that are truly separate. */
+/**
+ * One topic under a hairline: a top `line` border, 20px above the content, no box, no shadow.
+ * This is the rendered reference (bundle.css `.ivu-card`), not the boxed card its README
+ * describes (design conflict C3, decision log 2026-12-21; principle 2: space and lines, not boxes).
+ */
 export function Card({ title, className, style, children }: CardProps) {
   return (
     <section className={cx('ivu-card', className)} style={style}>
@@ -21,7 +25,7 @@ export function Card({ title, className, style, children }: CardProps) {
   );
 }
 
-/** Props of NextStepCard. */
+/** Props of NextStepCard, as the Design folder's `index.d.ts` (`NextStepCardProps`). */
 export interface NextStepCardProps {
   title: string;
   meta?: string;
@@ -29,7 +33,12 @@ export interface NextStepCardProps {
   href?: string;
   onAction?: () => void;
 }
-/** The "Up next" block: top left of every home screen. */
+/**
+ * The "Up next" block, first on every home screen (principle 1). As the rendered reference
+ * (bundle.js): a white block with a hairline below and a large default (secondary) button, not
+ * the navy card its README describes (design conflict C1, decision log 2026-12-21). `onAction`
+ * fires on click with or without `href`.
+ */
 export function NextStepCard({ title, meta, actionLabel, href, onAction }: NextStepCardProps) {
   return (
     <section className="ivu-next" aria-label="Up next">
@@ -46,7 +55,7 @@ export function NextStepCard({ title, meta, actionLabel, href, onAction }: NextS
         {meta ? <span className="ivu-next-meta">{meta}</span> : null}
       </div>
       {actionLabel ? (
-        <Button variant="primary" href={href} size="lg" onClick={onAction}>
+        <Button href={href} size="lg" onClick={onAction}>
           {actionLabel}
         </Button>
       ) : null}
@@ -54,7 +63,7 @@ export function NextStepCard({ title, meta, actionLabel, href, onAction }: NextS
   );
 }
 
-/** Props of StatTile. */
+/** Props of StatTile, as the Design folder's `index.d.ts` (`StatTileProps`). */
 export interface StatTileProps {
   label: string;
   value: string;
@@ -62,7 +71,7 @@ export interface StatTileProps {
   trend?: 'good' | 'warn' | 'bad';
 }
 const TREND = { good: 'var(--success)', warn: 'var(--warning)', bad: 'var(--danger)' };
-/** One number with its label. */
+/** A labelled number with one line of context; `trend` colours the note. */
 export function StatTile({ label, value, note, trend }: StatTileProps) {
   return (
     <div className="ivu-stat">

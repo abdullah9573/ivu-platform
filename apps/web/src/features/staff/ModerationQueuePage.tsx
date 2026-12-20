@@ -85,7 +85,7 @@ export function ModerationQueuePage() {
                     render: (r) => {
                       const v = Number(r.confidence);
                       return (
-                        <StatusChip tone={v < 0.7 ? 'warning' : 'neutral'} dot>
+                        <StatusChip tone={v < 0.7 ? 'warning' : 'neutral'}>
                           {v < 0.7 ? 'Low' : 'Normal'} · {Math.round(v * 100)}%
                         </StatusChip>
                       );
@@ -97,11 +97,7 @@ export function ModerationQueuePage() {
                     label: 'Status',
                     render: (r) => {
                       const [tone, label] = STATUS[r.status as ModStatus];
-                      return (
-                        <StatusChip tone={tone} dot>
-                          {label}
-                        </StatusChip>
-                      );
+                      return <StatusChip tone={tone}>{label}</StatusChip>;
                     },
                   },
                   {

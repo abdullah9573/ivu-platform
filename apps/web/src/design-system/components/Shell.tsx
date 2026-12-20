@@ -107,10 +107,10 @@ export interface TabsProps {
   current: string;
   onChange: (id: string) => void;
 }
-/** Underlined text tabs, not pills. */
+/** Underlined text tabs, not pills: the same look as SegmentedControl (`.ivu-seg`). */
 export function Tabs({ label, tabs, current, onChange }: TabsProps) {
   return (
-    <div role="tablist" aria-label={label} className="shell-tabs" onKeyDown={onArrowKeys}>
+    <div role="tablist" aria-label={label} className="ivu-seg ivu-tabs" onKeyDown={onArrowKeys}>
       {tabs.map((t) => (
         <button
           key={t.id}
@@ -130,7 +130,7 @@ export function Tabs({ label, tabs, current, onChange }: TabsProps) {
 /** Placeholder shown while data loads. */
 export function Skeleton({ lines = 3 }: { lines?: number }) {
   return (
-    <div className="shell-skeleton" role="status" aria-label="Loading">
+    <div className="ivu-skeleton" role="status" aria-label="Loading">
       {Array.from({ length: lines }, (_, i) => (
         <span key={i} />
       ))}

@@ -78,10 +78,7 @@ export function ModerationDetailPage() {
             />
             <h1>{m.assessment}</h1>
             <p>
-              {m.course} · {m.ref} ·{' '}
-              <StatusChip tone={tone} dot>
-                {label}
-              </StatusChip>
+              {m.course} · {m.ref} · <StatusChip tone={tone}>{label}</StatusChip>
             </p>
             <Banner tone="info" title="The student's name is hidden.">
               You mark the work, not the person. High-stakes marks always need a person.

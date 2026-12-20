@@ -1,5 +1,7 @@
 'use client';
 
+import { Button } from './Button';
+
 /** Props of Pagination. */
 export interface PaginationProps {
   page: number;
@@ -13,25 +15,15 @@ export function Pagination({ page, pageCount, onChange, label = 'Pages' }: Pagin
   if (pageCount <= 1) return null;
   return (
     <nav className="ivu-pagination" aria-label={label}>
-      <button
-        type="button"
-        className="ivu-btn ivu-btn-secondary"
-        disabled={page <= 1}
-        onClick={() => onChange(page - 1)}
-      >
+      <Button disabled={page <= 1} onClick={() => onChange(page - 1)}>
         Previous
-      </button>
+      </Button>
       <span aria-live="polite">
         Page {page} of {pageCount}
       </span>
-      <button
-        type="button"
-        className="ivu-btn ivu-btn-secondary"
-        disabled={page >= pageCount}
-        onClick={() => onChange(page + 1)}
-      >
+      <Button disabled={page >= pageCount} onClick={() => onChange(page + 1)}>
         Next
-      </button>
+      </Button>
     </nav>
   );
 }

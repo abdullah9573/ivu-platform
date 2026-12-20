@@ -159,9 +159,7 @@ function Attempt({ exam }: { exam: Exam }) {
           <span role="timer" aria-label="Time left" className="exam-clock">
             {clock(left)}
           </span>
-          <StatusChip tone="success" dot>
-            Saved automatically
-          </StatusChip>
+          <StatusChip tone="success">Saved automatically</StatusChip>
         </div>
       </header>
       <ProgressBar

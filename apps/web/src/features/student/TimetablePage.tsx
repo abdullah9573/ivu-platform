@@ -54,9 +54,7 @@ export function TimetablePage() {
                     <time>{time(e.at)}</time>
                     <span>
                       <a href={safeHref(e.href)}>{e.title}</a>{' '}
-                      <StatusChip tone={TONE[e.kind]} dot>
-                        {e.kind}
-                      </StatusChip>
+                      <StatusChip tone={TONE[e.kind]}>{e.kind}</StatusChip>
                     </span>
                   </li>
                 ))}

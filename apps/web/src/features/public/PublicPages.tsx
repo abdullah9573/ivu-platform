@@ -227,10 +227,8 @@ export function ProgrammeDetailPage() {
         <section className="app-group">
           <h1>{p.title}</h1>
           <div className="row">
-            <StatusChip tone="info" dot>
-              {p.level}
-            </StatusChip>
-            <StatusChip dot>{p.duration}</StatusChip>
+            <StatusChip tone="info">{p.level}</StatusChip>
+            <StatusChip>{p.duration}</StatusChip>
           </div>
           <p>
             Fee: <strong>{formatMinor(p.feeMinor, p.currency)}</strong>. Apply by{' '}
