@@ -17,6 +17,7 @@
     "db:migrate": "node --env-file-if-exists=../../.env.migrator dist/platform/db/migrations/cli.js",
     "db:maintain": "node --env-file-if-exists=../../.env.migrator dist/platform/db/migrations/maintain-cli.js",
     "db:draft": "drizzle-kit generate --config drizzle.config.ts",
+    "refdata:apply": "node --env-file-if-exists=../../.env.refdata-sync dist/platform/refdata/cli.js",
     "authz:deploy-model": "node --env-file-if-exists=../../.env dist/platform/authz/openfga/deploy-model-cli.js",
     "identity:finish-offboarding": "node --env-file-if-exists=../../.env --env-file-if-exists=../../.env.identity-jobs dist/platform/auth/identity-jobs/finish-offboarding-cli.js"
   },

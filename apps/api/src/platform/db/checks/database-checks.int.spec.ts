@@ -4,6 +4,7 @@ import { connect } from '../testing/test-database.js';
 import {
   checkBuiltinRoleMemberships,
   checkPublicAccess,
+  checkRefdataParentRegistration,
   checkSequenceGrants,
   checkUnmanagedObjects,
   findLongTransactions,
@@ -541,6 +542,93 @@ describe('database checks added after review (S2, D1, D5, D6, D7, N5)', () => {
     expect(await checkSequenceGrants(migrator, { 'core.numbers': { app_api: ['USAGE'] } })).toEqual(
       [],
     );
+  });
+
+  it('fails a reference parent that a child-row check looks up without its own register trigger (task 1, P-xmin)', async () => {
+    await migrator.query(`
+      CREATE SCHEMA credentials;
+      CREATE TABLE credentials.parents (id uuid PRIMARY KEY);
+      CREATE FUNCTION credentials.refuse_late_child_row() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+      BEGIN
+        PERFORM credentials.refdata_parent_is_new('credentials.parents', NEW.parent_id);
+        RETURN NEW;
+      END
+      $$;
+      CREATE FUNCTION credentials.refdata_register_parent() RETURNS trigger
+        LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;`);
+    try {
+      expect(await checkRefdataParentRegistration(migrator)).toEqual([
+        expect.objectContaining({
+          check: 'refdata-parent-trigger',
+          subject: 'credentials.parents',
+        }),
+      ]);
+
+      await migrator.query(`
+        CREATE TRIGGER refdata_register_parent AFTER INSERT ON credentials.parents
+          FOR EACH ROW EXECUTE FUNCTION credentials.refdata_register_parent();`);
+      expect(await checkRefdataParentRegistration(migrator)).toEqual([]);
+
+      await migrator.query(
+        'ALTER TABLE credentials.parents DISABLE TRIGGER refdata_register_parent',
+      );
+      expect(await checkRefdataParentRegistration(migrator)).toHaveLength(1);
+
+      // A WHEN clause can skip rows, so the trigger does not count.
+      await migrator.query(`
+        DROP TRIGGER refdata_register_parent ON credentials.parents;
+        CREATE TRIGGER refdata_register_parent AFTER INSERT ON credentials.parents
+          FOR EACH ROW WHEN (false) EXECUTE FUNCTION credentials.refdata_register_parent();`);
+      expect(await checkRefdataParentRegistration(migrator)).toHaveLength(1);
+
+      // A statement-level trigger never sees the rows (N4).
+      await migrator.query(`
+        DROP TRIGGER refdata_register_parent ON credentials.parents;
+        CREATE TRIGGER refdata_register_parent AFTER INSERT ON credentials.parents
+          FOR EACH STATEMENT EXECUTE FUNCTION credentials.refdata_register_parent();`);
+      expect(await checkRefdataParentRegistration(migrator)).toHaveLength(1);
+
+      // A lookup the check cannot parse is reported, not skipped (N3).
+      await migrator.query(`
+        CREATE OR REPLACE FUNCTION credentials.refuse_late_child_row() RETURNS trigger
+          LANGUAGE plpgsql AS $$
+        BEGIN
+          PERFORM credentials.refdata_parent_is_new(TG_ARGV[0], NEW.parent_id);
+          PERFORM credentials.REFDATA_PARENT_IS_NEW('credentials.parents', NEW.parent_id);
+          RETURN NEW;
+        END
+        $$;`);
+      expect(await checkRefdataParentRegistration(migrator)).toEqual([
+        expect.objectContaining({
+          subject: 'credentials.refuse_late_child_row()',
+          message: expect.stringContaining('2 refdata_parent_is_new() call(s)'),
+        }),
+      ]);
+    } finally {
+      await migrator.query('DROP SCHEMA credentials CASCADE');
+    }
+  });
+
+  it('reads the real child-row functions: every parent is registered, and a disabled real trigger is found', async () => {
+    const real = await connect('app_migrator');
+    try {
+      expect(await checkRefdataParentRegistration(real)).toEqual([]);
+
+      await real.query('BEGIN');
+      try {
+        await real.query(
+          'ALTER TABLE compliance.program_authorizations DISABLE TRIGGER refdata_register_parent',
+        );
+        expect(await checkRefdataParentRegistration(real)).toEqual([
+          expect.objectContaining({ subject: 'compliance.program_authorizations' }),
+        ]);
+      } finally {
+        await real.query('ROLLBACK');
+      }
+    } finally {
+      await real.end();
+    }
   });
 
   it('fails PUBLIC access to a managed schema or function (D7)', async () => {

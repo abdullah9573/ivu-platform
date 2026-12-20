@@ -43,6 +43,20 @@ ALTER SCHEMA audit OWNER TO app_migrator;
 COMMENT ON SCHEMA audit IS 'Security audit log, one per database cluster (database design D12).';
 
 --
+-- Name: compliance; Type: SCHEMA; Schema: -; Owner: app_migrator
+--
+
+CREATE SCHEMA compliance;
+
+ALTER SCHEMA compliance OWNER TO app_migrator;
+
+--
+-- Name: SCHEMA compliance; Type: COMMENT; Schema: -; Owner: app_migrator
+--
+
+COMMENT ON SCHEMA compliance IS 'Compliance: country policies and program authorizations (D2 kind R) and, later, audits (T).';
+
+--
 -- Name: core; Type: SCHEMA; Schema: -; Owner: app_migrator
 --
 
@@ -57,6 +71,48 @@ ALTER SCHEMA core OWNER TO app_migrator;
 COMMENT ON SCHEMA core IS 'Tenancy, identity and authorization (module core, D9).';
 
 --
+-- Name: curriculum; Type: SCHEMA; Schema: -; Owner: app_migrator
+--
+
+CREATE SCHEMA curriculum;
+
+ALTER SCHEMA curriculum OWNER TO app_migrator;
+
+--
+-- Name: SCHEMA curriculum; Type: COMMENT; Schema: -; Owner: app_migrator
+--
+
+COMMENT ON SCHEMA curriculum IS 'Curriculum (D2 kind R): programs, courses, versions and rules, written only by app_refdata_sync.';
+
+--
+-- Name: finance; Type: SCHEMA; Schema: -; Owner: app_migrator
+--
+
+CREATE SCHEMA finance;
+
+ALTER SCHEMA finance OWNER TO app_migrator;
+
+--
+-- Name: SCHEMA finance; Type: COMMENT; Schema: -; Owner: app_migrator
+--
+
+COMMENT ON SCHEMA finance IS 'Finance: tax reference data (D2 kind R) and, later, fees, invoices and the ledger (T).';
+
+--
+-- Name: franchise; Type: SCHEMA; Schema: -; Owner: app_migrator
+--
+
+CREATE SCHEMA franchise;
+
+ALTER SCHEMA franchise OWNER TO app_migrator;
+
+--
+-- Name: SCHEMA franchise; Type: COMMENT; Schema: -; Owner: app_migrator
+--
+
+COMMENT ON SCHEMA franchise IS 'Franchise network: territories (D2 kind R) and, later, applications, agreements and rights (T).';
+
+--
 -- Name: notifications; Type: SCHEMA; Schema: -; Owner: app_migrator
 --
 
@@ -69,6 +125,20 @@ ALTER SCHEMA notifications OWNER TO app_migrator;
 --
 
 COMMENT ON SCHEMA notifications IS 'Notification templates, preferences and deliveries (module notifications, D9).';
+
+--
+-- Name: privacy; Type: SCHEMA; Schema: -; Owner: app_migrator
+--
+
+CREATE SCHEMA privacy;
+
+ALTER SCHEMA privacy OWNER TO app_migrator;
+
+--
+-- Name: SCHEMA privacy; Type: COMMENT; Schema: -; Owner: app_migrator
+--
+
+COMMENT ON SCHEMA privacy IS 'Privacy: purposes and notices (D2 kind R) and, later, consent, requests and holds (T).';
 
 --
 -- Name: ref; Type: SCHEMA; Schema: -; Owner: app_migrator
@@ -253,6 +323,66 @@ ALTER FUNCTION app.refuse_append_only_change() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION app.refuse_append_only_change() IS 'Trigger for append-only tables (D8): refuses row changes and truncation for every role.';
+
+--
+-- Name: refuse_refdata_change(); Type: FUNCTION; Schema: app; Owner: app_migrator
+--
+
+CREATE FUNCTION app.refuse_refdata_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_old jsonb;
+  v_new jsonb;
+  v_column text;
+  v_rule text;
+  v_table text := TG_TABLE_SCHEMA || '.' || TG_TABLE_NAME;
+BEGIN
+  -- TRUNCATE comes from the statement-level trigger (fix round 1, N6).
+  IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
+    RAISE EXCEPTION 'refdata.row_never_deleted: % rows are retired or ended, never deleted', v_table
+      USING ERRCODE = 'check_violation';
+  END IF;
+  v_old := pg_catalog.to_jsonb(OLD) - 'updated_at';
+  v_new := pg_catalog.to_jsonb(NEW) - 'updated_at';
+  -- A no-op update is refused too: it would still make the row look
+  -- written by this transaction (its xmin), which the child-row wall must
+  -- never trust (fix round 2, P-xmin).
+  IF v_old = v_new THEN
+    RAISE EXCEPTION 'refdata.no_op_update: % rows change only through a real change', v_table
+      USING ERRCODE = 'check_violation';
+  END IF;
+  FOR i IN 0 .. TG_NARGS - 1 LOOP
+    v_column := pg_catalog.split_part(TG_ARGV[i], ':', 1);
+    v_rule := pg_catalog.split_part(TG_ARGV[i], ':', 2);
+    IF (v_old -> v_column) IS DISTINCT FROM (v_new -> v_column) THEN
+      IF v_rule = 'once' AND (v_old -> v_column) <> 'null'::jsonb THEN
+        RAISE EXCEPTION 'refdata.set_once: %.% is set once and never changed', v_table, v_column
+          USING ERRCODE = 'check_violation';
+      ELSIF v_rule = 'retire' AND (v_new ->> v_column) IS DISTINCT FROM 'retired' THEN
+        RAISE EXCEPTION 'refdata.retire_only: %.% may only become retired', v_table, v_column
+          USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
+    v_old := v_old - v_column;
+    v_new := v_new - v_column;
+  END LOOP;
+  IF v_old IS DISTINCT FROM v_new THEN
+    RAISE EXCEPTION 'refdata.approved_row_immutable: an approved % row never changes; add a new version', v_table
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION app.refuse_refdata_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION refuse_refdata_change(); Type: COMMENT; Schema: app; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION app.refuse_refdata_change() IS 'Kind R rows are never deleted; updates only to the columns named in the trigger arguments (D2, D23, task 1).';
 
 --
 -- Name: refuse_tenant_key_change(); Type: FUNCTION; Schema: app; Owner: app_migrator
@@ -532,6 +662,126 @@ END
 $$;
 
 ALTER FUNCTION audit.refuse_change() OWNER TO app_migrator;
+
+SET default_table_access_method = heap;
+
+--
+-- Name: refdata_new_parents; Type: TABLE; Schema: compliance; Owner: app_migrator
+--
+
+CREATE TABLE compliance.refdata_new_parents (
+    txid xid8 NOT NULL,
+    parent_table text NOT NULL,
+    parent_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT refdata_new_parents_table_format CHECK ((parent_table ~ '^[a-z_]+\.[a-z_]+$'::text))
+);
+
+ALTER TABLE compliance.refdata_new_parents OWNER TO app_migrator;
+
+--
+-- Name: TABLE refdata_new_parents; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON TABLE compliance.refdata_new_parents IS 'Reference parents inserted per transaction, for the child-row wall (task 1, P-xmin).';
+
+--
+-- Name: COLUMN refdata_new_parents.txid; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.refdata_new_parents.txid IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_new_parents.parent_table; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.refdata_new_parents.parent_table IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_new_parents.parent_id; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.refdata_new_parents.parent_id IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_new_parents.created_at; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.refdata_new_parents.created_at IS 'class=internal';
+
+--
+-- Name: refdata_parent_is_new(text, uuid); Type: FUNCTION; Schema: compliance; Owner: fn_core_refdata
+--
+
+CREATE FUNCTION compliance.refdata_parent_is_new(p_table text, p_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM compliance.refdata_new_parents r WHERE ((r.txid = pg_current_xact_id()) AND (r.parent_table = refdata_parent_is_new.p_table) AND (r.parent_id = refdata_parent_is_new.p_id))));
+
+ALTER FUNCTION compliance.refdata_parent_is_new(p_table text, p_id uuid) OWNER TO fn_core_refdata;
+
+--
+-- Name: FUNCTION refdata_parent_is_new(p_table text, p_id uuid); Type: COMMENT; Schema: compliance; Owner: fn_core_refdata
+--
+
+COMMENT ON FUNCTION compliance.refdata_parent_is_new(p_table text, p_id uuid) IS 'True when the reference parent was inserted in this transaction (task 1, P-xmin).';
+
+--
+-- Name: refdata_register_parent(); Type: FUNCTION; Schema: compliance; Owner: fn_core_refdata
+--
+
+CREATE FUNCTION compliance.refdata_register_parent() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  DELETE FROM compliance.refdata_new_parents r
+   WHERE r.txid < pg_catalog.pg_snapshot_xmin(pg_catalog.pg_current_snapshot());
+  INSERT INTO compliance.refdata_new_parents (txid, parent_table, parent_id)
+  VALUES (pg_catalog.pg_current_xact_id(), TG_TABLE_SCHEMA || '.' || TG_TABLE_NAME, NEW.id)
+  ON CONFLICT DO NOTHING;
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION compliance.refdata_register_parent() OWNER TO fn_core_refdata;
+
+--
+-- Name: FUNCTION refdata_register_parent(); Type: COMMENT; Schema: compliance; Owner: fn_core_refdata
+--
+
+COMMENT ON FUNCTION compliance.refdata_register_parent() IS 'Records a reference parent inserted in this transaction (task 1, P-xmin).';
+
+--
+-- Name: refuse_late_child_row(); Type: FUNCTION; Schema: compliance; Owner: fn_core_refdata
+--
+
+CREATE FUNCTION compliance.refuse_late_child_row() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_is_new boolean;
+BEGIN
+  CASE TG_TABLE_NAME
+    WHEN 'program_authorization_locations' THEN
+      v_is_new := compliance.refdata_parent_is_new('compliance.program_authorizations', NEW.program_authorization_id);
+  END CASE;
+  IF v_is_new IS NOT TRUE THEN
+    RAISE EXCEPTION 'refdata.child_of_existing_row: a compliance.% row is added only with a new parent; add a new version', TG_TABLE_NAME
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION compliance.refuse_late_child_row() OWNER TO fn_core_refdata;
+
+--
+-- Name: FUNCTION refuse_late_child_row(); Type: COMMENT; Schema: compliance; Owner: fn_core_refdata
+--
+
+COMMENT ON FUNCTION compliance.refuse_late_child_row() IS 'Child rows of approved reference rows arrive only with a new parent (task 1, B1).';
 
 --
 -- Name: accept_invitation(text); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
@@ -885,8 +1135,6 @@ ALTER FUNCTION core.audit_tenant_tree_change() OWNER TO app_migrator;
 
 COMMENT ON FUNCTION core.audit_tenant_tree_change() IS 'Writes the audit event of a tenant-tree change in the same transaction (D3 rule 5, D12).';
 
-SET default_table_access_method = heap;
-
 --
 -- Name: memberships; Type: TABLE; Schema: core; Owner: app_migrator
 --
@@ -1051,8 +1299,7 @@ CREATE TABLE core.role_grants (
     CONSTRAINT role_grants_revoke_reason_format CHECK ((revoke_reason ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
     CONSTRAINT role_grants_row_version_positive CHECK ((row_version > 0)),
     CONSTRAINT role_grants_status_known CHECK ((status = ANY (ARRAY['requested'::text, 'approved'::text, 'rejected'::text, 'revoked'::text]))),
-    CONSTRAINT role_grants_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from))),
-    CONSTRAINT second_approver_only_break_glass CHECK (((kind = 'break_glass'::text) OR (second_approver_id IS NULL)))
+    CONSTRAINT role_grants_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))
 );
 
 ALTER TABLE ONLY core.role_grants FORCE ROW LEVEL SECURITY;
@@ -1229,6 +1476,7 @@ CREATE TABLE core.roles (
     status text DEFAULT 'active'::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    grant_needs_second_approver boolean DEFAULT false NOT NULL,
     CONSTRAINT roles_code_format CHECK ((code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
     CONSTRAINT roles_description_shape CHECK ((char_length(description) <= 2000)),
     CONSTRAINT roles_global_needs_inherit CHECK (((NOT allows_global_scope) OR (inherits_down AND (scope_level = 'hq'::text) AND (object_scope_type IS NULL)))),
@@ -1238,6 +1486,7 @@ CREATE TABLE core.roles (
     CONSTRAINT roles_platform_admin_not_global CHECK (((code <> 'platform_admin'::text) OR (NOT allows_global_scope))),
     CONSTRAINT roles_privileged_needs_mfa CHECK (((NOT is_privileged) OR requires_mfa)),
     CONSTRAINT roles_scope_level_known CHECK ((scope_level = ANY (ARRAY['hq'::text, 'region'::text, 'country'::text, 'franchise'::text, 'centre'::text, 'self'::text]))),
+    CONSTRAINT roles_second_approver_privileged CHECK (((NOT grant_needs_second_approver) OR is_privileged)),
     CONSTRAINT roles_status_known CHECK ((status = ANY (ARRAY['active'::text, 'retired'::text])))
 );
 
@@ -1338,6 +1587,12 @@ COMMENT ON COLUMN core.roles.created_at IS 'class=internal';
 --
 
 COMMENT ON COLUMN core.roles.updated_at IS 'class=internal';
+
+--
+-- Name: COLUMN roles.grant_needs_second_approver; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.grant_needs_second_approver IS 'class=internal';
 
 --
 -- Name: authentication_level_for(uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -2937,6 +3192,42 @@ ALTER FUNCTION core.record_provisioned_account(p_tenant_id uuid, p_membership_id
 COMMENT ON FUNCTION core.record_provisioned_account(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text, p_idp_subject text) IS 'Records the Keycloak identity created for an administrator-created person (task 3, Q3).';
 
 --
+-- Name: record_refdata_run(text, text, bigint, bigint, bigint, timestamp with time zone, boolean); Type: FUNCTION; Schema: core; Owner: fn_core_refdata
+--
+
+CREATE FUNCTION core.record_refdata_run(p_checksum text, p_status text, p_inserted bigint, p_updated bigint, p_deleted bigint, p_started_at timestamp with time zone, p_includes_fixtures boolean) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_id uuid := app.uuidv7();
+BEGIN
+  INSERT INTO core.refdata_sync_runs (id, checksum, status, inserted, updated, deleted, started_at,
+                                      includes_fixtures)
+  VALUES (v_id, p_checksum, p_status, p_inserted, p_updated, p_deleted, p_started_at,
+          p_includes_fixtures);
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'admin',
+          CASE WHEN p_status = 'applied' THEN 'core.refdata.applied' ELSE 'core.refdata.failed' END,
+          CASE WHEN p_status = 'applied' THEN 'success' ELSE 'failure' END,
+          -- The reason code tells a run with fake fixture rows apart (R2-S2).
+          CASE WHEN p_includes_fixtures THEN 'refdata_sync_fixtures' ELSE 'refdata_sync' END,
+          'system', NULL, 'core.refdata_sync_run', v_id, app.hq_tenant_id());
+  RETURN v_id;
+END
+$$;
+
+ALTER FUNCTION core.record_refdata_run(p_checksum text, p_status text, p_inserted bigint, p_updated bigint, p_deleted bigint, p_started_at timestamp with time zone, p_includes_fixtures boolean) OWNER TO fn_core_refdata;
+
+--
+-- Name: FUNCTION record_refdata_run(p_checksum text, p_status text, p_inserted bigint, p_updated bigint, p_deleted bigint, p_started_at timestamp with time zone, p_includes_fixtures boolean); Type: COMMENT; Schema: core; Owner: fn_core_refdata
+--
+
+COMMENT ON FUNCTION core.record_refdata_run(p_checksum text, p_status text, p_inserted bigint, p_updated bigint, p_deleted bigint, p_started_at timestamp with time zone, p_includes_fixtures boolean) IS 'Records one reference-data apply and its audit event (task 1, D2, D23).';
+
+--
 -- Name: record_staff_provisioning_refused(uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -3576,6 +3867,104 @@ ALTER FUNCTION core.revoke_role_grant(p_tenant_id uuid, p_grant_id uuid, p_reaso
 COMMENT ON FUNCTION core.revoke_role_grant(p_tenant_id uuid, p_grant_id uuid, p_reason_code text) IS 'Revokes an approved grant (D16); grants are never deleted.';
 
 --
+-- Name: role_grants_catalog_guard(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.role_grants_catalog_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_needs_second boolean;
+  v_level text;
+  v_tenant_type text;
+BEGIN
+  SELECT r.grant_needs_second_approver, r.scope_level INTO v_needs_second, v_level
+    FROM core.roles r
+   WHERE r.id = NEW.role_id;
+  IF v_needs_second IS NULL THEN
+    RAISE EXCEPTION 'core.grant_target_missing: membership or role not found'
+      USING ERRCODE = '42501';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    -- The same rule as core.request_role_grant() (task 12): self roles are
+    -- never granted; a franchise role also fits a master franchise.
+    SELECT t.type INTO v_tenant_type FROM core.tenants t WHERE t.id = NEW.tenant_id;
+    -- Fail closed when the tenant cannot be read (fix round 1, N5).
+    IF v_tenant_type IS NULL THEN
+      RAISE EXCEPTION 'core.grant_tenant_missing: the grant''s tenant could not be read'
+        USING ERRCODE = '42501';
+    END IF;
+    IF v_level = 'self'
+       OR NOT (v_level = v_tenant_type
+               OR (v_level = 'franchise' AND v_tenant_type = 'master_franchise')) THEN
+      RAISE EXCEPTION 'core.role_scope_mismatch: the role does not apply to this tenant type'
+        USING ERRCODE = '22023';
+    END IF;
+  END IF;
+  IF v_needs_second AND NEW.status = 'approved'
+     AND (TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM 'approved')
+     AND (NEW.second_approver_id IS NULL
+          OR NEW.second_approver_id IS NOT DISTINCT FROM NEW.approved_by
+          OR NEW.second_approver_id IS NOT DISTINCT FROM NEW.requested_by) THEN
+    RAISE EXCEPTION 'core.grant_needs_second_approver: this role needs a second approver who is neither the requester nor the first approver'
+      USING ERRCODE = '42501';
+  END IF;
+  -- The second approver is an HQ person with authority (fix round 1, D3):
+  -- an active HQ membership with a current, approved, unrevoked grant of an
+  -- active HQ privileged role, and no role in conflict with the role being
+  -- granted (so, for example, a franchise admin never co-approves a
+  -- franchise director).
+  IF v_needs_second AND NEW.status = 'approved'
+     AND (TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM 'approved') THEN
+    IF NOT EXISTS (
+      SELECT 1
+        FROM core.memberships m
+        JOIN core.role_grants g ON g.tenant_id = m.tenant_id AND g.membership_id = m.id
+        JOIN core.roles r ON r.id = g.role_id
+       WHERE m.person_id = NEW.second_approver_id
+         AND m.tenant_id = app.hq_tenant_id()
+         AND m.status = 'active'
+         AND m.valid_from <= pg_catalog.now()
+         AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now())
+         AND g.status = 'approved' AND g.revoked_at IS NULL
+         AND g.valid_from <= pg_catalog.now()
+         AND (g.valid_to IS NULL OR g.valid_to > pg_catalog.now())
+         AND r.scope_level = 'hq' AND r.is_privileged AND r.status = 'active') THEN
+      RAISE EXCEPTION 'core.grant_second_approver_not_authorized: the second approver needs a current HQ privileged grant'
+        USING ERRCODE = '42501';
+    END IF;
+    IF EXISTS (
+      SELECT 1
+        FROM core.memberships m
+        JOIN core.role_grants g ON g.tenant_id = m.tenant_id AND g.membership_id = m.id
+        JOIN core.role_conflicts c
+          ON c.role_a_id = LEAST(g.role_id, NEW.role_id)
+         AND c.role_b_id = GREATEST(g.role_id, NEW.role_id)
+       WHERE m.person_id = NEW.second_approver_id
+         AND g.status = 'approved' AND g.revoked_at IS NULL
+         AND (g.valid_to IS NULL OR g.valid_to > pg_catalog.now())) THEN
+      RAISE EXCEPTION 'core.grant_second_approver_conflict: the second approver holds a role in conflict with the role being granted'
+        USING ERRCODE = '42501';
+    END IF;
+  END IF;
+  IF NEW.second_approver_id IS NOT NULL AND NEW.kind <> 'break_glass' AND NOT v_needs_second THEN
+    RAISE EXCEPTION 'core.grant_second_approver_unexpected: only break-glass grants and roles that need two approvers have a second approver'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.role_grants_catalog_guard() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION role_grants_catalog_guard(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.role_grants_catalog_guard() IS 'Role level matches the tenant type; roles with grant_needs_second_approver need two distinct approvers (owner decision 2026-12-19, task 1).';
+
+--
 -- Name: role_grants_guard(); Type: FUNCTION; Schema: core; Owner: fn_core_grants
 --
 
@@ -3857,6 +4246,252 @@ ALTER FUNCTION core.write_role_access_changed(p_role_id uuid) OWNER TO fn_core_i
 COMMENT ON FUNCTION core.write_role_access_changed(p_role_id uuid) IS 'Helper of core.outbox_role_catalog_change(): one core.role.access_changed event (task 13).';
 
 --
+-- Name: refdata_new_parents; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.refdata_new_parents (
+    txid xid8 NOT NULL,
+    parent_table text NOT NULL,
+    parent_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT refdata_new_parents_table_format CHECK ((parent_table ~ '^[a-z_]+\.[a-z_]+$'::text))
+);
+
+ALTER TABLE curriculum.refdata_new_parents OWNER TO app_migrator;
+
+--
+-- Name: TABLE refdata_new_parents; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.refdata_new_parents IS 'Reference parents inserted per transaction, for the child-row wall (task 1, P-xmin).';
+
+--
+-- Name: COLUMN refdata_new_parents.txid; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.refdata_new_parents.txid IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_new_parents.parent_table; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.refdata_new_parents.parent_table IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_new_parents.parent_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.refdata_new_parents.parent_id IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_new_parents.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.refdata_new_parents.created_at IS 'class=internal';
+
+--
+-- Name: refdata_parent_is_new(text, uuid); Type: FUNCTION; Schema: curriculum; Owner: fn_core_refdata
+--
+
+CREATE FUNCTION curriculum.refdata_parent_is_new(p_table text, p_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM curriculum.refdata_new_parents r WHERE ((r.txid = pg_current_xact_id()) AND (r.parent_table = refdata_parent_is_new.p_table) AND (r.parent_id = refdata_parent_is_new.p_id))));
+
+ALTER FUNCTION curriculum.refdata_parent_is_new(p_table text, p_id uuid) OWNER TO fn_core_refdata;
+
+--
+-- Name: FUNCTION refdata_parent_is_new(p_table text, p_id uuid); Type: COMMENT; Schema: curriculum; Owner: fn_core_refdata
+--
+
+COMMENT ON FUNCTION curriculum.refdata_parent_is_new(p_table text, p_id uuid) IS 'True when the reference parent was inserted in this transaction (task 1, P-xmin).';
+
+--
+-- Name: refdata_register_parent(); Type: FUNCTION; Schema: curriculum; Owner: fn_core_refdata
+--
+
+CREATE FUNCTION curriculum.refdata_register_parent() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  DELETE FROM curriculum.refdata_new_parents r
+   WHERE r.txid < pg_catalog.pg_snapshot_xmin(pg_catalog.pg_current_snapshot());
+  INSERT INTO curriculum.refdata_new_parents (txid, parent_table, parent_id)
+  VALUES (pg_catalog.pg_current_xact_id(), TG_TABLE_SCHEMA || '.' || TG_TABLE_NAME, NEW.id)
+  ON CONFLICT DO NOTHING;
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION curriculum.refdata_register_parent() OWNER TO fn_core_refdata;
+
+--
+-- Name: FUNCTION refdata_register_parent(); Type: COMMENT; Schema: curriculum; Owner: fn_core_refdata
+--
+
+COMMENT ON FUNCTION curriculum.refdata_register_parent() IS 'Records a reference parent inserted in this transaction (task 1, P-xmin).';
+
+--
+-- Name: refuse_late_child_row(); Type: FUNCTION; Schema: curriculum; Owner: fn_core_refdata
+--
+
+CREATE FUNCTION curriculum.refuse_late_child_row() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_is_new boolean;
+BEGIN
+  CASE TG_TABLE_NAME
+    WHEN 'grade_scheme_bands' THEN
+      v_is_new := curriculum.refdata_parent_is_new('curriculum.grade_scheme_versions', NEW.grade_scheme_version_id);
+    WHEN 'prerequisite_groups' THEN
+      v_is_new := curriculum.refdata_parent_is_new('curriculum.course_versions', NEW.course_version_id);
+    WHEN 'prerequisite_courses' THEN
+      v_is_new := curriculum.refdata_parent_is_new('curriculum.prerequisite_groups', NEW.group_id);
+    WHEN 'program_version_courses' THEN
+      v_is_new := curriculum.refdata_parent_is_new('curriculum.program_versions', NEW.program_version_id);
+    WHEN 'program_requirements' THEN
+      v_is_new := curriculum.refdata_parent_is_new('curriculum.program_versions', NEW.program_version_id);
+    WHEN 'requirement_courses' THEN
+      v_is_new := curriculum.refdata_parent_is_new('curriculum.program_requirements', NEW.requirement_id);
+  END CASE;
+  IF v_is_new IS NOT TRUE THEN
+    RAISE EXCEPTION 'refdata.child_of_existing_row: a curriculum.% row is added only with a new parent; add a new version', TG_TABLE_NAME
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION curriculum.refuse_late_child_row() OWNER TO fn_core_refdata;
+
+--
+-- Name: FUNCTION refuse_late_child_row(); Type: COMMENT; Schema: curriculum; Owner: fn_core_refdata
+--
+
+COMMENT ON FUNCTION curriculum.refuse_late_child_row() IS 'Child rows of approved reference rows arrive only with a new parent (task 1, B1).';
+
+--
+-- Name: refdata_new_parents; Type: TABLE; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TABLE franchise.refdata_new_parents (
+    txid xid8 NOT NULL,
+    parent_table text NOT NULL,
+    parent_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT refdata_new_parents_table_format CHECK ((parent_table ~ '^[a-z_]+\.[a-z_]+$'::text))
+);
+
+ALTER TABLE franchise.refdata_new_parents OWNER TO app_migrator;
+
+--
+-- Name: TABLE refdata_new_parents; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON TABLE franchise.refdata_new_parents IS 'Reference parents inserted per transaction, for the child-row wall (task 1, P-xmin).';
+
+--
+-- Name: COLUMN refdata_new_parents.txid; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.refdata_new_parents.txid IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_new_parents.parent_table; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.refdata_new_parents.parent_table IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_new_parents.parent_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.refdata_new_parents.parent_id IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_new_parents.created_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.refdata_new_parents.created_at IS 'class=internal';
+
+--
+-- Name: refdata_parent_is_new(text, uuid); Type: FUNCTION; Schema: franchise; Owner: fn_core_refdata
+--
+
+CREATE FUNCTION franchise.refdata_parent_is_new(p_table text, p_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM franchise.refdata_new_parents r WHERE ((r.txid = pg_current_xact_id()) AND (r.parent_table = refdata_parent_is_new.p_table) AND (r.parent_id = refdata_parent_is_new.p_id))));
+
+ALTER FUNCTION franchise.refdata_parent_is_new(p_table text, p_id uuid) OWNER TO fn_core_refdata;
+
+--
+-- Name: FUNCTION refdata_parent_is_new(p_table text, p_id uuid); Type: COMMENT; Schema: franchise; Owner: fn_core_refdata
+--
+
+COMMENT ON FUNCTION franchise.refdata_parent_is_new(p_table text, p_id uuid) IS 'True when the reference parent was inserted in this transaction (task 1, P-xmin).';
+
+--
+-- Name: refdata_register_parent(); Type: FUNCTION; Schema: franchise; Owner: fn_core_refdata
+--
+
+CREATE FUNCTION franchise.refdata_register_parent() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  DELETE FROM franchise.refdata_new_parents r
+   WHERE r.txid < pg_catalog.pg_snapshot_xmin(pg_catalog.pg_current_snapshot());
+  INSERT INTO franchise.refdata_new_parents (txid, parent_table, parent_id)
+  VALUES (pg_catalog.pg_current_xact_id(), TG_TABLE_SCHEMA || '.' || TG_TABLE_NAME, NEW.id)
+  ON CONFLICT DO NOTHING;
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION franchise.refdata_register_parent() OWNER TO fn_core_refdata;
+
+--
+-- Name: FUNCTION refdata_register_parent(); Type: COMMENT; Schema: franchise; Owner: fn_core_refdata
+--
+
+COMMENT ON FUNCTION franchise.refdata_register_parent() IS 'Records a reference parent inserted in this transaction (task 1, P-xmin).';
+
+--
+-- Name: refuse_late_child_row(); Type: FUNCTION; Schema: franchise; Owner: fn_core_refdata
+--
+
+CREATE FUNCTION franchise.refuse_late_child_row() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_is_new boolean;
+BEGIN
+  CASE TG_TABLE_NAME
+    WHEN 'territory_closure' THEN
+      v_is_new := franchise.refdata_parent_is_new('franchise.territories', NEW.descendant_id);
+  END CASE;
+  IF v_is_new IS NOT TRUE THEN
+    RAISE EXCEPTION 'refdata.child_of_existing_row: a franchise.% row is added only with a new parent; add a new version', TG_TABLE_NAME
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION franchise.refuse_late_child_row() OWNER TO fn_core_refdata;
+
+--
+-- Name: FUNCTION refuse_late_child_row(); Type: COMMENT; Schema: franchise; Owner: fn_core_refdata
+--
+
+COMMENT ON FUNCTION franchise.refuse_late_child_row() IS 'Child rows of approved reference rows arrive only with a new parent (task 1, B1).';
+
+--
 -- Name: check_delivery_change(); Type: FUNCTION; Schema: notifications; Owner: app_migrator
 --
 
@@ -3962,6 +4597,124 @@ ALTER FUNCTION notifications.purge_expired_delivery_keys(p_limit integer) OWNER 
 --
 
 COMMENT ON FUNCTION notifications.purge_expired_delivery_keys(p_limit integer) IS 'Retention purge of notifications.delivery_keys: deletes up to p_limit keys older than 30 days.';
+
+--
+-- Name: refdata_new_parents; Type: TABLE; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TABLE privacy.refdata_new_parents (
+    txid xid8 NOT NULL,
+    parent_table text NOT NULL,
+    parent_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT refdata_new_parents_table_format CHECK ((parent_table ~ '^[a-z_]+\.[a-z_]+$'::text))
+);
+
+ALTER TABLE privacy.refdata_new_parents OWNER TO app_migrator;
+
+--
+-- Name: TABLE refdata_new_parents; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON TABLE privacy.refdata_new_parents IS 'Reference parents inserted per transaction, for the child-row wall (task 1, P-xmin).';
+
+--
+-- Name: COLUMN refdata_new_parents.txid; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.refdata_new_parents.txid IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_new_parents.parent_table; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.refdata_new_parents.parent_table IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_new_parents.parent_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.refdata_new_parents.parent_id IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_new_parents.created_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.refdata_new_parents.created_at IS 'class=internal';
+
+--
+-- Name: refdata_parent_is_new(text, uuid); Type: FUNCTION; Schema: privacy; Owner: fn_core_refdata
+--
+
+CREATE FUNCTION privacy.refdata_parent_is_new(p_table text, p_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM privacy.refdata_new_parents r WHERE ((r.txid = pg_current_xact_id()) AND (r.parent_table = refdata_parent_is_new.p_table) AND (r.parent_id = refdata_parent_is_new.p_id))));
+
+ALTER FUNCTION privacy.refdata_parent_is_new(p_table text, p_id uuid) OWNER TO fn_core_refdata;
+
+--
+-- Name: FUNCTION refdata_parent_is_new(p_table text, p_id uuid); Type: COMMENT; Schema: privacy; Owner: fn_core_refdata
+--
+
+COMMENT ON FUNCTION privacy.refdata_parent_is_new(p_table text, p_id uuid) IS 'True when the reference parent was inserted in this transaction (task 1, P-xmin).';
+
+--
+-- Name: refdata_register_parent(); Type: FUNCTION; Schema: privacy; Owner: fn_core_refdata
+--
+
+CREATE FUNCTION privacy.refdata_register_parent() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  DELETE FROM privacy.refdata_new_parents r
+   WHERE r.txid < pg_catalog.pg_snapshot_xmin(pg_catalog.pg_current_snapshot());
+  INSERT INTO privacy.refdata_new_parents (txid, parent_table, parent_id)
+  VALUES (pg_catalog.pg_current_xact_id(), TG_TABLE_SCHEMA || '.' || TG_TABLE_NAME, NEW.id)
+  ON CONFLICT DO NOTHING;
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION privacy.refdata_register_parent() OWNER TO fn_core_refdata;
+
+--
+-- Name: FUNCTION refdata_register_parent(); Type: COMMENT; Schema: privacy; Owner: fn_core_refdata
+--
+
+COMMENT ON FUNCTION privacy.refdata_register_parent() IS 'Records a reference parent inserted in this transaction (task 1, P-xmin).';
+
+--
+-- Name: refuse_late_child_row(); Type: FUNCTION; Schema: privacy; Owner: fn_core_refdata
+--
+
+CREATE FUNCTION privacy.refuse_late_child_row() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_is_new boolean;
+BEGIN
+  CASE TG_TABLE_NAME
+    WHEN 'notice_version_purposes' THEN
+      v_is_new := privacy.refdata_parent_is_new('privacy.notice_versions', NEW.notice_version_id);
+  END CASE;
+  IF v_is_new IS NOT TRUE THEN
+    RAISE EXCEPTION 'refdata.child_of_existing_row: a privacy.% row is added only with a new parent; add a new version', TG_TABLE_NAME
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION privacy.refuse_late_child_row() OWNER TO fn_core_refdata;
+
+--
+-- Name: FUNCTION refuse_late_child_row(); Type: COMMENT; Schema: privacy; Owner: fn_core_refdata
+--
+
+COMMENT ON FUNCTION privacy.refuse_late_child_row() IS 'Child rows of approved reference rows arrive only with a new parent (task 1, B1).';
 
 --
 -- Name: chain_entries; Type: TABLE; Schema: audit; Owner: app_migrator
@@ -4703,6 +5456,274 @@ COMMENT ON COLUMN audit.verifications.details IS 'class=internal';
 --
 
 COMMENT ON COLUMN audit.verifications.created_at IS 'class=internal';
+
+--
+-- Name: country_policies; Type: TABLE; Schema: compliance; Owner: app_migrator
+--
+
+CREATE TABLE compliance.country_policies (
+    id uuid NOT NULL,
+    country_code text NOT NULL,
+    version_no integer NOT NULL,
+    launch_status text NOT NULL,
+    residency_rule text NOT NULL,
+    ai_rules jsonb DEFAULT '{}'::jsonb NOT NULL,
+    guardian_consent_age smallint,
+    effective_from date NOT NULL,
+    approved_by text NOT NULL,
+    approval_ref text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT country_policies_ai_rules_object CHECK ((jsonb_typeof(ai_rules) = 'object'::text)),
+    CONSTRAINT country_policies_approver_format CHECK ((approved_by ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT country_policies_country_format CHECK ((country_code ~ '^[A-Z]{2}$'::text)),
+    CONSTRAINT country_policies_guardian_age_range CHECK (((guardian_consent_age >= 1) AND (guardian_consent_age <= 25))),
+    CONSTRAINT country_policies_launch_known CHECK ((launch_status = ANY (ARRAY['blocked'::text, 'approved'::text]))),
+    CONSTRAINT country_policies_no_positive CHECK ((version_no >= 1)),
+    CONSTRAINT country_policies_ref_format CHECK ((approval_ref ~ '^[a-z0-9][a-z0-9_.:/#-]{0,127}$'::text)),
+    CONSTRAINT country_policies_residency_known CHECK ((residency_rule = ANY (ARRAY['none'::text, 'in_country'::text, 'in_region'::text])))
+);
+
+ALTER TABLE compliance.country_policies OWNER TO app_migrator;
+
+--
+-- Name: TABLE country_policies; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON TABLE compliance.country_policies IS 'Country launch policy versions (REG-01, TEN-06); a change is a new version.';
+
+--
+-- Name: COLUMN country_policies.id; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.country_policies.id IS 'class=internal';
+
+--
+-- Name: COLUMN country_policies.country_code; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.country_policies.country_code IS 'class=internal';
+
+--
+-- Name: COLUMN country_policies.version_no; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.country_policies.version_no IS 'class=internal';
+
+--
+-- Name: COLUMN country_policies.launch_status; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.country_policies.launch_status IS 'class=internal';
+
+--
+-- Name: COLUMN country_policies.residency_rule; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.country_policies.residency_rule IS 'class=internal';
+
+--
+-- Name: COLUMN country_policies.ai_rules; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.country_policies.ai_rules IS 'class=internal';
+
+--
+-- Name: COLUMN country_policies.guardian_consent_age; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.country_policies.guardian_consent_age IS 'class=internal';
+
+--
+-- Name: COLUMN country_policies.effective_from; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.country_policies.effective_from IS 'class=internal';
+
+--
+-- Name: COLUMN country_policies.approved_by; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.country_policies.approved_by IS 'class=internal';
+
+--
+-- Name: COLUMN country_policies.approval_ref; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.country_policies.approval_ref IS 'class=internal';
+
+--
+-- Name: COLUMN country_policies.created_at; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.country_policies.created_at IS 'class=internal';
+
+--
+-- Name: program_authorization_locations; Type: TABLE; Schema: compliance; Owner: app_migrator
+--
+
+CREATE TABLE compliance.program_authorization_locations (
+    program_authorization_id uuid CONSTRAINT program_authorization_locatio_program_authorization_id_not_null NOT NULL,
+    location_type text NOT NULL,
+    location_ref text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT program_authorization_locations_ref_shape CHECK ((location_ref ~ '^[A-Za-z0-9*][A-Za-z0-9_.:-]{0,63}$'::text)),
+    CONSTRAINT program_authorization_locations_type_known CHECK ((location_type = ANY (ARRAY['online'::text, 'country'::text, 'territory'::text, 'centre'::text])))
+);
+
+ALTER TABLE compliance.program_authorization_locations OWNER TO app_migrator;
+
+--
+-- Name: TABLE program_authorization_locations; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON TABLE compliance.program_authorization_locations IS 'Where an authorization permits delivery (03 §2.13).';
+
+--
+-- Name: COLUMN program_authorization_locations.program_authorization_id; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.program_authorization_locations.program_authorization_id IS 'class=internal';
+
+--
+-- Name: COLUMN program_authorization_locations.location_type; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.program_authorization_locations.location_type IS 'class=internal';
+
+--
+-- Name: COLUMN program_authorization_locations.location_ref; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.program_authorization_locations.location_ref IS 'class=internal';
+
+--
+-- Name: COLUMN program_authorization_locations.created_at; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.program_authorization_locations.created_at IS 'class=internal';
+
+--
+-- Name: program_authorizations; Type: TABLE; Schema: compliance; Owner: app_migrator
+--
+
+CREATE TABLE compliance.program_authorizations (
+    id uuid NOT NULL,
+    program_version_id uuid NOT NULL,
+    country_code text NOT NULL,
+    delivery_mode text NOT NULL,
+    awarding_body text NOT NULL,
+    qualification_level text NOT NULL,
+    accreditation_scope text DEFAULT ''::text NOT NULL,
+    assessment_rules text DEFAULT ''::text NOT NULL,
+    recognition_notes text DEFAULT ''::text NOT NULL,
+    valid_from timestamp with time zone NOT NULL,
+    valid_to timestamp with time zone,
+    approved_by text NOT NULL,
+    approval_ref text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT program_authorizations_approver_format CHECK ((approved_by ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT program_authorizations_awarding_shape CHECK ((((char_length(awarding_body) >= 1) AND (char_length(awarding_body) <= 300)) AND (awarding_body !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT program_authorizations_country_format CHECK ((country_code ~ '^[A-Z]{2}$'::text)),
+    CONSTRAINT program_authorizations_level_known CHECK ((qualification_level = ANY (ARRAY['ug'::text, 'pg'::text, 'ce'::text, 'micro'::text]))),
+    CONSTRAINT program_authorizations_mode_known CHECK ((delivery_mode = ANY (ARRAY['online'::text, 'support_centre'::text, 'hybrid'::text]))),
+    CONSTRAINT program_authorizations_notes_shape CHECK ((char_length(recognition_notes) <= 2000)),
+    CONSTRAINT program_authorizations_ref_format CHECK ((approval_ref ~ '^[a-z0-9][a-z0-9_.:/#-]{0,127}$'::text)),
+    CONSTRAINT program_authorizations_rules_shape CHECK ((char_length(assessment_rules) <= 2000)),
+    CONSTRAINT program_authorizations_scope_shape CHECK ((char_length(accreditation_scope) <= 2000)),
+    CONSTRAINT program_authorizations_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))
+);
+
+ALTER TABLE compliance.program_authorizations OWNER TO app_migrator;
+
+--
+-- Name: TABLE program_authorizations; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON TABLE compliance.program_authorizations IS 'Legal authorization of a program version in a country (REG-02, HEF-01).';
+
+--
+-- Name: COLUMN program_authorizations.id; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.program_authorizations.id IS 'class=internal';
+
+--
+-- Name: COLUMN program_authorizations.program_version_id; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.program_authorizations.program_version_id IS 'class=internal';
+
+--
+-- Name: COLUMN program_authorizations.country_code; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.program_authorizations.country_code IS 'class=internal';
+
+--
+-- Name: COLUMN program_authorizations.delivery_mode; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.program_authorizations.delivery_mode IS 'class=internal';
+
+--
+-- Name: COLUMN program_authorizations.awarding_body; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.program_authorizations.awarding_body IS 'class=internal';
+
+--
+-- Name: COLUMN program_authorizations.qualification_level; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.program_authorizations.qualification_level IS 'class=internal';
+
+--
+-- Name: COLUMN program_authorizations.accreditation_scope; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.program_authorizations.accreditation_scope IS 'class=internal';
+
+--
+-- Name: COLUMN program_authorizations.assessment_rules; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.program_authorizations.assessment_rules IS 'class=internal';
+
+--
+-- Name: COLUMN program_authorizations.recognition_notes; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.program_authorizations.recognition_notes IS 'class=internal';
+
+--
+-- Name: COLUMN program_authorizations.valid_from; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.program_authorizations.valid_from IS 'class=internal';
+
+--
+-- Name: COLUMN program_authorizations.valid_to; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.program_authorizations.valid_to IS 'class=internal';
+
+--
+-- Name: COLUMN program_authorizations.approved_by; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.program_authorizations.approved_by IS 'class=internal';
+
+--
+-- Name: COLUMN program_authorizations.approval_ref; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.program_authorizations.approval_ref IS 'class=internal';
+
+--
+-- Name: COLUMN program_authorizations.created_at; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.program_authorizations.created_at IS 'class=internal';
 
 --
 -- Name: accounts; Type: TABLE; Schema: core; Owner: app_migrator
@@ -5725,6 +6746,96 @@ COMMENT ON COLUMN core.persons.created_at IS 'class=internal';
 COMMENT ON COLUMN core.persons.updated_at IS 'class=internal';
 
 --
+-- Name: refdata_sync_runs; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.refdata_sync_runs (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    checksum text NOT NULL,
+    status text NOT NULL,
+    inserted bigint NOT NULL,
+    updated bigint NOT NULL,
+    deleted bigint NOT NULL,
+    includes_fixtures boolean NOT NULL,
+    started_at timestamp with time zone NOT NULL,
+    finished_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT refdata_sync_runs_checksum_format CHECK ((checksum ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT refdata_sync_runs_deleted_range CHECK ((deleted >= 0)),
+    CONSTRAINT refdata_sync_runs_inserted_range CHECK ((inserted >= 0)),
+    CONSTRAINT refdata_sync_runs_status_known CHECK ((status = ANY (ARRAY['applied'::text, 'failed'::text]))),
+    CONSTRAINT refdata_sync_runs_updated_range CHECK ((updated >= 0))
+);
+
+ALTER TABLE core.refdata_sync_runs OWNER TO app_migrator;
+
+--
+-- Name: TABLE refdata_sync_runs; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.refdata_sync_runs IS 'One row per reference-data apply (task 1, D23): the checksum of the files and the change counts.';
+
+--
+-- Name: COLUMN refdata_sync_runs.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.refdata_sync_runs.id IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_sync_runs.checksum; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.refdata_sync_runs.checksum IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_sync_runs.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.refdata_sync_runs.status IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_sync_runs.inserted; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.refdata_sync_runs.inserted IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_sync_runs.updated; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.refdata_sync_runs.updated IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_sync_runs.deleted; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.refdata_sync_runs.deleted IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_sync_runs.includes_fixtures; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.refdata_sync_runs.includes_fixtures IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_sync_runs.started_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.refdata_sync_runs.started_at IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_sync_runs.finished_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.refdata_sync_runs.finished_at IS 'class=internal';
+
+--
+-- Name: COLUMN refdata_sync_runs.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.refdata_sync_runs.created_at IS 'class=internal';
+
+--
 -- Name: role_conflicts; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -6212,6 +7323,1175 @@ COMMENT ON COLUMN core.tenants.created_at IS 'class=internal';
 COMMENT ON COLUMN core.tenants.updated_at IS 'class=internal';
 
 --
+-- Name: academic_rules_versions; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.academic_rules_versions (
+    id uuid NOT NULL,
+    code text NOT NULL,
+    version_no integer NOT NULL,
+    gpa_method text NOT NULL,
+    repeat_policy text NOT NULL,
+    probation_below_gpa_x100 integer,
+    max_course_attempts integer NOT NULL,
+    progression_rules jsonb DEFAULT '{}'::jsonb NOT NULL,
+    status text NOT NULL,
+    approved_by text NOT NULL,
+    approval_ref text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT academic_rules_approver_format CHECK ((approved_by ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT academic_rules_attempts_range CHECK (((max_course_attempts >= 1) AND (max_course_attempts <= 10))),
+    CONSTRAINT academic_rules_code_format CHECK ((code ~ '^[A-Z0-9][A-Z0-9_-]{0,39}$'::text)),
+    CONSTRAINT academic_rules_gpa_method_known CHECK ((gpa_method = ANY (ARRAY['credit_weighted'::text, 'unweighted'::text]))),
+    CONSTRAINT academic_rules_no_positive CHECK ((version_no >= 1)),
+    CONSTRAINT academic_rules_probation_range CHECK (((probation_below_gpa_x100 >= 0) AND (probation_below_gpa_x100 <= 1000))),
+    CONSTRAINT academic_rules_progression_object CHECK ((jsonb_typeof(progression_rules) = 'object'::text)),
+    CONSTRAINT academic_rules_ref_format CHECK ((approval_ref ~ '^[a-z0-9][a-z0-9_.:/#-]{0,127}$'::text)),
+    CONSTRAINT academic_rules_repeat_known CHECK ((repeat_policy = ANY (ARRAY['best'::text, 'latest'::text, 'average'::text]))),
+    CONSTRAINT academic_rules_status_known CHECK ((status = ANY (ARRAY['approved'::text, 'retired'::text])))
+);
+
+ALTER TABLE curriculum.academic_rules_versions OWNER TO app_migrator;
+
+--
+-- Name: TABLE academic_rules_versions; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.academic_rules_versions IS 'Academic regulations per version: GPA, repeats, probation (CMS-SIS-04/05).';
+
+--
+-- Name: COLUMN academic_rules_versions.id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.academic_rules_versions.id IS 'class=public';
+
+--
+-- Name: COLUMN academic_rules_versions.code; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.academic_rules_versions.code IS 'class=public';
+
+--
+-- Name: COLUMN academic_rules_versions.version_no; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.academic_rules_versions.version_no IS 'class=public';
+
+--
+-- Name: COLUMN academic_rules_versions.gpa_method; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.academic_rules_versions.gpa_method IS 'class=public';
+
+--
+-- Name: COLUMN academic_rules_versions.repeat_policy; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.academic_rules_versions.repeat_policy IS 'class=public';
+
+--
+-- Name: COLUMN academic_rules_versions.probation_below_gpa_x100; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.academic_rules_versions.probation_below_gpa_x100 IS 'class=public';
+
+--
+-- Name: COLUMN academic_rules_versions.max_course_attempts; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.academic_rules_versions.max_course_attempts IS 'class=public';
+
+--
+-- Name: COLUMN academic_rules_versions.progression_rules; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.academic_rules_versions.progression_rules IS 'class=public';
+
+--
+-- Name: COLUMN academic_rules_versions.status; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.academic_rules_versions.status IS 'class=public';
+
+--
+-- Name: COLUMN academic_rules_versions.approved_by; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.academic_rules_versions.approved_by IS 'class=internal';
+
+--
+-- Name: COLUMN academic_rules_versions.approval_ref; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.academic_rules_versions.approval_ref IS 'class=internal';
+
+--
+-- Name: COLUMN academic_rules_versions.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.academic_rules_versions.created_at IS 'class=internal';
+
+--
+-- Name: course_versions; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.course_versions (
+    id uuid NOT NULL,
+    course_id uuid NOT NULL,
+    version_no integer NOT NULL,
+    credits_x100 integer NOT NULL,
+    credit_type text NOT NULL,
+    grade_scheme_version_id uuid,
+    status text NOT NULL,
+    approved_by text NOT NULL,
+    approval_ref text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT course_versions_approver_format CHECK ((approved_by ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT course_versions_credits_range CHECK (((credits_x100 >= 0) AND (credits_x100 <= 100000))),
+    CONSTRAINT course_versions_no_positive CHECK ((version_no >= 1)),
+    CONSTRAINT course_versions_ref_format CHECK ((approval_ref ~ '^[a-z0-9][a-z0-9_.:/#-]{0,127}$'::text)),
+    CONSTRAINT course_versions_status_known CHECK ((status = ANY (ARRAY['approved'::text, 'retired'::text])))
+);
+
+ALTER TABLE curriculum.course_versions OWNER TO app_migrator;
+
+--
+-- Name: TABLE course_versions; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.course_versions IS 'Approved course versions, immutable (03 §2.5).';
+
+--
+-- Name: COLUMN course_versions.id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.course_versions.id IS 'class=public';
+
+--
+-- Name: COLUMN course_versions.course_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.course_versions.course_id IS 'class=public';
+
+--
+-- Name: COLUMN course_versions.version_no; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.course_versions.version_no IS 'class=public';
+
+--
+-- Name: COLUMN course_versions.credits_x100; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.course_versions.credits_x100 IS 'class=public';
+
+--
+-- Name: COLUMN course_versions.credit_type; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.course_versions.credit_type IS 'class=public';
+
+--
+-- Name: COLUMN course_versions.grade_scheme_version_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.course_versions.grade_scheme_version_id IS 'class=public';
+
+--
+-- Name: COLUMN course_versions.status; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.course_versions.status IS 'class=public';
+
+--
+-- Name: COLUMN course_versions.approved_by; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.course_versions.approved_by IS 'class=internal';
+
+--
+-- Name: COLUMN course_versions.approval_ref; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.course_versions.approval_ref IS 'class=internal';
+
+--
+-- Name: COLUMN course_versions.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.course_versions.created_at IS 'class=internal';
+
+--
+-- Name: courses; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.courses (
+    id uuid NOT NULL,
+    code text NOT NULL,
+    title text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT courses_code_format CHECK ((code ~ '^[A-Z0-9][A-Z0-9_-]{0,39}$'::text)),
+    CONSTRAINT courses_title_shape CHECK ((((char_length(title) >= 1) AND (char_length(title) <= 300)) AND (title !~ '[[:cntrl:]]'::text)))
+);
+
+ALTER TABLE curriculum.courses OWNER TO app_migrator;
+
+--
+-- Name: TABLE courses; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.courses IS 'Courses; their content and credits live in versions (03 §2.5).';
+
+--
+-- Name: COLUMN courses.id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.courses.id IS 'class=public';
+
+--
+-- Name: COLUMN courses.code; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.courses.code IS 'class=public';
+
+--
+-- Name: COLUMN courses.title; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.courses.title IS 'class=public';
+
+--
+-- Name: COLUMN courses.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.courses.created_at IS 'class=internal';
+
+--
+-- Name: credit_types; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.credit_types (
+    code text NOT NULL,
+    label text NOT NULL,
+    source_standard text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT credit_types_code_format CHECK ((code ~ '^(?:[a-z][a-z0-9_]{0,31}|ext:[a-z0-9_.-]{1,60})$'::text)),
+    CONSTRAINT credit_types_label_shape CHECK ((((char_length(label) >= 1) AND (char_length(label) <= 200)) AND (label !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT credit_types_source_shape CHECK ((char_length(source_standard) <= 200))
+);
+
+ALTER TABLE curriculum.credit_types OWNER TO app_migrator;
+
+--
+-- Name: TABLE credit_types; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.credit_types IS 'Credit types (Ed-Fi CreditType): ects, uk_cats, local, ext:... (03 §2.5).';
+
+--
+-- Name: COLUMN credit_types.code; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.credit_types.code IS 'class=public';
+
+--
+-- Name: COLUMN credit_types.label; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.credit_types.label IS 'class=public';
+
+--
+-- Name: COLUMN credit_types.source_standard; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.credit_types.source_standard IS 'class=public';
+
+--
+-- Name: COLUMN credit_types.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.credit_types.created_at IS 'class=internal';
+
+--
+-- Name: grade_scheme_bands; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.grade_scheme_bands (
+    grade_scheme_version_id uuid NOT NULL,
+    code text NOT NULL,
+    min_percent_bp integer NOT NULL,
+    grade_points_x100 integer NOT NULL,
+    is_passing boolean NOT NULL,
+    counts_in_gpa boolean NOT NULL,
+    counts_as_attempted boolean NOT NULL,
+    "position" integer NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT grade_scheme_bands_code_format CHECK ((code ~ '^[A-Z][A-Z0-9+-]{0,7}$'::text)),
+    CONSTRAINT grade_scheme_bands_percent_range CHECK (((min_percent_bp >= 0) AND (min_percent_bp <= 10000))),
+    CONSTRAINT grade_scheme_bands_points_range CHECK (((grade_points_x100 >= 0) AND (grade_points_x100 <= 1000))),
+    CONSTRAINT grade_scheme_bands_position_range CHECK (("position" >= 1))
+);
+
+ALTER TABLE curriculum.grade_scheme_bands OWNER TO app_migrator;
+
+--
+-- Name: TABLE grade_scheme_bands; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.grade_scheme_bands IS 'Percent to grade code to grade points, per scheme version (03 §2.5).';
+
+--
+-- Name: COLUMN grade_scheme_bands.grade_scheme_version_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.grade_scheme_bands.grade_scheme_version_id IS 'class=public';
+
+--
+-- Name: COLUMN grade_scheme_bands.code; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.grade_scheme_bands.code IS 'class=public';
+
+--
+-- Name: COLUMN grade_scheme_bands.min_percent_bp; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.grade_scheme_bands.min_percent_bp IS 'class=public';
+
+--
+-- Name: COLUMN grade_scheme_bands.grade_points_x100; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.grade_scheme_bands.grade_points_x100 IS 'class=public';
+
+--
+-- Name: COLUMN grade_scheme_bands.is_passing; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.grade_scheme_bands.is_passing IS 'class=public';
+
+--
+-- Name: COLUMN grade_scheme_bands.counts_in_gpa; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.grade_scheme_bands.counts_in_gpa IS 'class=public';
+
+--
+-- Name: COLUMN grade_scheme_bands.counts_as_attempted; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.grade_scheme_bands.counts_as_attempted IS 'class=public';
+
+--
+-- Name: COLUMN grade_scheme_bands."position"; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.grade_scheme_bands."position" IS 'class=public';
+
+--
+-- Name: COLUMN grade_scheme_bands.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.grade_scheme_bands.created_at IS 'class=internal';
+
+--
+-- Name: grade_scheme_versions; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.grade_scheme_versions (
+    id uuid NOT NULL,
+    grade_scheme_id uuid NOT NULL,
+    version_no integer NOT NULL,
+    status text NOT NULL,
+    approved_by text NOT NULL,
+    approval_ref text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT grade_scheme_versions_approver_format CHECK ((approved_by ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT grade_scheme_versions_no_positive CHECK ((version_no >= 1)),
+    CONSTRAINT grade_scheme_versions_ref_format CHECK ((approval_ref ~ '^[a-z0-9][a-z0-9_.:/#-]{0,127}$'::text)),
+    CONSTRAINT grade_scheme_versions_status_known CHECK ((status = ANY (ARRAY['approved'::text, 'retired'::text])))
+);
+
+ALTER TABLE curriculum.grade_scheme_versions OWNER TO app_migrator;
+
+--
+-- Name: TABLE grade_scheme_versions; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.grade_scheme_versions IS 'Approved grade scheme versions, immutable (03 §2.5).';
+
+--
+-- Name: COLUMN grade_scheme_versions.id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.grade_scheme_versions.id IS 'class=public';
+
+--
+-- Name: COLUMN grade_scheme_versions.grade_scheme_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.grade_scheme_versions.grade_scheme_id IS 'class=public';
+
+--
+-- Name: COLUMN grade_scheme_versions.version_no; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.grade_scheme_versions.version_no IS 'class=public';
+
+--
+-- Name: COLUMN grade_scheme_versions.status; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.grade_scheme_versions.status IS 'class=public';
+
+--
+-- Name: COLUMN grade_scheme_versions.approved_by; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.grade_scheme_versions.approved_by IS 'class=internal';
+
+--
+-- Name: COLUMN grade_scheme_versions.approval_ref; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.grade_scheme_versions.approval_ref IS 'class=internal';
+
+--
+-- Name: COLUMN grade_scheme_versions.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.grade_scheme_versions.created_at IS 'class=internal';
+
+--
+-- Name: grade_schemes; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.grade_schemes (
+    id uuid NOT NULL,
+    code text NOT NULL,
+    name text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT grade_schemes_code_format CHECK ((code ~ '^[A-Z0-9][A-Z0-9_-]{0,39}$'::text)),
+    CONSTRAINT grade_schemes_name_shape CHECK ((((char_length(name) >= 1) AND (char_length(name) <= 200)) AND (name !~ '[[:cntrl:]]'::text)))
+);
+
+ALTER TABLE curriculum.grade_schemes OWNER TO app_migrator;
+
+--
+-- Name: TABLE grade_schemes; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.grade_schemes IS 'Grade schemes (03 §2.5).';
+
+--
+-- Name: COLUMN grade_schemes.id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.grade_schemes.id IS 'class=public';
+
+--
+-- Name: COLUMN grade_schemes.code; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.grade_schemes.code IS 'class=public';
+
+--
+-- Name: COLUMN grade_schemes.name; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.grade_schemes.name IS 'class=public';
+
+--
+-- Name: COLUMN grade_schemes.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.grade_schemes.created_at IS 'class=internal';
+
+--
+-- Name: prerequisite_courses; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.prerequisite_courses (
+    group_id uuid NOT NULL,
+    course_id uuid NOT NULL,
+    min_grade_code text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT prerequisite_courses_grade_format CHECK ((min_grade_code ~ '^[A-Z][A-Z0-9+-]{0,7}$'::text))
+);
+
+ALTER TABLE curriculum.prerequisite_courses OWNER TO app_migrator;
+
+--
+-- Name: TABLE prerequisite_courses; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.prerequisite_courses IS 'Courses of a prerequisite group, OR-ed (03 §2.5).';
+
+--
+-- Name: COLUMN prerequisite_courses.group_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.prerequisite_courses.group_id IS 'class=public';
+
+--
+-- Name: COLUMN prerequisite_courses.course_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.prerequisite_courses.course_id IS 'class=public';
+
+--
+-- Name: COLUMN prerequisite_courses.min_grade_code; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.prerequisite_courses.min_grade_code IS 'class=public';
+
+--
+-- Name: COLUMN prerequisite_courses.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.prerequisite_courses.created_at IS 'class=internal';
+
+--
+-- Name: prerequisite_groups; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.prerequisite_groups (
+    id uuid NOT NULL,
+    course_version_id uuid NOT NULL,
+    group_no integer NOT NULL,
+    kind text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT prerequisite_groups_kind_known CHECK ((kind = ANY (ARRAY['prerequisite'::text, 'corequisite'::text, 'antirequisite'::text]))),
+    CONSTRAINT prerequisite_groups_no_positive CHECK ((group_no >= 1))
+);
+
+ALTER TABLE curriculum.prerequisite_groups OWNER TO app_migrator;
+
+--
+-- Name: TABLE prerequisite_groups; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.prerequisite_groups IS 'Prerequisite groups of a course version, AND-ed (03 §2.5).';
+
+--
+-- Name: COLUMN prerequisite_groups.id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.prerequisite_groups.id IS 'class=public';
+
+--
+-- Name: COLUMN prerequisite_groups.course_version_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.prerequisite_groups.course_version_id IS 'class=public';
+
+--
+-- Name: COLUMN prerequisite_groups.group_no; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.prerequisite_groups.group_no IS 'class=public';
+
+--
+-- Name: COLUMN prerequisite_groups.kind; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.prerequisite_groups.kind IS 'class=public';
+
+--
+-- Name: COLUMN prerequisite_groups.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.prerequisite_groups.created_at IS 'class=internal';
+
+--
+-- Name: program_requirements; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.program_requirements (
+    id uuid NOT NULL,
+    program_version_id uuid NOT NULL,
+    parent_id uuid,
+    kind text NOT NULL,
+    min_count integer,
+    min_credits_x100 integer,
+    min_grade_code text,
+    "position" integer NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT program_requirements_count_range CHECK (((min_count >= 1) AND (min_count <= 100))),
+    CONSTRAINT program_requirements_credits_range CHECK (((min_credits_x100 >= 0) AND (min_credits_x100 <= 1000000))),
+    CONSTRAINT program_requirements_credits_set CHECK (((kind <> 'min_credits'::text) OR (min_credits_x100 IS NOT NULL))),
+    CONSTRAINT program_requirements_grade_format CHECK ((min_grade_code ~ '^[A-Z][A-Z0-9+-]{0,7}$'::text)),
+    CONSTRAINT program_requirements_kind_known CHECK ((kind = ANY (ARRAY['all_of'::text, 'n_of'::text, 'min_credits'::text, 'course_list'::text]))),
+    CONSTRAINT program_requirements_n_of_count CHECK (((kind <> 'n_of'::text) OR (min_count IS NOT NULL))),
+    CONSTRAINT program_requirements_position_range CHECK (("position" >= 1))
+);
+
+ALTER TABLE curriculum.program_requirements OWNER TO app_migrator;
+
+--
+-- Name: TABLE program_requirements; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.program_requirements IS 'Degree-audit requirement tree of a program version (03 §2.5).';
+
+--
+-- Name: COLUMN program_requirements.id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_requirements.id IS 'class=public';
+
+--
+-- Name: COLUMN program_requirements.program_version_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_requirements.program_version_id IS 'class=public';
+
+--
+-- Name: COLUMN program_requirements.parent_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_requirements.parent_id IS 'class=public';
+
+--
+-- Name: COLUMN program_requirements.kind; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_requirements.kind IS 'class=public';
+
+--
+-- Name: COLUMN program_requirements.min_count; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_requirements.min_count IS 'class=public';
+
+--
+-- Name: COLUMN program_requirements.min_credits_x100; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_requirements.min_credits_x100 IS 'class=public';
+
+--
+-- Name: COLUMN program_requirements.min_grade_code; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_requirements.min_grade_code IS 'class=public';
+
+--
+-- Name: COLUMN program_requirements."position"; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_requirements."position" IS 'class=public';
+
+--
+-- Name: COLUMN program_requirements.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_requirements.created_at IS 'class=internal';
+
+--
+-- Name: program_version_courses; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.program_version_courses (
+    program_version_id uuid NOT NULL,
+    course_version_id uuid NOT NULL,
+    kind text NOT NULL,
+    recommended_session_no integer,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT program_version_courses_kind_known CHECK ((kind = ANY (ARRAY['core'::text, 'elective'::text]))),
+    CONSTRAINT program_version_courses_session_range CHECK (((recommended_session_no >= 1) AND (recommended_session_no <= 40)))
+);
+
+ALTER TABLE curriculum.program_version_courses OWNER TO app_migrator;
+
+--
+-- Name: TABLE program_version_courses; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.program_version_courses IS 'The course versions of a program version (03 §2.5).';
+
+--
+-- Name: COLUMN program_version_courses.program_version_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_version_courses.program_version_id IS 'class=public';
+
+--
+-- Name: COLUMN program_version_courses.course_version_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_version_courses.course_version_id IS 'class=public';
+
+--
+-- Name: COLUMN program_version_courses.kind; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_version_courses.kind IS 'class=public';
+
+--
+-- Name: COLUMN program_version_courses.recommended_session_no; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_version_courses.recommended_session_no IS 'class=public';
+
+--
+-- Name: COLUMN program_version_courses.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_version_courses.created_at IS 'class=internal';
+
+--
+-- Name: program_versions; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.program_versions (
+    id uuid NOT NULL,
+    program_id uuid NOT NULL,
+    version_no integer NOT NULL,
+    status text NOT NULL,
+    total_credits_x100 integer NOT NULL,
+    credit_type text NOT NULL,
+    duration_months integer NOT NULL,
+    grade_scheme_version_id uuid NOT NULL,
+    academic_rules_version_id uuid NOT NULL,
+    effective_from date NOT NULL,
+    approved_by text NOT NULL,
+    approval_ref text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT program_versions_approver_format CHECK ((approved_by ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT program_versions_credits_range CHECK (((total_credits_x100 >= 0) AND (total_credits_x100 <= 1000000))),
+    CONSTRAINT program_versions_duration_range CHECK (((duration_months >= 1) AND (duration_months <= 120))),
+    CONSTRAINT program_versions_no_positive CHECK ((version_no >= 1)),
+    CONSTRAINT program_versions_ref_format CHECK ((approval_ref ~ '^[a-z0-9][a-z0-9_.:/#-]{0,127}$'::text)),
+    CONSTRAINT program_versions_status_known CHECK ((status = ANY (ARRAY['approved'::text, 'retired'::text])))
+);
+
+ALTER TABLE curriculum.program_versions OWNER TO app_migrator;
+
+--
+-- Name: TABLE program_versions; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.program_versions IS 'Approved program versions, immutable; a cohort keeps its version (CMS-SIS-02).';
+
+--
+-- Name: COLUMN program_versions.id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_versions.id IS 'class=public';
+
+--
+-- Name: COLUMN program_versions.program_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_versions.program_id IS 'class=public';
+
+--
+-- Name: COLUMN program_versions.version_no; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_versions.version_no IS 'class=public';
+
+--
+-- Name: COLUMN program_versions.status; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_versions.status IS 'class=public';
+
+--
+-- Name: COLUMN program_versions.total_credits_x100; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_versions.total_credits_x100 IS 'class=public';
+
+--
+-- Name: COLUMN program_versions.credit_type; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_versions.credit_type IS 'class=public';
+
+--
+-- Name: COLUMN program_versions.duration_months; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_versions.duration_months IS 'class=public';
+
+--
+-- Name: COLUMN program_versions.grade_scheme_version_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_versions.grade_scheme_version_id IS 'class=public';
+
+--
+-- Name: COLUMN program_versions.academic_rules_version_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_versions.academic_rules_version_id IS 'class=public';
+
+--
+-- Name: COLUMN program_versions.effective_from; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_versions.effective_from IS 'class=public';
+
+--
+-- Name: COLUMN program_versions.approved_by; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_versions.approved_by IS 'class=internal';
+
+--
+-- Name: COLUMN program_versions.approval_ref; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_versions.approval_ref IS 'class=internal';
+
+--
+-- Name: COLUMN program_versions.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_versions.created_at IS 'class=internal';
+
+--
+-- Name: programs; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.programs (
+    id uuid NOT NULL,
+    code text NOT NULL,
+    name text NOT NULL,
+    level text NOT NULL,
+    awarding_body text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT programs_awarding_body_shape CHECK ((((char_length(awarding_body) >= 1) AND (char_length(awarding_body) <= 300)) AND (awarding_body !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT programs_code_format CHECK ((code ~ '^[A-Z0-9][A-Z0-9_-]{0,39}$'::text)),
+    CONSTRAINT programs_level_known CHECK ((level = ANY (ARRAY['ug'::text, 'pg'::text, 'ce'::text, 'micro'::text]))),
+    CONSTRAINT programs_name_shape CHECK ((((char_length(name) >= 1) AND (char_length(name) <= 300)) AND (name !~ '[[:cntrl:]]'::text)))
+);
+
+ALTER TABLE curriculum.programs OWNER TO app_migrator;
+
+--
+-- Name: TABLE programs; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.programs IS 'Programs; structure and rules live in versions (03 §2.5).';
+
+--
+-- Name: COLUMN programs.id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.programs.id IS 'class=public';
+
+--
+-- Name: COLUMN programs.code; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.programs.code IS 'class=public';
+
+--
+-- Name: COLUMN programs.name; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.programs.name IS 'class=public';
+
+--
+-- Name: COLUMN programs.level; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.programs.level IS 'class=public';
+
+--
+-- Name: COLUMN programs.awarding_body; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.programs.awarding_body IS 'class=public';
+
+--
+-- Name: COLUMN programs.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.programs.created_at IS 'class=internal';
+
+--
+-- Name: requirement_courses; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.requirement_courses (
+    requirement_id uuid NOT NULL,
+    course_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE curriculum.requirement_courses OWNER TO app_migrator;
+
+--
+-- Name: TABLE requirement_courses; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.requirement_courses IS 'Courses a requirement counts, by course so it survives new versions (03 §2.5).';
+
+--
+-- Name: COLUMN requirement_courses.requirement_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.requirement_courses.requirement_id IS 'class=public';
+
+--
+-- Name: COLUMN requirement_courses.course_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.requirement_courses.course_id IS 'class=public';
+
+--
+-- Name: COLUMN requirement_courses.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.requirement_courses.created_at IS 'class=internal';
+
+--
+-- Name: tax_codes; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.tax_codes (
+    id uuid NOT NULL,
+    jurisdiction text NOT NULL,
+    code text NOT NULL,
+    description text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT tax_codes_code_format CHECK ((code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT tax_codes_description_shape CHECK (((char_length(description) >= 1) AND (char_length(description) <= 2000))),
+    CONSTRAINT tax_codes_jurisdiction_format CHECK ((jurisdiction ~ '^[A-Z]{2}(-[A-Z0-9]{1,3})?$'::text))
+);
+
+ALTER TABLE finance.tax_codes OWNER TO app_migrator;
+
+--
+-- Name: TABLE tax_codes; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.tax_codes IS 'Tax codes per jurisdiction (03 §2.11).';
+
+--
+-- Name: COLUMN tax_codes.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.tax_codes.id IS 'class=public';
+
+--
+-- Name: COLUMN tax_codes.jurisdiction; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.tax_codes.jurisdiction IS 'class=public';
+
+--
+-- Name: COLUMN tax_codes.code; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.tax_codes.code IS 'class=public';
+
+--
+-- Name: COLUMN tax_codes.description; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.tax_codes.description IS 'class=public';
+
+--
+-- Name: COLUMN tax_codes.created_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.tax_codes.created_at IS 'class=internal';
+
+--
+-- Name: tax_rate_versions; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.tax_rate_versions (
+    id uuid NOT NULL,
+    tax_code_id uuid NOT NULL,
+    rate_bp integer NOT NULL,
+    rounding_scope text NOT NULL,
+    rounding_mode text NOT NULL,
+    valid_from date NOT NULL,
+    valid_to date,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT tax_rate_versions_mode_known CHECK ((rounding_mode = ANY (ARRAY['half_up'::text, 'half_even'::text]))),
+    CONSTRAINT tax_rate_versions_rate_range CHECK (((rate_bp >= 0) AND (rate_bp <= 10000))),
+    CONSTRAINT tax_rate_versions_scope_known CHECK ((rounding_scope = ANY (ARRAY['line'::text, 'invoice'::text]))),
+    CONSTRAINT tax_rate_versions_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))
+);
+
+ALTER TABLE finance.tax_rate_versions OWNER TO app_migrator;
+
+--
+-- Name: TABLE tax_rate_versions; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.tax_rate_versions IS 'Tax rates over time with their rounding rule; never edited (FINF-03).';
+
+--
+-- Name: COLUMN tax_rate_versions.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.tax_rate_versions.id IS 'class=public';
+
+--
+-- Name: COLUMN tax_rate_versions.tax_code_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.tax_rate_versions.tax_code_id IS 'class=public';
+
+--
+-- Name: COLUMN tax_rate_versions.rate_bp; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.tax_rate_versions.rate_bp IS 'class=public';
+
+--
+-- Name: COLUMN tax_rate_versions.rounding_scope; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.tax_rate_versions.rounding_scope IS 'class=public';
+
+--
+-- Name: COLUMN tax_rate_versions.rounding_mode; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.tax_rate_versions.rounding_mode IS 'class=public';
+
+--
+-- Name: COLUMN tax_rate_versions.valid_from; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.tax_rate_versions.valid_from IS 'class=public';
+
+--
+-- Name: COLUMN tax_rate_versions.valid_to; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.tax_rate_versions.valid_to IS 'class=public';
+
+--
+-- Name: COLUMN tax_rate_versions.created_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.tax_rate_versions.created_at IS 'class=internal';
+
+--
+-- Name: territories; Type: TABLE; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TABLE franchise.territories (
+    id uuid NOT NULL,
+    country_code text NOT NULL,
+    parent_id uuid,
+    area_code text NOT NULL,
+    level text NOT NULL,
+    name text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT territories_area_format CHECK ((area_code ~ '^[A-Z0-9][A-Z0-9-]{0,15}$'::text)),
+    CONSTRAINT territories_country_format CHECK ((country_code ~ '^[A-Z]{2}$'::text)),
+    CONSTRAINT territories_level_known CHECK ((level = ANY (ARRAY['country'::text, 'region'::text, 'district'::text, 'city'::text]))),
+    CONSTRAINT territories_name_shape CHECK ((((char_length(name) >= 1) AND (char_length(name) <= 200)) AND (name !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT territories_root_is_country CHECK (((level = 'country'::text) = (parent_id IS NULL)))
+);
+
+ALTER TABLE franchise.territories OWNER TO app_migrator;
+
+--
+-- Name: TABLE territories; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON TABLE franchise.territories IS 'Administrative-area tree for territory rights (DB-19, FMS-03).';
+
+--
+-- Name: COLUMN territories.id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territories.id IS 'class=public';
+
+--
+-- Name: COLUMN territories.country_code; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territories.country_code IS 'class=public';
+
+--
+-- Name: COLUMN territories.parent_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territories.parent_id IS 'class=public';
+
+--
+-- Name: COLUMN territories.area_code; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territories.area_code IS 'class=public';
+
+--
+-- Name: COLUMN territories.level; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territories.level IS 'class=public';
+
+--
+-- Name: COLUMN territories.name; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territories.name IS 'class=public';
+
+--
+-- Name: COLUMN territories.created_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territories.created_at IS 'class=internal';
+
+--
+-- Name: territory_closure; Type: TABLE; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TABLE franchise.territory_closure (
+    ancestor_id uuid NOT NULL,
+    descendant_id uuid NOT NULL,
+    depth integer NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT territory_closure_depth_range CHECK (((depth >= 0) AND (depth <= 10))),
+    CONSTRAINT territory_closure_self CHECK (((depth = 0) = (ancestor_id = descendant_id)))
+);
+
+ALTER TABLE franchise.territory_closure OWNER TO app_migrator;
+
+--
+-- Name: TABLE territory_closure; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON TABLE franchise.territory_closure IS 'Every ancestor of every territory, with the distance (03 §2.4).';
+
+--
+-- Name: COLUMN territory_closure.ancestor_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territory_closure.ancestor_id IS 'class=public';
+
+--
+-- Name: COLUMN territory_closure.descendant_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territory_closure.descendant_id IS 'class=public';
+
+--
+-- Name: COLUMN territory_closure.depth; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territory_closure.depth IS 'class=public';
+
+--
+-- Name: COLUMN territory_closure.created_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territory_closure.created_at IS 'class=internal';
+
+--
 -- Name: deliveries; Type: TABLE; Schema: notifications; Owner: app_migrator
 --
 
@@ -6602,6 +8882,224 @@ COMMENT ON COLUMN notifications.templates.mandatory IS 'class=internal';
 COMMENT ON COLUMN notifications.templates.created_at IS 'class=internal';
 
 --
+-- Name: notice_version_purposes; Type: TABLE; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TABLE privacy.notice_version_purposes (
+    notice_version_id uuid NOT NULL,
+    purpose_code text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE privacy.notice_version_purposes OWNER TO app_migrator;
+
+--
+-- Name: TABLE notice_version_purposes; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON TABLE privacy.notice_version_purposes IS 'The purposes a notice version explains (03 §2.3).';
+
+--
+-- Name: COLUMN notice_version_purposes.notice_version_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.notice_version_purposes.notice_version_id IS 'class=public';
+
+--
+-- Name: COLUMN notice_version_purposes.purpose_code; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.notice_version_purposes.purpose_code IS 'class=public';
+
+--
+-- Name: COLUMN notice_version_purposes.created_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.notice_version_purposes.created_at IS 'class=internal';
+
+--
+-- Name: notice_versions; Type: TABLE; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TABLE privacy.notice_versions (
+    id uuid NOT NULL,
+    notice_id uuid NOT NULL,
+    version_no integer NOT NULL,
+    locale text NOT NULL,
+    country_code text,
+    file_id uuid,
+    effective_from date NOT NULL,
+    status text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT notice_versions_country_format CHECK ((country_code ~ '^[A-Z]{2}$'::text)),
+    CONSTRAINT notice_versions_locale_format CHECK ((locale ~ '^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$'::text)),
+    CONSTRAINT notice_versions_no_positive CHECK ((version_no >= 1)),
+    CONSTRAINT notice_versions_published_text CHECK (((status <> 'published'::text) OR (file_id IS NOT NULL))),
+    CONSTRAINT notice_versions_status_known CHECK ((status = ANY (ARRAY['published'::text, 'retired'::text])))
+);
+
+ALTER TABLE privacy.notice_versions OWNER TO app_migrator;
+
+--
+-- Name: TABLE notice_versions; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON TABLE privacy.notice_versions IS 'Published notice versions, immutable (ISO/IEC TS 27560).';
+
+--
+-- Name: COLUMN notice_versions.id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.notice_versions.id IS 'class=public';
+
+--
+-- Name: COLUMN notice_versions.notice_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.notice_versions.notice_id IS 'class=public';
+
+--
+-- Name: COLUMN notice_versions.version_no; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.notice_versions.version_no IS 'class=public';
+
+--
+-- Name: COLUMN notice_versions.locale; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.notice_versions.locale IS 'class=public';
+
+--
+-- Name: COLUMN notice_versions.country_code; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.notice_versions.country_code IS 'class=public';
+
+--
+-- Name: COLUMN notice_versions.file_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.notice_versions.file_id IS 'class=internal';
+
+--
+-- Name: COLUMN notice_versions.effective_from; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.notice_versions.effective_from IS 'class=public';
+
+--
+-- Name: COLUMN notice_versions.status; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.notice_versions.status IS 'class=public';
+
+--
+-- Name: COLUMN notice_versions.created_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.notice_versions.created_at IS 'class=internal';
+
+--
+-- Name: notices; Type: TABLE; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TABLE privacy.notices (
+    id uuid NOT NULL,
+    code text NOT NULL,
+    title text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT notices_code_format CHECK ((code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT notices_title_shape CHECK ((((char_length(title) >= 1) AND (char_length(title) <= 300)) AND (title !~ '[[:cntrl:]]'::text)))
+);
+
+ALTER TABLE privacy.notices OWNER TO app_migrator;
+
+--
+-- Name: TABLE notices; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON TABLE privacy.notices IS 'Privacy notices; the text shown lives in versions (03 §2.3).';
+
+--
+-- Name: COLUMN notices.id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.notices.id IS 'class=public';
+
+--
+-- Name: COLUMN notices.code; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.notices.code IS 'class=public';
+
+--
+-- Name: COLUMN notices.title; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.notices.title IS 'class=public';
+
+--
+-- Name: COLUMN notices.created_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.notices.created_at IS 'class=internal';
+
+--
+-- Name: purposes; Type: TABLE; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TABLE privacy.purposes (
+    code text NOT NULL,
+    description text NOT NULL,
+    legal_basis text NOT NULL,
+    requires_consent boolean NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT purposes_code_format CHECK ((code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT purposes_consent_basis CHECK ((requires_consent = (legal_basis = 'consent'::text))),
+    CONSTRAINT purposes_description_shape CHECK (((char_length(description) >= 1) AND (char_length(description) <= 2000))),
+    CONSTRAINT purposes_legal_basis_known CHECK ((legal_basis = ANY (ARRAY['consent'::text, 'contract'::text, 'legal_obligation'::text, 'legitimate_interest'::text, 'vital_interest'::text, 'public_task'::text])))
+);
+
+ALTER TABLE privacy.purposes OWNER TO app_migrator;
+
+--
+-- Name: TABLE purposes; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON TABLE privacy.purposes IS 'Purposes of processing and their legal basis (03 §2.3).';
+
+--
+-- Name: COLUMN purposes.code; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.purposes.code IS 'class=public';
+
+--
+-- Name: COLUMN purposes.description; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.purposes.description IS 'class=public';
+
+--
+-- Name: COLUMN purposes.legal_basis; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.purposes.legal_basis IS 'class=public';
+
+--
+-- Name: COLUMN purposes.requires_consent; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.purposes.requires_consent IS 'class=public';
+
+--
+-- Name: COLUMN purposes.created_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.purposes.created_at IS 'class=internal';
+
+--
 -- Name: countries; Type: TABLE; Schema: ref; Owner: app_migrator
 --
 
@@ -6701,6 +9199,52 @@ COMMENT ON COLUMN ref.currencies.minor_unit_exponent IS 'class=public';
 COMMENT ON COLUMN ref.currencies.created_at IS 'class=internal';
 
 --
+-- Name: languages; Type: TABLE; Schema: ref; Owner: app_migrator
+--
+
+CREATE TABLE ref.languages (
+    code text NOT NULL,
+    name text NOT NULL,
+    direction text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT languages_code_format CHECK ((code ~ '^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$'::text)),
+    CONSTRAINT languages_direction_known CHECK ((direction = ANY (ARRAY['ltr'::text, 'rtl'::text]))),
+    CONSTRAINT languages_name_shape CHECK ((((char_length(name) >= 1) AND (char_length(name) <= 200)) AND (name !~ '[[:cntrl:]]'::text)))
+);
+
+ALTER TABLE ref.languages OWNER TO app_migrator;
+
+--
+-- Name: TABLE languages; Type: COMMENT; Schema: ref; Owner: app_migrator
+--
+
+COMMENT ON TABLE ref.languages IS 'BCP 47 languages and their writing direction (03 §2.1, REG-03).';
+
+--
+-- Name: COLUMN languages.code; Type: COMMENT; Schema: ref; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ref.languages.code IS 'class=public';
+
+--
+-- Name: COLUMN languages.name; Type: COMMENT; Schema: ref; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ref.languages.name IS 'class=public';
+
+--
+-- Name: COLUMN languages.direction; Type: COMMENT; Schema: ref; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ref.languages.direction IS 'class=public';
+
+--
+-- Name: COLUMN languages.created_at; Type: COMMENT; Schema: ref; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ref.languages.created_at IS 'class=internal';
+
+--
 -- Name: applied; Type: TABLE; Schema: schema_migrations; Owner: app_migrator
 --
 
@@ -6758,6 +9302,48 @@ ALTER TABLE ONLY audit.seals
 
 ALTER TABLE ONLY audit.verifications
     ADD CONSTRAINT verifications_pkey PRIMARY KEY (id);
+
+--
+-- Name: country_policies country_policies_no_unique; Type: CONSTRAINT; Schema: compliance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY compliance.country_policies
+    ADD CONSTRAINT country_policies_no_unique UNIQUE (country_code, version_no);
+
+--
+-- Name: country_policies country_policies_pkey; Type: CONSTRAINT; Schema: compliance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY compliance.country_policies
+    ADD CONSTRAINT country_policies_pkey PRIMARY KEY (id);
+
+--
+-- Name: program_authorization_locations program_authorization_locations_pkey; Type: CONSTRAINT; Schema: compliance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY compliance.program_authorization_locations
+    ADD CONSTRAINT program_authorization_locations_pkey PRIMARY KEY (program_authorization_id, location_type, location_ref);
+
+--
+-- Name: program_authorizations program_authorizations_no_overlap; Type: CONSTRAINT; Schema: compliance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY compliance.program_authorizations
+    ADD CONSTRAINT program_authorizations_no_overlap EXCLUDE USING gist (program_version_id WITH =, country_code WITH =, delivery_mode WITH =, tstzrange(valid_from, valid_to) WITH &&);
+
+--
+-- Name: program_authorizations program_authorizations_pkey; Type: CONSTRAINT; Schema: compliance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY compliance.program_authorizations
+    ADD CONSTRAINT program_authorizations_pkey PRIMARY KEY (id);
+
+--
+-- Name: refdata_new_parents refdata_new_parents_pkey; Type: CONSTRAINT; Schema: compliance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY compliance.refdata_new_parents
+    ADD CONSTRAINT refdata_new_parents_pkey PRIMARY KEY (txid, parent_table, parent_id);
 
 --
 -- Name: accounts accounts_identity; Type: CONSTRAINT; Schema: core; Owner: app_migrator
@@ -6877,6 +9463,13 @@ ALTER TABLE ONLY core.person_tenant_links
 
 ALTER TABLE ONLY core.persons
     ADD CONSTRAINT persons_pkey PRIMARY KEY (id);
+
+--
+-- Name: refdata_sync_runs refdata_sync_runs_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.refdata_sync_runs
+    ADD CONSTRAINT refdata_sync_runs_pkey PRIMARY KEY (id);
 
 --
 -- Name: role_conflicts role_conflicts_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
@@ -7012,6 +9605,230 @@ ALTER TABLE ONLY core.tenants
     ADD CONSTRAINT tenants_pkey PRIMARY KEY (id);
 
 --
+-- Name: academic_rules_versions academic_rules_no_unique; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.academic_rules_versions
+    ADD CONSTRAINT academic_rules_no_unique UNIQUE (code, version_no);
+
+--
+-- Name: academic_rules_versions academic_rules_versions_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.academic_rules_versions
+    ADD CONSTRAINT academic_rules_versions_pkey PRIMARY KEY (id);
+
+--
+-- Name: course_versions course_versions_no_unique; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.course_versions
+    ADD CONSTRAINT course_versions_no_unique UNIQUE (course_id, version_no);
+
+--
+-- Name: course_versions course_versions_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.course_versions
+    ADD CONSTRAINT course_versions_pkey PRIMARY KEY (id);
+
+--
+-- Name: courses courses_code_unique; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.courses
+    ADD CONSTRAINT courses_code_unique UNIQUE (code);
+
+--
+-- Name: courses courses_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.courses
+    ADD CONSTRAINT courses_pkey PRIMARY KEY (id);
+
+--
+-- Name: credit_types credit_types_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.credit_types
+    ADD CONSTRAINT credit_types_pkey PRIMARY KEY (code);
+
+--
+-- Name: grade_scheme_bands grade_scheme_bands_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.grade_scheme_bands
+    ADD CONSTRAINT grade_scheme_bands_pkey PRIMARY KEY (grade_scheme_version_id, code);
+
+--
+-- Name: grade_scheme_bands grade_scheme_bands_position_unique; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.grade_scheme_bands
+    ADD CONSTRAINT grade_scheme_bands_position_unique UNIQUE (grade_scheme_version_id, "position");
+
+--
+-- Name: grade_scheme_versions grade_scheme_versions_no_unique; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.grade_scheme_versions
+    ADD CONSTRAINT grade_scheme_versions_no_unique UNIQUE (grade_scheme_id, version_no);
+
+--
+-- Name: grade_scheme_versions grade_scheme_versions_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.grade_scheme_versions
+    ADD CONSTRAINT grade_scheme_versions_pkey PRIMARY KEY (id);
+
+--
+-- Name: grade_schemes grade_schemes_code_unique; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.grade_schemes
+    ADD CONSTRAINT grade_schemes_code_unique UNIQUE (code);
+
+--
+-- Name: grade_schemes grade_schemes_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.grade_schemes
+    ADD CONSTRAINT grade_schemes_pkey PRIMARY KEY (id);
+
+--
+-- Name: prerequisite_courses prerequisite_courses_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.prerequisite_courses
+    ADD CONSTRAINT prerequisite_courses_pkey PRIMARY KEY (group_id, course_id);
+
+--
+-- Name: prerequisite_groups prerequisite_groups_no_unique; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.prerequisite_groups
+    ADD CONSTRAINT prerequisite_groups_no_unique UNIQUE (course_version_id, group_no);
+
+--
+-- Name: prerequisite_groups prerequisite_groups_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.prerequisite_groups
+    ADD CONSTRAINT prerequisite_groups_pkey PRIMARY KEY (id);
+
+--
+-- Name: program_requirements program_requirements_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.program_requirements
+    ADD CONSTRAINT program_requirements_pkey PRIMARY KEY (id);
+
+--
+-- Name: program_version_courses program_version_courses_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.program_version_courses
+    ADD CONSTRAINT program_version_courses_pkey PRIMARY KEY (program_version_id, course_version_id);
+
+--
+-- Name: program_versions program_versions_no_unique; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.program_versions
+    ADD CONSTRAINT program_versions_no_unique UNIQUE (program_id, version_no);
+
+--
+-- Name: program_versions program_versions_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.program_versions
+    ADD CONSTRAINT program_versions_pkey PRIMARY KEY (id);
+
+--
+-- Name: programs programs_code_unique; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.programs
+    ADD CONSTRAINT programs_code_unique UNIQUE (code);
+
+--
+-- Name: programs programs_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.programs
+    ADD CONSTRAINT programs_pkey PRIMARY KEY (id);
+
+--
+-- Name: refdata_new_parents refdata_new_parents_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.refdata_new_parents
+    ADD CONSTRAINT refdata_new_parents_pkey PRIMARY KEY (txid, parent_table, parent_id);
+
+--
+-- Name: requirement_courses requirement_courses_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.requirement_courses
+    ADD CONSTRAINT requirement_courses_pkey PRIMARY KEY (requirement_id, course_id);
+
+--
+-- Name: tax_codes tax_codes_code_unique; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.tax_codes
+    ADD CONSTRAINT tax_codes_code_unique UNIQUE (jurisdiction, code);
+
+--
+-- Name: tax_codes tax_codes_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.tax_codes
+    ADD CONSTRAINT tax_codes_pkey PRIMARY KEY (id);
+
+--
+-- Name: tax_rate_versions tax_rate_versions_no_overlap; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.tax_rate_versions
+    ADD CONSTRAINT tax_rate_versions_no_overlap EXCLUDE USING gist (tax_code_id WITH =, daterange(valid_from, valid_to) WITH &&);
+
+--
+-- Name: tax_rate_versions tax_rate_versions_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.tax_rate_versions
+    ADD CONSTRAINT tax_rate_versions_pkey PRIMARY KEY (id);
+
+--
+-- Name: refdata_new_parents refdata_new_parents_pkey; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.refdata_new_parents
+    ADD CONSTRAINT refdata_new_parents_pkey PRIMARY KEY (txid, parent_table, parent_id);
+
+--
+-- Name: territories territories_area_unique; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.territories
+    ADD CONSTRAINT territories_area_unique UNIQUE (country_code, area_code);
+
+--
+-- Name: territories territories_pkey; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.territories
+    ADD CONSTRAINT territories_pkey PRIMARY KEY (id);
+
+--
+-- Name: territory_closure territory_closure_pkey; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.territory_closure
+    ADD CONSTRAINT territory_closure_pkey PRIMARY KEY (ancestor_id, descendant_id);
+
+--
 -- Name: deliveries deliveries_pkey; Type: CONSTRAINT; Schema: notifications; Owner: app_migrator
 --
 
@@ -7061,6 +9878,55 @@ ALTER TABLE ONLY notifications.templates
     ADD CONSTRAINT templates_pkey PRIMARY KEY (id);
 
 --
+-- Name: notice_version_purposes notice_version_purposes_pkey; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.notice_version_purposes
+    ADD CONSTRAINT notice_version_purposes_pkey PRIMARY KEY (notice_version_id, purpose_code);
+
+--
+-- Name: notice_versions notice_versions_no_unique; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.notice_versions
+    ADD CONSTRAINT notice_versions_no_unique UNIQUE (notice_id, version_no, locale);
+
+--
+-- Name: notice_versions notice_versions_pkey; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.notice_versions
+    ADD CONSTRAINT notice_versions_pkey PRIMARY KEY (id);
+
+--
+-- Name: notices notices_code_unique; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.notices
+    ADD CONSTRAINT notices_code_unique UNIQUE (code);
+
+--
+-- Name: notices notices_pkey; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.notices
+    ADD CONSTRAINT notices_pkey PRIMARY KEY (id);
+
+--
+-- Name: purposes purposes_pkey; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.purposes
+    ADD CONSTRAINT purposes_pkey PRIMARY KEY (code);
+
+--
+-- Name: refdata_new_parents refdata_new_parents_pkey; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.refdata_new_parents
+    ADD CONSTRAINT refdata_new_parents_pkey PRIMARY KEY (txid, parent_table, parent_id);
+
+--
 -- Name: countries countries_pkey; Type: CONSTRAINT; Schema: ref; Owner: app_migrator
 --
 
@@ -7073,6 +9939,13 @@ ALTER TABLE ONLY ref.countries
 
 ALTER TABLE ONLY ref.currencies
     ADD CONSTRAINT currencies_pkey PRIMARY KEY (code);
+
+--
+-- Name: languages languages_pkey; Type: CONSTRAINT; Schema: ref; Owner: app_migrator
+--
+
+ALTER TABLE ONLY ref.languages
+    ADD CONSTRAINT languages_pkey PRIMARY KEY (code);
 
 --
 -- Name: applied applied_pkey; Type: CONSTRAINT; Schema: schema_migrations; Owner: app_migrator
@@ -7092,6 +9965,12 @@ CREATE INDEX chain_entries_stream_seq_idx ON ONLY audit.chain_entries USING btre
 --
 
 CREATE INDEX events_stream_xid_idx ON ONLY audit.events USING btree (tenant_id, writer_xid, id);
+
+--
+-- Name: program_authorizations_lookup_idx; Type: INDEX; Schema: compliance; Owner: app_migrator
+--
+
+CREATE INDEX program_authorizations_lookup_idx ON compliance.program_authorizations USING btree (program_version_id, country_code);
 
 --
 -- Name: accounts_person_idx; Type: INDEX; Schema: core; Owner: app_migrator
@@ -7196,10 +10075,88 @@ CREATE INDEX tenant_parents_parent_idx ON core.tenant_parents USING btree (paren
 CREATE UNIQUE INDEX tenants_one_hq ON core.tenants USING btree (type) WHERE (type = 'hq'::text);
 
 --
+-- Name: course_versions_credit_type_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX course_versions_credit_type_idx ON curriculum.course_versions USING btree (credit_type);
+
+--
+-- Name: course_versions_grade_scheme_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX course_versions_grade_scheme_idx ON curriculum.course_versions USING btree (grade_scheme_version_id);
+
+--
+-- Name: prerequisite_courses_course_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX prerequisite_courses_course_idx ON curriculum.prerequisite_courses USING btree (course_id);
+
+--
+-- Name: program_requirements_parent_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX program_requirements_parent_idx ON curriculum.program_requirements USING btree (parent_id);
+
+--
+-- Name: program_requirements_version_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX program_requirements_version_idx ON curriculum.program_requirements USING btree (program_version_id);
+
+--
+-- Name: program_version_courses_course_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX program_version_courses_course_idx ON curriculum.program_version_courses USING btree (course_version_id);
+
+--
+-- Name: program_versions_credit_type_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX program_versions_credit_type_idx ON curriculum.program_versions USING btree (credit_type);
+
+--
+-- Name: program_versions_grade_scheme_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX program_versions_grade_scheme_idx ON curriculum.program_versions USING btree (grade_scheme_version_id);
+
+--
+-- Name: program_versions_rules_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX program_versions_rules_idx ON curriculum.program_versions USING btree (academic_rules_version_id);
+
+--
+-- Name: requirement_courses_course_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX requirement_courses_course_idx ON curriculum.requirement_courses USING btree (course_id);
+
+--
+-- Name: territories_parent_idx; Type: INDEX; Schema: franchise; Owner: app_migrator
+--
+
+CREATE INDEX territories_parent_idx ON franchise.territories USING btree (parent_id);
+
+--
+-- Name: territory_closure_descendant_idx; Type: INDEX; Schema: franchise; Owner: app_migrator
+--
+
+CREATE INDEX territory_closure_descendant_idx ON franchise.territory_closure USING btree (descendant_id);
+
+--
 -- Name: template_versions_one_active; Type: INDEX; Schema: notifications; Owner: app_migrator
 --
 
 CREATE UNIQUE INDEX template_versions_one_active ON notifications.template_versions USING btree (template_id, locale) WHERE (status = 'active'::text);
+
+--
+-- Name: notice_version_purposes_purpose_idx; Type: INDEX; Schema: privacy; Owner: app_migrator
+--
+
+CREATE INDEX notice_version_purposes_purpose_idx ON privacy.notice_version_purposes USING btree (purpose_code);
 
 --
 -- Name: countries_default_currency_idx; Type: INDEX; Schema: ref; Owner: app_migrator
@@ -7274,6 +10231,54 @@ CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON audit.verifications FOR E
 CREATE TRIGGER events_insert_guard BEFORE INSERT ON audit.events FOR EACH ROW EXECUTE FUNCTION audit.events_insert_guard();
 
 --
+-- Name: program_authorization_locations refdata_child_with_parent; Type: TRIGGER; Schema: compliance; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON compliance.program_authorization_locations FOR EACH ROW EXECUTE FUNCTION compliance.refuse_late_child_row();
+
+--
+-- Name: country_policies refdata_immutable; Type: TRIGGER; Schema: compliance; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON compliance.country_policies FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: program_authorization_locations refdata_immutable; Type: TRIGGER; Schema: compliance; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON compliance.program_authorization_locations FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: program_authorizations refdata_immutable; Type: TRIGGER; Schema: compliance; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON compliance.program_authorizations FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('valid_to:once');
+
+--
+-- Name: country_policies refdata_no_truncate; Type: TRIGGER; Schema: compliance; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON compliance.country_policies FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: program_authorization_locations refdata_no_truncate; Type: TRIGGER; Schema: compliance; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON compliance.program_authorization_locations FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: program_authorizations refdata_no_truncate; Type: TRIGGER; Schema: compliance; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON compliance.program_authorizations FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: program_authorizations refdata_register_parent; Type: TRIGGER; Schema: compliance; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_register_parent AFTER INSERT ON compliance.program_authorizations FOR EACH ROW EXECUTE FUNCTION compliance.refdata_register_parent();
+
+--
 -- Name: accounts accounts_keep_token_cutoff; Type: TRIGGER; Schema: core; Owner: app_migrator
 --
 
@@ -7286,6 +10291,12 @@ CREATE TRIGGER accounts_keep_token_cutoff BEFORE UPDATE ON core.accounts FOR EAC
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON core.outbox FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: refdata_sync_runs append_only_row; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON core.refdata_sync_runs FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: status_history append_only_row; Type: TRIGGER; Schema: core; Owner: app_migrator
 --
 
@@ -7296,6 +10307,12 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON core.status_history FO
 --
 
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON core.outbox FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: refdata_sync_runs append_only_truncate; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON core.refdata_sync_runs FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
 -- Name: status_history append_only_truncate; Type: TRIGGER; Schema: core; Owner: app_migrator
@@ -7394,10 +10411,334 @@ CREATE TRIGGER outbox_role_permissions_update AFTER UPDATE ON core.role_permissi
 CREATE TRIGGER outbox_tree_change AFTER INSERT ON core.tenant_parents FOR EACH ROW EXECUTE FUNCTION core.outbox_tenant_tree_change();
 
 --
+-- Name: permissions refdata_immutable; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON core.permissions FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('description', 'is_sensitive');
+
+--
+-- Name: roles refdata_immutable; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON core.roles FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('name', 'description', 'inherits_down', 'allows_global_scope', 'requires_mfa', 'is_privileged', 'requires_approval', 'grant_needs_second_approver', 'max_grant_days', 'status');
+
+--
+-- Name: permissions refdata_no_truncate; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON core.permissions FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: roles refdata_no_truncate; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON core.roles FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: role_grants role_grants_catalog_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER role_grants_catalog_guard BEFORE INSERT OR UPDATE ON core.role_grants FOR EACH ROW EXECUTE FUNCTION core.role_grants_catalog_guard();
+
+--
 -- Name: role_grants role_grants_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
 --
 
 CREATE TRIGGER role_grants_guard BEFORE INSERT OR UPDATE ON core.role_grants FOR EACH ROW EXECUTE FUNCTION core.role_grants_guard();
+
+--
+-- Name: grade_scheme_bands refdata_child_with_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON curriculum.grade_scheme_bands FOR EACH ROW EXECUTE FUNCTION curriculum.refuse_late_child_row();
+
+--
+-- Name: prerequisite_courses refdata_child_with_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON curriculum.prerequisite_courses FOR EACH ROW EXECUTE FUNCTION curriculum.refuse_late_child_row();
+
+--
+-- Name: prerequisite_groups refdata_child_with_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON curriculum.prerequisite_groups FOR EACH ROW EXECUTE FUNCTION curriculum.refuse_late_child_row();
+
+--
+-- Name: program_requirements refdata_child_with_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON curriculum.program_requirements FOR EACH ROW EXECUTE FUNCTION curriculum.refuse_late_child_row();
+
+--
+-- Name: program_version_courses refdata_child_with_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON curriculum.program_version_courses FOR EACH ROW EXECUTE FUNCTION curriculum.refuse_late_child_row();
+
+--
+-- Name: requirement_courses refdata_child_with_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON curriculum.requirement_courses FOR EACH ROW EXECUTE FUNCTION curriculum.refuse_late_child_row();
+
+--
+-- Name: academic_rules_versions refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.academic_rules_versions FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('status:retire');
+
+--
+-- Name: course_versions refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.course_versions FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('status:retire');
+
+--
+-- Name: courses refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.courses FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('title');
+
+--
+-- Name: credit_types refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.credit_types FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('label', 'source_standard');
+
+--
+-- Name: grade_scheme_bands refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.grade_scheme_bands FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: grade_scheme_versions refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.grade_scheme_versions FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('status:retire');
+
+--
+-- Name: grade_schemes refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.grade_schemes FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('name');
+
+--
+-- Name: prerequisite_courses refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.prerequisite_courses FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: prerequisite_groups refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.prerequisite_groups FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: program_requirements refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.program_requirements FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: program_version_courses refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.program_version_courses FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: program_versions refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.program_versions FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('status:retire');
+
+--
+-- Name: programs refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.programs FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('name');
+
+--
+-- Name: requirement_courses refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.requirement_courses FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: academic_rules_versions refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.academic_rules_versions FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: course_versions refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.course_versions FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: courses refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.courses FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: credit_types refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.credit_types FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: grade_scheme_bands refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.grade_scheme_bands FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: grade_scheme_versions refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.grade_scheme_versions FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: grade_schemes refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.grade_schemes FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: prerequisite_courses refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.prerequisite_courses FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: prerequisite_groups refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.prerequisite_groups FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: program_requirements refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.program_requirements FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: program_version_courses refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.program_version_courses FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: program_versions refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.program_versions FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: programs refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.programs FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: requirement_courses refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.requirement_courses FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: course_versions refdata_register_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_register_parent AFTER INSERT ON curriculum.course_versions FOR EACH ROW EXECUTE FUNCTION curriculum.refdata_register_parent();
+
+--
+-- Name: grade_scheme_versions refdata_register_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_register_parent AFTER INSERT ON curriculum.grade_scheme_versions FOR EACH ROW EXECUTE FUNCTION curriculum.refdata_register_parent();
+
+--
+-- Name: prerequisite_groups refdata_register_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_register_parent AFTER INSERT ON curriculum.prerequisite_groups FOR EACH ROW EXECUTE FUNCTION curriculum.refdata_register_parent();
+
+--
+-- Name: program_requirements refdata_register_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_register_parent AFTER INSERT ON curriculum.program_requirements FOR EACH ROW EXECUTE FUNCTION curriculum.refdata_register_parent();
+
+--
+-- Name: program_versions refdata_register_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_register_parent AFTER INSERT ON curriculum.program_versions FOR EACH ROW EXECUTE FUNCTION curriculum.refdata_register_parent();
+
+--
+-- Name: tax_codes refdata_immutable; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON finance.tax_codes FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('description');
+
+--
+-- Name: tax_rate_versions refdata_immutable; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON finance.tax_rate_versions FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('valid_to:once');
+
+--
+-- Name: tax_codes refdata_no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON finance.tax_codes FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: tax_rate_versions refdata_no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON finance.tax_rate_versions FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: territory_closure refdata_child_with_parent; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON franchise.territory_closure FOR EACH ROW EXECUTE FUNCTION franchise.refuse_late_child_row();
+
+--
+-- Name: territories refdata_immutable; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON franchise.territories FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('name');
+
+--
+-- Name: territory_closure refdata_immutable; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON franchise.territory_closure FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: territories refdata_no_truncate; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON franchise.territories FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: territory_closure refdata_no_truncate; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON franchise.territory_closure FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: territories refdata_register_parent; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_register_parent AFTER INSERT ON franchise.territories FOR EACH ROW EXECUTE FUNCTION franchise.refdata_register_parent();
 
 --
 -- Name: deliveries check_delivery_change; Type: TRIGGER; Schema: notifications; Owner: app_migrator
@@ -7410,6 +10751,109 @@ CREATE TRIGGER check_delivery_change BEFORE INSERT OR UPDATE ON notifications.de
 --
 
 CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON notifications.deliveries FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: notice_version_purposes refdata_child_with_parent; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON privacy.notice_version_purposes FOR EACH ROW EXECUTE FUNCTION privacy.refuse_late_child_row();
+
+--
+-- Name: notice_version_purposes refdata_immutable; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON privacy.notice_version_purposes FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: notice_versions refdata_immutable; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON privacy.notice_versions FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('status:retire');
+
+--
+-- Name: notices refdata_immutable; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON privacy.notices FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('title');
+
+--
+-- Name: purposes refdata_immutable; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON privacy.purposes FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('description');
+
+--
+-- Name: notice_version_purposes refdata_no_truncate; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON privacy.notice_version_purposes FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: notice_versions refdata_no_truncate; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON privacy.notice_versions FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: notices refdata_no_truncate; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON privacy.notices FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: purposes refdata_no_truncate; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON privacy.purposes FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: notice_versions refdata_register_parent; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_register_parent AFTER INSERT ON privacy.notice_versions FOR EACH ROW EXECUTE FUNCTION privacy.refdata_register_parent();
+
+--
+-- Name: countries refdata_immutable; Type: TRIGGER; Schema: ref; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON ref.countries FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('name', 'default_timezone');
+
+--
+-- Name: currencies refdata_immutable; Type: TRIGGER; Schema: ref; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON ref.currencies FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('name');
+
+--
+-- Name: languages refdata_immutable; Type: TRIGGER; Schema: ref; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON ref.languages FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('name');
+
+--
+-- Name: countries refdata_no_truncate; Type: TRIGGER; Schema: ref; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON ref.countries FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: currencies refdata_no_truncate; Type: TRIGGER; Schema: ref; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON ref.currencies FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: languages refdata_no_truncate; Type: TRIGGER; Schema: ref; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON ref.languages FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: program_authorization_locations program_authorization_locations_program_authorization_id_fkey; Type: FK CONSTRAINT; Schema: compliance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY compliance.program_authorization_locations
+    ADD CONSTRAINT program_authorization_locations_program_authorization_id_fkey FOREIGN KEY (program_authorization_id) REFERENCES compliance.program_authorizations(id);
 
 --
 -- Name: accounts accounts_person_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
@@ -7629,6 +11073,160 @@ ALTER TABLE ONLY core.tenant_parents
     ADD CONSTRAINT tenant_parents_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES core.tenants(id);
 
 --
+-- Name: course_versions course_versions_course_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.course_versions
+    ADD CONSTRAINT course_versions_course_id_fkey FOREIGN KEY (course_id) REFERENCES curriculum.courses(id);
+
+--
+-- Name: course_versions course_versions_credit_type_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.course_versions
+    ADD CONSTRAINT course_versions_credit_type_fkey FOREIGN KEY (credit_type) REFERENCES curriculum.credit_types(code);
+
+--
+-- Name: course_versions course_versions_grade_scheme_version_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.course_versions
+    ADD CONSTRAINT course_versions_grade_scheme_version_id_fkey FOREIGN KEY (grade_scheme_version_id) REFERENCES curriculum.grade_scheme_versions(id);
+
+--
+-- Name: grade_scheme_bands grade_scheme_bands_grade_scheme_version_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.grade_scheme_bands
+    ADD CONSTRAINT grade_scheme_bands_grade_scheme_version_id_fkey FOREIGN KEY (grade_scheme_version_id) REFERENCES curriculum.grade_scheme_versions(id);
+
+--
+-- Name: grade_scheme_versions grade_scheme_versions_grade_scheme_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.grade_scheme_versions
+    ADD CONSTRAINT grade_scheme_versions_grade_scheme_id_fkey FOREIGN KEY (grade_scheme_id) REFERENCES curriculum.grade_schemes(id);
+
+--
+-- Name: prerequisite_courses prerequisite_courses_course_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.prerequisite_courses
+    ADD CONSTRAINT prerequisite_courses_course_id_fkey FOREIGN KEY (course_id) REFERENCES curriculum.courses(id);
+
+--
+-- Name: prerequisite_courses prerequisite_courses_group_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.prerequisite_courses
+    ADD CONSTRAINT prerequisite_courses_group_id_fkey FOREIGN KEY (group_id) REFERENCES curriculum.prerequisite_groups(id);
+
+--
+-- Name: prerequisite_groups prerequisite_groups_course_version_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.prerequisite_groups
+    ADD CONSTRAINT prerequisite_groups_course_version_id_fkey FOREIGN KEY (course_version_id) REFERENCES curriculum.course_versions(id);
+
+--
+-- Name: program_requirements program_requirements_parent_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.program_requirements
+    ADD CONSTRAINT program_requirements_parent_id_fkey FOREIGN KEY (parent_id) REFERENCES curriculum.program_requirements(id);
+
+--
+-- Name: program_requirements program_requirements_program_version_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.program_requirements
+    ADD CONSTRAINT program_requirements_program_version_id_fkey FOREIGN KEY (program_version_id) REFERENCES curriculum.program_versions(id);
+
+--
+-- Name: program_version_courses program_version_courses_course_version_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.program_version_courses
+    ADD CONSTRAINT program_version_courses_course_version_id_fkey FOREIGN KEY (course_version_id) REFERENCES curriculum.course_versions(id);
+
+--
+-- Name: program_version_courses program_version_courses_program_version_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.program_version_courses
+    ADD CONSTRAINT program_version_courses_program_version_id_fkey FOREIGN KEY (program_version_id) REFERENCES curriculum.program_versions(id);
+
+--
+-- Name: program_versions program_versions_academic_rules_version_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.program_versions
+    ADD CONSTRAINT program_versions_academic_rules_version_id_fkey FOREIGN KEY (academic_rules_version_id) REFERENCES curriculum.academic_rules_versions(id);
+
+--
+-- Name: program_versions program_versions_credit_type_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.program_versions
+    ADD CONSTRAINT program_versions_credit_type_fkey FOREIGN KEY (credit_type) REFERENCES curriculum.credit_types(code);
+
+--
+-- Name: program_versions program_versions_grade_scheme_version_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.program_versions
+    ADD CONSTRAINT program_versions_grade_scheme_version_id_fkey FOREIGN KEY (grade_scheme_version_id) REFERENCES curriculum.grade_scheme_versions(id);
+
+--
+-- Name: program_versions program_versions_program_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.program_versions
+    ADD CONSTRAINT program_versions_program_id_fkey FOREIGN KEY (program_id) REFERENCES curriculum.programs(id);
+
+--
+-- Name: requirement_courses requirement_courses_course_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.requirement_courses
+    ADD CONSTRAINT requirement_courses_course_id_fkey FOREIGN KEY (course_id) REFERENCES curriculum.courses(id);
+
+--
+-- Name: requirement_courses requirement_courses_requirement_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.requirement_courses
+    ADD CONSTRAINT requirement_courses_requirement_id_fkey FOREIGN KEY (requirement_id) REFERENCES curriculum.program_requirements(id);
+
+--
+-- Name: tax_rate_versions tax_rate_versions_tax_code_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.tax_rate_versions
+    ADD CONSTRAINT tax_rate_versions_tax_code_id_fkey FOREIGN KEY (tax_code_id) REFERENCES finance.tax_codes(id);
+
+--
+-- Name: territories territories_parent_id_fkey; Type: FK CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.territories
+    ADD CONSTRAINT territories_parent_id_fkey FOREIGN KEY (parent_id) REFERENCES franchise.territories(id);
+
+--
+-- Name: territory_closure territory_closure_ancestor_id_fkey; Type: FK CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.territory_closure
+    ADD CONSTRAINT territory_closure_ancestor_id_fkey FOREIGN KEY (ancestor_id) REFERENCES franchise.territories(id);
+
+--
+-- Name: territory_closure territory_closure_descendant_id_fkey; Type: FK CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.territory_closure
+    ADD CONSTRAINT territory_closure_descendant_id_fkey FOREIGN KEY (descendant_id) REFERENCES franchise.territories(id);
+
+--
 -- Name: deliveries deliveries_template_version_id_fkey; Type: FK CONSTRAINT; Schema: notifications; Owner: app_migrator
 --
 
@@ -7641,6 +11239,27 @@ ALTER TABLE notifications.deliveries
 
 ALTER TABLE ONLY notifications.template_versions
     ADD CONSTRAINT template_versions_template_id_fkey FOREIGN KEY (template_id) REFERENCES notifications.templates(id);
+
+--
+-- Name: notice_version_purposes notice_version_purposes_notice_version_id_fkey; Type: FK CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.notice_version_purposes
+    ADD CONSTRAINT notice_version_purposes_notice_version_id_fkey FOREIGN KEY (notice_version_id) REFERENCES privacy.notice_versions(id);
+
+--
+-- Name: notice_version_purposes notice_version_purposes_purpose_code_fkey; Type: FK CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.notice_version_purposes
+    ADD CONSTRAINT notice_version_purposes_purpose_code_fkey FOREIGN KEY (purpose_code) REFERENCES privacy.purposes(code);
+
+--
+-- Name: notice_versions notice_versions_notice_id_fkey; Type: FK CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.notice_versions
+    ADD CONSTRAINT notice_versions_notice_id_fkey FOREIGN KEY (notice_id) REFERENCES privacy.notices(id);
 
 --
 -- Name: countries countries_default_currency_fkey; Type: FK CONSTRAINT; Schema: ref; Owner: app_migrator
@@ -7750,6 +11369,12 @@ CREATE POLICY events_insert_person_links ON audit.events FOR INSERT TO fn_core_p
 --
 
 CREATE POLICY events_insert_provisioning ON audit.events FOR INSERT TO fn_core_identity WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (category = 'account_change'::text) AND (action = ANY (ARRAY['core.account.provisioned'::text, 'core.account.provisioning_refused'::text]))));
+
+--
+-- Name: events events_insert_refdata; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_refdata ON audit.events FOR INSERT TO fn_core_refdata WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (category = 'admin'::text) AND (action = ANY (ARRAY['core.refdata.applied'::text, 'core.refdata.failed'::text])) AND (actor_type = 'system'::text) AND (actor_id IS NULL)));
 
 --
 -- Name: events events_insert_scoped; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -8493,6 +12118,7 @@ GRANT USAGE ON SCHEMA app TO fn_core_memberships;
 GRANT USAGE ON SCHEMA app TO fn_core_person_links;
 GRANT USAGE ON SCHEMA app TO fn_core_grants;
 GRANT USAGE ON SCHEMA app TO fn_core_identity;
+GRANT USAGE ON SCHEMA app TO fn_core_refdata;
 
 --
 -- Name: SCHEMA audit; Type: ACL; Schema: -; Owner: app_migrator
@@ -8508,6 +12134,17 @@ GRANT USAGE ON SCHEMA audit TO fn_core_memberships;
 GRANT USAGE ON SCHEMA audit TO fn_core_person_links;
 GRANT USAGE ON SCHEMA audit TO fn_core_grants;
 GRANT USAGE ON SCHEMA audit TO fn_core_identity;
+GRANT USAGE ON SCHEMA audit TO fn_core_refdata;
+
+--
+-- Name: SCHEMA compliance; Type: ACL; Schema: -; Owner: app_migrator
+--
+
+GRANT USAGE ON SCHEMA compliance TO app_api;
+GRANT USAGE ON SCHEMA compliance TO app_api_hq;
+GRANT USAGE ON SCHEMA compliance TO app_worker;
+GRANT USAGE ON SCHEMA compliance TO app_refdata_sync;
+GRANT USAGE ON SCHEMA compliance TO fn_core_refdata;
 
 --
 -- Name: SCHEMA core; Type: ACL; Schema: -; Owner: app_migrator
@@ -8524,6 +12161,36 @@ GRANT USAGE ON SCHEMA core TO fn_core_person_links;
 GRANT USAGE ON SCHEMA core TO fn_core_grants;
 GRANT USAGE ON SCHEMA core TO fn_core_identity;
 GRANT USAGE ON SCHEMA core TO app_refdata_sync;
+GRANT USAGE ON SCHEMA core TO fn_core_refdata;
+
+--
+-- Name: SCHEMA curriculum; Type: ACL; Schema: -; Owner: app_migrator
+--
+
+GRANT USAGE ON SCHEMA curriculum TO app_api;
+GRANT USAGE ON SCHEMA curriculum TO app_api_hq;
+GRANT USAGE ON SCHEMA curriculum TO app_worker;
+GRANT USAGE ON SCHEMA curriculum TO app_refdata_sync;
+GRANT USAGE ON SCHEMA curriculum TO fn_core_refdata;
+
+--
+-- Name: SCHEMA finance; Type: ACL; Schema: -; Owner: app_migrator
+--
+
+GRANT USAGE ON SCHEMA finance TO app_api;
+GRANT USAGE ON SCHEMA finance TO app_api_hq;
+GRANT USAGE ON SCHEMA finance TO app_worker;
+GRANT USAGE ON SCHEMA finance TO app_refdata_sync;
+
+--
+-- Name: SCHEMA franchise; Type: ACL; Schema: -; Owner: app_migrator
+--
+
+GRANT USAGE ON SCHEMA franchise TO app_api;
+GRANT USAGE ON SCHEMA franchise TO app_api_hq;
+GRANT USAGE ON SCHEMA franchise TO app_worker;
+GRANT USAGE ON SCHEMA franchise TO app_refdata_sync;
+GRANT USAGE ON SCHEMA franchise TO fn_core_refdata;
 
 --
 -- Name: SCHEMA notifications; Type: ACL; Schema: -; Owner: app_migrator
@@ -8532,6 +12199,16 @@ GRANT USAGE ON SCHEMA core TO app_refdata_sync;
 GRANT USAGE ON SCHEMA notifications TO app_api;
 GRANT USAGE ON SCHEMA notifications TO app_worker;
 GRANT USAGE ON SCHEMA notifications TO fn_notifications_retention;
+
+--
+-- Name: SCHEMA privacy; Type: ACL; Schema: -; Owner: app_migrator
+--
+
+GRANT USAGE ON SCHEMA privacy TO app_api;
+GRANT USAGE ON SCHEMA privacy TO app_api_hq;
+GRANT USAGE ON SCHEMA privacy TO app_worker;
+GRANT USAGE ON SCHEMA privacy TO app_refdata_sync;
+GRANT USAGE ON SCHEMA privacy TO fn_core_refdata;
 
 --
 -- Name: SCHEMA ref; Type: ACL; Schema: -; Owner: app_migrator
@@ -8567,6 +12244,7 @@ GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_memberships;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_person_links;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_grants;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_identity;
+GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_refdata;
 
 --
 -- Name: FUNCTION outbox_insert_guard(); Type: ACL; Schema: app; Owner: app_migrator
@@ -8604,6 +12282,12 @@ GRANT ALL ON FUNCTION app.person_id() TO fn_core_identity;
 --
 
 REVOKE ALL ON FUNCTION app.refuse_append_only_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION refuse_refdata_change(); Type: ACL; Schema: app; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION app.refuse_refdata_change() FROM PUBLIC;
 
 --
 -- Name: FUNCTION refuse_tenant_key_change(); Type: ACL; Schema: app; Owner: app_migrator
@@ -8705,6 +12389,7 @@ GRANT ALL ON FUNCTION app.uuidv7() TO fn_core_memberships;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_core_person_links;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_core_grants;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_core_identity;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_core_refdata;
 
 --
 -- Name: FUNCTION add_truncate_guards(); Type: ACL; Schema: audit; Owner: app_migrator
@@ -8729,6 +12414,30 @@ REVOKE ALL ON FUNCTION audit.maintain_partitions() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION audit.refuse_change() FROM PUBLIC;
+
+--
+-- Name: TABLE refdata_new_parents; Type: ACL; Schema: compliance; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT,DELETE ON TABLE compliance.refdata_new_parents TO fn_core_refdata;
+
+--
+-- Name: FUNCTION refdata_parent_is_new(p_table text, p_id uuid); Type: ACL; Schema: compliance; Owner: fn_core_refdata
+--
+
+REVOKE ALL ON FUNCTION compliance.refdata_parent_is_new(p_table text, p_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION refdata_register_parent(); Type: ACL; Schema: compliance; Owner: fn_core_refdata
+--
+
+REVOKE ALL ON FUNCTION compliance.refdata_register_parent() FROM PUBLIC;
+
+--
+-- Name: FUNCTION refuse_late_child_row(); Type: ACL; Schema: compliance; Owner: fn_core_refdata
+--
+
+REVOKE ALL ON FUNCTION compliance.refuse_late_child_row() FROM PUBLIC;
 
 --
 -- Name: FUNCTION accept_invitation(p_token text); Type: ACL; Schema: core; Owner: fn_core_memberships
@@ -9291,6 +13000,13 @@ REVOKE ALL ON FUNCTION core.record_provisioned_account(p_tenant_id uuid, p_membe
 GRANT ALL ON FUNCTION core.record_provisioned_account(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text, p_idp_subject text) TO app_worker;
 
 --
+-- Name: FUNCTION record_refdata_run(p_checksum text, p_status text, p_inserted bigint, p_updated bigint, p_deleted bigint, p_started_at timestamp with time zone, p_includes_fixtures boolean); Type: ACL; Schema: core; Owner: fn_core_refdata
+--
+
+REVOKE ALL ON FUNCTION core.record_refdata_run(p_checksum text, p_status text, p_inserted bigint, p_updated bigint, p_deleted bigint, p_started_at timestamp with time zone, p_includes_fixtures boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.record_refdata_run(p_checksum text, p_status text, p_inserted bigint, p_updated bigint, p_deleted bigint, p_started_at timestamp with time zone, p_includes_fixtures boolean) TO app_refdata_sync;
+
+--
 -- Name: FUNCTION record_staff_provisioning_refused(p_tenant_id uuid, p_membership_id uuid, p_reason_code text); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -9374,6 +13090,12 @@ GRANT ALL ON FUNCTION core.revoke_role_grant(p_tenant_id uuid, p_grant_id uuid, 
 GRANT ALL ON FUNCTION core.revoke_role_grant(p_tenant_id uuid, p_grant_id uuid, p_reason_code text) TO app_api_hq;
 
 --
+-- Name: FUNCTION role_grants_catalog_guard(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.role_grants_catalog_guard() FROM PUBLIC;
+
+--
 -- Name: FUNCTION role_grants_guard(); Type: ACL; Schema: core; Owner: fn_core_grants
 --
 
@@ -9410,6 +13132,54 @@ GRANT ALL ON FUNCTION core.write_identity_audit(p_tenant_id uuid, p_category tex
 REVOKE ALL ON FUNCTION core.write_role_access_changed(p_role_id uuid) FROM PUBLIC;
 
 --
+-- Name: TABLE refdata_new_parents; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT,DELETE ON TABLE curriculum.refdata_new_parents TO fn_core_refdata;
+
+--
+-- Name: FUNCTION refdata_parent_is_new(p_table text, p_id uuid); Type: ACL; Schema: curriculum; Owner: fn_core_refdata
+--
+
+REVOKE ALL ON FUNCTION curriculum.refdata_parent_is_new(p_table text, p_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION refdata_register_parent(); Type: ACL; Schema: curriculum; Owner: fn_core_refdata
+--
+
+REVOKE ALL ON FUNCTION curriculum.refdata_register_parent() FROM PUBLIC;
+
+--
+-- Name: FUNCTION refuse_late_child_row(); Type: ACL; Schema: curriculum; Owner: fn_core_refdata
+--
+
+REVOKE ALL ON FUNCTION curriculum.refuse_late_child_row() FROM PUBLIC;
+
+--
+-- Name: TABLE refdata_new_parents; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT,DELETE ON TABLE franchise.refdata_new_parents TO fn_core_refdata;
+
+--
+-- Name: FUNCTION refdata_parent_is_new(p_table text, p_id uuid); Type: ACL; Schema: franchise; Owner: fn_core_refdata
+--
+
+REVOKE ALL ON FUNCTION franchise.refdata_parent_is_new(p_table text, p_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION refdata_register_parent(); Type: ACL; Schema: franchise; Owner: fn_core_refdata
+--
+
+REVOKE ALL ON FUNCTION franchise.refdata_register_parent() FROM PUBLIC;
+
+--
+-- Name: FUNCTION refuse_late_child_row(); Type: ACL; Schema: franchise; Owner: fn_core_refdata
+--
+
+REVOKE ALL ON FUNCTION franchise.refuse_late_child_row() FROM PUBLIC;
+
+--
 -- Name: FUNCTION check_delivery_change(); Type: ACL; Schema: notifications; Owner: app_migrator
 --
 
@@ -9427,6 +13197,30 @@ REVOKE ALL ON FUNCTION notifications.maintain_partitions() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION notifications.purge_expired_delivery_keys(p_limit integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION notifications.purge_expired_delivery_keys(p_limit integer) TO app_worker;
+
+--
+-- Name: TABLE refdata_new_parents; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT,DELETE ON TABLE privacy.refdata_new_parents TO fn_core_refdata;
+
+--
+-- Name: FUNCTION refdata_parent_is_new(p_table text, p_id uuid); Type: ACL; Schema: privacy; Owner: fn_core_refdata
+--
+
+REVOKE ALL ON FUNCTION privacy.refdata_parent_is_new(p_table text, p_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION refdata_register_parent(); Type: ACL; Schema: privacy; Owner: fn_core_refdata
+--
+
+REVOKE ALL ON FUNCTION privacy.refdata_register_parent() FROM PUBLIC;
+
+--
+-- Name: FUNCTION refuse_late_child_row(); Type: ACL; Schema: privacy; Owner: fn_core_refdata
+--
+
+REVOKE ALL ON FUNCTION privacy.refuse_late_child_row() FROM PUBLIC;
 
 --
 -- Name: TABLE chain_entries; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9465,6 +13259,7 @@ GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.occurred_at; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9478,6 +13273,7 @@ GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.schema_version; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9491,6 +13287,7 @@ GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.category; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9504,6 +13301,7 @@ GRANT INSERT(category) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(category) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(category) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(category) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(category) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.action; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9517,6 +13315,7 @@ GRANT INSERT(action) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(action) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(action) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(action) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(action) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.outcome; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9530,6 +13329,7 @@ GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.reason_code; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9543,6 +13343,7 @@ GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.severity; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9556,6 +13357,7 @@ GRANT INSERT(severity) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(severity) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.actor_type; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9569,6 +13371,7 @@ GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.actor_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9582,6 +13385,7 @@ GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.actor_session_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9595,6 +13399,7 @@ GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.auth_method; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9608,6 +13413,7 @@ GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.mfa_level; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9621,6 +13427,7 @@ GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.role_grant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9634,6 +13441,7 @@ GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.on_behalf_of_actor_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9647,6 +13455,7 @@ GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_memberships
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.agent_config_version_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9660,6 +13469,7 @@ GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_membershi
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.agent_run_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9673,6 +13483,7 @@ GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.target_type; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9686,6 +13497,7 @@ GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.target_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9699,6 +13511,7 @@ GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.target_tenant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9712,6 +13525,7 @@ GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.acting_scope_tenant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9725,6 +13539,7 @@ GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_membership
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.request_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9738,6 +13553,7 @@ GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.correlation_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9751,6 +13567,7 @@ GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.route; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9764,6 +13581,7 @@ GRANT INSERT(route) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(route) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(route) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(route) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(route) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.context_key_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9777,6 +13595,7 @@ GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.src_ip_enc; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9790,6 +13609,7 @@ GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.user_agent_enc; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9803,6 +13623,7 @@ GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.subject_person_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9816,6 +13637,7 @@ GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.details_dek_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9829,6 +13651,7 @@ GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: COLUMN events.details; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9842,6 +13665,7 @@ GRANT INSERT(details) ON TABLE audit.events TO fn_core_memberships;
 GRANT INSERT(details) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(details) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(details) ON TABLE audit.events TO fn_core_identity;
+GRANT INSERT(details) ON TABLE audit.events TO fn_core_refdata;
 
 --
 -- Name: TABLE sealer_state; Type: ACL; Schema: audit; Owner: app_migrator
@@ -9862,6 +13686,33 @@ GRANT SELECT ON TABLE audit.seals TO app_audit_reader;
 
 GRANT SELECT,INSERT ON TABLE audit.verifications TO app_audit_sealer;
 GRANT SELECT ON TABLE audit.verifications TO app_audit_reader;
+
+--
+-- Name: TABLE country_policies; Type: ACL; Schema: compliance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE compliance.country_policies TO app_api;
+GRANT SELECT ON TABLE compliance.country_policies TO app_api_hq;
+GRANT SELECT ON TABLE compliance.country_policies TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE compliance.country_policies TO app_refdata_sync;
+
+--
+-- Name: TABLE program_authorization_locations; Type: ACL; Schema: compliance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE compliance.program_authorization_locations TO app_api;
+GRANT SELECT ON TABLE compliance.program_authorization_locations TO app_api_hq;
+GRANT SELECT ON TABLE compliance.program_authorization_locations TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE compliance.program_authorization_locations TO app_refdata_sync;
+
+--
+-- Name: TABLE program_authorizations; Type: ACL; Schema: compliance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE compliance.program_authorizations TO app_api;
+GRANT SELECT ON TABLE compliance.program_authorizations TO app_api_hq;
+GRANT SELECT ON TABLE compliance.program_authorizations TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE compliance.program_authorizations TO app_refdata_sync;
 
 --
 -- Name: TABLE accounts; Type: ACL; Schema: core; Owner: app_migrator
@@ -10279,6 +14130,12 @@ GRANT SELECT ON TABLE core.persons TO app_api_hq;
 GRANT INSERT ON TABLE core.persons TO fn_core_memberships;
 
 --
+-- Name: TABLE refdata_sync_runs; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE core.refdata_sync_runs TO fn_core_refdata;
+
+--
 -- Name: TABLE role_conflicts; Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -10341,6 +14198,168 @@ GRANT SELECT(id) ON TABLE core.tenants TO fn_core_grants;
 --
 
 GRANT SELECT(type) ON TABLE core.tenants TO fn_core_grants;
+
+--
+-- Name: TABLE academic_rules_versions; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.academic_rules_versions TO app_api;
+GRANT SELECT ON TABLE curriculum.academic_rules_versions TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.academic_rules_versions TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.academic_rules_versions TO app_refdata_sync;
+
+--
+-- Name: TABLE course_versions; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.course_versions TO app_api;
+GRANT SELECT ON TABLE curriculum.course_versions TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.course_versions TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.course_versions TO app_refdata_sync;
+
+--
+-- Name: TABLE courses; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.courses TO app_api;
+GRANT SELECT ON TABLE curriculum.courses TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.courses TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.courses TO app_refdata_sync;
+
+--
+-- Name: TABLE credit_types; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.credit_types TO app_api;
+GRANT SELECT ON TABLE curriculum.credit_types TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.credit_types TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.credit_types TO app_refdata_sync;
+
+--
+-- Name: TABLE grade_scheme_bands; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.grade_scheme_bands TO app_api;
+GRANT SELECT ON TABLE curriculum.grade_scheme_bands TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.grade_scheme_bands TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.grade_scheme_bands TO app_refdata_sync;
+
+--
+-- Name: TABLE grade_scheme_versions; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.grade_scheme_versions TO app_api;
+GRANT SELECT ON TABLE curriculum.grade_scheme_versions TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.grade_scheme_versions TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.grade_scheme_versions TO app_refdata_sync;
+
+--
+-- Name: TABLE grade_schemes; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.grade_schemes TO app_api;
+GRANT SELECT ON TABLE curriculum.grade_schemes TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.grade_schemes TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.grade_schemes TO app_refdata_sync;
+
+--
+-- Name: TABLE prerequisite_courses; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.prerequisite_courses TO app_api;
+GRANT SELECT ON TABLE curriculum.prerequisite_courses TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.prerequisite_courses TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.prerequisite_courses TO app_refdata_sync;
+
+--
+-- Name: TABLE prerequisite_groups; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.prerequisite_groups TO app_api;
+GRANT SELECT ON TABLE curriculum.prerequisite_groups TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.prerequisite_groups TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.prerequisite_groups TO app_refdata_sync;
+
+--
+-- Name: TABLE program_requirements; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.program_requirements TO app_api;
+GRANT SELECT ON TABLE curriculum.program_requirements TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.program_requirements TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.program_requirements TO app_refdata_sync;
+
+--
+-- Name: TABLE program_version_courses; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.program_version_courses TO app_api;
+GRANT SELECT ON TABLE curriculum.program_version_courses TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.program_version_courses TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.program_version_courses TO app_refdata_sync;
+
+--
+-- Name: TABLE program_versions; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.program_versions TO app_api;
+GRANT SELECT ON TABLE curriculum.program_versions TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.program_versions TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.program_versions TO app_refdata_sync;
+
+--
+-- Name: TABLE programs; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.programs TO app_api;
+GRANT SELECT ON TABLE curriculum.programs TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.programs TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.programs TO app_refdata_sync;
+
+--
+-- Name: TABLE requirement_courses; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.requirement_courses TO app_api;
+GRANT SELECT ON TABLE curriculum.requirement_courses TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.requirement_courses TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.requirement_courses TO app_refdata_sync;
+
+--
+-- Name: TABLE tax_codes; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.tax_codes TO app_api;
+GRANT SELECT ON TABLE finance.tax_codes TO app_api_hq;
+GRANT SELECT ON TABLE finance.tax_codes TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE finance.tax_codes TO app_refdata_sync;
+
+--
+-- Name: TABLE tax_rate_versions; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.tax_rate_versions TO app_api;
+GRANT SELECT ON TABLE finance.tax_rate_versions TO app_api_hq;
+GRANT SELECT ON TABLE finance.tax_rate_versions TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE finance.tax_rate_versions TO app_refdata_sync;
+
+--
+-- Name: TABLE territories; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE franchise.territories TO app_api;
+GRANT SELECT ON TABLE franchise.territories TO app_api_hq;
+GRANT SELECT ON TABLE franchise.territories TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE franchise.territories TO app_refdata_sync;
+
+--
+-- Name: TABLE territory_closure; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE franchise.territory_closure TO app_api;
+GRANT SELECT ON TABLE franchise.territory_closure TO app_api_hq;
+GRANT SELECT ON TABLE franchise.territory_closure TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE franchise.territory_closure TO app_refdata_sync;
 
 --
 -- Name: TABLE deliveries; Type: ACL; Schema: notifications; Owner: app_migrator
@@ -10525,6 +14544,42 @@ GRANT SELECT ON TABLE notifications.template_versions TO app_worker;
 GRANT SELECT ON TABLE notifications.templates TO app_worker;
 
 --
+-- Name: TABLE notice_version_purposes; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE privacy.notice_version_purposes TO app_api;
+GRANT SELECT ON TABLE privacy.notice_version_purposes TO app_api_hq;
+GRANT SELECT ON TABLE privacy.notice_version_purposes TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE privacy.notice_version_purposes TO app_refdata_sync;
+
+--
+-- Name: TABLE notice_versions; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE privacy.notice_versions TO app_api;
+GRANT SELECT ON TABLE privacy.notice_versions TO app_api_hq;
+GRANT SELECT ON TABLE privacy.notice_versions TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE privacy.notice_versions TO app_refdata_sync;
+
+--
+-- Name: TABLE notices; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE privacy.notices TO app_api;
+GRANT SELECT ON TABLE privacy.notices TO app_api_hq;
+GRANT SELECT ON TABLE privacy.notices TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE privacy.notices TO app_refdata_sync;
+
+--
+-- Name: TABLE purposes; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE privacy.purposes TO app_api;
+GRANT SELECT ON TABLE privacy.purposes TO app_api_hq;
+GRANT SELECT ON TABLE privacy.purposes TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE privacy.purposes TO app_refdata_sync;
+
+--
 -- Name: TABLE countries; Type: ACL; Schema: ref; Owner: app_migrator
 --
 
@@ -10544,6 +14599,15 @@ GRANT SELECT ON TABLE ref.currencies TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE ref.currencies TO app_refdata_sync;
 
 --
+-- Name: TABLE languages; Type: ACL; Schema: ref; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE ref.languages TO app_api;
+GRANT SELECT ON TABLE ref.languages TO app_api_hq;
+GRANT SELECT ON TABLE ref.languages TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE ref.languages TO app_refdata_sync;
+
+--
 -- PostgreSQL database dump complete
 --
 
@@ -10560,7 +14624,7 @@ GRANT SELECT,INSERT,UPDATE ON TABLE ref.currencies TO app_refdata_sync;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_notifications_retention [admin], fn_notifications_retention [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_notifications_retention [admin], fn_notifications_retention [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
@@ -10571,5 +14635,6 @@ GRANT SELECT,INSERT,UPDATE ON TABLE ref.currencies TO app_refdata_sync;
 -- fn_core_identity NOLOGIN NOINHERIT
 -- fn_core_memberships NOLOGIN NOINHERIT
 -- fn_core_person_links NOLOGIN NOINHERIT
+-- fn_core_refdata NOLOGIN NOINHERIT
 -- fn_core_tenancy NOLOGIN NOINHERIT
 -- fn_notifications_retention NOLOGIN NOINHERIT

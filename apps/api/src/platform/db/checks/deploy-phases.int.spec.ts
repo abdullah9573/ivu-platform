@@ -103,15 +103,15 @@ describe('database checks across an expand and contract deploy (D20)', () => {
   });
 
   it('still applies every rule to a dropping table while it exists', async () => {
-    await migrator.query('CREATE SCHEMA franchise');
+    await migrator.query('CREATE SCHEMA credentials');
     await migrator.query(
-      'CREATE TABLE franchise.leaving (tenant_id uuid NOT NULL, id uuid NOT NULL, PRIMARY KEY (tenant_id, id))',
+      'CREATE TABLE credentials.leaving (tenant_id uuid NOT NULL, id uuid NOT NULL, PRIMARY KEY (tenant_id, id))',
     );
-    await migrator.query("COMMENT ON COLUMN franchise.leaving.tenant_id IS 'class=internal'");
-    await migrator.query("COMMENT ON COLUMN franchise.leaving.id IS 'class=internal'");
+    await migrator.query("COMMENT ON COLUMN credentials.leaving.tenant_id IS 'class=internal'");
+    await migrator.query("COMMENT ON COLUMN credentials.leaving.id IS 'class=internal'");
     const manifest: ManifestTable[] = [
       {
-        table: 'franchise.leaving',
+        table: 'credentials.leaving',
         kind: 'T',
         scopeColumns: ['tenant_id'],
         grants: {},
@@ -123,13 +123,13 @@ describe('database checks across an expand and contract deploy (D20)', () => {
       const findings = await runDatabaseChecks(migrator, { manifest });
 
       expect(findings).toContainEqual(
-        expect.objectContaining({ check: 'rls-not-forced', subject: 'franchise.leaving' }),
+        expect.objectContaining({ check: 'rls-not-forced', subject: 'credentials.leaving' }),
       );
       expect(findings).toContainEqual(
-        expect.objectContaining({ check: 'rls-no-policy', subject: 'franchise.leaving' }),
+        expect.objectContaining({ check: 'rls-no-policy', subject: 'credentials.leaving' }),
       );
     } finally {
-      await migrator.query('DROP SCHEMA franchise CASCADE');
+      await migrator.query('DROP SCHEMA credentials CASCADE');
     }
   });
 

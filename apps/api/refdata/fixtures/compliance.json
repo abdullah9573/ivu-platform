@@ -1,0 +1,50 @@
+{
+  "approvals": [
+    {
+      "id": "fixture-pilot-test-data",
+      "summary": "Fake test data for development and test databases only; never applied in production (Milestone 1 task 1, fix round 1 D2).",
+      "preparedBy": "lead_agent",
+      "approver": "test_fixture",
+      "pullRequest": 31,
+      "dataSha256": "1a7e7ce8646fce4e2e157a822fc411e380841c32acebf606cc9b8d25498f3c77"
+    }
+  ],
+  "countryPolicies": [
+    {
+      "id": "019b2a02-0000-7000-8000-000000000101",
+      "countryCode": "XA",
+      "versionNo": 1,
+      "launchStatus": "blocked",
+      "residencyRule": "none",
+      "aiRules": {},
+      "guardianConsentAge": null,
+      "effectiveFrom": "2026-12-20",
+      "approval": "fixture-pilot-test-data"
+    }
+  ],
+  "programAuthorizations": [
+    {
+      "id": "019b2a02-0000-7000-8000-000000000201",
+      "program": {
+        "code": "EX-CERT",
+        "version": 1
+      },
+      "countryCode": "XA",
+      "deliveryMode": "online",
+      "awardingBody": "Imperial Virtual University",
+      "qualificationLevel": "ce",
+      "accreditationScope": "Fake test authorization for the pilot stand-in; not a legal approval.",
+      "assessmentRules": "",
+      "recognitionNotes": "",
+      "validFrom": "2027-01-01T00:00:00Z",
+      "validTo": null,
+      "approval": "fixture-pilot-test-data",
+      "locations": [
+        {
+          "type": "online",
+          "ref": "*"
+        }
+      ]
+    }
+  ]
+}

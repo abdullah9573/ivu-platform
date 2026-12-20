@@ -184,6 +184,8 @@ export async function bootstrapGrant(
     readonly scopeObject?: { readonly type: string; readonly id: string };
     /** Break-glass needs a purpose, an end and a second approver. */
     readonly breakGlass?: { readonly secondApprovedBy: string; readonly validTo: Date };
+    /** The second approver of a standard grant of a two-person role (task 1). */
+    readonly secondApprovedBy?: string;
   },
 ): Promise<string> {
   return asOwnerRole(database, 'fn_core_grants', async (client) => {
@@ -211,7 +213,12 @@ export async function bootstrapGrant(
       `UPDATE core.role_grants SET status = 'approved', approved_by = $3, approved_at = now(),
                                    second_approver_id = $4
         WHERE tenant_id = $1 AND id = $2`,
-      [grant.tenantId, id, grant.approvedBy, grant.breakGlass?.secondApprovedBy ?? null],
+      [
+        grant.tenantId,
+        id,
+        grant.approvedBy,
+        grant.breakGlass?.secondApprovedBy ?? grant.secondApprovedBy ?? null,
+      ],
     );
     return id;
   });

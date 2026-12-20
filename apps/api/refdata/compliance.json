@@ -1,0 +1,14 @@
+{
+  "approvals": [
+    {
+      "id": "m1-1-pilot-reference-data",
+      "summary": "No country policy and no program authorization yet: no real country is approved before its legal review (Q-14). Fake rows for the test country live in fixtures/ only.",
+      "preparedBy": "lead_agent",
+      "approver": "owner",
+      "pullRequest": 31,
+      "dataSha256": "eb18ce4bb1ec7ca903789ba26294578c4e7bb08942e5eda20dcb1f838dcc54f3"
+    }
+  ],
+  "countryPolicies": [],
+  "programAuthorizations": []
+}

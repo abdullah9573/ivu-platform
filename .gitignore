@@ -7,6 +7,9 @@
 # The identity jobs' Keycloak secret, read only by the worker (example:
 # identity-jobs.env.example).
 .env.identity-jobs
+# The reference-data sync's login, read only by refdata:apply (example:
+# refdata-sync.env.example).
+.env.refdata-sync
 secrets/
 *.pem
 *.key

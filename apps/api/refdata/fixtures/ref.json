@@ -1,0 +1,18 @@
+{
+  "currencies": [
+    {
+      "code": "XTS",
+      "name": "Test currency (ISO 4217 code reserved for testing)",
+      "minorUnitExponent": 2
+    }
+  ],
+  "countries": [
+    {
+      "code": "XA",
+      "name": "Example Land (fake test country, ISO user-assigned code)",
+      "defaultCurrency": "XTS",
+      "defaultTimezone": "UTC"
+    }
+  ],
+  "languages": []
+}

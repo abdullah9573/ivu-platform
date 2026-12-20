@@ -1,0 +1,29 @@
+{
+  "purposes": [
+    {
+      "code": "application_processing",
+      "description": "Processing an application for admission.",
+      "legalBasis": "contract",
+      "requiresConsent": false
+    },
+    {
+      "code": "student_records",
+      "description": "Keeping the academic record of an enrolled student.",
+      "legalBasis": "contract",
+      "requiresConsent": false
+    },
+    {
+      "code": "marketing",
+      "description": "Sending news about programs and events.",
+      "legalBasis": "consent",
+      "requiresConsent": true
+    },
+    {
+      "code": "class_recording",
+      "description": "Recording live classes for later viewing.",
+      "legalBasis": "consent",
+      "requiresConsent": true
+    }
+  ],
+  "notices": []
+}

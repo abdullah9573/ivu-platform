@@ -146,11 +146,14 @@ export const AUDIT_EVENT_WRITERS: readonly string[] = ['app_api', 'app_api_hq', 
 
 const auditWriterColumnGrants = Object.fromEntries(
   // fn_core_tenancy writes the tenant-tree events (D3 rule 5, task 9); the
-  // identity function owners write their own events (task 12).
-  [...AUDIT_EVENT_WRITERS, 'fn_core_tenancy', ...IDENTITY_FUNCTION_OWNERS].map((role) => [
-    role,
-    Object.fromEntries(AUDIT_EVENT_WRITER_COLUMNS.map((column) => [column, ['INSERT'] as const])),
-  ]),
+  // identity function owners write their own events (task 12); fn_core_refdata
+  // the reference-data runs (Milestone 1 task 1).
+  [...AUDIT_EVENT_WRITERS, 'fn_core_tenancy', ...IDENTITY_FUNCTION_OWNERS, 'fn_core_refdata'].map(
+    (role) => [
+      role,
+      Object.fromEntries(AUDIT_EVENT_WRITER_COLUMNS.map((column) => [column, ['INSERT'] as const])),
+    ],
+  ),
 );
 
 /**
@@ -213,6 +216,9 @@ function insertColumnGrants(
 
 /** The NOLOGIN owner of core.purge_expired_idempotency_keys() (task 10). */
 const IDEMPOTENCY_OWNER = 'fn_core_idempotency';
+
+/** The NOLOGIN owner of core.record_refdata_run() (Milestone 1 task 1). */
+const REFDATA_OWNER = 'fn_core_refdata';
 
 const REFERENCE_READERS = {
   app_api: ['SELECT'],
@@ -508,6 +514,44 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
   },
 ];
 
+/**
+ * The kind R tables of the reference-data sync (Milestone 1 task 1; database
+ * design D2, D23): app roles read; only app_refdata_sync writes, and never
+ * deletes (rows are retired or ended, app.refuse_refdata_change()).
+ */
+const REFDATA_TABLES: readonly ManifestTable[] = [
+  'ref.languages',
+  'curriculum.credit_types',
+  'curriculum.grade_schemes',
+  'curriculum.grade_scheme_versions',
+  'curriculum.grade_scheme_bands',
+  'curriculum.academic_rules_versions',
+  'curriculum.courses',
+  'curriculum.course_versions',
+  'curriculum.prerequisite_groups',
+  'curriculum.prerequisite_courses',
+  'curriculum.programs',
+  'curriculum.program_versions',
+  'curriculum.program_version_courses',
+  'curriculum.program_requirements',
+  'curriculum.requirement_courses',
+  'compliance.country_policies',
+  'compliance.program_authorizations',
+  'compliance.program_authorization_locations',
+  'privacy.purposes',
+  'privacy.notices',
+  'privacy.notice_versions',
+  'privacy.notice_version_purposes',
+  'finance.tax_codes',
+  'finance.tax_rate_versions',
+  'franchise.territories',
+  'franchise.territory_closure',
+].map((table) => ({
+  table,
+  kind: 'R',
+  scopeColumns: [],
+  grants: { ...REFERENCE_READERS, app_refdata_sync: ['SELECT', 'INSERT', 'UPDATE'] },
+}));
 /** The NOLOGIN owner of notifications.purge_expired_delivery_keys() (Milestone 1 task 7). */
 const NOTIFICATIONS_RETENTION_OWNER = 'fn_notifications_retention';
 
@@ -654,6 +698,25 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
     },
   },
   ...IDENTITY_TABLES,
+  ...REFDATA_TABLES,
+  // Parents inserted per transaction, one registry per module (kind G,
+  // task 1 fix rounds 2 and 4, P-xmin, D9): only the definer trigger
+  // functions owned by fn_core_refdata use them.
+  ...['curriculum', 'compliance', 'privacy', 'franchise'].map((schema): ManifestTable => ({
+    table: `${schema}.refdata_new_parents`,
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [REFDATA_OWNER]: ['SELECT', 'INSERT', 'DELETE'] },
+  })),
+  // Reference-data run records (kind G, task 1): written only through
+  // core.record_refdata_run(), owned by fn_core_refdata; app_refdata_sync
+  // has no grant on a G table (D2).
+  {
+    table: 'core.refdata_sync_runs',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [REFDATA_OWNER]: ['SELECT', 'INSERT'] },
+  },
   // Audit log (database design D12; data model 2.17). One stream per tenant.
   {
     table: 'audit.events',
@@ -774,11 +837,16 @@ const ALL_LOGIN_ROLES = [
  * appears (checked separately); the owner is implied.
  */
 export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
-  'app.uuidv7()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
+  'app.uuidv7()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS, REFDATA_OWNER],
   'app.tenant_ids()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
   'app.person_id()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
   'app.scope_all()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
-  'app.hq_tenant_id()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
+  'app.hq_tenant_id()': [
+    ...ALL_LOGIN_ROLES,
+    TENANCY_OWNER,
+    ...IDENTITY_FUNCTION_OWNERS,
+    REFDATA_OWNER,
+  ],
   // The acting service principal (task 13): every login role, as policies need it.
   'app.service_principal_id()': [...ALL_LOGIN_ROLES],
   // A trigger function: triggers run it without an EXECUTE check.
@@ -862,6 +930,28 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.record_offboarding_finished(uuid, boolean)': ['app_worker'],
   // A trigger function: the offboarding write guard.
   'core.offboarding_write_guard()': [],
+  // Reference-data sync (Milestone 1 task 1). Trigger functions run without
+  // an EXECUTE check; the run record is a definer owned by fn_core_refdata.
+  'app.refuse_refdata_change()': [],
+  // Parents inserted in this transaction, one registry per module (fix
+  // rounds 2 and 4, P-xmin, D9): a trigger function and a helper the
+  // definer child triggers call as their owner, fn_core_refdata.
+  'curriculum.refdata_register_parent()': [],
+  'curriculum.refdata_parent_is_new(text, uuid)': [],
+  'compliance.refdata_register_parent()': [],
+  'compliance.refdata_parent_is_new(text, uuid)': [],
+  'privacy.refdata_register_parent()': [],
+  'privacy.refdata_parent_is_new(text, uuid)': [],
+  'franchise.refdata_register_parent()': [],
+  'franchise.refdata_parent_is_new(text, uuid)': [],
+  // Child rows only with a new parent (fix round 1, B1): trigger functions.
+  'curriculum.refuse_late_child_row()': [],
+  'compliance.refuse_late_child_row()': [],
+  'privacy.refuse_late_child_row()': [],
+  'franchise.refuse_late_child_row()': [],
+  'core.role_grants_catalog_guard()': [],
+  'core.record_refdata_run(text, text, bigint, bigint, bigint, timestamp with time zone, boolean)':
+    ['app_refdata_sync'],
   // Notifications (Milestone 1 task 7): the delivery status trigger, the
   // owner-run partition maintenance, and the delivery-key purge owned by
   // fn_notifications_retention.

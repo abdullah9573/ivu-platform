@@ -13,6 +13,7 @@ import {
   exitOnConfigError,
   parseWorkerConfig,
   removeMigratorSecret,
+  removeRefdataSyncSecret,
   removeWorkerForeignKeys,
   workerIdentityJobConfig,
   createPersonalDataKeyStore,
@@ -26,6 +27,7 @@ import {
 function readConfig(): { config: WorkerConfig; identityJobs: IdentityJobConfig | undefined } {
   try {
     removeMigratorSecret(process.env);
+    removeRefdataSyncSecret(process.env);
     // The API's OpenFGA and cache-signing keys and the deploy key never
     // reach the worker (threat model FGA-1, VK-1).
     removeWorkerForeignKeys(process.env);

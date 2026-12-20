@@ -41,6 +41,12 @@ export const ADVISORY_LOCK_KEYS = {
    * task 14). Session-level, held while the job calls Keycloak.
    */
   identityJobs: 7,
+  /**
+   * applyRefdata() (platform/refdata): one reference-data apply at a time
+   * (Milestone 1 task 1). Session-level, because one apply runs one
+   * transaction per module schema (D9) and the lock must cover them all.
+   */
+  refdataSync: 8,
 } as const;
 
 /**

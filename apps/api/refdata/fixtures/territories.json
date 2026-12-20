@@ -1,0 +1,28 @@
+{
+  "territories": [
+    {
+      "id": "019b2a05-0000-7000-8000-000000000101",
+      "countryCode": "XA",
+      "parent": null,
+      "areaCode": "XA",
+      "level": "country",
+      "name": "Example Land"
+    },
+    {
+      "id": "019b2a05-0000-7000-8000-000000000102",
+      "countryCode": "XA",
+      "parent": "XA",
+      "areaCode": "XA-N",
+      "level": "region",
+      "name": "Example North"
+    },
+    {
+      "id": "019b2a05-0000-7000-8000-000000000103",
+      "countryCode": "XA",
+      "parent": "XA",
+      "areaCode": "XA-S",
+      "level": "region",
+      "name": "Example South"
+    }
+  ]
+}

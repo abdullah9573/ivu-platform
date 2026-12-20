@@ -40,6 +40,8 @@ export const SCRATCH_DATABASES = [
   'scratch_authz',
   'scratch_authz_events',
   'scratch_tenant_api',
+  'scratch_refdata',
+  'scratch_m1_roles',
   'scratch_notifications',
   'scratch_staff_provisioning',
   'scratch_staff_admin',
@@ -56,6 +58,14 @@ export const FIXTURE_DATABASES: readonly ScratchDatabase[] = [
   'scratch_guard',
   'scratch_force',
 ];
+
+/**
+ * Scratch databases copied from the migrated database before the reference
+ * data is applied (Milestone 1 task 1), for the tests of the first apply.
+ * Every other database holds the committed reference data, as a deployed
+ * cell does after `db:migrate` and `refdata:apply`.
+ */
+export const PRE_REFDATA_DATABASES: readonly ScratchDatabase[] = ['scratch_refdata'];
 export type TestDatabase = typeof APP_DATABASE | ScratchDatabase;
 
 export interface DatabaseTestInfo {

@@ -1,0 +1,201 @@
+{
+  "approvals": [
+    {
+      "id": "fixture-pilot-test-data",
+      "summary": "Fake test data for development and test databases only; never applied in production (Milestone 1 task 1, fix round 1 D2).",
+      "preparedBy": "lead_agent",
+      "approver": "test_fixture",
+      "pullRequest": 31,
+      "dataSha256": "d934ea91a17352cf4b9388ad0100a92d65165489ec55604a3a357df2c01ac4a0"
+    }
+  ],
+  "creditTypes": [],
+  "gradeSchemes": [
+    {
+      "id": "019b2a01-0000-7000-8000-000000000101",
+      "code": "EX-PERCENT",
+      "name": "Example percentage scheme (pilot placeholder)",
+      "versions": [
+        {
+          "id": "019b2a01-0000-7000-8000-000000000102",
+          "versionNo": 1,
+          "status": "approved",
+          "approval": "fixture-pilot-test-data",
+          "bands": [
+            {
+              "code": "A",
+              "minPercentBp": 7000,
+              "gradePointsX100": 400,
+              "isPassing": true,
+              "countsInGpa": true,
+              "countsAsAttempted": true
+            },
+            {
+              "code": "B",
+              "minPercentBp": 6000,
+              "gradePointsX100": 300,
+              "isPassing": true,
+              "countsInGpa": true,
+              "countsAsAttempted": true
+            },
+            {
+              "code": "C",
+              "minPercentBp": 5000,
+              "gradePointsX100": 200,
+              "isPassing": true,
+              "countsInGpa": true,
+              "countsAsAttempted": true
+            },
+            {
+              "code": "D",
+              "minPercentBp": 4000,
+              "gradePointsX100": 100,
+              "isPassing": true,
+              "countsInGpa": true,
+              "countsAsAttempted": true
+            },
+            {
+              "code": "F",
+              "minPercentBp": 0,
+              "gradePointsX100": 0,
+              "isPassing": false,
+              "countsInGpa": true,
+              "countsAsAttempted": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "academicRules": [
+    {
+      "id": "019b2a01-0000-7000-8000-000000000201",
+      "code": "EX-RULES",
+      "versionNo": 1,
+      "gpaMethod": "credit_weighted",
+      "repeatPolicy": "best",
+      "probationBelowGpaX100": 200,
+      "maxCourseAttempts": 3,
+      "progressionRules": {},
+      "status": "approved",
+      "approval": "fixture-pilot-test-data"
+    }
+  ],
+  "courses": [
+    {
+      "id": "019b2a01-0000-7000-8000-000000000301",
+      "code": "EX101",
+      "title": "Example Course One: Study Skills (pilot placeholder)",
+      "versions": [
+        {
+          "id": "019b2a01-0000-7000-8000-000000000302",
+          "versionNo": 1,
+          "creditsX100": 750,
+          "creditType": "ects",
+          "gradeScheme": null,
+          "status": "approved",
+          "approval": "fixture-pilot-test-data",
+          "prerequisites": []
+        }
+      ]
+    },
+    {
+      "id": "019b2a01-0000-7000-8000-000000000311",
+      "code": "EX102",
+      "title": "Example Course Two: Digital Literacy (pilot placeholder)",
+      "versions": [
+        {
+          "id": "019b2a01-0000-7000-8000-000000000312",
+          "versionNo": 1,
+          "creditsX100": 750,
+          "creditType": "ects",
+          "gradeScheme": null,
+          "status": "approved",
+          "approval": "fixture-pilot-test-data",
+          "prerequisites": [
+            {
+              "id": "019b2a01-0000-7000-8000-000000000313",
+              "groupNo": 1,
+              "kind": "prerequisite",
+              "courses": [
+                {
+                  "course": "EX101",
+                  "minGradeCode": "D"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "programs": [
+    {
+      "id": "019b2a01-0000-7000-8000-000000000401",
+      "code": "EX-CERT",
+      "name": "Example Certificate in Digital Skills (pilot placeholder)",
+      "level": "ce",
+      "awardingBody": "Imperial Virtual University",
+      "versions": [
+        {
+          "id": "019b2a01-0000-7000-8000-000000000402",
+          "versionNo": 1,
+          "status": "approved",
+          "totalCreditsX100": 1500,
+          "creditType": "ects",
+          "durationMonths": 6,
+          "gradeScheme": {
+            "code": "EX-PERCENT",
+            "version": 1
+          },
+          "academicRules": {
+            "code": "EX-RULES",
+            "version": 1
+          },
+          "effectiveFrom": "2027-01-01",
+          "approval": "fixture-pilot-test-data",
+          "courses": [
+            {
+              "course": {
+                "code": "EX101",
+                "version": 1
+              },
+              "kind": "core",
+              "recommendedSessionNo": 1
+            },
+            {
+              "course": {
+                "code": "EX102",
+                "version": 1
+              },
+              "kind": "core",
+              "recommendedSessionNo": 2
+            }
+          ],
+          "requirements": [
+            {
+              "id": "019b2a01-0000-7000-8000-000000000403",
+              "parentId": null,
+              "kind": "all_of",
+              "minCount": null,
+              "minCreditsX100": null,
+              "minGradeCode": null,
+              "position": 1,
+              "courses": []
+            },
+            {
+              "id": "019b2a01-0000-7000-8000-000000000404",
+              "parentId": "019b2a01-0000-7000-8000-000000000403",
+              "kind": "course_list",
+              "minCount": null,
+              "minCreditsX100": null,
+              "minGradeCode": "D",
+              "position": 1,
+              "courses": ["EX101", "EX102"]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

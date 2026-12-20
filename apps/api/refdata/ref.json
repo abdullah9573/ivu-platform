@@ -1,0 +1,21 @@
+{
+  "currencies": [],
+  "countries": [],
+  "languages": [
+    {
+      "code": "en",
+      "name": "English",
+      "direction": "ltr"
+    },
+    {
+      "code": "ar",
+      "name": "Arabic",
+      "direction": "rtl"
+    },
+    {
+      "code": "ur",
+      "name": "Urdu",
+      "direction": "rtl"
+    }
+  ]
+}

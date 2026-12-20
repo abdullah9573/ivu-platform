@@ -5,14 +5,14 @@
 
 ## Why this exists
 
-Every role grant needs an approver who may grant that role (`core.role_grantability`, data model 4.4). In the starter catalog no role may grant the HQ privileged roles (`registrar`, `hq_staff_admin`, `hq_network_admin`, `academic_board`, `privacy_officer`, `security_auditor`, `platform_admin`), so their first holders cannot come from the application. A cell starts with nobody who could approve them. This runbook creates those first grants once, through the same database guards the application uses, and leaves evidence.
+Every role grant needs an approver who may grant that role (`core.role_grantability`, data model 4.4). In the starter catalog no role may grant the HQ privileged roles (`registrar`, `hq_staff_admin`, `hq_network_admin`, `franchise_director`, `academic_board`, `privacy_officer`, `security_auditor`, `platform_admin`), so their first holders cannot come from the application. A cell starts with nobody who could approve them. This runbook creates those first grants once, through the same database guards the application uses, and leaves evidence.
 
 Afterwards every further grant goes through `core.request_role_grant()` and `core.approve_role_grant()`.
 
 ## Rules
 
 - Never for break-glass access: break-glass grants are always requested and approved in the application (two approvers, at most 24 hours, never on an inheriting HQ role).
-- Never more holders than the owner named. Never two conflicting roles for one person (for example `platform_admin` and `security_auditor`, or `hq_staff_admin` and `registrar` or `security_auditor`, or `hq_network_admin` and `hq_staff_admin`, `registrar`, `security_auditor`, `franchise_admin` or `finance_approver`); the guard refuses it anyway.
+- Never more holders than the owner named. Never two conflicting roles for one person (for example `platform_admin` and `security_auditor`, or `hq_staff_admin` and `registrar` or `security_auditor`, or `hq_network_admin` and `hq_staff_admin`, `registrar`, `security_auditor`, `franchise_admin` or `finance_approver`, or `franchise_director` and `franchise_admin`, `finance_approver`, `due_diligence_reviewer`, `security_auditor` or `hq_network_admin`); the guard refuses it anyway.
 - The two people running it may not be among the new holders, and the requester and approver recorded in each grant must be two different people from the grantee.
 - Only `app_migrator` can act as the owner roles (`SET ROLE`), and its credentials live in the approval-gated migration environment. Use it only for this runbook.
 
@@ -34,10 +34,17 @@ Afterwards every further grant goes through `core.request_role_grant()` and `cor
    - update it to `status = 'approved'`, `approved_by` = operator 2, `approved_at = now()`;
    - write the `core.role_grant.approved` audit event the same way. The actor is a person (operator 2), never `system`.
    The guard trigger still checks the approver, the role and separation of duties; if it refuses, stop and roll back. Codes and ids only in every event.
+   - **Roles that need a second approver** (`grant_needs_second_approver` in the role catalog; today `franchise_director`, owner decision 2026-12-19): the same update also sets `second_approver_id` to a third person who is neither operator 1 nor operator 2 and not the grantee, who is present for the run, and who **already holds a bootstrapped HQ privileged grant**: an active HQ membership with a current, approved, unrevoked grant of an active HQ privileged role, and no role in conflict with the role being granted (for `franchise_director`: not `franchise_admin`, `finance_approver`, `due_diligence_reviewer`, `security_auditor` or `hq_network_admin`). Without it the guard `core.role_grants_catalog_guard()` refuses the approval (Milestone 1 task 1).
 7. **Commit**, then `RESET ROLE` and close the connection.
 8. **Queue the MFA enrolment job** for each grant with the HQ tenant id and the grant id, exactly as an approval in the application does. When it has run, check in the Keycloak admin console (read only) that the person has the login-policy roles `ivu-mfa-required` and `ivu-mfa-phishing-resistant` and no second factor yet.
 9. **Check:** each new holder enrols a security key through the emailed link and signs in, and the audit verifier reports the events as sealed.
 10. **Complete the decision-log row** with the grant ids and the time of the commit.
+
+## Object-scoped roles: not before task 22
+
+`examiner` (granted on a course offering) and `marker` (granted on a section) are object-scoped roles. They cannot be granted until Milestone 1 task 22 lets the API grant object-scoped roles with every check (step-up, OpenFGA, account status, token revocation and the database guards). Until then there is **no manual or database path** for them: this runbook does not cover them, and no appointment of an examiner or a marker happens before task 22 (decision log 2026-12-20).
+
+Never use the `app_api` or `app_api_hq` credentials by hand, for this or anything else: they act as any person in any tenant, and the audit log could not tell such a write from an API request.
 
 ## If something goes wrong
 

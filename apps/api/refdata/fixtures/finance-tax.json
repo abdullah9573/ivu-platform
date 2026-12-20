@@ -1,0 +1,36 @@
+{
+  "taxCodes": [
+    {
+      "id": "019b2a04-0000-7000-8000-000000000101",
+      "jurisdiction": "XA",
+      "code": "standard",
+      "description": "Standard rate (fake test country).",
+      "rates": [
+        {
+          "id": "019b2a04-0000-7000-8000-000000000102",
+          "rateBp": 1000,
+          "roundingScope": "line",
+          "roundingMode": "half_up",
+          "validFrom": "2027-01-01",
+          "validTo": null
+        }
+      ]
+    },
+    {
+      "id": "019b2a04-0000-7000-8000-000000000201",
+      "jurisdiction": "XA",
+      "code": "exempt",
+      "description": "Exempt supply (fake test country).",
+      "rates": [
+        {
+          "id": "019b2a04-0000-7000-8000-000000000202",
+          "rateBp": 0,
+          "roundingScope": "line",
+          "roundingMode": "half_up",
+          "validFrom": "2027-01-01",
+          "validTo": null
+        }
+      ]
+    }
+  ]
+}

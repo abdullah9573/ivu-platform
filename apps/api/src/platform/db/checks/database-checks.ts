@@ -1309,6 +1309,72 @@ export async function checkAuditProtections(
   return findings;
 }
 
+/**
+ * The reference-data child-row wall (Milestone 1 task 1, fix rounds 2, 4
+ * and 5, P-xmin, D9): every parent table that a module's
+ * `<schema>.refuse_late_child_row()` looks up must have an enabled,
+ * row-level INSERT `refdata_register_parent` trigger whose function lives
+ * in the same schema, and every lookup must name its parent as a literal. Without it, no parent is ever recorded as new and every child
+ * insert fails, or, worse, a registry in another schema would make one
+ * transaction write two modules.
+ */
+export async function checkRefdataParentRegistration(
+  db: Queryable,
+  schemas: readonly string[] = MANAGED_SCHEMAS,
+): Promise<CheckFinding[]> {
+  const { rows: functions } = await db.query<{ schema: string; source: string }>(
+    `SELECT n.nspname AS schema, p.prosrc AS source
+       FROM pg_catalog.pg_proc p
+       JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+      WHERE p.proname = 'refuse_late_child_row' AND n.nspname = ANY ($1::text[])`,
+    [schemas],
+  );
+  const parents = new Set<string>();
+  const findings: CheckFinding[] = [];
+  for (const fn of functions) {
+    const calls = fn.source.match(/refdata_parent_is_new\s*\(/gi)?.length ?? 0;
+    const parsed = [...fn.source.matchAll(/refdata_parent_is_new\('([a-z0-9_]+\.[a-z0-9_]+)'/g)];
+    for (const match of parsed) parents.add(match[1]!);
+    // A lookup the check cannot read is a finding, never a silent pass.
+    if (parsed.length !== calls) {
+      findings.push({
+        check: 'refdata-parent-trigger',
+        subject: `${fn.schema}.refuse_late_child_row()`,
+        message: `${calls - parsed.length} refdata_parent_is_new() call(s) do not name the parent as a schema-qualified table literal such as curriculum.course_versions`,
+      });
+    }
+  }
+  if (parents.size === 0) return findings;
+  const { rows: registered } = await db.query<{ name: string }>(
+    `SELECT DISTINCT n.nspname || '.' || c.relname AS name
+       FROM pg_catalog.pg_trigger t
+       JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+       JOIN pg_catalog.pg_proc f ON f.oid = t.tgfoid
+      WHERE f.proname = 'refdata_register_parent'
+        AND f.pronamespace = c.relnamespace
+        AND NOT t.tgisinternal
+        AND t.tgenabled IN ('O', 'A')
+        -- A row-level (bit 0) INSERT (bit 2) trigger: only that one sees
+        -- every new parent row.
+        AND (t.tgtype::integer & 1) = 1
+        AND (t.tgtype::integer & 4) = 4
+        -- No WHEN clause: WHEN (false) would let rows through unrecorded.
+        AND t.tgqual IS NULL`,
+  );
+  const present = new Set(registered.map((row) => row.name));
+  for (const parent of [...parents].sort()) {
+    if (present.has(parent)) continue;
+    findings.push({
+      check: 'refdata-parent-trigger',
+      subject: parent,
+      message:
+        'a child-row check looks this parent up, but it has no enabled row-level INSERT refdata_register_parent trigger of its own schema without a WHEN clause',
+    });
+  }
+  return findings;
+}
+
 /** Runs every check. An empty result means the database follows the rules. */
 export async function runDatabaseChecks(
   db: Queryable,
@@ -1340,5 +1406,6 @@ export async function runDatabaseChecks(
       options.phase,
     )),
     ...(await checkContextRoleSettings(db)),
+    ...(await checkRefdataParentRegistration(db, schemas)),
   ];
 }

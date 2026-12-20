@@ -387,9 +387,11 @@ describe('transactional outbox (D13, OBX-1 to OBX-4)', () => {
       const sync = await connect('app_refdata_sync', DB);
       try {
         await sync.query(`
-          INSERT INTO ref.currencies (code, name, minor_unit_exponent) VALUES ('XTS', 'Test currency', 2);
+          INSERT INTO ref.currencies (code, name, minor_unit_exponent) VALUES ('XTS', 'Test currency', 2)
+          ON CONFLICT DO NOTHING;
           INSERT INTO ref.countries (code, name, default_currency, default_timezone) VALUES
-            ('XA', 'Example Country A', 'XTS', 'UTC');`);
+            ('XA', 'Example Country A', 'XTS', 'UTC')
+          ON CONFLICT DO NOTHING;`);
       } finally {
         await sync.end();
       }

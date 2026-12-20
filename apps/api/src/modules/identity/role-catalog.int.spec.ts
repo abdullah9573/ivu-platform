@@ -4,6 +4,8 @@ import { connect } from '../../platform/db/testing/test-database.js';
 // The role catalog is control-plane reference data (database design D2 kind
 // R, D16, D23; data model 4.5, DM-12; Milestone 0 task 12): every role reads
 // it, only app_refdata_sync writes it, and the starter roles are seeded.
+// The Milestone 1 roles arrive from apps/api/refdata/role-catalog.json
+// through the reference-data sync (task 1), applied after the migrations.
 
 const DB = 'scratch_catalog';
 const CATALOG = [
@@ -16,7 +18,7 @@ const CATALOG = [
 ];
 
 describe('role catalog (D2 kind R, D16)', () => {
-  it('holds the starter roles of data model 4.5 with their MFA and scope flags', async () => {
+  it('holds the starter roles of data model 4.5 and the Milestone 1 roles with their MFA and scope flags', async () => {
     const client = await connect('app_api', DB);
     try {
       const { rows } = await client.query<{ code: string; flags: string }>(
@@ -28,13 +30,18 @@ describe('role catalog (D2 kind R, D16)', () => {
       expect(Object.fromEntries(rows.map((row) => [row.code, row.flags]))).toEqual({
         academic_board: 'hq - mfa',
         academic_reviewer: 'hq - mfa',
+        admissions_officer: 'hq - mfa',
         applicant: 'self -',
         centre_manager: 'centre - mfa',
+        cms_editor: 'hq - mfa',
+        cms_publisher: 'hq - mfa',
         counsellor: 'franchise - mfa',
+        due_diligence_reviewer: 'hq - mfa',
         examiner: 'hq course_offering mfa',
         finance_approver: 'franchise - mfa',
         finance_officer: 'franchise - mfa',
         franchise_admin: 'franchise - mfa',
+        franchise_director: 'hq - mfa',
         hq_network_admin: 'hq - mfa global',
         hq_staff_admin: 'hq - mfa',
         invigilator: 'centre exam_sitting mfa',

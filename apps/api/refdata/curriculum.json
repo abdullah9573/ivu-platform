@@ -1,0 +1,38 @@
+{
+  "approvals": [
+    {
+      "id": "m1-1-pilot-reference-data",
+      "summary": "Credit types (ects, uk_cats, us_semester_hour, local). The pilot curriculum comes from the academic board; fake example rows live in fixtures/ only.",
+      "preparedBy": "lead_agent",
+      "approver": "owner",
+      "pullRequest": 31,
+      "dataSha256": "d8347279b843358b454dbaf3aed555e5a66720a1449622cab03ab7737f499305"
+    }
+  ],
+  "creditTypes": [
+    {
+      "code": "ects",
+      "label": "ECTS credit",
+      "sourceStandard": "European Credit Transfer and Accumulation System"
+    },
+    {
+      "code": "uk_cats",
+      "label": "UK CATS credit",
+      "sourceStandard": "UK Credit Accumulation and Transfer Scheme"
+    },
+    {
+      "code": "us_semester_hour",
+      "label": "US semester credit hour",
+      "sourceStandard": "US semester credit hour"
+    },
+    {
+      "code": "local",
+      "label": "Local credit",
+      "sourceStandard": ""
+    }
+  ],
+  "gradeSchemes": [],
+  "academicRules": [],
+  "courses": [],
+  "programs": []
+}

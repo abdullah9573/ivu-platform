@@ -1,0 +1,843 @@
+{
+  "approvals": [
+    {
+      "id": "m0-starter-catalog",
+      "summary": "Milestone 0 starter catalog (data model 4.5) with hq_staff_admin and hq_network_admin, seeded by migrations 20261219001200 and 20261219002700; owner approved on 2026-12-19.",
+      "preparedBy": "lead_agent",
+      "approver": "owner",
+      "pullRequest": 27,
+      "dataSha256": "513e1d8fcfd59b75a0fbab5417eb1f50c9f6ff4e18ef64879f82cd754211b9f5"
+    },
+    {
+      "id": "m1-1-pilot-reference-data",
+      "summary": "Milestone 1 roles (Decisions 9 and 12): franchise_director (second approver), due_diligence_reviewer, admissions_officer, cms_editor, cms_publisher; their permissions, grantability, removability and conflicts.",
+      "preparedBy": "lead_agent",
+      "approver": "owner",
+      "pullRequest": 31,
+      "dataSha256": "2f9a38f9e5dc4edb54d8e62018e993ffaec782b0ab168a5d102893a0a4b2368a"
+    },
+    {
+      "id": "m1-1-owner-decisions-2026-12-20",
+      "summary": "Owner decisions 2026-12-20: conflicts cms_editor/cms_publisher, franchise_director/security_auditor, franchise_director/hq_network_admin, admissions_officer/counsellor; core.role_grant.manage for hq_staff_admin and registrar.",
+      "preparedBy": "lead_agent",
+      "approver": "owner",
+      "pullRequest": 31,
+      "dataSha256": "79e2931929a7951b25170139a728aaab21d7a8fbfccea2e20159b4772a2b9635"
+    }
+  ],
+  "permissions": [
+    {
+      "code": "classroom.session.join",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "assessment.attempt.submit",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "sis.record.read_own",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "admissions.application.write_own",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "admissions.lead.manage",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "admissions.application.review",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.room.manage",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.booking.manage",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "assessment.session.open",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "assessment.incident.record",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "core.role_grant.manage",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.dashboard.read",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.invoice.issue",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.refund.approve",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "sis.record.manage",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "assessment.grade.release",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "credentials.credential.issue",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "curriculum.version.review",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "assessment.moderation.resolve",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "assessment.grade.propose",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "curriculum.version.approve",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "credentials.award.approve",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "privacy.dsr.manage",
+      "description": "",
+      "isSensitive": true
+    },
+    {
+      "code": "privacy.legal_hold.manage",
+      "description": "",
+      "isSensitive": true
+    },
+    {
+      "code": "audit.event.read",
+      "description": "",
+      "isSensitive": true
+    },
+    {
+      "code": "core.access_review.read",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "core.membership.manage",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "core.person.offboard",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "core.session.revoke",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "core.tenant.create",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "core.tenant.read",
+      "description": "",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.application.read",
+      "description": "Read franchise applications and their documents (task 19).",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.due_diligence.record",
+      "description": "Record a risk, finance, legal or academic due-diligence check (task 19, FMS-05).",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.application.decide",
+      "description": "Approve or reject a franchise application after due diligence (task 19, FMS-05).",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.agreement.approve",
+      "description": "Approve a franchise agreement version (task 20, FMS-06).",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.lifecycle.activate",
+      "description": "Activate a franchise; a second HQ approver is needed (task 21, FMS-07, FMS-08).",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.lifecycle.suspend",
+      "description": "Suspend a franchise; one person may, reviewed afterwards by a second HQ approver (task 15, FMS-08).",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.lifecycle.reinstate",
+      "description": "Reinstate a suspended franchise (task 21, FMS-08).",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.lifecycle.terminate",
+      "description": "Terminate a franchise; a second HQ approver is needed (task 21, FMS-08).",
+      "isSensitive": false
+    },
+    {
+      "code": "admissions.eligibility_exception.decide",
+      "description": "Decide an eligibility exception request; HQ only (task 26, Q-16).",
+      "isSensitive": false
+    },
+    {
+      "code": "admissions.appeal.decide",
+      "description": "Decide an appeal of a not-eligible decision; HQ only (task 27, Q-16).",
+      "isSensitive": false
+    },
+    {
+      "code": "admissions.duplicate_person.review",
+      "description": "Review a flagged duplicate applicant: keep separate or link (task 25).",
+      "isSensitive": false
+    },
+    {
+      "code": "cms.content.edit",
+      "description": "Edit and save drafts of public website pages, news and policies (task 33).",
+      "isSensitive": false
+    },
+    {
+      "code": "cms.content.publish",
+      "description": "Publish or roll back public website content (task 33).",
+      "isSensitive": false
+    }
+  ],
+  "roles": [
+    {
+      "id": "019b2a00-0000-7000-8000-000000000101",
+      "code": "student",
+      "name": "Student",
+      "description": "",
+      "scopeLevel": "self",
+      "objectScopeType": null,
+      "inheritsDown": false,
+      "allowsGlobalScope": false,
+      "requiresMfa": false,
+      "isPrivileged": false,
+      "requiresApproval": false,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["classroom.session.join", "assessment.attempt.submit", "sis.record.read_own"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000102",
+      "code": "applicant",
+      "name": "Applicant",
+      "description": "",
+      "scopeLevel": "self",
+      "objectScopeType": null,
+      "inheritsDown": false,
+      "allowsGlobalScope": false,
+      "requiresMfa": false,
+      "isPrivileged": false,
+      "requiresApproval": false,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["admissions.application.write_own"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000103",
+      "code": "counsellor",
+      "name": "Counsellor",
+      "description": "",
+      "scopeLevel": "franchise",
+      "objectScopeType": null,
+      "inheritsDown": false,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": false,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["admissions.lead.manage", "admissions.application.review"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000104",
+      "code": "centre_manager",
+      "name": "Centre manager",
+      "description": "",
+      "scopeLevel": "centre",
+      "objectScopeType": null,
+      "inheritsDown": false,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": false,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["franchise.room.manage", "franchise.booking.manage"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000105",
+      "code": "invigilator",
+      "name": "Invigilator",
+      "description": "",
+      "scopeLevel": "centre",
+      "objectScopeType": "exam_sitting",
+      "inheritsDown": false,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": false,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["assessment.session.open", "assessment.incident.record"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000106",
+      "code": "franchise_admin",
+      "name": "Franchise administrator",
+      "description": "",
+      "scopeLevel": "franchise",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": true,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": [
+        "core.role_grant.manage",
+        "franchise.dashboard.read",
+        "core.membership.manage",
+        "core.person.offboard",
+        "core.session.revoke",
+        "core.tenant.read"
+      ],
+      "grants": [
+        "counsellor",
+        "centre_manager",
+        "invigilator",
+        "finance_officer",
+        "finance_approver"
+      ],
+      "removes": [
+        "counsellor",
+        "centre_manager",
+        "invigilator",
+        "finance_officer",
+        "finance_approver"
+      ]
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000107",
+      "code": "finance_officer",
+      "name": "Finance officer",
+      "description": "",
+      "scopeLevel": "franchise",
+      "objectScopeType": null,
+      "inheritsDown": false,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": false,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["finance.invoice.issue"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000108",
+      "code": "finance_approver",
+      "name": "Finance approver",
+      "description": "",
+      "scopeLevel": "franchise",
+      "objectScopeType": null,
+      "inheritsDown": false,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": true,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["finance.refund.approve"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000109",
+      "code": "registrar",
+      "name": "Registrar",
+      "description": "",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": true,
+      "requiresMfa": true,
+      "isPrivileged": true,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": [
+        "sis.record.manage",
+        "assessment.grade.release",
+        "credentials.credential.issue",
+        "core.tenant.read",
+        "core.role_grant.manage"
+      ],
+      "grants": ["academic_reviewer", "examiner", "marker"],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-00000000010a",
+      "code": "academic_reviewer",
+      "name": "Academic reviewer",
+      "description": "",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": false,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["curriculum.version.review"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-00000000010b",
+      "code": "examiner",
+      "name": "Examiner",
+      "description": "",
+      "scopeLevel": "hq",
+      "objectScopeType": "course_offering",
+      "inheritsDown": false,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": true,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["assessment.moderation.resolve"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-00000000010c",
+      "code": "marker",
+      "name": "Marker",
+      "description": "",
+      "scopeLevel": "hq",
+      "objectScopeType": "section",
+      "inheritsDown": false,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": false,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["assessment.grade.propose"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-00000000010d",
+      "code": "academic_board",
+      "name": "Academic board member",
+      "description": "",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": true,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["curriculum.version.approve", "credentials.award.approve"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-00000000010e",
+      "code": "privacy_officer",
+      "name": "Privacy officer",
+      "description": "",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": true,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["privacy.dsr.manage", "privacy.legal_hold.manage"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-00000000010f",
+      "code": "security_auditor",
+      "name": "Security auditor",
+      "description": "",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": true,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["audit.event.read", "core.access_review.read"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000110",
+      "code": "platform_admin",
+      "name": "Platform administrator",
+      "description": "",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": true,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": [],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000111",
+      "code": "hq_staff_admin",
+      "name": "HQ staff administrator",
+      "description": "",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": true,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": [
+        "core.membership.manage",
+        "core.person.offboard",
+        "core.session.revoke",
+        "core.tenant.read",
+        "core.role_grant.manage"
+      ],
+      "grants": [
+        "franchise_admin",
+        "counsellor",
+        "centre_manager",
+        "invigilator",
+        "finance_officer",
+        "due_diligence_reviewer",
+        "admissions_officer",
+        "cms_editor",
+        "cms_publisher"
+      ],
+      "removes": [
+        "franchise_admin",
+        "counsellor",
+        "centre_manager",
+        "invigilator",
+        "finance_officer",
+        "finance_approver",
+        "academic_reviewer",
+        "examiner",
+        "marker",
+        "due_diligence_reviewer",
+        "admissions_officer",
+        "cms_editor",
+        "cms_publisher"
+      ]
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000112",
+      "code": "hq_network_admin",
+      "name": "HQ network administrator",
+      "description": "",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": true,
+      "requiresMfa": true,
+      "isPrivileged": true,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["core.tenant.create", "core.tenant.read"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000113",
+      "code": "franchise_director",
+      "name": "Franchise director",
+      "description": "HQ only, privileged: decides franchise applications and agreements and runs the franchise lifecycle. A grant needs a second approver; phishing-resistant MFA and step-up (owner decisions 2026-12-19, milestone 1 Decisions 9 and 12).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": true,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": true,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": [
+        "franchise.application.read",
+        "franchise.application.decide",
+        "franchise.agreement.approve",
+        "franchise.lifecycle.activate",
+        "franchise.lifecycle.suspend",
+        "franchise.lifecycle.reinstate",
+        "franchise.lifecycle.terminate",
+        "core.tenant.read"
+      ],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000114",
+      "code": "due_diligence_reviewer",
+      "name": "Due diligence reviewer",
+      "description": "HQ only, not privileged: records due-diligence checks on franchise applications (milestone 1 Decision 12).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": false,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": false,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["franchise.application.read", "franchise.due_diligence.record"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000115",
+      "code": "admissions_officer",
+      "name": "Admissions officer",
+      "description": "HQ only, not privileged: decides eligibility exceptions, appeals and duplicate-applicant reviews for every franchise (milestone 1 Decision 12, Q-16).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": false,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": [
+        "admissions.eligibility_exception.decide",
+        "admissions.appeal.decide",
+        "admissions.duplicate_person.review"
+      ],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000116",
+      "code": "cms_editor",
+      "name": "Website editor",
+      "description": "Edits drafts of the public website (milestone 1 Decision 9, task 33).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": false,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": false,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["cms.content.edit"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000117",
+      "code": "cms_publisher",
+      "name": "Website publisher",
+      "description": "Publishes and rolls back public website content (milestone 1 Decision 9, task 33).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": false,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": false,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["cms.content.publish"],
+      "grants": [],
+      "removes": []
+    }
+  ],
+  "conflicts": [
+    {
+      "roles": ["finance_officer", "finance_approver"],
+      "reason": "issue_and_approve_money"
+    },
+    {
+      "roles": ["marker", "examiner"],
+      "reason": "mark_and_moderate"
+    },
+    {
+      "roles": ["platform_admin", "security_auditor"],
+      "reason": "administer_and_audit"
+    },
+    {
+      "roles": ["hq_staff_admin", "registrar"],
+      "reason": "staff_and_records"
+    },
+    {
+      "roles": ["hq_staff_admin", "security_auditor"],
+      "reason": "administer_and_audit"
+    },
+    {
+      "roles": ["hq_staff_admin", "examiner"],
+      "reason": "staff_and_assessment"
+    },
+    {
+      "roles": ["hq_staff_admin", "marker"],
+      "reason": "staff_and_assessment"
+    },
+    {
+      "roles": ["hq_staff_admin", "academic_reviewer"],
+      "reason": "staff_and_assessment"
+    },
+    {
+      "roles": ["hq_staff_admin", "finance_approver"],
+      "reason": "staff_and_money"
+    },
+    {
+      "roles": ["hq_network_admin", "security_auditor"],
+      "reason": "administer_and_audit"
+    },
+    {
+      "roles": ["hq_network_admin", "hq_staff_admin"],
+      "reason": "network_and_staff"
+    },
+    {
+      "roles": ["hq_network_admin", "registrar"],
+      "reason": "network_and_records"
+    },
+    {
+      "roles": ["hq_network_admin", "franchise_admin"],
+      "reason": "network_and_franchise"
+    },
+    {
+      "roles": ["hq_network_admin", "finance_approver"],
+      "reason": "network_and_money"
+    },
+    {
+      "roles": ["franchise_director", "franchise_admin"],
+      "reason": "director_and_franchise"
+    },
+    {
+      "roles": ["franchise_director", "finance_approver"],
+      "reason": "director_and_money"
+    },
+    {
+      "roles": ["franchise_director", "due_diligence_reviewer"],
+      "reason": "decide_and_review"
+    },
+    {
+      "roles": ["cms_editor", "cms_publisher"],
+      "reason": "edit_and_publish"
+    },
+    {
+      "roles": ["franchise_director", "security_auditor"],
+      "reason": "administer_and_audit"
+    },
+    {
+      "roles": ["franchise_director", "hq_network_admin"],
+      "reason": "director_and_network"
+    },
+    {
+      "roles": ["admissions_officer", "counsellor"],
+      "reason": "decide_and_recruit"
+    }
+  ]
+}

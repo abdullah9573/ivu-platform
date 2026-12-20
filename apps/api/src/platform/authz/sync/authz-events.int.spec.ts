@@ -20,6 +20,14 @@ import {
   type FakePerson,
 } from '../../db/testing/identity-fixtures.js';
 import { connect, createTestClients } from '../../db/testing/test-database.js';
+import {
+  approvedDataHash,
+  loadRefdata,
+  readRefdataFiles,
+  REFDATA_FIXTURES_DIR,
+  validateRefdata,
+} from '../../refdata/refdata-files.js';
+import { applyRefdata } from '../../refdata/refdata-sync.js';
 import { executeIdempotent, idempotencyRequestHash } from '../../idempotency/idempotency.js';
 import {
   DomainEventConsumer,
@@ -348,6 +356,54 @@ describe('OpenFGA sync from outbox events (D13, D16, TOP-5)', () => {
     }
   });
 
+  it('follows a role-catalog change applied by the reference-data sync (Milestone 1 task 1)', async () => {
+    const { grantId } = await newAdmin(franchiseA);
+    for (const row of await events(grantId)) source.deliver(envelope(row));
+    await consumer.pollOnce();
+    await waitFor(async () => (await holderTuples(grantId)).length === 1);
+    const permissionsOf = async () => {
+      const [binding] = await store.read({ user: `grant:${grantId}#holder`, object: 'tenant:' });
+      return (binding?.condition?.context['role_permissions'] ?? []) as string[];
+    };
+    expect(await permissionsOf()).toContain(MANAGE);
+
+    // A reviewed change to the files (with its approver record) removes the
+    // permission from franchise_admin; the sync applies it as app_refdata_sync.
+    const files = structuredClone(await readRefdataFiles());
+    const catalog = files['role-catalog.json'] as {
+      roles: { code: string; permissions: string[] }[];
+      approvals: unknown[];
+    };
+    const admin = catalog.roles.find((role) => role.code === 'franchise_admin')!;
+    admin.permissions = admin.permissions.filter((code) => code !== MANAGE);
+    catalog.approvals.push({
+      id: 'example-change',
+      summary: 'Example change for a test',
+      preparedBy: 'lead_agent',
+      approver: 'owner',
+      pullRequest: 1,
+      dataSha256: approvedDataHash(catalog as unknown as Record<string, unknown>),
+    });
+    const sync = createTestClients('app_refdata_sync', DB);
+    try {
+      const before = (await events(FRANCHISE_ADMIN_ROLE)).length;
+      await applyRefdata(
+        sync.writerPool,
+        validateRefdata(files, await readRefdataFiles(REFDATA_FIXTURES_DIR)),
+      );
+      const roleEvents = (await events(FRANCHISE_ADMIN_ROLE)).slice(before);
+      expect(roleEvents.map((row) => row.event_type)).toEqual(['core.role.access_changed']);
+
+      source.deliver(envelope(roleEvents[0]!));
+      await consumer.pollOnce();
+      await waitFor(async () => !(await permissionsOf()).includes(MANAGE));
+    } finally {
+      // Back to the committed catalog for the other tests.
+      await applyRefdata(sync.writerPool, await loadRefdata({ fixtures: { nodeEnv: 'test' } }));
+      await sync.close();
+    }
+  });
+
   it('emits one role event per changed role and statement, also from a migration session (R2-N3, R2-DN3)', async () => {
     const board = '019b2a00-0000-7000-8000-00000000010d';
     const privacy = '019b2a00-0000-7000-8000-00000000010e';
@@ -361,8 +417,13 @@ describe('OpenFGA sync from outbox events (D13, D16, TOP-5)', () => {
       await owner.query(`UPDATE core.roles SET status = 'active' WHERE id = ANY ($1::uuid[])`, [
         [board, privacy],
       ]);
-      // A change that does not affect access emits nothing.
-      await owner.query(`UPDATE core.roles SET name = name WHERE id = $1`, [board]);
+      // A change that does not affect access emits nothing. (A no-op update
+      // is refused by the reference-row guard, so the name really changes.)
+      await owner.query(`UPDATE core.roles SET name = name || ' (example)' WHERE id = $1`, [board]);
+      await owner.query(
+        `UPDATE core.roles SET name = pg_catalog.replace(name, ' (example)', '') WHERE id = $1`,
+        [board],
+      );
     } finally {
       await owner.end();
     }

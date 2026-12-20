@@ -13,15 +13,24 @@ import {
 } from './postgres-container.js';
 import { MANAGED_SCHEMAS } from '../schemas.js';
 import { startValkey } from '../../jobs/testing/valkey-container.js';
-import { FIXTURE_DATABASES, SCRATCH_DATABASES, type DatabaseTestInfo } from './test-database.js';
+import { loadRefdata } from '../../refdata/refdata-files.js';
+import { applyRefdata } from '../../refdata/refdata-sync.js';
+import {
+  FIXTURE_DATABASES,
+  PRE_REFDATA_DATABASES,
+  SCRATCH_DATABASES,
+  type DatabaseTestInfo,
+} from './test-database.js';
 
 // Vitest global setup for the integration tests (vitest.integration.config.ts).
 // Starts one PostgreSQL container, applies every migration to the fresh `ivu`
 // database as app_migrator (D20: "migrations run up on a fresh database"),
 // gives the login roles throwaway passwords, takes the schema dump for the
-// snapshot test, and creates scratch databases (copies of the migrated
-// database, plus one empty) for tests that need their own fixtures. It also
-// starts one Valkey container for the BullMQ tests.
+// snapshot test, applies the committed reference data as app_refdata_sync
+// (Milestone 1 task 1: deploys run refdata:apply after db:migrate), and
+// creates scratch databases (copies of the migrated database, plus one
+// empty) for tests that need their own fixtures. It also starts one Valkey
+// container for the BullMQ tests.
 
 /** Normalizes `pg_dump --schema-only` output so it is stable between runs. */
 export function normalizeSchemaDump(dump: string): string {
@@ -96,6 +105,31 @@ export default async function setup(project: TestProject): Promise<() => Promise
     await client.end();
   }
 
+  // Copies taken before the reference data, for the first-apply tests; the
+  // source database must have no other connections.
+  for (const name of PRE_REFDATA_DATABASES) {
+    await psqlAsSuperuser(
+      postgres.container,
+      'postgres',
+      `CREATE DATABASE ${name} TEMPLATE ${APP_DATABASE} OWNER app_migrator`,
+    );
+  }
+  // The committed reference data, as a deploy applies it after migrations,
+  // with the fake test rows of refdata/fixtures/ (test only, fix round 1 D2).
+  const refdataPool = new pg.Pool({
+    host: postgres.host,
+    port: postgres.port,
+    database: APP_DATABASE,
+    user: 'app_refdata_sync',
+    password: loginPassword,
+    max: 2,
+  });
+  try {
+    await applyRefdata(refdataPool, await loadRefdata({ fixtures: { nodeEnv: 'test' } }));
+  } finally {
+    await refdataPool.end();
+  }
+
   // Superuser-only fixtures for the built-in role membership check: names
   // outside app_* / fn_*, so only the test that asks for them sees them.
   await psqlAsSuperuser(
@@ -133,6 +167,7 @@ export default async function setup(project: TestProject): Promise<() => Promise
   // Copies need the source database without other connections: done here,
   // before any test file connects to it.
   for (const name of SCRATCH_DATABASES) {
+    if (PRE_REFDATA_DATABASES.includes(name)) continue;
     const template = name === 'scratch_empty' ? 'template0' : APP_DATABASE;
     await psqlAsSuperuser(
       postgres.container,

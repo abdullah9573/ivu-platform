@@ -1,0 +1,20 @@
+APPLICANT PRIVACY NOTICE - PLACEHOLDER, NOT LEGAL TEXT
+
+This text is a placeholder for development, test and staging databases only.
+It is not a privacy notice, it has not been reviewed by a lawyer or a privacy
+officer, and it must never be shown to a real applicant. The real notice text
+is written and approved before go-live (owner decision 2026-12-20).
+
+What a real notice will explain (outline only):
+
+1. Who we are: Imperial Virtual University (HQ) and the franchise that handles
+   the application.
+2. What we collect: the details in the application form and its documents.
+3. Why: to process the application for admission (contract), and, only with
+   consent, to send news about programs and events (marketing).
+4. Who sees it: HQ admissions staff and the handling franchise's staff.
+5. How long we keep it, and the applicant's rights (access, correction,
+   erasure, objection), and how to contact the privacy officer.
+
+Fixture file id 019b2a03-0000-7000-8000-000000000103, used by the fixture
+notice version applicant_privacy v1 in apps/api/refdata/fixtures/privacy.json.

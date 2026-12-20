@@ -1,0 +1,15 @@
+{
+  "approvals": [
+    {
+      "id": "fixture-pilot-test-data",
+      "summary": "Fake test data for development and test databases only; never applied in production (Milestone 1 task 1, fix round 1 D2).",
+      "preparedBy": "lead_agent",
+      "approver": "test_fixture",
+      "pullRequest": 31,
+      "dataSha256": "dab98e71833847bcb22483a536e219200833a3b4396126438cf0b7114adc72ab"
+    }
+  ],
+  "permissions": [],
+  "roles": [],
+  "conflicts": []
+}

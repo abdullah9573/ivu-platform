@@ -62,11 +62,13 @@ describe('tenant hierarchy (D13, FMS-01)', () => {
     const sync = await connect('app_refdata_sync', DB);
     try {
       await sync.query(`
-        INSERT INTO ref.currencies (code, name, minor_unit_exponent) VALUES ('XTS', 'Test currency', 2);
+        INSERT INTO ref.currencies (code, name, minor_unit_exponent) VALUES ('XTS', 'Test currency', 2)
+          ON CONFLICT DO NOTHING;
         INSERT INTO ref.countries (code, name, default_currency, default_timezone) VALUES
           ('XA', 'Example Country A', 'XTS', 'UTC'),
           ('XB', 'Example Country B', 'XTS', 'UTC'),
-          ('XC', 'Example Country C', 'XTS', 'UTC');`);
+          ('XC', 'Example Country C', 'XTS', 'UTC')
+          ON CONFLICT DO NOTHING;`);
     } finally {
       await sync.end();
     }

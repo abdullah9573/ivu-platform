@@ -1,3 +1,4 @@
+import { assertFixturesAllowed, RefdataFixturesRefusedError } from '../refdata/refdata-files.js';
 import {
   apiDatabaseSettings,
   ConfigError,
@@ -6,6 +7,7 @@ import {
   parseConfig,
   parseIdentityJobConfig,
   parseMigratorConfig,
+  parseRefdataSyncConfig,
   parseWorkerConfig,
   removeIdentityJobSecret,
   apiAuthzSettings,
@@ -15,6 +17,7 @@ import {
   removeWorkerForeignKeys,
   apiCacheSettings,
   removeMigratorSecret,
+  removeRefdataSyncSecret,
   apiHqDatabaseSettings,
   workerIdentityJobConfig,
   isLoopbackHost,
@@ -382,6 +385,84 @@ describe('removeMigratorSecret (D17, review S6)', () => {
   });
 });
 
+describe('parseRefdataSyncConfig (D2, Milestone 1 task 1)', () => {
+  const url = 'postgresql://app_refdata_sync:test-only-not-a-secret@127.0.0.1:5432/ivu';
+
+  it('reads the reference-data sync connection URL', () => {
+    expect(
+      parseRefdataSyncConfig({ NODE_ENV: 'production', REFDATA_SYNC_DATABASE_URL: url })
+        .REFDATA_SYNC_DATABASE_URL,
+    ).toBe(url);
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['not a postgres URL', 'https://example.com/ivu'],
+    ['another login role', url.replace('app_refdata_sync', 'app_api')],
+    ['the migrator', url.replace('app_refdata_sync', 'app_migrator')],
+  ])('stops when the URL is %s, without printing it', (_label, value) => {
+    const error = captureError(() =>
+      parseRefdataSyncConfig({ NODE_ENV: 'test', REFDATA_SYNC_DATABASE_URL: value }),
+    );
+
+    expect(error.variables).toEqual(['REFDATA_SYNC_DATABASE_URL']);
+    expect(error.message).not.toContain('test-only-not-a-secret');
+  });
+
+  it('keeps the sync credentials out of the API configuration', () => {
+    expect(Object.keys(configSchema.shape)).not.toContain('REFDATA_SYNC_DATABASE_URL');
+  });
+
+  it('allows the fake fixture rows only when the config says development or test (fix round 1, D2)', () => {
+    const allowed = (nodeEnv: string) => {
+      const config = parseRefdataSyncConfig({ NODE_ENV: nodeEnv, REFDATA_SYNC_DATABASE_URL: url });
+      try {
+        assertFixturesAllowed(config.NODE_ENV);
+        return true;
+      } catch (error) {
+        if (error instanceof RefdataFixturesRefusedError) return false;
+        throw error;
+      }
+    };
+
+    expect(allowed('development')).toBe(true);
+    expect(allowed('test')).toBe(true);
+    expect(allowed('production')).toBe(false);
+  });
+
+  it('stops when NODE_ENV is missing', () => {
+    const error = captureError(() => parseRefdataSyncConfig({ REFDATA_SYNC_DATABASE_URL: url }));
+
+    expect(error.variables).toEqual(['NODE_ENV']);
+  });
+});
+
+describe('removeRefdataSyncSecret (D2, Milestone 1 task 1)', () => {
+  const url = 'postgresql://app_refdata_sync:test-only-not-a-secret@127.0.0.1:5432/ivu';
+
+  it('removes the sync URL from the environment with a warning outside production', () => {
+    const env: Record<string, string | undefined> = {
+      NODE_ENV: 'development',
+      REFDATA_SYNC_DATABASE_URL: url,
+    };
+    const warnings: string[] = [];
+
+    removeRefdataSyncSecret(env, (text) => warnings.push(text));
+
+    expect(env).not.toHaveProperty('REFDATA_SYNC_DATABASE_URL');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).not.toContain('test-only-not-a-secret');
+  });
+
+  it('stops startup in production when the sync URL is set, without printing it', () => {
+    const env = { NODE_ENV: 'production', REFDATA_SYNC_DATABASE_URL: url };
+
+    const error = captureError(() => removeRefdataSyncSecret(env, () => undefined));
+
+    expect(error.variables).toEqual(['REFDATA_SYNC_DATABASE_URL']);
+    expect(error.message).not.toContain('test-only-not-a-secret');
+  });
+});
 /** Production email settings: SES and a sender outside the example domains (M1-7). */
 const PRODUCTION_EMAIL = {
   EMAIL_PROVIDER: 'ses',

@@ -686,6 +686,32 @@ export function parseMigratorConfig(
   return Object.freeze(parseWith(migratorConfigSchema, env));
 }
 
+// The reference-data sync (src/platform/refdata/cli.ts, Milestone 1 task 1)
+// has its own setting, like the migrator: it logs in as app_refdata_sync,
+// the only role that writes kind R tables (database design D2), so the API
+// and the worker never hold it. Locally it lives in /.env.refdata-sync
+// (example: /refdata-sync.env.example).
+export const refdataSyncConfigSchema = z.object({
+  // Decides whether the fake test rows of refdata/fixtures/ may be applied:
+  // only in development or test (fix round 1, D2).
+  NODE_ENV: z.enum(['development', 'test', 'production']),
+  REFDATA_SYNC_DATABASE_URL: z
+    .url({ protocol: /^postgres(?:ql)?$/ })
+    .refine((value) => URL.parse(value)?.username === 'app_refdata_sync', {
+      message: 'must log in as app_refdata_sync',
+    }),
+});
+
+/** Validated settings of the reference-data sync command. */
+export type RefdataSyncConfig = Readonly<z.infer<typeof refdataSyncConfigSchema>>;
+
+/** The reference-data sync's settings; the message never holds the URL. */
+export function parseRefdataSyncConfig(
+  env: Readonly<Record<string, string | undefined>>,
+): RefdataSyncConfig {
+  return Object.freeze(parseWith(refdataSyncConfigSchema, env));
+}
+
 function parseWith<Schema extends z.ZodType>(
   schema: Schema,
   env: Readonly<Record<string, string | undefined>>,
@@ -732,6 +758,32 @@ export function removeMigratorSecret(
   delete env[MIGRATOR_VARIABLE];
   warn(
     `Warning: ${MIGRATOR_VARIABLE} was set for the API and has been removed; keep it in /.env.migrator, read only by db:migrate.\n`,
+  );
+}
+
+const REFDATA_SYNC_VARIABLE = 'REFDATA_SYNC_DATABASE_URL';
+
+/**
+ * The reference-data sync credentials (`/.env.refdata-sync`) are for the
+ * sync command only: app_refdata_sync writes kind R tables (D2), which no
+ * runtime process may do. If they reach the API's or the worker's
+ * environment, they are removed with a warning; in production the process
+ * refuses to start instead (Milestone 1 task 1).
+ */
+export function removeRefdataSyncSecret(
+  env: Record<string, string | undefined>,
+  warn: (text: string) => unknown = (text) => writeSync(2, text),
+): void {
+  if (env[REFDATA_SYNC_VARIABLE] === undefined) return;
+  if (env.NODE_ENV === 'production') {
+    throw new ConfigError(
+      [REFDATA_SYNC_VARIABLE],
+      `  - ${REFDATA_SYNC_VARIABLE}: must not be set for the API or the worker in production; only refdata:apply uses it (D2)`,
+    );
+  }
+  delete env[REFDATA_SYNC_VARIABLE];
+  warn(
+    `Warning: ${REFDATA_SYNC_VARIABLE} was set and has been removed; keep it in /.env.refdata-sync, read only by refdata:apply.\n`,
   );
 }
 
@@ -832,6 +884,7 @@ let loaded: AppConfig | undefined;
 export function loadConfig(): AppConfig {
   if (loaded === undefined) {
     removeMigratorSecret(process.env);
+    removeRefdataSyncSecret(process.env);
     removeIdentityJobSecret(process.env);
     removeAuthzForeignKeys(process.env);
     loaded = parseConfig(process.env);

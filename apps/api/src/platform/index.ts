@@ -5,6 +5,7 @@ export {
   parseConfig,
   parseWorkerConfig,
   removeMigratorSecret,
+  removeRefdataSyncSecret,
   removeIdentityJobSecret,
   exitOnConfigError,
   ConfigError,
