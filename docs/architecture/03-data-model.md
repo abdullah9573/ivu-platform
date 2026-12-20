@@ -1809,8 +1809,9 @@ Rules are in 02 D6. The ledger records **posted** money only.
 |---|---|---|---|
 | `services.tickets` | T | `person_id` (loose), `kind` → ticket_kinds, `priority`, `status`, `sla_due_at`, `assigned_to` | Safeguarding details live in `sensitive` |
 | `sensitive.case_notes` | T | `ticket_id` (loose), `subject_person_id` (loose), `author_person_id`, `dek_id`, `body_enc` | Owned by `services`. Policy: `EXISTS` an active `case_access` row for the current person |
-| `sensitive.case_access` | T | `case_ticket_id`, `person_id`, `granted_by`, `valid_from`, `valid_to` | Assignment-based access (CMS-SVC-02, OPS-09) |
+| `sensitive.case_access` | T | `case_ticket_id`, `person_id`, `granted_by`, `valid_from`, `valid_to` | Assignment-based access (CMS-SVC-02, OPS-09). `CHECK (granted_by <> person_id)`; written only by the automatic server assignment or a separate safeguarding lead; every reassignment or extra grant writes an audit event (M1 tasks 45, 55) |
 | `sensitive.accommodations` | S | `student_id`, `kind`, `extra_time_bp`, `dek_id`, `details_enc`, `approved_by`, `valid_from`, `valid_to` | Owned by `sis`. Feeds `attempts.deadline_at` (LMS-EXAM-01, NFR-06) |
+| `sensitive.aid_evidence` | S | `aid_application_id` (loose), `student_id`, `file_id` (loose), `dek_id`, `details_enc`, `classification` | Owned by `finance`. Financial-aid evidence (CMS-FIN-04), its own KMS key for the financial-aid data class (02 D15). Policy: an active `finance.aid_case_assignments` row for the current person; non-sensitive case data stays in `finance.aid_applications` |
 | `sensitive.identity_verifications` | S | `student_id`, `attempt_id` (loose), `method`, `result`, `dek_id`, `evidence_enc`, `consent_event_id` (loose) | Owned by `assessment`. Biometric data separately encrypted (§16, LMS-EXAM-04) |
 
 ### 2.15 `notifications`
@@ -2523,14 +2524,21 @@ General rules are in 02 (D3, D4, D19, D21). These are the queries that run on al
 
 | Requirement | Missing structure | Expected milestone |
 |---|---|---|
-| CMS-FIN-04 financial aid with restricted documents | `finance.aid_applications`, `aid_case_assignments` (RLS by assignment) | Finance module |
-| CMS-FIN-05 staff records, workload, procurement | `core.staff_profiles`, `finance.purchase_requests` (approver ≠ requester) | Finance and staff module |
-| CMS-SVC-01/04, HEF-05/06 referrals, research, ethics | `services.referrals`, `research_projects`, `ethics_approvals` | Student services |
-| HEF-07, HEF-13, HEF-15 placements, exchange, regulatory submissions | `sis.placements`, `sis.exchange_agreements`, `compliance.regulatory_submissions` | Phase 3 |
+| CMS-FIN-04 financial aid with restricted documents | `finance.aid_applications`, `aid_case_assignments` (RLS by assignment; evidence in `sensitive.aid_evidence`, decision log 2026-12-20) | Phase 2 (finance) |
+| CMS-FIN-05 staff records, workload, procurement | `core.staff_profiles`, `finance.purchase_requests` (approver ≠ requester) | Phase 2 (finance) |
+| CMS-SVC-01/04, HEF-05/06 referrals, research, ethics | `services.referrals`, `research_projects`, `ethics_approvals` | Milestone 1 task 55 (counselling referrals, CMS-SVC-02); Phase 2 (adviser referrals, CMS-SVC-01); Phase 5 (research) |
+| HEF-07, HEF-13, HEF-15 placements, exchange, regulatory submissions | `sis.placements`, `sis.exchange_agreements`, `compliance.regulatory_submissions` | HEF-13 Phase 3; HEF-15 Phase 4; HEF-07 Phase 5; each before any program or territory it applies to is activated (SRS §29, M1 Q-30) |
 | LMS-CLASS-03/04 bookmarks, notes, groups, study rooms | `classroom.bookmarks`, `notes`, `groups`, `group_members` | LMS classroom |
 | LMS-LAB-01..04 lab environments and contribution evidence | `lab.environments` (pinned image digest), `lab.sessions`, `assessment.contribution_evidence` | Labs |
-| OPS-10 brand assets and public claims | `franchise.marketing_claims`, `brand_assets` | Franchise portal |
-| OPS-11, HEF-11 surveys and quality reviews | `services.surveys`, `compliance.quality_review_cases` | Quality module |
+| OPS-10 brand assets and public claims | `franchise.marketing_claims`, `brand_assets` | Phase 4 |
+| FMS-10 renewal remediation and exit cases (ExitPlan, SRS §27) | `franchise.remediation_items`, `franchise.exit_cases` | Milestone 1 tasks 50, 51 |
+| TEN-09 offboarding checklist with independent review; offboarding export | `core.tenant_offboardings`, `core.offboarding_checklist_items` (reviewer ≠ preparer); `core.data_exports` gains `recipient_person_id`, `contains_student_personal_data`, `lawful_basis`, `lawful_basis_ref` and `CHECK (NOT contains_student_personal_data OR (lawful_basis IS NOT NULL AND lawful_basis_ref IS NOT NULL))` | Milestone 1 task 52 |
+| REG-06 refund rules per franchise; CMS-FIN-03 refunds | `finance.refund_rule_versions` (refunds already in 03 §2.11) | Milestone 1 task 54 |
+| OPS-09 safeguarding officer and named alternate | `services.safeguarding_assignments` (officer, alternate, valid dates) | Milestone 1 task 45 |
+| CMS-ADM-06, HEF-02 equivalence and transfer credit | `curriculum.equivalence_mappings` (R), `admissions.credit_transfer_requests`, `sis.external_credits` | Milestone 1 task 56 |
+| CMS-AWARD-05 in-app notices | `notifications.in_app_notices` | Milestone 1 task 59 |
+| CMS-SIS-06 enrolment letter issue records with verification reference | `sis.issued_letters` (`verification_ref` stored as a hash) | Milestone 1 task 58 |
+| OPS-11, HEF-11 surveys and quality reviews | `services.surveys`, `compliance.quality_review_cases` | Phase 2 (OPS-11 and HEF-11 quality dashboards, SRS §27); outcome comparisons fill as Phase 3 data arrive |
 
 ---
 

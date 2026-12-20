@@ -459,8 +459,8 @@ LIMIT 500;
 - **Personal data scope for RLS:** `core.person_tenant_links` (a projection of staff memberships, student links and applications) lets franchise staff read the personal data of people they serve. It is written only by `core.apply_person_link()` (D3, protected write paths). Revocation delay is bounded by the outbox SLO (D16).
 
 ### D15. Sensitive data
-- Counselling, safeguarding, accommodations, identity verification and biometric data sit in the `sensitive` schema. Each table belongs to one module and carries its scope columns (`tenant_id`, `subject_person_id` or `student_id`).
-- **Application-level envelope encryption:** each record is encrypted with a data key that is wrapped by a KMS key for that data class (§16). A database dump reveals nothing.
+- Counselling, safeguarding, accommodations, identity verification, biometric data and financial-aid evidence (income and hardship documents, CMS-FIN-04; owner decision 2026-12-20, threat model Q-9) sit in the `sensitive` schema. Each table belongs to one module and carries its scope columns (`tenant_id`, `subject_person_id` or `student_id`).
+- **Application-level envelope encryption:** each record is encrypted with a data key that is wrapped by a KMS key for that data class (§16). Financial-aid evidence is its own data class with its own KMS key, apart from the counselling and safeguarding key. A database dump reveals nothing.
 - **Access:** a separate role, assignment-based RLS (for example `sensitive.case_access` for a designated safeguarding officer, CMS-SVC-02, OPS-09), and every read goes through a `SECURITY DEFINER` function that also writes an audit event.
 
 ### D16. Authorization data
@@ -542,7 +542,7 @@ LIMIT 500;
 - **Writer and reader:** every write, money and grade flow, and read-your-own-write screen uses the writer. Reports, dashboards, catalog and search use the reader. A lag guard sends reads back to the writer if the replica is more than a few seconds behind.
 
 ### D22. Analytics never runs on the main database
-- Reporting is fed by **CDC** into a warehouse (Aurora zero-ETL to Redshift, or logical replication to ClickHouse; chosen in Phase 4). Learning-activity events go straight there.
+- Reporting is fed by **CDC** into a warehouse (Aurora zero-ETL to Redshift, or logical replication to ClickHouse; chosen in Phase 2, with the quality dashboards). Learning-activity events go straight there.
 - CDC applies the column classification tags (D18): personal data is dropped, person IDs become per-purpose pseudonyms (D14).
 - Franchise dashboards read the warehouse, with small-cohort suppression (OPS-11). Franchise-wide academic lists at scale also go there (step 6 note).
 
