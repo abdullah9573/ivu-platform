@@ -6,6 +6,8 @@ import { Avatar, NavItem, Select, TopBar } from '@/design-system';
 import { initialsOf } from '@/features/auth/identity';
 import { useAuth } from '@/features/auth/AuthContext';
 import { membershipsFor, navFor, PORTALS, portalOfPath } from '@/features/auth/portals';
+import { LaterPhaseGate } from '@/features/later-phase/LaterPhaseGate';
+import { laterPhaseOf, showLaterPhaseData } from '@/features/later-phase/laterPhase';
 import { useCourse, useUnreadCount } from '@/lib/useApi';
 
 /** One shell for every portal. The menu comes from the permissions held in the chosen tenant. */
@@ -18,7 +20,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   const tenants = user ? membershipsFor(portal.id, user) : [];
   const nav = navFor(portal.id, tenant?.permissions ?? []);
   const routeParams = useParams();
-  const courseId = pathname.startsWith('/app/courses/') ? (routeParams.id ?? '') : '';
+  // A later-phase page outside mock mode is not rendered, so its course is not fetched either.
+  const coursePage =
+    pathname.startsWith('/app/courses/') && (showLaterPhaseData() || !laterPhaseOf(pathname));
+  const courseId = coursePage ? (routeParams.id ?? '') : '';
   const course = useCourse(courseId);
 
   const current = nav.find((n) => n.href !== portal.base && pathname.startsWith(n.href));
@@ -102,7 +107,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           onSearch={(q) => q && navigate(`${portal.base}/search?q=${encodeURIComponent(q)}`)}
         />
         <main id="main" className="app-page">
-          {children}
+          <LaterPhaseGate pathname={pathname}>{children}</LaterPhaseGate>
         </main>
       </div>
     </div>

@@ -264,7 +264,7 @@ export const mockApi: Api = {
 
   moderationQueue: () => copy(moderation),
   moderationItem: (id) => copy(moderation.find((m) => m.id === id)),
-  /** A decision does not release the grade (SRS EXAM-06, HEF-09). */
+  /** A decision does not release the grade (SRS LMS-EXAM-06, HEF-09). */
   decide: async (id, body, viewer) => {
     await delay(null, 150);
     allow(viewer, 'assessment.moderation.resolve');

@@ -10,7 +10,7 @@ import { QueryState } from '@/lib/QueryState';
 import { useModerationQueue } from '@/lib/useApi';
 import type { ModItem } from '@/mocks/fixtures';
 
-/** The second person releases a decided grade (SRS EXAM-06, HEF-09). */
+/** The second person releases a decided grade (SRS LMS-EXAM-06, HEF-09). */
 export function ReleasePage() {
   const q = useModerationQueue();
   const viewer = useViewer();

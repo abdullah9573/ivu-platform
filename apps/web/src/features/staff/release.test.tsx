@@ -23,7 +23,7 @@ function setup(personId: string) {
 
 describe('grade release', () => {
   beforeEach(() => resetMockStore());
-  it('EXAM-06 HEF-09: lets a second person release a decided grade', async () => {
+  it('LMS-EXAM-06 HEF-09: lets a second person release a decided grade', async () => {
     setup('p-staff');
     await userEvent.click(await screen.findByRole('button', { name: 'Release grade' }));
     const dialog = await screen.findByRole('dialog');

@@ -27,14 +27,14 @@ function setup(personId: string) {
 describe('appeal decision', () => {
   beforeEach(() => resetMockStore());
 
-  it('LMS-EXAM-07: asks for an outcome and a reason before anything can be sent', async () => {
+  it('AI-ASSESS-09: asks for an outcome and a reason before anything can be sent', async () => {
     setup('p-other');
     await userEvent.click(await screen.findByRole('button', { name: 'Review decision' }));
     expect(screen.getByText('Choose an outcome.')).toBeInTheDocument();
     expect(screen.getByText(/at least a sentence/)).toBeInTheDocument();
   });
 
-  it('LMS-EXAM-07: lets a different reviewer decide, after a confirmation', async () => {
+  it('AI-ASSESS-09: lets a different reviewer decide, after a confirmation', async () => {
     setup('p-other');
     await userEvent.click(await screen.findByLabelText(/Uphold the appeal/));
     await userEvent.type(
@@ -43,8 +43,38 @@ describe('appeal decision', () => {
     );
     await userEvent.click(screen.getByRole('button', { name: 'Review decision' }));
     const dialog = await screen.findByRole('dialog');
+    // An upheld appeal changes the grade too, so it passes moderation and release again.
+    expect(within(dialog).getByText(/released grade does not change yet/)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Send decision' }));
     expect(await screen.findByText('Decided: Upheld')).toBeInTheDocument();
+  });
+
+  it('LMS-EXAM-06: says an adjusted result goes through moderation and release again', async () => {
+    setup('p-other');
+    await userEvent.click(await screen.findByLabelText(/Adjust: change the result/));
+    await userEvent.type(
+      screen.getByLabelText(/Reason, shown/),
+      'Part two was marked against the wrong rubric line.',
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Review decision' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/released grade does not change yet/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/told the outcome straight away/)).not.toBeInTheDocument();
+  });
+
+  it('AI-ASSESS-09: tells the student a rejected appeal straight away', async () => {
+    setup('p-other');
+    await userEvent.click(await screen.findByLabelText(/Reject/));
+    await userEvent.type(
+      screen.getByLabelText(/Reason, shown/),
+      'The rubric was applied correctly to every part.',
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Review decision' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/told the outcome straight away/)).toBeInTheDocument();
+    expect(
+      within(dialog).queryByText(/released grade does not change yet/),
+    ).not.toBeInTheDocument();
   });
 
   it('HEF-09: does not let the person who marked the work decide the appeal', async () => {

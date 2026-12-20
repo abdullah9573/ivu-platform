@@ -95,7 +95,7 @@ describe('auth and permission routes', () => {
     expect(safeNext('/staff/release', finance)).toBe('/staff/finance');
   });
 
-  it('ADM-01: sends an applicant back to the application they were on', () => {
+  it('CMS-ADM-02: sends an applicant back to the application they were on', () => {
     const me = signInAs('student', { permissions: ['admissions.application.write_own'] });
     expect(safeNext('/apply/bsc-cs', me)).toBe('/apply/bsc-cs');
     expect(homeFor(me)).toBe('/application-status');

@@ -19,3 +19,4 @@ Run from the repository root.
 - A new list screen is one entry in `src/features/portals/resources.ts`.
 - Money is a decimal string of minor units. Format it with `formatMinor`.
 - A link that comes from data goes through `safeHref`.
+- A page whose feature is not built yet goes in `src/features/later-phase/laterPhase.ts`: outside mock mode it shows an empty state; in mock mode staff and personal pages show the sample-data banner, public pages never do.

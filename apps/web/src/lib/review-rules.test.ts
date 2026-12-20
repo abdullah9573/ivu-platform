@@ -15,7 +15,7 @@ const refund = async (who: Viewer, id: string) =>
 afterEach(resetMockStore);
 
 describe('server rules', () => {
-  it('EXAM-06: lets a second marker decide a held item, but not the person who held it', async () => {
+  it('LMS-EXAM-06: lets a second marker decide a held item, but not the person who held it', async () => {
     const item = modItems.find((m) => !m.decision)!;
     const body: DecisionBody = { kind: 'hold', reason: 'Please mark this again.', scores: {} };
     await mockApi.decide(item.id, body, viewer('p-one'), 'key-1');

@@ -83,6 +83,8 @@ function Attempt({ exam }: { exam: Exam }) {
 
   useEffect(() => {
     if (done || !ready) return;
+    // TODO(M1-37): no personal data in browser storage in plain text. Encrypt this backup with a
+    // non-extractable key kept in memory, and clear it on submit and on sign-out.
     window.localStorage.setItem(KEY, JSON.stringify({ answers, flagged }));
   }, [KEY, answers, flagged, done, ready]);
 

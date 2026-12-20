@@ -122,6 +122,27 @@ sending franchise's comment.
 | Franchise application detail | `GET /v1/franchise-applications/{id}`                     | `heading, facts[], checks or terms[]`            |
 | Ask a question in class      | `POST /v1/live-classes/{id}/questions`                    | sends `text`                                     |
 
+## Pages whose feature is not built yet
+
+`src/features/later-phase/laterPhase.ts` lists them (owner decision 9 of 2026-12-20 and the
+lead's safety conditions):
+
+- Outside mock mode every later-phase page shows an empty state and loads nothing, so no
+  invented record and no live action appears in a real deployment. Static sample content with
+  locked actions for the staff pages comes with Milestone 1 task 37.
+- In mock mode, staff, franchise and headquarters pages (moderation, release, appeals, refunds,
+  settlements, help desk, quality audits) and pages in a person's own space (courses, timetable,
+  grades, requests, AI tutor, exams, live classes) show the banner "Sample data — this feature is
+  coming" over the mock records.
+- Public pages (certificate check) show the empty state in every mode.
+- The later-phase widgets on the student home (courses, next step, grade average, coming up) and
+  the staff home load and show only in mock mode. Pilot dashboards show only figures pilot
+  services produce: the franchise home's royalty tile and the headquarters home's audit-findings
+  tile show only in mock mode; the rest of their summaries are pilot figures.
+- The registry is opt-in: a page whose feature is not built must be listed in it.
+- The safeguarding screens never show sample data and stay permission-gated (task 47).
+- This is a convenience for the screens; the API is the real check.
+
 ## Permission codes used by the web app
 
 Format `<module>.<object>.<action>`, in `src/features/auth/permissions.ts`. The portal a person sees
@@ -145,8 +166,8 @@ comes from the tenant type of the membership (`hq`: staff and headquarters; `mas
 Reading your own record (`sis.record.read_own`) never allows a write: every student write has its
 own code.
 
-An appeal decision does not change the released grade by itself. An adjusted result is a grade
-revision: it goes through moderation and authorised release again, and revisions are append-only.
+An appeal decision does not change the released grade by itself. An upheld or adjusted result is
+a grade revision: it goes through moderation and authorised release again, and revisions are append-only.
 
 ## Open points for the API
 

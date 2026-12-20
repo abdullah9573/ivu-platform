@@ -7,6 +7,7 @@ import { ResourcePage } from './ResourcePage';
 import { TerritoriesPage } from './TerritoriesPage';
 import { useAuth } from '@/features/auth/AuthContext';
 import { homeFor } from '@/features/auth/portals';
+import { showLaterPhaseData } from '@/features/later-phase/laterPhase';
 import { QueryState } from '@/lib/QueryState';
 import { formatDate, formatMinor } from '@/lib/format';
 import {
@@ -20,10 +21,19 @@ import {
 const useViewerTenantName = () => useAuth().tenantFor('franchise')?.tenantName ?? '';
 
 /** Staff home: what is waiting for people. */
-export function StaffHome() {
+export function StaffHome({ laterPhase = showLaterPhaseData() }: { laterPhase?: boolean }) {
   const { user } = useAuth();
-  const q = useModerationQueue();
-  const summary = useStaffSummary();
+  // Moderation, appeals and the help desk are later-phase: outside mock mode nothing loads (decision 9).
+  const q = useModerationQueue(laterPhase);
+  const summary = useStaffSummary(laterPhase);
+  if (!laterPhase) {
+    return (
+      <>
+        <h1>Good morning, {user?.displayName}</h1>
+        <EmptyState title="This feature is coming" text="There is nothing to show here yet." />
+      </>
+    );
+  }
   return (
     <>
       <h1>Good morning, {user?.displayName}</h1>
@@ -78,7 +88,8 @@ export function StaffHome() {
 }
 
 /** Franchise dashboard: this month for one franchise. */
-export function FranchiseHome() {
+export function FranchiseHome({ laterPhase = showLaterPhaseData() }: { laterPhase?: boolean }) {
+  // A pilot dashboard shows only figures pilot services produce: royalties are later-phase.
   const tenant = useViewerTenantName();
   const q = useFranchiseSummary();
   return (
@@ -102,12 +113,14 @@ export function FranchiseHome() {
                   note={`Up ${s.learnersChange}`}
                   trend="good"
                 />
-                <StatTile
-                  label="Royalty due"
-                  value={formatMinor(s.royaltyDueMinor, s.currency)}
-                  note={`Due ${formatDate(s.royaltyDueAt)}`}
-                  trend="warn"
-                />
+                {laterPhase ? (
+                  <StatTile
+                    label="Royalty due"
+                    value={formatMinor(s.royaltyDueMinor, s.currency)}
+                    note={`Due ${formatDate(s.royaltyDueAt)}`}
+                    trend="warn"
+                  />
+                ) : null}
                 <StatTile
                   label="Contract"
                   value={s.contractStatus}
@@ -127,7 +140,8 @@ export function FranchiseHome() {
 }
 
 /** Headquarters overview of the network. */
-export function HqHome() {
+export function HqHome({ laterPhase = showLaterPhaseData() }: { laterPhase?: boolean }) {
+  // A pilot dashboard shows only figures pilot services produce: quality audits are later-phase.
   const { user } = useAuth();
   const q = useHqSummary();
   return (
@@ -156,12 +170,14 @@ export function HqHome() {
                   note={`${s.countriesInReview} under legal review`}
                   trend="warn"
                 />
-                <StatTile
-                  label="Open audit findings"
-                  value={String(s.openFindings)}
-                  note={`${s.overdueFindings} overdue`}
-                  trend="bad"
-                />
+                {laterPhase ? (
+                  <StatTile
+                    label="Open audit findings"
+                    value={String(s.openFindings)}
+                    note={`${s.overdueFindings} overdue`}
+                    trend="bad"
+                  />
+                ) : null}
               </div>
             </section>
           </>

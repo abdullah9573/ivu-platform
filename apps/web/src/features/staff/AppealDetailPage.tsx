@@ -138,10 +138,12 @@ export function AppealDetailPage() {
                 {outcome}: {reason}
               </p>
               <p className="muted">
-                The student is told the outcome straight away. You cannot change it here afterwards.
-                {outcome === 'Adjusted'
-                  ? ' The released grade does not change yet: the new mark goes through moderation and release again.'
-                  : ''}
+                {/* An upheld or adjusted result changes the grade: a grade revision passes the
+                    release gate again (AGENTS.md section 4; LMS-EXAM-06, HEF-09). */}
+                {outcome && outcome !== 'Rejected'
+                  ? 'The released grade does not change yet. The new mark goes through moderation and authorised release again, and the student is told when it is released.'
+                  : 'The student is told the outcome straight away.'}{' '}
+                You cannot change this decision here afterwards.
               </p>
               {failure ? (
                 <div role="alert">

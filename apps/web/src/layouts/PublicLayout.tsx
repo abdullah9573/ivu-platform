@@ -5,6 +5,7 @@ import { useLocation } from '@/lib/router';
 import { Button, TextSizeControl } from '@/design-system';
 import { useAuth } from '@/features/auth/AuthContext';
 import { homeFor } from '@/features/auth/portals';
+import { LaterPhaseGate } from '@/features/later-phase/LaterPhaseGate';
 
 const LINKS = [
   { to: '/programmes', label: 'Programmes' },
@@ -41,7 +42,7 @@ export function PublicLayout({ children }: { children: ReactNode }) {
         </nav>
       </header>
       <main id="main" className="public-main wide">
-        {children}
+        <LaterPhaseGate pathname={pathname}>{children}</LaterPhaseGate>
       </main>
       <footer className="public-footer">
         <div className="footer-grid">

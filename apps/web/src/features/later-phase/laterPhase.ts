@@ -1,0 +1,78 @@
+import { USE_MOCKS } from '@/lib/mode';
+
+/**
+ * Pages whose feature is not built in the pilot (owner decisions 4, 8 and 9 of 2026-12-20, with
+ * the lead's safety conditions). They stay visible, but they never show invented records next to
+ * real ones and never offer an action that would reach the real API:
+ *
+ * - `sample`: a staff, franchise or headquarters page.
+ * - `personal`: a page in a person's own space, where invented records could be taken for the
+ *   person's real record.
+ * - `public`: a public page. It never shows invented records, not even in mock mode.
+ *
+ * Outside mock mode every later-phase page shows an empty state and loads nothing.
+ * TODO(M1-37): show static sample content with locked actions on `sample` pages outside mock mode.
+ *
+ * This is a convenience for the screens. The API is the real check: it refuses what a caller may
+ * not do, whatever the browser shows.
+ */
+export type LaterPhaseKind = 'sample' | 'personal' | 'public';
+
+/** One later-phase page, matched by path prefix. */
+export interface LaterPhasePage {
+  prefix: string;
+  kind: LaterPhaseKind;
+}
+
+/**
+ * The registry is opt-in: only the pages listed here are gated, and an unlisted page renders as a
+ * pilot page. Every page whose feature is not built must be added here when it is created, and a
+ * later-phase widget on a pilot page must check `showLaterPhaseData()` itself.
+ */
+export const LATER_PHASE_PAGES: readonly LaterPhasePage[] = [
+  // Staff, franchise and headquarters: assessment, refunds, settlements, the help desk and
+  // quality audits come after the pilot.
+  { prefix: '/staff/moderation', kind: 'sample' },
+  { prefix: '/staff/release', kind: 'sample' },
+  { prefix: '/staff/appeals', kind: 'sample' },
+  { prefix: '/staff/finance', kind: 'sample' },
+  { prefix: '/staff/support', kind: 'sample' },
+  { prefix: '/franchise/settlements', kind: 'sample' },
+  { prefix: '/franchise/quality', kind: 'sample' },
+  { prefix: '/hq/settlements', kind: 'sample' },
+  { prefix: '/hq/quality', kind: 'sample' },
+  // The student's own space: learning, grades, requests and the AI tutor.
+  { prefix: '/app/courses', kind: 'personal' },
+  { prefix: '/app/timetable', kind: 'personal' },
+  { prefix: '/app/grades', kind: 'personal' },
+  { prefix: '/app/requests', kind: 'personal' },
+  { prefix: '/app/tutor', kind: 'personal' },
+  { prefix: '/exam', kind: 'personal' },
+  { prefix: '/live', kind: 'personal' },
+  // Public: certificate checks come with credentials.
+  { prefix: '/verify', kind: 'public' },
+];
+
+/**
+ * Pages that never show sample data and stay permission-gated, even under a later-phase prefix:
+ * the privacy and safeguarding screens (Milestone 1 task 47).
+ */
+export const NEVER_SAMPLE: readonly string[] = ['/franchise/quality/safeguarding'];
+
+const under = (pathname: string, prefix: string) =>
+  pathname === prefix || pathname.startsWith(`${prefix}/`);
+
+/** The later-phase entry for a path, or undefined when the rule does not cover it. */
+export function laterPhaseOf(pathname: string): LaterPhasePage | undefined {
+  if (NEVER_SAMPLE.some((p) => under(pathname, p))) return undefined;
+  return LATER_PHASE_PAGES.find((p) => under(pathname, p.prefix));
+}
+
+/**
+ * Whether a later-phase widget on a pilot page (for example the grade average on the student home)
+ * may load and show its data. Only in mock mode, where every record is invented.
+ */
+export const showLaterPhaseData = (mocks: boolean = USE_MOCKS): boolean => mocks;
+
+/** The banner title, word for word as decided. */
+export const SAMPLE_DATA_TITLE = 'Sample data — this feature is coming';

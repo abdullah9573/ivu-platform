@@ -16,9 +16,11 @@ function useTenantQuery<T, S = T>(
 export const useStudentProfile = () =>
   useTenantQuery(['student-profile'], () => api.studentProfile());
 /** The next thing the student should do. */
-export const useUpNext = () => useTenantQuery(['up-next'], () => api.upNext());
+export const useUpNext = (enabled = true) =>
+  useTenantQuery(['up-next'], () => api.upNext(), { enabled });
 /** Courses of this term. */
-export const useCourses = () => useTenantQuery(['courses'], () => api.courses());
+export const useCourses = (enabled = true) =>
+  useTenantQuery(['courses'], () => api.courses(), { enabled });
 /** Released grades. */
 export const useGrades = () => useTenantQuery(['grades'], () => api.grades());
 /** The student's invoices. */
@@ -33,7 +35,8 @@ export const useProgramme = (id: string) =>
 export const useCourse = (id: string) =>
   useTenantQuery(['course', id], () => api.course(id), { enabled: Boolean(id) });
 /** AI-marked work waiting for people. */
-export const useModerationQueue = () => useTenantQuery(['moderation'], () => api.moderationQueue());
+export const useModerationQueue = (enabled = true) =>
+  useTenantQuery(['moderation'], () => api.moderationQueue(), { enabled });
 /** One item of the moderation queue. */
 export const useModerationItem = (id: string) =>
   useTenantQuery(['moderation', id], () => api.moderationItem(id));
@@ -49,7 +52,8 @@ export const useUnreadCount = (enabled: boolean) =>
     select: (list) => list.filter((n) => n.unread).length,
   });
 /** Classes, deadlines and exams. */
-export const useEvents = () => useTenantQuery(['events'], () => api.events());
+export const useEvents = (enabled = true) =>
+  useTenantQuery(['events'], () => api.events(), { enabled });
 /** One appeal with its evidence. */
 export const useAppeal = (id: string) =>
   useTenantQuery(['appeal', id], () => api.appeal(id), { enabled: Boolean(id) });
@@ -67,7 +71,8 @@ export const useOptions = (source: string | undefined) =>
     enabled: Boolean(source),
   });
 /** Numbers for the staff home. */
-export const useStaffSummary = () => useTenantQuery(['staff-summary'], () => api.staffSummary());
+export const useStaffSummary = (enabled = true) =>
+  useTenantQuery(['staff-summary'], () => api.staffSummary(), { enabled });
 /** Numbers for the franchise dashboard. */
 export const useFranchiseSummary = () =>
   useTenantQuery(['franchise-summary'], () => api.franchiseSummary());

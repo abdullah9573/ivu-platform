@@ -16,6 +16,7 @@ import {
   TextField,
 } from '@/design-system';
 import { AppealDialog } from './AppealDialog';
+import { showLaterPhaseData } from '@/features/later-phase/laterPhase';
 import { formatDate, formatDateTime, formatMinor } from '@/lib/format';
 import { safeHref } from '@/lib/safeHref';
 import { QueryState } from '@/lib/QueryState';
@@ -32,71 +33,79 @@ const TONE = { paid: 'success', 'due-soon': 'warning', overdue: 'danger' } as co
 const LABEL = { paid: 'Paid', 'due-soon': 'Due soon', overdue: 'Overdue' } as const;
 
 /** Student home: the next thing to do, then courses and dates. */
-export function StudentHome() {
+export function StudentHome({ laterPhase = showLaterPhaseData() }: { laterPhase?: boolean }) {
+  // Learning, grades and the timetable are later-phase: outside mock mode their widgets neither
+  // load nor show, so no invented record sits next to the student's real invoices (decision 9).
   const me = useStudentProfile();
-  const next = useUpNext();
-  const courses = useCourses();
+  const next = useUpNext(laterPhase);
+  const courses = useCourses(laterPhase);
   const invoices = useInvoices();
-  const events = useEvents();
+  const events = useEvents(laterPhase);
   return (
     <>
       <QueryState q={me}>{(m) => <h1>Good morning, {m.name.split(' ')[0]}</h1>}</QueryState>
       <div className="split">
         <div className="app-group" style={{ gap: 'var(--space-8)' }}>
-          <QueryState q={next}>
-            {(n) => (
-              <NextStepCard
-                title={n.title}
-                meta={n.meta}
-                actionLabel={n.actionLabel}
-                href={safeHref(n.href)}
-              />
-            )}
-          </QueryState>
-          <section className="app-group">
-            <h2>My courses</h2>
-            <QueryState q={courses}>
-              {(list) =>
-                list.map((c) => (
-                  <div key={c.id} className="app-group" style={{ gap: 'var(--space-2)' }}>
-                    <a href={`/app/courses/${c.id}`}>
-                      <strong>
-                        {c.code} {c.title}
-                      </strong>
-                    </a>
-                    <ProgressBar
-                      label={c.professor}
-                      value={c.progress}
-                      tone={c.progress > 75 ? 'good' : 'default'}
-                    />
-                  </div>
-                ))
-              }
-            </QueryState>
-          </section>
-          <section className="app-group">
-            <h2>Ask your AI tutor</h2>
-            <p>Stuck on something? Get an answer from your course material, with sources.</p>
-            <div>
-              <Button variant="ai" href="/app/tutor">
-                Ask the tutor
-              </Button>
-            </div>
-          </section>
+          {laterPhase ? (
+            <>
+              <QueryState q={next}>
+                {(n) => (
+                  <NextStepCard
+                    title={n.title}
+                    meta={n.meta}
+                    actionLabel={n.actionLabel}
+                    href={safeHref(n.href)}
+                  />
+                )}
+              </QueryState>
+              <section className="app-group">
+                <h2>My courses</h2>
+                <QueryState q={courses}>
+                  {(list) =>
+                    list.map((c) => (
+                      <div key={c.id} className="app-group" style={{ gap: 'var(--space-2)' }}>
+                        <a href={`/app/courses/${c.id}`}>
+                          <strong>
+                            {c.code} {c.title}
+                          </strong>
+                        </a>
+                        <ProgressBar
+                          label={c.professor}
+                          value={c.progress}
+                          tone={c.progress > 75 ? 'good' : 'default'}
+                        />
+                      </div>
+                    ))
+                  }
+                </QueryState>
+              </section>
+              <section className="app-group">
+                <h2>Ask your AI tutor</h2>
+                <p>Stuck on something? Get an answer from your course material, with sources.</p>
+                <div>
+                  <Button variant="ai" href="/app/tutor">
+                    Ask the tutor
+                  </Button>
+                </div>
+              </section>
+            </>
+          ) : null}
         </div>
         <aside className="split-aside" aria-label="This week">
           <section className="app-group">
             <h2>This week</h2>
-            <QueryState q={me}>
-              {(m) => (
-                <StatTile
-                  label="Cumulative GPA"
-                  value={(m.cgpaX100 / 100).toFixed(2)}
-                  note={`${m.cgpaChangeX100 >= 0 ? 'Up' : 'Down'} ${(Math.abs(m.cgpaChangeX100) / 100).toFixed(2)} this term`}
-                  trend={m.cgpaChangeX100 >= 0 ? 'good' : 'warn'}
-                />
-              )}
-            </QueryState>
+            {laterPhase ? (
+              <QueryState q={me}>
+                {(m) => (
+                  <StatTile
+                    label="Cumulative GPA"
+                    value={(m.cgpaX100 / 100).toFixed(2)}
+                    note={`${m.cgpaChangeX100 >= 0 ? 'Up' : 'Down'} ${(Math.abs(m.cgpaChangeX100) / 100).toFixed(2)} this term`}
+                    trend={m.cgpaChangeX100 >= 0 ? 'good' : 'warn'}
+                  />
+                )}
+              </QueryState>
+            ) : null}
             <QueryState q={invoices}>
               {(inv) => {
                 const due = inv.find((i) => i.status !== 'paid');
@@ -113,23 +122,25 @@ export function StudentHome() {
               }}
             </QueryState>
           </section>
-          <section className="app-group">
-            <h2>Coming up</h2>
-            <QueryState q={events}>
-              {(list) => (
-                <ul className="schedule">
-                  {list.slice(0, 4).map((e) => (
-                    <li key={e.id}>
-                      <time dateTime={e.at}>{formatDateTime(e.at)}</time>
-                      <span>
-                        <a href={safeHref(e.href)}>{e.title}</a>
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </QueryState>
-          </section>
+          {laterPhase ? (
+            <section className="app-group">
+              <h2>Coming up</h2>
+              <QueryState q={events}>
+                {(list) => (
+                  <ul className="schedule">
+                    {list.slice(0, 4).map((e) => (
+                      <li key={e.id}>
+                        <time dateTime={e.at}>{formatDateTime(e.at)}</time>
+                        <span>
+                          <a href={safeHref(e.href)}>{e.title}</a>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </QueryState>
+            </section>
+          ) : null}
         </aside>
       </div>
     </>
