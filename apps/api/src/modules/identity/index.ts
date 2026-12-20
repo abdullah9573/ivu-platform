@@ -2,8 +2,10 @@
 // role grants in the `core` schema; Milestone 0 task 12). Other code
 // imports it only through this file (ADR-009). Task 14 adds its first HTTP
 // routes (GET /v1/me, the Keycloak back-channel logout) and the offboarding
-// request that feeds the worker's offboarding job.
+// request that feeds the worker's offboarding job; Milestone 1 task 3 the
+// staff administration routes under /v1/tenants/{tenantId}.
 export { IdentityModule } from './identity.module.js';
+export type { IdentityModuleOptions } from './identity.module.js';
 export { describeMe } from './me/application/me.js';
 export {
   OffboardingRequestError,

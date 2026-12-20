@@ -267,6 +267,15 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
         'email_verified_at',
         'hmac_key_version',
       ]),
+      // Staff provisioning (Milestone 1 task 3, migration 20261220000300)
+      // reads only the ciphertext of the name and email it sends to Keycloak.
+      [IDENTITY_OWNER]: columns('SELECT', [
+        'person_id',
+        'dek_id',
+        'given_name_enc',
+        'family_name_enc',
+        'email_enc',
+      ]),
     },
   },
   {
@@ -277,7 +286,9 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
       app_api: ['SELECT'],
       app_api_hq: ['SELECT'],
       [MEMBERSHIPS_OWNER]: ['INSERT'],
-      [IDENTITY_OWNER]: ['SELECT'],
+      // INSERT: the provisioned account of administrator-created staff
+      // (Milestone 1 task 3, migration 20261220000300).
+      [IDENTITY_OWNER]: ['SELECT', 'INSERT'],
     },
     columnGrants: {
       [IDENTITY_OWNER]: columns('UPDATE', [
@@ -755,6 +766,19 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.record_offboarding_finished(uuid, boolean)': ['app_worker'],
   // A trigger function: the offboarding write guard.
   'core.offboarding_write_guard()': [],
+  // Staff provisioning and the sign-out job (Milestone 1 task 3, migration
+  // 20261220000300): the worker's identity jobs only.
+  'core.staff_provisioning_target(uuid, uuid, text)': ['app_worker'],
+  'core.record_provisioned_account(uuid, uuid, text, text)': ['app_worker'],
+  'core.record_staff_provisioning_refused(uuid, uuid, text)': ['app_worker'],
+  'core.account_session_target(uuid)': ['app_worker'],
+  // The sign-in guard's session-start revocation check (task 3 review B1)
+  // and the setup-link request (task 3 review D4).
+  'core.is_session_revoked_at(text, text, text, timestamp with time zone, timestamp with time zone)':
+    ['app_api', 'app_api_hq'],
+  'core.request_staff_setup_link(uuid, uuid)': ['app_api', 'app_api_hq'],
+  // A trigger function: the token cut-off never moves backwards (task 3 review R2-N1).
+  'core.keep_token_cutoff()': [],
 };
 
 /**

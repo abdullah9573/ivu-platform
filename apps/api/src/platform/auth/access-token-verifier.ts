@@ -134,6 +134,12 @@ export class AccessTokenVerifier {
     if (kind === 'person' && (typeof sid !== 'string' || sid.length === 0)) {
       throw new InvalidTokenError('claims');
     }
+    // The sign-in time decides the token cut-off and step-up (task 3 review
+    // R2-S1): a person token without it is refused; the database check still
+    // falls back to the issue time as a second wall.
+    if (kind === 'person' && typeof authTime !== 'number') {
+      throw new InvalidTokenError('claims');
+    }
     if (sid !== undefined && typeof sid !== 'string') throw new InvalidTokenError('claims');
     if (authTime !== undefined && typeof authTime !== 'number') {
       throw new InvalidTokenError('claims');

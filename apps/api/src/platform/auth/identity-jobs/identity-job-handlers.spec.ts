@@ -44,6 +44,18 @@ function runners(
       run: () => (ran.push('offboarding'), Promise.resolve({ sessionsEnded: 1 })),
       statusOf: () => Promise.resolve('pending' as const),
     },
+    staffProvisioning: {
+      run: () => (
+        ran.push('provisioning'),
+        Promise.resolve({ outcome: 'provisioned', subject: PERSON, setupLinkSent: true })
+      ),
+    },
+    signOut: {
+      run: () => (
+        ran.push('sign-out'),
+        Promise.resolve({ outcome: 'ended', sessionsEnded: 1, sessionsKept: 0 })
+      ),
+    },
     lock: {
       run: <T>(personId: string, work: () => Promise<T>) => (locked.push(personId), work()),
     },
@@ -72,6 +84,11 @@ describe('identity job handlers (task 14, R2-S3, R2-N3)', () => {
       [['core.role_grant.approved'], IDENTITY_JOBS.mfaEnrolment],
       [['core.role_grant.revoked'], IDENTITY_JOBS.loginPolicySync],
       [['core.offboarding.requested'], IDENTITY_JOBS.offboarding],
+      [
+        ['core.membership.created', 'core.staff.setup_link_requested'],
+        IDENTITY_JOBS.staffProvisioning,
+      ],
+      [['core.account.tokens_revoked'], IDENTITY_JOBS.signOut],
     ]);
     expect(subscriptions.every((subscription) => subscription.queue === queue)).toBe(true);
     expect(new Set(subscriptions.map((subscription) => subscription.consumer))).toEqual(
@@ -90,8 +107,74 @@ describe('identity job handlers (task 14, R2-S3, R2-N3)', () => {
       JOB,
     );
 
-    expect(given.locked).toEqual([PERSON, PERSON, PERSON]);
-    expect(given.ran).toEqual(['mfa', 'sync', 'offboarding']);
+    await handler(IDENTITY_JOBS.staffProvisioning, given).afterCommit(
+      { tenantId: TENANT, membershipId: GRANT, personId: PERSON },
+      JOB,
+    );
+    await handler(IDENTITY_JOBS.signOut, given).afterCommit(
+      { tenantId: TENANT, accountId: GRANT, personId: PERSON },
+      JOB,
+    );
+
+    expect(given.locked).toEqual([PERSON, PERSON, PERSON, PERSON, PERSON]);
+    expect(given.ran).toEqual(['mfa', 'sync', 'offboarding', 'provisioning', 'sign-out']);
+  });
+
+  it('alerts a provisioning refused because the identity provider has the email (task 3, Q3)', async () => {
+    const given = runners({
+      staffProvisioning: {
+        run: () => Promise.resolve({ outcome: 'refused', reason: 'email_in_use' }),
+      },
+    });
+
+    await handler(IDENTITY_JOBS.staffProvisioning, given).afterCommit(
+      { tenantId: TENANT, membershipId: GRANT, personId: PERSON },
+      JOB,
+    );
+
+    expect(given.alerts).toEqual([
+      expect.objectContaining({ code: 'identity-staff-provisioning-refused', subject: GRANT }),
+    ]);
+    expect(JSON.stringify(given.alerts)).not.toContain('@');
+  });
+
+  it('alerts a sign-out that may have left old sessions (task 3 review R3-2)', async () => {
+    const given = runners({
+      signOut: { run: () => Promise.resolve({ outcome: 'incomplete', sessionsEnded: 10 }) },
+    });
+
+    await handler(IDENTITY_JOBS.signOut, given).afterCommit(
+      { tenantId: TENANT, accountId: GRANT, personId: PERSON },
+      JOB,
+    );
+
+    expect(given.alerts).toEqual([
+      expect.objectContaining({ code: 'identity-sign-out-incomplete', subject: GRANT }),
+    ]);
+  });
+
+  it('alerts a sign-out that ended nothing instead of passing silently (task 3 review B1)', async () => {
+    const given = runners({
+      signOut: { run: () => Promise.resolve({ outcome: 'skipped', reason: 'no_cutoff' }) },
+    });
+
+    await handler(IDENTITY_JOBS.signOut, given).afterCommit(
+      { tenantId: TENANT, accountId: GRANT, personId: PERSON },
+      JOB,
+    );
+
+    expect(given.alerts).toEqual([
+      expect.objectContaining({ code: 'identity-sign-out-skipped', subject: GRANT }),
+    ]);
+  });
+
+  it('names the exhausted provisioning and sign-out jobs with their own alerts (task 3)', () => {
+    expect(IDENTITY_JOB_EXHAUSTED_ALERTS[IDENTITY_JOBS.staffProvisioning]).toBe(
+      'identity-staff-provisioning-failed',
+    );
+    expect(IDENTITY_JOB_EXHAUSTED_ALERTS[IDENTITY_JOBS.signOut]).toBe(
+      'identity-sign-out-incomplete',
+    );
   });
 
   it('stops an offboarding the database refused, with an alert, instead of retrying', async () => {

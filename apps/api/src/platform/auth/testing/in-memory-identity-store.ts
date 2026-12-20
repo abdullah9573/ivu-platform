@@ -43,7 +43,9 @@ export class InMemoryIdentityStore implements IdentityStore {
     const cutOff = this.revokedBefore.get(key(ref.issuer, ref.subject));
     return Promise.resolve(
       this.revokedSessions.has(key(ref.issuer, ref.sessionId)) ||
-        (cutOff !== undefined && ref.issuedAt.getTime() < cutOff.getTime()),
+        // Like core.is_session_revoked_at(): the last sign-in counts (review B1).
+        (cutOff !== undefined &&
+          (ref.authenticatedAt ?? ref.issuedAt).getTime() < cutOff.getTime()),
     );
   }
 

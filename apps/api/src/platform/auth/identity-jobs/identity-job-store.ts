@@ -43,6 +43,35 @@ export interface OffboardingRequestRow {
   readonly status: 'pending' | 'consumed';
 }
 
+/** What the staff provisioning job reads about one membership (Milestone 1 task 3). */
+export interface StaffProvisioningTarget {
+  readonly personId: string;
+  /** A live membership of origin `new_person`: the only kind that is provisioned. */
+  readonly eligible: boolean;
+  /** The person's account subject at the configured issuer, if recorded. */
+  readonly accountSubject: string | undefined;
+  /** The person has an account that is not this one (never provisioned again). */
+  readonly hasOtherAccount: boolean;
+  /** Ciphertext of the name and email, only while eligible and without any account. */
+  readonly sealed:
+    | {
+        readonly dekId: string;
+        readonly givenName: Buffer | null;
+        readonly familyName: Buffer | null;
+        readonly email: Buffer | null;
+      }
+    | undefined;
+}
+
+/** What the sign-out job reads about one account (Milestone 1 task 3). */
+export interface AccountSessionTarget {
+  readonly personId: string;
+  readonly issuer: string;
+  readonly subject: string;
+  /** The account's current token cut-off, if any (core.accounts.tokens_revoked_before). */
+  readonly tokensRevokedBefore: Date | undefined;
+}
+
 /** Thrown when the database returns a level or state the code does not know (fail closed). */
 export class IdentityJobStoreError extends Error {
   override readonly name = 'IdentityJobStoreError';
@@ -176,6 +205,110 @@ export class IdentityJobStore {
     await withTransactionContext(this.db, NO_CONTEXT, (tx) =>
       tx.execute(sql`SELECT core.record_offboarding_finished(${requestId}::uuid, ${succeeded})`),
     );
+  }
+
+  /**
+   * The provisioning facts of one membership (core.staff_provisioning_target,
+   * task 3), or undefined for an unknown membership.
+   */
+  async staffProvisioningTarget(
+    tenantId: string,
+    membershipId: string,
+    issuer: string,
+  ): Promise<StaffProvisioningTarget | undefined> {
+    const row = await withTransactionContext(this.db, NO_CONTEXT, async (tx) => {
+      const result = await tx.execute<{
+        person_id_out: string;
+        eligible_out: boolean;
+        account_subject_out: string | null;
+        has_other_account_out: boolean;
+        dek_id_out: string | null;
+        given_name_enc_out: Buffer | null;
+        family_name_enc_out: Buffer | null;
+        email_enc_out: Buffer | null;
+      }>(
+        sql`SELECT person_id_out::text, eligible_out, account_subject_out, has_other_account_out,
+                   dek_id_out::text, given_name_enc_out, family_name_enc_out, email_enc_out
+              FROM core.staff_provisioning_target(${tenantId}::uuid, ${membershipId}::uuid,
+                                                  ${issuer})`,
+      );
+      return result.rows[0];
+    });
+    if (row === undefined) return undefined;
+    return {
+      personId: row.person_id_out,
+      eligible: row.eligible_out,
+      accountSubject: row.account_subject_out ?? undefined,
+      hasOtherAccount: row.has_other_account_out,
+      sealed:
+        row.dek_id_out === null
+          ? undefined
+          : {
+              dekId: row.dek_id_out,
+              givenName: row.given_name_enc_out,
+              familyName: row.family_name_enc_out,
+              email: row.email_enc_out,
+            },
+    };
+  }
+
+  /** Records the created Keycloak user as the person's account (core.record_provisioned_account). */
+  async recordProvisionedAccount(
+    tenantId: string,
+    membershipId: string,
+    issuer: string,
+    subject: string,
+  ): Promise<string> {
+    return withTransactionContext(this.db, NO_CONTEXT, async (tx) => {
+      const result = await tx.execute<{ id: string }>(
+        sql`SELECT core.record_provisioned_account(${tenantId}::uuid, ${membershipId}::uuid,
+                                                   ${issuer}, ${subject})::text AS id`,
+      );
+      const id = result.rows[0]?.id;
+      if (id === undefined) throw new IdentityJobStoreError('provisioned account missing');
+      return id;
+    });
+  }
+
+  /** The audit evidence of a refused provisioning (core.record_staff_provisioning_refused). */
+  async recordStaffProvisioningRefused(
+    tenantId: string,
+    membershipId: string,
+    reasonCode: string,
+  ): Promise<void> {
+    await withTransactionContext(this.db, NO_CONTEXT, (tx) =>
+      tx.execute(
+        sql`SELECT core.record_staff_provisioning_refused(${tenantId}::uuid, ${membershipId}::uuid,
+                                                          ${reasonCode})`,
+      ),
+    );
+  }
+
+  /** An account's identity and current token cut-off (core.account_session_target). */
+  async accountSessionTarget(accountId: string): Promise<AccountSessionTarget | undefined> {
+    const row = await withTransactionContext(this.db, NO_CONTEXT, async (tx) => {
+      const result = await tx.execute<{
+        person_id_out: string;
+        idp_issuer_out: string;
+        idp_subject_out: string;
+        revoked_before_ms: number | null;
+      }>(
+        sql`SELECT person_id_out::text, idp_issuer_out, idp_subject_out,
+                   (extract(epoch FROM tokens_revoked_before_out) * 1000)::float8
+                     AS revoked_before_ms
+              FROM core.account_session_target(${accountId}::uuid)`,
+      );
+      return result.rows[0];
+    });
+    return row === undefined
+      ? undefined
+      : {
+          personId: row.person_id_out,
+          issuer: row.idp_issuer_out,
+          subject: row.idp_subject_out,
+          tokensRevokedBefore:
+            row.revoked_before_ms === null ? undefined : new Date(row.revoked_before_ms),
+        };
   }
 
   /**

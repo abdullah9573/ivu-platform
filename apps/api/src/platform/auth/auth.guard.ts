@@ -157,7 +157,14 @@ export class AuthGuard implements CanActivate {
     if (account === undefined) return this.deny(reply, 'unknown_account');
     if (account.status !== 'active') return this.deny(reply, 'account_not_active');
     const sessionId = token.sessionId ?? '';
-    if (await this.identities.isSessionRevoked({ ...ref, sessionId, issuedAt: token.issuedAt })) {
+    if (
+      await this.identities.isSessionRevoked({
+        ...ref,
+        sessionId,
+        issuedAt: token.issuedAt,
+        authenticatedAt: token.authenticatedAt,
+      })
+    ) {
       return this.deny(reply, 'session_revoked');
     }
 

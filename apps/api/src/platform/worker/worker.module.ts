@@ -20,6 +20,7 @@ import {
 import { IdentityJobLock, IdentityJobStore } from '../auth/identity-jobs/identity-job-store.js';
 import { LoginPolicySyncJob, MfaEnrolmentJob } from '../auth/identity-jobs/mfa-enrolment-job.js';
 import { OffboardingJob } from '../auth/identity-jobs/offboarding-job.js';
+import { SignOutJob, StaffProvisioningJob } from '../auth/identity-jobs/staff-provisioning-job.js';
 import { KeycloakIdentityAdmin } from '../auth/keycloak-identity-admin.js';
 import { OpenFgaTupleStore } from '../authz/openfga/openfga-clients.js';
 import {
@@ -45,6 +46,8 @@ import { SqsEventSource, alertOnDeadLetters } from '../jobs/sqs-event-source.js'
 import { TenantJobQueue } from '../jobs/tenant-job-queue.js';
 import { TenantJobWorker } from '../jobs/tenant-job-worker.js';
 import { bullConnection } from '../jobs/valkey-connection.js';
+import { createPersonalDataKeyStore } from '../key-store/key-store-factory.js';
+import type { PersonalDataKeyStore } from '../key-store/key-store.js';
 import { SnsEventPublisher } from '../outbox/relay/sns-event-publisher.js';
 import { PlatformModule } from '../platform.module.js';
 import { WorkerRuntime, type WorkerAuditDependencies } from './worker-runtime.js';
@@ -58,11 +61,18 @@ import { WorkerRuntime, type WorkerAuditDependencies } from './worker-runtime.js
 export const WORKER_CONFIG = Symbol('WORKER_CONFIG');
 /** Injection token of the worker's identity job settings (undefined: jobs off). */
 const IDENTITY_JOB_CONFIG = Symbol('IDENTITY_JOB_CONFIG');
+/** Injection token of the worker's personal-data key store. */
+const WORKER_KEY_STORE = Symbol('WORKER_KEY_STORE');
 
 /** Worker options beyond the validated base configuration. */
 export interface WorkerModuleOptions {
   /** The identity jobs' Keycloak settings (workerIdentityJobConfig); unset turns them off. */
   readonly identityJobs?: IdentityJobConfig | undefined;
+  /**
+   * The personal-data key store the staff provisioning job decrypts with;
+   * defaults to createPersonalDataKeyStore(NODE_ENV) (Milestone 1 task 3).
+   */
+  readonly keyStore?: PersonalDataKeyStore;
 }
 
 /** Credentials for the local AWS emulator only; AWS uses the task role. */
@@ -102,6 +112,7 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
   constructor(
     @Inject(WORKER_CONFIG) private readonly config: WorkerConfig,
     @Inject(IDENTITY_JOB_CONFIG) private readonly identityJobs: IdentityJobConfig | undefined,
+    @Inject(WORKER_KEY_STORE) private readonly keyStore: PersonalDataKeyStore,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
@@ -213,7 +224,8 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 
   /**
    * The identity jobs (task 14; decision log 2026-12-19, R2-S3, R2-N3,
-   * R6-S2): MFA enrolment, login-policy sync and offboarding, on their own
+   * R6-S2): MFA enrolment, login-policy sync, offboarding and, from
+   * Milestone 1 task 3, staff provisioning and sign-out, on their own
    * tenant job queue, with the Keycloak admin client whose secret only the
    * worker holds. Without the secret (allowed outside production only) they
    * do not run, and the worker says so.
@@ -233,7 +245,7 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
     const settings = this.identityJobs;
     if (settings === undefined) {
       this.logger.warn(
-        'identity jobs are not running: IDENTITY_JOBS_KEYCLOAK_ADMIN_SECRET is not set (/.env.identity-jobs); grant and offboarding events are acknowledged without their identity jobs, which are not started later',
+        'identity jobs are not running: IDENTITY_JOBS_KEYCLOAK_ADMIN_SECRET is not set (/.env.identity-jobs); grant, offboarding, new-staff and sign-out events are acknowledged without their identity jobs, which are not started later',
       );
       return undefined;
     }
@@ -259,6 +271,8 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
         mfaEnrolment: new MfaEnrolmentJob(store, keycloak, issuer),
         loginPolicySync: new LoginPolicySyncJob(store, keycloak, issuer),
         offboarding: new OffboardingJob(store, keycloak, issuer),
+        staffProvisioning: new StaffProvisioningJob(store, keycloak, this.keyStore, issuer),
+        signOut: new SignOutJob(store, keycloak, issuer),
         lock: new IdentityJobLock(locks.writerPool),
         alert,
       }),
@@ -326,6 +340,10 @@ export class WorkerModule {
       providers: [
         { provide: WORKER_CONFIG, useValue: config },
         { provide: IDENTITY_JOB_CONFIG, useValue: options.identityJobs },
+        {
+          provide: WORKER_KEY_STORE,
+          useValue: options.keyStore ?? createPersonalDataKeyStore(config.NODE_ENV),
+        },
         WorkerLifecycle,
       ],
     };

@@ -30,6 +30,12 @@ export interface IdentityRef {
 export interface SessionRef extends IdentityRef {
   readonly sessionId: string;
   readonly issuedAt: Date;
+  /**
+   * The last sign-in (`auth_time`), which a refreshed token keeps:
+   * the per-account cut-off is compared with it (task 3 review B1), so a
+   * token refreshed from a session started before a sign-out is refused.
+   */
+  readonly authenticatedAt?: Date | undefined;
 }
 
 export interface ServiceRef {

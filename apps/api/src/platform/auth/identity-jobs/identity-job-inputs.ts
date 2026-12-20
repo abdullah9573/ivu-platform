@@ -8,6 +8,9 @@
 //   `core.role_grant.revoked` outbox events, once per event id; they name
 //   the grant, and the database acts only on what the grant row says when
 //   the job runs (core.grant_job_target, core.grant_needs_enrolment);
+// - the staff provisioning job (Milestone 1 task 3) is queued from the
+//   `core.membership.created` event and names the membership; the sign-out
+//   job is queued from `core.account.tokens_revoked` and names the account;
 // - the offboarding job is queued from the `core.offboarding.requested`
 //   event and names the request row that core.request_offboarding() wrote
 //   in the asking administrator's own transaction after checking their
@@ -26,4 +29,14 @@ export interface GrantJobRequest {
 /** An offboarding job: the request row written by core.request_offboarding(). */
 export interface OffboardingJobRequest {
   readonly requestId: string;
+}
+
+/**
+ * A staff provisioning job (Milestone 1 task 3): the membership named by a
+ * `core.membership.created` event; the job acts only on what the membership
+ * row says when it runs (core.staff_provisioning_target).
+ */
+export interface MembershipJobRequest {
+  readonly tenantId: string;
+  readonly membershipId: string;
 }

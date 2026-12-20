@@ -9,8 +9,9 @@ import type { ContextTransaction } from '../../../../platform/index.js';
 // audit event and the `core.offboarding.requested` outbox event. The
 // worker's offboarding job runs from that event and reads the actor from
 // the request row, never from the queue payload; the database checks the
-// actor's grants again when the job runs. The HTTP route that calls this
-// comes with the staff administration endpoints (Milestone 1).
+// actor's grants again when the job runs. The HTTP route that calls this is
+// POST /v1/tenants/{tenantId}/persons/{personId}/offboarding (Milestone 1
+// task 3, staff-offboarding.ts).
 
 /** A reason code such as `contract_ended`: no free text (threat model AUD-5). */
 const REASON = /^[a-z][a-z0-9_]{0,63}$/;

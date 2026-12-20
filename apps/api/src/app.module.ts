@@ -22,13 +22,24 @@ import {
   apiDatabaseSettings,
   apiHqDatabaseSettings,
   createDatabaseClients,
+  createPersonalDataKeyStore,
   loadCallerAccess,
   type AppConfig,
+  type PersonalDataKeyStore,
 } from './platform/index.js';
+
+/** Options of the application module beyond the validated configuration. */
+export interface AppModuleOptions {
+  /**
+   * The personal-data key store; defaults to createPersonalDataKeyStore(NODE_ENV).
+   * Tests pass the store their fixtures and worker jobs use.
+   */
+  readonly keyStore?: PersonalDataKeyStore;
+}
 
 @Module({})
 export class AppModule {
-  static forRoot(config: AppConfig): DynamicModule {
+  static forRoot(config: AppConfig, options: AppModuleOptions = {}): DynamicModule {
     // One app_api pool pair per process (D17, D21). The sign-in guard reads
     // account status, the session denylist and the token cut-off through it
     // on every request (03-data-model 4.2, threat model IDN-4).
@@ -90,7 +101,11 @@ export class AppModule {
         }),
         TenantRateLimitModule.forRoot(rateLimits),
         HealthModule,
-        IdentityModule,
+        // The key store of this environment: never the local fake in
+        // production (Milestone 1 rule; task 14 brings the KMS store).
+        IdentityModule.forRoot({
+          keyStore: options.keyStore ?? createPersonalDataKeyStore(config.NODE_ENV),
+        }),
         // A creator sees the new tenant at once (task 14 review).
         TenancyModule.forRoot({ forgetCallerContext: (principal) => contexts.forget(principal) }),
       ],

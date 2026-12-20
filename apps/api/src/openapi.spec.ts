@@ -45,6 +45,21 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/me',
       '/v1/tenants',
       '/v1/tenants/{id}',
+      // Staff administration (Milestone 1 task 3).
+      '/v1/tenants/{tenantId}/invitations',
+      '/v1/tenants/{tenantId}/invitations/{invitationId}/revoke',
+      '/v1/tenants/{tenantId}/memberships',
+      '/v1/tenants/{tenantId}/memberships/{membershipId}',
+      '/v1/tenants/{tenantId}/memberships/{membershipId}/end',
+      '/v1/tenants/{tenantId}/memberships/{membershipId}/setup-link',
+      '/v1/tenants/{tenantId}/persons/{personId}/offboarding',
+      '/v1/tenants/{tenantId}/persons/{personId}/sign-out',
+      '/v1/tenants/{tenantId}/role-grants',
+      '/v1/tenants/{tenantId}/role-grants/{grantId}',
+      '/v1/tenants/{tenantId}/role-grants/{grantId}/approve',
+      '/v1/tenants/{tenantId}/role-grants/{grantId}/reject',
+      '/v1/tenants/{tenantId}/role-grants/{grantId}/revoke',
+      '/v1/tenants/{tenantId}/staff',
     ]);
     await app.close();
   });

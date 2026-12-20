@@ -105,6 +105,15 @@ export const OUTBOX_EVENT_SCHEMAS: Readonly<Record<string, OutboxEventSchema>> =
     aggregateType: 'core.account',
     fields: { account_id: 'uuid', person_id: 'uuid' },
   },
+  // An administrator asked to send the account setup link again (Milestone 1
+  // task 3 review D4): written by core.request_staff_setup_link() (migration
+  // 20261220000300); the worker's provisioning job re-reads the membership.
+  'core.staff.setup_link_requested@1': {
+    eventType: 'core.staff.setup_link_requested',
+    schemaVersion: 1,
+    aggregateType: 'core.membership',
+    fields: { membership_id: 'uuid', person_id: 'uuid' },
+  },
   // An administrator asked for a person's offboarding (task 14, R2-S3):
   // written by core.request_offboarding() (migration 20261219002800); the
   // worker's offboarding job reads the request row, never the payload alone.

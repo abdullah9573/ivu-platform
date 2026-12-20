@@ -11,6 +11,7 @@ import type {
 } from '../../jobs/tenant-job-worker.js';
 import type { IdentityJobLock } from './identity-job-store.js';
 import type { LoginPolicySyncJob, MfaEnrolmentJob } from './mfa-enrolment-job.js';
+import type { SignOutJob, StaffProvisioningJob } from './staff-provisioning-job.js';
 import { IdentityJobBusyError } from './identity-job-store.js';
 import {
   isDatabaseRefusal,
@@ -29,6 +30,11 @@ import {
 //   core.role_grant.approved    -> MFA enrolment    (source: the grant)
 //   core.role_grant.revoked     -> login-policy sync (source: the grant)
 //   core.offboarding.requested  -> offboarding      (source: the request)
+//   core.membership.created,
+//   core.staff.setup_link_requested -> staff provisioning (source: the
+//                                  membership; Milestone 1 task 3)
+//   core.account.tokens_revoked -> sign-out          (source: the account;
+//                                  Milestone 1 task 3)
 //
 // Each job re-reads its source row in a transaction scoped to the job's
 // tenant (TenantJobWorker, VK-2), then does its work after that transaction,
@@ -65,6 +71,8 @@ export const IDENTITY_JOBS = {
   mfaEnrolment: 'identity.mfa-enrolment',
   loginPolicySync: 'identity.login-policy-sync',
   offboarding: 'identity.offboarding',
+  staffProvisioning: 'identity.staff-provisioning',
+  signOut: 'identity.sign-out',
 } as const;
 
 /**
@@ -79,6 +87,10 @@ export const IDENTITY_JOB_EXHAUSTED_ALERTS: Readonly<Record<string, ExhaustedAle
   // After the database step (Keycloak failed) the request is consumed and
   // the owner command finishes it; before it the request is still pending
   // and the same administrator asks again after the retry window (R2-S2).
+  // A new staff member without their Keycloak user or setup link.
+  [IDENTITY_JOBS.staffProvisioning]: 'identity-staff-provisioning-failed',
+  // A signed-out person whose Keycloak sessions may still refresh tokens.
+  [IDENTITY_JOBS.signOut]: 'identity-sign-out-incomplete',
   [IDENTITY_JOBS.offboarding]: (error) =>
     error instanceof Error && error.name === 'OffboardingIncompleteError'
       ? 'identity-offboarding-incomplete'
@@ -112,6 +124,22 @@ export function identityJobSubscriptions(queue: ConsumerQueue): readonly EventSu
       sourceId: (event) => event.aggregateId,
       queue,
     },
+    {
+      consumer: CONSUMER,
+      // A new membership, or an administrator asking for the setup link
+      // again (task 3 review D4): the same idempotent job.
+      eventTypes: ['core.membership.created', 'core.staff.setup_link_requested'],
+      jobName: IDENTITY_JOBS.staffProvisioning,
+      sourceId: (event) => event.aggregateId,
+      queue,
+    },
+    {
+      consumer: CONSUMER,
+      eventTypes: ['core.account.tokens_revoked'],
+      jobName: IDENTITY_JOBS.signOut,
+      sourceId: (event) => event.aggregateId,
+      queue,
+    },
   ];
 }
 
@@ -120,12 +148,24 @@ export interface IdentityJobRunners {
   readonly mfaEnrolment: Pick<MfaEnrolmentJob, 'run'>;
   readonly loginPolicySync: Pick<LoginPolicySyncJob, 'run'>;
   readonly offboarding: Pick<OffboardingJob, 'run' | 'statusOf'>;
+  readonly staffProvisioning: Pick<StaffProvisioningJob, 'run'>;
+  readonly signOut: Pick<SignOutJob, 'run'>;
   readonly lock: Pick<IdentityJobLock, 'run'>;
   readonly alert: AlertSink;
 }
 
 interface GrantRow extends TenantSourceRow {
   readonly grantId: string;
+  readonly personId: string;
+}
+
+interface MembershipRow extends TenantSourceRow {
+  readonly membershipId: string;
+  readonly personId: string;
+}
+
+interface AccountRow extends TenantSourceRow {
+  readonly accountId: string;
   readonly personId: string;
 }
 
@@ -226,9 +266,81 @@ export function identityJobHandlers(
       }
     },
   };
+  // Every new membership: the job itself provisions only those of origin
+  // `new_person` (administrator-created staff). The membership is read
+  // under RLS in the job's tenant (the authz sync's read).
+  const staffProvisioning: TenantJobHandler<MembershipRow> = {
+    jobName: IDENTITY_JOBS.staffProvisioning,
+    async load(tx, membershipId) {
+      const rows = await tx.execute<{ tenant_id: string; person_id: string }>(
+        sql`SELECT m.tenant_id::text, m.person_id::text FROM core.memberships m
+             WHERE m.id = ${membershipId}::uuid`,
+      );
+      const row = rows.rows[0];
+      return row === undefined
+        ? null
+        : { tenantId: row.tenant_id, membershipId, personId: row.person_id };
+    },
+    async handle() {},
+    async afterCommit(row) {
+      const result = await runners.lock.run(row.personId, () =>
+        runners.staffProvisioning.run({ tenantId: row.tenantId, membershipId: row.membershipId }),
+      );
+      // Keycloak already holds the email (Q3) or refused a value (N1): never
+      // linked and not retried, so a person must look; IDs and codes only.
+      if (result.outcome === 'refused') {
+        runners.alert({
+          source: 'identity',
+          code: 'identity-staff-provisioning-refused',
+          subject: row.membershipId,
+          message: `a new staff member was not provisioned: ${result.reason}`,
+        });
+      }
+    },
+  };
+  // Accounts belong to the person, so their events are on the HQ tenant; the
+  // account is read through the definer function, as the job runs.
+  const signOut: TenantJobHandler<AccountRow> = {
+    jobName: IDENTITY_JOBS.signOut,
+    async load(tx, accountId) {
+      const rows = await tx.execute<{ person_id_out: string }>(
+        sql`SELECT person_id_out::text FROM core.account_session_target(${accountId}::uuid)`,
+      );
+      const row = rows.rows[0];
+      return row === undefined
+        ? null
+        : { tenantId: HQ_TENANT_ID, accountId, personId: row.person_id_out };
+    },
+    async handle() {},
+    async afterCommit(row) {
+      const result = await runners.lock.run(row.personId, () =>
+        runners.signOut.run({ accountId: row.accountId }),
+      );
+      // Old sessions may be left after every list pass (review R3-2).
+      if (result.outcome === 'incomplete') {
+        runners.alert({
+          source: 'identity',
+          code: 'identity-sign-out-incomplete',
+          subject: row.accountId,
+          message: 'the sign-out job kept finding old Keycloak sessions; some may be left',
+        });
+      }
+      // Never a silent skip (task 3 review P1, B1): IDs and codes only.
+      if (result.outcome === 'skipped') {
+        runners.alert({
+          source: 'identity',
+          code: 'identity-sign-out-skipped',
+          subject: row.accountId,
+          message: `the sign-out job ended no Keycloak session: ${result.reason}`,
+        });
+      }
+    },
+  };
   return [
     mfaEnrolment,
     loginPolicySync,
     offboarding,
+    staffProvisioning,
+    signOut,
   ] as readonly TenantJobHandler<TenantSourceRow>[];
 }

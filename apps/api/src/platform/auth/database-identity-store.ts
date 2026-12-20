@@ -62,10 +62,16 @@ export class DatabaseIdentityStore implements IdentityStore {
 
   async isSessionRevoked(ref: SessionRef): Promise<boolean> {
     const issuedAt = Number.isFinite(ref.issuedAt.getTime()) ? ref.issuedAt.toISOString() : null;
+    const startedAt =
+      ref.authenticatedAt !== undefined && Number.isFinite(ref.authenticatedAt.getTime())
+        ? ref.authenticatedAt.toISOString()
+        : null;
+    // The cut-off counts from the last sign-in, `auth_time` (task 3 review B1).
     const result = await this.db.execute<{ revoked: boolean }>(
-      sql`SELECT core.is_session_revoked(${ref.issuer}, ${ref.subject},
-                                         ${ref.sessionId === '' ? null : ref.sessionId},
-                                         ${issuedAt}::timestamptz) AS revoked`,
+      sql`SELECT core.is_session_revoked_at(${ref.issuer}, ${ref.subject},
+                                            ${ref.sessionId === '' ? null : ref.sessionId},
+                                            ${issuedAt}::timestamptz,
+                                            ${startedAt}::timestamptz) AS revoked`,
     );
     // Anything but an explicit false counts as revoked (fail closed).
     return result.rows[0]?.revoked !== false;

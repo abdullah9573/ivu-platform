@@ -1,6 +1,7 @@
 // Public entry point of platform/key-store (database design D14): the
-// personal-data key-store port and its helpers. The local fake is exported
-// only from ./testing/.
+// personal-data key-store port, its helpers and the factory that picks the
+// store for a process (never the local fake in production). The local fake
+// itself is exported only from ./testing/.
 export {
   DecryptMeter,
   KeyStoreError,
@@ -17,3 +18,4 @@ export type {
   DecryptPrincipal,
   PersonalDataKeyStore,
 } from './key-store.js';
+export { UnconfiguredKeyStore, createPersonalDataKeyStore } from './key-store-factory.js';

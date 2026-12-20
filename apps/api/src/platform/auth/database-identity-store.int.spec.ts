@@ -238,17 +238,55 @@ describe('sign-in guard with the database identity store (IDN-4, TEN-01, TEN-04)
     expect((await call('/probe/person', otherToken)).statusCode).toBe(200);
   });
 
-  it('refuses every token issued before the account cut-off ("sign out everywhere")', async () => {
+  it('refuses every session started before the account cut-off ("sign out everywhere")', async () => {
     const person = await registerFakePerson(database, keyStore, fakeEmail('cutoff'));
     const before = await tokenFor(person.subject);
 
     await withTransactionContext(database.writer, selfContext(person.personId), (tx) =>
       tx.execute(sql`SELECT core.revoke_account_tokens(${person.personId}::uuid)`),
     );
-    const after = await tokenFor(person.subject, { iat: Math.floor(Date.now() / 1000) + 2 });
+    const later = Math.floor(Date.now() / 1000) + 2;
+    // A fresh sign-in after the cut-off.
+    const fresh = await tokenFor(person.subject, { iat: later, auth_time: later });
 
     expect((await call('/probe/person', before)).statusCode).toBe(401);
-    expect((await call('/probe/person', after)).statusCode).toBe(200);
+    expect((await call('/probe/person', fresh)).statusCode).toBe(200);
+  });
+
+  it('refuses a token refreshed after the cut-off from a session started before it (task 3 review B1)', async () => {
+    const person = await registerFakePerson(database, keyStore, fakeEmail('refresh'));
+    const startedAt = Math.floor(Date.now() / 1000) - 60;
+
+    await withTransactionContext(database.writer, selfContext(person.personId), (tx) =>
+      tx.execute(sql`SELECT core.revoke_account_tokens(${person.personId}::uuid)`),
+    );
+    // Keycloak keeps `auth_time` on refresh: the issue time is new, the session is not.
+    const refreshed = await tokenFor(person.subject, {
+      iat: Math.floor(Date.now() / 1000) + 2,
+      auth_time: startedAt,
+    });
+
+    expect((await call('/probe/person', refreshed)).statusCode).toBe(401);
+  });
+
+  it('after a Keycloak logout of all sessions, refuses older sessions and accepts a later sign-in (review N2)', async () => {
+    const person = await registerFakePerson(database, keyStore, fakeEmail('logout-all'));
+    const now = Math.floor(Date.now() / 1000);
+    const old = await tokenFor(person.subject, { iat: now - 2, auth_time: now - 30 });
+
+    await recordLogout(database.writer, {
+      issuer: TEST_ISSUER,
+      subject: person.subject,
+      sessionId: undefined,
+      issuedAt: new Date((now - 1) * 1000),
+    });
+    // The cut-off is one second after the logout token's issue time.
+    const later = await tokenFor(person.subject, { iat: now + 1, auth_time: now + 1 });
+    const sameSecond = await tokenFor(person.subject, { iat: now - 1, auth_time: now - 1 });
+
+    expect((await call('/probe/person', old)).statusCode).toBe(401);
+    expect((await call('/probe/person', sameSecond)).statusCode).toBe(401);
+    expect((await call('/probe/person', later)).statusCode).toBe(200);
   });
 
   it('needs a second factor once the person holds a role that requires MFA', async () => {

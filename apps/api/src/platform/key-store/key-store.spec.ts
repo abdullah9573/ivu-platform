@@ -1,4 +1,8 @@
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { isEnvelope } from '../audit/encryption/envelope.js';
+import { UnconfiguredKeyStore, createPersonalDataKeyStore } from './key-store-factory.js';
 import {
   DecryptMeter,
   KeyStoreError,
@@ -105,5 +109,57 @@ describe('decrypt metering per principal (threat model: "decrypts many records")
     await store.decrypt(READER, ciphertext);
 
     expect(store.meter.countFor(READER)).toBe(2);
+  });
+});
+
+describe('choosing the key store of a process (Milestone 1 rule: fakes never reach production)', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'ivu-key-store-'));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('never builds the local fake in production: every call fails closed', async () => {
+    const store = createPersonalDataKeyStore('production');
+
+    expect(store).toBeInstanceOf(UnconfiguredKeyStore);
+    expect(store).not.toBeInstanceOf(LocalKeyStore);
+    await expect(store.createDataKey()).rejects.toThrow('keystore.not_configured');
+    await expect(store.blindIndex('email', 'staff@example.com')).rejects.toThrow(
+      'keystore.not_configured',
+    );
+  });
+
+  it('uses in-memory keys in test', () => {
+    expect(createPersonalDataKeyStore('test')).toBeInstanceOf(LocalKeyStore);
+  });
+
+  it('lets two development processes share keys through the master file (task 3)', async () => {
+    const masterKeyFile = join(dir, 'dev-key-store.json');
+    const api = createPersonalDataKeyStore('development', { masterKeyFile });
+    const worker = createPersonalDataKeyStore('development', { masterKeyFile });
+    const dekId = await api.createDataKey();
+
+    const sealed = await api.encrypt(personKeyId(dekId), Buffer.from('staff@example.com'));
+
+    expect((await worker.decrypt(READER, sealed)).toString('utf8')).toBe('staff@example.com');
+    expect((await api.blindIndex('email', 'staff@example.com')).hmac).toEqual(
+      (await worker.blindIndex('email', 'staff@example.com')).hmac,
+    );
+    expect(statSync(masterKeyFile).mode & 0o777).toBe(0o600);
+  });
+
+  it('keeps a destroyed data key unreadable in shared mode within the process', async () => {
+    const store = new LocalKeyStore({ nodeEnv: 'test', masterKeyFile: join(dir, 'key.json') });
+    const dekId = await store.createDataKey();
+    const sealed = await store.encrypt(personKeyId(dekId), Buffer.from('x'));
+
+    store.destroyDataKey(dekId);
+
+    await expect(store.decrypt(READER, sealed)).rejects.toThrow(KeyStoreError);
   });
 });

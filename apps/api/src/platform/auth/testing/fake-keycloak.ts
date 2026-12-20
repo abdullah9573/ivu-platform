@@ -3,7 +3,10 @@ import type {
   EnrolmentAction,
   IdentityProviderAdmin,
   LoginPolicyRole,
+  IdentityProviderSession,
   SecondFactor,
+  StaffUserData,
+  StaffUserRefusal,
 } from '../keycloak-identity-admin.js';
 
 // A fake of the Keycloak realm for the identity-job tests. It models the
@@ -21,7 +24,11 @@ import type {
 // - a factor can be self-enrolled (`kc_action`) only from a live session
 //   whose sign-in is at most 60 seconds old (`max_auth_age`);
 // - the admin enrolment link adds a factor once, until it expires;
-// - ending all sessions removes every session.
+// - ending all sessions removes every session;
+// - staff provisioning (Milestone 1 task 3): an email belongs to at most one
+//   user (realm emailAsUsername, no duplicate emails), a staff user carries
+//   the admin-only person-id attribute, and the setup link sets a password
+//   and a one-time code once, until it expires.
 
 interface FakeCredential {
   readonly type: string;
@@ -35,6 +42,12 @@ interface FakeUser {
   readonly credentials: Map<string, FakeCredential>;
   readonly sessions: Map<string, { readonly authenticatedAt: number; readonly strong: boolean }>;
   link: { readonly action: EnrolmentAction; readonly expiresAt: number } | undefined;
+  email: string | undefined;
+  personId: string | undefined;
+  hasPassword: boolean;
+  /** Set only by completing the emailed setup link (VERIFY_EMAIL), never on create (R3-5). */
+  emailVerified: boolean;
+  setupLink: { readonly expiresAt: number } | undefined;
 }
 
 /** A started sign-in that finishes later. */
@@ -53,15 +66,53 @@ export class FakeKeycloak implements IdentityProviderAdmin {
   now = 0;
   private readonly users = new Map<string, FakeUser>();
 
-  addUser(subject: string): this {
+  addUser(
+    subject: string,
+    options: { readonly email?: string; readonly personId?: string } = {},
+  ): this {
     this.users.set(subject, {
       roles: new Set(),
       enabled: true,
       credentials: new Map(),
       sessions: new Map(),
       link: undefined,
+      email: options.email?.toLowerCase(),
+      personId: options.personId,
+      hasPassword: true,
+      emailVerified: true,
+      setupLink: undefined,
     });
     return this;
+  }
+
+  /** Every user id, for checking that provisioning created exactly one. */
+  subjects(): string[] {
+    return [...this.users.keys()];
+  }
+
+  /** The user's email and person-id attribute (test assertions). */
+  profile(subject: string): {
+    readonly email?: string;
+    readonly personId?: string;
+    readonly emailVerified: boolean;
+  } {
+    const user = this.user(subject);
+    return {
+      ...(user.email === undefined ? {} : { email: user.email }),
+      ...(user.personId === undefined ? {} : { personId: user.personId }),
+      emailVerified: user.emailVerified,
+    };
+  }
+
+  /** The person opens the emailed setup link: a password and a one-time code are set. */
+  useSetupLink(subject: string): boolean {
+    const user = this.user(subject);
+    if (user.setupLink === undefined || this.now > user.setupLink.expiresAt) return false;
+    user.hasPassword = true;
+    user.emailVerified = true;
+    user.credentials.set(randomUUID(), { type: 'otp', source: 'link' });
+    user.setupLink = undefined;
+    return true;
   }
 
   /** Directly mapped roles. */
@@ -172,6 +223,64 @@ export class FakeKeycloak implements IdentityProviderAdmin {
   disableUser(subject: string): Promise<void> {
     this.record('disableUser', subject);
     this.user(subject).enabled = false;
+    return Promise.resolve();
+  }
+
+  findStaffUser(personId: string): Promise<string | undefined> {
+    this.record('findStaffUser', personId);
+    const found = [...this.users.entries()].filter(([, user]) => user.personId === personId);
+    if (found.length > 1) return Promise.reject(new Error('two users for one person'));
+    return Promise.resolve(found[0]?.[0]);
+  }
+
+  createStaffUser(user: StaffUserData): Promise<{ readonly subject: string } | StaffUserRefusal> {
+    this.record('createStaffUser', user.personId);
+    // Keycloak's person-name rule (user profile), as the realm applies it.
+    if (/[<>&"$%!#?\u00A7;*~/\\|^=[\]{}()]/.test(`${user.givenName}${user.familyName}`)) {
+      return Promise.resolve('profile_invalid');
+    }
+    const email = user.email.toLowerCase();
+    if ([...this.users.values()].some((existing) => existing.email === email)) {
+      return Promise.resolve('email_in_use');
+    }
+    const subject = randomUUID();
+    this.addUser(subject, { email, personId: user.personId });
+    this.user(subject).hasPassword = false;
+    // As the real adapter: an administrator-typed email is created
+    // unverified (its request body is checked in keycloak-identity-admin.spec.ts).
+    this.user(subject).emailVerified = false;
+    return Promise.resolve({ subject });
+  }
+
+  listSessions(subject: string): Promise<readonly IdentityProviderSession[]> {
+    this.record('listSessions', subject);
+    return Promise.resolve(
+      [...this.user(subject).sessions.entries()].map(([id, session]) => ({
+        id,
+        startedAt: new Date(session.authenticatedAt),
+      })),
+    );
+  }
+
+  endSession(sessionId: string): Promise<void> {
+    this.record('endSession', sessionId);
+    for (const user of this.users.values()) user.sessions.delete(sessionId);
+    return Promise.resolve();
+  }
+
+  /** The user's session ids (test assertions). */
+  sessionIds(subject: string): string[] {
+    return [...this.user(subject).sessions.keys()];
+  }
+
+  hasPassword(subject: string): Promise<boolean> {
+    this.record('hasPassword', subject);
+    return Promise.resolve(this.user(subject).hasPassword);
+  }
+
+  sendAccountSetupLink(subject: string, lifespanSeconds: number): Promise<void> {
+    this.record('sendAccountSetupLink', subject, String(lifespanSeconds));
+    this.user(subject).setupLink = { expiresAt: this.now + lifespanSeconds * 1000 };
     return Promise.resolve();
   }
 

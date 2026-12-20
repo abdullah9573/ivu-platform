@@ -600,6 +600,30 @@ ALTER FUNCTION core.accept_invitation(p_token text) OWNER TO fn_core_memberships
 COMMENT ON FUNCTION core.accept_invitation(p_token text) IS 'Creates a staff membership from an invitation, only in the invitee''s own verified session (V-N1, IDN-12).';
 
 --
+-- Name: account_session_target(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.account_session_target(p_account_id uuid) RETURNS TABLE(person_id_out uuid, idp_issuer_out text, idp_subject_out text, tokens_revoked_before_out timestamp with time zone)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+    SELECT a.person_id, a.idp_issuer, a.idp_subject, a.tokens_revoked_before
+      FROM core.accounts a
+     WHERE a.id = p_account_id;
+END
+$$;
+
+ALTER FUNCTION core.account_session_target(p_account_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION account_session_target(p_account_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.account_session_target(p_account_id uuid) IS 'Identity and token cut-off of an account, for the sign-out job (task 3, IDN-4).';
+
+--
 -- Name: add_outbox_truncate_guards(); Type: FUNCTION; Schema: core; Owner: app_migrator
 --
 
@@ -2191,6 +2215,60 @@ ALTER FUNCTION core.is_session_revoked(p_idp_issuer text, p_idp_subject text, p_
 COMMENT ON FUNCTION core.is_session_revoked(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone) IS 'Session denylist and per-account token cut-off (decision log 2026-12-17, IDN-4).';
 
 --
+-- Name: is_session_revoked_at(text, text, text, timestamp with time zone, timestamp with time zone); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone, p_authenticated_at timestamp with time zone) RETURNS boolean
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN EXISTS (SELECT 1 FROM core.session_revocations s
+                  WHERE s.idp_issuer = p_idp_issuer AND s.session_id = p_session_id)
+      OR NOT EXISTS (SELECT 1 FROM core.accounts a
+                      WHERE a.idp_issuer = p_idp_issuer AND a.idp_subject = p_idp_subject
+                        AND p_issued_at IS NOT NULL
+                        AND (a.tokens_revoked_before IS NULL
+                             OR coalesce(p_authenticated_at, p_issued_at)
+                                  >= a.tokens_revoked_before));
+END
+$$;
+
+ALTER FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone, p_authenticated_at timestamp with time zone) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION is_session_revoked_at(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone, p_authenticated_at timestamp with time zone); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone, p_authenticated_at timestamp with time zone) IS 'Session denylist and per-account cut-off by last sign-in, auth_time (task 3 review B1, IDN-4).';
+
+--
+-- Name: keep_token_cutoff(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.keep_token_cutoff() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF OLD.tokens_revoked_before IS NOT NULL
+     AND (NEW.tokens_revoked_before IS NULL
+          OR NEW.tokens_revoked_before < OLD.tokens_revoked_before) THEN
+    NEW.tokens_revoked_before := OLD.tokens_revoked_before;
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.keep_token_cutoff() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION keep_token_cutoff(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.keep_token_cutoff() IS 'Keeps an account''s token cut-off from moving backwards or being cleared (task 3 review R2-N1, IDN-4).';
+
+--
 -- Name: maintain_outbox(interval); Type: FUNCTION; Schema: core; Owner: app_migrator
 --
 
@@ -2767,6 +2845,98 @@ ALTER FUNCTION core.record_offboarding_finished(p_request_id uuid, p_succeeded b
 COMMENT ON FUNCTION core.record_offboarding_finished(p_request_id uuid, p_succeeded boolean) IS 'Audit event of the owner command that finishes an offboarding (R2-S3).';
 
 --
+-- Name: record_provisioned_account(uuid, uuid, text, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.record_provisioned_account(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text, p_idp_subject text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_person uuid;
+  v_account uuid;
+BEGIN
+  SELECT m.person_id INTO v_person
+    FROM core.memberships m
+   WHERE m.tenant_id = p_tenant_id AND m.id = p_membership_id
+     AND m.origin = 'new_person' AND m.status = 'active'
+     AND m.valid_from <= pg_catalog.now()
+     AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now());
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'core.provisioning_not_eligible: no live administrator-created membership with this id'
+      USING ERRCODE = '42501';
+  END IF;
+  SELECT a.id INTO v_account FROM core.accounts a
+   WHERE a.person_id = v_person AND a.idp_issuer = p_idp_issuer AND a.idp_subject = p_idp_subject;
+  IF FOUND THEN
+    RETURN v_account;
+  END IF;
+  IF EXISTS (SELECT 1 FROM core.accounts a WHERE a.person_id = v_person) THEN
+    RAISE EXCEPTION 'core.account_exists: the person already has an account'
+      USING ERRCODE = '42501';
+  END IF;
+  -- The unique (issuer, subject) key refuses an identity that belongs to
+  -- another person (23505).
+  INSERT INTO core.accounts (person_id, idp_issuer, idp_subject)
+  VALUES (v_person, p_idp_issuer, p_idp_subject)
+  RETURNING id INTO v_account;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, subject_person_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'account_change', 'core.account.provisioned',
+          'success', 'new_person', 'system', NULL, 'core.membership', p_membership_id,
+          p_tenant_id, v_person);
+  RETURN v_account;
+END
+$$;
+
+ALTER FUNCTION core.record_provisioned_account(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text, p_idp_subject text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION record_provisioned_account(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text, p_idp_subject text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.record_provisioned_account(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text, p_idp_subject text) IS 'Records the Keycloak identity created for an administrator-created person (task 3, Q3).';
+
+--
+-- Name: record_staff_provisioning_refused(uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.record_staff_provisioning_refused(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+  v_person uuid;
+BEGIN
+  IF p_reason_code IS NULL OR p_reason_code !~ '^[a-z][a-z0-9_]{0,63}$' THEN
+    RAISE EXCEPTION 'core.reason_invalid: a reason code is required' USING ERRCODE = '22023';
+  END IF;
+  SELECT m.person_id INTO v_person
+    FROM core.memberships m
+   WHERE m.tenant_id = p_tenant_id AND m.id = p_membership_id AND m.origin = 'new_person';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'core.provisioning_not_eligible: no administrator-created membership with this id'
+      USING ERRCODE = '42501';
+  END IF;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, subject_person_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'account_change',
+          'core.account.provisioning_refused', 'failure', p_reason_code, 'system', NULL,
+          'core.membership', p_membership_id, p_tenant_id, v_person);
+END
+$_$;
+
+ALTER FUNCTION core.record_staff_provisioning_refused(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION record_staff_provisioning_refused(p_tenant_id uuid, p_membership_id uuid, p_reason_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.record_staff_provisioning_refused(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) IS 'Audit event of a refused staff provisioning (task 3).';
+
+--
 -- Name: register_person(text, text, bytea, integer, uuid, bytea, bytea, bytea, bytea, integer); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
 --
 
@@ -3118,6 +3288,72 @@ ALTER FUNCTION core.request_role_grant(p_tenant_id uuid, p_membership_id uuid, p
 COMMENT ON FUNCTION core.request_role_grant(p_tenant_id uuid, p_membership_id uuid, p_role_code text, p_scope_object_type text, p_scope_object_id uuid, p_kind text, p_purpose text, p_reason text, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone) IS 'Requests a role grant: scope, role level and grantability checked (D16, 4.4).';
 
 --
+-- Name: request_staff_setup_link(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.request_staff_setup_link(p_tenant_id uuid, p_membership_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_person uuid;
+  v_kind text;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.sign_in_required: sign in first' USING ERRCODE = '42501';
+  END IF;
+  IF p_tenant_id IS NULL OR NOT (p_tenant_id = ANY (app.tenant_ids()) OR app.scope_all()) THEN
+    RAISE EXCEPTION 'core.tenant_out_of_scope: the tenant is not in the caller''s scope'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NOT core.has_permission(v_me, p_tenant_id, 'core.membership.manage') THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not manage staff here'
+      USING ERRCODE = '42501';
+  END IF;
+  SELECT m.person_id, m.kind INTO v_person, v_kind
+    FROM core.memberships m
+   WHERE m.tenant_id = p_tenant_id AND m.id = p_membership_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'core.membership_not_found: no membership with this id' USING ERRCODE = '22023';
+  END IF;
+  IF v_kind = 'owner'
+     AND NOT core.has_permission(v_me, app.hq_tenant_id(), 'core.membership.manage') THEN
+    RAISE EXCEPTION 'core.permission_denied: an owner membership needs the HQ permission'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM core.memberships m
+                  WHERE m.tenant_id = p_tenant_id AND m.id = p_membership_id
+                    AND m.origin = 'new_person' AND m.status = 'active'
+                    AND m.valid_from <= pg_catalog.now()
+                    AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now())) THEN
+    RAISE EXCEPTION 'core.setup_link_not_eligible: only a live administrator-created membership gets a setup link'
+      USING ERRCODE = '22023';
+  END IF;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, subject_person_id)
+  VALUES (p_tenant_id, pg_catalog.now(), 1, 'admin', 'core.staff.setup_link_requested',
+          'success', NULL, 'person', v_me, 'core.membership', p_membership_id, p_tenant_id,
+          v_person);
+  INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
+                           aggregate_type, aggregate_id, payload)
+  VALUES (p_tenant_id, 'person', v_me, 'core.staff.setup_link_requested', 1, 'core.membership',
+          p_membership_id,
+          pg_catalog.jsonb_build_object('membership_id', p_membership_id, 'person_id', v_person));
+  RETURN v_person;
+END
+$$;
+
+ALTER FUNCTION core.request_staff_setup_link(p_tenant_id uuid, p_membership_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION request_staff_setup_link(p_tenant_id uuid, p_membership_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.request_staff_setup_link(p_tenant_id uuid, p_membership_id uuid) IS 'Asks the worker to send the account setup link again (task 3 review D4, core.membership.manage).';
+
+--
 -- Name: revoke_account_tokens(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -3461,6 +3697,60 @@ ALTER FUNCTION core.role_grants_guard() OWNER TO fn_core_grants;
 --
 
 COMMENT ON FUNCTION core.role_grants_guard() IS 'Role-grant backstop (2.19.8, D16): lifecycle, approver rules and separation of duties.';
+
+--
+-- Name: staff_provisioning_target(uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text) RETURNS TABLE(person_id_out uuid, eligible_out boolean, account_subject_out text, has_other_account_out boolean, dek_id_out uuid, given_name_enc_out bytea, family_name_enc_out bytea, email_enc_out bytea)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_person uuid;
+  v_eligible boolean;
+  v_subject text;
+  v_other boolean;
+BEGIN
+  SELECT m.person_id,
+         (m.origin = 'new_person' AND m.status = 'active'
+          AND m.valid_from <= pg_catalog.now()
+          AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now()))
+    INTO v_person, v_eligible
+    FROM core.memberships m
+   WHERE m.tenant_id = p_tenant_id AND m.id = p_membership_id;
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
+  SELECT a.idp_subject INTO v_subject FROM core.accounts a
+   WHERE a.person_id = v_person AND a.idp_issuer = p_idp_issuer
+   ORDER BY a.id
+   LIMIT 1;
+  v_other := EXISTS (SELECT 1 FROM core.accounts a
+                      WHERE a.person_id = v_person
+                        AND (v_subject IS NULL OR a.idp_issuer <> p_idp_issuer
+                             OR a.idp_subject <> v_subject));
+  person_id_out := v_person;
+  eligible_out := v_eligible;
+  account_subject_out := v_subject;
+  has_other_account_out := v_other;
+  IF v_eligible AND v_subject IS NULL AND NOT v_other THEN
+    SELECT i.dek_id, i.given_name_enc, i.family_name_enc, i.email_enc
+      INTO dek_id_out, given_name_enc_out, family_name_enc_out, email_enc_out
+      FROM core.person_pii i
+     WHERE i.person_id = v_person;
+  END IF;
+  RETURN NEXT;
+END
+$$;
+
+ALTER FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION staff_provisioning_target(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text) IS 'Person, eligibility, existing account and encrypted name and email for the staff provisioning job (task 3).';
 
 --
 -- Name: tenant_parent_type_allowed(text, text); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -6394,6 +6684,12 @@ CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON audit.verifications FOR E
 CREATE TRIGGER events_insert_guard BEFORE INSERT ON audit.events FOR EACH ROW EXECUTE FUNCTION audit.events_insert_guard();
 
 --
+-- Name: accounts accounts_keep_token_cutoff; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER accounts_keep_token_cutoff BEFORE UPDATE ON core.accounts FOR EACH ROW EXECUTE FUNCTION core.keep_token_cutoff();
+
+--
 -- Name: outbox append_only_row; Type: TRIGGER; Schema: core; Owner: app_migrator
 --
 
@@ -6834,6 +7130,12 @@ CREATE POLICY events_insert_offboarding ON audit.events FOR INSERT TO fn_core_id
 CREATE POLICY events_insert_person_links ON audit.events FOR INSERT TO fn_core_person_links WITH CHECK (((category = 'authorization'::text) AND (action = ANY (ARRAY['core.person_link.opened'::text, 'core.person_link.closed'::text]))));
 
 --
+-- Name: events events_insert_provisioning; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_provisioning ON audit.events FOR INSERT TO fn_core_identity WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (category = 'account_change'::text) AND (action = ANY (ARRAY['core.account.provisioned'::text, 'core.account.provisioning_refused'::text]))));
+
+--
 -- Name: events events_insert_scoped; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
@@ -6844,6 +7146,12 @@ CREATE POLICY events_insert_scoped ON audit.events FOR INSERT TO app_api, app_wo
 --
 
 CREATE POLICY events_insert_self ON audit.events FOR INSERT TO app_api WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (actor_type = 'person'::text) AND (actor_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: events events_insert_setup_link; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_setup_link ON audit.events FOR INSERT TO fn_core_identity WITH CHECK (((category = 'admin'::text) AND (action = 'core.staff.setup_link_requested'::text)));
 
 --
 -- Name: events events_insert_tenancy; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -6940,6 +7248,12 @@ CREATE POLICY verifications_select_sealer ON audit.verifications FOR SELECT TO a
 --
 
 ALTER TABLE core.accounts ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: accounts accounts_fn_identity_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY accounts_fn_identity_insert ON core.accounts FOR INSERT TO fn_core_identity WITH CHECK (true);
 
 --
 -- Name: accounts accounts_fn_identity_select; Type: POLICY; Schema: core; Owner: app_migrator
@@ -7200,6 +7514,12 @@ CREATE POLICY outbox_insert_self ON core.outbox FOR INSERT TO app_api WITH CHECK
 CREATE POLICY outbox_insert_service ON core.outbox FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (( SELECT app.person_id() AS person_id) IS NULL) AND (actor_type = 'service'::text) AND (actor_id = ( SELECT app.service_principal_id() AS service_principal_id))));
 
 --
+-- Name: outbox outbox_insert_setup_link; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY outbox_insert_setup_link ON core.outbox FOR INSERT TO fn_core_identity WITH CHECK (((aggregate_type = 'core.membership'::text) AND (event_type = 'core.staff.setup_link_requested'::text)));
+
+--
 -- Name: outbox outbox_insert_tenancy; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
@@ -7228,6 +7548,12 @@ CREATE POLICY outbox_select_relay ON core.outbox FOR SELECT TO app_outbox_relay 
 --
 
 ALTER TABLE core.person_pii ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: person_pii person_pii_fn_identity_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY person_pii_fn_identity_select ON core.person_pii FOR SELECT TO fn_core_identity USING (true);
 
 --
 -- Name: person_pii person_pii_fn_insert; Type: POLICY; Schema: core; Owner: app_migrator
@@ -7688,6 +8014,13 @@ REVOKE ALL ON FUNCTION core.accept_invitation(p_token text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.accept_invitation(p_token text) TO app_api;
 
 --
+-- Name: FUNCTION account_session_target(p_account_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.account_session_target(p_account_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.account_session_target(p_account_id uuid) TO app_worker;
+
+--
 -- Name: FUNCTION add_outbox_truncate_guards(); Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -8113,6 +8446,20 @@ GRANT ALL ON FUNCTION core.is_session_revoked(p_idp_issuer text, p_idp_subject t
 GRANT ALL ON FUNCTION core.is_session_revoked(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone) TO app_api_hq;
 
 --
+-- Name: FUNCTION is_session_revoked_at(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone, p_authenticated_at timestamp with time zone); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone, p_authenticated_at timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone, p_authenticated_at timestamp with time zone) TO app_api;
+GRANT ALL ON FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone, p_authenticated_at timestamp with time zone) TO app_api_hq;
+
+--
+-- Name: FUNCTION keep_token_cutoff(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.keep_token_cutoff() FROM PUBLIC;
+
+--
 -- Name: FUNCTION maintain_outbox(p_keep interval); Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -8192,6 +8539,20 @@ REVOKE ALL ON FUNCTION core.record_offboarding_finished(p_request_id uuid, p_suc
 GRANT ALL ON FUNCTION core.record_offboarding_finished(p_request_id uuid, p_succeeded boolean) TO app_worker;
 
 --
+-- Name: FUNCTION record_provisioned_account(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text, p_idp_subject text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.record_provisioned_account(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text, p_idp_subject text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.record_provisioned_account(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text, p_idp_subject text) TO app_worker;
+
+--
+-- Name: FUNCTION record_staff_provisioning_refused(p_tenant_id uuid, p_membership_id uuid, p_reason_code text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.record_staff_provisioning_refused(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.record_staff_provisioning_refused(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) TO app_worker;
+
+--
 -- Name: FUNCTION register_person(p_idp_issuer text, p_idp_subject text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_hmac_key_version integer); Type: ACL; Schema: core; Owner: fn_core_memberships
 --
 
@@ -8230,6 +8591,14 @@ GRANT ALL ON FUNCTION core.request_role_grant(p_tenant_id uuid, p_membership_id 
 GRANT ALL ON FUNCTION core.request_role_grant(p_tenant_id uuid, p_membership_id uuid, p_role_code text, p_scope_object_type text, p_scope_object_id uuid, p_kind text, p_purpose text, p_reason text, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone) TO app_api_hq;
 
 --
+-- Name: FUNCTION request_staff_setup_link(p_tenant_id uuid, p_membership_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.request_staff_setup_link(p_tenant_id uuid, p_membership_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.request_staff_setup_link(p_tenant_id uuid, p_membership_id uuid) TO app_api;
+GRANT ALL ON FUNCTION core.request_staff_setup_link(p_tenant_id uuid, p_membership_id uuid) TO app_api_hq;
+
+--
 -- Name: FUNCTION revoke_account_tokens(p_person_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -8264,6 +8633,13 @@ GRANT ALL ON FUNCTION core.revoke_role_grant(p_tenant_id uuid, p_grant_id uuid, 
 --
 
 REVOKE ALL ON FUNCTION core.role_grants_guard() FROM PUBLIC;
+
+--
+-- Name: FUNCTION staff_provisioning_target(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text) TO app_worker;
 
 --
 -- Name: FUNCTION tenant_parent_type_allowed(p_child_type text, p_parent_type text); Type: ACL; Schema: core; Owner: app_migrator
@@ -8730,7 +9106,7 @@ GRANT SELECT ON TABLE audit.verifications TO app_audit_reader;
 GRANT SELECT ON TABLE core.accounts TO app_api;
 GRANT SELECT ON TABLE core.accounts TO app_api_hq;
 GRANT INSERT ON TABLE core.accounts TO fn_core_memberships;
-GRANT SELECT ON TABLE core.accounts TO fn_core_identity;
+GRANT SELECT,INSERT ON TABLE core.accounts TO fn_core_identity;
 
 --
 -- Name: COLUMN accounts.status; Type: ACL; Schema: core; Owner: app_migrator
@@ -9049,6 +9425,31 @@ GRANT INSERT ON TABLE core.person_pii TO fn_core_memberships;
 --
 
 GRANT SELECT(person_id) ON TABLE core.person_pii TO fn_core_memberships;
+GRANT SELECT(person_id) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.dek_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(dek_id) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.given_name_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(given_name_enc) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.family_name_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(family_name_enc) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.email_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(email_enc) ON TABLE core.person_pii TO fn_core_identity;
 
 --
 -- Name: COLUMN person_pii.email_hmac; Type: ACL; Schema: core; Owner: app_migrator

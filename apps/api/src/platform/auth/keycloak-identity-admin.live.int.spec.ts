@@ -19,7 +19,17 @@ import { ENROLMENT_LINK_LIFESPAN_SECONDS } from './identity-jobs/mfa-enrolment-j
 // - the execute-actions email: the link reaches a local test mail server,
 //   and its action token lives exactly one hour (ENROLMENT_LINK_LIFESPAN_SECONDS);
 // - listing and deleting a second factor (deleting twice is fine);
-// - disabling the user without touching other fields; ending sessions.
+// - disabling the user without touching other fields; ending sessions;
+// - staff provisioning (Milestone 1 task 3): a user created with the
+//   admin-only `ivu_person_id` attribute (realm user profile) and an
+//   unverified email, found again only by that attribute, a 409 for an email
+//   Keycloak already holds (never linked), and the setup link (verify email,
+//   password, one-time code; one hour);
+// - a name the realm's person-name rule refuses answers profile_invalid
+//   (task 3 review N1);
+// - the sessions of a user with their start time, and ending one session
+//   (task 3 review B1); sessions are made by admin impersonation, since the
+//   realm allows no password grant.
 //
 // It is skipped unless IVU_KEYCLOAK_LIVE_TEST=1 (the Keycloak image is large
 // and slow to start): `IVU_KEYCLOAK_LIVE_TEST=1 pnpm --filter @ivu/api exec
@@ -339,6 +349,119 @@ describe.skipIf(!LIVE)('Keycloak admin adapter against a live Keycloak (opt-in)'
       username: before.username,
     });
     expect((await adapter.listSecondFactors(userId)).map((factor) => factor.type)).toEqual(['otp']);
+  });
+
+  it('creates a staff user for exactly one person id and finds it only by that id (task 3, Q3)', async () => {
+    const personId = randomUUID();
+    const email = `example-staff-${randomBytes(4).toString('hex')}@example.com`;
+
+    expect(await adapter.findStaffUser(personId)).toBeUndefined();
+    const created = await adapter.createStaffUser({
+      personId,
+      email,
+      givenName: 'Example',
+      familyName: 'Staff',
+    });
+
+    if (typeof created === 'string') throw new Error('unexpected refusal');
+    expect(await adapter.findStaffUser(personId)).toBe(created.subject);
+    // A different person id with the same prefix never matches.
+    expect(await adapter.findStaffUser(`${personId.slice(0, 35)}0`)).toBeUndefined();
+    const user = (await admin('GET', `/users/${created.subject}`)).json as {
+      email: string;
+      emailVerified: boolean;
+      enabled: boolean;
+      attributes?: Record<string, string[]>;
+    };
+    expect(user).toMatchObject({ email, emailVerified: false, enabled: true });
+    expect(user.attributes?.ivu_person_id).toEqual([personId]);
+    expect(await adapter.hasPassword(created.subject)).toBe(false);
+  });
+
+  it('answers email_in_use for an email Keycloak already holds and creates nothing (Q3)', async () => {
+    const existing = await userWithOtp();
+    const email = ((await admin('GET', `/users/${existing}`)).json as { email: string }).email;
+    const personId = randomUUID();
+
+    const created = await adapter.createStaffUser({
+      personId,
+      email,
+      givenName: 'Example',
+      familyName: 'Staff',
+    });
+
+    expect(created).toBe('email_in_use');
+    expect(await adapter.findStaffUser(personId)).toBeUndefined();
+    const attributes = (
+      (await admin('GET', `/users/${existing}`)).json as {
+        attributes?: Record<string, string[]>;
+      }
+    ).attributes;
+    expect(attributes?.ivu_person_id).toBeUndefined();
+  });
+
+  it('emails the setup link: verify email, password, one-time code, one hour, staff client', async () => {
+    const created = await adapter.createStaffUser({
+      personId: randomUUID(),
+      email: `example-setup-${randomBytes(4).toString('hex')}@example.com`,
+      givenName: 'Example',
+      familyName: 'Staff',
+    });
+    if (typeof created === 'string') throw new Error('unexpected refusal');
+    const before = mail.messages.length;
+
+    await adapter.sendAccountSetupLink(created.subject, ENROLMENT_LINK_LIFESPAN_SECONDS);
+
+    const deadline = Date.now() + 20_000;
+    while (mail.messages.length === before && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    const text = mail.messages.slice(before).join('\n').replace(/=\r\n/g, '').replace(/=3D/gi, '=');
+    const key = /[?&]key=([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/.exec(text)?.[1];
+    expect(key).toBeDefined();
+    const claims = decodeJwt(key!);
+    expect((claims.exp ?? 0) - (claims.iat ?? 0)).toBe(ENROLMENT_LINK_LIFESPAN_SECONDS);
+    expect(claims.sub).toBe(created.subject);
+    expect(claims.rqac).toEqual(['VERIFY_EMAIL', 'UPDATE_PASSWORD', 'CONFIGURE_TOTP']);
+    expect(claims.azp).toBe('ivu-staff');
+    // Sending the link verifies nothing: only the person completing it does (R3-5).
+    const user = (await admin('GET', `/users/${created.subject}`)).json as {
+      emailVerified: boolean;
+    };
+    expect(user.emailVerified).toBe(false);
+  });
+
+  it('answers profile_invalid for a name the realm person-name rule refuses (review N1)', async () => {
+    const created = await adapter.createStaffUser({
+      personId: randomUUID(),
+      email: `example-name-${randomBytes(4).toString('hex')}@example.com`,
+      givenName: 'Exa<mple',
+      familyName: 'Staff',
+    });
+
+    expect(created).toBe('profile_invalid');
+  });
+
+  it('lists the sessions of a user with their start and ends exactly one (review B1)', async () => {
+    const userId = await userWithOtp();
+    const before = Date.now();
+    for (let index = 0; index < 2; index += 1) {
+      const impersonated = await admin('POST', `/users/${userId}/impersonation`);
+      expect(impersonated.status).toBe(200);
+    }
+
+    const sessions = await adapter.listSessions(userId);
+    expect(sessions).toHaveLength(2);
+    for (const session of sessions) {
+      expect(session.startedAt.getTime()).toBeGreaterThanOrEqual(before - 5_000);
+      expect(session.startedAt.getTime()).toBeLessThanOrEqual(Date.now() + 5_000);
+    }
+    await adapter.endSession(sessions[0]!.id);
+    await adapter.endSession(sessions[0]!.id);
+
+    expect((await adapter.listSessions(userId)).map((session) => session.id)).toEqual([
+      sessions[1]!.id,
+    ]);
   });
 
   it('refuses to act without the right client secret', async () => {

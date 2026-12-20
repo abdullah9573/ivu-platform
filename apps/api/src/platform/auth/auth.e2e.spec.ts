@@ -233,7 +233,25 @@ describe('sign-in guard (SEC-01; threat model IDN-2, IDN-4, IDN-9, IDN-10)', () 
 
     it('refuses a token issued before the account revoked all its sessions', async () => {
       const token = await tokens.person({
-        claims: { sub: STAFF.subject, iat: TEST_NOW_SECONDS - 200, ...MFA_OTP },
+        claims: {
+          sub: STAFF.subject,
+          iat: TEST_NOW_SECONDS - 200,
+          auth_time: TEST_NOW_SECONDS - 200,
+          ...MFA_OTP,
+        },
+      });
+
+      expect((await call('/probe/person', token)).statusCode).toBe(401);
+    });
+
+    it('refuses a token refreshed after the cut-off from a session started before it (task 3 review B1)', async () => {
+      const token = await tokens.person({
+        claims: {
+          sub: STAFF.subject,
+          iat: TEST_NOW_SECONDS - 5,
+          auth_time: TEST_NOW_SECONDS - 200,
+          ...MFA_OTP,
+        },
       });
 
       expect((await call('/probe/person', token)).statusCode).toBe(401);
@@ -384,7 +402,8 @@ describe('sign-in guard (SEC-01; threat model IDN-2, IDN-4, IDN-9, IDN-10)', () 
   describe('step-up for privileged approvals (IDN-10)', () => {
     it('refuses an approval when the MFA sign-in is older than the step-up max age', async () => {
       const token = await tokens.person({
-        claims: { sub: STAFF.subject, ...MFA_OTP, auth_time: TEST_NOW_SECONDS - 3600 },
+        // HQ_STAFF has no token cut-off, so only the step-up age refuses it.
+        claims: { sub: HQ_STAFF.subject, ...MFA_KEY, auth_time: TEST_NOW_SECONDS - 3600 },
       });
 
       const response = await call('/probe/approval', token, 'POST');
@@ -392,6 +411,18 @@ describe('sign-in guard (SEC-01; threat model IDN-2, IDN-4, IDN-9, IDN-10)', () 
       expect(response.statusCode).toBe(401);
       expect(response.headers['www-authenticate']).toContain('max_age=300');
       expect(response.headers['www-authenticate']).toContain('acr_values="mfa"');
+    });
+
+    it('refuses a person token without auth_time on any route (task 3 review R2-S1)', async () => {
+      const token = await tokens.person({
+        claims: { sub: STAFF.subject, ...MFA_OTP },
+        omit: ['auth_time'],
+      });
+
+      const response = await call('/probe/person', token);
+
+      expect(response.statusCode).toBe(401);
+      expect(response.headers['www-authenticate']).toContain('invalid_token');
     });
 
     it('refuses an approval when the token has no auth_time', async () => {
