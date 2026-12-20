@@ -119,13 +119,54 @@ const AUTHZ_EXEMPT_FILES = [
 
 export default tseslint.config(
   {
-    ignores: ['**/dist/**', '**/coverage/**', '**/.turbo/**', '**/node_modules/**'],
+    ignores: [
+      '**/dist/**',
+      '**/coverage/**',
+      '**/.turbo/**',
+      '**/node_modules/**',
+      '**/.next/**',
+      '**/next-env.d.ts',
+    ],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
+    // Browser code gets only the browser globals, set below.
+    ignores: ['apps/web/src/**'],
     languageOptions: {
       globals: { ...globals.node },
+    },
+  },
+  {
+    // The web app runs in the browser (and on the Next.js server, which has the Node globals).
+    files: ['apps/web/src/**/*.{ts,tsx}'],
+    languageOptions: {
+      globals: { ...globals.browser },
+    },
+  },
+  {
+    // Config files and scripts run in Node.
+    files: ['apps/web/*.{ts,mjs}', 'apps/web/scripts/**/*.mjs'],
+    languageOptions: {
+      globals: { ...globals.node },
+    },
+  },
+  {
+    // The web app never imports the API (CONTRIBUTING.md section 4, ADR-009):
+    // shared shapes belong in packages/.
+    files: ['apps/web/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/apps/api/**', '**/api/src/**', '@ivu/api', '@ivu/api/**'],
+              message: 'apps/web must not import apps/api; use a package from packages/.',
+            },
+          ],
+        },
+      ],
     },
   },
   {

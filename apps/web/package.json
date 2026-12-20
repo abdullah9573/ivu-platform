@@ -1,0 +1,39 @@
+{
+  "name": "@ivu/web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "IVU web app: Next.js thin layer for the public site and all portals.",
+  "type": "module",
+  "scripts": {
+    "build": "next build",
+    "dev": "next dev --port 3100",
+    "start": "next start --port 3100",
+    "test": "vitest run",
+    "lint": "eslint .",
+    "check-types": "tsc -p tsconfig.json --noEmit",
+    "tokens": "node scripts/build-tokens.mjs && prettier --write src/styles/tokens.css"
+  },
+  "dependencies": {
+    "@base-ui/react": "1.9.0",
+    "@tanstack/react-query": "5.108.7",
+    "next": "16.5.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@ivu/tsconfig": "workspace:*",
+    "@tailwindcss/postcss": "4.3.5",
+    "@testing-library/jest-dom": "8.0.0",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.15",
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "axe-core": "4.14.1",
+    "jsdom": "29.1.1",
+    "tailwindcss": "4.3.5",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}

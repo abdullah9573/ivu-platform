@@ -1,0 +1,124 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { TestRouter } from '@/test-utils/test-router';
+import { membership, signInAs } from '@/test-utils/session';
+import { AuthProvider } from './AuthContext';
+import { LoginPage } from './LoginPage';
+import { can } from './identity';
+import { homeFor, membershipsFor, navFor, safeNext } from './portals';
+import { RequireAccess } from './RequireAccess';
+
+function setup(path: string) {
+  render(
+    <AuthProvider>
+      <TestRouter
+        initial={path}
+        routes={[
+          { pattern: '/login', element: <LoginPage /> },
+          {
+            pattern: '/app',
+            element: (
+              <RequireAccess portal="student">
+                <h1>Student home</h1>
+              </RequireAccess>
+            ),
+          },
+          {
+            pattern: '/staff',
+            element: (
+              <RequireAccess portal="staff">
+                <h1>Staff home</h1>
+              </RequireAccess>
+            ),
+          },
+        ]}
+      />
+    </AuthProvider>,
+  );
+}
+
+async function signIn(email: string) {
+  await userEvent.type(await screen.findByLabelText('Email'), email);
+  await userEvent.type(screen.getByLabelText('Password'), 'longenough1');
+  await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+}
+
+describe('auth and permission routes', () => {
+  beforeEach(() => sessionStorage.clear());
+
+  it('sends a signed-out visitor to login', async () => {
+    setup('/app');
+    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
+  });
+
+  it('signs a student in and returns them to the page they wanted', async () => {
+    setup('/login?next=/app');
+    await signIn('student@example.com');
+    expect(await screen.findByRole('heading', { name: 'Student home' })).toBeInTheDocument();
+  });
+
+  it('asks for a second step before letting staff in', async () => {
+    setup('/login?next=/staff');
+    await signIn('staff@example.com');
+    expect(await screen.findByRole('heading', { name: 'Check it is you' })).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('6-digit code'), '123456');
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    expect(await screen.findByRole('heading', { name: 'Staff home' })).toBeInTheDocument();
+  });
+
+  it('TEN-03: shows a clear no-access page without the permission', async () => {
+    signInAs('student');
+    setup('/staff');
+    expect(
+      await screen.findByRole('heading', { name: 'You do not have access to this page' }),
+    ).toBeInTheDocument();
+  });
+
+  it('says what to do after a wrong sign-in', async () => {
+    setup('/login');
+    await signIn('nobody@example.com');
+    expect(await screen.findByText(/do not match/)).toBeInTheDocument();
+  });
+
+  it('SEC-05: only follows next links the person may open', () => {
+    const student = signInAs('student');
+    expect(safeNext('//evil.example', student)).toBe('/app');
+    expect(safeNext('/staff/finance', student)).toBe('/app');
+    expect(safeNext('/app/../staff/finance', student)).toBe('/app');
+    expect(safeNext('/app/grades', student)).toBe('/app/grades');
+  });
+
+  it('FMS-09: builds the menu and the landing page from permissions', () => {
+    const finance = signInAs('staff', { permissions: ['finance.refund.read'] });
+    expect(navFor('staff', ['finance.refund.read']).map((n) => n.label)).toEqual(['Finance']);
+    expect(safeNext(null, finance)).toBe('/staff/finance');
+    expect(safeNext('/staff/release', finance)).toBe('/staff/finance');
+  });
+
+  it('ADM-01: sends an applicant back to the application they were on', () => {
+    const me = signInAs('student', { permissions: ['admissions.application.write_own'] });
+    expect(safeNext('/apply/bsc-cs', me)).toBe('/apply/bsc-cs');
+    expect(homeFor(me)).toBe('/application-status');
+  });
+
+  it('TEN-02: counts a permission only in the tenant that granted it', () => {
+    const me = signInAs('franchise', {
+      memberships: [
+        membership('franchise', ['admissions.lead.manage'], 't-a'),
+        membership('franchise', ['finance.settlement.read'], 't-b'),
+      ],
+    });
+    expect(can(me, 'admissions.lead.manage', 't-a')).toBe(true);
+    expect(can(me, 'admissions.lead.manage', 't-b')).toBe(false);
+    expect(membershipsFor('franchise', me)).toHaveLength(2);
+    expect(membershipsFor('staff', me)).toHaveLength(0);
+  });
+
+  it('FMS-09: refuses a page inside the portal that the person has no permission for', async () => {
+    signInAs('staff', { permissions: ['finance.refund.read'] });
+    setup('/staff');
+    expect(
+      await screen.findByRole('heading', { name: 'You do not have access to this page' }),
+    ).toBeInTheDocument();
+  });
+});

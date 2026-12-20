@@ -1,0 +1,87 @@
+@import './tokens.css';
+@import '../design-system/components.css';
+@import '../design-system/shell.css';
+@import './pages.css';
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/utilities.css' layer(utilities);
+
+/* The self-hosted fonts from app/layout.tsx. */
+html {
+  --font-sans: var(--ff-sans), system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-serif: var(--ff-serif), Georgia, serif;
+  --font-hand: var(--ff-hand), 'Comic Sans MS', cursive;
+}
+
+html {
+  font-size: calc(16px * var(--text-scale, 1));
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 1rem;
+  line-height: 1.6;
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+}
+
+h1 {
+  font-family: var(--font-serif);
+  font-size: 2rem;
+  line-height: 1.2;
+  font-weight: 600;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+a {
+  color: var(--primary);
+}
+
+/*
+ * Tailwind is limited to its theme and utilities (no preflight reset), so the design system CSS
+ * stays in charge. Utilities read the tokens; they never introduce raw colours or sizes.
+ */
+@theme inline {
+  --color-*: initial;
+  --color-page: var(--page);
+  --color-surface: var(--surface);
+  --color-sunken: var(--surface-sunken);
+  --color-ink: var(--ink);
+  --color-ink-secondary: var(--ink-secondary);
+  --color-ink-muted: var(--ink-muted);
+  --color-line: var(--line);
+  --color-primary: var(--primary);
+  --color-ai: var(--ai);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --spacing-1: var(--space-1);
+  --spacing-2: var(--space-2);
+  --spacing-3: var(--space-3);
+  --spacing-4: var(--space-4);
+  --spacing-6: var(--space-6);
+  --spacing-8: var(--space-8);
+  --spacing-12: var(--space-12);
+  --font-sans: var(--font-sans);
+  --font-serif: var(--font-serif);
+  --radius-md: var(--radius-md);
+  --radius-lg: var(--radius-lg);
+}

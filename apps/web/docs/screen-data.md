@@ -1,0 +1,159 @@
+# Screen data needed by the web app
+
+What each screen needs from the API, in priority order. Field names and paths are **proposals**
+taken from the current mock data. The backend owns the Zod schemas in `packages/contracts`.
+
+## Conventions assumed (please confirm)
+
+| Topic   | Assumption                                                                                                    |
+| ------- | ------------------------------------------------------------------------------------------------------------- |
+| Money   | `amountMinor`, `feeMinor` and similar are decimal strings of whole minor units, with `currency` (ISO 4217).   |
+| Time    | ISO 8601 in UTC. The browser converts to the user's time zone.                                                |
+| Lists   | Keyset pagination: `{ items, nextCursor }`. Which filters can the server apply?                               |
+| Writes  | An `Idempotency-Key` header on every POST and PATCH.                                                          |
+| Scope   | A record outside the caller's access answers 404.                                                             |
+| Actions | Each row carries `allowedActions`. The UI shows only those. Each action is its own `POST` command.            |
+| Creates | The body holds only what the person typed. The server sets status, times and who acted.                       |
+| Links   | Every `href` is a path of the web app that starts with one `/`. The web app ignores anything else.            |
+| CORS    | The browser calls the API directly: exact origins, `Authorization` and `Idempotency-Key` headers, no cookies. |
+
+## Priority 0: needed by every signed-in screen
+
+| Endpoint (proposed)     | Fields                                                                                                     |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `GET /v1/me`            | `personId, displayName, memberships[] { tenantId, tenantType, tenantName, permissions[], objectScopes[] }` |
+| `GET /v1/notifications` | `id, title, text, at, unread, href`                                                                        |
+
+A permission counts only in the tenant that granted it. The web app keeps each tenant's data in its
+own cache and offers a switcher when a person has more than one tenant in a portal.
+
+## Priority 1: public site and applicant
+
+| Screen             | Endpoint (proposed)                                | Fields                                                                                                                        |
+| ------------------ | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Home, programmes   | `GET /v1/programmes` (public)                      | `id, title, level, mode, duration, feeMinor, currency, deadline`                                                              |
+| Programme detail   | `GET /v1/programmes/{id}`                          | the above plus `outcomes[]`, awarding body, recognition limits                                                                |
+| Apply (four steps) | `POST /v1/applications` (applicant sign-in)        | sends `programmeId, fullName, email, country, birthDate, documents[], altVerification, consent`; the server makes `reference` |
+| Application status | `GET /v1/applications/{reference}` (applicant)     | `status`, `stages[] { title, state, at }`; 404 for anyone else                                                                |
+| Offer              | `GET /v1/offers/{reference}` (applicant)           | `programmeTitle, intake, replyBy, status`                                                                                     |
+| Offer reply        | `POST /v1/offers/{reference}/response` (applicant) | sends `choice: accept, decline or waitlist`                                                                                   |
+| Certificate check  | `GET /v1/credentials/verify?code=` (public)        | `state: valid, revoked or unknown`, `holder, award, issued`                                                                   |
+| Learning centres   | `GET /v1/centres` (public, approved only)          | `id, name, city, country, note`                                                                                               |
+
+## Priority 2: student
+
+| Screen          | Endpoint (proposed)                                                                | Fields                                                                                                                                                              |
+| --------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Home            | `GET /v1/students/me`                                                              | `name, programme, cohort, cgpaX100, cgpaChangeX100`                                                                                                                 |
+| Home, next step | `GET /v1/students/me/up-next`                                                      | `title, meta, actionLabel, href`                                                                                                                                    |
+| Courses         | `GET /v1/students/me/courses`                                                      | `id, code, title, professor, progress, credits, nextClass`                                                                                                          |
+| Course detail   | `GET /v1/students/me/courses/{id}`                                                 | `summary, resumeAt, lessons[] { id, week, title, kind, minutes, status }, assignments[] { id, title, dueAt, status, weight }, materials[] { id, name, type, size }` |
+| Lesson          | `GET /v1/lessons/{id}`                                                             | `durationSec, resumeSec, transcript[] { t, text }`, video playback token                                                                                            |
+| Lesson notes    | `PUT /v1/lessons/{id}/progress`                                                    | `positionSec, bookmarked, note, done`                                                                                                                               |
+| Submit work     | `POST /v1/assignments/{id}/submissions`                                            | sends uploaded file ids; returns `receipt`                                                                                                                          |
+| Timetable, home | `GET /v1/students/me/calendar`                                                     | `id, at, title, kind: class, due or exam, href`                                                                                                                     |
+| Grades          | `GET /v1/students/me/grades` (released only)                                       | `courseId, course, assessment, score, outOf, releasedAt, checkedBy, aiMarked`                                                                                       |
+| Fees            | `GET /v1/students/me/invoices`                                                     | `id, description, amountMinor, currency, dueAt, status`                                                                                                             |
+| Add or drop     | `GET /v1/enrolment/offerings`, `POST /v1/enrolment/offerings/{id}/add` and `/drop` | `id, course, schedule, seats, status, allowedActions`, deadline                                                                                                     |
+| Requests        | `GET` and `POST` under `/v1/me/documents`, `/v1/me/tickets`, `/v1/me/appeals`      | `id, subject, filed or opened, status`; an appeal also sends `reason`                                                                                               |
+| Profile         | `PATCH /v1/students/me`                                                            | `phone, needsAdjustments`                                                                                                                                           |
+
+## Priority 3: live class, exams, AI tutor
+
+| Screen     | Endpoint (proposed)                                                           | Fields                                                                                                                                       |
+| ---------- | ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Live class | `GET /v1/live-classes/{id}` and a LiveKit room token                          | `title, professor, topic, captions, queue[] { id, who, text, state }`                                                                        |
+| Exam       | `POST /v1/assessments/{id}/attempts`, `POST /v1/assessments/{id}/submissions` | `title, questions[] { id, text, options[] }`; starting returns `endsAt, secondsLeft` and resumes an open attempt. The server owns the clock. |
+| AI tutor   | to be designed with the AI module                                             | answer text, sources, a "checked by" person if any                                                                                           |
+
+## Priority 4: staff
+
+| Screen                      | Endpoint (proposed)                                                                            | Fields                                                                                                                                                                                                                       |
+| --------------------------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Home                        | `GET /v1/staff/summary`                                                                        | counts for moderation, appeals, support tickets                                                                                                                                                                              |
+| Moderation queue and detail | `GET /v1/moderation/items`, `GET /v1/moderation/items/{id}`                                    | `ref, course, assessment, highStakes, confidence, flag, status, markedAt, modelVersion, rubricVersion, excerpt, criteria[] { id, name, max, aiScore, evidence, feedback }, decision { byPersonId, totalX100, maxX100, ... }` |
+| Decide, release             | `POST /v1/moderation/items/{id}/decision` and `/release`                                       | sends `kind, reason, scores`. The server computes the mark. The person who decided cannot release.                                                                                                                           |
+| Appeals                     | `GET /v1/appeals`, `GET /v1/appeals/{id}`, `POST /v1/appeals/{id}/decision`                    | `student, course, reason, filed, due, status`; detail adds `original, studentSays, evidence[], markedByPersonId`. The marker cannot decide.                                                                                  |
+| Finance                     | `GET /v1/finance/refunds`, `POST /v1/finance/refunds/{id}/approve`, `/decline` (with `reason`) | `student, kind, amountMinor, currency, requestedBy, requestedById, status, allowedActions`. The requester cannot approve.                                                                                                    |
+| Support desk                | `GET /v1/support/tickets`, `POST /v1/support/tickets/{id}/resolve`                             | `subject, from, opened, owner, status, allowedActions`                                                                                                                                                                       |
+| Student records             | `GET /v1/records`                                                                              | `student, programme, year, centre, standing`                                                                                                                                                                                 |
+
+## Priority 5: franchise
+
+| Screen             | Endpoint (proposed)                                                          | Fields                                                                                              |
+| ------------------ | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Dashboard          | `GET /v1/franchise/summary`                                                  | `activeLearners, newLeads, royaltyDueMinor, currency, royaltyDueAt, contractStatus, contractRenews` |
+| Leads              | `GET /v1/franchise/leads`, `POST .../{id}/contacted`                         | `name, programme, source, status, updated`                                                          |
+| Learning centres   | `GET /v1/franchise/centres`, `GET /v1/franchise/centre-names`                | `name, city, rooms, capacity, status`                                                               |
+| Staff              | `GET /v1/franchise/staff`, `GET /v1/franchise/grantable-roles`               | `name, role, centre, mfa, status`                                                                   |
+| Fees and royalties | `GET /v1/franchise/settlements`                                              | `period, collectedMinor, royaltyMinor, currency, status`                                            |
+| Transfers          | `GET /v1/franchise/transfers`, `POST .../{id}/accept`                        | `student, from, to, requested, requestedBy, requestedById, status`                                  |
+| Quality and audits | `GET /v1/franchise/audit-findings`, `POST .../{id}/send-fix` (with `reason`) | `finding, centre, raised, due, status`                                                              |
+
+A transfer needs the receiving franchise to accept and then headquarters to approve. The sending
+franchise may comment within a time limit, after which the request goes to headquarters. The student
+keeps access to their records throughout. **Not built yet:** the headquarters approval screen and the
+sending franchise's comment.
+
+## Priority 6: headquarters
+
+| Screen                 | Endpoint (proposed)                                                   | Fields                                                                                              |
+| ---------------------- | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Overview               | `GET /v1/hq/summary`                                                  | `activeFranchises, onboarding, countriesApproved, countriesInReview, openFindings, overdueFindings` |
+| Franchise applications | `GET /v1/franchise-applications`, `POST .../{id}/approve`, `/decline` | `applicant, country, model, checks, status`; decline sends `reason`                                 |
+| Territories            | `GET /v1/territories`                                                 | tree of `{ name, kind, status, children[] }`                                                        |
+| Contracts              | `GET /v1/hq/contracts`, `GET /v1/hq/contracts/{id}`                   | `franchise, signed, renews, royaltyBp, status`                                                      |
+| Settlements            | `GET /v1/hq/settlements`, `POST .../{id}/approve`                     | `franchise, period, royaltyMinor, currency, status`                                                 |
+| Country approvals      | `GET /v1/hq/authorizations`                                           | `country, programmes, status, note`                                                                 |
+| Quality and audits     | `GET /v1/hq/audit-findings`, `POST .../{id}/close`                    | same as franchise, across the network                                                               |
+
+## Later screens
+
+| Screen                       | Endpoint (proposed)                                       | Fields                                           |
+| ---------------------------- | --------------------------------------------------------- | ------------------------------------------------ |
+| Discussions                  | `GET` and `POST /v1/discussions`                          | `id, topic, course, replies, updated, status`    |
+| Virtual labs                 | `GET /v1/labs`                                            | `id, lab, course, due, status`                   |
+| Library                      | `GET /v1/library`                                         | `id, title, type, access`                        |
+| Search                       | `GET /v1/search?q=` (limited to what the caller may open) | `label, href, kind`                              |
+| News, policies (public)      | `GET /v1/news`, `GET /v1/policies`                        | `id, title, publishedAt, body`                   |
+| Franchise staff invite       | `POST /v1/franchise/staff`                                | sends `name, email, role, centre`                |
+| Safeguarding                 | `GET` and `POST /v1/franchise/safeguarding`               | `id, subject, centre, opened, status`            |
+| Brand assets                 | `GET /v1/franchise/brand-assets`                          | `id, name, kind, updated, status`, download link |
+| Franchise application detail | `GET /v1/franchise-applications/{id}`                     | `heading, facts[], checks or terms[]`            |
+| Ask a question in class      | `POST /v1/live-classes/{id}/questions`                    | sends `text`                                     |
+
+## Permission codes used by the web app
+
+Format `<module>.<object>.<action>`, in `src/features/auth/permissions.ts`. The portal a person sees
+comes from the tenant type of the membership (`hq`: staff and headquarters; `master_franchise`,
+`franchise`, `centre`: franchise).
+
+**From the data model:** `assessment.grade.release`, `assessment.moderation.resolve`,
+`finance.refund.approve`, `franchise.dashboard.read`, `admissions.lead.manage`,
+`sis.record.read_own`, `admissions.application.write_own`, `franchise.room.manage`,
+`core.membership.manage`.
+
+**Proposed by the web app (please confirm or rename):**
+
+| Area         | Codes                                                                                                                                                                                                     |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Staff        | `sis.record.read`, `assessment.appeal.decide`, `finance.refund.read`, `support.ticket.manage`                                                                                                             |
+| Franchise    | `finance.settlement.read`, `sis.transfer.accept`, `franchise.audit.respond`                                                                                                                               |
+| Student      | `sis.enrolment.change_own`, `assessment.appeal.submit_own`, `support.ticket.create_own`, `sis.document.request_own`, `classroom.discussion.post_own` |
+| Headquarters | `franchise.network.read`, `franchise.application.decide`, `franchise.territory.read`, `franchise.contract.read`, `finance.settlement.approve`, `curriculum.authorization.manage`, `franchise.audit.close` |
+
+Reading your own record (`sis.record.read_own`) never allows a write: every student write has its
+own code.
+
+An appeal decision does not change the released grade by itself. An adjusted result is a grade
+revision: it goes through moderation and authorised release again, and revisions are append-only.
+
+## Open points for the API
+
+- **Chosen tenant:** a person with two franchises picks one, but no request says which. It has to
+  reach the API (for example `/v1/tenants/{id}/...`) and be checked against the membership.
+- A transfer offers `accept` only to the receiving tenant.
+- Students are recognised by `sis.record.read_own` in a membership. The data model says students act
+  through self scope, not memberships: how should `GET /v1/me` say that a person is a student or an
+  applicant?
+- Held grade decisions: a different person must be able to decide the same item.

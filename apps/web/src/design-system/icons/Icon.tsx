@@ -1,0 +1,39 @@
+'use client';
+
+const PATHS = {
+  home: 'M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',
+  book: 'M4 4h11a3 3 0 0 1 3 3v13H7a3 3 0 0 1-3-3zM4 17a3 3 0 0 1 3-3h11',
+  task: 'M9 3h6v3H9zM7 4.5H5V21h14V4.5h-2M9 12h6M9 16h4',
+  chart: 'M4 20V11M10 20V5M16 20v-7M21 20H3',
+  card: 'M3 6h18v12H3zM3 10h18M7 15h3',
+  help: 'M4 5h16v11H9l-5 4z',
+  check: 'M4 12l5 5L20 6',
+  ai: 'M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2z',
+  info: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 7.5v.5',
+  alert: 'M12 3l10 18H2zM12 10v4M12 17.5v.5',
+  inbox: 'M3 13l3-8h12l3 8v6H3zM3 13h5l1 2h6l1-2h5',
+  wifi: 'M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 19.5v.5M3 3l18 18',
+} as const;
+
+/** The icons of the design system. */
+export type IconName = keyof typeof PATHS;
+
+/** 24px grid, 1.5 stroke, round caps/joins, current text colour. Always place next to a word. */
+export function Icon({ name, size = 20 }: { name: IconName | (string & {}); size?: number }) {
+  const d = (PATHS as Record<string, string>)[name] ?? name;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d={d} />
+    </svg>
+  );
+}

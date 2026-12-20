@@ -5,6 +5,7 @@
   "description": "Shared TypeScript settings for all IVU packages and apps.",
   "files": [
     "base.json",
-    "nestjs.json"
+    "nestjs.json",
+    "nextjs.json"
   ]
 }

@@ -1,0 +1,345 @@
+'use client';
+
+import { useState } from 'react';
+import {
+  AIBadge,
+  Avatar,
+  Banner,
+  Button,
+  Card,
+  DataTable,
+  EmptyState,
+  NextStepCard,
+  ProgressBar,
+  StatTile,
+  StatusChip,
+  TextField,
+} from '@/design-system';
+import { AppealDialog } from './AppealDialog';
+import { formatDate, formatDateTime, formatMinor } from '@/lib/format';
+import { safeHref } from '@/lib/safeHref';
+import { QueryState } from '@/lib/QueryState';
+import {
+  useCourses,
+  useEvents,
+  useGrades,
+  useInvoices,
+  useStudentProfile,
+  useUpNext,
+} from '@/lib/useApi';
+
+const TONE = { paid: 'success', 'due-soon': 'warning', overdue: 'danger' } as const;
+const LABEL = { paid: 'Paid', 'due-soon': 'Due soon', overdue: 'Overdue' } as const;
+
+/** Student home: the next thing to do, then courses and dates. */
+export function StudentHome() {
+  const me = useStudentProfile();
+  const next = useUpNext();
+  const courses = useCourses();
+  const invoices = useInvoices();
+  const events = useEvents();
+  return (
+    <>
+      <QueryState q={me}>{(m) => <h1>Good morning, {m.name.split(' ')[0]}</h1>}</QueryState>
+      <div className="split">
+        <div className="app-group" style={{ gap: 'var(--space-8)' }}>
+          <QueryState q={next}>
+            {(n) => (
+              <NextStepCard
+                title={n.title}
+                meta={n.meta}
+                actionLabel={n.actionLabel}
+                href={safeHref(n.href)}
+              />
+            )}
+          </QueryState>
+          <section className="app-group">
+            <h2>My courses</h2>
+            <QueryState q={courses}>
+              {(list) =>
+                list.map((c) => (
+                  <div key={c.id} className="app-group" style={{ gap: 'var(--space-2)' }}>
+                    <a href={`/app/courses/${c.id}`}>
+                      <strong>
+                        {c.code} {c.title}
+                      </strong>
+                    </a>
+                    <ProgressBar
+                      label={c.professor}
+                      value={c.progress}
+                      tone={c.progress > 75 ? 'good' : 'default'}
+                    />
+                  </div>
+                ))
+              }
+            </QueryState>
+          </section>
+          <section className="app-group">
+            <h2>Ask your AI tutor</h2>
+            <p>Stuck on something? Get an answer from your course material, with sources.</p>
+            <div>
+              <Button variant="ai" href="/app/tutor">
+                Ask the tutor
+              </Button>
+            </div>
+          </section>
+        </div>
+        <aside className="split-aside" aria-label="This week">
+          <section className="app-group">
+            <h2>This week</h2>
+            <QueryState q={me}>
+              {(m) => (
+                <StatTile
+                  label="Cumulative GPA"
+                  value={(m.cgpaX100 / 100).toFixed(2)}
+                  note={`${m.cgpaChangeX100 >= 0 ? 'Up' : 'Down'} ${(Math.abs(m.cgpaChangeX100) / 100).toFixed(2)} this term`}
+                  trend={m.cgpaChangeX100 >= 0 ? 'good' : 'warn'}
+                />
+              )}
+            </QueryState>
+            <QueryState q={invoices}>
+              {(inv) => {
+                const due = inv.find((i) => i.status !== 'paid');
+                return due ? (
+                  <StatTile
+                    label="Next payment"
+                    value={formatMinor(due.amountMinor, due.currency)}
+                    note={`Due ${formatDate(due.dueAt)}`}
+                    trend="warn"
+                  />
+                ) : (
+                  <StatTile label="Next payment" value="None due" />
+                );
+              }}
+            </QueryState>
+          </section>
+          <section className="app-group">
+            <h2>Coming up</h2>
+            <QueryState q={events}>
+              {(list) => (
+                <ul className="schedule">
+                  {list.slice(0, 4).map((e) => (
+                    <li key={e.id}>
+                      <time dateTime={e.at}>{formatDateTime(e.at)}</time>
+                      <span>
+                        <a href={safeHref(e.href)}>{e.title}</a>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </QueryState>
+          </section>
+        </aside>
+      </div>
+    </>
+  );
+}
+
+/** Courses of this term. */
+export function CoursesPage() {
+  const q = useCourses();
+  return (
+    <>
+      <h1>My courses</h1>
+      <div>
+        <span className="row">
+          <Button href="/app/enrolment">Add or drop courses</Button>
+          <Button href="/app/courses/discussions">Discussions</Button>
+          <Button href="/app/courses/labs">Virtual labs</Button>
+          <Button href="/app/courses/library">Library</Button>
+        </span>
+      </div>
+      <QueryState q={q}>
+        {(list) =>
+          list.length === 0 ? (
+            <EmptyState
+              title="You are not enrolled yet"
+              text="Choose your courses to get started."
+              actionLabel="Choose courses"
+              href="/app/courses"
+            />
+          ) : (
+            <section className="app-group">
+              {list.map((c) => (
+                <div className="list-row" key={c.id}>
+                  <h3>
+                    <a href={`/app/courses/${c.id}`}>
+                      {c.code} {c.title}
+                    </a>
+                  </h3>
+                  <span className="muted">
+                    {c.credits} credits · {c.professor} <AIBadge />
+                  </span>
+                  {c.nextClass ? <span>Next class: {formatDateTime(c.nextClass)}</span> : null}
+                  <ProgressBar label="Progress" value={c.progress} />
+                </div>
+              ))}
+            </section>
+          )
+        }
+      </QueryState>
+    </>
+  );
+}
+
+/** Released grades only (LMS-EXAM-06). */
+export function GradesPage() {
+  const q = useGrades();
+  const [appealing, setAppealing] = useState<string | null>(null);
+  return (
+    <>
+      <h1>Grades</h1>
+      <Banner tone="info" title="Only released grades show here.">
+        A person checks marks before you see them. If you disagree, you can appeal.
+      </Banner>
+      <QueryState q={q}>
+        {(rows) => (
+          <DataTable
+            caption="Released grades"
+            rows={rows as unknown as Record<string, unknown>[]}
+            columns={[
+              { key: 'course', label: 'Course' },
+              { key: 'assessment', label: 'Assessment' },
+              {
+                key: 'score',
+                label: 'Score',
+                align: 'right',
+                render: (r) => `${r.score} / ${r.outOf}`,
+              },
+              {
+                key: 'checkedBy',
+                label: 'Checked by',
+                render: (r) =>
+                  r.aiMarked ? <AIBadge checkedBy={String(r.checkedBy)} /> : String(r.checkedBy),
+              },
+              {
+                key: 'releasedAt',
+                label: 'Released',
+                render: (r) => formatDate(String(r.releasedAt)),
+              },
+              {
+                key: 'appeal',
+                label: 'Appeal',
+                render: (r) => (
+                  <Button onClick={() => setAppealing(`${r.course}, ${r.assessment}`)}>
+                    Appeal
+                  </Button>
+                ),
+              },
+            ]}
+          />
+        )}
+      </QueryState>
+      <AppealDialog subject={appealing} onClose={() => setAppealing(null)} />
+    </>
+  );
+}
+
+/** Invoices and what is due (CMS-FIN-01). */
+export function FeesPage() {
+  const q = useInvoices();
+  return (
+    <>
+      <h1>Fees and payments</h1>
+      <QueryState q={q}>
+        {(rows) => (
+          <>
+            <DataTable
+              caption="Invoices"
+              rows={rows as unknown as Record<string, unknown>[]}
+              columns={[
+                { key: 'description', label: 'For' },
+                {
+                  key: 'amountMinor',
+                  label: 'Amount',
+                  align: 'right',
+                  render: (r) => formatMinor(String(r.amountMinor), String(r.currency)),
+                },
+                { key: 'dueAt', label: 'Due', render: (r) => formatDate(String(r.dueAt)) },
+                {
+                  key: 'status',
+                  label: 'Status',
+                  render: (r) => (
+                    <StatusChip tone={TONE[r.status as keyof typeof TONE]} dot>
+                      {LABEL[r.status as keyof typeof LABEL]}
+                    </StatusChip>
+                  ),
+                },
+              ]}
+            />
+            <p className="muted">
+              Payment opens on our payment partner&apos;s secure page. You will get an email
+              receipt.
+            </p>
+            {rows
+              .filter((r) => r.status === 'due-soon')
+              .slice(0, 1)
+              .map((r) => (
+                <div key={r.id}>
+                  <Button variant="primary" size="lg">
+                    Pay {formatMinor(r.amountMinor, r.currency)}
+                  </Button>
+                </div>
+              ))}
+          </>
+        )}
+      </QueryState>
+    </>
+  );
+}
+
+/** The AI tutor, always labelled as AI. */
+export function TutorPage() {
+  const [asked, setAsked] = useState(false);
+  return (
+    <>
+      <h1>Ask your AI tutor</h1>
+      <Banner tone="info" title="You are talking to an AI.">
+        Answers come from your course material, with sources. You can ask for a person at any time.
+      </Banner>
+      <Card>
+        <div style={{ display: 'flex', gap: 'var(--space-3)' }}>
+          <Avatar initials="SK" name="You" />
+          <p>How does a hash table handle two keys that land in the same slot?</p>
+        </div>
+        {asked ? (
+          <div style={{ display: 'flex', gap: 'var(--space-3)', marginTop: 'var(--space-4)' }}>
+            <Avatar initials="AI" name="AI tutor" ai />
+            <div>
+              <AIBadge />
+              <p>
+                It stores both keys in that slot, usually in a short list. This is called chaining.
+              </p>
+              <p className="muted">Source: Data Structures, week 6, page 4.</p>
+            </div>
+          </div>
+        ) : null}
+      </Card>
+      <div className="row">
+        <TextField label="Your question" placeholder="Type your question" />
+      </div>
+      <div className="row">
+        <Button variant="ai" onClick={() => setAsked(true)}>
+          Ask the tutor
+        </Button>
+        <Button>Ask a person instead</Button>
+      </div>
+    </>
+  );
+}
+
+/** Ways to reach a person. */
+export function HelpPage() {
+  return (
+    <>
+      <h1>Help</h1>
+      <EmptyState
+        title="No open requests"
+        text="Questions about fees, courses or access go to our support team."
+        actionLabel="Contact support"
+        href="/app/help"
+      />
+    </>
+  );
+}

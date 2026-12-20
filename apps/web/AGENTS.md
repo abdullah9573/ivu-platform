@@ -1,0 +1,21 @@
+# apps/web
+
+The Next.js web app. Rules: the root `AGENTS.md` and `CONTRIBUTING.md` section 4.
+
+## Commands
+
+Run from the repository root.
+
+- `pnpm --filter @ivu/web dev`: development server on http://localhost:3100, with mock data.
+- `pnpm --filter @ivu/web test`: unit and component tests (Vitest, jsdom).
+- `pnpm --filter @ivu/web check-types`
+- `pnpm --filter @ivu/web lint`
+- `pnpm --filter @ivu/web build`: production build. It has no mock data.
+
+## Recipes
+
+- A new API call goes in `src/lib/api.ts` and in `src/mocks/server.ts`; the type keeps them in step.
+- The mock server decides permissions and the next status, as the real API will. Screens do not.
+- A new list screen is one entry in `src/features/portals/resources.ts`.
+- Money is a decimal string of minor units. Format it with `formatMinor`.
+- A link that comes from data goes through `safeHref`.
