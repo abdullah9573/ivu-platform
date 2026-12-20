@@ -238,6 +238,34 @@ describe('sign-in guard with the database identity store (IDN-4, TEN-01, TEN-04)
     expect((await call('/probe/person', otherToken)).statusCode).toBe(200);
   });
 
+  it('sees a logged-out session of an identity that has no account yet (registration, M1-2)', async () => {
+    const store = new DatabaseIdentityStore(database.writer);
+    const subject = randomUUID();
+    const ended = `fake-session-${randomUUID()}`;
+    const live = `fake-session-${randomUUID()}`;
+
+    await recordLogout(database.writer, {
+      issuer: TEST_ISSUER,
+      subject,
+      sessionId: ended,
+      issuedAt: new Date(),
+    });
+
+    expect(await store.isSessionDenylisted({ issuer: TEST_ISSUER, sessionId: ended })).toBe(true);
+    expect(await store.isSessionDenylisted({ issuer: TEST_ISSUER, sessionId: live })).toBe(false);
+    // Fails closed without a session id.
+    expect(await store.isSessionDenylisted({ issuer: TEST_ISSUER, sessionId: '' })).toBe(true);
+    // The full check still refuses an identity without an account (fail closed).
+    expect(
+      await store.isSessionRevoked({
+        issuer: TEST_ISSUER,
+        subject,
+        sessionId: live,
+        issuedAt: new Date(),
+      }),
+    ).toBe(true);
+  });
+
   it('refuses every session started before the account cut-off ("sign out everywhere")', async () => {
     const person = await registerFakePerson(database, keyStore, fakeEmail('cutoff'));
     const before = await tokenFor(person.subject);

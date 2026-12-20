@@ -18,6 +18,12 @@ export interface PermissionDefinition {
   readonly self: boolean;
   /** D3 rule 1: the route may run with all-tenant scope. */
   readonly requiresGlobalScope: boolean;
+  /**
+   * The self-registration rule (Milestone 1 task 2): declared only on the
+   * @RegistrationRoute(), where the caller has no person record yet. It never
+   * passes on any other route, and no other rule passes there.
+   */
+  readonly registration?: boolean;
 }
 
 const role = { self: false, requiresGlobalScope: false } as const;
@@ -26,6 +32,13 @@ const role = { self: false, requiresGlobalScope: false } as const;
 export const PERMISSION_REGISTRY = {
   // GET /v1/me (task 14): the caller's own access only.
   'core.self.read': { self: true, requiresGlobalScope: false },
+  // POST /v1/registrations (Milestone 1 task 2, IDN-3): the signed-in
+  // identity creates its own person record; registration clients only.
+  'core.self.register': { self: true, requiresGlobalScope: false, registration: true },
+  // POST /v1/invitations/accept (Milestone 1 task 2, IDN-12): the signed-in
+  // person accepts an invitation sent to their own verified email; the
+  // database checks the token, the email and the inviter.
+  'core.self.accept_invitation': { self: true, requiresGlobalScope: false },
   // The starter catalog (db/migrations/core/20261219001200_role_catalog.pre.sql).
   'classroom.session.join': role,
   'assessment.attempt.submit': role,

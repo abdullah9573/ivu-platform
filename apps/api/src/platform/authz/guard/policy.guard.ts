@@ -88,6 +88,12 @@ export class PolicyGuard implements CanActivate {
     if (audience === 'public') return true;
 
     const request = context.switchToHttp().getRequest<HttpRequest>();
+    if (audience === 'registration') {
+      return this.registration(
+        request,
+        this.reflector.getAllAndOverride(PermissionRuleMetadata, targets),
+      );
+    }
     const principal = request.principal;
     // The sign-in guard runs first; no principal here means it did not, so
     // refuse rather than guess (fail closed).
@@ -106,7 +112,7 @@ export class PolicyGuard implements CanActivate {
       case 'service':
         return this.service(request, principal, rule, route);
       case 'self':
-        if (principal.kind !== 'person' || !definition.self) {
+        if (principal.kind !== 'person' || !definition.self || definition.registration === true) {
           return this.deny(principal, rule.permission, 'wrong_principal', route);
         }
         request.authorization = {
@@ -120,6 +126,30 @@ export class PolicyGuard implements CanActivate {
         }
         return this.person(request, principal, rule, definition.requiresGlobalScope, route);
     }
+  }
+
+  /**
+   * The registration route (Milestone 1 task 2): the sign-in guard verified
+   * a registration client's token and set the registrant; the route must
+   * declare the registration self rule. There is no person yet, so there is
+   * no caller context to load and no person to audit a refusal under: a
+   * misconfigured route is refused and logged (fail closed).
+   */
+  private registration(request: HttpRequest, rule: PermissionRule | undefined): true {
+    const definition = rule === undefined ? undefined : permissionDefinition(rule.permission);
+    if (
+      rule?.kind !== 'self' ||
+      definition?.registration !== true ||
+      request.registrant === undefined
+    ) {
+      this.logger.error(
+        { route: request.routeOptions?.url },
+        'Registration route without the registration rule or registrant; refused',
+      );
+      throw new ForbiddenException();
+    }
+    request.authorization = { permission: rule.permission };
+    return true;
   }
 
   private async person(

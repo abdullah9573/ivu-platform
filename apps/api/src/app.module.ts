@@ -1,5 +1,6 @@
 import { Module, type DynamicModule } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
+import type { DestinationStream } from 'pino';
 import { HealthModule } from './modules/health/index.js';
 import { IdentityModule } from './modules/identity/index.js';
 import { TenancyModule } from './modules/tenancy/index.js';
@@ -35,6 +36,8 @@ export interface AppModuleOptions {
    * Tests pass the store their fixtures and worker jobs use.
    */
   readonly keyStore?: PersonalDataKeyStore;
+  /** Where log lines go; tests capture them (for example: no token in a log). */
+  readonly logDestination?: DestinationStream;
 }
 
 @Module({})
@@ -85,7 +88,10 @@ export class AppModule {
     return {
       module: AppModule,
       imports: [
-        PlatformModule.forRoot(config),
+        PlatformModule.forRoot(
+          config,
+          options.logDestination === undefined ? {} : { logDestination: options.logDestination },
+        ),
         DatabaseModule.forRoot(database, hqDatabase),
         // Every route needs a valid token unless marked @PublicRoute().
         AuthModule.forRoot(config, { identityStore: new DatabaseIdentityStore(database.writer) }),
@@ -105,6 +111,9 @@ export class AppModule {
         // production (Milestone 1 rule; task 14 brings the KMS store).
         IdentityModule.forRoot({
           keyStore: options.keyStore ?? createPersonalDataKeyStore(config.NODE_ENV),
+          selfRegistrationEnabled: config.SELF_REGISTRATION_ENABLED,
+          // An accepted invitation shows in the person's scope at once.
+          forgetCallerContext: (principal) => contexts.forget(principal),
         }),
         // A creator sees the new tenant at once (task 14 review).
         TenancyModule.forRoot({ forgetCallerContext: (principal) => contexts.forget(principal) }),

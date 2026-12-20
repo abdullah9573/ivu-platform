@@ -12,7 +12,7 @@ import { Test } from '@nestjs/testing';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { createZodDto } from 'nestjs-zod';
 import * as z from 'zod';
-import { PublicRoute } from '../auth/auth.decorators.js';
+import { PublicRoute, RegistrationRoute } from '../auth/auth.decorators.js';
 import { AuthModule } from '../auth/auth.module.js';
 import type { PersonPrincipal } from '../auth/principal.js';
 import { InMemoryIdentityStore } from '../auth/testing/in-memory-identity-store.js';
@@ -83,6 +83,14 @@ class ProbeController {
   @ApiRoute({ summary: 'probe', status: 200 })
   serverError(): never {
     throw new InternalServerErrorException('internal detail that must not leak');
+  }
+
+  @RegistrationRoute()
+  @SelfPermission('core.self.register')
+  @Post('register')
+  @ApiRoute({ summary: 'probe', status: 201 })
+  register(): object {
+    return {};
   }
 
   @PublicRoute()
@@ -472,6 +480,30 @@ describe('API conventions (task 14: API-2, API-4, API-5, API-7, API-8)', () => {
       checker.allowed.add(`core.tenant.read@${OWN_TENANT}`);
 
       expect((await create({ name: 'Example' })).statusCode).toBe(201);
+    });
+
+    it('throttles one registrant identity on the registration route (Milestone 1 task 2)', async () => {
+      const newcomer = await tokens.person({
+        claims: { sub: '00000000-0000-4000-8000-00000000a0ee' },
+      });
+      const other = await tokens.person({
+        claims: { sub: '00000000-0000-4000-8000-00000000a0ef' },
+      });
+      const register = (bearer: string) =>
+        app.inject({
+          method: 'POST',
+          url: '/v1/probe/register',
+          headers: { authorization: `Bearer ${bearer}` },
+        });
+      const statuses: number[] = [];
+      for (let index = 0; index < PRINCIPAL_LIMIT + 2; index += 1) {
+        statuses.push((await register(newcomer)).statusCode);
+      }
+
+      expect(statuses.slice(0, PRINCIPAL_LIMIT).every((status) => status === 201)).toBe(true);
+      expect(statuses.slice(PRINCIPAL_LIMIT).every((status) => status === 429)).toBe(true);
+      // Another identity has its own budget.
+      expect((await register(other)).statusCode).toBe(201);
     });
 
     it('lets requests through when the counter store fails (capacity limit, not a wall)', async () => {

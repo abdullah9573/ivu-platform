@@ -73,7 +73,10 @@ export function checkRouteRules(app: INestApplicationContext): RouteRuleSummary 
           // permission rule never with one, and service rules only on
           // service routes (and only there).
           (rule.kind === 'self') !== definition.self ||
-          (rule.kind === 'service') !== (audience === 'service')
+          (rule.kind === 'service') !== (audience === 'service') ||
+          // The registration rule only on the registration route, and only
+          // that rule there (Milestone 1 task 2).
+          (definition.registration === true) !== (audience === 'registration')
         ) {
           findings.push({ ...base, problem: 'rule_kind_mismatch' });
         } else if (

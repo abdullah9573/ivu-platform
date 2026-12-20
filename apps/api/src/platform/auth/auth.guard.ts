@@ -1,4 +1,5 @@
 import {
+  ForbiddenException,
   Inject,
   Injectable,
   Logger,
@@ -25,7 +26,7 @@ import {
   insufficientAuthentication,
 } from './authentication-level.js';
 import { IDENTITY_STORE, type IdentityStore } from './identity-store.js';
-import type { PersonPrincipal, ServicePrincipal } from './principal.js';
+import type { PersonPrincipal, Registrant, ServicePrincipal } from './principal.js';
 
 export const ACCESS_TOKEN_VERIFIER = Symbol('ACCESS_TOKEN_VERIFIER');
 export const AUTH_POLICY = Symbol('AUTH_POLICY');
@@ -34,6 +35,11 @@ export interface AuthPolicy {
   readonly stepUpMaxAgeSeconds: number;
   readonly clockToleranceSeconds: number;
   readonly now: () => Date;
+  /**
+   * Clients whose person tokens may call the registration route (the
+   * applicant client; Milestone 1 task 2, IDN-3). Staff tokens never may.
+   */
+  readonly registrationClientIds: readonly string[];
 }
 
 interface HttpRequest extends AuthenticatedRequest {
@@ -59,6 +65,7 @@ type DenialReason =
   | 'service_not_active'
   | 'insufficient_level'
   | 'stale_authentication'
+  | 'registration_client'
   | `token_${InvalidTokenError['reason']}`;
 
 /**
@@ -117,6 +124,11 @@ export class AuthGuard implements CanActivate {
       throw error;
     }
 
+    if (audience === 'registration') {
+      if (token.kind !== 'person') return this.deny(reply, 'wrong_principal_kind');
+      request.registrant = await this.loadRegistrant(reply, token);
+      return true;
+    }
     if (token.kind !== audience) return this.deny(reply, 'wrong_principal_kind');
 
     const principal =
@@ -143,6 +155,61 @@ export class AuthGuard implements CanActivate {
       issuer: token.issuer,
       subject: token.subject,
       clientId: token.clientId,
+    };
+  }
+
+  /**
+   * The registration route (Milestone 1 task 2; IDN-3): only a registration
+   * client's token, whose account may not exist yet. A known account must
+   * still be active, on a live session and signed in strongly enough, so
+   * this route never answers for a locked or signed-out person.
+   */
+  private async loadRegistrant(reply: HttpReply, token: VerifiedAccessToken): Promise<Registrant> {
+    if (!this.policy.registrationClientIds.includes(token.clientId)) {
+      // A valid sign-in through another client (the staff portal): not a
+      // token problem, so 403 and no sign-in challenge.
+      this.logger.warn({ reason: 'registration_client' }, 'Request refused by the sign-in guard');
+      throw new ForbiddenException({ code: 'auth.registration_client_refused' });
+    }
+    const ref = { issuer: token.issuer, subject: token.subject };
+    const account = await this.identities.findPersonAccount(ref);
+    if (account !== undefined && account.status !== 'active') {
+      return this.deny(reply, 'account_not_active');
+    }
+    const sessionId = token.sessionId ?? '';
+    // A known account: the full check (denylist and token cut-off). No
+    // account yet: only the denylist applies (a logout before registering).
+    const revoked =
+      account === undefined
+        ? await this.identities.isSessionDenylisted({ issuer: token.issuer, sessionId })
+        : await this.identities.isSessionRevoked({
+            ...ref,
+            sessionId,
+            issuedAt: token.issuedAt,
+            // The cut-off is compared with the last sign-in, as on person routes (task 3 B1).
+            authenticatedAt: token.authenticatedAt,
+          });
+    if (revoked) return this.deny(reply, 'session_revoked');
+    if (account !== undefined) {
+      const problem = insufficientAuthentication({
+        level: authenticationLevelOf(token.acr, token.amr),
+        required: account.requiredAuthenticationLevel,
+        authenticatedAt: token.authenticatedAt,
+        stepUp: false,
+        stepUpMaxAgeSeconds: this.policy.stepUpMaxAgeSeconds,
+        clockToleranceSeconds: this.policy.clockToleranceSeconds,
+        now: this.policy.now(),
+      });
+      if (problem !== undefined) return this.deny(reply, 'insufficient_level');
+    }
+    return {
+      issuer: token.issuer,
+      subject: token.subject,
+      sessionId,
+      clientId: token.clientId,
+      email: token.email,
+      emailVerified: token.emailVerified,
+      existingPersonId: account?.personId,
     };
   }
 

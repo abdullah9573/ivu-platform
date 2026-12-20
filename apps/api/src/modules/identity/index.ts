@@ -3,7 +3,8 @@
 // imports it only through this file (ADR-009). Task 14 adds its first HTTP
 // routes (GET /v1/me, the Keycloak back-channel logout) and the offboarding
 // request that feeds the worker's offboarding job; Milestone 1 task 3 the
-// staff administration routes under /v1/tenants/{tenantId}.
+// staff administration routes under /v1/tenants/{tenantId}, and Milestone 1
+// task 2 self-registration and invitation acceptance.
 export { IdentityModule } from './identity.module.js';
 export type { IdentityModuleOptions } from './identity.module.js';
 export { describeMe } from './me/application/me.js';

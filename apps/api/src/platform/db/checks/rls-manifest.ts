@@ -740,6 +740,9 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.revoke_role_grant(uuid, uuid, text)': ['app_api', 'app_api_hq'],
   'core.find_account(text, text)': ['app_api', 'app_api_hq'],
   'core.is_session_revoked(text, text, text, timestamp with time zone)': ['app_api', 'app_api_hq'],
+  // The registration route's session check before an account exists
+  // (Milestone 1 task 2, migration 20261220000600).
+  'core.is_session_denylisted(text, text)': ['app_api'],
   'core.find_service_principal(text, text)': ['app_api', 'app_api_hq'],
   'core.record_idp_logout(text, text, text, timestamp with time zone)': ['app_api'],
   'core.revoke_account_tokens(uuid)': ['app_api'],

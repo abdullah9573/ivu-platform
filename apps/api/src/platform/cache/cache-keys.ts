@@ -45,10 +45,27 @@ export function principalCacheKey(principal: PersonPrincipal, purpose: CachePurp
 
 /** Whose request counter a rate-limit key holds (task 14, threat model API-7). */
 export interface RateLimitSubject {
-  /** A signed-in principal (person or service), or the tenant a request acts on. */
-  readonly kind: 'person' | 'service' | 'tenant';
-  /** The server-side id: core.persons, core.service_principals or core.tenants. */
+  /**
+   * A signed-in principal (person or service), the tenant a request acts on,
+   * or a registrant (a verified identity on the registration route that may
+   * have no person yet; Milestone 1 task 2).
+   */
+  readonly kind: 'person' | 'service' | 'tenant' | 'registrant';
+  /**
+   * The server-side id: core.persons, core.service_principals or
+   * core.tenants; for a registrant, registrantSubjectId() of its identity.
+   */
   readonly id: string;
+}
+
+/**
+ * A stable UUID-shaped id for a verified identity (issuer and subject) that
+ * has no person yet: the first 16 bytes of SHA-256 over both, so the raw
+ * Keycloak subject never appears in a key (Milestone 1 task 2).
+ */
+export function registrantSubjectId(issuer: string, subject: string): string {
+  const hex = createHash('sha256').update(`${issuer}\n${subject}`, 'utf8').digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
 /**
@@ -57,7 +74,10 @@ export interface RateLimitSubject {
  * epoch milliseconds, so each window has its own counter.
  */
 export function rateLimitKey(subject: RateLimitSubject, windowStartMs: number): CacheKey {
-  if (!['person', 'service', 'tenant'].includes(subject.kind) || !UUID.test(subject.id)) {
+  if (
+    !['person', 'service', 'tenant', 'registrant'].includes(subject.kind) ||
+    !UUID.test(subject.id)
+  ) {
     throw new CacheKeyError('a rate-limit subject needs a known kind and a lower-case UUID');
   }
   if (!Number.isSafeInteger(windowStartMs) || windowStartMs < 0) {

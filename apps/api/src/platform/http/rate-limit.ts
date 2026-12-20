@@ -13,7 +13,7 @@ import { APP_GUARD, Reflector } from '@nestjs/core';
 import { RouteAudienceMetadata, type AuthenticatedRequest } from '../auth/auth.decorators.js';
 import { selectObjectId } from '../authz/guard/policy.guard.js';
 import { PermissionRuleMetadata, type AuthorizedRequest } from '../authz/guard/permission-rules.js';
-import { rateLimitKey, type RateLimitSubject } from '../cache/cache-keys.js';
+import { rateLimitKey, registrantSubjectId, type RateLimitSubject } from '../cache/cache-keys.js';
 import type { CounterStore } from '../cache/cache-store.js';
 
 // Rate limits per principal and per tenant (threat model API-2, API-4,
@@ -122,9 +122,27 @@ export class PrincipalRateLimitGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const targets = [context.getHandler(), context.getClass()];
-    if (this.reflector.getAllAndOverride(RouteAudienceMetadata, targets) === 'public') return true;
+    const audience = this.reflector.getAllAndOverride(RouteAudienceMetadata, targets);
+    if (audience === 'public') return true;
     const http = context.switchToHttp();
-    const principal = http.getRequest<HttpRequest>().principal;
+    const request = http.getRequest<HttpRequest>();
+    // A registrant (no person yet) is counted by its verified identity, so
+    // one Keycloak user cannot flood the registration route (Milestone 1
+    // task 2). TODO(M1-12): the edge limit per source comes on top.
+    if (audience === 'registration') {
+      if (request.registrant === undefined) return true;
+      await this.limiter.consume(
+        {
+          kind: 'registrant',
+          id: registrantSubjectId(request.registrant.issuer, request.registrant.subject),
+        },
+        this.options.principalPerMinute,
+        http.getResponse<HttpReply>(),
+        'principal',
+      );
+      return true;
+    }
+    const principal = request.principal;
     // No principal means the sign-in guard did not run; the policy guard
     // refuses that request, so there is nothing to count here.
     if (principal === undefined) return true;

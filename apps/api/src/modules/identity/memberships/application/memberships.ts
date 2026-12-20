@@ -72,8 +72,9 @@ export async function inviteMember(
  * when the token belongs to another person: the database has written a
  * `denied` audit event, so the caller COMMITS the transaction and only then
  * answers exactly as for an invalid invitation (InvitationError, review N1).
- * TODO(M1-2): the endpoint takes the token only in a POST body and its page
- * sends `Referrer-Policy: no-referrer` (IDN-12).
+ * The route (POST /v1/invitations/accept, invitation-acceptance.ts) takes the
+ * token only in the POST body and answers with `Referrer-Policy: no-referrer`
+ * and `Cache-Control: no-store` (IDN-12).
  * @returns the new membership id, or undefined (see above).
  */
 export async function acceptInvitation(

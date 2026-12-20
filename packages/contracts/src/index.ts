@@ -25,6 +25,16 @@ export {
   type MeResponse,
 } from './identity/me.js';
 export {
+  AcceptedInvitationSchema,
+  AcceptInvitationRequestSchema,
+  RegisteredPersonSchema,
+  RegisterPersonRequestSchema,
+  type AcceptedInvitation,
+  type AcceptInvitationRequest,
+  type RegisteredPerson,
+  type RegisterPersonRequest,
+} from './identity/self-service.js';
+export {
   CreateTenantRequestSchema,
   ListTenantsQuerySchema,
   TenantIdParamsSchema,

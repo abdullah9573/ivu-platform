@@ -2188,6 +2188,30 @@ ALTER FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p
 COMMENT ON FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) IS 'Creates an invitation (core.membership.manage); stores only the token hash (IDN-12).';
 
 --
+-- Name: is_session_denylisted(text, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.is_session_denylisted(p_idp_issuer text, p_session_id text) RETURNS boolean
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  -- Fails closed: a token without a session id counts as denylisted.
+  RETURN p_session_id IS NULL
+      OR EXISTS (SELECT 1 FROM core.session_revocations s
+                  WHERE s.idp_issuer = p_idp_issuer AND s.session_id = p_session_id);
+END
+$$;
+
+ALTER FUNCTION core.is_session_denylisted(p_idp_issuer text, p_session_id text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION is_session_denylisted(p_idp_issuer text, p_session_id text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.is_session_denylisted(p_idp_issuer text, p_session_id text) IS 'Session denylist only, for an identity without an account yet (registration, IDN-3, IDN-4).';
+
+--
 -- Name: is_session_revoked(text, text, text, timestamp with time zone); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -8436,6 +8460,13 @@ GRANT ALL ON FUNCTION core.holds_unremovable_role(p_actor_id uuid, p_target_id u
 REVOKE ALL ON FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) TO app_api;
 GRANT ALL ON FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) TO app_api_hq;
+
+--
+-- Name: FUNCTION is_session_denylisted(p_idp_issuer text, p_session_id text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.is_session_denylisted(p_idp_issuer text, p_session_id text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.is_session_denylisted(p_idp_issuer text, p_session_id text) TO app_api;
 
 --
 -- Name: FUNCTION is_session_revoked(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone); Type: ACL; Schema: core; Owner: fn_core_identity

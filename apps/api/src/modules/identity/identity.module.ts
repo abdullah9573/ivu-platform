@@ -1,8 +1,15 @@
 import { Module, type DynamicModule } from '@nestjs/common';
 import { PERSONAL_DATA_KEY_STORE, type PersonalDataKeyStore } from '../../platform/index.js';
+import {
+  IDENTITY_FORGET_CALLER_CONTEXT,
+  SELF_REGISTRATION_ENABLED,
+  type ForgetIdentityCallerContext,
+} from './identity-tokens.js';
 import { MeController } from './me/api/me.controller.js';
+import { InvitationAcceptanceController } from './memberships/api/invitation-acceptance.controller.js';
 import { StaffMembershipsController } from './memberships/api/staff-memberships.controller.js';
 import { StaffOffboardingController } from './offboarding/api/staff-offboarding.controller.js';
+import { RegistrationController } from './persons/api/registration.controller.js';
 import { StaffRoleGrantsController } from './role-grants/api/staff-role-grants.controller.js';
 import { BackchannelLogoutController } from './sessions/api/backchannel-logout.controller.js';
 
@@ -10,18 +17,24 @@ import { BackchannelLogoutController } from './sessions/api/backchannel-logout.c
 export interface IdentityModuleOptions {
   /**
    * The personal-data key store (createPersonalDataKeyStore in the app
-   * shell): invitations hash the email with it and staff creation encrypts
-   * the person's data before it reaches the database (D14).
+   * shell): invitations hash the email with it, staff creation and
+   * registration encrypt the person's data before it reaches the database,
+   * and /v1/me decrypts the caller's own name (D14).
    */
   readonly keyStore: PersonalDataKeyStore;
+  /** Config SELF_REGISTRATION_ENABLED; closed unless true (Milestone 1 task 12). */
+  readonly selfRegistrationEnabled?: boolean;
+  /** Drops a person's cached auth context after they accept an invitation. */
+  readonly forgetCallerContext?: ForgetIdentityCallerContext;
 }
 
 /**
  * The identity module's HTTP routes: GET /v1/me and the Keycloak
- * back-channel logout (Milestone 0 task 14), and the staff administration
- * routes under /v1/tenants/{tenantId} (Milestone 1 task 3). It uses the
- * API's database clients (DatabaseModule, global) and the logout token
- * verifier (AuthModule).
+ * back-channel logout (Milestone 0 task 14), the staff administration
+ * routes under /v1/tenants/{tenantId} (Milestone 1 task 3), and
+ * self-registration and invitation acceptance (Milestone 1 task 2). It uses
+ * the API's database clients (DatabaseModule, global), the logout token
+ * verifier and the identity store (AuthModule, global).
  */
 @Module({})
 export class IdentityModule {
@@ -34,8 +47,17 @@ export class IdentityModule {
         StaffMembershipsController,
         StaffRoleGrantsController,
         StaffOffboardingController,
+        RegistrationController,
+        InvitationAcceptanceController,
       ],
-      providers: [{ provide: PERSONAL_DATA_KEY_STORE, useValue: options.keyStore }],
+      providers: [
+        { provide: PERSONAL_DATA_KEY_STORE, useValue: options.keyStore },
+        { provide: SELF_REGISTRATION_ENABLED, useValue: options.selfRegistrationEnabled === true },
+        {
+          provide: IDENTITY_FORGET_CALLER_CONTEXT,
+          useValue: options.forgetCallerContext ?? (async () => undefined),
+        },
+      ],
     };
   }
 }

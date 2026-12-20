@@ -18,6 +18,17 @@ export interface IdentityStore {
    */
   isSessionRevoked(ref: SessionRef): Promise<boolean>;
 
+  /**
+   * True when the Keycloak session is on the back-channel logout denylist,
+   * for an identity that has no account yet (the registration route,
+   * Milestone 1 task 2): there is no token cut-off to compare, so this is the
+   * whole session check. Fails closed (an empty session id counts as ended).
+   */
+  isSessionDenylisted(ref: {
+    readonly issuer: string;
+    readonly sessionId: string;
+  }): Promise<boolean>;
+
   /** The service principal registered for this Keycloak client, if any. */
   findServicePrincipal(ref: ServiceRef): Promise<ServiceAccount | undefined>;
 }
@@ -78,6 +89,10 @@ export class FailClosedIdentityStore implements IdentityStore {
   }
 
   isSessionRevoked(): Promise<boolean> {
+    return Promise.resolve(true);
+  }
+
+  isSessionDenylisted(): Promise<boolean> {
     return Promise.resolve(true);
   }
 

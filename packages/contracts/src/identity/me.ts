@@ -6,7 +6,8 @@ import * as z from 'zod';
 // memberships and, per tenant, the permission codes and object scopes of
 // their current grants, all loaded on the server (never from token claims).
 // It is a display aid only: every route still checks its own permission.
-// No decrypted personal data: names and emails stay in the encrypted
+// The only personal data is `displayName`, the caller's own name, decrypted
+// for them alone (Q-11); emails and every other value stay in the encrypted
 // personal-data record.
 
 /** A staff membership of the caller that is active now. */
@@ -41,9 +42,11 @@ export const MeAccessSchema = z.strictObject({
 export const MeResponseSchema = z.strictObject({
   personId: z.uuid(),
   /**
-   * A name to greet the person with. Always null in Milestone 0: the only
-   * names are in the encrypted personal-data record, which /v1/me never
-   * decrypts (open question in the task 14 pull request).
+   * A name to greet the person with: their own preferred name, or else their
+   * given name, decrypted for the signed-in person only (owner decision
+   * 2026-12-19, Q-11; Milestone 1 task 2). Privacy class `pii`; never stored
+   * anywhere else. Null when the person has no name on record or the
+   * personal-data key store cannot answer.
    */
   displayName: z.string().max(200).nullable(),
   memberships: z.array(MeMembershipSchema),

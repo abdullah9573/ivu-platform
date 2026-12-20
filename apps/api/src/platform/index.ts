@@ -66,8 +66,10 @@ export { AuthModule } from './auth/auth.module.js';
 export type { AuthModuleOptions } from './auth/auth.module.js';
 export {
   CurrentPrincipal,
+  CurrentRegistrant,
   PersonRoute,
   PublicRoute,
+  RegistrationRoute,
   RequireStepUp,
   ServiceRoute,
 } from './auth/auth.decorators.js';
@@ -157,6 +159,7 @@ export type {
   PersonPrincipal,
   Principal,
   PrincipalKind,
+  Registrant,
   ServicePrincipal,
 } from './auth/principal.js';
 export { loggingAlertSink } from './alerts/alerts.js';

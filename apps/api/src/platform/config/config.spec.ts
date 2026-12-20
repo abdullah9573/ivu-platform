@@ -48,6 +48,8 @@ describe('parseConfig', () => {
       AUTH_SERVICE_AUDIENCE: 'ivu-api-service',
       AUTH_PERSON_CLIENT_IDS: ['ivu-applicant', 'ivu-staff'],
       AUTH_SERVICE_CLIENT_IDS: ['ivu-worker'],
+      AUTH_REGISTRATION_CLIENT_IDS: ['ivu-applicant'],
+      SELF_REGISTRATION_ENABLED: false,
       AUTH_ALGORITHMS: ['RS256'],
       AUTH_CLOCK_TOLERANCE_SECONDS: 10,
       AUTH_MAX_TOKEN_AGE_SECONDS: 300,
@@ -241,6 +243,33 @@ describe('sign-in settings (threat model IDN-2, IDN-9)', () => {
     );
 
     expect(error.variables).toEqual(['AUTH_SERVICE_CLIENT_IDS']);
+  });
+
+  it('refuses a registration client that is not a person client (Milestone 1 task 2, IDN-3)', () => {
+    const error = captureError(() =>
+      parseConfig({ NODE_ENV: 'test', AUTH_REGISTRATION_CLIENT_IDS: 'ivu-applicant,ivu-worker' }),
+    );
+
+    expect(error.variables).toEqual(['AUTH_REGISTRATION_CLIENT_IDS']);
+  });
+
+  it('keeps self-registration closed in production until the edge CAPTCHA exists (task 12)', () => {
+    const error = captureError(() =>
+      parseConfig({ ...productionAuth, SELF_REGISTRATION_ENABLED: 'true' }),
+    );
+
+    expect(error.variables).toEqual(['SELF_REGISTRATION_ENABLED']);
+    expect(parseConfig(productionAuth).SELF_REGISTRATION_ENABLED).toBe(false);
+  });
+
+  it('lets local development open self-registration, and only with exactly true', () => {
+    expect(
+      parseConfig({ NODE_ENV: 'development', SELF_REGISTRATION_ENABLED: 'true' })
+        .SELF_REGISTRATION_ENABLED,
+    ).toBe(true);
+    expect(() => parseConfig({ NODE_ENV: 'test', SELF_REGISTRATION_ENABLED: 'yes' })).toThrow(
+      ConfigError,
+    );
   });
 
   it('does not read the identity admin client secret (kept out of the API runtime)', () => {

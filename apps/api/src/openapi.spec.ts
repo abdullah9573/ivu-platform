@@ -42,7 +42,10 @@ describe('OpenAPI document (task 14)', () => {
     expect(Object.keys(document.paths as object)).toEqual([
       '/health',
       '/v1/auth/backchannel-logout',
+      // Self-service identity routes (Milestone 1 task 2).
+      '/v1/invitations/accept',
       '/v1/me',
+      '/v1/registrations',
       '/v1/tenants',
       '/v1/tenants/{id}',
       // Staff administration (Milestone 1 task 3).

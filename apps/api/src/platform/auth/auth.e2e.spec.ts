@@ -3,9 +3,16 @@ import { Controller, Get, Module, Post } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import { parseConfig } from '../config/config.js';
-import { CurrentPrincipal, PublicRoute, RequireStepUp, ServiceRoute } from './auth.decorators.js';
+import {
+  CurrentPrincipal,
+  CurrentRegistrant,
+  PublicRoute,
+  RegistrationRoute,
+  RequireStepUp,
+  ServiceRoute,
+} from './auth.decorators.js';
 import { AuthModule } from './auth.module.js';
-import type { Principal } from './principal.js';
+import type { Principal, Registrant } from './principal.js';
 import { InMemoryIdentityStore } from './testing/in-memory-identity-store.js';
 import { TEST_ISSUER, TEST_NOW, TEST_NOW_SECONDS, TokenFactory } from './testing/token-factory.js';
 
@@ -26,6 +33,15 @@ class ProbeController {
   @Get('public')
   open(): { ok: true } {
     return { ok: true };
+  }
+
+  @RegistrationRoute()
+  @Post('register')
+  register(
+    @CurrentRegistrant() registrant: Registrant,
+    @CurrentPrincipal() principal: Principal | undefined,
+  ): { registrant: Registrant; hasPrincipal: boolean } {
+    return { registrant, hasPrincipal: principal !== undefined };
   }
 
   @RequireStepUp()
@@ -181,6 +197,118 @@ describe('sign-in guard (SEC-01; threat model IDN-2, IDN-4, IDN-9, IDN-10)', () 
 
     it('serves a public route without a token', async () => {
       expect((await call('/probe/public')).statusCode).toBe(200);
+    });
+  });
+
+  describe('the registration route (Milestone 1 task 2, IDN-3)', () => {
+    it('lets an applicant token without an account through, as a registrant only', async () => {
+      const token = await tokens.person({
+        claims: { sub: UNKNOWN.subject, email: 'new.applicant@example.com', email_verified: true },
+      });
+
+      const response = await call('/probe/register', token, 'POST');
+
+      expect(response.statusCode).toBe(201);
+      expect(response.json()).toEqual({
+        hasPrincipal: false,
+        registrant: {
+          issuer: TEST_ISSUER,
+          subject: UNKNOWN.subject,
+          sessionId: 'fake-session-1',
+          clientId: 'ivu-applicant',
+          email: 'new.applicant@example.com',
+          emailVerified: true,
+        },
+      });
+    });
+
+    it('names the existing person of an identity that already registered', async () => {
+      const response = await call('/probe/register', await tokens.person(), 'POST');
+
+      expect(response.statusCode).toBe(201);
+      expect(response.json()).toMatchObject({
+        registrant: { existingPersonId: 'person-applicant' },
+      });
+    });
+
+    it('still refuses that identity on every other person route (no account, no access)', async () => {
+      const token = await tokens.person({ claims: { sub: UNKNOWN.subject } });
+
+      expect((await call('/probe/person', token)).statusCode).toBe(401);
+    });
+
+    it('refuses a staff-portal token with 403 and no sign-in challenge', async () => {
+      const token = await tokens.person({
+        claims: {
+          sub: UNKNOWN.subject,
+          azp: 'ivu-staff',
+          email: 'new.staff@example.com',
+          email_verified: true,
+        },
+      });
+
+      const response = await call('/probe/register', token, 'POST');
+
+      expect(response.statusCode).toBe(403);
+      expect(response.headers['www-authenticate']).toBeUndefined();
+    });
+
+    it('refuses a service token, a missing token, a locked account and a revoked session', async () => {
+      const locked = await tokens.person({ claims: { sub: LOCKED.subject } });
+      const revoked = await tokens.person({
+        claims: { sub: UNKNOWN.subject, sid: 'fake-session-revoked' },
+      });
+
+      expect((await call('/probe/register', await tokens.service(), 'POST')).statusCode).toBe(401);
+      expect((await call('/probe/register', undefined, 'POST')).statusCode).toBe(401);
+      expect((await call('/probe/register', locked, 'POST')).statusCode).toBe(401);
+      expect((await call('/probe/register', revoked, 'POST')).statusCode).toBe(401);
+    });
+
+    it('refuses an existing account whose session started before its token cut-off, like every person route (task 3 B1)', async () => {
+      // Refreshed after the cut-off (recent iat) from a sign-in before it (old auth_time).
+      const beforeCutOff = await tokens.person({
+        claims: {
+          sub: STAFF.subject,
+          iat: TEST_NOW_SECONDS - 5,
+          auth_time: TEST_NOW_SECONDS - 200,
+          ...MFA_OTP,
+        },
+      });
+      const afterCutOff = await tokens.person({
+        claims: {
+          sub: STAFF.subject,
+          iat: TEST_NOW_SECONDS - 5,
+          auth_time: TEST_NOW_SECONDS - 10,
+          ...MFA_OTP,
+        },
+      });
+
+      const registration = await call('/probe/register', beforeCutOff, 'POST');
+      const personRoute = await call('/probe/person', beforeCutOff);
+
+      expect(registration.statusCode).toBe(401);
+      expect(registration.statusCode).toBe(personRoute.statusCode);
+      expect(registration.headers['www-authenticate']).toBe(
+        personRoute.headers['www-authenticate'],
+      );
+      // A sign-in after the cut-off passes, so only the cut-off refused it.
+      expect((await call('/probe/register', afterCutOff, 'POST')).statusCode).toBe(201);
+    });
+
+    it('refuses an existing HQ privileged account that signed in with a password only', async () => {
+      const token = await tokens.person({ claims: { sub: HQ_STAFF.subject } });
+
+      expect((await call('/probe/register', token, 'POST')).statusCode).toBe(401);
+    });
+
+    it.each([
+      ['an email that is not a string', { email: 42 }],
+      ['an email_verified that is not a boolean', { email_verified: 'true' }],
+    ])('refuses a token with %s (malformed claims)', async (_label, claims) => {
+      const token = await tokens.person({ claims: { sub: UNKNOWN.subject, ...claims } });
+
+      expect((await call('/probe/register', token, 'POST')).statusCode).toBe(401);
     });
   });
 

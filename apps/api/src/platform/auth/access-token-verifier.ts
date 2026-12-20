@@ -39,6 +39,13 @@ export interface VerifiedAccessToken {
   readonly authenticatedAt: Date | undefined;
   readonly acr: string | undefined;
   readonly amr: readonly string[];
+  /**
+   * The `email` claim, present only where the realm maps it (the applicant
+   * client, for registration; Milestone 1 task 2). Identity, never a role.
+   */
+  readonly email: string | undefined;
+  /** The `email_verified` claim: true only when Keycloak verified the email. */
+  readonly emailVerified: boolean | undefined;
 }
 
 /**
@@ -127,7 +134,16 @@ export class AccessTokenVerifier {
       throw new InvalidTokenError('client');
     }
 
-    const { sub, iat, sid, auth_time: authTime, acr, amr } = payload;
+    const {
+      sub,
+      iat,
+      sid,
+      auth_time: authTime,
+      acr,
+      amr,
+      email,
+      email_verified: emailVerified,
+    } = payload;
     if (typeof sub !== 'string' || sub.length === 0 || typeof iat !== 'number') {
       throw new InvalidTokenError('claims');
     }
@@ -152,6 +168,15 @@ export class AccessTokenVerifier {
       throw new InvalidTokenError('claims');
     }
 
+    // Email claims (registration only, IDN-3): a claim of the wrong type is
+    // a malformed token, never silently dropped.
+    if (email !== undefined && (typeof email !== 'string' || email.length > 320)) {
+      throw new InvalidTokenError('claims');
+    }
+    if (emailVerified !== undefined && typeof emailVerified !== 'boolean') {
+      throw new InvalidTokenError('claims');
+    }
+
     return {
       kind,
       issuer: options.issuer,
@@ -162,6 +187,8 @@ export class AccessTokenVerifier {
       authenticatedAt: authTime === undefined ? undefined : new Date(authTime * 1000),
       acr,
       amr: (amr as string[] | undefined) ?? [],
+      email,
+      emailVerified,
     };
   }
 }

@@ -13,7 +13,8 @@ import {
 // forged tenant header changes nothing, and a revoked grant or an ended
 // membership is gone once the context reloads. Only the caller's own data:
 // their person id, their memberships and the permission codes of their own
-// grants. No personal data is decrypted, so `displayName` is null.
+// grants. No personal data is decrypted here, so `displayName` is null; the
+// route fills in the caller's own name (display-name.ts, Q-11).
 
 type ObjectType = NonNullable<MeAccess['object']>['type'];
 

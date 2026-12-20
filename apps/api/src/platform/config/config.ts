@@ -65,6 +65,14 @@ const baseSchema = z.object({
   // Client IDs (`azp`) allowed for each kind of token, comma-separated.
   AUTH_PERSON_CLIENT_IDS: csvList(z.string().min(1)).default(['ivu-applicant', 'ivu-staff']),
   AUTH_SERVICE_CLIENT_IDS: csvList(z.string().min(1)).default(['ivu-worker']),
+  // Person clients whose tokens may self-register (Milestone 1 task 2,
+  // IDN-3): only the applicant client; each must be a person client.
+  AUTH_REGISTRATION_CLIENT_IDS: csvList(z.string().min(1)).default(['ivu-applicant']),
+  // Self-registration (POST /v1/registrations). Off unless set: public
+  // registration stays closed until the edge CAPTCHA and the registration
+  // rate limit are live (owner decision 2026-12-18; Milestone 1 task 12), so
+  // production refuses `true` for now. Local development may turn it on.
+  SELF_REGISTRATION_ENABLED: booleanFlag.default(false),
   // Allowed signature algorithms: asymmetric only, never HS* or none.
   AUTH_ALGORITHMS: csvList(z.enum(['RS256', 'PS256', 'ES256', 'EdDSA'])).default(['RS256']),
   // Small clock skew allowed on exp, nbf and iat.
@@ -181,6 +189,25 @@ function refineBase(config: z.infer<typeof baseSchema>, ctx: z.RefinementCtx): v
       code: 'custom',
       path: ['AUTH_SERVICE_CLIENT_IDS'],
       message: 'must not share a client ID with AUTH_PERSON_CLIENT_IDS',
+    });
+  }
+  if (
+    config.AUTH_REGISTRATION_CLIENT_IDS.some((id) => !config.AUTH_PERSON_CLIENT_IDS.includes(id))
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['AUTH_REGISTRATION_CLIENT_IDS'],
+      message: 'every registration client must be one of AUTH_PERSON_CLIENT_IDS',
+    });
+  }
+  // TODO(M1-12): allow it in production once the WAF CAPTCHA and the
+  // registration rate limit protect the registration path.
+  if (config.NODE_ENV === 'production' && config.SELF_REGISTRATION_ENABLED) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['SELF_REGISTRATION_ENABLED'],
+      message:
+        'must stay false in production until the edge CAPTCHA and registration rate limit are live',
     });
   }
   for (const origin of config.CORS_ALLOWED_ORIGINS ?? []) {

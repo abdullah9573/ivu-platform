@@ -1,13 +1,19 @@
+import { randomUUID } from 'node:crypto';
+import { ServiceUnavailableException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import {
   DecryptMeter,
   HQ_TENANT_ID,
   loadCallerAccess,
+  UnconfiguredKeyStore,
   withTransactionContext,
   type DatabaseClients,
   type TransactionContext,
 } from '../../../platform/index.js';
+import { InMemoryIdentityStore } from '../../../platform/auth/testing/in-memory-identity-store.js';
 import { LocalKeyStore } from '../../../platform/key-store/testing/local-key-store.js';
+import { readOwnDisplayName } from '../me/application/display-name.js';
+import { RegistrationController } from './api/registration.controller.js';
 import {
   createNetworkTenant,
   failureOf,
@@ -215,5 +221,77 @@ describe('personal data (D14, PG-10)', () => {
     } finally {
       await migrator.end();
     }
+  });
+});
+
+describe('personal-data routes without a configured key store (Milestone 1 task 2, review D1)', () => {
+  const keyStore = new LocalKeyStore({ nodeEnv: 'test' });
+  const unconfigured = new UnconfiguredKeyStore();
+  let api: DatabaseClients;
+
+  beforeAll(() => {
+    api = createTestClients('app_api', DB);
+  });
+
+  afterAll(async () => {
+    await api.close();
+  });
+
+  async function accounts(subject: string): Promise<number> {
+    const result = await withTransactionContext(
+      api.writer,
+      { tenantIds: [], personId: null, scopeAll: false },
+      (tx) =>
+        tx.execute<{ n: number }>(
+          sql`SELECT count(*)::int AS n
+                FROM core.find_account('http://localhost:8180/realms/ivu', ${subject})`,
+        ),
+    );
+    return result.rows[0]!.n;
+  }
+
+  it('answers registration with 503 and creates nothing (fail closed)', async () => {
+    const controller = new RegistrationController(
+      api,
+      unconfigured,
+      new InMemoryIdentityStore(),
+      true,
+    );
+    const subject = randomUUID();
+
+    const refused = controller.register(
+      { givenName: 'Example', familyName: 'Applicant' },
+      {
+        issuer: 'http://localhost:8180/realms/ivu',
+        subject,
+        sessionId: randomUUID(),
+        clientId: 'ivu-applicant',
+        email: fakeEmail('unconfigured'),
+        emailVerified: true,
+        existingPersonId: undefined,
+      },
+    );
+
+    await expect(refused).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(await accounts(subject)).toBe(0);
+  });
+
+  it('shows no display name instead of failing /v1/me', async () => {
+    const subject = randomUUID();
+    const personId = await withTransactionContext(
+      api.writer,
+      { tenantIds: [], personId: null, scopeAll: false },
+      (tx) =>
+        registerPerson(tx, keyStore, {
+          issuer: 'http://localhost:8180/realms/ivu',
+          subject,
+          verifiedEmail: { email: fakeEmail('no-store'), emailVerified: true },
+          givenName: 'Nostoreexample',
+          familyName: 'Applicant',
+        }),
+    );
+
+    expect(await readOwnDisplayName(api.reader, unconfigured, personId)).toBeNull();
+    expect(await readOwnDisplayName(api.reader, keyStore, personId)).toBe('Nostoreexample');
   });
 });

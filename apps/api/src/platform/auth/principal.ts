@@ -47,3 +47,25 @@ export interface ServicePrincipal {
 }
 
 export type Principal = PersonPrincipal | ServicePrincipal;
+
+/**
+ * A signed-in identity on the registration route (Milestone 1 task 2; threat
+ * model IDN-3): a valid person token from a registration client, whose
+ * person record may not exist yet. It is never a Principal: no other route
+ * accepts it, and it carries no tenant, role or permission.
+ */
+export interface Registrant {
+  readonly issuer: string;
+  /** Keycloak user ID (`sub`). */
+  readonly subject: string;
+  /** Keycloak session ID (`sid`). */
+  readonly sessionId: string;
+  /** The registration client (`azp`), for example `ivu-applicant`. */
+  readonly clientId: string;
+  /** The token's `email` claim, if the realm maps it. */
+  readonly email: string | undefined;
+  /** The token's `email_verified` claim. */
+  readonly emailVerified: boolean | undefined;
+  /** The person, when this identity has already registered (from the server). */
+  readonly existingPersonId: string | undefined;
+}

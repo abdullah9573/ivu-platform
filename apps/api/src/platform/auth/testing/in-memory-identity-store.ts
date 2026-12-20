@@ -49,6 +49,15 @@ export class InMemoryIdentityStore implements IdentityStore {
     );
   }
 
+  isSessionDenylisted(ref: {
+    readonly issuer: string;
+    readonly sessionId: string;
+  }): Promise<boolean> {
+    return Promise.resolve(
+      ref.sessionId === '' || this.revokedSessions.has(key(ref.issuer, ref.sessionId)),
+    );
+  }
+
   findServicePrincipal(ref: ServiceRef): Promise<ServiceAccount | undefined> {
     return Promise.resolve(this.services.get(key(ref.issuer, ref.clientId)));
   }

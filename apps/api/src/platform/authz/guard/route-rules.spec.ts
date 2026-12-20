@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { Controller, Get, Module, Post } from '@nestjs/common';
 import { DiscoveryModule } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
-import { PublicRoute, ServiceRoute } from '../../auth/auth.decorators.js';
+import { PublicRoute, RegistrationRoute, ServiceRoute } from '../../auth/auth.decorators.js';
 import { PERMISSION_REGISTRY } from './permission-registry.js';
 import {
   HQ_TENANT_OBJECT,
@@ -60,6 +60,20 @@ class SampleController {
   @Post('service')
   service(): void {}
 
+  @RegistrationRoute()
+  @SelfPermission('core.self.register')
+  @Post('register')
+  register(): void {}
+
+  @RegistrationRoute()
+  @SelfPermission('core.self.read')
+  @Post('register-with-other-rule')
+  registerWithOtherRule(): void {}
+
+  @SelfPermission('core.self.register')
+  @Post('registration-rule-on-person-route')
+  registrationRuleOnPersonRoute(): void {}
+
   helper(): void {}
 }
 
@@ -79,7 +93,7 @@ describe('route rule check (SEC-02)', () => {
 
     const summary = checkRouteRules(app);
 
-    expect(summary.routes).toBe(11);
+    expect(summary.routes).toBe(14);
     expect(summary.findings.map((f) => [f.handler, f.method, f.problem])).toEqual([
       ['forgotten', 'POST', 'no_rule'],
       ['confused', 'GET', 'public_with_rule'],
@@ -88,6 +102,9 @@ describe('route rule check (SEC-02)', () => {
       ['roleWithSelfCode', 'GET', 'rule_kind_mismatch'],
       ['serviceOnPersonRoute', 'POST', 'rule_kind_mismatch'],
       ['personOnServiceRoute', 'POST', 'rule_kind_mismatch'],
+      // The registration rule only on the registration route, and only it there.
+      ['registerWithOtherRule', 'POST', 'rule_kind_mismatch'],
+      ['registrationRuleOnPersonRoute', 'POST', 'rule_kind_mismatch'],
     ]);
     await app.close();
   });

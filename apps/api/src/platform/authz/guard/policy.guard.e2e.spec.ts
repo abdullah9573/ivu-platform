@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { Body, Controller, Get, Module, Post } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
-import { PublicRoute, ServiceRoute } from '../../auth/auth.decorators.js';
+import { PublicRoute, RegistrationRoute, ServiceRoute } from '../../auth/auth.decorators.js';
 import { AuthModule } from '../../auth/auth.module.js';
 import type { PersonPrincipal } from '../../auth/principal.js';
 import { InMemoryIdentityStore } from '../../auth/testing/in-memory-identity-store.js';
@@ -61,6 +61,28 @@ class ProbeController {
 
   @Get('forgotten')
   forgotten(): object {
+    return { reached: true };
+  }
+
+  @RegistrationRoute()
+  @SelfPermission('core.self.register')
+  @Post('register')
+  register(@CurrentAuthorization() authorization: RequestAuthorization): object {
+    return { permission: authorization.permission, hasAccess: authorization.access !== undefined };
+  }
+
+  // Misconfigured on purpose: a registration route with an ordinary self rule.
+  @RegistrationRoute()
+  @SelfPermission('core.self.read')
+  @Post('register-wrong-rule')
+  registerWrongRule(): object {
+    return { reached: true };
+  }
+
+  // Misconfigured on purpose: the registration rule on a person route.
+  @SelfPermission('core.self.register')
+  @Post('register-on-person-route')
+  registerOnPersonRoute(): object {
     return { reached: true };
   }
 
@@ -350,6 +372,39 @@ describe('policy guard (SEC-02, deny by default)', () => {
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({ personId: PERSON });
     expect(checker.queries).toHaveLength(0);
+  });
+
+  describe('the registration rule (Milestone 1 task 2)', () => {
+    const newcomer = () =>
+      tokens.person({ claims: { sub: '00000000-0000-4000-8000-00000000a0ff' } });
+
+    it('passes a registrant on the registration route without loading any caller context', async () => {
+      contextDown = true;
+
+      const response = await call('/probe/register', { method: 'POST', token: await newcomer() });
+
+      expect(response.statusCode).toBe(201);
+      expect(response.json()).toEqual({ permission: 'core.self.register', hasAccess: false });
+      expect(checker.queries).toHaveLength(0);
+    });
+
+    it('refuses a registration route that declares another rule (fail closed)', async () => {
+      const response = await call('/probe/register-wrong-rule', {
+        method: 'POST',
+        token: await newcomer(),
+      });
+
+      expect(response.statusCode).toBe(403);
+    });
+
+    it('refuses the registration rule on a person route, even for a signed-in person', async () => {
+      const response = await call('/probe/register-on-person-route', { method: 'POST' });
+
+      expect(response.statusCode).toBe(403);
+      expect(audit.denials).toMatchObject([
+        { reason: 'wrong_principal', permission: 'core.self.register' },
+      ]);
+    });
   });
 
   it('refuses a service without the permission in its fixed list', async () => {

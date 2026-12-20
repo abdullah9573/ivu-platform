@@ -58,6 +58,7 @@ export class AuthModule {
       stepUpMaxAgeSeconds: config.AUTH_STEP_UP_MAX_AGE_SECONDS,
       clockToleranceSeconds: config.AUTH_CLOCK_TOLERANCE_SECONDS,
       now,
+      registrationClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
     };
     return {
       module: AuthModule,

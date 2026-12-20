@@ -77,6 +77,18 @@ export class DatabaseIdentityStore implements IdentityStore {
     return result.rows[0]?.revoked !== false;
   }
 
+  async isSessionDenylisted(ref: {
+    readonly issuer: string;
+    readonly sessionId: string;
+  }): Promise<boolean> {
+    const result = await this.db.execute<{ denied: boolean }>(
+      sql`SELECT core.is_session_denylisted(${ref.issuer},
+                                            ${ref.sessionId === '' ? null : ref.sessionId}) AS denied`,
+    );
+    // Anything but an explicit false counts as ended (fail closed).
+    return result.rows[0]?.denied !== false;
+  }
+
   async findServicePrincipal(ref: ServiceRef): Promise<ServiceAccount | undefined> {
     const result = await this.db.execute<{ principal_id: string; principal_status: string }>(
       sql`SELECT principal_id::text, principal_status
