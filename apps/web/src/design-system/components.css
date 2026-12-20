@@ -1,3 +1,25 @@
+/*
+ * The Design folder's components/bundle.css, the rendered reference (decision log 2026-12-21).
+ * Two changes only, so the look at the default text size is identical:
+ * - font sizes and text-sized heights are rem (16px base, 15px = 0.9375rem) so the Text size
+ *   control scales them (Design principle 6);
+ * - the colours bundle.css writes as raw hex are named once, below.
+ */
+
+/*
+ * Colours that bundle.css hard-codes instead of using a token (design audit C12). The values are
+ * the reference's, unchanged; they are named here, in one place, until the Design owner makes
+ * them tokens.
+ */
+:root {
+  --bundle-disabled: #d6d0c5; /* Disabled button fill and border. */
+  --bundle-danger-line: #e3b5af; /* Border of the outlined danger button. */
+  --bundle-warning-ink: #78350f; /* Text on the warning banner. */
+  --bundle-danger-ink: #7f1d1d; /* Text on the danger banner. */
+  --bundle-success-ink: #14532d; /* Text on the success banner. */
+  --bundle-wb-dot: #e3ded4; /* Dots of the whiteboard surface. */
+  --bundle-ai-line-fallback: #9db8ad; /* AI button border if the ai-line token is missing. */
+}
 body {
   margin: 0;
   font-family: var(--font-sans);
@@ -18,7 +40,7 @@ body {
   padding: var(--space-4);
 }
 .ivu-btn {
-  font: 500 15px/1 var(--font-sans);
+  font: 500 0.9375rem/1 var(--font-sans);
   min-height: var(--control-height);
   padding: 0 18px;
   border-radius: var(--radius-md);
@@ -54,21 +76,21 @@ body {
 }
 .ivu-btn-ai {
   background: var(--surface);
-  border-color: var(--ai-line, #9db8ad);
+  border-color: var(--ai-line, var(--bundle-ai-line-fallback));
   color: var(--ai-ink);
   font-weight: 600;
 }
 .ivu-btn-danger {
   color: var(--danger);
-  border-color: #e3b5af;
+  border-color: var(--bundle-danger-line);
 }
 .ivu-btn-lg {
   min-height: var(--control-height-lg);
-  font-size: 16px;
+  font-size: 1rem;
 }
 .ivu-btn[disabled] {
-  background: #d6d0c5;
-  border-color: #d6d0c5;
+  background: var(--bundle-disabled);
+  border-color: var(--bundle-disabled);
   color: var(--ink-secondary);
   cursor: not-allowed;
 }
@@ -76,7 +98,7 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font: 600 14px/1.2 var(--font-sans);
+  font: 600 0.875rem/1.2 var(--font-sans);
   white-space: nowrap;
 }
 .ivu-chip-neutral {
@@ -113,7 +135,7 @@ body {
 }
 .ivu-card-title {
   margin: 0;
-  font: 600 18px/1.35 var(--font-sans);
+  font: 600 1.125rem/1.35 var(--font-sans);
 }
 .ivu-next {
   padding: 0 0 32px;
@@ -125,14 +147,14 @@ body {
   gap: var(--space-6);
 }
 .ivu-next-over {
-  font: 600 13px/1.3 var(--font-sans);
+  font: 600 0.8125rem/1.3 var(--font-sans);
   color: var(--primary);
 }
 .ivu-next-title {
-  font: 700 24px/1.3 var(--font-sans);
+  font: 700 1.5rem/1.3 var(--font-sans);
 }
 .ivu-next-meta {
-  font-size: 16px;
+  font-size: 1rem;
   color: var(--ink-secondary);
 }
 .ivu-stat {
@@ -144,15 +166,15 @@ body {
   min-width: 160px;
 }
 .ivu-stat-label {
-  font-size: 15px;
+  font-size: 0.9375rem;
   color: var(--ink-muted);
 }
 .ivu-stat-value {
-  font: 600 32px/1.1 var(--font-sans);
+  font: 600 2rem/1.1 var(--font-sans);
   color: var(--ink);
 }
 .ivu-stat-note {
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 500;
 }
 .ivu-nav {
@@ -163,7 +185,7 @@ body {
   padding: 0 12px;
   border-radius: var(--radius-md);
   text-decoration: none;
-  font: 500 15px var(--font-sans);
+  font: 500 0.9375rem var(--font-sans);
   color: var(--ink-secondary);
   width: 220px;
   box-sizing: border-box;
@@ -175,7 +197,7 @@ body {
 }
 .ivu-nav-badge {
   margin-left: auto;
-  font: 700 13px var(--font-sans);
+  font: 700 0.8125rem var(--font-sans);
   color: var(--primary);
   font-variant-numeric: tabular-nums;
 }
@@ -186,24 +208,24 @@ body {
   max-width: 420px;
 }
 .ivu-label {
-  font: 500 15px var(--font-sans);
+  font: 500 0.9375rem var(--font-sans);
   color: var(--ink);
 }
 .ivu-hint {
-  font-size: 14px;
+  font-size: 0.875rem;
   color: var(--ink-muted);
 }
 .ivu-error {
-  font-size: 14px;
+  font-size: 0.875rem;
   color: var(--danger);
   font-weight: 500;
 }
 .ivu-input {
-  height: 48px;
+  height: 3rem;
   padding: 0 14px;
   border-radius: var(--radius-md);
   border: 1px solid var(--line-strong);
-  font: 16px var(--font-sans);
+  font: 1rem var(--font-sans);
   color: var(--ink);
   background: var(--surface);
 }
@@ -216,14 +238,14 @@ body {
   border-bottom: 1px solid var(--line);
 }
 .ivu-seg button {
-  height: 44px;
+  height: 2.75rem;
   padding: 0 2px;
   border: 0;
   border-bottom: 2px solid transparent;
   border-radius: 0;
   background: transparent;
   color: var(--ink-muted);
-  font: 500 15px var(--font-sans);
+  font: 500 0.9375rem var(--font-sans);
   cursor: pointer;
 }
 .ivu-seg button[aria-selected='true'],
@@ -239,12 +261,12 @@ body {
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 15px;
+  font-size: 0.9375rem;
 }
 .ivu-table th[scope='col'] {
   text-align: left;
   padding: 12px 20px 12px 0;
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 600;
   color: var(--ink-muted);
   border-bottom: 1px solid var(--ink);
@@ -295,17 +317,17 @@ body {
   gap: 10px;
   padding: 12px 0;
   border-top: 2px solid var(--line);
-  font: 500 15px var(--font-sans);
+  font: 500 0.9375rem var(--font-sans);
   color: var(--ink-muted);
 }
 .ivu-step-num {
-  width: 28px;
-  height: 28px;
+  width: 1.75rem;
+  height: 1.75rem;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 600;
   background: var(--neutral-soft);
   color: var(--ink-secondary);
@@ -336,7 +358,7 @@ body {
   align-items: flex-start;
   padding: 14px 18px;
   border-radius: var(--radius-md);
-  font-size: 15px;
+  font-size: 0.9375rem;
   line-height: 1.5;
   max-width: 640px;
 }
@@ -349,15 +371,15 @@ body {
 }
 .ivu-banner-warning {
   background: var(--warning-soft);
-  color: #78350f;
+  color: var(--bundle-warning-ink);
 }
 .ivu-banner-danger {
   background: var(--danger-soft);
-  color: #7f1d1d;
+  color: var(--bundle-danger-ink);
 }
 .ivu-banner-success {
   background: var(--success-soft);
-  color: #14532d;
+  color: var(--bundle-success-ink);
 }
 .ivu-empty {
   display: flex;
@@ -383,11 +405,11 @@ body {
 }
 .ivu-empty-title {
   margin: 0;
-  font: 600 18px var(--font-sans);
+  font: 600 1.125rem var(--font-sans);
 }
 .ivu-empty-text {
   margin: 0;
-  font-size: 15px;
+  font-size: 0.9375rem;
   line-height: 1.55;
   color: var(--ink-muted);
   max-width: 360px;
@@ -414,7 +436,7 @@ body {
   padding: 12px 18px;
   border-radius: 12px;
   border: 2px solid;
-  font: 600 17px var(--font-sans);
+  font: 600 1.0625rem var(--font-sans);
 }
 .ivu-wb-input {
   background: var(--wb-blue);
@@ -432,15 +454,15 @@ body {
   color: var(--wb-green-ink);
 }
 .ivu-wb-sub {
-  font: 500 14px var(--font-mono);
+  font: 500 0.875rem var(--font-mono);
 }
 .ivu-wb-note {
-  font: 600 24px/1.3 var(--font-hand);
+  font: 600 1.5rem/1.3 var(--font-hand);
   color: var(--wb-note);
 }
 .ivu-board {
   background-color: var(--surface);
-  background-image: radial-gradient(#e3ded4 1px, transparent 1px);
+  background-image: radial-gradient(var(--bundle-wb-dot) 1px, transparent 1px);
   background-size: 20px 20px;
   padding: 24px;
   border-radius: var(--radius-xl);

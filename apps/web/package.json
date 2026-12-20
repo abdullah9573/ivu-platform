@@ -11,7 +11,7 @@
     "test": "vitest run",
     "lint": "eslint .",
     "check-types": "tsc -p tsconfig.json --noEmit",
-    "tokens": "node scripts/build-tokens.mjs && prettier --write src/styles/tokens.css"
+    "tokens": "node scripts/build-tokens.mjs && prettier --write src/styles/tokens.css src/styles/theme.css"
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",

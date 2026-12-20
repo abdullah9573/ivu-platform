@@ -25,7 +25,10 @@ go through `src/lib/api.ts`, so a screen never builds a URL itself.
 - `src/app`: routes only (one tiny file per page).
 - `src/features/<area>`: the screens, by area (auth, public, student, classroom, staff, portals).
 - `src/design-system`: components and CSS from the IVU design system. Tokens are generated:
-  `pnpm --filter @ivu/web tokens` reads `design-system-source/tokens.json`.
+  `pnpm --filter @ivu/web tokens` reads `Design/IVU design system/tokens.json` (the source of
+  truth) and writes `src/styles/tokens.css` and the Tailwind theme `src/styles/theme.css`. Font
+  sizes and control heights are rem (16px base), so the Text size control scales them. Fonts are
+  self-hosted through `next/font` in `src/app/layout.tsx`.
 - `src/lib`: API client, query hooks, formatting, route helpers.
 - `src/mocks`: preview data with clearly fake names.
 
