@@ -38,6 +38,8 @@ import { OutboxRelay } from '../outbox/relay/outbox-relay.js';
 //   fairness-reconcile       Valkey only       every 5 min  (R2-D1; only with tenant queues)
 //   authz-drift-check        app_worker        hourly       (D16; with the OpenFGA sync)
 //   dead-letter-check        SQS only          every 5 min  (R2-D2; with the event consumer)
+//   module tasks             as each declares  (module-jobs.ts; from Milestone 1 task 7 the
+//                                              notifications delivery-key purge)
 //
 // With the event consumer (task 13) the runtime also polls the domain-events
 // queue in its own loop and runs the tenant job workers (the OpenFGA tuple
@@ -109,6 +111,11 @@ export interface WorkerRuntimeDependencies {
   readonly authzSync?: AuthzTupleSync;
   /** Domain events: the consumer loop, the tenant job workers and the dead-letter check. */
   readonly events?: WorkerEventDependencies;
+  /**
+   * Scheduled maintenance that business modules bring (module-jobs.ts,
+   * Milestone 1 task 7), for example the delivery-key purge.
+   */
+  readonly moduleTasks?: readonly ScheduledTask[];
 }
 
 /** The event side of the worker (task 13). */
@@ -230,6 +237,7 @@ export function buildWorkerTasks(deps: WorkerRuntimeDependencies): ScheduledTask
       },
     });
   }
+  tasks.push(...(deps.moduleTasks ?? []));
   if (deps.audit !== undefined) {
     const sealer = new AuditSealer(deps.audit.sealerPool, {
       clusterCode: deps.audit.clusterCode,

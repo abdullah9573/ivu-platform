@@ -21,6 +21,7 @@
     "identity:finish-offboarding": "node --env-file-if-exists=../../.env --env-file-if-exists=../../.env.identity-jobs dist/platform/auth/identity-jobs/finish-offboarding-cli.js"
   },
   "dependencies": {
+    "@aws-sdk/client-sesv2": "3.1192.0",
     "@aws-sdk/client-sns": "3.1192.0",
     "@aws-sdk/client-sqs": "3.1192.0",
     "@fastify/otel": "1.0.3",

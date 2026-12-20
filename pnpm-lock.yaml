@@ -218,6 +218,9 @@ importers:
 
   apps/api:
     dependencies:
+      '@aws-sdk/client-sesv2':
+        specifier: 3.1192.0
+        version: 3.1192.0
       '@aws-sdk/client-sns':
         specifier: 3.1192.0
         version: 3.1192.0
@@ -389,6 +392,10 @@ packages:
   '@angular-devkit/schematics@22.2.7':
     resolution: {integrity: sha512-a1h7xNqBLQVo1e5eCyOU3axSbA9AFU6nnSH5QhlNhggfMeZde+eBrueSt25xsewoxlKO8EvkVT3+knMUkDYiGQ==}
     engines: {node: ^22.22.3 || ^24.15.0 || >=26.0.0, npm: ^6.11.0 || ^7.5.6 || >=8.0.0, yarn: '>= 1.13.0'}
+
+  '@aws-sdk/client-sesv2@3.1192.0':
+    resolution: {integrity: sha512-Mz2qgXKDWSk+oC8dphHZtkh9qUwLmOmoh3pqdlNAO0mTDIJTB8Zw0UkbZKdgEOQ4fUG4VP5A8O+MHqs+HlQPeg==}
+    engines: {node: '>=20.0.0'}
 
   '@aws-sdk/client-sns@3.1192.0':
     resolution: {integrity: sha512-ocho4KVXRzw2eTSAp/hj32jwmG+wOeCYUtIiLSxJq91gmkgGO83e0EKyHj66eqZIGx9yT88m41KxARvirIKc7Q==}
@@ -3393,6 +3400,18 @@ snapshots:
       rxjs: 7.8.2
     transitivePeerDependencies:
       - chokidar
+
+  '@aws-sdk/client-sesv2@3.1192.0':
+    dependencies:
+      '@aws-sdk/core': 3.982.2
+      '@aws-sdk/credential-provider-node': 3.973.2
+      '@aws-sdk/signature-v4-multi-region': 3.996.53
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.2
+      '@smithy/fetch-http-handler': 5.8.1
+      '@smithy/node-http-handler': 4.14.2
+      '@smithy/types': 4.21.0
+      tslib: 2.9.1
 
   '@aws-sdk/client-sns@3.1192.0':
     dependencies:

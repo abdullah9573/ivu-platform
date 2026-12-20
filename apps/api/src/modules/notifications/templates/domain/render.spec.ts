@@ -1,0 +1,87 @@
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import {
+  EMAIL_TEMPLATES,
+  templateContentHash,
+  templateKey,
+  type EmailTemplateContent,
+} from './email-templates.js';
+import { renderEmail, TemplateRenderError } from './render.js';
+
+// Template content and rendering at send time (data model 2.15; Milestone 1
+// task 7): versions are pinned by hash, every value is required, and values
+// cannot break the subject line.
+
+const MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261220004100_notifications.pre.sql',
+    import.meta.url,
+  ),
+);
+
+const FIXTURE: EmailTemplateContent = {
+  code: 'fixture.notice',
+  versionNo: 1,
+  locale: 'en',
+  subject: 'About {{thing}}',
+  text: 'Hello,\n\n{{thing}} happened.\n',
+  variables: ['thing'],
+};
+
+describe('email templates (data model 2.15, M1-7)', () => {
+  it('declares exactly the placeholders each template uses', () => {
+    for (const template of Object.values(EMAIL_TEMPLATES)) {
+      const used = new Set(
+        [...`${template.subject}\n${template.text}`.matchAll(/\{\{([a-zA-Z0-9]+)\}\}/g)].map(
+          (match) => match[1],
+        ),
+      );
+      expect([...used].sort()).toEqual([...template.variables].sort());
+      expect(EMAIL_TEMPLATES[templateKey(template.code, template.versionNo, template.locale)]).toBe(
+        template,
+      );
+    }
+  });
+
+  it('pins the role-granted text by the hash the migration stores', async () => {
+    const sql = await readFile(MIGRATION, 'utf8');
+    const template = EMAIL_TEMPLATES[templateKey('identity.role_granted', 1, 'en')]!;
+
+    expect(sql).toContain(`'\\x${templateContentHash(template).toString('hex')}'::bytea`);
+  });
+
+  it('changes the hash when the text changes, so a new text needs a new version', () => {
+    expect(
+      templateContentHash(FIXTURE).equals(templateContentHash({ ...FIXTURE, text: 'x' })),
+    ).toBe(false);
+  });
+});
+
+describe('renderEmail (M1-7)', () => {
+  it('fills every placeholder', () => {
+    expect(renderEmail(FIXTURE, { thing: 'Admissions' })).toEqual({
+      subject: 'About Admissions',
+      text: 'Hello,\n\nAdmissions happened.\n',
+    });
+  });
+
+  it('refuses a missing or an unexpected value instead of sending a half-filled message', () => {
+    expect(() => renderEmail(FIXTURE, {})).toThrow(TemplateRenderError);
+    expect(() => renderEmail(FIXTURE, { thing: 'a', other: 'b' })).toThrow(
+      'notifications.template_values_mismatch',
+    );
+  });
+
+  it('keeps a value on one line in the subject (no header injection)', () => {
+    const rendered = renderEmail(FIXTURE, { thing: 'A\r\nBcc: someone@example.com x' });
+
+    expect(rendered.subject).toBe('About A  Bcc: someone@example.com x');
+    expect(rendered.text).toContain('A \nBcc: someone@example.com x happened.');
+  });
+
+  it('caps a value at 500 characters', () => {
+    const rendered = renderEmail(FIXTURE, { thing: 'x'.repeat(2_000) });
+
+    expect(rendered.subject).toBe(`About ${'x'.repeat(500)}`);
+  });
+});

@@ -12,6 +12,8 @@ import { maintainOutbox } from './maintenance.js';
 //   core.maintain_outbox('3 days')         outbox partitions ahead and guarded,
 //                                          then published ones older than 3 days
 //                                          dropped one per transaction (maintenance.ts)
+//   notifications.maintain_partitions()    email delivery partitions ahead
+//                                          (Milestone 1 task 7)
 // then the partition checks (PG-7, D10). Locally run it at least weekly; in
 // AWS pg_cron runs the same functions as the owner (Milestone 1).
 
@@ -36,6 +38,7 @@ async function main(): Promise<number> {
       'SELECT audit.maintain_partitions() AS guarded',
     );
     const outbox = await maintainOutbox(client);
+    await client.query('SELECT notifications.maintain_partitions()');
     write(
       process.stdout,
       `audit partitions guarded: ${audit.rows[0]?.guarded ?? 0}; outbox partitions dropped: ${outbox.dropped}, skipped (busy locks): ${outbox.skipped}`,

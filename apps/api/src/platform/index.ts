@@ -175,6 +175,8 @@ export {
   alertOnStaleOutboxPartitions,
 } from './monitoring/database-alerts.js';
 export { WorkerModule, WORKER_CONFIG } from './worker/worker.module.js';
+export type { WorkerModuleOptions } from './worker/worker.module.js';
+export type { ModuleJobContext, ModuleJobs, ModuleJobSet } from './worker/module-jobs.js';
 export {
   WorkerRuntime,
   buildWorkerTasks,

@@ -1813,9 +1813,9 @@ Rules are in 02 D6. The ledger records **posted** money only.
 
 | Table | Kind | Columns | Notes |
 |---|---|---|---|
-| `templates` / `template_versions` | G | template: `code UNIQUE`, `channel`; version: `template_id`, `version_no`, `locale`, `body_file_id`, `status` | |
+| `templates` / `template_versions` | G | template: `code UNIQUE`, `channel`, `topic`, `mandatory`; version: `template_id`, `version_no`, `locale`, `body_sha256`, `status` (active / retired) | Content is reviewed code; the row pins its SHA-256 (decision log 2026-12-20, M1-7). Written only by migrations |
 | `preferences` | Pn | `person_id` (loose), `channel` (email / in_app / sms), `topic`, `enabled`; PK `(person_id, channel, topic)` | Self-scoped |
-| `deliveries` (Part: `id`, monthly) | T | `person_id` (loose), `template_version_id`, `channel`, `status`, `provider_ref`, `attempts`, `last_error_code` | No message body with personal data is stored; it is rendered at send time |
+| `deliveries` (Part: `id`, monthly) | T | `person_id` (loose; NULL only for a recipient who is not a person yet), `template_version_id`, `channel`, `subject_type`, `subject_id` (loose), `status` (pending / sending / sent / failed / rejected / skipped), `provider_code`, `provider_ref`, `attempts`, `last_error_code`, `lease_expires_at`, `sent_at` | No message body or address is stored; it is rendered and addressed at send time. Status steps checked by a trigger (M1-7). Retention (13 months) is not automated yet: it waits for legal holds and retention jobs (Milestone 1 "Left for later") |
 | `delivery_keys` | T | `idempotency_key`, `delivery_id`; PK `(tenant_id, idempotency_key)` | Not partitioned, so dedupe holds across month boundaries (CMS-AWARD-05); purged after 30 days |
 
 ### 2.16 `integrations`: LTI and OneRoster

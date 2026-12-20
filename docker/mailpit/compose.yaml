@@ -1,0 +1,27 @@
+# Local mail sink (Mailpit): the stand-in for Amazon SES in local development
+# only (Milestone 1 task 7, decision log 2026-12-20). The worker sends every
+# email to its HTTP send API when EMAIL_PROVIDER=local-sink; nothing leaves the
+# machine. Read the messages at http://localhost:8025. The worker refuses
+# local-sink in production (config test).
+services:
+  mailpit:
+    image: axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
+    # The image runs as root by default; nobody is enough (messages live in /tmp).
+    user: '65534:65534'
+    environment:
+      # Keep only the newest messages; local data is throwaway.
+      MP_MAX_MESSAGES: '500'
+      # No calls home from a developer's machine.
+      MP_DISABLE_VERSION_CHECK: 'true'
+    ports:
+      # Web page and HTTP API (the worker's EMAIL_LOCAL_SINK_URL).
+      - '127.0.0.1:${MAILPIT_HTTP_PORT:-8025}:8025'
+      # SMTP, for tools that send by SMTP (none yet).
+      - '127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025'
+    healthcheck:
+      test: ['CMD', '/mailpit', 'readyz']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped

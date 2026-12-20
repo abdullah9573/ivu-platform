@@ -11,8 +11,8 @@
 // Task 8 adds the first entries (`ref.*` and the tenant tree), task 9 the
 // `audit` tables, task 10 the core outbox, idempotency keys and status
 // history, task 12 persons, accounts, memberships, grants and the role
-// catalog. Every later table adds its own entry in the same pull request as
-// its migration.
+// catalog, Milestone 1 task 7 the notifications tables. Every later table
+// adds its own entry in the same pull request as its migration.
 
 export const TABLE_KINDS = ['R', 'G', 'Gr', 'Gx', 'C', 'T', 'S', 'H', 'M', 'Pn'] as const;
 export type TableKind = (typeof TABLE_KINDS)[number];
@@ -267,6 +267,8 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
         'email_verified_at',
         'hmac_key_version',
       ]),
+      // The email job decrypts the address at send time (Milestone 1 task 7).
+      app_worker: columns('SELECT', ['person_id', 'dek_id', 'email_enc']),
       // Staff provisioning (Milestone 1 task 3, migration 20261220000300)
       // reads only the ciphertext of the name and email it sends to Keycloak.
       [IDENTITY_OWNER]: columns('SELECT', [
@@ -311,7 +313,11 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
       [IDENTITY_OWNER]: ['SELECT'],
     },
     // A link is only ever closed.
-    columnGrants: { [PERSON_LINKS_OWNER]: { valid_to: ['UPDATE'] } },
+    columnGrants: {
+      [PERSON_LINKS_OWNER]: { valid_to: ['UPDATE'] },
+      // Which persons belong to the email job's tenant (Milestone 1 task 7).
+      app_worker: columns('SELECT', ['tenant_id', 'person_id', 'valid_from', 'valid_to']),
+    },
   },
   {
     table: 'core.session_revocations',
@@ -479,8 +485,17 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
         'row_version',
         'updated_at',
       ]),
-      // The OpenFGA sync jobs re-read the source row under RLS (task 13).
-      app_worker: columns('SELECT', ['tenant_id', 'id', 'membership_id']),
+      // The OpenFGA sync jobs re-read the source row under RLS (task 13);
+      // the email job also reads the role and state (Milestone 1 task 7).
+      app_worker: columns('SELECT', [
+        'tenant_id',
+        'id',
+        'membership_id',
+        'role_id',
+        'status',
+        'revoked_at',
+        'valid_to',
+      ]),
     },
   },
   // OpenFGA drift check runs (task 13, D16): only the sync worker writes
@@ -490,6 +505,83 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
     kind: 'G',
     scopeColumns: [],
     grants: { app_worker: ['SELECT', 'INSERT'] },
+  },
+];
+
+/** The NOLOGIN owner of notifications.purge_expired_delivery_keys() (Milestone 1 task 7). */
+const NOTIFICATIONS_RETENTION_OWNER = 'fn_notifications_retention';
+
+/**
+ * The notifications module (Milestone 1 task 7; data model 2.15). Only the
+ * worker plans and sends deliveries, inside the job's tenant; templates are
+ * written by reviewed migrations only; preferences are self-scoped.
+ */
+const NOTIFICATIONS_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'notifications.templates',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { app_worker: ['SELECT'] },
+  },
+  {
+    table: 'notifications.template_versions',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { app_worker: ['SELECT'] },
+  },
+  {
+    table: 'notifications.preferences',
+    kind: 'Pn',
+    scopeColumns: ['person_id'],
+    grants: { app_api: ['SELECT'], app_worker: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', ['person_id', 'channel', 'topic']),
+        enabled: ['INSERT', 'UPDATE'],
+        row_version: ['UPDATE'],
+        updated_at: ['UPDATE'],
+      },
+    },
+  },
+  {
+    table: 'notifications.deliveries',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_worker: ['SELECT'] },
+    columnGrants: {
+      app_worker: {
+        ...columns('INSERT', [
+          'tenant_id',
+          'id',
+          'template_version_id',
+          'channel',
+          'subject_type',
+          'subject_id',
+          'person_id',
+        ]),
+        ...columns('UPDATE', [
+          'provider_code',
+          'provider_ref',
+          'attempts',
+          'lease_expires_at',
+          'sent_at',
+          'row_version',
+          'updated_at',
+        ]),
+        status: ['INSERT', 'UPDATE'],
+        last_error_code: ['INSERT', 'UPDATE'],
+      },
+    },
+  },
+  {
+    table: 'notifications.delivery_keys',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_worker: ['SELECT'], [NOTIFICATIONS_RETENTION_OWNER]: ['SELECT', 'DELETE'] },
+    columnGrants: insertColumnGrants(
+      ['app_worker'],
+      ['tenant_id', 'idempotency_key', 'delivery_id'],
+    ),
   },
 ];
 
@@ -645,6 +737,7 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
     // App roles read only; reviewed definer functions write (review S6).
     grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], app_worker: ['SELECT'] },
   },
+  ...NOTIFICATIONS_TABLES,
 ];
 
 /**
@@ -769,6 +862,12 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.record_offboarding_finished(uuid, boolean)': ['app_worker'],
   // A trigger function: the offboarding write guard.
   'core.offboarding_write_guard()': [],
+  // Notifications (Milestone 1 task 7): the delivery status trigger, the
+  // owner-run partition maintenance, and the delivery-key purge owned by
+  // fn_notifications_retention.
+  'notifications.check_delivery_change()': [],
+  'notifications.maintain_partitions()': [],
+  'notifications.purge_expired_delivery_keys(integer)': ['app_worker'],
   // Staff provisioning and the sign-out job (Milestone 1 task 3, migration
   // 20261220000300): the worker's identity jobs only.
   'core.staff_provisioning_target(uuid, uuid, text)': ['app_worker'],

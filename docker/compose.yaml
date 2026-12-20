@@ -10,3 +10,4 @@ include:
   - path: keycloak/compose.yaml
   - path: openfga/compose.yaml
   - path: aws-emulator/compose.yaml
+  - path: mailpit/compose.yaml

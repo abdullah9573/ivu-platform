@@ -382,6 +382,13 @@ describe('removeMigratorSecret (D17, review S6)', () => {
   });
 });
 
+/** Production email settings: SES and a sender outside the example domains (M1-7). */
+const PRODUCTION_EMAIL = {
+  EMAIL_PROVIDER: 'ses',
+  // Clearly fake, but not a reserved name, which production refuses.
+  EMAIL_FROM_ADDRESS: 'notifications@mail.ivu-pilot-fake-sender.org',
+} as const;
+
 describe('parseWorkerConfig (task 10)', () => {
   // Obviously fake local values only.
   const workerEnv = {
@@ -453,6 +460,8 @@ describe('parseWorkerConfig (task 10)', () => {
       'AUDIT_CLUSTER_CODE',
       'AWS_ENDPOINT_URL',
       'DATABASE_SSL',
+      'EMAIL_FROM_ADDRESS',
+      'EMAIL_PROVIDER',
       'OPENFGA_API_URL',
       'VALKEY_TLS',
     ]);
@@ -460,12 +469,88 @@ describe('parseWorkerConfig (task 10)', () => {
       parseWorkerConfig({
         ...workerEnv,
         ...HTTPS_AUTH,
+        ...PRODUCTION_EMAIL,
         NODE_ENV: 'production',
         VALKEY_TLS: 'true',
         AUDIT_CLUSTER_CODE: 'cell-1',
         OPENFGA_API_URL: 'https://openfga.example.com',
       }).VALKEY_TLS,
     ).toBe(true);
+  });
+
+  // Milestone 1 task 7 and the rule "fakes never reach production".
+  it('refuses to start in production with the local mail sink (config test, M1-7)', () => {
+    const production = {
+      ...workerEnv,
+      ...HTTPS_AUTH,
+      NODE_ENV: 'production',
+      VALKEY_TLS: 'true',
+      AUDIT_CLUSTER_CODE: 'cell-1',
+      OPENFGA_API_URL: 'https://openfga.example.com',
+      EMAIL_FROM_ADDRESS: PRODUCTION_EMAIL.EMAIL_FROM_ADDRESS,
+    };
+    // Unset: the default is the local sink, so production must choose SES.
+    expect(captureError(() => parseWorkerConfig(production)).variables).toEqual(['EMAIL_PROVIDER']);
+    const explicit = captureError(() =>
+      parseWorkerConfig({ ...production, EMAIL_PROVIDER: 'local-sink' }),
+    );
+    expect(explicit.variables).toEqual(['EMAIL_PROVIDER']);
+    expect(explicit.message).toContain('development and test only');
+    expect(parseWorkerConfig({ ...production, EMAIL_PROVIDER: 'ses' }).EMAIL_PROVIDER).toBe('ses');
+  });
+
+  it('allows the local mail sink in development and test only (M1-7)', () => {
+    for (const nodeEnv of ['development', 'test']) {
+      const config = parseWorkerConfig({
+        ...workerEnv,
+        NODE_ENV: nodeEnv,
+        AUDIT_CLUSTER_CODE: 'cell-test',
+      });
+      expect(config).toMatchObject({
+        EMAIL_PROVIDER: 'local-sink',
+        EMAIL_LOCAL_SINK_URL: 'http://localhost:8025',
+        EMAIL_FROM_ADDRESS: 'notifications@example.com',
+      });
+    }
+  });
+
+  it.each([
+    'no-reply@mail.example.org',
+    'no-reply@example.com',
+    'no-reply@ivu.example',
+    'no-reply@mail.ivu.test',
+    'no-reply@ivu.invalid',
+    'no-reply@localhost',
+  ])('refuses the reserved sender %s in production (RFC 2606, RFC 6761; M1-7)', (address) => {
+    const error = captureError(() =>
+      parseWorkerConfig({
+        ...workerEnv,
+        ...HTTPS_AUTH,
+        NODE_ENV: 'production',
+        VALKEY_TLS: 'true',
+        AUDIT_CLUSTER_CODE: 'cell-1',
+        OPENFGA_API_URL: 'https://openfga.example.com',
+        EMAIL_PROVIDER: 'ses',
+        EMAIL_FROM_ADDRESS: address,
+      }),
+    );
+    expect(error.variables).toEqual(['EMAIL_FROM_ADDRESS']);
+  });
+
+  it('refuses an example sender address in production (M1-7)', () => {
+    const error = captureError(() =>
+      parseWorkerConfig({
+        ...workerEnv,
+        ...HTTPS_AUTH,
+        NODE_ENV: 'production',
+        VALKEY_TLS: 'true',
+        AUDIT_CLUSTER_CODE: 'cell-1',
+        OPENFGA_API_URL: 'https://openfga.example.com',
+        EMAIL_PROVIDER: 'ses',
+        EMAIL_FROM_ADDRESS: 'no-reply@mail.example.org',
+      }),
+    );
+    expect(error.variables).toEqual(['EMAIL_FROM_ADDRESS']);
   });
 
   it('is not read by the API: the API schema ignores the worker variables', () => {

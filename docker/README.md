@@ -19,7 +19,7 @@ pnpm dev:reset --yes   # the same without the prompt (scripts, CI)
 
 ## Services and ports
 
-Every port is published on `127.0.0.1` only. Inside the Compose network, services reach each other by service name (`postgres:5432`, `valkey:6379`, `keycloak:8080`, `openfga:8080`, `aws-emulator:4566`). Host ports can be changed in `.env`.
+Every port is published on `127.0.0.1` only. Inside the Compose network, services reach each other by service name (`postgres:5432`, `valkey:6379`, `keycloak:8080`, `openfga:8080`, `aws-emulator:4566`, `mailpit:8025`). Host ports can be changed in `.env`.
 
 | Service | Image | Host address | What it is for |
 |---|---|---|---|
@@ -29,6 +29,7 @@ Every port is published on `127.0.0.1` only. Inside the Compose network, service
 | `openfga-migrate` | `openfga/openfga:v1.23.1` | — | One-shot: creates or upgrades OpenFGA's tables in the `openfga` database, then exits |
 | `openfga` | `openfga/openfga:v1.23.1` | HTTP `127.0.0.1:8090`, gRPC `127.0.0.1:8091` | Authorization. Every call needs `Authorization: Bearer <key>` with one of `$OPENFGA_API_KEY` (API), `$OPENFGA_SYNC_KEY` (tuple sync worker) or `$OPENFGA_DEPLOY_KEY` (model deployment); deploy the model with `pnpm --filter @ivu/api authz:deploy-model --create-store`; playground off |
 | `aws-emulator` | `floci/floci:2.7.0-compat` | `http://localhost:4566` | Emulated S3, SNS and SQS (see "AWS emulator" below) |
+| `mailpit` | `axllent/mailpit:v1.35.1` | `http://localhost:8025` (web page and API), SMTP `127.0.0.1:1025` | Local mail sink: the worker's email notifications land here instead of Amazon SES (`EMAIL_PROVIDER=local-sink`, Milestone 1 task 7); refused in production |
 
 All images are pinned by tag and `@sha256:` digest. To update one, change both in the service's `compose.yaml` (or `postgres/Dockerfile`) and run `pnpm dev:up`.
 
@@ -130,11 +131,15 @@ aws sqs list-queues
 
 Queue URLs use the Compose host name (`http://aws-emulator:4566/...`). The AWS CLI on the host works with them because it sends every request to the configured endpoint; that the API's AWS SDK client behaves the same is **not verified yet** (task 10 checks it).
 
+### Mail sink
+
+Mailpit catches every email the worker sends with `EMAIL_PROVIDER=local-sink` (the default outside production): open `http://localhost:8025` to read them. The worker posts each message to Mailpit's send API (`EMAIL_LOCAL_SINK_URL`, default `http://localhost:8025`); nothing leaves the machine. Messages are kept in the container's `/tmp` only (newest 500) and are gone after a restart. The worker refuses `local-sink` in production, and Amazon SES replaces it in AWS (Milestone 1 wave 7).
+
 ## Security rules
 
 - Ports on `127.0.0.1` only. Never change a mapping to `0.0.0.0` or drop the address.
 - No secrets in `docker/`: every credential comes from the git-ignored `.env`; `.env.example` holds obviously fake values. Local credentials are never reused in any AWS environment.
-- Containers run as non-root users: `postgres` (999), `valkey` (999), Keycloak (1000), OpenFGA (65532), Floci (1001). No container mounts the Docker socket.
+- Containers run as non-root users: `postgres` (999), `valkey` (999), Keycloak (1000), OpenFGA (65532), Floci (1001), Mailpit (65534). No container mounts the Docker socket.
 - PostgreSQL: no `trust` authentication (Unix socket logins use `peer`, TCP logins need a password), and the superuser cannot log in over TCP. Valkey has no default user.
 - Images pinned by tag and digest; the PostgreSQL extension packages are pinned by version.
 

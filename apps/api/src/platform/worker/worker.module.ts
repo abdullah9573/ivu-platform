@@ -50,6 +50,7 @@ import { createPersonalDataKeyStore } from '../key-store/key-store-factory.js';
 import type { PersonalDataKeyStore } from '../key-store/key-store.js';
 import { SnsEventPublisher } from '../outbox/relay/sns-event-publisher.js';
 import { PlatformModule } from '../platform.module.js';
+import type { ModuleJobSet } from './module-jobs.js';
 import { WorkerRuntime, type WorkerAuditDependencies } from './worker-runtime.js';
 
 // The worker process's Nest module (architecture: one NestJS code base, an
@@ -61,6 +62,8 @@ import { WorkerRuntime, type WorkerAuditDependencies } from './worker-runtime.js
 export const WORKER_CONFIG = Symbol('WORKER_CONFIG');
 /** Injection token of the worker's identity job settings (undefined: jobs off). */
 const IDENTITY_JOB_CONFIG = Symbol('IDENTITY_JOB_CONFIG');
+/** Injection token of the job sets business modules bring (module-jobs.ts). */
+const MODULE_JOB_SETS = Symbol('MODULE_JOB_SETS');
 /** Injection token of the worker's personal-data key store. */
 const WORKER_KEY_STORE = Symbol('WORKER_KEY_STORE');
 
@@ -69,8 +72,15 @@ export interface WorkerModuleOptions {
   /** The identity jobs' Keycloak settings (workerIdentityJobConfig); unset turns them off. */
   readonly identityJobs?: IdentityJobConfig | undefined;
   /**
+   * Job sets of business modules, built by the app shell (src/worker.ts),
+   * because platform/ never imports modules/ (Milestone 1 task 7: email
+   * notifications).
+   */
+  readonly moduleJobs?: readonly ModuleJobSet[];
+  /**
    * The personal-data key store the staff provisioning job decrypts with;
    * defaults to createPersonalDataKeyStore(NODE_ENV) (Milestone 1 task 3).
+   * src/worker.ts passes the same instance to the email jobs (task 7).
    */
   readonly keyStore?: PersonalDataKeyStore;
 }
@@ -112,6 +122,7 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
   constructor(
     @Inject(WORKER_CONFIG) private readonly config: WorkerConfig,
     @Inject(IDENTITY_JOB_CONFIG) private readonly identityJobs: IdentityJobConfig | undefined,
+    @Inject(MODULE_JOB_SETS) private readonly moduleJobSets: readonly ModuleJobSet[],
     @Inject(WORKER_KEY_STORE) private readonly keyStore: PersonalDataKeyStore,
   ) {}
 
@@ -187,10 +198,15 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
     });
     const sqs = this.sqs;
     const identity = this.identityJobWiring(pool, worker, connection, alert);
+    const modules = this.moduleJobWiring(worker, connection, alert);
     const consumer = new DomainEventConsumer(
       new SqsEventSource(sqs, config.DOMAIN_EVENTS_QUEUE_URL),
       authzQueue,
-      [...AUTHZ_SYNC_SUBSCRIPTIONS, ...(identity?.subscriptions ?? [])],
+      [
+        ...AUTHZ_SYNC_SUBSCRIPTIONS,
+        ...(identity?.subscriptions ?? []),
+        ...modules.flatMap((module) => module.subscriptions),
+      ],
       { alert },
     );
     const authzWorker = new TenantJobWorker(
@@ -207,11 +223,20 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
       relayPool: relay.writerPool,
       publisher: new SnsEventPublisher(this.sns, config.DOMAIN_EVENTS_TOPIC_ARN),
       alert,
-      tenantQueues: [authzQueue, ...(identity === undefined ? [] : [identity.queue])],
+      tenantQueues: [
+        authzQueue,
+        ...(identity === undefined ? [] : [identity.queue]),
+        ...modules.map((module) => module.queue),
+      ],
       authzSync,
+      moduleTasks: modules.flatMap((module) => module.tasks),
       events: {
         consumer,
-        workers: [authzWorker, ...(identity === undefined ? [] : [identity.worker])],
+        workers: [
+          authzWorker,
+          ...(identity === undefined ? [] : [identity.worker]),
+          ...modules.map((module) => module.worker),
+        ],
         checkDeadLetters: async () => {
           await alertOnDeadLetters(sqs, config.DOMAIN_EVENTS_DLQ_URL, alert);
         },
@@ -282,6 +307,44 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
   }
 
   /**
+   * The job sets of business modules (module-jobs.ts, Milestone 1 task 7):
+   * each on its own tenant job queue, with its handlers run as app_worker
+   * through TenantJobWorker (re-read under RLS, VK-2), its subscriptions on
+   * the event consumer and its scheduled tasks in the runtime.
+   */
+  private moduleJobWiring(
+    worker: DatabaseClients,
+    connection: ReturnType<typeof bullConnection>,
+    alert: AlertSink,
+  ): {
+    readonly queue: TenantJobQueue;
+    readonly worker: TenantJobWorker;
+    readonly subscriptions: ReturnType<ReturnType<ModuleJobSet['build']>['subscriptions']>;
+    readonly tasks: NonNullable<ReturnType<ModuleJobSet['build']>['scheduledTasks']>;
+  }[] {
+    return this.moduleJobSets.map((set) => {
+      const queue = new TenantJobQueue(set.queueName, connection, {
+        ...(set.attempts === undefined ? {} : { attempts: set.attempts }),
+      });
+      this.queues.push(queue);
+      const jobs = set.build({ db: worker.writer, pool: worker.writerPool, alert });
+      const jobWorker = new TenantJobWorker(queue, connection, worker.writer, jobs.handlers, {
+        alert,
+        ...(set.concurrency === undefined ? {} : { concurrency: set.concurrency }),
+        ...(jobs.exhaustedAlertCodes === undefined
+          ? {}
+          : { exhaustedAlertCodes: jobs.exhaustedAlertCodes }),
+      });
+      return {
+        queue,
+        worker: jobWorker,
+        subscriptions: jobs.subscriptions(queue),
+        tasks: jobs.scheduledTasks ?? [],
+      };
+    });
+  }
+
+  /**
    * Audit sealing (D12, SEC-07). In development the worker seals with the
    * local fake signer (key kept in apps/api/.local/) and the in-memory anchor
    * (lead decision 2026-12-19); the fake refuses any other environment. In
@@ -340,6 +403,7 @@ export class WorkerModule {
       providers: [
         { provide: WORKER_CONFIG, useValue: config },
         { provide: IDENTITY_JOB_CONFIG, useValue: options.identityJobs },
+        { provide: MODULE_JOB_SETS, useValue: options.moduleJobs ?? [] },
         {
           provide: WORKER_KEY_STORE,
           useValue: options.keyStore ?? createPersonalDataKeyStore(config.NODE_ENV),

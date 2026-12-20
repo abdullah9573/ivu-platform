@@ -1,19 +1,25 @@
 // The worker process: scheduled maintenance (outbox relay, database checks,
 // long-transaction alert, idempotency and session-denylist purges, OpenFGA
 // drift check) and the domain-event consumer with its tenant jobs (the
-// OpenFGA tuple sync and the identity jobs).
+// OpenFGA tuple sync, the identity jobs and, from Milestone 1 task 7, the
+// email notifications of the notifications module).
 // Start with: node --import ./dist/platform/tracing/register.js dist/worker.js
 import 'reflect-metadata';
+import { Logger as NestLogger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Logger } from 'nestjs-pino';
+import { workerNotificationJobs } from './modules/notifications/index.js';
 import {
   exitOnConfigError,
   parseWorkerConfig,
   removeMigratorSecret,
   removeWorkerForeignKeys,
   workerIdentityJobConfig,
+  createPersonalDataKeyStore,
   WorkerModule,
   type IdentityJobConfig,
+  type ModuleJobSet,
+  type PersonalDataKeyStore,
   type WorkerConfig,
 } from './platform/index.js';
 
@@ -32,11 +38,34 @@ function readConfig(): { config: WorkerConfig; identityJobs: IdentityJobConfig |
   }
 }
 
+/**
+ * The module job sets (Milestone 1 task 7): the email jobs. workerNotificationJobs()
+ * stops startup only when no key store is passed (review S2/D4).
+ */
+function moduleJobs(
+  config: WorkerConfig,
+  keyStore: PersonalDataKeyStore | undefined,
+): ModuleJobSet[] {
+  try {
+    return workerNotificationJobs(config, keyStore, new NestLogger('Worker'));
+  } catch (error) {
+    return exitOnConfigError(error);
+  }
+}
+
 async function bootstrap(): Promise<void> {
   // Fail fast: nothing starts when the configuration is invalid.
   const { config, identityJobs } = readConfig();
+  // One personal-data key store for the whole worker (Milestone 1 tasks 3
+  // and 7): the staff provisioning job and the email jobs decrypt with the
+  // same instance; never the local fake in production.
+  const keyStore = createPersonalDataKeyStore(config.NODE_ENV);
   const app = await NestFactory.createApplicationContext(
-    WorkerModule.forRoot(config, { identityJobs }),
+    WorkerModule.forRoot(config, {
+      identityJobs,
+      keyStore,
+      moduleJobs: moduleJobs(config, keyStore),
+    }),
     { bufferLogs: true },
   );
   app.useLogger(app.get(Logger));

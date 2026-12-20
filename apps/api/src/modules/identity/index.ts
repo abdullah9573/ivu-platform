@@ -46,3 +46,7 @@ export type {
   GrantLevelChange,
   RequestRoleGrantInput,
 } from './role-grants/application/role-grants.js';
+// What the notifications module reads (Milestone 1 task 7): the worker's
+// tenant-scoped reads of a grant and of a person's email address.
+export { readPersonEmail, readRoleGrantNotice } from './notices/application/notification-reads.js';
+export type { RoleGrantNotice } from './notices/application/notification-reads.js';

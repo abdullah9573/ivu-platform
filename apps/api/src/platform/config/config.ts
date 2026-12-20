@@ -312,7 +312,28 @@ const workerSchema = baseSchema.extend({
   OPENFGA_AUTHORIZATION_MODEL_ID: ulid,
   OPENFGA_SYNC_KEY: z.string().min(16),
   OPENFGA_SYNC_TIMEOUT_MS: z.coerce.number().int().min(100).max(60_000).default(10_000),
+  // Email notifications (Milestone 1 task 7): `ses` (Amazon SES in AWS,
+  // AWS_REGION) or `local-sink`, the local mail sink (docker/mailpit), which
+  // is refused unless NODE_ENV is development or test (Milestone 1 rule
+  // "fakes never reach production").
+  EMAIL_PROVIDER: z.enum(['ses', 'local-sink']).default('local-sink'),
+  // The sender address. Production refuses the reserved example domains.
+  EMAIL_FROM_ADDRESS: z.email().max(254).default('notifications@example.com'),
+  // The local mail sink's HTTP API (Mailpit's send API); used only with
+  // EMAIL_PROVIDER=local-sink.
+  EMAIL_LOCAL_SINK_URL: z.url({ protocol: /^https?$/ }).default('http://localhost:8025'),
 });
+
+/** Email providers that are local stand-ins, never allowed in production. */
+export const LOCAL_EMAIL_PROVIDERS: readonly string[] = ['local-sink'];
+
+/**
+ * Reserved names that can never be a real sender (RFC 2606, RFC 6761): the
+ * example second-level domains and the .example, .test, .invalid and
+ * .localhost top-level domains (review N3/DN2).
+ */
+const RESERVED_EMAIL_DOMAIN =
+  /@(?:[^@]*\.)?(?:example\.(?:com|org|net)|example|test|invalid|localhost)\.?$/i;
 
 /** The cluster code a development worker uses when none is set. */
 export const DEVELOPMENT_AUDIT_CLUSTER_CODE = 'cell-local';
@@ -326,7 +347,28 @@ export const workerConfigSchema = workerSchema.superRefine((config, ctx) => {
       message: 'must be set outside development',
     });
   }
+  // The local mail sink is a stand-in: it starts only when the validated
+  // config says development or test (Milestone 1 rule "fakes never reach
+  // production", task 7).
+  if (
+    LOCAL_EMAIL_PROVIDERS.includes(config.EMAIL_PROVIDER) &&
+    config.NODE_ENV !== 'development' &&
+    config.NODE_ENV !== 'test'
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['EMAIL_PROVIDER'],
+      message: 'local-sink is the local mail sink for development and test only; set ses',
+    });
+  }
   if (config.NODE_ENV !== 'production') return;
+  if (RESERVED_EMAIL_DOMAIN.test(config.EMAIL_FROM_ADDRESS)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['EMAIL_FROM_ADDRESS'],
+      message: 'must be a real sender address in production, not a reserved example or test domain',
+    });
+  }
   // Passwords and job data must not cross the network in clear text; the
   // base rule already refuses DATABASE_SSL=off in production.
   if (!config.VALKEY_TLS) {

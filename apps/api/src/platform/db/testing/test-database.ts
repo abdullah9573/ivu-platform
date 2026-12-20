@@ -40,6 +40,7 @@ export const SCRATCH_DATABASES = [
   'scratch_authz',
   'scratch_authz_events',
   'scratch_tenant_api',
+  'scratch_notifications',
   'scratch_staff_provisioning',
   'scratch_staff_admin',
   'scratch_self_service',
