@@ -1,0 +1,14 @@
+<!-- @dsCard group="Data" height=250 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>DataTable</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600;700&amp;family=Newsreader:opsz,wght@6..72,500;6..72,600&amp;family=Caveat:wght@600&amp;display=swap">
+</head>
+<body>
+<div id="root"></div>
+<script>
+  var E = window.IVU, h = React.createElement;
+  ReactDOM.createRoot(document.getElementById('root')).render(h('div',{style:{padding:16}},h(E.DataTable,{caption:'Payments',columns:[{key:'d',label:'Date',width:'22%'},{key:'s',label:'Description',width:'42%'},{key:'a',label:'Amount',align:'right',width:'16%'},{key:'st',label:'Status',width:'20%',render:function(r){return h(E.StatusChip,{tone:r.tone},r.st)}}],rows:[{d:'15 Oct 2026',s:'Instalment 2 · Card',a:'85,000',st:'Paid',tone:'success'},{d:'Today',s:'Bank transfer · ref 88213',a:'85,000',st:'Not matched',tone:'warning'}]})));
+</script>
+</body>
+</html>

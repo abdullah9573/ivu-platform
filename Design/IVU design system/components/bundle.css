@@ -1,0 +1,77 @@
+body { margin: 0; font-family: var(--font-sans); background: var(--page); color: var(--ink); }
+.ivu-row { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; padding: var(--space-4); }
+.ivu-col { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); }
+.ivu-btn { font: 500 15px/1 var(--font-sans); min-height: var(--control-height); padding: 0 18px; border-radius: var(--radius-md); border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); text-decoration: none; }
+.ivu-btn:hover { border-color: var(--ink-muted); }
+.ivu-btn:focus-visible, .ivu-nav:focus-visible, .ivu-seg button:focus-visible, .ivu-input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.ivu-btn-primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); font-weight: 600; }
+.ivu-btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+.ivu-btn-ai { background: var(--surface); border-color: var(--ai-line, #9DB8AD); color: var(--ai-ink); font-weight: 600; }
+.ivu-btn-danger { color: var(--danger); border-color: #E3B5AF; }
+.ivu-btn-lg { min-height: var(--control-height-lg); font-size: 16px; }
+.ivu-btn[disabled] { background: #D6D0C5; border-color: #D6D0C5; color: var(--ink-secondary); cursor: not-allowed; }
+.ivu-chip { display: inline-flex; align-items: center; gap: 7px; font: 600 14px/1.2 var(--font-sans); white-space: nowrap; }
+.ivu-chip-neutral { color: var(--ink-muted); }
+.ivu-chip-info { color: var(--primary); }
+.ivu-chip-success { color: var(--success); }
+.ivu-chip-warning { color: var(--warning); }
+.ivu-chip-danger { color: var(--danger); }
+.ivu-chip-ai { color: var(--ai-ink); }
+.ivu-dot { width: 8px; height: 8px; border-radius: 2px; background: currentColor; flex: 0 0 8px; }
+.ivu-card { border-top: 1px solid var(--line); padding: var(--space-5) 0 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.ivu-card-title { margin: 0; font: 600 18px/1.35 var(--font-sans); }
+.ivu-next { padding: 0 0 32px; border-bottom: 1px solid var(--line); color: var(--ink); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); }
+.ivu-next-over { font: 600 13px/1.3 var(--font-sans); color: var(--primary); }
+.ivu-next-title { font: 700 24px/1.3 var(--font-sans); }
+.ivu-next-meta { font-size: 16px; color: var(--ink-secondary); }
+.ivu-stat { border-top: 1px solid var(--line); padding: 16px 0 0; display: flex; flex-direction: column; gap: 4px; min-width: 160px; }
+.ivu-stat-label { font-size: 15px; color: var(--ink-muted); }
+.ivu-stat-value { font: 600 32px/1.1 var(--font-sans); color: var(--ink); }
+.ivu-stat-note { font-size: 14px; font-weight: 500; }
+.ivu-nav { display: flex; align-items: center; gap: 12px; min-height: var(--control-height); padding: 0 12px; border-radius: var(--radius-md); text-decoration: none; font: 500 15px var(--font-sans); color: var(--ink-secondary); width: 220px; box-sizing: border-box; }
+.ivu-nav[aria-current="page"] { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.ivu-nav-badge { margin-left: auto; font: 700 13px var(--font-sans); color: var(--primary); font-variant-numeric: tabular-nums; }
+.ivu-field { display: flex; flex-direction: column; gap: var(--space-2); max-width: 420px; }
+.ivu-label { font: 500 15px var(--font-sans); color: var(--ink); }
+.ivu-hint { font-size: 14px; color: var(--ink-muted); }
+.ivu-error { font-size: 14px; color: var(--danger); font-weight: 500; }
+.ivu-input { height: 48px; padding: 0 14px; border-radius: var(--radius-md); border: 1px solid var(--line-strong); font: 16px var(--font-sans); color: var(--ink); background: var(--surface); }
+.ivu-input[aria-invalid="true"] { border: 2px solid var(--danger-solid); }
+.ivu-seg { display: inline-flex; gap: 28px; border-bottom: 1px solid var(--line); }
+.ivu-seg button { height: 44px; padding: 0 2px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--ink-muted); font: 500 15px var(--font-sans); cursor: pointer; }
+.ivu-seg button[aria-selected="true"], .ivu-seg button[aria-pressed="true"] { color: var(--ink); font-weight: 600; border-bottom-color: var(--primary); }
+.ivu-table-wrap { overflow-x: auto; }
+.ivu-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 15px; }
+.ivu-table th[scope="col"] { text-align: left; padding: 12px 20px 12px 0; font-size: 13px; font-weight: 600; color: var(--ink-muted); border-bottom: 1px solid var(--ink); }
+.ivu-table td, .ivu-table th[scope="row"] { text-align: left; padding: 14px 20px 14px 0; border-bottom: 1px solid var(--line-soft); color: var(--ink-secondary); font-weight: 400; }
+.ivu-table th[scope="row"] { color: var(--ink); font-weight: 600; }
+.ivu-table tbody tr:last-child td, .ivu-table tbody tr:last-child th { border-bottom: 0; }
+.ivu-progress { display: flex; flex-direction: column; gap: 6px; min-width: 240px; }
+.ivu-progress-track { height: 4px; border-radius: 2px; background: var(--line-soft); }
+.ivu-progress-fill { height: 4px; border-radius: 2px; background: var(--primary); }
+.ivu-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 10px; }
+.ivu-step { display: flex; align-items: center; gap: 10px; padding: 12px 0; border-top: 2px solid var(--line); font: 500 15px var(--font-sans); color: var(--ink-muted); }
+.ivu-step-num { width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 600; background: var(--neutral-soft); color: var(--ink-secondary); }
+.ivu-step-done { background: var(--success-soft); border-color: var(--success-soft); color: var(--success); font-weight: 600; }
+.ivu-step-done .ivu-step-num { background: var(--success-solid); color: var(--on-primary); }
+.ivu-step-now { background: var(--primary-soft); border: 2px solid var(--primary); color: var(--primary); font-weight: 600; }
+.ivu-step-now .ivu-step-num { background: var(--primary); color: var(--on-primary); }
+.ivu-banner { display: flex; gap: 12px; align-items: flex-start; padding: 14px 18px; border-radius: var(--radius-md); font-size: 15px; line-height: 1.5; max-width: 640px; }
+.ivu-banner strong { font-weight: 600; }
+.ivu-banner-info { background: var(--primary-soft); color: var(--primary-hover); }
+.ivu-banner-warning { background: var(--warning-soft); color: #78350F; }
+.ivu-banner-danger { background: var(--danger-soft); color: #7F1D1D; }
+.ivu-banner-success { background: var(--success-soft); color: #14532D; }
+.ivu-empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; padding: 36px 24px; background: var(--surface); border: 1px dashed var(--line-strong); border-radius: var(--radius-lg); max-width: 460px; }
+.ivu-empty-icon { width: 52px; height: 52px; border-radius: 50%; background: var(--primary-soft); color: var(--primary); display: flex; align-items: center; justify-content: center; }
+.ivu-empty-title { margin: 0; font: 600 18px var(--font-sans); }
+.ivu-empty-text { margin: 0; font-size: 15px; line-height: 1.55; color: var(--ink-muted); max-width: 360px; }
+.ivu-avatar { border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-weight: 600; background: var(--primary-soft); color: var(--primary); }
+.ivu-avatar-ai { background: var(--ai-soft); color: var(--ai-ink); font-family: var(--font-serif); font-weight: 500; }
+.ivu-wb { display: inline-flex; flex-direction: column; align-items: center; padding: 12px 18px; border-radius: 12px; border: 2px solid; font: 600 17px var(--font-sans); }
+.ivu-wb-input { background: var(--wb-blue); border-color: var(--wb-blue-line); color: var(--wb-blue-ink); }
+.ivu-wb-process { background: var(--wb-amber); border-color: var(--wb-amber-line); color: var(--wb-amber-ink); }
+.ivu-wb-result { background: var(--wb-green); border-color: var(--wb-green-line); color: var(--wb-green-ink); }
+.ivu-wb-sub { font: 500 14px var(--font-mono); }
+.ivu-wb-note { font: 600 24px/1.3 var(--font-hand); color: var(--wb-note); }
+.ivu-board { background-color: var(--surface); background-image: radial-gradient(#E3DED4 1px, transparent 1px); background-size: 20px 20px; padding: 24px; border-radius: var(--radius-xl); border: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }

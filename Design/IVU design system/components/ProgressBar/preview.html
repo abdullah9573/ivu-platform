@@ -1,0 +1,14 @@
+<!-- @dsCard group="Data" height=120 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>ProgressBar</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600;700&amp;family=Newsreader:opsz,wght@6..72,500;6..72,600&amp;family=Caveat:wght@600&amp;display=swap">
+</head>
+<body>
+<div id="root"></div>
+<script>
+  var E = window.IVU, h = React.createElement;
+  ReactDOM.createRoot(document.getElementById('root')).render(h('div',{className:'ivu-col',style:{maxWidth:420}},h(E.ProgressBar,{label:'Data Structures',value:64,valueText:'64% complete'}),h(E.ProgressBar,{label:'Outcome 3: Complexity',value:67,valueText:'20 of 30',tone:'warn'})));
+</script>
+</body>
+</html>

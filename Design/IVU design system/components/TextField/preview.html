@@ -1,0 +1,14 @@
+<!-- @dsCard group="Forms" height=260 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>TextField</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600;700&amp;family=Newsreader:opsz,wght@6..72,500;6..72,600&amp;family=Caveat:wght@600&amp;display=swap">
+</head>
+<body>
+<div id="root"></div>
+<script>
+  var E = window.IVU, h = React.createElement;
+  ReactDOM.createRoot(document.getElementById('root')).render(h('div',{className:'ivu-col'},h(E.TextField,{label:'University email',defaultValue:'sara.ahmed@ivu.edu'}),h(E.TextField,{label:'Verification code',hint:'At the bottom of the certificate',defaultValue:'IVU-7K2M',error:'This code is too short. It has 12 characters, like IVU-7K2M-94QD.'})));
+</script>
+</body>
+</html>

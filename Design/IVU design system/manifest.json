@@ -1,0 +1,122 @@
+{
+  "manifestVersion": 3,
+  "name": "IVU design system",
+  "namespace": "IVU",
+  "files": [
+    "components/AIBadge/README.md",
+    "components/Avatar/README.md",
+    "components/Banner/README.md",
+    "components/Button/README.md",
+    "components/Card/README.md",
+    "components/DataTable/README.md",
+    "components/EmptyState/README.md",
+    "components/NavItem/README.md",
+    "components/NextStepCard/README.md",
+    "components/ProgressBar/README.md",
+    "components/SegmentedControl/README.md",
+    "components/StatTile/README.md",
+    "components/StatusChip/README.md",
+    "components/Stepper/README.md",
+    "components/TextField/README.md",
+    "components/WhiteboardNode/README.md",
+    "components/bundle.css",
+    "components/bundle.js",
+    "components/index.d.ts",
+    "tokens.css"
+  ],
+  "libraries": [
+    {
+      "name": "react",
+      "version": "18",
+      "global": "React"
+    },
+    {
+      "name": "react-dom",
+      "version": "18",
+      "global": "ReactDOM"
+    }
+  ],
+  "components": [
+    {
+      "name": "Button",
+      "group": "Actions",
+      "summary": "One clear action per button, verb first, in sentence case."
+    },
+    {
+      "name": "StatusChip",
+      "group": "Status",
+      "summary": "A short status word in colour with a small square before it: always a word, never colour alone."
+    },
+    {
+      "name": "AIBadge",
+      "group": "Status",
+      "summary": "The sage label that marks anything an AI wrote, marked or suggested."
+    },
+    {
+      "name": "Card",
+      "group": "Layout",
+      "summary": "The white box that holds one topic: a list, a form or a short summary."
+    },
+    {
+      "name": "NextStepCard",
+      "group": "Layout",
+      "summary": "The navy card at the top of every home screen that says the one thing to do next."
+    },
+    {
+      "name": "StatTile",
+      "group": "Data",
+      "summary": "A labelled number with one line of context."
+    },
+    {
+      "name": "NavItem",
+      "group": "Navigation",
+      "summary": "One row of the side menu: icon plus a written label, never icon alone."
+    },
+    {
+      "name": "TextField",
+      "group": "Forms",
+      "summary": "A labelled text input with an optional hint and a clear error."
+    },
+    {
+      "name": "SegmentedControl",
+      "group": "Forms",
+      "summary": "Two to four options where exactly one is on, like Chat / Voice / Avatar."
+    },
+    {
+      "name": "DataTable",
+      "group": "Data",
+      "summary": "A real table for records: people, payments, applications."
+    },
+    {
+      "name": "ProgressBar",
+      "group": "Data",
+      "summary": "Shows how far something is, with the number written beside it."
+    },
+    {
+      "name": "Stepper",
+      "group": "Navigation",
+      "summary": "Numbered steps for a flow of 3 to 5 parts, like enrolment or an appeal."
+    },
+    {
+      "name": "Banner",
+      "group": "Feedback",
+      "summary": "A short message inside the page: information, a warning, a problem or a success."
+    },
+    {
+      "name": "EmptyState",
+      "group": "Feedback",
+      "summary": "What a screen shows when there is nothing yet, with one way forward."
+    },
+    {
+      "name": "Avatar",
+      "group": "Identity",
+      "summary": "Initials in a circle for a person; a serif letter on sage for an AI professor."
+    },
+    {
+      "name": "WhiteboardNode",
+      "group": "AI classroom",
+      "summary": "A block the AI professor draws on the live whiteboard."
+    }
+  ],
+  "assetGroups": []
+}

@@ -1,0 +1,173 @@
+/* IVU design system — generated from tokens.json */
+:root, [data-theme="light"] {
+  --page: #ffffff; /* Page background. Content sits on it directly, grouped by space and hairlines. */
+  --surface: #ffffff; /* Inputs, dialogs, the rare boxed panel. */
+  --surface-sunken: #f7f5f1; /* Side menu background and quiet wells. */
+  --stage: #18202c; /* Dark stage behind the AI professor and code. Text: on-stage, on-stage-muted. */
+  --ink: #1d1c1a; /* Main text and headings on page and surface (16:1). */
+  --ink-secondary: #45423d; /* Secondary body text, table cells, menu items. */
+  --ink-muted: #5f5b54; /* Hints, meta lines, captions. 7:1 on surface, still fine at 13px. */
+  --line: #e7e3db; /* Card borders and dividers. */
+  --line-soft: #efece6; /* Row dividers inside cards; track of progress bars. */
+  --line-strong: #cbc5b9; /* Input and secondary-button borders (3:1 against surface). */
+  --primary: #1f3557; /* Navy. Primary buttons, active menu item, links, next-step card. White text on it is 11:1. */
+  --primary-hover: #172843; /* Hover and pressed state of primary. */
+  --primary-soft: #eef1f5; /* Active menu background, selected rows, navy chips. Text on it: primary. */
+  --primary-wash: #f5f6f8; /* Selected radio cards and highlighted table rows. */
+  --on-primary: #ffffff; /* Text and icons on primary, stage and solid status fills. */
+  --ai: #2f5d50; /* Teal, reserved for AI: AI buttons, AI avatars, the AI tutor. Never used for anything else. */
+  --ai-ink: #2b5247; /* Text on ai-soft, AI chips and AI labels. */
+  --ai-soft: #f2f5f3; /* Background of AI chips, AI answers and AI panels. */
+  --ai-line: #c9d7d1; /* Border of AI panels. */
+  --success: #2d6a3e; /* Text for good states: Paid, Approved, Trained. */
+  --success-soft: #e8f5ec; /* Background of success chips and banners. */
+  --success-solid: #2d6a3e; /* Solid success: dots, progress fills, ticks. */
+  --warning: #8a5300; /* Text for attention states: Due soon, In review. Always with a word. */
+  --warning-soft: #fdf3e3; /* Background of warning chips and banners. */
+  --warning-solid: #d97706; /* Solid warning: progress fill for at-risk items. */
+  --danger: #a8322a; /* Text for urgent or destructive: Overdue, Decline, Leave class. */
+  --danger-soft: #fdecec; /* Background of danger chips and alert banners. */
+  --danger-solid: #a8322a; /* Solid danger: live dot, destructive solid buttons. */
+  --neutral-soft: #efece6; /* Background of neutral chips: Not started, Planned. */
+  --on-stage: #ffffff; /* Main text on stage. */
+  --on-stage-muted: #a9b4c4; /* Secondary text on stage (7:1). */
+  --focus: #1f3557; /* Keyboard focus ring colour: 2px ring with a 2px gap. */
+  --wb-blue: #e6f1fb; /* Whiteboard: inputs and keys. Border wb-blue-line, text wb-blue-ink. */
+  --wb-blue-line: #378add; /* Whiteboard border for blue nodes. */
+  --wb-blue-ink: #0c447c; /* Whiteboard text on wb-blue. */
+  --wb-amber: #faeeda; /* Whiteboard: processes and functions. */
+  --wb-amber-line: #ba7517; /* Whiteboard border for amber nodes. */
+  --wb-amber-ink: #633806; /* Whiteboard text on wb-amber. */
+  --wb-green: #e1f5ee; /* Whiteboard: results and outputs. */
+  --wb-green-line: #1d9e75; /* Whiteboard border for green nodes. */
+  --wb-green-ink: #085041; /* Whiteboard text on wb-green. */
+  --wb-note: #993c1d; /* Whiteboard handwritten notes (Caveat). 6:1 on surface. */
+  --shadow-none: none; /* IVU uses borders, not shadows. Cards are flat with a line border. */
+}
+:root {
+  --space-1: 4px; /* Icon to text inside chips. */
+  --space-2: 8px; /* Gap between buttons; chip padding. */
+  --space-3: 12px; /* Gap between rows in a list. */
+  --space-4: 16px; /* Gap between cards in a grid. */
+  --space-5: 20px; /* Card padding (compact). */
+  --space-6: 24px; /* Card padding; gap between page sections. */
+  --space-8: 32px; /* Page padding on desktop. */
+  --space-12: 48px; /* Space between big page bands. */
+  --radius-sm: 3px; /* Small tags, code chips. */
+  --radius-md: 4px; /* Buttons, inputs, nav items. */
+  --radius-lg: 6px; /* Alerts, dialogs, the live class stage. */
+  --radius-xl: 8px; /* Whiteboard and phone frames. */
+  --radius-pill: 999px; /* Avatars and the live dot only. Never for buttons, chips or tabs. */
+  --control-height: 44px; /* Minimum height of every button, input and nav item (touch target). */
+  --control-height-lg: 48px; /* Main action of a page or form. */
+  --sidebar-width: 248px; /* Width of the side menu on desktop. */
+  --content-max: 1120px; /* Max width of page content beside the side menu. */
+  --font-sans: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-serif: Newsreader, Georgia, serif;
+  --font-hand: Caveat, "Comic Sans MS", cursive;
+  --font-mono: ui-monospace, Menlo, Consolas, monospace;
+  --text-display: 600 52px/1.1 var(--font-serif); /* Public website hero only. */
+  --text-page-title: 600 32px/1.2 var(--font-serif); /* One per screen, the page's H1. */
+  --text-next-step: 600 26px/1.3 var(--font-sans); /* Headline of the Up next block at the top of a home screen. */
+  --text-stat: 600 32px/1.1 var(--font-sans); /* Numbers in stat tiles. */
+  --text-section-title: 600 20px/1.3 var(--font-sans); /* H2 above a group, with a hairline under it. */
+  --text-card-title: 600 18px/1.35 var(--font-sans); /* Title of a group or a row. */
+  --text-body: 400 16px/1.6 var(--font-sans); /* Default text. Never smaller for paragraphs. */
+  --text-body-strong: 600 15px/1.5 var(--font-sans); /* Row titles, labels, button text. */
+  --text-small: 400 14px/1.5 var(--font-sans); /* Meta lines and hints under a title. */
+  --text-chip: 600 14px/1.2 var(--font-sans); /* Status text with a small square. The smallest text allowed. */
+  --text-overline: 600 13px/1.3 var(--font-sans); /* Small label over the one main task. Sentence case, never uppercase. */
+  --text-handwriting: 600 24px/1.3 var(--font-hand); /* Whiteboard notes by the AI professor only. */
+  --text-code: 400 15px/1.7 var(--font-mono); /* Code, IDs and verification codes. */
+}
+.display {
+  font-family: var(--font-serif);
+  font-size: 52px;
+  line-height: 1.1;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.page-title {
+  font-family: var(--font-serif);
+  font-size: 32px;
+  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.next-step {
+  font-family: var(--font-sans);
+  font-size: 26px;
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.stat {
+  font-family: var(--font-sans);
+  font-size: 32px;
+  line-height: 1.1;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.section-title {
+  font-family: var(--font-sans);
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.card-title {
+  font-family: var(--font-sans);
+  font-size: 18px;
+  line-height: 1.35;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.body {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.6;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.body-strong {
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.5;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.small {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.chip {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.overline {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.handwriting {
+  font-family: var(--font-hand);
+  font-size: 24px;
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.code {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 1.7;
+  font-weight: 400;
+  letter-spacing: 0;
+}

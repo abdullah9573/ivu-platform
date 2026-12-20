@@ -1,0 +1,14 @@
+<!-- @dsCard group="Status" height=80 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>StatusChip</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600;700&amp;family=Newsreader:opsz,wght@6..72,500;6..72,600&amp;family=Caveat:wght@600&amp;display=swap">
+</head>
+<body>
+<div id="root"></div>
+<script>
+  var E = window.IVU, h = React.createElement;
+  ReactDOM.createRoot(document.getElementById('root')).render(h('div',{className:'ivu-row'},h(E.StatusChip,{tone:'neutral'},'Not started'),h(E.StatusChip,{tone:'info'},'New'),h(E.StatusChip,{tone:'success'},'Paid'),h(E.StatusChip,{tone:'warning'},'Due in 3 days'),h(E.StatusChip,{tone:'danger'},'Overdue'),h(E.StatusChip,{tone:'danger',dot:true},'Live')));
+</script>
+</body>
+</html>
