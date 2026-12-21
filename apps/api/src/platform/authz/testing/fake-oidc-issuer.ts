@@ -19,6 +19,8 @@ import { exportJWK, generateKeyPair, SignJWT, type CryptoKey, type JWK } from 'j
 // through it.
 
 const KID = 'test-openfga-issuer-1';
+/** As the realm's OpenFGA clients (`access.token.lifespan`). */
+const TOKEN_LIFESPAN_SECONDS = 1800;
 
 async function readBody(request: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
@@ -104,9 +106,13 @@ export class FakeOidcIssuer {
         .setSubject(`service-account-${clientId}`)
         .setAudience(form.get('audience') ?? 'openfga')
         .setIssuedAt(now)
-        .setExpirationTime(now + 300)
+        .setExpirationTime(now + TOKEN_LIFESPAN_SECONDS)
         .sign(this.privateKey);
-      send(response, 200, { access_token: accessToken, token_type: 'Bearer', expires_in: 300 });
+      send(response, 200, {
+        access_token: accessToken,
+        token_type: 'Bearer',
+        expires_in: TOKEN_LIFESPAN_SECONDS,
+      });
       return;
     }
     send(response, 404, {});

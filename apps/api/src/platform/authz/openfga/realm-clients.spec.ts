@@ -17,6 +17,7 @@ interface RealmClient {
   readonly directAccessGrantsEnabled?: boolean;
   readonly serviceAccountsEnabled?: boolean;
   readonly fullScopeAllowed?: boolean;
+  readonly attributes?: Record<string, string>;
   readonly defaultClientScopes?: readonly string[];
   readonly optionalClientScopes?: readonly string[];
   readonly protocolMappers?: readonly {
@@ -59,6 +60,18 @@ describe('OpenFGA clients in the realm (FGA-1)', () => {
         defaultClientScopes: ['basic'],
         optionalClientScopes: [],
       });
+    },
+  );
+
+  it.each(Object.keys(OPENFGA_CLIENTS))(
+    '%s gets tokens that outlive the SDK refresh margin, so each call does not sign in again',
+    (clientId) => {
+      // The OpenFGA SDK treats a token as expired 300-600 s before its end:
+      // with the realm's 5-minute default it would fetch a new token for
+      // every Check (found in the task 5 integration run).
+      const lifespan = Number(client(clientId).attributes?.['access.token.lifespan']);
+      expect(lifespan).toBeGreaterThanOrEqual(1200);
+      expect(lifespan).toBeLessThanOrEqual(3600);
     },
   );
 

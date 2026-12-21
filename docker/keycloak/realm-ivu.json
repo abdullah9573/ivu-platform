@@ -690,7 +690,8 @@
       "webOrigins": [],
       "attributes": {
         "access.token.header.type.rfc9068": "true",
-        "client_credentials.use_refresh_token": "false"
+        "client_credentials.use_refresh_token": "false",
+        "access.token.lifespan": "1800"
       },
       "defaultClientScopes": ["basic"],
       "optionalClientScopes": [],
@@ -730,7 +731,8 @@
       "webOrigins": [],
       "attributes": {
         "access.token.header.type.rfc9068": "true",
-        "client_credentials.use_refresh_token": "false"
+        "client_credentials.use_refresh_token": "false",
+        "access.token.lifespan": "1800"
       },
       "defaultClientScopes": ["basic"],
       "optionalClientScopes": [],
@@ -770,7 +772,8 @@
       "webOrigins": [],
       "attributes": {
         "access.token.header.type.rfc9068": "true",
-        "client_credentials.use_refresh_token": "false"
+        "client_credentials.use_refresh_token": "false",
+        "access.token.lifespan": "1800"
       },
       "defaultClientScopes": ["basic"],
       "optionalClientScopes": [],

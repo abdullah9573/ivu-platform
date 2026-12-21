@@ -91,10 +91,6 @@ export default async function setup(project: TestProject): Promise<() => Promise
   const postgres = await startPostgres();
   // Valkey for the BullMQ tests (task 10), started once for the whole run.
   const valkey = await startValkey();
-  const openfga = await startSharedOpenFga(postgres).catch(async (error: unknown) => {
-    await Promise.allSettled([valkey.container.stop(), postgres.container.stop()]);
-    throw error;
-  });
   const loginPassword = `test-only-${randomBytes(16).toString('hex')}`;
 
   const client = await connectClient({
@@ -207,6 +203,14 @@ export default async function setup(project: TestProject): Promise<() => Promise
       fixtureSchemas.map((schema) => `DROP SCHEMA IF EXISTS ${schema} CASCADE;`).join('\n'),
     );
   }
+
+  // OpenFGA last: its setup changes the `openfga` login's password, and a
+  // catalog write before the schema dump could change the order pg_dump
+  // lists policy roles in.
+  const openfga = await startSharedOpenFga(postgres).catch(async (error: unknown) => {
+    await Promise.allSettled([valkey.container.stop(), postgres.container.stop()]);
+    throw error;
+  });
 
   const info: DatabaseTestInfo = {
     host: postgres.host,
