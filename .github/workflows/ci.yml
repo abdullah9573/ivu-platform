@@ -10,7 +10,9 @@ on:
     branches: [main]
   # Nightly run on main: branch protection is not enforced yet (decision log
   # 2026-12-17), so this catches anything pushed to main without a green run,
-  # and new advisories in unchanged dependencies.
+  # and new advisories in unchanged dependencies. Every job skips the
+  # scheduled run outside the main repository: the private CI mirror has
+  # only the free plan's minutes (decision log 2026-12-22).
   schedule:
     - cron: '17 3 * * *'
 
@@ -34,6 +36,7 @@ env:
 jobs:
   check:
     name: check
+    if: github.event_name != 'schedule' || github.repository == 'MuhammadAbdullah95/ivu-platform'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -106,6 +109,7 @@ jobs:
 
   sast:
     name: sast
+    if: github.event_name != 'schedule' || github.repository == 'MuhammadAbdullah95/ivu-platform'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -136,6 +140,7 @@ jobs:
 
   secrets:
     name: secrets
+    if: github.event_name != 'schedule' || github.repository == 'MuhammadAbdullah95/ivu-platform'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -170,6 +175,7 @@ jobs:
 
   dependencies:
     name: dependencies
+    if: github.event_name != 'schedule' || github.repository == 'MuhammadAbdullah95/ivu-platform'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -197,6 +203,7 @@ jobs:
 
   sbom:
     name: sbom
+    if: github.event_name != 'schedule' || github.repository == 'MuhammadAbdullah95/ivu-platform'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
