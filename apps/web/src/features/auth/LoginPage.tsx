@@ -1,126 +1,99 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useNavigate, useQueryParams } from '@/lib/router';
-import { Banner, Button, TextField } from '@/design-system';
-import { api } from '@/lib/api';
+import { Banner, Button, Icon } from '@/design-system';
+import { BUILDING_ICON, OrDivider, SECOND_CHECK_NOTE, SignInFrame } from './SignInFrame';
 import { useAuth } from './AuthContext';
 import { safeNext } from './portals';
 import { USE_MOCKS } from '@/lib/mode';
+import type { ClientKind } from './oidc';
 
-/** The preview sign-in form. */
-export function LoginPage() {
-  const { user, signIn, verify } = useAuth();
-  const params = useQueryParams();
-  const navigate = useNavigate();
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [code, setCode] = useState('');
-  const [step, setStep] = useState<'password' | 'code'>('password');
-  const [error, setError] = useState('');
-  const [fieldErr, setFieldErr] = useState<{ email?: string; password?: string }>({});
+/**
+ * Staff, franchise and headquarters pages sign in through the staff client; the rest through the
+ * student and applicant client.
+ */
+const clientFor = (next: string | null): ClientKind =>
+  next && /^\/(staff|franchise|hq)(\/|$)/.test(next) ? 'staff' : 'applicant';
+
+// TODO(M1-37b): a Keycloak login theme for the realm that matches this page (the Design's
+// "2. Public site and sign-in.pdf", page 14): the same split frame, wordmark, "Welcome back",
+// the "University email" and "Password" fields with "Forgot password?", the navy "Sign in", the
+// second-check note and the navy panel, built from the design tokens. It is infrastructure
+// (docker/keycloak), so it belongs with the API side of web sign-in.
+/**
+ * Sign-in with Keycloak (task 37). The page keeps the Design's layout, but the email and password
+ * are typed on the Keycloak page, never here: "Sign in" starts the redirect, and "Sign in with my
+ * organisation" uses the staff client, which asks for the second check.
+ */
+function KeycloakSignIn({ next }: { next: string | null }) {
+  const { canUseKeycloak, startSignIn } = useAuth();
   const [busy, setBusy] = useState(false);
+  const go = (kind: ClientKind) => {
+    setBusy(true);
+    void startSignIn(kind, next ?? '/').catch(() => setBusy(false));
+  };
+  return (
+    <div className="sign-in-form">
+      <h1>Welcome back</h1>
+      <p className="sign-in-lead">
+        Students, teachers, staff and centres all sign in here. We will take you to the right place.
+      </p>
+      {canUseKeycloak ? (
+        <>
+          <p className="sign-in-note">
+            You type your university email and password on our secure sign-in page.{' '}
+            <a href="/reset-password">Forgot password?</a>
+          </p>
+          <Button variant="primary" size="lg" disabled={busy} onClick={() => go(clientFor(next))}>
+            {busy ? 'Opening sign-in…' : 'Sign in'}
+          </Button>
+          <OrDivider />
+          <Button size="lg" disabled={busy} aria-describedby="sso-who" onClick={() => go('staff')}>
+            <Icon name={BUILDING_ICON} />
+            Sign in with my organisation (SSO)
+          </Button>
+          {/* The Design's words are kept; this line says who the button is for, because staff,
+              franchise and HQ accounts sign in through the staff client (decision log). */}
+          <p className="sign-in-note" id="sso-who">
+            Staff, franchise and headquarters accounts sign in here.
+          </p>
+          <p className="sign-in-note">{SECOND_CHECK_NOTE}</p>
+        </>
+      ) : (
+        <Banner tone="warning" title="Sign-in is not available right now.">
+          Try again later. If this goes on, contact support.
+        </Banner>
+      )}
+    </div>
+  );
+}
 
-  const [emails, setEmails] = useState<string[]>([]);
-  useEffect(() => {
-    void api.previewEmails().then(setEmails);
-  }, []);
+// The condition is written out here, as in lib/api.ts, so a production build drops the preview
+// form and its module (milestone 1 Decisions 23).
+const PreviewLoginPage =
+  process.env.NODE_ENV !== 'production' && process.env.NEXT_PUBLIC_USE_MOCKS !== 'false'
+    ? lazy(() => import('./PreviewLoginPage').then((m) => ({ default: m.PreviewLoginPage })))
+    : null;
 
+/** The sign-in page: Keycloak, or the preview form in mock mode. */
+export function LoginPage() {
+  const params = useQueryParams();
+  const { user } = useAuth();
+  const navigate = useNavigate();
   useEffect(() => {
     if (user) navigate(safeNext(params.get('next'), user));
   }, [user, params, navigate]);
   if (user) return null;
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    setError('');
-    if (step === 'password') {
-      const fe: typeof fieldErr = {};
-      if (!/^\S+@\S+\.\S+$/.test(email))
-        fe.email = 'Enter your email address, like name@example.com.';
-      if (!password) fe.password = 'Enter your password.';
-      setFieldErr(fe);
-      if (Object.keys(fe).length) return;
-      setBusy(true);
-      const r = await signIn(email, password);
-      setBusy(false);
-      if (r.status === 'mfa') setStep('code');
-      else if (r.status === 'error') setError(r.message);
-    } else {
-      setBusy(true);
-      const r = await verify(code);
-      setBusy(false);
-      if (!r.ok)
-        setError(r.message ?? 'That code did not work. Type the 6 numbers from your app again.');
-    }
-  };
-
   return (
-    <section className="form-narrow">
-      <h1>{step === 'password' ? 'Sign in' : 'Check it is you'}</h1>
-      <form onSubmit={submit} className="form-narrow" noValidate>
-        {error ? (
-          <Banner tone="danger" title="We could not sign you in.">
-            {error}
-          </Banner>
-        ) : null}
-        {step === 'password' ? (
-          <>
-            <TextField
-              label="Email"
-              type="email"
-              autoComplete="username"
-              value={email}
-              error={fieldErr.email}
-              onChange={(e) => setEmail(e.target.value)}
-            />
-            <TextField
-              label="Password"
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              error={fieldErr.password}
-              hint="Staff, franchise and headquarters accounts also need a second step from Keycloak."
-              onChange={(e) => setPassword(e.target.value)}
-            />
-          </>
-        ) : (
-          <TextField
-            label="6-digit code"
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            value={code}
-            hint="The preview accepts any 6 numbers."
-            onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-          />
-        )}
-        <div className="row">
-          <Button type="submit" variant="primary" size="lg" disabled={busy}>
-            {busy ? 'Checking…' : step === 'password' ? 'Sign in' : 'Confirm code'}
-          </Button>
-          {step === 'code' ? (
-            <Button
-              onClick={() => {
-                setStep('password');
-                setError('');
-              }}
-            >
-              Go back
-            </Button>
-          ) : (
-            <a href="/reset-password" style={{ alignSelf: 'center' }}>
-              Forgot your password?
-            </a>
-          )}
-        </div>
-      </form>
-      {USE_MOCKS ? (
-        <Banner tone="info" title="Preview mode.">
-          This form is for the preview only; the real sign-in happens on the Keycloak page. Use any
-          password of 8 or more characters with one of these emails: {emails.join(', ')}. For the
-          second step type any 6 numbers.
-        </Banner>
-      ) : null}
-    </section>
+    <SignInFrame>
+      {!USE_MOCKS || !PreviewLoginPage ? (
+        <KeycloakSignIn next={params.get('next')} />
+      ) : (
+        <Suspense>
+          <PreviewLoginPage />
+        </Suspense>
+      )}
+    </SignInFrame>
   );
 }

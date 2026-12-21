@@ -44,7 +44,7 @@ describe('list screens', () => {
   });
 
   it('FMS-09: hides the approve button without the approval permission', async () => {
-    setup('/staff/finance', 'p-test', 'staff', ['finance.refund.read']);
+    setup('/staff/finance', 'p-test', 'staff', ['finance.refund.request']);
     const row = (await screen.findByText('AED 1,200')).closest('tr') as HTMLElement;
     expect(within(row).queryByRole('button', { name: 'Approve request' })).not.toBeInTheDocument();
   });
@@ -54,9 +54,10 @@ describe('list screens', () => {
     expect(await screen.findByText('AED 2,450,000')).toBeInTheDocument();
   });
 
-  it('says plainly when a screen is not built yet', async () => {
+  it('shows a plain "not found" for an address no menu has, never hinting it exists', async () => {
     setup('/staff/unknown', 'p-test');
-    expect(await screen.findByText('This screen is not built yet')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeInTheDocument();
+    expect(screen.queryByText(/forbidden|access/i)).not.toBeInTheDocument();
   });
 });
 

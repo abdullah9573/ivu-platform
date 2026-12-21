@@ -6,7 +6,7 @@ import { PAGES } from './resources';
 import { ResourcePage } from './ResourcePage';
 import { TerritoriesPage } from './TerritoriesPage';
 import { useAuth } from '@/features/auth/AuthContext';
-import { homeFor } from '@/features/auth/portals';
+import { NotFoundPage } from '@/features/not-found/NotFoundPage';
 import { showLaterPhaseData } from '@/features/later-phase/laterPhase';
 import { QueryState } from '@/lib/QueryState';
 import { formatDate, formatMinor } from '@/lib/format';
@@ -187,22 +187,12 @@ export function HqHome({ laterPhase = showLaterPhaseData() }: { laterPhase?: boo
   );
 }
 
-/** Finds the screen for the current path. Anything not built yet says so plainly. */
+/** Finds the screen for the current path. Any other address is "not found". */
 export function SectionPage() {
   const { pathname } = useLocation();
-  const { user } = useAuth();
   const spec = PAGES[pathname];
   if (spec) return <ResourcePage spec={spec} />;
   if (pathname === '/hq/territories') return <TerritoriesPage />;
-  return (
-    <>
-      <h1>This page</h1>
-      <EmptyState
-        title="This screen is not built yet"
-        text="It is planned. Until then, use the other pages in the menu."
-        actionLabel="Go to my home page"
-        href={user ? homeFor(user) : '/'}
-      />
-    </>
-  );
+  // Every built screen is matched above; any other address is plainly not found.
+  return <NotFoundPage />;
 }

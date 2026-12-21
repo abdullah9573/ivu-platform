@@ -1,9 +1,8 @@
 import type { NextConfig } from 'next';
 import { PHASE_PRODUCTION_BUILD, PHASE_PRODUCTION_SERVER } from 'next/constants';
 
-// TODO(M1-37): replace with a nonce-based policy (script-src with 'strict-dynamic', connect-src
-// limited to the API and Keycloak, img-src, font-src 'self') before the real sign-in.
-const POLICY = "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'";
+// The Content Security Policy is set per page response with a fresh nonce by src/proxy.ts
+// (task 37). A second, static policy here would be enforced as well and block the nonce scripts.
 
 const config: NextConfig = {
   reactStrictMode: true,
@@ -15,7 +14,6 @@ const config: NextConfig = {
     {
       source: '/:path*',
       headers: [
-        { key: 'Content-Security-Policy', value: POLICY },
         { key: 'X-Content-Type-Options', value: 'nosniff' },
         { key: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains' },
         { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },

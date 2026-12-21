@@ -16,7 +16,9 @@ pnpm --filter @ivu/web build
 ## Mock data and the real API
 
 While the backend is unfinished, development answers every call from `src/mocks`. To use the real
-API set `NEXT_PUBLIC_USE_MOCKS=false` and `NEXT_PUBLIC_API_BASE_URL` (see `.env.example`). A
+API set `NEXT_PUBLIC_USE_MOCKS=false`, `NEXT_PUBLIC_API_BASE_URL` and `NEXT_PUBLIC_KEYCLOAK_ISSUER`
+(see `.env.example`); sign-in then goes through Keycloak, with tokens in memory only, so a reload
+asks the person to sign in again (Keycloak remembers its own session). A
 production build never contains mock data, and refuses to start with mocks switched on. All calls
 go through `src/lib/api.ts`, so a screen never builds a URL itself.
 

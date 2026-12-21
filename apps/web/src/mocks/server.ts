@@ -1,6 +1,7 @@
 /**
  * The preview backend. It applies the rules the real API must apply (who may act, two-person
- * checks, the next status), so screens never decide them. Never part of a production build.
+ * checks, the next status), so screens never decide them. Never part of a production build:
+ * `scripts/check-no-mocks.mjs` fails the build if its text reaches the build output.
  */
 import type { Api, Viewer } from '@/lib/api';
 import { ApiError, FRIENDLY } from '@/lib/errors';
@@ -72,7 +73,7 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     resolve: {
       from: ['Open', 'Waiting for student'],
       to: 'Resolved',
-      needs: 'support.ticket.manage',
+      needs: 'services.ticket.manage',
     },
   },
   'franchise/leads': {
@@ -150,11 +151,11 @@ const NEW_RECORD: Record<
     stamp: 'filed',
   },
   'me/documents': {
-    needs: 'sis.document.request_own',
+    needs: 'sis.letter.request',
     fields: { status: 'Preparing' },
     stamp: 'requested',
   },
-  'me/tickets': { needs: 'support.ticket.create_own', fields: { status: 'Open' }, stamp: 'opened' },
+  'me/tickets': { needs: 'services.ticket.create', fields: { status: 'Open' }, stamp: 'opened' },
 };
 
 const OPTIONS: Record<string, () => string[]> = {
@@ -209,7 +210,7 @@ export const mockApi: Api = {
         message:
           'That email and password do not match. Check them and try again, or reset your password.',
       };
-    return { status: account.mfa ? 'mfa' : 'ok', me: structuredClone(account.me) };
+    return { status: account.mfa ? 'mfa' : 'ok', personId: account.me.personId };
   },
   verifyMfa: async (code) => {
     await delay(null);
@@ -221,6 +222,13 @@ export const mockApi: Api = {
         };
   },
   previewEmails: () => delay(fx.accounts.map((a) => a.email)),
+  // A fake GET /v1/me per preview role, in the contract's shape, so screens are built on it.
+  me: async (personId) => {
+    const account = fx.accounts.find((a) => a.me.personId === personId);
+    if (!account) throw new ApiError(401, FRIENDLY[401] ?? 'Sign in again.');
+    return copy(account.me);
+  },
+  tenantLabel: async (tenantId) => copy(fx.previewTenants[tenantId]),
 
   studentProfile: () => copy(fx.student),
   upNext: () => copy(fx.upNext),

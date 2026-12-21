@@ -51,7 +51,7 @@ export function formatDate(iso: string, timeZone?: string): string {
 /**
  * Currencies whose minor unit is not 2 decimals (ISO 4217). Intl answers with display habits
  * instead (0 for IQD), which would show amounts 1000 times too large.
- * TODO(M1-37): take the exponent from the API (ref.currencies.minor_unit_exponent).
+ * TODO(M1-44): take the exponent from the API (ref.currencies.minor_unit_exponent).
  */
 const EXPONENTS: Record<string, number> = {
   ...Object.fromEntries(

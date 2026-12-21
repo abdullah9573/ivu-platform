@@ -38,7 +38,7 @@ describe('server rules', () => {
       'decline',
     ]);
     expect((await refund(viewer('p-staff'), 'rf2'))?.allowedActions).toEqual([]);
-    const reader = viewer('p-other', ['finance.refund.read']);
+    const reader = viewer('p-other', ['finance.refund.request']);
     expect((await refund(reader, 'rf2'))?.allowedActions).toEqual([]);
     await expect(
       mockApi.runAction('finance/refunds', 'rf2', 'approve', {}, viewer('p-staff'), 'k'),

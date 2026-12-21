@@ -5,11 +5,11 @@ import { api } from './api';
 /** A query whose cache belongs to one tenant, so a switch never shows another tenant's data. */
 function useTenantQuery<T, S = T>(
   key: unknown[],
-  queryFn: () => Promise<T>,
+  queryFn: (tenantId: string) => Promise<T>,
   options: { enabled?: boolean; retry?: boolean; select?: (data: T) => S } = {},
 ) {
   const { tenantId } = useViewer();
-  return useQuery({ queryKey: [...key, tenantId], queryFn, ...options });
+  return useQuery({ queryKey: [...key, tenantId], queryFn: () => queryFn(tenantId), ...options });
 }
 
 /** The student's own profile. */
@@ -36,10 +36,10 @@ export const useCourse = (id: string) =>
   useTenantQuery(['course', id], () => api.course(id), { enabled: Boolean(id) });
 /** AI-marked work waiting for people. */
 export const useModerationQueue = (enabled = true) =>
-  useTenantQuery(['moderation'], () => api.moderationQueue(), { enabled });
+  useTenantQuery(['moderation'], (tenantId) => api.moderationQueue(tenantId), { enabled });
 /** One item of the moderation queue. */
 export const useModerationItem = (id: string) =>
-  useTenantQuery(['moderation', id], () => api.moderationItem(id));
+  useTenantQuery(['moderation', id], (tenantId) => api.moderationItem(id, tenantId));
 /** A lesson's transcript and position. */
 export const useLessonContent = (id: string) =>
   useTenantQuery(['lesson', id], () => api.lessonContent(id));
@@ -56,7 +56,9 @@ export const useEvents = (enabled = true) =>
   useTenantQuery(['events'], () => api.events(), { enabled });
 /** One appeal with its evidence. */
 export const useAppeal = (id: string) =>
-  useTenantQuery(['appeal', id], () => api.appeal(id), { enabled: Boolean(id) });
+  useTenantQuery(['appeal', id], (tenantId) => api.appeal(id, tenantId), {
+    enabled: Boolean(id),
+  });
 /** A list screen's rows, each with the actions this person may take. */
 export function useRows(resource: string) {
   const viewer = useViewer();
@@ -67,17 +69,18 @@ export function useRows(resource: string) {
 }
 /** The choices a form field offers. */
 export const useOptions = (source: string | undefined) =>
-  useTenantQuery(['options', source], () => api.options(source ?? ''), {
+  useTenantQuery(['options', source], (tenantId) => api.options(source ?? '', tenantId), {
     enabled: Boolean(source),
   });
 /** Numbers for the staff home. */
 export const useStaffSummary = (enabled = true) =>
-  useTenantQuery(['staff-summary'], () => api.staffSummary(), { enabled });
+  useTenantQuery(['staff-summary'], (tenantId) => api.staffSummary(tenantId), { enabled });
 /** Numbers for the franchise dashboard. */
 export const useFranchiseSummary = () =>
-  useTenantQuery(['franchise-summary'], () => api.franchiseSummary());
+  useTenantQuery(['franchise-summary'], (tenantId) => api.franchiseSummary(tenantId));
 /** Numbers for the headquarters overview. */
-export const useHqSummary = () => useTenantQuery(['hq-summary'], () => api.hqSummary());
+export const useHqSummary = () =>
+  useTenantQuery(['hq-summary'], (tenantId) => api.hqSummary(tenantId));
 /** Approved centres, public. */
 export const useCentres = () => useQuery({ queryKey: ['centres'], queryFn: () => api.centres() });
 /** The signed-in applicant's application. */
@@ -99,6 +102,7 @@ export const useExam = (id: string) =>
   useTenantQuery(['exam', id], () => api.exam(id), { retry: false });
 /** A franchise application or contract. */
 export const useDetail = (kind: 'application' | 'contract', id: string) =>
-  useTenantQuery([kind, id], () => api.detail(kind, id), { retry: false });
+  useTenantQuery([kind, id], (tenantId) => api.detail(kind, id, tenantId), { retry: false });
 /** The territory tree. */
-export const useTerritories = () => useTenantQuery(['territories'], () => api.territories());
+export const useTerritories = () =>
+  useTenantQuery(['territories'], (tenantId) => api.territories(tenantId));

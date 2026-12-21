@@ -19,13 +19,17 @@ taken from the current mock data. The backend owns the Zod schemas in `packages/
 
 ## Priority 0: needed by every signed-in screen
 
-| Endpoint (proposed)     | Fields                                                                                                     |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `GET /v1/me`            | `personId, displayName, memberships[] { tenantId, tenantType, tenantName, permissions[], objectScopes[] }` |
-| `GET /v1/notifications` | `id, title, text, at, unread, href`                                                                        |
+| Endpoint (proposed)     | Fields                                                                                          |
+| ----------------------- | ----------------------------------------------------------------------------------------------- |
+| `GET /v1/me` (built)    | `personId, displayName, memberships[], access[] { tenantId, appliesTo, object, permissions[] }` |
+| `GET /v1/notifications` | `id, title, text, at, unread, href`                                                             |
 
 A permission counts only in the tenant that granted it. The web app keeps each tenant's data in its
-own cache and offers a switcher when a person has more than one tenant in a portal.
+own cache and offers a switcher when a person has more than one tenant in a portal. It builds the
+menus from `access` (`meFromResponse` in `src/features/auth/identity.ts`): the codes of every place
+of one tenant count for that tenant, and unknown codes are dropped. `GET /v1/me` has no tenant name
+or type, so the web app reads `GET /v1/tenants/{id}` where the person may (`core.tenant.read`) and
+otherwise shows "Your organisation" and places the tenant by its codes alone (see Open points).
 
 ## Priority 1: public site and applicant
 
@@ -145,23 +149,25 @@ lead's safety conditions):
 
 ## Permission codes used by the web app
 
-Format `<module>.<object>.<action>`, in `src/features/auth/permissions.ts`. The portal a person sees
-comes from the tenant type of the membership (`hq`: staff and headquarters; `master_franchise`,
-`franchise`, `centre`: franchise).
+Format `<module>.<object>.<action>`, in `src/features/auth/permissions.ts`. Every code the web app
+checks is either in the backend role catalog (`apps/api/refdata/role-catalog.json`, mirrored as
+`CATALOG_CODES`) or waits for the role-catalog task that adds it (`PENDING_CODES`); a test compares
+both lists with the catalog. Deny by default: any other code opens nothing.
 
-**From the data model:** `assessment.grade.release`, `assessment.moderation.resolve`,
-`finance.refund.approve`, `franchise.dashboard.read`, `admissions.lead.manage`,
-`sis.record.read_own`, `admissions.application.write_own`, `franchise.room.manage`,
-`core.membership.manage`.
+**Added by task 65** (now in the catalog): `services.ticket.create`, `services.ticket.manage`,
+`sis.letter.request`, `finance.refund.request`.
 
-**Proposed by the web app (please confirm or rename):**
+**Proposed by the web app, for task 64 to accept, rename or reject:**
 
-| Area         | Codes                                                                                                                                                                                                     |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Staff        | `sis.record.read`, `assessment.appeal.decide`, `finance.refund.read`, `support.ticket.manage`                                                                                                             |
-| Franchise    | `finance.settlement.read`, `sis.transfer.accept`, `franchise.audit.respond`                                                                                                                               |
-| Student      | `sis.enrolment.change_own`, `assessment.appeal.submit_own`, `support.ticket.create_own`, `sis.document.request_own`, `classroom.discussion.post_own` |
-| Headquarters | `franchise.network.read`, `franchise.application.decide`, `franchise.territory.read`, `franchise.contract.read`, `finance.settlement.approve`, `curriculum.authorization.manage`, `franchise.audit.close` |
+| Area         | Codes                                                                                                                                                                     |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Staff        | `assessment.appeal.decide`                                                                                                                                                |
+| Franchise    | `finance.settlement.read`, `sis.transfer.accept`, `franchise.audit.respond`                                                                                               |
+| Student      | `sis.enrolment.change_own`, `assessment.appeal.submit_own`, `classroom.discussion.post_own`                                                                               |
+| Headquarters | `franchise.network.read`, `franchise.territory.read`, `franchise.contract.read`, `finance.settlement.approve`, `curriculum.authorization.manage`, `franchise.audit.close` |
+
+The portal homes (`/staff`, `/hq`) open for any code of their portal, so a person whose codes are
+all pending still lands somewhere they may be.
 
 Reading your own record (`sis.record.read_own`) never allows a write: every student write has its
 own code.
@@ -171,8 +177,14 @@ a grade revision: it goes through moderation and authorised release again, and r
 
 ## Open points for the API
 
-- **Chosen tenant:** a person with two franchises picks one, but no request says which. It has to
-  reach the API (for example `/v1/tenants/{id}/...`) and be checked against the membership.
+- **Chosen tenant:** sent as the path segment `/v1/tenants/{tenantId}/...` (`tenantPath` in
+  `src/lib/api.ts`, milestone 1 Decisions 17), never a header.
+- **Tenant name and type in `GET /v1/me`:** needed for the menus and the "Working for" switcher of
+  people without `core.tenant.read`. Proposed: add `tenantName` and `tenantType` to each `access`
+  entry.
+- **Step-up challenge:** the API's CORS settings must expose `WWW-Authenticate`, or the browser
+  cannot read the RFC 9470 challenge on a 401 and signs the person out instead of asking for a
+  step-up.
 - A transfer offers `accept` only to the receiving tenant.
 - Students are recognised by `sis.record.read_own` in a membership. The data model says students act
   through self scope, not memberships: how should `GET /v1/me` say that a person is a student or an

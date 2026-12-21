@@ -27,7 +27,7 @@ function renderPage(path: string, pattern: string, element: ReactNode) {
 
 describe('accessibility (WCAG 2.2 AA, automated part)', () => {
   const pages: [string, string, string, ReactNode, string][] = [
-    ['sign in', '/login', '/login', <LoginPage key="a" />, 'Sign in'],
+    ['sign in', '/login', '/login', <LoginPage key="a" />, 'Welcome back'],
     [
       'reset password',
       '/reset-password',

@@ -1,4 +1,4 @@
-import type { Me, TenantType } from '@/features/auth/identity';
+import type { MeResponse, TenantLabel } from '@/features/auth/identity';
 import { APPLY_PERMISSION, permissionsFor } from '@/features/auth/permissions';
 
 // Mock data shaped like the SRS endpoints. Replace by the real API when the backend is ready.
@@ -448,16 +448,22 @@ export interface Account {
   email: string;
   /** Needs a second sign-in step. */
   mfa: boolean;
-  me: Me;
+  /** The fake GET /v1/me answer, in the contract's shape (`packages/contracts`). */
+  me: MeResponse;
 }
+
+/** The preview tenants, as GET /v1/tenants/{id} would name them. Clearly fake. */
+export const previewTenants: Record<string, TenantLabel> = {
+  't-hq': { name: 'IVU Headquarters', type: 'hq' },
+  't-franchise': { name: 'IVU Dubai Franchise', type: 'franchise' },
+};
 
 const account = (
   email: string,
   mfa: boolean,
   displayName: string,
   personId: string,
-  tenantType: TenantType,
-  tenantName: string,
+  tenantId: string,
   permissions: string[],
 ): Account => ({
   email,
@@ -465,22 +471,20 @@ const account = (
   me: {
     personId,
     displayName,
-    memberships: [
-      { tenantId: `t-${tenantType}`, tenantType, tenantName, permissions, objectScopes: [] },
-    ],
+    memberships: [],
+    access: [{ tenantId, appliesTo: 'tenant', object: null, permissions: [...permissions].sort() }],
   },
 });
 
-const HQ = 'IVU Headquarters';
-
-// Preview accounts for mock mode only. The real backend decides who exists and what they may do.
+// Preview accounts for mock mode only, one per role the screens are built for. The real backend
+// decides who exists and what they may do.
 /** Preview accounts; the real sign-in is Keycloak. */
 export const accounts: Account[] = [
-  account('student@example.com', false, 'Example Student', 'p-student', 'hq', HQ, [
+  account('student@example.com', false, 'Example Student', 'p-student', 't-hq', [
     ...permissionsFor('student'),
     APPLY_PERMISSION,
   ]),
-  account('applicant@example.com', false, 'Example Applicant', 'p-applicant', 'hq', HQ, [
+  account('applicant@example.com', false, 'Example Applicant', 'p-applicant', 't-hq', [
     APPLY_PERMISSION,
   ]),
   account(
@@ -488,8 +492,7 @@ export const accounts: Account[] = [
     true,
     'Example Registrar',
     'p-staff',
-    'hq',
-    HQ,
+    't-hq',
     permissionsFor('staff'),
   ),
   account(
@@ -497,13 +500,12 @@ export const accounts: Account[] = [
     true,
     'Example Owner',
     'p-franchise',
-    'franchise',
-    'IVU Dubai Franchise',
+    't-franchise',
     permissionsFor('franchise'),
   ),
-  account('hq@example.com', true, 'Example Director', 'p-hq', 'hq', HQ, permissionsFor('hq')),
-  account('finance@example.com', true, 'Example Finance', 'p-finance', 'hq', HQ, [
-    'finance.refund.read',
+  account('hq@example.com', true, 'Example Director', 'p-hq', 't-hq', permissionsFor('hq')),
+  account('finance@example.com', true, 'Example Finance', 'p-finance', 't-hq', [
+    'finance.refund.request',
     'finance.refund.approve',
   ]),
 ];

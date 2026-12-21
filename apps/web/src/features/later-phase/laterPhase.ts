@@ -11,7 +11,9 @@ import { USE_MOCKS } from '@/lib/mode';
  * - `public`: a public page. It never shows invented records, not even in mock mode.
  *
  * Outside mock mode every later-phase page shows an empty state and loads nothing.
- * TODO(M1-37): show static sample content with locked actions on `sample` pages outside mock mode.
+ * TODO(M1-41): show static sample content with locked actions on the franchise `sample` pages
+ * outside mock mode. TODO(M1-43): the same for the staff and headquarters `sample` pages
+ * (milestone Decisions 48).
  *
  * This is a convenience for the screens. The API is the real check: it refuses what a caller may
  * not do, whatever the browser shows.

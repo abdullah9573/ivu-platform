@@ -13,6 +13,7 @@ import {
 import type { Programme } from '@/mocks/fixtures';
 import { api, type CertificateResult } from '@/lib/api';
 import { formatDate, formatMinor } from '@/lib/format';
+import { USE_MOCKS } from '@/lib/mode';
 import { QueryState } from '@/lib/QueryState';
 import { useCentres, useProgramme, useProgrammes } from '@/lib/useApi';
 
@@ -312,8 +313,33 @@ export function PoliciesPage() {
   );
 }
 
-/** Password reset request. */
-export function ResetPasswordPage() {
+// TODO(M1-37b): send the person to Keycloak's own reset once the realm allows self-service reset.
+/**
+ * Password reset. Passwords live in Keycloak, and the realm has no self-service reset yet
+ * (`resetPasswordAllowed` is off; task 37b), so outside mock mode the page says how to get help
+ * instead of pretending to send a link. Mock mode keeps the preview form, which sends nothing.
+ */
+export function ResetPasswordPage({ mocks = USE_MOCKS }: { mocks?: boolean } = {}) {
+  if (!mocks)
+    return (
+      <section className="app-group" style={{ maxWidth: '30rem' }}>
+        <h1>Reset your password</h1>
+        <p>
+          We reset passwords for you for now. Ask the help desk, and we will send you a link to set
+          a new one.
+        </p>
+        <div>
+          <Button variant="primary" href="/help">
+            Get help signing in
+          </Button>
+        </div>
+      </section>
+    );
+  return <PreviewResetPassword />;
+}
+
+/** The preview reset form, mock mode only: it sends nothing. */
+function PreviewResetPassword() {
   const [email, setEmail] = useState('');
   const [error, setError] = useState('');
   const [sent, setSent] = useState(false);

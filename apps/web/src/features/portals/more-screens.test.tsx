@@ -110,13 +110,13 @@ describe('headquarters detail pages', () => {
 
 describe('search and calendar', () => {
   it('finds only pages this person may open', async () => {
-    setup('/staff/search?q=fin', <SearchPage />, 'staff', ['finance.refund.read']);
+    setup('/staff/search?q=fin', <SearchPage />, 'staff', ['finance.refund.request']);
     expect(await screen.findByRole('link', { name: 'Finance' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Grade release' })).not.toBeInTheDocument();
   });
 
   it('has its own search box, so search works where the top bar hides its box', async () => {
-    setup('/staff/search', <SearchPage />, 'staff', ['finance.refund.read']);
+    setup('/staff/search', <SearchPage />, 'staff', ['finance.refund.request']);
     const form = screen.getByRole('search');
     await userEvent.type(within(form).getByRole('searchbox', { name: 'Search for' }), 'fin');
     await userEvent.click(within(form).getByRole('button', { name: 'Search' }));

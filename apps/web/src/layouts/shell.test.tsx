@@ -53,7 +53,7 @@ afterEach(() => {
 
 describe('app shell: side menu (Design README, Layout and principle 4)', () => {
   it('builds the menu from the permissions held, never from a role name', async () => {
-    shell('staff', '/staff', ['assessment.moderation.resolve', 'sis.record.read']);
+    shell('staff', '/staff', ['assessment.moderation.resolve', 'sis.record.manage']);
     await screen.findByRole('heading', { name: 'Page content' });
     expect(linkNames(sideMenu())).toEqual(['Home', 'Grade moderation', 'Student records']);
   });
@@ -146,7 +146,7 @@ describe('app shell: phone bottom bar (Design README, Layout)', () => {
   it('never shows an item the permissions do not open, and fills the bar from the rest', () => {
     const granted = [
       'assessment.moderation.resolve',
-      'sis.record.read',
+      'sis.record.manage',
       'assessment.appeal.decide',
     ];
     const { bar, more } = phoneBarFor(navFor('staff', granted));

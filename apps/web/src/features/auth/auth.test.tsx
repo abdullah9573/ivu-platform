@@ -24,6 +24,14 @@ function setup(path: string) {
             ),
           },
           {
+            pattern: '/staff/release',
+            element: (
+              <RequireAccess portal="staff">
+                <h1>Grade release</h1>
+              </RequireAccess>
+            ),
+          },
+          {
             pattern: '/staff',
             element: (
               <RequireAccess portal="staff">
@@ -38,7 +46,7 @@ function setup(path: string) {
 }
 
 async function signIn(email: string) {
-  await userEvent.type(await screen.findByLabelText('Email'), email);
+  await userEvent.type(await screen.findByLabelText('University email'), email);
   await userEvent.type(screen.getByLabelText('Password'), 'longenough1');
   await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
 }
@@ -48,7 +56,7 @@ describe('auth and permission routes', () => {
 
   it('sends a signed-out visitor to login', async () => {
     setup('/app');
-    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Welcome back' })).toBeInTheDocument();
   });
 
   it('signs a student in and returns them to the page they wanted', async () => {
@@ -74,6 +82,12 @@ describe('auth and permission routes', () => {
     ).toBeInTheDocument();
   });
 
+  it('opens a portal from the prototype chips in mock mode', async () => {
+    setup('/login?next=/app');
+    await userEvent.click(await screen.findByRole('button', { name: 'Student' }));
+    expect(await screen.findByRole('heading', { name: 'Student home' })).toBeInTheDocument();
+  });
+
   it('says what to do after a wrong sign-in', async () => {
     setup('/login');
     await signIn('nobody@example.com');
@@ -89,10 +103,14 @@ describe('auth and permission routes', () => {
   });
 
   it('FMS-09: builds the menu and the landing page from permissions', () => {
-    const finance = signInAs('staff', { permissions: ['finance.refund.read'] });
-    expect(navFor('staff', ['finance.refund.read']).map((n) => n.label)).toEqual(['Finance']);
-    expect(safeNext(null, finance)).toBe('/staff/finance');
-    expect(safeNext('/staff/release', finance)).toBe('/staff/finance');
+    const finance = signInAs('staff', { permissions: ['finance.refund.request'] });
+    expect(navFor('staff', ['finance.refund.request']).map((n) => n.label)).toEqual([
+      'Home',
+      'Finance',
+    ]);
+    expect(safeNext(null, finance)).toBe('/staff');
+    expect(safeNext('/staff/release', finance)).toBe('/staff');
+    expect(safeNext('/staff/finance', finance)).toBe('/staff/finance');
   });
 
   it('CMS-ADM-02: sends an applicant back to the application they were on', () => {
@@ -115,8 +133,8 @@ describe('auth and permission routes', () => {
   });
 
   it('FMS-09: refuses a page inside the portal that the person has no permission for', async () => {
-    signInAs('staff', { permissions: ['finance.refund.read'] });
-    setup('/staff');
+    signInAs('staff', { permissions: ['finance.refund.request'] });
+    setup('/staff/release');
     expect(
       await screen.findByRole('heading', { name: 'You do not have access to this page' }),
     ).toBeInTheDocument();
