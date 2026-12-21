@@ -174,6 +174,14 @@ describe('reference-data sync (task 1, D2, D23)', () => {
         'admissions_officer',
         'cms_editor',
         'cms_publisher',
+        'hq_finance_officer',
+        'hq_finance_approver',
+        'safeguarding_officer',
+        'safeguarding_lead',
+        'support_agent',
+        'hq_support_agent',
+        'support_specialist',
+        'equivalence_approver',
       ]);
     }
 

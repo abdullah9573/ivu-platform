@@ -47,6 +47,14 @@
       "approver": "owner",
       "pullRequest": 41,
       "dataSha256": "8303cadce57152afa1c3140d3742c807871005b2cdea7247ac85f5f80002d9ad"
+    },
+    {
+      "id": "m1-65-go-live-roles",
+      "summary": "Milestone 1 task 65: roles and codes of the go-live tasks 45, 50-58, 66 and 67. New roles hq_finance_officer, hq_finance_approver, safeguarding_officer, safeguarding_lead, support_agent, hq_support_agent, support_specialist, equivalence_approver; 21 new permission codes; their grantability, removability and 40 conflicts. Approved by the owner on 2026-12-21 (PR #61).",
+      "preparedBy": "lead_agent",
+      "approver": "owner",
+      "pullRequest": 61,
+      "dataSha256": "efe1c734671460bb2d5698aa7c4965cb854c09bd6146581d1efc3125a2fc39c7"
     }
   ],
   "permissions": [
@@ -294,6 +302,111 @@
       "code": "core.privileged_removal.read",
       "description": "Read removal requests of HQ privileged holders: approvers all, requesters their own (Milestone 1 task 4).",
       "isSensitive": false
+    },
+    {
+      "code": "finance.refund.request",
+      "description": "Request a refund of a payment; a second person approves it (task 54, CMS-FIN-03).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.refund_rules.manage",
+      "description": "Change a franchise's versioned refund rules; HQ only, each change approved by a second HQ finance approver (task 54, REG-06).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.report.read",
+      "description": "Read the pilot financial reports of a book; franchise roles see only their own franchise's linked students (task 66, CMS-FIN-06).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.report.export",
+      "description": "Request an export of a pilot financial report through core.data_exports; a second person approves it (task 66, CMS-FIN-06).",
+      "isSensitive": true
+    },
+    {
+      "code": "sis.accommodation.read",
+      "description": "Read a student's approved accessibility accommodations (task 67, CMS-SIS-01, NFR-06).",
+      "isSensitive": true
+    },
+    {
+      "code": "sis.letter.request",
+      "description": "Request an enrolment letter about oneself (task 58, CMS-SIS-06).",
+      "isSensitive": false
+    },
+    {
+      "code": "sis.letter.approve",
+      "description": "Approve and issue a requested enrolment letter (task 58, CMS-SIS-06).",
+      "isSensitive": false
+    },
+    {
+      "code": "safeguarding.report.create",
+      "description": "Report a safeguarding concern; the report goes to the designated HQ safeguarding officer (task 45, OPS-09, REG-04).",
+      "isSensitive": false
+    },
+    {
+      "code": "safeguarding.case.handle",
+      "description": "Read and act on the safeguarding cases assigned to oneself (task 45, OPS-09).",
+      "isSensitive": true
+    },
+    {
+      "code": "safeguarding.case.assign",
+      "description": "Assign or reassign a safeguarding case to an officer, never to oneself (task 45, OPS-09).",
+      "isSensitive": true
+    },
+    {
+      "code": "franchise.renewal.manage",
+      "description": "Track remediation items and decide the renewal of a franchise agreement (task 50, FMS-10).",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.exit.approve",
+      "description": "Approve a franchise exit or termination case; two people are needed (task 51, FMS-10, REG-06).",
+      "isSensitive": false
+    },
+    {
+      "code": "core.tenant.offboard",
+      "description": "Offboard a tenant: revoke its identities, keys, integrations and domains (task 52, TEN-09).",
+      "isSensitive": false
+    },
+    {
+      "code": "core.offboarding.review",
+      "description": "Review a tenant offboarding checklist independently of the person who ran it (task 52, TEN-09).",
+      "isSensitive": false
+    },
+    {
+      "code": "core.data_export.approve",
+      "description": "Approve, as the second person, a bulk or offboarding data export (tasks 52 and 57, TEN-05, TEN-09).",
+      "isSensitive": true
+    },
+    {
+      "code": "core.data_export.download",
+      "description": "Download one approved export; held by no role, given only through a time-limited grant tied to that export (task 52, TEN-09).",
+      "isSensitive": true
+    },
+    {
+      "code": "core.break_glass.review",
+      "description": "Record the independent review of an expired break-glass grant (task 57, TEN-05).",
+      "isSensitive": true
+    },
+    {
+      "code": "services.ticket.create",
+      "description": "Open a helpdesk ticket, accessibility request or complaint about oneself (task 55, CMS-SVC-02).",
+      "isSensitive": false
+    },
+    {
+      "code": "services.ticket.manage",
+      "description": "Work the non-sensitive helpdesk tickets of a tenant (task 55, CMS-SVC-02).",
+      "isSensitive": false
+    },
+    {
+      "code": "services.sensitive_case.handle",
+      "description": "Handle the sensitive support cases assigned to oneself (task 55, CMS-SVC-02 \"route sensitive case to authorized specialist\").",
+      "isSensitive": true
+    },
+    {
+      "code": "admissions.equivalence.decide",
+      "description": "Decide a foreign-credential, transfer-credit or prior-learning request against approved mappings (task 56, CMS-ADM-06, HEF-02).",
+      "isSensitive": false
     }
   ],
   "roles": [
@@ -312,7 +425,14 @@
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
-      "permissions": ["classroom.session.join", "assessment.attempt.submit", "sis.record.read_own"],
+      "permissions": [
+        "classroom.session.join",
+        "assessment.attempt.submit",
+        "sis.record.read_own",
+        "safeguarding.report.create",
+        "services.ticket.create",
+        "sis.letter.request"
+      ],
       "grants": [],
       "removes": []
     },
@@ -331,7 +451,7 @@
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
-      "permissions": ["admissions.application.write_own"],
+      "permissions": ["admissions.application.write_own", "services.ticket.create"],
       "grants": [],
       "removes": []
     },
@@ -354,7 +474,9 @@
         "admissions.lead.manage",
         "admissions.application.review",
         "core.file.upload",
-        "core.file.read"
+        "core.file.read",
+        "safeguarding.report.create",
+        "services.ticket.create"
       ],
       "grants": [],
       "removes": []
@@ -374,7 +496,12 @@
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
-      "permissions": ["franchise.room.manage", "franchise.booking.manage"],
+      "permissions": [
+        "franchise.room.manage",
+        "franchise.booking.manage",
+        "safeguarding.report.create",
+        "services.ticket.create"
+      ],
       "grants": [],
       "removes": []
     },
@@ -393,7 +520,12 @@
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
-      "permissions": ["assessment.session.open", "assessment.incident.record"],
+      "permissions": [
+        "assessment.session.open",
+        "assessment.incident.record",
+        "safeguarding.report.create",
+        "services.ticket.create"
+      ],
       "grants": [],
       "removes": []
     },
@@ -418,21 +550,25 @@
         "core.membership.manage",
         "core.person.offboard",
         "core.session.revoke",
-        "core.tenant.read"
+        "core.tenant.read",
+        "safeguarding.report.create",
+        "services.ticket.create"
       ],
       "grants": [
         "counsellor",
         "centre_manager",
         "invigilator",
         "finance_officer",
-        "finance_approver"
+        "finance_approver",
+        "support_agent"
       ],
       "removes": [
         "counsellor",
         "centre_manager",
         "invigilator",
         "finance_officer",
-        "finance_approver"
+        "finance_approver",
+        "support_agent"
       ]
     },
     {
@@ -450,7 +586,12 @@
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
-      "permissions": ["finance.invoice.issue", "finance.ledger.read"],
+      "permissions": [
+        "finance.invoice.issue",
+        "finance.ledger.read",
+        "finance.refund.request",
+        "finance.report.read"
+      ],
       "grants": [],
       "removes": []
     },
@@ -469,7 +610,7 @@
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
-      "permissions": ["finance.refund.approve", "finance.ledger.read"],
+      "permissions": ["finance.refund.approve", "finance.ledger.read", "finance.report.read"],
       "grants": [],
       "removes": []
     },
@@ -493,9 +634,11 @@
         "assessment.grade.release",
         "credentials.credential.issue",
         "core.tenant.read",
-        "core.role_grant.manage"
+        "core.role_grant.manage",
+        "sis.letter.approve",
+        "sis.accommodation.read"
       ],
-      "grants": ["academic_reviewer", "examiner", "marker"],
+      "grants": ["academic_reviewer", "examiner", "marker", "equivalence_approver"],
       "removes": []
     },
     {
@@ -593,7 +736,8 @@
         "privacy.dsr.manage",
         "privacy.legal_hold.manage",
         "core.privileged_removal.approve",
-        "core.privileged_removal.read"
+        "core.privileged_removal.read",
+        "core.data_export.approve"
       ],
       "grants": [],
       "removes": []
@@ -617,7 +761,10 @@
         "audit.event.read",
         "core.access_review.read",
         "core.privileged_removal.approve",
-        "core.privileged_removal.read"
+        "core.privileged_removal.read",
+        "core.offboarding.review",
+        "core.break_glass.review",
+        "core.data_export.approve"
       ],
       "grants": [],
       "removes": []
@@ -673,7 +820,10 @@
         "due_diligence_reviewer",
         "admissions_officer",
         "cms_editor",
-        "cms_publisher"
+        "cms_publisher",
+        "hq_finance_officer",
+        "support_agent",
+        "hq_support_agent"
       ],
       "removes": [
         "franchise_admin",
@@ -688,7 +838,11 @@
         "due_diligence_reviewer",
         "admissions_officer",
         "cms_editor",
-        "cms_publisher"
+        "cms_publisher",
+        "hq_finance_officer",
+        "support_agent",
+        "hq_support_agent",
+        "equivalence_approver"
       ]
     },
     {
@@ -706,7 +860,7 @@
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
-      "permissions": ["core.tenant.create", "core.tenant.read"],
+      "permissions": ["core.tenant.create", "core.tenant.read", "core.tenant.offboard"],
       "grants": [],
       "removes": []
     },
@@ -735,7 +889,9 @@
         "franchise.lifecycle.terminate",
         "core.tenant.read",
         "core.file.upload",
-        "core.file.read"
+        "core.file.read",
+        "franchise.renewal.manage",
+        "franchise.exit.approve"
       ],
       "grants": [],
       "removes": []
@@ -826,6 +982,169 @@
       "permissions": ["cms.content.publish"],
       "grants": [],
       "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000118",
+      "code": "hq_finance_officer",
+      "name": "HQ finance officer",
+      "description": "HQ only, not privileged: works the HQ book where HQ collects pilot tuition (Q-8): issues invoices, requests refunds, reads the ledger and the pilot reports and requests their export. Holds no approval code (milestone 1 task 65, Decisions 33).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": false,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": false,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": [
+        "finance.invoice.issue",
+        "finance.ledger.read",
+        "finance.refund.request",
+        "finance.report.read",
+        "finance.report.export"
+      ],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000119",
+      "code": "hq_finance_approver",
+      "name": "HQ finance approver",
+      "description": "HQ only, privileged: approves refunds of the HQ book and changes franchise refund rules, each rule change approved by a second HQ finance approver (CMS-FIN-03, REG-06; milestone 1 task 65, Decisions 43).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": false,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": true,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": [
+        "finance.refund.approve",
+        "finance.refund_rules.manage",
+        "finance.ledger.read",
+        "finance.report.read"
+      ],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-00000000011a",
+      "code": "safeguarding_officer",
+      "name": "Safeguarding officer",
+      "description": "HQ only, privileged: the designated human officer who handles the safeguarding cases assigned to them in any franchise (OPS-09, REG-04; milestone 1 tasks 45 and 65).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": true,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["safeguarding.case.handle"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-00000000011b",
+      "code": "safeguarding_lead",
+      "name": "Safeguarding lead",
+      "description": "HQ only, privileged: assigns and reassigns safeguarding cases to officers and cannot read case details or handle cases (OPS-09; milestone 1 tasks 45 and 65).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": true,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["safeguarding.case.assign"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-00000000011c",
+      "code": "support_agent",
+      "name": "Support agent",
+      "description": "Franchise level: works its franchise's non-sensitive helpdesk tickets (CMS-SVC-02; milestone 1 tasks 55 and 65).",
+      "scopeLevel": "franchise",
+      "objectScopeType": null,
+      "inheritsDown": false,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": false,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["services.ticket.manage"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-00000000011d",
+      "code": "hq_support_agent",
+      "name": "HQ support agent",
+      "description": "HQ only: works the non-sensitive helpdesk tickets routed to HQ, including complaints about a franchise; the grant needs a second person (CMS-SVC-02, OPS-09; milestone 1 tasks 55 and 65).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["services.ticket.manage"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-00000000011e",
+      "code": "support_specialist",
+      "name": "Support specialist",
+      "description": "HQ only, privileged: the authorized specialist who handles the sensitive support cases assigned to them (CMS-SVC-02; milestone 1 tasks 55 and 65).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": true,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["services.sensitive_case.handle"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-00000000011f",
+      "code": "equivalence_approver",
+      "name": "Equivalence approver",
+      "description": "HQ only: the authorized academic approver of foreign-credential, transfer-credit and prior-learning requests from every franchise (CMS-ADM-06, HEF-02; milestone 1 tasks 56 and 65).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["admissions.equivalence.decide"],
+      "grants": [],
+      "removes": []
     }
   ],
   "conflicts": [
@@ -912,6 +1231,166 @@
     {
       "roles": ["admissions_officer", "counsellor"],
       "reason": "decide_and_recruit"
+    },
+    {
+      "roles": ["hq_finance_officer", "hq_finance_approver"],
+      "reason": "issue_and_approve_money"
+    },
+    {
+      "roles": ["hq_finance_officer", "finance_approver"],
+      "reason": "issue_and_approve_money"
+    },
+    {
+      "roles": ["finance_officer", "hq_finance_approver"],
+      "reason": "issue_and_approve_money"
+    },
+    {
+      "roles": ["hq_staff_admin", "hq_finance_approver"],
+      "reason": "staff_and_money"
+    },
+    {
+      "roles": ["hq_network_admin", "hq_finance_approver"],
+      "reason": "network_and_money"
+    },
+    {
+      "roles": ["franchise_director", "hq_finance_approver"],
+      "reason": "director_and_money"
+    },
+    {
+      "roles": ["safeguarding_officer", "safeguarding_lead"],
+      "reason": "assign_and_handle"
+    },
+    {
+      "roles": ["safeguarding_officer", "franchise_admin"],
+      "reason": "safeguarding_and_franchise"
+    },
+    {
+      "roles": ["safeguarding_lead", "franchise_admin"],
+      "reason": "safeguarding_and_franchise"
+    },
+    {
+      "roles": ["support_specialist", "franchise_admin"],
+      "reason": "sensitive_case_and_franchise"
+    },
+    {
+      "roles": ["equivalence_approver", "counsellor"],
+      "reason": "decide_and_recruit"
+    },
+    {
+      "roles": ["equivalence_approver", "hq_staff_admin"],
+      "reason": "staff_and_assessment"
+    },
+    {
+      "roles": ["hq_finance_officer", "privacy_officer"],
+      "reason": "request_and_approve_export"
+    },
+    {
+      "roles": ["hq_finance_officer", "security_auditor"],
+      "reason": "request_and_approve_export"
+    },
+    {
+      "roles": ["hq_network_admin", "privacy_officer"],
+      "reason": "request_and_approve_export"
+    },
+    {
+      "roles": ["safeguarding_officer", "counsellor"],
+      "reason": "safeguarding_and_franchise"
+    },
+    {
+      "roles": ["safeguarding_officer", "centre_manager"],
+      "reason": "safeguarding_and_franchise"
+    },
+    {
+      "roles": ["safeguarding_officer", "invigilator"],
+      "reason": "safeguarding_and_franchise"
+    },
+    {
+      "roles": ["safeguarding_officer", "finance_officer"],
+      "reason": "safeguarding_and_franchise"
+    },
+    {
+      "roles": ["safeguarding_officer", "finance_approver"],
+      "reason": "safeguarding_and_franchise"
+    },
+    {
+      "roles": ["safeguarding_officer", "support_agent"],
+      "reason": "safeguarding_and_franchise"
+    },
+    {
+      "roles": ["safeguarding_lead", "counsellor"],
+      "reason": "safeguarding_and_franchise"
+    },
+    {
+      "roles": ["safeguarding_lead", "centre_manager"],
+      "reason": "safeguarding_and_franchise"
+    },
+    {
+      "roles": ["safeguarding_lead", "invigilator"],
+      "reason": "safeguarding_and_franchise"
+    },
+    {
+      "roles": ["safeguarding_lead", "finance_officer"],
+      "reason": "safeguarding_and_franchise"
+    },
+    {
+      "roles": ["safeguarding_lead", "finance_approver"],
+      "reason": "safeguarding_and_franchise"
+    },
+    {
+      "roles": ["safeguarding_lead", "support_agent"],
+      "reason": "safeguarding_and_franchise"
+    },
+    {
+      "roles": ["support_specialist", "counsellor"],
+      "reason": "sensitive_case_and_franchise"
+    },
+    {
+      "roles": ["support_specialist", "centre_manager"],
+      "reason": "sensitive_case_and_franchise"
+    },
+    {
+      "roles": ["support_specialist", "invigilator"],
+      "reason": "sensitive_case_and_franchise"
+    },
+    {
+      "roles": ["support_specialist", "finance_officer"],
+      "reason": "sensitive_case_and_franchise"
+    },
+    {
+      "roles": ["support_specialist", "finance_approver"],
+      "reason": "sensitive_case_and_franchise"
+    },
+    {
+      "roles": ["support_specialist", "support_agent"],
+      "reason": "sensitive_case_and_franchise"
+    },
+    {
+      "roles": ["hq_support_agent", "franchise_admin"],
+      "reason": "complaints_and_franchise"
+    },
+    {
+      "roles": ["hq_support_agent", "counsellor"],
+      "reason": "complaints_and_franchise"
+    },
+    {
+      "roles": ["hq_support_agent", "centre_manager"],
+      "reason": "complaints_and_franchise"
+    },
+    {
+      "roles": ["hq_support_agent", "invigilator"],
+      "reason": "complaints_and_franchise"
+    },
+    {
+      "roles": ["hq_support_agent", "finance_officer"],
+      "reason": "complaints_and_franchise"
+    },
+    {
+      "roles": ["hq_support_agent", "finance_approver"],
+      "reason": "complaints_and_franchise"
+    },
+    {
+      "roles": ["hq_support_agent", "support_agent"],
+      "reason": "complaints_and_franchise"
     }
   ]
 }

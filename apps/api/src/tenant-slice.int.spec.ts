@@ -640,7 +640,8 @@ describe('end-to-end slice: POST /v1/tenants and the first routes (Milestone 0 "
             tenantId: HQ_TENANT_ID,
             appliesTo: 'subtree',
             object: null,
-            permissions: ['core.tenant.create', 'core.tenant.read'],
+            // core.tenant.offboard: Milestone 1 task 65 (tenant offboarding, task 52).
+            permissions: ['core.tenant.create', 'core.tenant.offboard', 'core.tenant.read'],
           },
         ],
       });
