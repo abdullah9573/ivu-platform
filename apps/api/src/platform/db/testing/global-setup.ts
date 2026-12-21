@@ -21,6 +21,11 @@ import {
   SCRATCH_DATABASES,
   type DatabaseTestInfo,
 } from './test-database.js';
+import {
+  connectClient,
+  retryConnectionOpening,
+  TEST_CONNECTION_TIMEOUT_MS,
+} from './connection-retry.js';
 
 // Vitest global setup for the integration tests (vitest.integration.config.ts).
 // Starts one PostgreSQL container, applies every migration to the fresh `ivu`
@@ -85,14 +90,13 @@ export default async function setup(project: TestProject): Promise<() => Promise
   const valkey = await startValkey();
   const loginPassword = `test-only-${randomBytes(16).toString('hex')}`;
 
-  const client = new pg.Client({
+  const client = await connectClient({
     host: postgres.host,
     port: postgres.port,
     database: APP_DATABASE,
     user: 'app_migrator',
     password: postgres.migratorPassword,
   });
-  await client.connect();
   try {
     const migrations = await loadMigrations(MIGRATIONS_DIR);
     await runMigrations({ client, migrations, phase: 'all' });
@@ -123,7 +127,9 @@ export default async function setup(project: TestProject): Promise<() => Promise
     user: 'app_refdata_sync',
     password: loginPassword,
     max: 2,
+    connectionTimeoutMillis: TEST_CONNECTION_TIMEOUT_MS,
   });
+  retryConnectionOpening(refdataPool);
   try {
     await applyRefdata(refdataPool, await loadRefdata({ fixtures: { nodeEnv: 'test' } }));
   } finally {

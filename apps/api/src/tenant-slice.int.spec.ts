@@ -11,7 +11,12 @@ import { InMemoryAuditAnchor } from './platform/audit/testing/in-memory-anchor.j
 import { createLocalFakeSigner } from './platform/audit/testing/local-fake-signer.js';
 import { TEST_ISSUER, TokenFactory } from './platform/auth/testing/token-factory.js';
 import { principalCacheKey } from './platform/cache/cache-keys.js';
-import { databaseInfo, createTestClients } from './platform/db/testing/test-database.js';
+import {
+  databaseInfo,
+  createTestClients,
+  retryAppConnectionOpening,
+  TEST_CONNECTION_TIMEOUT_MS,
+} from './platform/db/testing/test-database.js';
 import { hqContext } from './platform/db/testing/tenancy-fixtures.js';
 import {
   asOwnerRole,
@@ -302,6 +307,7 @@ describe('end-to-end slice: POST /v1/tenants and the first routes (Milestone 0 "
       DATABASE_SSL: 'off',
       DATABASE_API_PASSWORD: info.loginPassword,
       DATABASE_API_HQ_PASSWORD: info.loginPassword,
+      DATABASE_CONNECTION_TIMEOUT_MS: String(TEST_CONNECTION_TIMEOUT_MS),
       OPENFGA_API_URL: settings.api.apiUrl,
       OPENFGA_STORE_ID: settings.api.storeId,
       OPENFGA_AUTHORIZATION_MODEL_ID: settings.api.authorizationModelId,
@@ -316,6 +322,7 @@ describe('end-to-end slice: POST /v1/tenants and the first routes (Milestone 0 "
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule.forRoot(config)],
     }).compile();
+    retryAppConnectionOpening(moduleRef);
     app = moduleRef.createNestApplication<NestFastifyApplication>(createFastifyAdapter(), {
       logger: false,
     });

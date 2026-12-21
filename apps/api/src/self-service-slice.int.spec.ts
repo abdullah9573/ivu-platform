@@ -9,7 +9,12 @@ import { Logger as PinoNestLogger } from 'nestjs-pino';
 import { AppModule } from './app.module.js';
 import { inviteMember } from './modules/identity/index.js';
 import { TEST_ISSUER, TokenFactory } from './platform/auth/testing/token-factory.js';
-import { createTestClients, databaseInfo } from './platform/db/testing/test-database.js';
+import {
+  createTestClients,
+  databaseInfo,
+  retryAppConnectionOpening,
+  TEST_CONNECTION_TIMEOUT_MS,
+} from './platform/db/testing/test-database.js';
 import {
   createNetworkTenant,
   fakeEmail,
@@ -204,6 +209,7 @@ describe('self-registration and invitation acceptance (Milestone 1 task 2)', () 
       DATABASE_SSL: 'off',
       DATABASE_API_PASSWORD: info.loginPassword,
       DATABASE_API_HQ_PASSWORD: info.loginPassword,
+      DATABASE_CONNECTION_TIMEOUT_MS: String(TEST_CONNECTION_TIMEOUT_MS),
       OPENFGA_API_URL: settings.api.apiUrl,
       OPENFGA_STORE_ID: settings.api.storeId,
       OPENFGA_AUTHORIZATION_MODEL_ID: settings.api.authorizationModelId,
@@ -224,6 +230,7 @@ describe('self-registration and invitation acceptance (Milestone 1 task 2)', () 
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule.forRoot(config, { keyStore, logDestination })],
     }).compile();
+    retryAppConnectionOpening(moduleRef);
     app = moduleRef.createNestApplication<NestFastifyApplication>(createFastifyAdapter(), {
       bufferLogs: true,
     });

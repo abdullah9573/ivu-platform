@@ -359,7 +359,15 @@ describe('role grants (D16, 2.19.8, TOP-6)', () => {
           approved();
           await gate;
         });
-        await firstApproved;
+        // If the first transaction fails before it approves (for example its
+        // connection does not open), fail with its error at once instead of
+        // waiting for an approval that never comes until the test times out.
+        await Promise.race([
+          firstApproved,
+          one.then(() => {
+            throw new Error('the first approval finished without waiting at the gate');
+          }),
+        ]);
         const two = withTransactionContext(second.writer, secondContext, (tx) =>
           approveRoleGrant(tx, { tenantId: master, grantId: approver }),
         ).then(

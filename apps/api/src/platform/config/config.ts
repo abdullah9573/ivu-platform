@@ -1,5 +1,10 @@
 import { writeSync } from 'node:fs';
 import * as z from 'zod';
+import {
+  DEFAULT_CONNECTION_TIMEOUT_MS,
+  MAX_CONNECTION_TIMEOUT_MS,
+  MIN_CONNECTION_TIMEOUT_MS,
+} from '../db/clients.js';
 
 // Every environment variable the API reads is declared here, once. Each one
 // must also be listed in /.env.example and in /turbo.json (apps/api/AGENTS.md).
@@ -102,6 +107,17 @@ const baseSchema = z.object({
   // (apiHqDatabaseSettings).
   DATABASE_API_HQ_PASSWORD: z.string().min(1).optional(),
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
+  // How long a query waits for a pool connection, in milliseconds: a free
+  // connection when the pool is full, or a new one being opened. The 5000
+  // default keeps requests failing fast when the database is stuck or busy;
+  // the slice tests set their own value (decision log 2026-12-21). Bounds
+  // and default come from the pool settings.
+  DATABASE_CONNECTION_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(MIN_CONNECTION_TIMEOUT_MS)
+    .max(MAX_CONNECTION_TIMEOUT_MS)
+    .default(DEFAULT_CONNECTION_TIMEOUT_MS),
   // Browser origins allowed to call the API with CORS (owner decision
   // 2026-12-19; threat model API-8): exact origins only, comma-separated
   // (`http://localhost:3100` locally). Unset means no origin is allowed.
@@ -431,6 +447,7 @@ export interface ApiDatabaseSettings {
   readonly password: string;
   readonly ssl: false | { readonly rejectUnauthorized: true };
   readonly max: number;
+  readonly connectionTimeoutMillis: number;
 }
 
 /**
@@ -454,6 +471,7 @@ export function apiDatabaseSettings(config: AppConfig): ApiDatabaseSettings {
     password: config.DATABASE_API_PASSWORD,
     ssl: ssl === 'on' ? { rejectUnauthorized: true } : false,
     max: config.DATABASE_POOL_MAX,
+    connectionTimeoutMillis: config.DATABASE_CONNECTION_TIMEOUT_MS,
   };
 }
 

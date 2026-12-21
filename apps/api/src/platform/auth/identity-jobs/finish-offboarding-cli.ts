@@ -60,6 +60,7 @@ async function main(): Promise<void> {
       ssl: workerDatabaseTls(config) ? { rejectUnauthorized: true } : false,
       // One connection for the person's lock, one for the work (R2-N4).
       max: 2,
+      connectionTimeoutMillis: config.DATABASE_CONNECTION_TIMEOUT_MS,
     },
   });
   try {

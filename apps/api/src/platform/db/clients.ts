@@ -12,6 +12,13 @@ import { FORBIDDEN_RUNTIME_ROLES, LOGIN_ROLES, type LoginRole } from './roles.js
 // a security wall: a session can switch it off. Real read-only access comes
 // from the Aurora reader endpoint (a replica) in AWS.
 
+/** Default wait for a pool connection, in milliseconds (production). */
+export const DEFAULT_CONNECTION_TIMEOUT_MS = 5_000;
+/** Lowest allowed connection timeout, in milliseconds. */
+export const MIN_CONNECTION_TIMEOUT_MS = 1_000;
+/** Highest allowed connection timeout, in milliseconds. */
+export const MAX_CONNECTION_TIMEOUT_MS = 60_000;
+
 const poolSettingsSchema = z.object({
   host: z.string().min(1),
   port: z.number().int().min(1).max(65535),
@@ -21,6 +28,21 @@ const poolSettingsSchema = z.object({
   /** TLS to Aurora in AWS; off only for local containers. */
   ssl: z.union([z.boolean(), z.object({ rejectUnauthorized: z.literal(true) }).loose()]),
   max: z.number().int().min(1).max(100).default(10),
+  /**
+   * How long a checkout may wait for a connection: a free one when the pool
+   * is full, or a new one being opened. Production keeps the 5 s default so
+   * a stuck or overloaded database fails requests fast; integration tests
+   * pass their own value and try again a connection that does not open
+   * (testing/connection-retry.ts, decision log 2026-12-21).
+   * Bounded so a typo cannot turn it off (0 means no timeout in pg) or make
+   * a request hang for minutes.
+   */
+  connectionTimeoutMillis: z
+    .number()
+    .int()
+    .min(MIN_CONNECTION_TIMEOUT_MS)
+    .max(MAX_CONNECTION_TIMEOUT_MS)
+    .default(DEFAULT_CONNECTION_TIMEOUT_MS),
 });
 
 export type PoolSettings = z.input<typeof poolSettingsSchema>;
@@ -87,7 +109,7 @@ function createPool(
     ssl: settings.ssl,
     max: settings.max,
     application_name: `ivu-${role}-${label}`,
-    connectionTimeoutMillis: 5_000,
+    connectionTimeoutMillis: settings.connectionTimeoutMillis,
     ...(label === 'reader' ? { options: '-c default_transaction_read_only=on' } : {}),
   });
 }

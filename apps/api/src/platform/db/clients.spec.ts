@@ -1,4 +1,9 @@
-import { createDatabaseClients, DatabaseSettingsError, type PoolSettings } from './clients.js';
+import {
+  createDatabaseClients,
+  DatabaseSettingsError,
+  DEFAULT_CONNECTION_TIMEOUT_MS,
+  type PoolSettings,
+} from './clients.js';
 import type { LoginRole } from './roles.js';
 
 const FAKE_PASSWORD = 'test-only-not-a-secret';
@@ -63,4 +68,37 @@ describe('createDatabaseClients (D17, D21, threat model PG-2)', () => {
     });
     await clients.close();
   });
+
+  it('waits 5 s for a new connection by default', async () => {
+    const clients = createDatabaseClients({ role: 'app_api', writer: pool('app_api') });
+
+    expect(DEFAULT_CONNECTION_TIMEOUT_MS).toBe(5_000);
+    expect(clients.writerPool.options.connectionTimeoutMillis).toBe(5_000);
+    expect(clients.readerPool.options.connectionTimeoutMillis).toBe(5_000);
+    await clients.close();
+  });
+
+  it.each([1_000, 30_000, 60_000])('accepts a connection timeout of %i ms', async (timeout) => {
+    const writer = { ...pool('app_api'), connectionTimeoutMillis: timeout };
+    const clients = createDatabaseClients({ role: 'app_api', writer });
+
+    expect(clients.writerPool.options.connectionTimeoutMillis).toBe(timeout);
+    expect(clients.readerPool.options.connectionTimeoutMillis).toBe(timeout);
+    await clients.close();
+  });
+
+  // 0 would mean "wait forever" in pg; the bounds keep a typo from that.
+  it.each([0, 999, 60_001, 1_500.5, Number.NaN])(
+    'refuses a connection timeout of %s ms and names the field',
+    (timeout) => {
+      const writer = { ...pool('app_api'), connectionTimeoutMillis: timeout };
+
+      expect(() => createDatabaseClients({ role: 'app_api', writer })).toThrow(
+        expect.objectContaining({
+          name: 'DatabaseSettingsError',
+          message: expect.stringContaining('connectionTimeoutMillis'),
+        }),
+      );
+    },
+  );
 });

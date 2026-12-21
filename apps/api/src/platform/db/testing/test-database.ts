@@ -1,9 +1,21 @@
 import pg from 'pg';
 import { inject } from 'vitest';
 import { createDatabaseClients, type DatabaseClients } from '../clients.js';
+import { API_DATABASE, API_HQ_DATABASE } from '../database.module.js';
 import { CrossModuleGuard, installCrossModuleGuard } from '../guard/cross-module-guard.js';
 import { MIGRATOR_ROLE, type LoginRole } from '../roles.js';
+import {
+  connectClient,
+  retryConnectionOpening,
+  TEST_CONNECTION_TIMEOUT_MS,
+} from './connection-retry.js';
 import { APP_DATABASE } from './postgres-container.js';
+
+export {
+  TEST_CONNECTION_ATTEMPTS,
+  TEST_CONNECTION_TIMEOUT_MS,
+  retryConnectionOpening,
+} from './connection-retry.js';
 
 // Helpers for integration tests (*.int.spec.ts). Every pool created here has
 // the cross-module guard installed (D9), so any test that reaches the
@@ -95,15 +107,13 @@ export async function connect(
   database: TestDatabase = APP_DATABASE,
 ): Promise<pg.Client> {
   const info = databaseInfo();
-  const client = new pg.Client({
+  return connectClient({
     host: info.host,
     port: info.port,
     database,
     user: role,
     password: role === MIGRATOR_ROLE ? info.migratorPassword : info.loginPassword,
   });
-  await client.connect();
-  return client;
 }
 
 /** Writer and reader clients for a login role, with the guard installed. */
@@ -121,9 +131,25 @@ export function createTestClients(
     password: info.loginPassword,
     ssl: false,
     max: 2,
+    connectionTimeoutMillis: TEST_CONNECTION_TIMEOUT_MS,
   };
   const clients = createDatabaseClients({ role, writer: settings });
+  retryConnectionOpening(clients.writerPool);
+  retryConnectionOpening(clients.readerPool);
   installCrossModuleGuard(clients.writerPool, guard);
   installCrossModuleGuard(clients.readerPool, guard);
   return clients;
+}
+
+/**
+ * Makes the app's own pools (AppModule, which a slice test boots from the
+ * validated config) retry a connection that does not open, like the test
+ * pools. Call it after compiling the testing module, before any request.
+ */
+export function retryAppConnectionOpening(moduleRef: { get(token: symbol): unknown }): void {
+  for (const token of [API_DATABASE, API_HQ_DATABASE]) {
+    const clients = moduleRef.get(token) as DatabaseClients;
+    retryConnectionOpening(clients.writerPool);
+    retryConnectionOpening(clients.readerPool);
+  }
 }

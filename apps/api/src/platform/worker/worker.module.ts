@@ -142,6 +142,7 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
           password,
           ssl: workerDatabaseTls(config) ? { rejectUnauthorized: true } : false,
           max: 4,
+          connectionTimeoutMillis: config.DATABASE_CONNECTION_TIMEOUT_MS,
         },
       });
       this.clients.push(clients);

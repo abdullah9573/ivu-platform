@@ -32,7 +32,12 @@ import {
   type FakePerson,
   type SeededOperator,
 } from './platform/db/testing/identity-fixtures.js';
-import { createTestClients, databaseInfo } from './platform/db/testing/test-database.js';
+import {
+  createTestClients,
+  databaseInfo,
+  retryAppConnectionOpening,
+  TEST_CONNECTION_TIMEOUT_MS,
+} from './platform/db/testing/test-database.js';
 import { valkeyApiInfo } from './platform/jobs/testing/valkey-container.js';
 import { LocalKeyStore } from './platform/key-store/testing/local-key-store.js';
 import {
@@ -211,6 +216,7 @@ describe('staff administration and provisioning (Milestone 1 task 3 "Done when")
       DATABASE_SSL: 'off',
       DATABASE_API_PASSWORD: info.loginPassword,
       DATABASE_API_HQ_PASSWORD: info.loginPassword,
+      DATABASE_CONNECTION_TIMEOUT_MS: String(TEST_CONNECTION_TIMEOUT_MS),
       OPENFGA_API_URL: settings.api.apiUrl,
       OPENFGA_STORE_ID: settings.api.storeId,
       OPENFGA_AUTHORIZATION_MODEL_ID: settings.api.authorizationModelId,
@@ -225,6 +231,7 @@ describe('staff administration and provisioning (Milestone 1 task 3 "Done when")
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule.forRoot(config, { keyStore })],
     }).compile();
+    retryAppConnectionOpening(moduleRef);
     app = moduleRef.createNestApplication<NestFastifyApplication>(createFastifyAdapter(), {
       logger: false,
     });

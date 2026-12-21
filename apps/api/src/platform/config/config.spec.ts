@@ -61,6 +61,7 @@ describe('parseConfig', () => {
       DATABASE_PORT: 5432,
       DATABASE_NAME: 'ivu',
       DATABASE_POOL_MAX: 10,
+      DATABASE_CONNECTION_TIMEOUT_MS: 5000,
       OPENFGA_API_URL: 'http://localhost:8090',
       OPENFGA_TIMEOUT_MS: 2000,
       OPENFGA_LIST_OBJECTS_MAX_RESULTS: 500,
@@ -653,8 +654,32 @@ describe('API database settings (D17, D21; task 12)', () => {
       password: 'test-only-not-a-secret',
       ssl: false,
       max: 10,
+      connectionTimeoutMillis: 5000,
     });
   });
+
+  it('reads a longer connection timeout for busy test machines', () => {
+    const settings = apiDatabaseSettings(
+      parseConfig({
+        ...validEnv,
+        DATABASE_API_PASSWORD: 'test-only-not-a-secret',
+        DATABASE_CONNECTION_TIMEOUT_MS: '30000',
+      }),
+    );
+
+    expect(settings.connectionTimeoutMillis).toBe(30_000);
+  });
+
+  it.each(['0', '999', '60001', '1500.5', 'soon'])(
+    'stops startup when DATABASE_CONNECTION_TIMEOUT_MS is %j',
+    (value) => {
+      const error = captureError(() =>
+        parseConfig({ ...validEnv, DATABASE_CONNECTION_TIMEOUT_MS: value }),
+      );
+
+      expect(error.variables).toEqual(['DATABASE_CONNECTION_TIMEOUT_MS']);
+    },
+  );
 
   it('uses verified TLS in production by default and refuses TLS off there', () => {
     const production = { NODE_ENV: 'production', ...HTTPS_AUTH, DATABASE_API_PASSWORD: 'x' };
