@@ -26,7 +26,12 @@ import {
   insufficientAuthentication,
 } from './authentication-level.js';
 import { IDENTITY_STORE, type IdentityStore } from './identity-store.js';
-import type { PersonPrincipal, Registrant, ServicePrincipal } from './principal.js';
+import type {
+  AuthenticationLevel,
+  PersonPrincipal,
+  Registrant,
+  ServicePrincipal,
+} from './principal.js';
 
 export const ACCESS_TOKEN_VERIFIER = Symbol('ACCESS_TOKEN_VERIFIER');
 export const AUTH_POLICY = Symbol('AUTH_POLICY');
@@ -89,7 +94,8 @@ export class AuthGuard implements CanActivate {
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const targets = [context.getHandler(), context.getClass()];
     const audience = this.reflector.getAllAndOverride(RouteAudienceMetadata, targets) ?? 'person';
-    const stepUp = this.reflector.getAllAndOverride(StepUpMetadata, targets) === true;
+    const stepUpRule = this.reflector.getAllAndOverride(StepUpMetadata, targets);
+    const stepUp = stepUpRule === true || stepUpRule === 'phishing_resistant';
     const http = context.switchToHttp();
 
     // Step-up is a person's fresh sign-in. On a public or service route it
@@ -134,7 +140,7 @@ export class AuthGuard implements CanActivate {
     const principal =
       token.kind === 'service'
         ? await this.loadService(reply, token)
-        : await this.loadPerson(reply, token, stepUp);
+        : await this.loadPerson(reply, token, stepUp, stepUpRule === 'phishing_resistant');
     request.principal = principal;
     return true;
   }
@@ -217,6 +223,7 @@ export class AuthGuard implements CanActivate {
     reply: HttpReply,
     token: VerifiedAccessToken,
     stepUp: boolean,
+    phishingResistantStepUp = false,
   ): Promise<PersonPrincipal> {
     const ref = { issuer: token.issuer, subject: token.subject };
     // Read on every request, never from a cache (03-data-model 4.2, IDN-4).
@@ -236,9 +243,14 @@ export class AuthGuard implements CanActivate {
     }
 
     const level = authenticationLevelOf(token.acr, token.amr);
+    // A phishing-resistant step-up asks for a security key or passkey even
+    // when the person's grants need less (Milestone 1 task 4).
+    const required: AuthenticationLevel = phishingResistantStepUp
+      ? 'phishing_resistant'
+      : account.requiredAuthenticationLevel;
     const problem = insufficientAuthentication({
       level,
-      required: account.requiredAuthenticationLevel,
+      required,
       authenticatedAt: token.authenticatedAt,
       stepUp,
       stepUpMaxAgeSeconds: this.policy.stepUpMaxAgeSeconds,

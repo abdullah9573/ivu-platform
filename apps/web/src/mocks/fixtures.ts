@@ -81,7 +81,7 @@ export const courses: Course[] = [
     id: 'cs201',
     code: 'CS201',
     title: 'Data Structures',
-    professor: 'AI Prof. Ada',
+    professor: 'AI Prof. Aria',
     progress: 64,
     credits: 3,
     nextClass: '2026-12-18T10:00:00Z',
@@ -90,7 +90,7 @@ export const courses: Course[] = [
     id: 'cs210',
     code: 'CS210',
     title: 'Databases',
-    professor: 'AI Prof. Codd',
+    professor: 'AI Prof. Nova',
     progress: 38,
     credits: 3,
     nextClass: '2026-12-22T09:00:00Z',
@@ -170,7 +170,7 @@ export const invoices: Invoice[] = [
 /** Invented next step for the preview. */
 export const upNext: UpNext = {
   title: 'Data Structures class starts in 25 minutes',
-  meta: 'Fri 18 Dec, 10:00 (your time) · AI Prof. Ada',
+  meta: 'Fri 18 Dec, 10:00 (your time) · AI Prof. Aria',
   actionLabel: 'Join class',
   href: '/live/cs201',
 };
@@ -384,7 +384,7 @@ export const liveClass: LiveClass = {
   id: 'live-cs201',
   courseId: 'cs201',
   title: 'Data Structures',
-  professor: 'AI Prof. Ada',
+  professor: 'AI Prof. Aria',
   topic: 'Hash tables and collisions',
   board: [
     { kind: 'input', label: 'Key', sub: "'example'" },
@@ -785,7 +785,7 @@ export const notifications: AppNotification[] = [
   {
     id: 'n1',
     title: 'Class starts in 25 minutes',
-    text: 'Data Structures with AI Prof. Ada.',
+    text: 'Data Structures with AI Prof. Aria.',
     at: '2026-12-18T09:35:00Z',
     unread: true,
     href: '/live/cs201',

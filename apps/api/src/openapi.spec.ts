@@ -45,6 +45,12 @@ describe('OpenAPI document (task 14)', () => {
       // Self-service identity routes (Milestone 1 task 2).
       '/v1/invitations/accept',
       '/v1/me',
+      // Two-person removal of HQ privileged holders (Milestone 1 task 4).
+      '/v1/privileged-removals',
+      '/v1/privileged-removals/{requestId}',
+      '/v1/privileged-removals/{requestId}/approve',
+      '/v1/privileged-removals/{requestId}/confirm-suspension',
+      '/v1/privileged-removals/{requestId}/reject',
       '/v1/registrations',
       '/v1/tenants',
       '/v1/tenants/{id}',

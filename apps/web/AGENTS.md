@@ -2,6 +2,8 @@
 
 The Next.js web app. Rules: the root `AGENTS.md` and `CONTRIBUTING.md` section 4.
 
+Screen layouts: `Design/IVU portal UI design/README.md` (page images, and the route each one maps to) is the source of truth for layout; `Design/IVU design system/` is the source of truth for tokens and components.
+
 ## Commands
 
 Run from the repository root.

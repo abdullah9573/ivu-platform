@@ -59,6 +59,7 @@ export const SCRATCH_DATABASES = [
   'scratch_staff_provisioning',
   'scratch_staff_admin',
   'scratch_self_service',
+  'scratch_privileged_removal',
   'scratch_files',
   'scratch_ledger',
   'scratch_finance_api',

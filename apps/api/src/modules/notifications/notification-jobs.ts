@@ -18,6 +18,7 @@ import type { NotificationTrigger } from './deliveries/domain/notification-trigg
 import { purgeExpiredDeliveryKeys } from './deliveries/infrastructure/delivery-key-retention.js';
 import type { EmailSender } from './email/domain/email-sender.js';
 import type { EmailTemplateContent } from './templates/domain/email-templates.js';
+import { PRIVILEGED_REMOVAL_REQUESTED_TRIGGER } from './triggers/application/privileged-removal-requested.js';
 import { ROLE_GRANTED_TRIGGER } from './triggers/application/role-granted.js';
 
 // The notifications module's jobs in the worker (Milestone 1 task 7;
@@ -44,7 +45,12 @@ export const NOTIFICATION_JOB_ATTEMPTS = 10;
  * in prepareSend() so it exists only in the email, in its own pull request
  * before task 41 (decision log 2026-12-20, review DN3).
  */
-export const NOTIFICATION_TRIGGERS: readonly NotificationTrigger[] = [ROLE_GRANTED_TRIGGER];
+export const NOTIFICATION_TRIGGERS: readonly NotificationTrigger[] = [
+  ROLE_GRANTED_TRIGGER,
+  // Milestone 1 task 4: every security auditor hears of each requested
+  // removal of an HQ privileged holder.
+  PRIVILEGED_REMOVAL_REQUESTED_TRIGGER,
+];
 
 /** What the notification jobs need from the app shell. */
 export interface NotificationJobOptions {

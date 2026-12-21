@@ -311,7 +311,17 @@ export class EmailDeliveryJob {
       throw new ComposeError('notifications.template_mismatch');
     }
     const extra = trigger.prepareSend
-      ? await trigger.prepareSend({ db: this.deps.db, deliveryId: delivery.id }, source)
+      ? await trigger.prepareSend(
+          {
+            db: this.deps.db,
+            deliveryId: delivery.id,
+            // The key store only for a trigger that declares the need (N4).
+            ...(trigger.decryptsRecipientAddress === true
+              ? { decrypt: { keyStore: this.deps.keyStore, principal: EMAIL_JOB_PRINCIPAL } }
+              : {}),
+          },
+          source,
+        )
       : {};
     let address: string | undefined;
     if (source.recipient.kind === 'person') {

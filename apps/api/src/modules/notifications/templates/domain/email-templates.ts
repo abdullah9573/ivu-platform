@@ -55,4 +55,27 @@ export const EMAIL_TEMPLATES: Readonly<Record<string, EmailTemplateContent>> = {
       'This message was sent by IVU. Replies to this address are not read.\n',
     variables: ['roleName'],
   },
+  // An HQ privileged holder's removal was asked for: every security auditor
+  // is told (Milestone 1 task 4; migration 20261221040100, template id
+  // 81c4cf3d-...). IDs only: never who is removed or who asked.
+  [templateKey('identity.privileged_removal_requested', 1, 'en')]: {
+    code: 'identity.privileged_removal_requested',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'IVU security notice: removal of an HQ privileged role requested',
+    text:
+      'Hello,\n\n' +
+      'You receive this because you hold the security auditor role at IVU HQ.\n\n' +
+      'An HQ staff administrator asked to remove the privileged roles of an HQ staff member ' +
+      '(request {{requestId}}). The person was signed out at once. The removal needs the ' +
+      'approval of a privacy officer or a security auditor within 24 hours, or it expires.\n\n' +
+      'Removal requests naming this person in the last 7 days, this one included: ' +
+      '{{recentRequests}}. More than 1 may mean someone is trying to lock people out.\n\n' +
+      'Suspected takeover of a privacy officer or security auditor: {{namesApprover}}. If yes, ' +
+      "the person's roles are suspended only after a second approver confirms it.\n\n" +
+      'Review the request in the IVU staff portal. If you did not expect it, contact the ' +
+      'other security auditors at once.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['requestId', 'recentRequests', 'namesApprover'],
+  },
 };

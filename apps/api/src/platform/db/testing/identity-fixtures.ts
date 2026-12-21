@@ -112,7 +112,12 @@ export async function createFakeStaffPerson(
 /** Runs `work` as a NOLOGIN owner role on a migration-owner connection, in one transaction. */
 export async function asOwnerRole<T>(
   database: TestDatabase,
-  ownerRole: 'fn_core_tenancy' | 'fn_core_grants' | 'fn_core_identity' | 'fn_core_memberships',
+  ownerRole:
+    | 'fn_core_tenancy'
+    | 'fn_core_grants'
+    | 'fn_core_identity'
+    | 'fn_core_memberships'
+    | 'fn_core_person_links',
   work: (client: pg.Client) => Promise<T>,
 ): Promise<T> {
   const client = await connect(MIGRATOR_ROLE, database);

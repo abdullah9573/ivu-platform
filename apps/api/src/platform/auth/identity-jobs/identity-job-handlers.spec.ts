@@ -89,6 +89,7 @@ describe('identity job handlers (task 14, R2-S3, R2-N3)', () => {
         IDENTITY_JOBS.staffProvisioning,
       ],
       [['core.account.tokens_revoked'], IDENTITY_JOBS.signOut],
+      [['core.privileged_removal.expired_unanswered'], IDENTITY_JOBS.privilegedRemovalUnanswered],
     ]);
     expect(subscriptions.every((subscription) => subscription.queue === queue)).toBe(true);
     expect(new Set(subscriptions.map((subscription) => subscription.consumer))).toEqual(
@@ -165,6 +166,22 @@ describe('identity job handlers (task 14, R2-S3, R2-N3)', () => {
 
     expect(given.alerts).toEqual([
       expect.objectContaining({ code: 'identity-sign-out-skipped', subject: GRANT }),
+    ]);
+  });
+
+  it('alerts an unanswered suspected takeover that a new request expired (Milestone 1 task 4)', async () => {
+    const given = runners();
+    const job = handler(IDENTITY_JOBS.privilegedRemovalUnanswered, given);
+
+    await job.afterCommit({ tenantId: TENANT, requestId: GRANT, unanswered: true }, JOB);
+    await job.afterCommit({ tenantId: TENANT, requestId: PERSON, unanswered: false }, JOB);
+
+    expect(given.alerts).toEqual([
+      expect.objectContaining({
+        source: 'identity',
+        code: 'identity-privileged-removal-unanswered',
+        subject: GRANT,
+      }),
     ]);
   });
 

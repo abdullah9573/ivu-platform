@@ -123,6 +123,25 @@ export const OUTBOX_EVENT_SCHEMAS: Readonly<Record<string, OutboxEventSchema>> =
     aggregateType: 'core.offboarding_request',
     fields: { request_id: 'uuid', person_id: 'uuid', reason_code: 'code' },
   },
+  // A security auditor is to be told about a requested removal of an HQ
+  // privileged holder (Milestone 1 task 4): one event per alert row, written
+  // by core.request_privileged_removal() (migration 20261221040000); the
+  // email job re-reads the alert row, never the payload alone.
+  'core.privileged_removal.alert@1': {
+    eventType: 'core.privileged_removal.alert',
+    schemaVersion: 1,
+    aggregateType: 'core.privileged_removal_alert',
+    fields: { alert_id: 'uuid', request_id: 'uuid' },
+  },
+  // A request expired a suspected-takeover removal nobody decided (Milestone
+  // 1 task 4, review round 3): the worker raises the alert
+  // `identity-privileged-removal-unanswered`, as the expiry sweep does.
+  'core.privileged_removal.expired_unanswered@1': {
+    eventType: 'core.privileged_removal.expired_unanswered',
+    schemaVersion: 1,
+    aggregateType: 'core.privileged_removal_request',
+    fields: { request_id: 'uuid' },
+  },
   // The uploader said a file's upload is done (Milestone 1 task 6): written
   // by the complete route in the same transaction; the worker's verification
   // job re-reads the file row and checks the object itself.

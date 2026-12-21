@@ -92,6 +92,19 @@ export {
   type SignOut,
 } from './identity/staff.js';
 export {
+  ListPrivilegedRemovalsQuerySchema,
+  PrivilegedRemovalPageSchema,
+  PrivilegedRemovalParamsSchema,
+  PrivilegedRemovalSchema,
+  PrivilegedRemovalStatusSchema,
+  RequestPrivilegedRemovalRequestSchema,
+  type ListPrivilegedRemovalsQuery,
+  type PrivilegedRemoval,
+  type PrivilegedRemovalPage,
+  type PrivilegedRemovalStatus,
+  type RequestPrivilegedRemovalRequest,
+} from './identity/privileged-removal.js';
+export {
   CreateFileUploadRequestSchema,
   FileContentTypeSchema,
   FileDownloadSchema,

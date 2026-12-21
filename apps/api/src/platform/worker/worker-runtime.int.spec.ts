@@ -102,6 +102,7 @@ describe('worker schedules and alerts (task 10; PG-7, PG-11, SEC-07)', () => {
       'outbox-relay',
       'partition-grant-check',
       'partitions-ahead-check',
+      'privileged-removal-expiry',
       'session-denylist-purge',
     ]);
   });

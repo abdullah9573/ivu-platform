@@ -1,7 +1,9 @@
 import type {
   ContextDatabase,
   ContextTransaction,
+  DecryptPrincipal,
   OutboxEnvelope,
+  PersonalDataKeyStore,
   TenantSourceRow,
 } from '../../../../platform/index.js';
 
@@ -44,6 +46,22 @@ export interface SendTimeData {
   readonly variables?: Readonly<Record<string, string>>;
 }
 
+/** What prepareSend() gets for one send attempt. */
+export interface SendTimeContext {
+  /** The app_worker writer, for the source module's own transactions. */
+  readonly db: ContextDatabase;
+  readonly deliveryId: string;
+  /**
+   * The job's key store and its metered principal, given only to a trigger
+   * that declares `decryptsRecipientAddress` (Milestone 1 task 4: HQ holders
+   * without a staff link; PR #41 review N4). The address is never stored.
+   */
+  readonly decrypt?: {
+    readonly keyStore: PersonalDataKeyStore;
+    readonly principal: DecryptPrincipal;
+  };
+}
+
 /** Turns one outbox event type into email deliveries. */
 export interface NotificationTrigger<Source extends NotificationSource = NotificationSource> {
   /** The tenant job name, a short lower-case code. */
@@ -64,8 +82,10 @@ export interface NotificationTrigger<Source extends NotificationSource = Notific
    * an invitation's one-time token so it exists only in the email. The
    * result is put into the message and dropped.
    */
-  prepareSend?(
-    context: { readonly db: ContextDatabase; readonly deliveryId: string },
-    source: Source,
-  ): Promise<SendTimeData>;
+  prepareSend?(context: SendTimeContext, source: Source): Promise<SendTimeData>;
+  /**
+   * True for a trigger whose prepareSend() reads and decrypts its
+   * recipient's address itself; only such a trigger gets the key store.
+   */
+  readonly decryptsRecipientAddress?: true;
 }

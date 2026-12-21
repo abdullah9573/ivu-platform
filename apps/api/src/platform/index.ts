@@ -74,6 +74,7 @@ export {
   RequireStepUp,
   ServiceRoute,
 } from './auth/auth.decorators.js';
+export type { StepUpOptions } from './auth/auth.decorators.js';
 export { FailClosedIdentityStore, IDENTITY_STORE } from './auth/identity-store.js';
 export { DatabaseIdentityStore, IdentityStoreError } from './auth/database-identity-store.js';
 export {
@@ -137,6 +138,10 @@ export {
   purgeExpiredSessionRevocations,
   SESSION_DENYLIST_PURGE_BATCH,
 } from './auth/session-retention.js';
+export {
+  expirePrivilegedRemovals,
+  PRIVILEGED_REMOVAL_EXPIRY_BATCH,
+} from './auth/privileged-removal-expiry.js';
 export * from './authz/index.js';
 export * from './cache/index.js';
 export * from './key-store/index.js';

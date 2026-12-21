@@ -39,6 +39,14 @@
       "approver": "owner",
       "pullRequest": 42,
       "dataSha256": "0a24f11c975bb92ba9af7aee19a738b84e02d7c7529c0b358827a13de14b654a"
+    },
+    {
+      "id": "m1-4-privileged-removal",
+      "summary": "Milestone 1 task 4: core.privileged_removal.approve (sensitive) for privacy_officer and security_auditor (owner decision 2026-12-19: they approve the removal of HQ privileged holders), and core.privileged_removal.read for them and hq_staff_admin (requesters read their own requests). Approved by the owner on 2026-12-21 (Decision 12; SRS SEC-02, TEN-05).",
+      "preparedBy": "lead_agent",
+      "approver": "owner",
+      "pullRequest": 41,
+      "dataSha256": "8303cadce57152afa1c3140d3742c807871005b2cdea7247ac85f5f80002d9ad"
     }
   ],
   "permissions": [
@@ -275,6 +283,16 @@
     {
       "code": "finance.ledger.read",
       "description": "Read a book's ledger accounts, balances, journal entries and accounting periods (task 17).",
+      "isSensitive": false
+    },
+    {
+      "code": "core.privileged_removal.approve",
+      "description": "Approve or refuse the two-person removal of an HQ privileged holder (Milestone 1 task 4).",
+      "isSensitive": true
+    },
+    {
+      "code": "core.privileged_removal.read",
+      "description": "Read removal requests of HQ privileged holders: approvers all, requesters their own (Milestone 1 task 4).",
       "isSensitive": false
     }
   ],
@@ -571,7 +589,12 @@
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
-      "permissions": ["privacy.dsr.manage", "privacy.legal_hold.manage"],
+      "permissions": [
+        "privacy.dsr.manage",
+        "privacy.legal_hold.manage",
+        "core.privileged_removal.approve",
+        "core.privileged_removal.read"
+      ],
       "grants": [],
       "removes": []
     },
@@ -590,7 +613,12 @@
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
-      "permissions": ["audit.event.read", "core.access_review.read"],
+      "permissions": [
+        "audit.event.read",
+        "core.access_review.read",
+        "core.privileged_removal.approve",
+        "core.privileged_removal.read"
+      ],
       "grants": [],
       "removes": []
     },
@@ -633,7 +661,8 @@
         "core.person.offboard",
         "core.session.revoke",
         "core.tenant.read",
-        "core.role_grant.manage"
+        "core.role_grant.manage",
+        "core.privileged_removal.read"
       ],
       "grants": [
         "franchise_admin",

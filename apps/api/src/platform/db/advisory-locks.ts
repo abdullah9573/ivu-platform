@@ -48,10 +48,19 @@ export const ADVISORY_LOCK_KEYS = {
    */
   refdataSync: 8,
   /**
+   * Requests and decisions of the two-person removal of HQ privileged
+   * holders (Milestone 1 task 4, PR #41 review N1, N2): transaction-level,
+   * one at a time, so crossed requests and the per-requester limits cannot
+   * race. Taken inside core.request_privileged_removal(),
+   * core.approve_privileged_removal() and core.reject_privileged_removal().
+   */
+  privilegedRemoval: 12,
+  /**
    * finance.lock_book_periods(): a keyed lock class, not a single lock. The
    * period opens and status changes of one book run one at a time, so an
    * open never slips a period in front of a concurrent close (Milestone 1
-   * task 17 review B1). Keys 9 to 15 are left for other Milestone 1 tasks.
+   * task 17 review B1). Keys 9 to 11 and 13 to 15 are left for other
+   * Milestone 1 tasks.
    */
   ledgerBookPeriods: 16,
 } as const;

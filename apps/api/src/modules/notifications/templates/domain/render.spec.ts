@@ -19,6 +19,13 @@ const MIGRATION = fileURLToPath(
   ),
 );
 
+const REMOVAL_TEMPLATE_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261221040100_privileged_removal_template.pre.sql',
+    import.meta.url,
+  ),
+);
+
 const FIXTURE: EmailTemplateContent = {
   code: 'fixture.notice',
   versionNo: 1,
@@ -48,6 +55,16 @@ describe('email templates (data model 2.15, M1-7)', () => {
     const template = EMAIL_TEMPLATES[templateKey('identity.role_granted', 1, 'en')]!;
 
     expect(sql).toContain(`'\\x${templateContentHash(template).toString('hex')}'::bytea`);
+  });
+
+  it('pins the privileged-removal alert text by the hash its migration stores (M1-4)', async () => {
+    const sql = await readFile(REMOVAL_TEMPLATE_MIGRATION, 'utf8');
+    const template =
+      EMAIL_TEMPLATES[templateKey('identity.privileged_removal_requested', 1, 'en')]!;
+
+    expect(sql).toContain(`'\\x${templateContentHash(template).toString('hex')}'::bytea`);
+    // IDs only: the notice never names who is removed or who asked.
+    expect(template.variables).toEqual(['requestId', 'recentRequests', 'namesApprover']);
   });
 
   it('changes the hash when the text changes, so a new text needs a new version', () => {

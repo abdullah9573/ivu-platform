@@ -356,6 +356,47 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
       ]),
     },
   },
+  // Two-person removal of HQ privileged holders (Milestone 1 task 4):
+  // requests and their security-auditor alerts, written and read only
+  // through fn_core_identity functions; the grant and membership helpers
+  // read the request to check that their transaction approved it.
+  {
+    table: 'core.privileged_removal_requests',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: {
+      [IDENTITY_OWNER]: columns('UPDATE', [
+        'status',
+        'decided_by',
+        'decided_at',
+        'decision_reason',
+        'decided_xid',
+        'suspension_confirmed_by',
+        'suspension_confirmed_at',
+      ]),
+      [GRANTS_OWNER]: columns('SELECT', [
+        'id',
+        'person_id',
+        'reason_code',
+        'status',
+        'decided_xid',
+      ]),
+      [MEMBERSHIPS_OWNER]: columns('SELECT', [
+        'id',
+        'person_id',
+        'reason_code',
+        'status',
+        'decided_xid',
+      ]),
+    },
+  },
+  {
+    table: 'core.privileged_removal_alerts',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
+  },
   {
     table: 'core.service_principals',
     kind: 'G',
@@ -424,6 +465,8 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
       ...REFERENCE_READERS,
       app_refdata_sync: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
       [GRANTS_OWNER]: ['SELECT'],
+      // The approver's conflict check of a privileged removal (Milestone 1 task 4).
+      [IDENTITY_OWNER]: ['SELECT'],
     },
   },
   // Staff memberships, invitations and grants (kind T): written only by
@@ -1180,6 +1223,31 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.request_staff_setup_link(uuid, uuid)': ['app_api', 'app_api_hq'],
   // A trigger function: the token cut-off never moves backwards (task 3 review R2-N1).
   'core.keep_token_cutoff()': [],
+  // Two-person removal of HQ privileged holders (Milestone 1 task 4,
+  // migration 20261221040000): the requests and decisions on app_api; the
+  // checks and the grant and membership helpers only inside the
+  // fn_core_identity functions; the alert email's reads for the worker.
+  'core.privileged_grants_suspended(uuid)': [
+    MEMBERSHIPS_OWNER,
+    GRANTS_OWNER,
+    IDENTITY_OWNER,
+    'app_api',
+  ],
+  'core.holds_hq_privileged_role(uuid)': ['fn_core_identity'],
+  'core.privileged_removal_refusal(uuid, uuid)': ['fn_core_identity'],
+  'core.privileged_removal_memberships(uuid, boolean)': ['fn_core_identity'],
+  'core.privileged_removal_grants(uuid)': ['fn_core_identity'],
+  'core.request_privileged_removal(uuid, text)': ['app_api'],
+  'core.approve_privileged_removal(uuid)': ['app_api'],
+  'core.reject_privileged_removal(uuid)': ['app_api'],
+  'core.privileged_removal_requests_view(uuid, uuid, integer)': ['app_api'],
+  'core.privileged_removal_alert(uuid)': ['app_worker'],
+  'core.privileged_removal_alert_address(uuid)': ['app_worker'],
+  'core.confirm_privileged_removal_suspension(uuid)': ['app_api'],
+  'core.expire_privileged_removals(integer)': ['app_worker'],
+  'core.is_eligible_removal_approver(uuid)': ['fn_core_identity'],
+  'core.removal_approver_conflicted(uuid)': ['fn_core_identity'],
+  'core.privileged_removal_unanswered(uuid)': ['app_worker'],
   // A trigger function: the file status steps (Milestone 1 task 6).
   'core.check_file_change()': [],
   // The ledger core (Milestone 1 task 17). Trigger functions run without an

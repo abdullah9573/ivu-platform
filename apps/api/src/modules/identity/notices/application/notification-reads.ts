@@ -79,3 +79,76 @@ export async function readPersonEmail(
   const plain = await keyStore.decrypt(principal, storedCiphertext(row.dek_id, row.email_enc));
   return plain.toString('utf8');
 }
+
+/** A security auditor's alert about a requested removal of an HQ privileged holder. */
+export interface PrivilegedRemovalAlertNotice {
+  readonly alertId: string;
+  readonly requestId: string;
+  readonly recipientPersonId: string;
+  /** True while the recipient still holds security_auditor on HQ. */
+  readonly recipientCurrent: boolean;
+  /** Removal requests naming the same person in the 7 days up to this one, this one included. */
+  readonly recentRequests: number;
+  /** A suspected takeover of an approver (privacy officer or security auditor). */
+  readonly namesApprover: boolean;
+}
+
+/**
+ * Reads a removal alert (Milestone 1 task 4) through its definer function;
+ * undefined for an unknown alert. Alerts are HQ-operational (kind G) and
+ * their events are on the HQ tenant.
+ */
+export async function readPrivilegedRemovalAlert(
+  tx: ContextTransaction,
+  alertId: string,
+): Promise<PrivilegedRemovalAlertNotice | undefined> {
+  const result = await tx.execute<{
+    request_id_out: string;
+    recipient_person_id_out: string;
+    recipient_current_out: boolean;
+    recent_requests_out: number;
+    names_approver_out: boolean;
+  }>(
+    sql`SELECT request_id_out::text, recipient_person_id_out::text, recipient_current_out,
+               recent_requests_out, names_approver_out
+          FROM core.privileged_removal_alert(${alertId}::uuid)`,
+  );
+  const row = result.rows[0];
+  return row === undefined
+    ? undefined
+    : {
+        alertId,
+        requestId: row.request_id_out,
+        recipientPersonId: row.recipient_person_id_out,
+        recipientCurrent: row.recipient_current_out,
+        recentRequests: row.recent_requests_out,
+        namesApprover: row.names_approver_out,
+      };
+}
+
+/**
+ * The email address of a removal alert's recipient, decrypted through the
+ * key store (metered per principal), only while they still hold
+ * security_auditor on HQ; undefined otherwise. HQ holders set up by the
+ * bootstrap runbook have no staff link, so the link-scoped readPersonEmail()
+ * would not find them; the definer function reads the one recipient of the
+ * one alert (Milestone 1 task 4).
+ */
+export async function readPrivilegedRemovalAlertAddress(
+  tx: ContextTransaction,
+  keyStore: PersonalDataKeyStore,
+  principal: DecryptPrincipal,
+  alertId: string,
+): Promise<string | undefined> {
+  const result = await tx.execute<{ dek_id_out: string; email_enc_out: Buffer | null }>(
+    sql`SELECT dek_id_out::text, email_enc_out
+          FROM core.privileged_removal_alert_address(${alertId}::uuid)`,
+  );
+  const row = result.rows[0];
+  if (row?.email_enc_out === null || row?.email_enc_out === undefined) return undefined;
+  const plain = await keyStore.decrypt(
+    principal,
+    storedCiphertext(row.dek_id_out, row.email_enc_out),
+  );
+  return plain.toString('utf8');
+}

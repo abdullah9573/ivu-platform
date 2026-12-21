@@ -74,6 +74,14 @@ export const PERMISSION_REGISTRY = {
   // scope on the HQ pool (task 8), so creating a tenant is D3 rule 1.
   'core.tenant.create': { self: false, requiresGlobalScope: true },
   'core.tenant.read': role,
+  // Approving or refusing the removal of an HQ privileged holder (Milestone 1
+  // task 4, db/migrations/core/20261221040000_privileged_removal.pre.sql):
+  // privacy_officer and security_auditor (owner decision 2026-12-19). Both
+  // codes are role-catalog data in apps/api/refdata/role-catalog.json.
+  'core.privileged_removal.approve': role,
+  // Reading those requests: approvers see all, HQ staff administrators only
+  // the ones they filed (the database filters).
+  'core.privileged_removal.read': role,
   // File uploads and downloads (Milestone 1 task 6; apps/api/refdata/
   // role-catalog.json, approval m1-6-file-permissions, approved by the owner
   // on 2026-12-21): checked on the path's tenant; the file must belong to that
