@@ -1,5 +1,37 @@
 // Public entry point of the tenancy module (Milestone 0 task 14): the tenant
-// API (POST /v1/tenants, GET /v1/tenants/{id}, GET /v1/tenants). Other code
-// imports it only through this file (ADR-009).
+// API (POST /v1/tenants, GET /v1/tenants/{id}, GET /v1/tenants), and the
+// franchise lifecycle rules (Milestone 1 task 15) that the lifecycle
+// endpoints (task 21), admissions and SIS call. Other code imports it only
+// through this file (ADR-009).
 export { TenancyModule } from './tenancy.module.js';
 export type { TenancyModuleOptions } from './tenancy.module.js';
+export {
+  LIFECYCLE_TENANT_TYPES,
+  TENANT_STATUSES,
+  TENANT_STATUS_TRANSITIONS,
+  lifecycleRefusal,
+  transitionRule,
+} from './lifecycle/domain/tenant-lifecycle.js';
+export type {
+  LifecycleActivity,
+  LifecycleRefusalCode,
+  TenantStatusRule,
+} from './lifecycle/domain/tenant-lifecycle.js';
+export {
+  TenantLifecycleRefusedError,
+  approveTenantStatusChange,
+  assertTenantMayEnrol,
+  assertTenantMayRecruit,
+  lifecycleProblem,
+  readTenantStatusChange,
+  rejectTenantStatusChange,
+  requestTenantStatusChange,
+  reviewTenantSuspension,
+  tenantLifecycleDecision,
+} from './lifecycle/application/tenant-lifecycle.js';
+export type {
+  LifecycleCaller,
+  LifecycleDecision,
+  LifecycleOutcome,
+  LifecycleWrite,
+} from './lifecycle/application/tenant-lifecycle.js';

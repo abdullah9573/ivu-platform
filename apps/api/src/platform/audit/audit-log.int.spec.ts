@@ -531,7 +531,9 @@ describe('audit events: owner, forged columns, scope and personal data (scratch 
     const shared = await connect('app_migrator');
     try {
       const { rows } = await shared.query<{ action: string; schema_version: string }>(
-        'SELECT action, schema_version::text FROM audit.detail_schemas ORDER BY 1, 2',
+        // Byte order, like the JavaScript sort below: the database collation
+        // would sort `status_changed` before `status_change_rejected` (task 15).
+        'SELECT action, schema_version::text FROM audit.detail_schemas ORDER BY action COLLATE "C", schema_version',
       );
       expect(rows.map((row) => `${row.action}@${row.schema_version}`)).toEqual(
         AUDIT_DETAIL_SCHEMAS.map((schema) => `${schema.action}@${schema.schemaVersion}`).sort(),

@@ -147,6 +147,12 @@ export async function createNetworkTenant(
   type: 'master_franchise' | 'franchise' | 'centre',
   parentId: string,
   name: string,
+  /**
+   * The inserted status. A franchise or master franchise is born `approved`
+   * (Milestone 1 task 15, core.tenant_birth_status_guard()); the lifecycle
+   * functions move it on.
+   */
+  status: string = type === 'centre' ? 'active' : 'approved',
 ): Promise<string> {
   const id = randomUUID();
   const sourceType = type === 'centre' ? 'centre_request' : 'franchise_application';
@@ -154,8 +160,8 @@ export async function createNetworkTenant(
     await client.query(
       `INSERT INTO core.tenants (id, type, name, country_code, home_cell, timezone, status,
                                  source_type, source_id)
-       VALUES ($1, $2, $3, 'XA', 'cell-1', 'UTC', 'active', $4, $5)`,
-      [id, type, name, sourceType, randomUUID()],
+       VALUES ($1, $2, $3, 'XA', 'cell-1', 'UTC', $6, $4, $5)`,
+      [id, type, name, sourceType, randomUUID(), status],
     );
     await client.query(
       `INSERT INTO core.tenant_parents (tenant_id, valid_from, parent_id) VALUES ($1, now(), $2)`,

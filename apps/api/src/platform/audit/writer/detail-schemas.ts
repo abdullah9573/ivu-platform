@@ -33,6 +33,40 @@ export interface AuditDetailSchema {
   readonly jsonSchema: DetailJsonSchema;
 }
 
+/** Every tenant status, in the order the lifecycle migration lists them (data model 2.2). */
+const TENANT_STATUS_CODES = [
+  'prospect',
+  'applicant',
+  'due_diligence',
+  'approved',
+  'contracted',
+  'onboarding',
+  'active',
+  'suspended',
+  'expired',
+  'terminated',
+  'exited',
+] as const;
+
+/** The details of a franchise lifecycle change: its id and the two statuses (task 15). */
+function statusChangeSchema(action: string): AuditDetailSchema {
+  return {
+    action,
+    schemaVersion: 1,
+    allowedKeys: ['change_id', 'from_status', 'to_status'],
+    jsonSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['change_id', 'from_status', 'to_status'],
+      properties: {
+        change_id: { type: 'string', format: 'uuid' },
+        from_status: { enum: TENANT_STATUS_CODES },
+        to_status: { enum: TENANT_STATUS_CODES },
+      },
+    },
+  };
+}
+
 /**
  * Registered detail schemas, one per (action, schemaVersion). Add an entry
  * only together with the reviewed migration that inserts the same row into
@@ -102,6 +136,34 @@ export const AUDIT_DETAIL_SCHEMAS: readonly AuditDetailSchema[] = [
       required: ['permission'],
       properties: {
         permission: { type: 'string', format: 'code' },
+      },
+    },
+  },
+  // db/migrations/core/20261221150000_tenant_lifecycle.pre.sql (Milestone 1 task 15)
+  statusChangeSchema('core.tenant.status_changed'),
+  statusChangeSchema('core.tenant.status_change_requested'),
+  {
+    action: 'core.tenant.status_change_rejected',
+    schemaVersion: 1,
+    allowedKeys: ['change_id'],
+    jsonSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['change_id'],
+      properties: { change_id: { type: 'string', format: 'uuid' } },
+    },
+  },
+  {
+    action: 'core.tenant.suspension_reviewed',
+    schemaVersion: 1,
+    allowedKeys: ['change_id', 'outcome'],
+    jsonSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['change_id', 'outcome'],
+      properties: {
+        change_id: { type: 'string', format: 'uuid' },
+        outcome: { enum: ['upheld', 'overturned'] },
       },
     },
   },

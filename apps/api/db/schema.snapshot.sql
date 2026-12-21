@@ -999,6 +999,90 @@ ALTER FUNCTION core.apply_person_link(p_tenant_id uuid, p_person_id uuid, p_reas
 COMMENT ON FUNCTION core.apply_person_link(p_tenant_id uuid, p_person_id uuid, p_reason text, p_source_ref_id uuid, p_source_event_id uuid, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone) IS 'The only writer of core.person_tenant_links (D3, D14): checks the source before writing.';
 
 --
+-- Name: apply_tenant_status_change(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.apply_tenant_status_change(p_tenant_id uuid, p_change_id uuid) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_change core.tenant_status_changes%ROWTYPE;
+  v_me uuid := app.person_id();
+BEGIN
+  SELECT * INTO v_change FROM core.tenant_status_changes c
+   WHERE c.tenant_id = p_tenant_id AND c.id = p_change_id;
+  IF NOT FOUND OR v_change.state <> 'applied'
+     OR v_change.applied_xid <> pg_catalog.pg_current_xact_id() THEN
+    RAISE EXCEPTION 'core.tenant_status_unrecorded: the change is not applied in this transaction'
+      USING ERRCODE = '42501';
+  END IF;
+
+  UPDATE core.tenants t
+     SET status = v_change.to_status, row_version = t.row_version + 1, updated_at = pg_catalog.now()
+   WHERE t.id = p_tenant_id AND t.status = v_change.from_status;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'core.tenant_change_stale: the tenant is no longer in the change''s from status'
+      USING ERRCODE = '55000';
+  END IF;
+
+  UPDATE core.tenant_status_changes c
+     SET state = 'superseded', decided_at = pg_catalog.now(), row_version = c.row_version + 1,
+         updated_at = pg_catalog.now()
+   WHERE c.tenant_id = p_tenant_id AND c.state = 'pending' AND c.id <> p_change_id;
+
+  INSERT INTO core.status_history (tenant_id, entity_type, entity_id, from_status, to_status,
+                                   effective_at, reason_code, actor_type, actor_id)
+  VALUES (p_tenant_id, 'core.tenant', p_tenant_id, v_change.from_status, v_change.to_status,
+          pg_catalog.now(), v_change.reason_code, 'person', v_me);
+
+  -- Canonical details (RFC 8785: sorted keys, no spaces): a UUID and two codes.
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, details)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'admin', 'core.tenant.status_changed',
+          'success', v_change.reason_code, 'person', v_me, 'core.tenant', p_tenant_id,
+          p_tenant_id,
+          pg_catalog.convert_to('{"change_id":"' || p_change_id::text
+                                || '","from_status":"' || v_change.from_status
+                                || '","to_status":"' || v_change.to_status || '"}', 'UTF8'));
+
+  INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
+                           aggregate_type, aggregate_id, payload)
+  VALUES (p_tenant_id, 'person', v_me, 'core.tenant.status_changed', 1, 'core.tenant', p_tenant_id,
+          pg_catalog.jsonb_build_object('tenant_id', p_tenant_id, 'change_id', p_change_id,
+                                        'from_status', v_change.from_status,
+                                        'to_status', v_change.to_status,
+                                        'reason_code', v_change.reason_code));
+  IF v_change.to_status = 'active' AND v_change.from_status = 'onboarding' THEN
+    INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
+                             aggregate_type, aggregate_id, payload)
+    VALUES (p_tenant_id, 'person', v_me, 'core.tenant.activated', 1, 'core.tenant', p_tenant_id,
+            pg_catalog.jsonb_build_object('tenant_id', p_tenant_id, 'change_id', p_change_id));
+  ELSIF v_change.to_status = 'active' THEN
+    INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
+                             aggregate_type, aggregate_id, payload)
+    VALUES (p_tenant_id, 'person', v_me, 'core.tenant.reinstated', 1, 'core.tenant', p_tenant_id,
+            pg_catalog.jsonb_build_object('tenant_id', p_tenant_id, 'change_id', p_change_id));
+  ELSIF v_change.to_status = 'suspended' THEN
+    INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
+                             aggregate_type, aggregate_id, payload)
+    VALUES (p_tenant_id, 'person', v_me, 'core.tenant.suspended', 1, 'core.tenant', p_tenant_id,
+            pg_catalog.jsonb_build_object('tenant_id', p_tenant_id, 'change_id', p_change_id,
+                                          'reason_code', v_change.reason_code));
+  END IF;
+END
+$$;
+
+ALTER FUNCTION core.apply_tenant_status_change(p_tenant_id uuid, p_change_id uuid) OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION apply_tenant_status_change(p_tenant_id uuid, p_change_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.apply_tenant_status_change(p_tenant_id uuid, p_change_id uuid) IS 'Writes status, history, audit and outbox for a change applied in this transaction (owner only).';
+
+--
 -- Name: approve_privileged_removal(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -1176,6 +1260,65 @@ ALTER FUNCTION core.approve_role_grant(p_tenant_id uuid, p_grant_id uuid) OWNER 
 --
 
 COMMENT ON FUNCTION core.approve_role_grant(p_tenant_id uuid, p_grant_id uuid) IS 'Approves a requested grant (D16): grantability, approver rules and separation of duties.';
+
+--
+-- Name: approve_tenant_status_change(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.approve_tenant_status_change(p_change_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_tenant core.tenants%ROWTYPE;
+  v_change core.tenant_status_changes%ROWTYPE;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.permission_denied: a signed-in person is required' USING ERRCODE = '42501';
+  END IF;
+  v_tenant := core.lock_lifecycle_tenant(core.lifecycle_change_tenant(p_change_id));
+  SELECT * INTO v_change FROM core.tenant_status_changes c
+   WHERE c.tenant_id = v_tenant.id AND c.id = p_change_id FOR UPDATE;
+  IF v_change.state <> 'pending' THEN
+    RAISE EXCEPTION 'core.tenant_change_not_pending: the change is not waiting for approval'
+      USING ERRCODE = '55000';
+  END IF;
+  -- The time after the lock wait, not the transaction start (review N1).
+  IF v_change.expires_at <= pg_catalog.clock_timestamp() THEN
+    RAISE EXCEPTION 'core.tenant_change_expired: the request has lapsed' USING ERRCODE = '55000';
+  END IF;
+  IF v_change.requested_by = v_me THEN
+    RAISE EXCEPTION 'core.tenant_change_same_person: the requester cannot approve their own request'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NOT core.holds_hq_permission(v_me, v_change.permission_code) THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not approve this change'
+      USING ERRCODE = '42501';
+  END IF;
+  -- The request still needs its requester's authority (an offboarded or
+  -- removed requester's request cannot be completed by one person).
+  IF NOT core.holds_hq_permission(v_change.requested_by, v_change.permission_code) THEN
+    RAISE EXCEPTION 'core.tenant_change_requester_inactive: the requester no longer holds the permission'
+      USING ERRCODE = '55000';
+  END IF;
+  UPDATE core.tenant_status_changes c
+     SET state = 'applied', decided_by = v_me, decided_at = pg_catalog.now(),
+         applied_at = pg_catalog.now(), applied_xid = pg_catalog.pg_current_xact_id(),
+         row_version = c.row_version + 1, updated_at = pg_catalog.now()
+   WHERE c.tenant_id = v_tenant.id AND c.id = p_change_id;
+  PERFORM core.apply_tenant_status_change(v_tenant.id, p_change_id);
+  RETURN p_change_id;
+END
+$$;
+
+ALTER FUNCTION core.approve_tenant_status_change(p_change_id uuid) OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION approve_tenant_status_change(p_change_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.approve_tenant_status_change(p_change_id uuid) IS 'Second-person approval of a pending lifecycle change (Decision 9).';
 
 --
 -- Name: audit_tenant_tree_change(); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -2820,6 +2963,23 @@ ALTER FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permiss
 COMMENT ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) IS 'In-database permission check (review S1): a current grant holding the permission on the tenant or an ancestor.';
 
 --
+-- Name: holds_hq_permission(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.holds_hq_permission(p_person_id uuid, p_permission_code text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_person_id IS NOT NULL) AND core.has_permission(p_person_id, app.hq_tenant_id(), p_permission_code));
+
+ALTER FUNCTION core.holds_hq_permission(p_person_id uuid, p_permission_code text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION holds_hq_permission(p_person_id uuid, p_permission_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.holds_hq_permission(p_person_id uuid, p_permission_code text) IS 'The person holds the permission on the HQ tenant (lifecycle approvals, Milestone 1 task 15).';
+
+--
 -- Name: holds_hq_privileged_role(uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
 --
 
@@ -3014,6 +3174,423 @@ ALTER FUNCTION core.keep_token_cutoff() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION core.keep_token_cutoff() IS 'Keeps an account''s token cut-off from moving backwards or being cleared (task 3 review R2-N1, IDN-4).';
+
+--
+-- Name: tenant_status_approval(text, text); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.tenant_status_approval(p_from text, p_to text) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    RETURN CASE WHEN ((p_from = 'prospect'::text) AND (p_to = 'applicant'::text)) THEN 'single'::text WHEN ((p_from = 'applicant'::text) AND (p_to = 'due_diligence'::text)) THEN 'single'::text WHEN ((p_from = 'due_diligence'::text) AND (p_to = 'approved'::text)) THEN 'single'::text WHEN ((p_from = 'approved'::text) AND (p_to = 'contracted'::text)) THEN 'single'::text WHEN ((p_from = 'contracted'::text) AND (p_to = 'onboarding'::text)) THEN 'single'::text WHEN ((p_from = 'onboarding'::text) AND (p_to = 'active'::text)) THEN 'two_person'::text WHEN ((p_from = 'active'::text) AND (p_to = 'suspended'::text)) THEN 'single_reviewed'::text WHEN ((p_from = 'suspended'::text) AND (p_to = 'active'::text)) THEN 'two_person'::text WHEN ((p_from = ANY (ARRAY['active'::text, 'suspended'::text])) AND (p_to = ANY (ARRAY['expired'::text, 'terminated'::text]))) THEN 'two_person'::text WHEN ((p_from = ANY (ARRAY['contracted'::text, 'onboarding'::text])) AND (p_to = 'terminated'::text)) THEN 'two_person'::text WHEN ((p_from = ANY (ARRAY['expired'::text, 'terminated'::text])) AND (p_to = 'exited'::text)) THEN 'two_person'::text ELSE NULL::text END;
+
+ALTER FUNCTION core.tenant_status_approval(p_from text, p_to text) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION tenant_status_approval(p_from text, p_to text); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.tenant_status_approval(p_from text, p_to text) IS 'FMS-08 transition table: single, single_reviewed or two_person, NULL when not allowed (Decisions 9, 12).';
+
+--
+-- Name: tenant_status_permission(text, text); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.tenant_status_permission(p_from text, p_to text) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    RETURN CASE WHEN (core.tenant_status_approval(p_from, p_to) IS NULL) THEN NULL::text WHEN (p_to = ANY (ARRAY['applicant'::text, 'due_diligence'::text, 'approved'::text])) THEN 'franchise.application.decide'::text WHEN (p_to = 'contracted'::text) THEN 'franchise.agreement.approve'::text WHEN (p_to = 'onboarding'::text) THEN 'franchise.lifecycle.activate'::text WHEN ((p_to = 'active'::text) AND (p_from = 'onboarding'::text)) THEN 'franchise.lifecycle.activate'::text WHEN ((p_to = 'active'::text) AND (p_from = 'suspended'::text)) THEN 'franchise.lifecycle.reinstate'::text WHEN (p_to = 'suspended'::text) THEN 'franchise.lifecycle.suspend'::text ELSE 'franchise.lifecycle.terminate'::text END;
+
+ALTER FUNCTION core.tenant_status_permission(p_from text, p_to text) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION tenant_status_permission(p_from text, p_to text); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.tenant_status_permission(p_from text, p_to text) IS 'The HQ permission an FMS-08 transition needs, NULL when the transition is not allowed.';
+
+--
+-- Name: tenant_status_changes; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.tenant_status_changes (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    from_status text NOT NULL,
+    to_status text NOT NULL,
+    approval text NOT NULL,
+    permission_code text NOT NULL,
+    reason_code text NOT NULL,
+    reason text,
+    requested_by uuid NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone,
+    state text NOT NULL,
+    decided_by uuid,
+    decided_at timestamp with time zone,
+    decision_reason_code text,
+    applied_at timestamp with time zone,
+    applied_xid xid8,
+    review_state text,
+    reviewed_by uuid,
+    reviewed_at timestamp with time zone,
+    review_reason_code text,
+    row_version integer DEFAULT 1 NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT tenant_status_changes_allowed CHECK (((approval = core.tenant_status_approval(from_status, to_status)) AND (permission_code = core.tenant_status_permission(from_status, to_status)))),
+    CONSTRAINT tenant_status_changes_applied CHECK (((state = 'applied'::text) = ((applied_at IS NOT NULL) AND (applied_xid IS NOT NULL)))),
+    CONSTRAINT tenant_status_changes_decision_reason_format CHECK ((decision_reason_code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT tenant_status_changes_expiry CHECK (((approval = 'two_person'::text) = (expires_at IS NOT NULL))),
+    CONSTRAINT tenant_status_changes_pending_two_person CHECK (((state <> 'pending'::text) OR (approval = 'two_person'::text))),
+    CONSTRAINT tenant_status_changes_reason_code_format CHECK ((reason_code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT tenant_status_changes_reason_shape CHECK ((((char_length(reason) >= 1) AND (char_length(reason) <= 1000)) AND (reason !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT tenant_status_changes_rejected CHECK (((state <> 'rejected'::text) OR ((decided_by IS NOT NULL) AND (decided_at IS NOT NULL) AND (decision_reason_code IS NOT NULL)))),
+    CONSTRAINT tenant_status_changes_review_kind CHECK (((approval = 'single_reviewed'::text) = (review_state IS NOT NULL))),
+    CONSTRAINT tenant_status_changes_review_reason_format CHECK ((review_reason_code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT tenant_status_changes_review_state_known CHECK ((review_state = ANY (ARRAY['pending'::text, 'upheld'::text, 'overturned'::text]))),
+    CONSTRAINT tenant_status_changes_reviewed CHECK (((review_state = ANY (ARRAY['upheld'::text, 'overturned'::text])) = ((reviewed_by IS NOT NULL) AND (reviewed_at IS NOT NULL) AND (review_reason_code IS NOT NULL)))),
+    CONSTRAINT tenant_status_changes_reviewer CHECK (((reviewed_by IS NULL) OR (reviewed_by <> requested_by))),
+    CONSTRAINT tenant_status_changes_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT tenant_status_changes_state_known CHECK ((state = ANY (ARRAY['pending'::text, 'applied'::text, 'rejected'::text, 'expired'::text, 'superseded'::text]))),
+    CONSTRAINT tenant_status_changes_statuses_known CHECK (((from_status = ANY (ARRAY['prospect'::text, 'applicant'::text, 'due_diligence'::text, 'approved'::text, 'contracted'::text, 'onboarding'::text, 'active'::text, 'suspended'::text, 'expired'::text, 'terminated'::text, 'exited'::text])) AND (to_status = ANY (ARRAY['prospect'::text, 'applicant'::text, 'due_diligence'::text, 'approved'::text, 'contracted'::text, 'onboarding'::text, 'active'::text, 'suspended'::text, 'expired'::text, 'terminated'::text, 'exited'::text])))),
+    CONSTRAINT tenant_status_changes_two_people CHECK (((approval <> 'two_person'::text) OR (state <> 'applied'::text) OR ((decided_by IS NOT NULL) AND (decided_by <> requested_by)))),
+    CONSTRAINT tenant_status_changes_undecided CHECK (((state <> 'pending'::text) OR ((decided_by IS NULL) AND (decided_at IS NULL))))
+);
+
+ALTER TABLE ONLY core.tenant_status_changes FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.tenant_status_changes OWNER TO app_migrator;
+
+--
+-- Name: TABLE tenant_status_changes; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.tenant_status_changes IS 'Franchise lifecycle changes and their approval evidence (FMS-08): written only by fn_core_tenancy.';
+
+--
+-- Name: COLUMN tenant_status_changes.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.id IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.from_status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.from_status IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.to_status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.to_status IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.approval; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.approval IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.permission_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.permission_code IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.reason_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.reason; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.reason IS 'class=confidential; free text written by staff';
+
+--
+-- Name: COLUMN tenant_status_changes.requested_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.requested_by IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.requested_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.requested_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.expires_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.expires_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.state; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.state IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.decided_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.decided_by IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.decided_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.decided_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.decision_reason_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.decision_reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.applied_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.applied_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.applied_xid; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.applied_xid IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.review_state; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.review_state IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.reviewed_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.reviewed_by IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.reviewed_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.reviewed_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.review_reason_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.review_reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_status_changes.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_status_changes.updated_at IS 'class=internal';
+
+--
+-- Name: lifecycle_change_tenant(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.lifecycle_change_tenant(p_change_id uuid) RETURNS uuid
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (SELECT c.tenant_id FROM core.tenant_status_changes c WHERE (c.id = lifecycle_change_tenant.p_change_id));
+
+ALTER FUNCTION core.lifecycle_change_tenant(p_change_id uuid) OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION lifecycle_change_tenant(p_change_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.lifecycle_change_tenant(p_change_id uuid) IS 'The tenant of a lifecycle change (owner only).';
+
+--
+-- Name: tenants; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.tenants (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    type text NOT NULL,
+    name text NOT NULL,
+    legal_name text,
+    country_code text,
+    home_cell text NOT NULL,
+    timezone text NOT NULL,
+    status text NOT NULL,
+    source_type text,
+    source_id uuid,
+    valid_from timestamp with time zone DEFAULT now() NOT NULL,
+    valid_to timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT tenants_country_code_format CHECK ((country_code ~ '^[A-Z]{2}$'::text)),
+    CONSTRAINT tenants_country_needed CHECK (((type = ANY (ARRAY['hq'::text, 'region'::text])) OR (country_code IS NOT NULL))),
+    CONSTRAINT tenants_home_cell_format CHECK ((home_cell ~ '^[a-z0-9][a-z0-9-]{0,31}$'::text)),
+    CONSTRAINT tenants_hq_id CHECK (((type = 'hq'::text) = (id = app.hq_tenant_id()))),
+    CONSTRAINT tenants_legal_name_shape CHECK ((((char_length(legal_name) >= 1) AND (char_length(legal_name) <= 200)) AND (legal_name !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT tenants_name_shape CHECK ((((char_length(name) >= 1) AND (char_length(name) <= 200)) AND (name !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT tenants_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT tenants_source_by_type CHECK ((((type = ANY (ARRAY['hq'::text, 'region'::text, 'country'::text])) AND (source_type IS NULL)) OR ((type = ANY (ARRAY['master_franchise'::text, 'franchise'::text])) AND (source_type = 'franchise_application'::text)) OR ((type = 'centre'::text) AND (source_type = 'centre_request'::text)))),
+    CONSTRAINT tenants_source_pair CHECK (((source_type IS NULL) = (source_id IS NULL))),
+    CONSTRAINT tenants_source_type_known CHECK ((source_type = ANY (ARRAY['franchise_application'::text, 'centre_request'::text]))),
+    CONSTRAINT tenants_status_known CHECK ((status = ANY (ARRAY['prospect'::text, 'applicant'::text, 'due_diligence'::text, 'approved'::text, 'contracted'::text, 'onboarding'::text, 'active'::text, 'suspended'::text, 'expired'::text, 'terminated'::text, 'exited'::text]))),
+    CONSTRAINT tenants_timezone_present CHECK ((timezone <> ''::text)),
+    CONSTRAINT tenants_type_known CHECK ((type = ANY (ARRAY['hq'::text, 'region'::text, 'country'::text, 'master_franchise'::text, 'franchise'::text, 'centre'::text]))),
+    CONSTRAINT tenants_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))
+);
+
+ALTER TABLE ONLY core.tenants FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.tenants OWNER TO app_migrator;
+
+--
+-- Name: TABLE tenants; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.tenants IS 'Tenant registry (D2 kind Gr). Written only by core.create_tenant() (fn_core_tenancy).';
+
+--
+-- Name: COLUMN tenants.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.id IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.type; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.type IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.name; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.name IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.legal_name; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.legal_name IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.country_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.country_code IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.home_cell; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.home_cell IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.timezone; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.timezone IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.status IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.source_type; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.source_type IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.source_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.source_id IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.valid_from; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.valid_from IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.valid_to; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.valid_to IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.updated_at IS 'class=internal';
+
+--
+-- Name: lock_lifecycle_tenant(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.lock_lifecycle_tenant(p_tenant_id uuid) RETURNS core.tenants
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_tenant core.tenants%ROWTYPE;
+BEGIN
+  IF p_tenant_id IS NULL OR NOT (p_tenant_id = ANY (app.tenant_ids()) OR app.scope_all()) THEN
+    RAISE EXCEPTION 'core.tenant_out_of_scope: the tenant is not in the caller''s scope'
+      USING ERRCODE = '42501';
+  END IF;
+  SELECT * INTO v_tenant FROM core.tenants t WHERE t.id = p_tenant_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'core.tenant_out_of_scope: the tenant is not in the caller''s scope'
+      USING ERRCODE = '42501';
+  END IF;
+  IF v_tenant.type NOT IN ('franchise', 'master_franchise') THEN
+    RAISE EXCEPTION 'core.tenant_not_lifecycle: only franchise tenants follow the lifecycle'
+      USING ERRCODE = '22023';
+  END IF;
+  RETURN v_tenant;
+END
+$$;
+
+ALTER FUNCTION core.lock_lifecycle_tenant(p_tenant_id uuid) OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION lock_lifecycle_tenant(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.lock_lifecycle_tenant(p_tenant_id uuid) IS 'Scope and type check, then the row lock of a franchise tenant (owner only).';
 
 --
 -- Name: maintain_outbox(interval); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -4174,6 +4751,65 @@ ALTER FUNCTION core.reject_role_grant(p_tenant_id uuid, p_grant_id uuid) OWNER T
 COMMENT ON FUNCTION core.reject_role_grant(p_tenant_id uuid, p_grant_id uuid) IS 'Rejects or withdraws a requested grant (D16).';
 
 --
+-- Name: reject_tenant_status_change(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.reject_tenant_status_change(p_change_id uuid, p_reason_code text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+  v_me uuid := app.person_id();
+  v_tenant core.tenants%ROWTYPE;
+  v_change core.tenant_status_changes%ROWTYPE;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.permission_denied: a signed-in person is required' USING ERRCODE = '42501';
+  END IF;
+  IF p_reason_code IS NULL OR p_reason_code !~ '^[a-z][a-z0-9_]{0,63}$' THEN
+    RAISE EXCEPTION 'core.reason_invalid: a reason code is required' USING ERRCODE = '22023';
+  END IF;
+  v_tenant := core.lock_lifecycle_tenant(core.lifecycle_change_tenant(p_change_id));
+  SELECT * INTO v_change FROM core.tenant_status_changes c
+   WHERE c.tenant_id = v_tenant.id AND c.id = p_change_id FOR UPDATE;
+  IF v_change.state <> 'pending' THEN
+    RAISE EXCEPTION 'core.tenant_change_not_pending: the change is not waiting for approval'
+      USING ERRCODE = '55000';
+  END IF;
+  IF NOT core.holds_hq_permission(v_me, v_change.permission_code) THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not decide this change'
+      USING ERRCODE = '42501';
+  END IF;
+  UPDATE core.tenant_status_changes c
+     SET state = 'rejected', decided_by = v_me, decided_at = pg_catalog.now(),
+         decision_reason_code = p_reason_code, row_version = c.row_version + 1,
+         updated_at = pg_catalog.now()
+   WHERE c.tenant_id = v_tenant.id AND c.id = p_change_id;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, details)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'admin', 'core.tenant.status_change_rejected',
+          'success', p_reason_code, 'person', v_me, 'core.tenant', v_tenant.id, v_tenant.id,
+          pg_catalog.convert_to('{"change_id":"' || p_change_id::text || '"}', 'UTF8'));
+  INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
+                           aggregate_type, aggregate_id, payload)
+  VALUES (v_tenant.id, 'person', v_me, 'core.tenant.status_change_rejected', 1, 'core.tenant',
+          v_tenant.id,
+          pg_catalog.jsonb_build_object('tenant_id', v_tenant.id, 'change_id', p_change_id,
+                                        'reason_code', p_reason_code));
+  RETURN p_change_id;
+END
+$_$;
+
+ALTER FUNCTION core.reject_tenant_status_change(p_change_id uuid, p_reason_code text) OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION reject_tenant_status_change(p_change_id uuid, p_reason_code text); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.reject_tenant_status_change(p_change_id uuid, p_reason_code text) IS 'Closes a pending lifecycle change without applying it (Decision 9).';
+
+--
 -- Name: role_conflicts; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -4748,6 +5384,74 @@ ALTER FUNCTION core.request_staff_setup_link(p_tenant_id uuid, p_membership_id u
 COMMENT ON FUNCTION core.request_staff_setup_link(p_tenant_id uuid, p_membership_id uuid) IS 'Asks the worker to send the account setup link again (task 3 review D4, core.membership.manage).';
 
 --
+-- Name: review_tenant_suspension(uuid, text, text); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.review_tenant_suspension(p_change_id uuid, p_outcome text, p_reason_code text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+  v_me uuid := app.person_id();
+  v_tenant core.tenants%ROWTYPE;
+  v_change core.tenant_status_changes%ROWTYPE;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.permission_denied: a signed-in person is required' USING ERRCODE = '42501';
+  END IF;
+  IF p_reason_code IS NULL OR p_reason_code !~ '^[a-z][a-z0-9_]{0,63}$' THEN
+    RAISE EXCEPTION 'core.reason_invalid: a reason code is required' USING ERRCODE = '22023';
+  END IF;
+  IF p_outcome IS NULL OR p_outcome NOT IN ('upheld', 'overturned') THEN
+    RAISE EXCEPTION 'core.review_outcome_invalid: the outcome is upheld or overturned'
+      USING ERRCODE = '22023';
+  END IF;
+  v_tenant := core.lock_lifecycle_tenant(core.lifecycle_change_tenant(p_change_id));
+  SELECT * INTO v_change FROM core.tenant_status_changes c
+   WHERE c.tenant_id = v_tenant.id AND c.id = p_change_id FOR UPDATE;
+  IF v_change.approval <> 'single_reviewed' OR v_change.review_state <> 'pending' THEN
+    RAISE EXCEPTION 'core.tenant_review_not_pending: the change has no pending review'
+      USING ERRCODE = '55000';
+  END IF;
+  IF v_change.requested_by = v_me THEN
+    RAISE EXCEPTION 'core.tenant_review_same_person: the suspender cannot review their own suspension'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NOT core.holds_hq_permission(v_me, v_change.permission_code) THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not review this suspension'
+      USING ERRCODE = '42501';
+  END IF;
+  UPDATE core.tenant_status_changes c
+     SET review_state = p_outcome, reviewed_by = v_me, reviewed_at = pg_catalog.now(),
+         review_reason_code = p_reason_code, row_version = c.row_version + 1,
+         updated_at = pg_catalog.now()
+   WHERE c.tenant_id = v_tenant.id AND c.id = p_change_id;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, details)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'admin', 'core.tenant.suspension_reviewed',
+          'success', p_reason_code, 'person', v_me, 'core.tenant', v_tenant.id, v_tenant.id,
+          pg_catalog.convert_to('{"change_id":"' || p_change_id::text
+                                || '","outcome":"' || p_outcome || '"}', 'UTF8'));
+  INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
+                           aggregate_type, aggregate_id, payload)
+  VALUES (v_tenant.id, 'person', v_me, 'core.tenant.suspension_reviewed', 1, 'core.tenant',
+          v_tenant.id,
+          pg_catalog.jsonb_build_object('tenant_id', v_tenant.id, 'change_id', p_change_id,
+                                        'outcome', p_outcome));
+  RETURN p_change_id;
+END
+$_$;
+
+ALTER FUNCTION core.review_tenant_suspension(p_change_id uuid, p_outcome text, p_reason_code text) OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION review_tenant_suspension(p_change_id uuid, p_outcome text, p_reason_code text); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.review_tenant_suspension(p_change_id uuid, p_outcome text, p_reason_code text) IS 'Second HQ approver reviews a suspension after the fact (Decision 12).';
+
+--
 -- Name: revoke_account_tokens(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -5191,6 +5895,106 @@ ALTER FUNCTION core.role_grants_guard() OWNER TO fn_core_grants;
 COMMENT ON FUNCTION core.role_grants_guard() IS 'Role-grant backstop (2.19.8, D16): lifecycle, approver rules and separation of duties.';
 
 --
+-- Name: set_tenant_status(uuid, text, text, text); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.set_tenant_status(p_tenant_id uuid, p_status text, p_reason_code text, p_reason text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+  v_me uuid := app.person_id();
+  v_tenant core.tenants%ROWTYPE;
+  v_approval text;
+  v_permission text;
+  v_id uuid;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.permission_denied: a signed-in person is required' USING ERRCODE = '42501';
+  END IF;
+  IF p_reason_code IS NULL OR p_reason_code !~ '^[a-z][a-z0-9_]{0,63}$'
+     OR (p_reason IS NOT NULL
+         AND (pg_catalog.char_length(p_reason) NOT BETWEEN 1 AND 1000 OR p_reason ~ '[[:cntrl:]]')) THEN
+    RAISE EXCEPTION 'core.reason_invalid: a reason code is required' USING ERRCODE = '22023';
+  END IF;
+  v_tenant := core.lock_lifecycle_tenant(p_tenant_id);
+
+  v_approval := core.tenant_status_approval(v_tenant.status, p_status);
+  IF v_approval IS NULL THEN
+    RAISE EXCEPTION 'core.tenant_transition_invalid: the status change is not an allowed transition'
+      USING ERRCODE = '22023';
+  END IF;
+  v_permission := core.tenant_status_permission(v_tenant.status, p_status);
+  IF NOT core.holds_hq_permission(v_me, v_permission) THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not make this change'
+      USING ERRCODE = '42501';
+  END IF;
+
+  -- A lapsed request blocks nobody; the time after the lock wait (review N1).
+  UPDATE core.tenant_status_changes c
+     SET state = 'expired', decided_at = pg_catalog.now(), row_version = c.row_version + 1,
+         updated_at = pg_catalog.now()
+   WHERE c.tenant_id = p_tenant_id AND c.state = 'pending'
+     AND c.expires_at <= pg_catalog.clock_timestamp();
+
+  IF v_approval = 'two_person' THEN
+    SELECT c.id INTO v_id FROM core.tenant_status_changes c
+     WHERE c.tenant_id = p_tenant_id AND c.state = 'pending' AND c.requested_by = v_me
+       AND c.from_status = v_tenant.status AND c.to_status = p_status
+       AND c.reason_code = p_reason_code;
+    IF FOUND THEN
+      RETURN v_id;
+    END IF;
+    IF EXISTS (SELECT 1 FROM core.tenant_status_changes c
+                WHERE c.tenant_id = p_tenant_id AND c.state = 'pending') THEN
+      RAISE EXCEPTION 'core.tenant_change_pending: another change of this tenant waits for approval'
+        USING ERRCODE = '55000';
+    END IF;
+    INSERT INTO core.tenant_status_changes (tenant_id, from_status, to_status, approval,
+                                            permission_code, reason_code, reason, requested_by,
+                                            expires_at, state)
+    VALUES (p_tenant_id, v_tenant.status, p_status, v_approval, v_permission, p_reason_code,
+            p_reason, v_me, pg_catalog.now() + interval '7 days', 'pending')
+    RETURNING id INTO v_id;
+    INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                              reason_code, actor_type, actor_id, target_type, target_id,
+                              target_tenant_id, details)
+    VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'admin',
+            'core.tenant.status_change_requested', 'success', p_reason_code, 'person', v_me,
+            'core.tenant', p_tenant_id, p_tenant_id,
+            pg_catalog.convert_to('{"change_id":"' || v_id::text
+                                  || '","from_status":"' || v_tenant.status
+                                  || '","to_status":"' || p_status || '"}', 'UTF8'));
+    INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
+                             aggregate_type, aggregate_id, payload)
+    VALUES (p_tenant_id, 'person', v_me, 'core.tenant.status_change_requested', 1, 'core.tenant',
+            p_tenant_id,
+            pg_catalog.jsonb_build_object('tenant_id', p_tenant_id, 'change_id', v_id,
+                                          'to_status', p_status));
+    RETURN v_id;
+  END IF;
+
+  INSERT INTO core.tenant_status_changes (tenant_id, from_status, to_status, approval,
+                                          permission_code, reason_code, reason, requested_by,
+                                          state, applied_at, applied_xid, review_state)
+  VALUES (p_tenant_id, v_tenant.status, p_status, v_approval, v_permission, p_reason_code,
+          p_reason, v_me, 'applied', pg_catalog.now(), pg_catalog.pg_current_xact_id(),
+          CASE WHEN v_approval = 'single_reviewed' THEN 'pending' END)
+  RETURNING id INTO v_id;
+  PERFORM core.apply_tenant_status_change(p_tenant_id, v_id);
+  RETURN v_id;
+END
+$_$;
+
+ALTER FUNCTION core.set_tenant_status(p_tenant_id uuid, p_status text, p_reason_code text, p_reason text) OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION set_tenant_status(p_tenant_id uuid, p_status text, p_reason_code text, p_reason text); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.set_tenant_status(p_tenant_id uuid, p_status text, p_reason_code text, p_reason text) IS 'The only way to change a franchise status (FMS-08): allowed transition, reason code, approval rules.';
+
+--
 -- Name: staff_provisioning_target(uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -5245,6 +6049,77 @@ ALTER FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_membership_id 
 COMMENT ON FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text) IS 'Person, eligibility, existing account and encrypted name and email for the staff provisioning job (task 3).';
 
 --
+-- Name: tenant_birth_status_guard(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.tenant_birth_status_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NEW.status IS DISTINCT FROM 'approved' THEN
+    RAISE EXCEPTION 'core.tenant_birth_status: a franchise tenant starts in status approved'
+      USING ERRCODE = '22023';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.tenant_birth_status_guard() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION tenant_birth_status_guard(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.tenant_birth_status_guard() IS 'Refuses a franchise or master franchise tenant inserted in any status but approved (FMS-08).';
+
+--
+-- Name: tenant_lifecycle_refusal(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.tenant_lifecycle_refusal(p_tenant_id uuid, p_activity text) RETURNS text
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_rank integer;
+BEGIN
+  IF p_activity IS NULL OR p_activity NOT IN ('recruit', 'enrol') THEN
+    RAISE EXCEPTION 'core.activity_invalid: the activity is recruit or enrol' USING ERRCODE = '22023';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM core.tenants t WHERE t.id = p_tenant_id) THEN
+    RETURN 'core.tenant_not_found';
+  END IF;
+  -- 0 allowed, 1 not live, 2 suspended, 3 ended; depth 0 is the tenant.
+  SELECT pg_catalog.max(CASE
+           WHEN t.status = 'active' THEN 0
+           WHEN t.status = 'suspended' THEN 2
+           WHEN t.status IN ('expired', 'terminated', 'exited') THEN 3
+           ELSE 1
+         END)
+    INTO v_rank
+    FROM core.tenant_closure c
+    JOIN core.tenants t ON t.id = c.ancestor_id
+   WHERE c.descendant_id = p_tenant_id
+     AND (c.depth = 0 OR t.type IN ('franchise', 'master_franchise'));
+  RETURN CASE COALESCE(v_rank, 1)
+    WHEN 0 THEN NULL
+    WHEN 2 THEN 'core.tenant_suspended'
+    WHEN 3 THEN 'core.tenant_ended'
+    ELSE 'core.tenant_not_live'
+  END;
+END
+$$;
+
+ALTER FUNCTION core.tenant_lifecycle_refusal(p_tenant_id uuid, p_activity text) OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION tenant_lifecycle_refusal(p_tenant_id uuid, p_activity text); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.tenant_lifecycle_refusal(p_tenant_id uuid, p_activity text) IS 'Why a tenant may not recruit or enrol now, NULL when it may (FMS-07, FMS-08).';
+
+--
 -- Name: tenant_parent_type_allowed(text, text); Type: FUNCTION; Schema: core; Owner: app_migrator
 --
 
@@ -5259,6 +6134,41 @@ ALTER FUNCTION core.tenant_parent_type_allowed(p_child_type text, p_parent_type 
 --
 
 COMMENT ON FUNCTION core.tenant_parent_type_allowed(p_child_type text, p_parent_type text) IS 'Allowed parent type per tenant type (FMS-01); used by the tenant-tree functions.';
+
+--
+-- Name: tenant_status_guard(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.tenant_status_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF core.tenant_status_approval(OLD.status, NEW.status) IS NULL THEN
+    RAISE EXCEPTION 'core.tenant_transition_invalid: the status change is not an allowed transition'
+      USING ERRCODE = '22023';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM core.tenant_status_changes c
+     WHERE c.tenant_id = NEW.id
+       AND c.state = 'applied'
+       AND c.applied_xid = pg_catalog.pg_current_xact_id()
+       AND c.from_status = OLD.status
+       AND c.to_status = NEW.status) THEN
+    RAISE EXCEPTION 'core.tenant_status_unrecorded: a status change needs its applied change row'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.tenant_status_guard() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION tenant_status_guard(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.tenant_status_guard() IS 'Refuses a tenant status change that is not an allowed, recorded transition (FMS-08).';
 
 --
 -- Name: write_identity_audit(uuid, text, text, text, uuid, uuid, text, text); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -9314,142 +10224,6 @@ COMMENT ON COLUMN core.tenant_parents.valid_to IS 'class=internal';
 COMMENT ON COLUMN core.tenant_parents.created_at IS 'class=internal';
 
 --
--- Name: tenants; Type: TABLE; Schema: core; Owner: app_migrator
---
-
-CREATE TABLE core.tenants (
-    id uuid DEFAULT app.uuidv7() NOT NULL,
-    type text NOT NULL,
-    name text NOT NULL,
-    legal_name text,
-    country_code text,
-    home_cell text NOT NULL,
-    timezone text NOT NULL,
-    status text NOT NULL,
-    source_type text,
-    source_id uuid,
-    valid_from timestamp with time zone DEFAULT now() NOT NULL,
-    valid_to timestamp with time zone,
-    row_version integer DEFAULT 1 NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT tenants_country_code_format CHECK ((country_code ~ '^[A-Z]{2}$'::text)),
-    CONSTRAINT tenants_country_needed CHECK (((type = ANY (ARRAY['hq'::text, 'region'::text])) OR (country_code IS NOT NULL))),
-    CONSTRAINT tenants_home_cell_format CHECK ((home_cell ~ '^[a-z0-9][a-z0-9-]{0,31}$'::text)),
-    CONSTRAINT tenants_hq_id CHECK (((type = 'hq'::text) = (id = app.hq_tenant_id()))),
-    CONSTRAINT tenants_legal_name_shape CHECK ((((char_length(legal_name) >= 1) AND (char_length(legal_name) <= 200)) AND (legal_name !~ '[[:cntrl:]]'::text))),
-    CONSTRAINT tenants_name_shape CHECK ((((char_length(name) >= 1) AND (char_length(name) <= 200)) AND (name !~ '[[:cntrl:]]'::text))),
-    CONSTRAINT tenants_row_version_positive CHECK ((row_version > 0)),
-    CONSTRAINT tenants_source_by_type CHECK ((((type = ANY (ARRAY['hq'::text, 'region'::text, 'country'::text])) AND (source_type IS NULL)) OR ((type = ANY (ARRAY['master_franchise'::text, 'franchise'::text])) AND (source_type = 'franchise_application'::text)) OR ((type = 'centre'::text) AND (source_type = 'centre_request'::text)))),
-    CONSTRAINT tenants_source_pair CHECK (((source_type IS NULL) = (source_id IS NULL))),
-    CONSTRAINT tenants_source_type_known CHECK ((source_type = ANY (ARRAY['franchise_application'::text, 'centre_request'::text]))),
-    CONSTRAINT tenants_status_known CHECK ((status = ANY (ARRAY['prospect'::text, 'applicant'::text, 'due_diligence'::text, 'approved'::text, 'contracted'::text, 'onboarding'::text, 'active'::text, 'suspended'::text, 'expired'::text, 'terminated'::text, 'exited'::text]))),
-    CONSTRAINT tenants_timezone_present CHECK ((timezone <> ''::text)),
-    CONSTRAINT tenants_type_known CHECK ((type = ANY (ARRAY['hq'::text, 'region'::text, 'country'::text, 'master_franchise'::text, 'franchise'::text, 'centre'::text]))),
-    CONSTRAINT tenants_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))
-);
-
-ALTER TABLE ONLY core.tenants FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE core.tenants OWNER TO app_migrator;
-
---
--- Name: TABLE tenants; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON TABLE core.tenants IS 'Tenant registry (D2 kind Gr). Written only by core.create_tenant() (fn_core_tenancy).';
-
---
--- Name: COLUMN tenants.id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.id IS 'class=internal';
-
---
--- Name: COLUMN tenants.type; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.type IS 'class=internal';
-
---
--- Name: COLUMN tenants.name; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.name IS 'class=internal';
-
---
--- Name: COLUMN tenants.legal_name; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.legal_name IS 'class=internal';
-
---
--- Name: COLUMN tenants.country_code; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.country_code IS 'class=internal';
-
---
--- Name: COLUMN tenants.home_cell; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.home_cell IS 'class=internal';
-
---
--- Name: COLUMN tenants.timezone; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.timezone IS 'class=internal';
-
---
--- Name: COLUMN tenants.status; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.status IS 'class=internal';
-
---
--- Name: COLUMN tenants.source_type; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.source_type IS 'class=internal';
-
---
--- Name: COLUMN tenants.source_id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.source_id IS 'class=internal';
-
---
--- Name: COLUMN tenants.valid_from; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.valid_from IS 'class=internal';
-
---
--- Name: COLUMN tenants.valid_to; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.valid_to IS 'class=internal';
-
---
--- Name: COLUMN tenants.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.row_version IS 'class=internal';
-
---
--- Name: COLUMN tenants.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.created_at IS 'class=internal';
-
---
--- Name: COLUMN tenants.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.updated_at IS 'class=internal';
-
---
 -- Name: academic_rules_versions; Type: TABLE; Schema: curriculum; Owner: app_migrator
 --
 
@@ -12469,6 +13243,13 @@ ALTER TABLE ONLY core.tenant_parents
     ADD CONSTRAINT tenant_parents_pkey PRIMARY KEY (tenant_id, valid_from);
 
 --
+-- Name: tenant_status_changes tenant_status_changes_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.tenant_status_changes
+    ADD CONSTRAINT tenant_status_changes_pkey PRIMARY KEY (tenant_id, id);
+
+--
 -- Name: tenants tenants_one_per_source; Type: CONSTRAINT; Schema: core; Owner: app_migrator
 --
 
@@ -13073,6 +13854,18 @@ CREATE INDEX status_history_entity_idx ON core.status_history USING btree (tenan
 CREATE INDEX tenant_parents_parent_idx ON core.tenant_parents USING btree (parent_id);
 
 --
+-- Name: tenant_status_changes_applied_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX tenant_status_changes_applied_idx ON core.tenant_status_changes USING btree (tenant_id, applied_xid) WHERE (state = 'applied'::text);
+
+--
+-- Name: tenant_status_changes_one_pending; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX tenant_status_changes_one_pending ON core.tenant_status_changes USING btree (tenant_id) WHERE (state = 'pending'::text);
+
+--
 -- Name: tenants_one_hq; Type: INDEX; Schema: core; Owner: app_migrator
 --
 
@@ -13391,6 +14184,12 @@ CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON core.memberships FOR EACH ROW EX
 CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON core.role_grants FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
 
 --
+-- Name: tenant_status_changes keep_tenant_key; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON core.tenant_status_changes FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
 -- Name: accounts offboarding_write_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
 --
 
@@ -13491,6 +14290,18 @@ CREATE TRIGGER role_grants_catalog_guard BEFORE INSERT OR UPDATE ON core.role_gr
 --
 
 CREATE TRIGGER role_grants_guard BEFORE INSERT OR UPDATE ON core.role_grants FOR EACH ROW EXECUTE FUNCTION core.role_grants_guard();
+
+--
+-- Name: tenants tenant_birth_status; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER tenant_birth_status BEFORE INSERT ON core.tenants FOR EACH ROW WHEN ((new.type = ANY (ARRAY['franchise'::text, 'master_franchise'::text]))) EXECUTE FUNCTION core.tenant_birth_status_guard();
+
+--
+-- Name: tenants tenant_status_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER tenant_status_guard BEFORE UPDATE OF status ON core.tenants FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION core.tenant_status_guard();
 
 --
 -- Name: grade_scheme_bands refdata_child_with_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
@@ -14281,6 +15092,34 @@ ALTER TABLE ONLY core.tenant_parents
     ADD CONSTRAINT tenant_parents_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES core.tenants(id);
 
 --
+-- Name: tenant_status_changes tenant_status_changes_decided_by_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.tenant_status_changes
+    ADD CONSTRAINT tenant_status_changes_decided_by_fkey FOREIGN KEY (decided_by) REFERENCES core.persons(id);
+
+--
+-- Name: tenant_status_changes tenant_status_changes_requested_by_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.tenant_status_changes
+    ADD CONSTRAINT tenant_status_changes_requested_by_fkey FOREIGN KEY (requested_by) REFERENCES core.persons(id);
+
+--
+-- Name: tenant_status_changes tenant_status_changes_reviewed_by_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.tenant_status_changes
+    ADD CONSTRAINT tenant_status_changes_reviewed_by_fkey FOREIGN KEY (reviewed_by) REFERENCES core.persons(id);
+
+--
+-- Name: tenant_status_changes tenant_status_changes_tenant_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.tenant_status_changes
+    ADD CONSTRAINT tenant_status_changes_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES core.tenants(id);
+
+--
 -- Name: course_versions course_versions_course_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
 --
 
@@ -14670,6 +15509,12 @@ CREATE POLICY events_insert_setup_link ON audit.events FOR INSERT TO fn_core_ide
 CREATE POLICY events_insert_tenancy ON audit.events FOR INSERT TO fn_core_tenancy WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (category = 'admin'::text) AND (action = ANY (ARRAY['core.tenant.created'::text, 'core.tenant.reparented'::text]))));
 
 --
+-- Name: events events_insert_tenancy_status; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_tenancy_status ON audit.events FOR INSERT TO fn_core_tenancy WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (category = 'admin'::text) AND (action = ANY (ARRAY['core.tenant.status_changed'::text, 'core.tenant.status_change_requested'::text, 'core.tenant.status_change_rejected'::text, 'core.tenant.suspension_reviewed'::text]))));
+
+--
 -- Name: events events_select_reader; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
@@ -14862,6 +15707,12 @@ CREATE POLICY fn_insert ON core.memberships FOR INSERT TO fn_core_memberships WI
 CREATE POLICY fn_insert ON core.role_grants FOR INSERT TO fn_core_grants WITH CHECK (true);
 
 --
+-- Name: tenant_status_changes fn_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY fn_insert ON core.tenant_status_changes FOR INSERT TO fn_core_tenancy WITH CHECK (true);
+
+--
 -- Name: invitations fn_select; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
@@ -14878,6 +15729,12 @@ CREATE POLICY fn_select ON core.memberships FOR SELECT TO fn_core_memberships, f
 --
 
 CREATE POLICY fn_select ON core.role_grants FOR SELECT TO fn_core_memberships, fn_core_grants, fn_core_identity USING (true);
+
+--
+-- Name: tenant_status_changes fn_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY fn_select ON core.tenant_status_changes FOR SELECT TO fn_core_tenancy USING (true);
 
 --
 -- Name: invitations fn_update; Type: POLICY; Schema: core; Owner: app_migrator
@@ -14898,6 +15755,12 @@ CREATE POLICY fn_update ON core.memberships FOR UPDATE TO fn_core_memberships US
 CREATE POLICY fn_update ON core.role_grants FOR UPDATE TO fn_core_grants USING (true) WITH CHECK (true);
 
 --
+-- Name: tenant_status_changes fn_update; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY fn_update ON core.tenant_status_changes FOR UPDATE TO fn_core_tenancy USING (true) WITH CHECK (true);
+
+--
 -- Name: invitations hq_select; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
@@ -14914,6 +15777,12 @@ CREATE POLICY hq_select ON core.memberships FOR SELECT TO app_api_hq USING (( SE
 --
 
 CREATE POLICY hq_select ON core.role_grants FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: tenant_status_changes hq_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON core.tenant_status_changes FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
 
 --
 -- Name: memberships hq_update; Type: POLICY; Schema: core; Owner: app_migrator
@@ -15078,6 +15947,12 @@ CREATE POLICY outbox_insert_setup_link ON core.outbox FOR INSERT TO fn_core_iden
 CREATE POLICY outbox_insert_tenancy ON core.outbox FOR INSERT TO fn_core_tenancy WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (aggregate_type = 'core.tenant'::text) AND (event_type = ANY (ARRAY['core.tenant.created'::text, 'core.tenant.reparented'::text]))));
 
 --
+-- Name: outbox outbox_insert_tenancy_status; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY outbox_insert_tenancy_status ON core.outbox FOR INSERT TO fn_core_tenancy WITH CHECK (((aggregate_type = 'core.tenant'::text) AND (aggregate_id = tenant_id) AND (actor_type = 'person'::text) AND (actor_id = app.person_id()) AND (event_type = ANY (ARRAY['core.tenant.status_changed'::text, 'core.tenant.activated'::text, 'core.tenant.reinstated'::text, 'core.tenant.suspended'::text, 'core.tenant.status_change_requested'::text, 'core.tenant.status_change_rejected'::text, 'core.tenant.suspension_reviewed'::text]))));
+
+--
 -- Name: outbox outbox_insert_worker; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
@@ -15222,6 +16097,12 @@ ALTER TABLE core.role_grants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE core.status_history ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: status_history status_history_fn_tenancy_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY status_history_fn_tenancy_insert ON core.status_history FOR INSERT TO fn_core_tenancy WITH CHECK (((entity_type = 'core.tenant'::text) AND (entity_id = tenant_id)));
+
+--
 -- Name: status_history status_history_hq_select; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
@@ -15255,10 +16136,22 @@ CREATE POLICY t_select ON core.role_grants FOR SELECT TO app_api USING (((tenant
   WHERE (m.person_id = ( SELECT app.person_id() AS person_id))))));
 
 --
+-- Name: tenant_status_changes t_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON core.tenant_status_changes FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
 -- Name: memberships t_update; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
 CREATE POLICY t_update ON core.memberships FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: tenant_status_changes; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.tenant_status_changes ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: tenants; Type: ROW SECURITY; Schema: core; Owner: app_migrator
@@ -15283,6 +16176,12 @@ CREATE POLICY tenants_fn_insert ON core.tenants FOR INSERT TO fn_core_tenancy WI
 --
 
 CREATE POLICY tenants_fn_select ON core.tenants FOR SELECT TO fn_core_tenancy USING (true);
+
+--
+-- Name: tenants tenants_fn_update; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY tenants_fn_update ON core.tenants FOR UPDATE TO fn_core_tenancy USING (true) WITH CHECK (true);
 
 --
 -- Name: tenants tenants_hq_select; Type: POLICY; Schema: core; Owner: app_migrator
@@ -15979,6 +16878,12 @@ GRANT ALL ON FUNCTION core.apply_person_link(p_tenant_id uuid, p_person_id uuid,
 GRANT ALL ON FUNCTION core.apply_person_link(p_tenant_id uuid, p_person_id uuid, p_reason text, p_source_ref_id uuid, p_source_event_id uuid, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone) TO app_worker;
 
 --
+-- Name: FUNCTION apply_tenant_status_change(p_tenant_id uuid, p_change_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.apply_tenant_status_change(p_tenant_id uuid, p_change_id uuid) FROM PUBLIC;
+
+--
 -- Name: FUNCTION approve_privileged_removal(p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -15992,6 +16897,14 @@ GRANT ALL ON FUNCTION core.approve_privileged_removal(p_request_id uuid) TO app_
 REVOKE ALL ON FUNCTION core.approve_role_grant(p_tenant_id uuid, p_grant_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.approve_role_grant(p_tenant_id uuid, p_grant_id uuid) TO app_api;
 GRANT ALL ON FUNCTION core.approve_role_grant(p_tenant_id uuid, p_grant_id uuid) TO app_api_hq;
+
+--
+-- Name: FUNCTION approve_tenant_status_change(p_change_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.approve_tenant_status_change(p_change_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.approve_tenant_status_change(p_change_id uuid) TO app_api;
+GRANT ALL ON FUNCTION core.approve_tenant_status_change(p_change_id uuid) TO app_api_hq;
 
 --
 -- Name: FUNCTION audit_tenant_tree_change(); Type: ACL; Schema: core; Owner: app_migrator
@@ -16489,6 +17402,13 @@ GRANT ALL ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_
 GRANT ALL ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) TO fn_core_identity;
 
 --
+-- Name: FUNCTION holds_hq_permission(p_person_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.holds_hq_permission(p_person_id uuid, p_permission_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.holds_hq_permission(p_person_id uuid, p_permission_code text) TO fn_core_tenancy;
+
+--
 -- Name: FUNCTION holds_hq_privileged_role(p_person_id uuid); Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -16546,6 +17466,221 @@ GRANT ALL ON FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subjec
 --
 
 REVOKE ALL ON FUNCTION core.keep_token_cutoff() FROM PUBLIC;
+
+--
+-- Name: FUNCTION tenant_status_approval(p_from text, p_to text); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.tenant_status_approval(p_from text, p_to text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.tenant_status_approval(p_from text, p_to text) TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION tenant_status_permission(p_from text, p_to text); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.tenant_status_permission(p_from text, p_to text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.tenant_status_permission(p_from text, p_to text) TO fn_core_tenancy;
+
+--
+-- Name: TABLE tenant_status_changes; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.tenant_status_changes TO app_api_hq;
+GRANT SELECT,INSERT ON TABLE core.tenant_status_changes TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenant_status_changes.tenant_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(tenant_id) ON TABLE core.tenant_status_changes TO app_api;
+
+--
+-- Name: COLUMN tenant_status_changes.id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE core.tenant_status_changes TO app_api;
+
+--
+-- Name: COLUMN tenant_status_changes.from_status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(from_status) ON TABLE core.tenant_status_changes TO app_api;
+
+--
+-- Name: COLUMN tenant_status_changes.to_status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(to_status) ON TABLE core.tenant_status_changes TO app_api;
+
+--
+-- Name: COLUMN tenant_status_changes.approval; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(approval) ON TABLE core.tenant_status_changes TO app_api;
+
+--
+-- Name: COLUMN tenant_status_changes.permission_code; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(permission_code) ON TABLE core.tenant_status_changes TO app_api;
+
+--
+-- Name: COLUMN tenant_status_changes.reason_code; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(reason_code) ON TABLE core.tenant_status_changes TO app_api;
+
+--
+-- Name: COLUMN tenant_status_changes.requested_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(requested_by) ON TABLE core.tenant_status_changes TO app_api;
+
+--
+-- Name: COLUMN tenant_status_changes.requested_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(requested_at) ON TABLE core.tenant_status_changes TO app_api;
+
+--
+-- Name: COLUMN tenant_status_changes.expires_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(expires_at) ON TABLE core.tenant_status_changes TO app_api;
+
+--
+-- Name: COLUMN tenant_status_changes.state; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(state) ON TABLE core.tenant_status_changes TO app_api;
+GRANT UPDATE(state) ON TABLE core.tenant_status_changes TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenant_status_changes.decided_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(decided_by) ON TABLE core.tenant_status_changes TO app_api;
+GRANT UPDATE(decided_by) ON TABLE core.tenant_status_changes TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenant_status_changes.decided_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(decided_at) ON TABLE core.tenant_status_changes TO app_api;
+GRANT UPDATE(decided_at) ON TABLE core.tenant_status_changes TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenant_status_changes.decision_reason_code; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(decision_reason_code) ON TABLE core.tenant_status_changes TO app_api;
+GRANT UPDATE(decision_reason_code) ON TABLE core.tenant_status_changes TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenant_status_changes.applied_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(applied_at) ON TABLE core.tenant_status_changes TO app_api;
+GRANT UPDATE(applied_at) ON TABLE core.tenant_status_changes TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenant_status_changes.applied_xid; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(applied_xid) ON TABLE core.tenant_status_changes TO app_api;
+GRANT UPDATE(applied_xid) ON TABLE core.tenant_status_changes TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenant_status_changes.review_state; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(review_state) ON TABLE core.tenant_status_changes TO app_api;
+GRANT UPDATE(review_state) ON TABLE core.tenant_status_changes TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenant_status_changes.reviewed_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(reviewed_by) ON TABLE core.tenant_status_changes TO app_api;
+GRANT UPDATE(reviewed_by) ON TABLE core.tenant_status_changes TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenant_status_changes.reviewed_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(reviewed_at) ON TABLE core.tenant_status_changes TO app_api;
+GRANT UPDATE(reviewed_at) ON TABLE core.tenant_status_changes TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenant_status_changes.review_reason_code; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(review_reason_code) ON TABLE core.tenant_status_changes TO app_api;
+GRANT UPDATE(review_reason_code) ON TABLE core.tenant_status_changes TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenant_status_changes.row_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(row_version) ON TABLE core.tenant_status_changes TO app_api;
+GRANT UPDATE(row_version) ON TABLE core.tenant_status_changes TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenant_status_changes.updated_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(updated_at) ON TABLE core.tenant_status_changes TO app_api;
+GRANT UPDATE(updated_at) ON TABLE core.tenant_status_changes TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION lifecycle_change_tenant(p_change_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.lifecycle_change_tenant(p_change_id uuid) FROM PUBLIC;
+
+--
+-- Name: TABLE tenants; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.tenants TO app_api;
+GRANT SELECT ON TABLE core.tenants TO app_api_hq;
+GRANT SELECT,INSERT ON TABLE core.tenants TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenants.id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE core.tenants TO fn_core_grants;
+
+--
+-- Name: COLUMN tenants.type; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(type) ON TABLE core.tenants TO fn_core_grants;
+
+--
+-- Name: COLUMN tenants.status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE core.tenants TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenants.row_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(row_version) ON TABLE core.tenants TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenants.updated_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE core.tenants TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION lock_lifecycle_tenant(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.lock_lifecycle_tenant(p_tenant_id uuid) FROM PUBLIC;
 
 --
 -- Name: FUNCTION maintain_outbox(p_keep interval); Type: ACL; Schema: core; Owner: app_migrator
@@ -16719,6 +17854,14 @@ GRANT ALL ON FUNCTION core.reject_role_grant(p_tenant_id uuid, p_grant_id uuid) 
 GRANT ALL ON FUNCTION core.reject_role_grant(p_tenant_id uuid, p_grant_id uuid) TO app_api_hq;
 
 --
+-- Name: FUNCTION reject_tenant_status_change(p_change_id uuid, p_reason_code text); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.reject_tenant_status_change(p_change_id uuid, p_reason_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.reject_tenant_status_change(p_change_id uuid, p_reason_code text) TO app_api;
+GRANT ALL ON FUNCTION core.reject_tenant_status_change(p_change_id uuid, p_reason_code text) TO app_api_hq;
+
+--
 -- Name: TABLE role_conflicts; Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -16775,6 +17918,14 @@ GRANT ALL ON FUNCTION core.request_staff_setup_link(p_tenant_id uuid, p_membersh
 GRANT ALL ON FUNCTION core.request_staff_setup_link(p_tenant_id uuid, p_membership_id uuid) TO app_api_hq;
 
 --
+-- Name: FUNCTION review_tenant_suspension(p_change_id uuid, p_outcome text, p_reason_code text); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.review_tenant_suspension(p_change_id uuid, p_outcome text, p_reason_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.review_tenant_suspension(p_change_id uuid, p_outcome text, p_reason_code text) TO app_api;
+GRANT ALL ON FUNCTION core.review_tenant_suspension(p_change_id uuid, p_outcome text, p_reason_code text) TO app_api_hq;
+
+--
 -- Name: FUNCTION revoke_account_tokens(p_person_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -16817,6 +17968,14 @@ REVOKE ALL ON FUNCTION core.role_grants_catalog_guard() FROM PUBLIC;
 REVOKE ALL ON FUNCTION core.role_grants_guard() FROM PUBLIC;
 
 --
+-- Name: FUNCTION set_tenant_status(p_tenant_id uuid, p_status text, p_reason_code text, p_reason text); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.set_tenant_status(p_tenant_id uuid, p_status text, p_reason_code text, p_reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.set_tenant_status(p_tenant_id uuid, p_status text, p_reason_code text, p_reason text) TO app_api;
+GRANT ALL ON FUNCTION core.set_tenant_status(p_tenant_id uuid, p_status text, p_reason_code text, p_reason text) TO app_api_hq;
+
+--
 -- Name: FUNCTION staff_provisioning_target(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -16824,11 +17983,32 @@ REVOKE ALL ON FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_member
 GRANT ALL ON FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text) TO app_worker;
 
 --
+-- Name: FUNCTION tenant_birth_status_guard(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.tenant_birth_status_guard() FROM PUBLIC;
+
+--
+-- Name: FUNCTION tenant_lifecycle_refusal(p_tenant_id uuid, p_activity text); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.tenant_lifecycle_refusal(p_tenant_id uuid, p_activity text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.tenant_lifecycle_refusal(p_tenant_id uuid, p_activity text) TO app_api;
+GRANT ALL ON FUNCTION core.tenant_lifecycle_refusal(p_tenant_id uuid, p_activity text) TO app_api_hq;
+GRANT ALL ON FUNCTION core.tenant_lifecycle_refusal(p_tenant_id uuid, p_activity text) TO app_worker;
+
+--
 -- Name: FUNCTION tenant_parent_type_allowed(p_child_type text, p_parent_type text); Type: ACL; Schema: core; Owner: app_migrator
 --
 
 REVOKE ALL ON FUNCTION core.tenant_parent_type_allowed(p_child_type text, p_parent_type text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.tenant_parent_type_allowed(p_child_type text, p_parent_type text) TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION tenant_status_guard(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.tenant_status_guard() FROM PUBLIC;
 
 --
 -- Name: FUNCTION write_identity_audit(p_tenant_id uuid, p_category text, p_action text, p_target_type text, p_target_id uuid, p_subject_person_id uuid, p_reason_code text, p_outcome text); Type: ACL; Schema: core; Owner: app_migrator
@@ -18149,6 +19329,66 @@ GRANT SELECT ON TABLE core.status_history TO app_api_hq;
 GRANT SELECT ON TABLE core.status_history TO app_worker;
 
 --
+-- Name: COLUMN status_history.tenant_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE core.status_history TO fn_core_tenancy;
+
+--
+-- Name: COLUMN status_history.entity_type; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(entity_type) ON TABLE core.status_history TO fn_core_tenancy;
+
+--
+-- Name: COLUMN status_history.entity_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(entity_id) ON TABLE core.status_history TO fn_core_tenancy;
+
+--
+-- Name: COLUMN status_history.from_status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(from_status) ON TABLE core.status_history TO fn_core_tenancy;
+
+--
+-- Name: COLUMN status_history.to_status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(to_status) ON TABLE core.status_history TO fn_core_tenancy;
+
+--
+-- Name: COLUMN status_history.effective_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(effective_at) ON TABLE core.status_history TO fn_core_tenancy;
+
+--
+-- Name: COLUMN status_history.reason_code; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(reason_code) ON TABLE core.status_history TO fn_core_tenancy;
+
+--
+-- Name: COLUMN status_history.actor_type; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(actor_type) ON TABLE core.status_history TO fn_core_tenancy;
+
+--
+-- Name: COLUMN status_history.actor_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(actor_id) ON TABLE core.status_history TO fn_core_tenancy;
+
+--
+-- Name: COLUMN status_history.correlation_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(correlation_id) ON TABLE core.status_history TO fn_core_tenancy;
+
+--
 -- Name: TABLE tenant_parents; Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -18161,26 +19401,6 @@ GRANT SELECT,INSERT ON TABLE core.tenant_parents TO fn_core_tenancy;
 --
 
 GRANT UPDATE(valid_to) ON TABLE core.tenant_parents TO fn_core_tenancy;
-
---
--- Name: TABLE tenants; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE core.tenants TO app_api;
-GRANT SELECT ON TABLE core.tenants TO app_api_hq;
-GRANT SELECT,INSERT ON TABLE core.tenants TO fn_core_tenancy;
-
---
--- Name: COLUMN tenants.id; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(id) ON TABLE core.tenants TO fn_core_grants;
-
---
--- Name: COLUMN tenants.type; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(type) ON TABLE core.tenants TO fn_core_grants;
 
 --
 -- Name: TABLE academic_rules_versions; Type: ACL; Schema: curriculum; Owner: app_migrator

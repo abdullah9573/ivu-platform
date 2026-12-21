@@ -4,6 +4,9 @@ import {
   MAX_PAGE_SIZE,
   MeResponseSchema,
   ProblemSchema,
+  RejectTenantStatusChangeRequestSchema,
+  ReviewSuspensionRequestSchema,
+  TenantStatusChangeRequestSchema,
 } from './index.js';
 
 // The API contracts (Milestone 0 task 14; threat model API-1, API-4, API-7):
@@ -116,5 +119,56 @@ describe('API contracts (API-4)', () => {
       'memberships',
       'personId',
     ]);
+  });
+});
+
+describe('Franchise lifecycle contracts (Milestone 1 task 15, FMS-08, API-1)', () => {
+  it('accepts a target status with a reason code and refuses any server-owned field', () => {
+    const base = { toStatus: 'suspended', reasonCode: 'compliance_breach' };
+
+    expect(TenantStatusChangeRequestSchema.safeParse(base).success).toBe(true);
+    for (const extra of [
+      { tenantId: HQ },
+      { fromStatus: 'active' },
+      { approval: 'single' },
+      { requestedBy: HQ },
+    ]) {
+      expect(TenantStatusChangeRequestSchema.safeParse({ ...base, ...extra }).success).toBe(false);
+    }
+  });
+
+  it('requires a reason code and refuses free text in it', () => {
+    expect(TenantStatusChangeRequestSchema.safeParse({ toStatus: 'active' }).success).toBe(false);
+    expect(
+      TenantStatusChangeRequestSchema.safeParse({ toStatus: 'active', reasonCode: 'Two words' })
+        .success,
+    ).toBe(false);
+  });
+
+  it('refuses an unknown status and control characters in the reason text', () => {
+    expect(
+      TenantStatusChangeRequestSchema.safeParse({ toStatus: 'paused', reasonCode: 'x' }).success,
+    ).toBe(false);
+    expect(
+      TenantStatusChangeRequestSchema.safeParse({
+        toStatus: 'suspended',
+        reasonCode: 'audit_finding',
+        reason: 'line one\nline two',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('accepts only upheld or overturned as a suspension review outcome', () => {
+    expect(
+      ReviewSuspensionRequestSchema.safeParse({ outcome: 'upheld', reasonCode: 'confirmed' })
+        .success,
+    ).toBe(true);
+    expect(
+      ReviewSuspensionRequestSchema.safeParse({ outcome: 'reinstated', reasonCode: 'confirmed' })
+        .success,
+    ).toBe(false);
+    expect(
+      RejectTenantStatusChangeRequestSchema.safeParse({ reasonCode: 'withdrawn' }).success,
+    ).toBe(true);
   });
 });
