@@ -1,13 +1,11 @@
 'use client';
 
-import { ApplyArt, ChooseArt, HeroScene, LearnArt, LevelArt } from './Illustrations';
 import { useState, type FormEvent } from 'react';
 import { useParams } from '@/lib/router';
 import {
   Banner,
   Button,
   EmptyState,
-  Icon,
   SegmentedControl,
   StatusChip,
   TextField,
@@ -41,152 +39,6 @@ function ProgrammeRows({ list }: { list: Programme[] }) {
         </div>
       ))}
     </div>
-  );
-}
-
-const FEATURES = [
-  {
-    icon: 'ai',
-    title: 'AI professors, day and night',
-    text: 'Ask a question at 2 am and get an answer with its sources. You can ask for a person at any time.',
-  },
-  {
-    icon: 'check',
-    title: 'People check your marks',
-    text: 'AI can mark your work. A person checks it before you see it, and people decide your award.',
-  },
-  {
-    icon: 'wifi',
-    title: 'Works on slow internet',
-    text: 'Every lesson has a transcript and a text-only mode. If you lose connection, you pick up where you stopped.',
-  },
-  {
-    icon: 'help',
-    title: 'Made for every age',
-    text: 'Large clear text, a text size control on every page, and plain words. No training needed.',
-  },
-] as const;
-
-const LEVELS = [
-  { level: 'Undergraduate', text: 'A first degree, studied over several years.' },
-  { level: 'Postgraduate', text: 'Further study for people who already hold a degree.' },
-  { level: 'Microcredential', text: 'A short course that builds one skill in a few weeks.' },
-] as const;
-
-/** The public home page. */
-export function HomePage() {
-  const q = useProgrammes();
-  return (
-    <>
-      <section className="hero" aria-labelledby="hero-title">
-        <div className="hero-copy">
-          <h1 id="hero-title" className="hero-title">
-            A degree that fits your life
-          </h1>
-          <p className="hero-text">
-            Study online with AI professors who are always available. People check the marks, and
-            people decide your award.
-          </p>
-          <div className="row" style={{ gap: 'var(--space-3)' }}>
-            <Button variant="primary" size="lg" href="/programmes">
-              Browse programmes
-            </Button>
-            <Button size="lg" href="/login">
-              Sign in to my portal
-            </Button>
-          </div>
-          <ul className="hero-assurance">
-            <li>
-              <Icon name="check" size={18} />
-              Marks checked by a person
-            </li>
-            <li>
-              <Icon name="ai" size={18} />
-              Every AI answer shows its sources
-            </li>
-          </ul>
-        </div>
-        <div>
-          <HeroScene />
-        </div>
-      </section>
-
-      <section className="app-group" aria-labelledby="how">
-        <h2 id="how">How it works</h2>
-        <ol className="steps3">
-          <li>
-            <ChooseArt />
-            <span className="step-no">1</span>
-            <h3>Choose a programme</h3>
-            <span className="muted">
-              See the fee, length and what you will learn. Nothing is hidden.
-            </span>
-          </li>
-          <li>
-            <ApplyArt />
-            <span className="step-no">2</span>
-            <h3>Apply in four short steps</h3>
-            <span className="muted">Your progress is saved, so you can stop and come back.</span>
-          </li>
-          <li>
-            <LearnArt />
-            <span className="step-no">3</span>
-            <h3>Start learning</h3>
-            <span className="muted">
-              Join live classes or learn in your own time. Your portal shows what to do next.
-            </span>
-          </li>
-        </ol>
-      </section>
-
-      <section className="band" aria-labelledby="levels">
-        <h2 id="levels">Find your level</h2>
-        <ul className="levels">
-          {LEVELS.map((l) => (
-            <li key={l.level}>
-              <LevelArt level={l.level} />
-              <h3>{l.level}</h3>
-              <p>{l.text}</p>
-            </li>
-          ))}
-        </ul>
-        <div>
-          <Button href="/programmes">Compare all levels</Button>
-        </div>
-      </section>
-
-      <section className="app-group" aria-labelledby="why">
-        <h2 id="why">Why students choose IVU</h2>
-        <div className="features">
-          {FEATURES.map((f) => (
-            <div className="feature" key={f.title}>
-              <span style={{ color: 'var(--primary)' }}>
-                <Icon name={f.icon} size={24} />
-              </span>
-              <div>
-                <h3>{f.title}</h3>
-                <p>{f.text}</p>
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <section className="app-group" aria-labelledby="open">
-        <h2 id="open">Open for applications</h2>
-        <QueryState q={q}>{(list) => <ProgrammeRows list={list} />}</QueryState>
-        <div>
-          <Button href="/programmes">See all programmes</Button>
-        </div>
-      </section>
-
-      <section className="closing">
-        <h2>Not sure which programme fits?</h2>
-        <Button size="lg" href="/programmes">
-          Compare programmes
-        </Button>
-      </section>
-    </>
   );
 }
 

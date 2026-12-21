@@ -4,10 +4,10 @@ import path from 'node:path';
 /*
  * A simple lint over the screens' source: the Design voice rules that a regular expression can
  * check (Design README, Voice and content, Type). It reads screen code, layouts, mock data that
- * screens show, and the page styles; tests are left out.
+ * screens show, the home page content, and the page styles; tests are left out.
  */
 const SRC = path.resolve(import.meta.dirname, '..');
-const ROOTS = ['features', 'layouts', 'mocks', 'lib', 'app', 'styles/pages.css'];
+const ROOTS = ['features', 'layouts', 'mocks', 'lib', 'app', 'content', 'styles/pages.css'];
 
 function files(p: string): string[] {
   const full = path.join(SRC, p);

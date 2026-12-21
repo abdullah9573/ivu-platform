@@ -9,7 +9,8 @@ import type { PortalId } from '@/features/auth/permissions';
 import { resetMockStore } from '@/mocks/server';
 import { signInAs } from '@/test-utils/session';
 import { PublicLayout } from '@/layouts/PublicLayout';
-import { HomePage, PublicHelpPage } from '@/features/public/PublicPages';
+import { PublicHelpPage } from '@/features/public/PublicPages';
+import { HomePage } from '@/features/public/HomePage';
 import { StudentHome, TutorPage } from '@/features/student/StudentPages';
 import { CourseDetailPage } from '@/features/student/CourseDetailPage';
 import { LessonPage } from '@/features/student/LessonPage';
@@ -118,7 +119,7 @@ describe('one primary button per screen (Design principle 1)', () => {
     );
     const portal = await screen.findByRole('link', { name: 'Go to my portal' });
     expect(portal).not.toHaveClass('ivu-btn-primary');
-    expect(screenPrimaryButtons().map((b) => b.textContent)).toEqual(['Browse programmes']);
+    expect(screenPrimaryButtons().map((b) => b.textContent)).toEqual(['Explore programmes']);
   });
 
   it('public header: a Help link that opens the public help page', async () => {

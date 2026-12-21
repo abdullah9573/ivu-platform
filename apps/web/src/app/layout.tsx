@@ -24,8 +24,8 @@ const serif = Newsreader({
   variable: '--ff-serif',
   display: 'swap',
 });
-// Caveat, the whiteboard's handwriting, is loaded only by the live class layout, the one place
-// that shows it (app/(focus)/live/layout.tsx).
+// Caveat, the whiteboard's handwriting, is declared only where a whiteboard shows: the live class
+// layout (app/(focus)/live/layout.tsx) and the home page (app/(public)/page.tsx).
 
 /** Title and description of every page. */
 export const metadata: Metadata = {

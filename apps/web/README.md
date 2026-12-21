@@ -40,6 +40,29 @@ go through `src/lib/api.ts`, so a screen never builds a URL itself.
 - Grade totals are computed in code. Students see released grades only.
 - A request for something outside the caller's scope shows "not found", never "forbidden".
 
+## The AI avatars on the home page
+
+The home page hero is an animated live classroom scene (`src/features/public/ClassroomPreview.tsx`)
+with no video (owner decisions 2026-12-21). Its AI professor and the four classmates, and the
+AI lecturer and second AI professor further down the page, are AI-generated images, set in one
+place: `HOME_PORTRAIT`, `CLASSMATES`, `LEARN_CARD_IMAGE` and `AI_PROFESSOR_2` in
+`src/content/home.ts`. Sources and licences: `public/media/home/CREDITS.md`.
+
+To change an avatar:
+
+1. Use an image whose source page marks it as AI-generated and whose licence allows free
+   commercial use (for example the Pixabay Content License). Never a photo of a real person.
+2. Make WebP and AVIF files (the professor 4:5, at 400 and 640 wide; a classmate square, 192px),
+   remove metadata (`cwebp -metadata none`, `avifenc --ignore-exif --ignore-xmp`) and put them in
+   `apps/web/public/media/home/` with names starting `ai-`.
+3. Update the entry in `src/content/home.ts` (paths must start with `/media/home/`; keep the alt
+   text, which says the likeness is AI-generated) and add the row to `CREDITS.md`.
+4. Run `pnpm --filter @ivu/web test` and look at the page at 1440px and 390px wide.
+
+The scene's loop pauses off screen, in a hidden tab and with its Pause button; with reduced
+motion it shows the final state. Motion helpers: `src/features/public/motion.ts` (no animation
+library).
+
 ## Not done yet
 
 Real sign-in (Keycloak, code flow with PKCE, Bearer token), real endpoints, file upload,

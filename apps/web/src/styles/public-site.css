@@ -1,0 +1,2594 @@
+/*
+ * The public site's own look: palette, type and the home page (owner decision 2026-12-21: public
+ * pages are not bound by the Design folder's visual style; the portals keep it). The tokens, the
+ * header and the footer are scoped to `.pub`, the public layout's root; the home page's classes
+ * (`pub-*`, `home-*`, `hero-*` under `.pub-home`, `classroom-*`, `portrait-*`) are used only
+ * there. No portal screen uses any of them.
+ *
+ * Kept from the Design on purpose: WCAG 2.2 AA contrast, 44px targets, a visible focus ring,
+ * reduced motion, rem sizes (so the Text size control scales everything), one primary button
+ * per view, and the AI label on every AI part.
+ *
+ * Palette "trust navy and premium gold" (owner decision 2026-12-21, from UI UX Pro Max):
+ * navy for depth, gold only for the one primary button and small accents, indigo-to-violet glow
+ * only for AI, emerald only for decisions people make.
+ *
+ * Contrast (WCAG 2.x ratio), checked 2026-12-21:
+ *   ink #0F172A on bg #F8FAFC 17.1:1, on white 17.9:1; ink-2 #475569 on bg 7.2:1
+ *   ink-3 #64748B on bg 4.6:1, on white 4.8:1 (small meta text only, never below 14px)
+ *   on-night #F8FAFC on night #0B1226 17.8:1, on navy #1E3A8A 9.9:1
+ *   on-night-2 #B6C2DA on night 10.4:1, on navy 5.8:1, on footer #080D1D 10.8:1
+ *   night on gold #E9B949 10.2:1 (the primary button); gold on night 10.2:1 (focus ring on dark)
+ *   gold-light #F3CA68 on night 11.9:1 (eyebrow, title accent)
+ *   link #1E40AF on bg 8.3:1, on white 8.7:1
+ *   ai-ink #4338CA on ai-soft #EEF2FF 7.1:1; ai-light #C7D2FE on night 12.5:1
+ *   human #047857 on human-soft #ECFDF5 5.2:1, on white 5.5:1
+ *   gold-ink #7A5300 on gold-soft #FDF4DC 6.3:1
+ *   white on live red #DC2626 4.8:1 (the "Live" pills)
+ */
+.pub {
+  /* Public palette. */
+  --pub-night: #0b1226;
+  --pub-night-2: #14214a;
+  --pub-night-3: #080d1d;
+  --pub-navy: #1e3a8a;
+  --pub-on-night: #f8fafc;
+  --pub-on-night-2: #b6c2da;
+  --pub-paper: #f8fafc;
+  --pub-white: #ffffff;
+  --pub-ink: #0f172a;
+  --pub-ink-2: #475569;
+  --pub-ink-3: #64748b;
+  --pub-line: #e2e8f0;
+  --pub-line-navy: #d5deee;
+  --pub-gold: #e9b949;
+  --pub-gold-hover: #f3ca68;
+  --pub-gold-light: #f3ca68;
+  --pub-gold-soft: #fdf4dc;
+  --pub-gold-ink: #7a5300;
+  --pub-link: #1e40af;
+  --pub-blue-soft: #e8eefb;
+  --pub-ai-from: #6366f1;
+  --pub-ai-to: #8b5cf6;
+  --pub-ai-light: #c7d2fe;
+  --pub-human: #047857;
+  --pub-human-soft: #ecfdf5;
+  --pub-human-line: #a7f3d0;
+  --pub-radius: 20px;
+  --pub-gutter: clamp(1.25rem, 4vw, 3rem);
+  --pub-section: clamp(4.5rem, 9vw, 8rem);
+  --pub-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --pub-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+
+  /* The shared tokens the components read, remapped to the public palette and type. */
+  --page: var(--pub-paper);
+  --ink: var(--pub-ink);
+  --ink-secondary: var(--pub-ink-2);
+  --ink-muted: var(--pub-ink-3);
+  --line: var(--pub-line);
+  --primary: var(--pub-night);
+  --primary-hover: var(--pub-night-2);
+  --focus: var(--pub-link);
+  --ai: #4f46e5;
+  --ai-ink: #4338ca;
+  --ai-soft: #eef2ff;
+  --ai-line: #c7d2fe;
+  --success: var(--pub-human);
+  --success-soft: var(--pub-human-soft);
+  --radius-md: 8px;
+
+  /*
+   * A custom property that uses var() is resolved where it is declared, so the type tokens built
+   * on --font-sans and --font-serif are declared again here, with the same sizes, to pick up the
+   * public fonts.
+   */
+  --font-sans: var(--ff-pub-text, Inter), system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-serif: var(--ff-pub-display, Fraunces), Georgia, serif;
+  --text-display: 600 3.25rem/1.1 var(--font-serif);
+  --text-page-title: 600 2rem/1.2 var(--font-serif);
+  --text-next-step: 600 1.625rem/1.3 var(--font-sans);
+  --text-stat: 600 2rem/1.1 var(--font-sans);
+  --text-section-title: 600 1.25rem/1.3 var(--font-sans);
+  --text-card-title: 600 1.125rem/1.35 var(--font-sans);
+  --text-body: 400 1rem/1.6 var(--font-sans);
+  --text-body-strong: 600 0.9375rem/1.5 var(--font-sans);
+  --text-small: 400 0.875rem/1.5 var(--font-sans);
+  --text-chip: 600 0.875rem/1.2 var(--font-sans);
+  --text-overline: 600 0.8125rem/1.3 var(--font-sans);
+
+  min-height: 100vh;
+  background: var(--page);
+  color: var(--ink);
+  font: var(--text-body);
+}
+
+.pub :where(button, input, select, textarea) {
+  font-family: var(--font-sans);
+}
+
+.pub a:not(.ivu-btn) {
+  color: var(--pub-link);
+}
+
+/* The skip link keeps white text on night (15.5:1); the link colour above would drop it to 2.3:1. */
+.pub a.skip-link {
+  z-index: 30;
+  color: var(--on-primary);
+}
+
+/* Dark bands: the focus ring turns gold so it stays visible (10.2:1 on night). */
+.pub .home-hero,
+.pub .home-closing,
+.pub .public-footer {
+  --focus: var(--pub-gold);
+}
+
+/* ---------- Header ---------- */
+/* Anchors and focused elements stop below the sticky header (WCAG 2.4.11). */
+html:has(.pub) {
+  scroll-padding-top: 6rem;
+}
+
+/* Stays at the top; a soft shadow fades in once the page scrolls (opacity only). */
+.pub .public-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  padding: var(--space-3) var(--pub-gutter);
+  border-bottom: 1px solid var(--pub-line);
+  background: rgb(248 250 252 / 86%);
+  backdrop-filter: saturate(1.4) blur(12px);
+}
+
+.pub .public-header::after {
+  position: absolute;
+  inset: auto 0 -16px;
+  height: 16px;
+  background: linear-gradient(rgb(15 27 45 / 10%), transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 250ms ease-out;
+  content: '';
+}
+
+.pub .public-header[data-scrolled='true']::after {
+  opacity: 1;
+}
+
+.pub-menu {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-5);
+}
+
+/* The phone menu button: hidden on wider screens, where the menu is a plain row. */
+.pub-menu-button {
+  display: none;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-height);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--pub-white);
+  color: var(--pub-ink);
+  font: 600 0.9375rem/1 var(--font-sans);
+  cursor: pointer;
+}
+
+.pub-menu-button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.pub-menu-icon {
+  display: inline-grid;
+  gap: 4px;
+  width: 16px;
+}
+
+.pub-menu-icon span {
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+  transition: transform 200ms ease-out;
+}
+
+.pub-menu-icon[data-open='true'] span:first-child {
+  transform: translateY(3px) rotate(45deg);
+}
+
+.pub-menu-icon[data-open='true'] span:last-child {
+  transform: translateY(-3px) rotate(-45deg);
+}
+
+@media (width <= 760px) {
+  .pub .public-header {
+    flex-wrap: nowrap;
+  }
+
+  .pub-menu-button {
+    display: inline-flex;
+    margin-inline-start: auto;
+  }
+
+  .pub .public-header:has(.pub-menu[data-open='true']) {
+    flex-wrap: wrap;
+  }
+
+  .pub-menu {
+    display: none;
+  }
+
+  .pub-menu[data-open='true'] {
+    display: grid;
+    flex-basis: 100%;
+    gap: var(--space-3);
+    /* A tall menu (landscape phone, large text) scrolls inside the sticky header. */
+    max-height: calc(100dvh - 4.5rem);
+    overflow-y: auto;
+    padding-block: var(--space-2) var(--space-3);
+    animation: fade-rise 250ms ease-out both;
+  }
+
+  .pub-menu[data-open='true'] .public-nav {
+    display: grid;
+    gap: 0;
+  }
+
+  .pub-menu[data-open='true'] .public-nav a:not(.ivu-btn) {
+    border-bottom: 1px solid var(--pub-line);
+    font-size: 1.0625rem;
+  }
+
+  .pub-menu[data-open='true'] .ivu-btn {
+    justify-self: stretch;
+  }
+
+  .pub .pub-brand span:last-child {
+    font-size: 0.9375rem;
+  }
+}
+
+.pub-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: var(--control-height);
+  font: 600 1.0625rem/1.2 var(--font-serif);
+  text-decoration: none;
+}
+
+.pub a.pub-brand {
+  color: var(--pub-ink);
+}
+
+.pub-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 8px;
+  background: var(--pub-night);
+  color: var(--pub-gold);
+  font: 700 0.75rem/1 var(--font-sans);
+  letter-spacing: 0.04em;
+}
+
+.pub .public-nav {
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+}
+
+.pub .public-nav a:not(.ivu-btn) {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+  color: var(--pub-ink-2);
+  font-weight: 500;
+  font-size: 0.9375rem;
+  text-decoration: none;
+}
+
+.pub .public-nav a:not(.ivu-btn):hover {
+  color: var(--pub-ink);
+}
+
+.pub .public-nav a[aria-current='page'] {
+  color: var(--pub-ink);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 6px;
+}
+
+/* ---------- Footer ---------- */
+.pub .public-footer {
+  padding: var(--space-12) var(--pub-gutter) var(--space-8);
+  border-top: 1px solid rgb(255 255 255 / 8%);
+  background: var(--pub-night-3);
+  color: var(--pub-on-night-2);
+}
+
+.pub:has(.pub-home) .public-footer {
+  margin-top: 0;
+}
+
+.pub .footer-grid {
+  max-width: 1200px;
+}
+
+.pub .footer-grid h2 {
+  color: var(--pub-on-night);
+  font: 600 0.9375rem/1.3 var(--font-sans);
+}
+
+.pub .public-footer a:not(.ivu-btn) {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+  color: var(--pub-on-night);
+  text-decoration: none;
+}
+
+.pub .public-footer a:not(.ivu-btn):hover {
+  text-decoration: underline;
+}
+
+.pub .public-footer ul {
+  gap: 0;
+}
+
+.pub .public-footer .pub-brand {
+  color: var(--pub-on-night);
+}
+
+.pub .public-footer .pub-mark {
+  background: var(--pub-gold);
+  color: var(--pub-night);
+}
+
+.footer-tag {
+  max-width: 22rem;
+  margin: var(--space-3) 0 0;
+}
+
+.pub .footer-small {
+  max-width: 1200px;
+  padding-top: var(--space-6);
+  border-top: 1px solid rgb(255 255 255 / 10%);
+  color: var(--pub-on-night-2);
+}
+
+/* ---------- Home page ---------- */
+/* The home page draws its own full-width bands, so the main area gives up its width and padding. */
+.public-main:has(.pub-home) {
+  display: block;
+  max-width: none;
+  padding: 0;
+}
+
+.pub-wrap {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: calc(1200px + 2 * var(--pub-gutter));
+  margin: 0 auto;
+  padding-inline: var(--pub-gutter);
+}
+
+.pub-home :where(h2, h3, p, ul, ol) {
+  margin: 0;
+}
+
+.pub-home :where(ul, ol) {
+  padding: 0;
+  list-style: none;
+}
+
+.pub-home h2 {
+  font: 600 clamp(2rem, 1.4rem + 2vw, 2.875rem) / 1.1 var(--font-serif);
+  letter-spacing: -0.015em;
+  color: var(--pub-ink);
+  text-wrap: balance;
+}
+
+.pub-home h3 {
+  font: 600 1.25rem/1.3 var(--font-sans);
+  color: var(--pub-ink);
+}
+
+.pub-home .ivu-btn {
+  white-space: normal;
+  text-align: center;
+}
+
+/* The AI and status chips get a soft fill on the public site, so they read as labels. */
+.pub-home .ivu-chip-ai,
+.pub-home .ivu-chip-success {
+  padding: 0.25rem 0.5rem;
+  border-radius: 6px;
+}
+
+.pub-home .ivu-chip-ai {
+  background: var(--ai-soft);
+}
+
+.pub-home .ivu-chip-success {
+  background: var(--success-soft);
+}
+
+/*
+ * Hero: a dark band with a slow, soft light behind it, a headline whose words rise in turn, and
+ * the live classroom scene as the centrepiece. One-time motion (entrances, reveals, hovers) uses
+ * transform and opacity only, 150-600 ms with ease-out. The loops (the drifting light, the live
+ * dot, the waveform, the typing dots) are decorative and stop with the scene's Pause button, off
+ * screen and in a hidden tab; the closing band's light stops by itself within 5 s (WCAG 2.2.2).
+ * Reduced motion shows the final state (the rule at the end of this file and in globals.css).
+ */
+.home-hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding-block: clamp(3rem, 6vw, 5.5rem) clamp(3.5rem, 7vw, 6.5rem);
+  /* Navy mesh: deep night into navy (#0B1226 to #1E3A8A). */
+  background:
+    radial-gradient(ellipse 80% 60% at 85% 20%, rgb(30 58 138 / 75%), transparent 70%),
+    radial-gradient(ellipse 60% 50% at 10% 90%, rgb(30 58 138 / 45%), transparent 70%),
+    linear-gradient(160deg, var(--pub-night) 0%, #0f1b3d 55%, var(--pub-night) 100%);
+  color: var(--pub-on-night);
+}
+
+/* A soft light that follows the mouse (desktop only); it moves by transform. */
+.home-hero-cursor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  width: 36rem;
+  height: 36rem;
+  border-radius: 50%;
+  background: radial-gradient(
+    closest-side,
+    rgb(129 140 248 / 15%),
+    rgb(233 185 73 / 5%) 60%,
+    transparent
+  );
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(calc(var(--mx, 50vw) - 18rem), calc(var(--my, 30vh) - 18rem));
+  transition:
+    transform 250ms var(--pub-ease),
+    opacity 400ms var(--pub-ease);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .home-hero:hover .home-hero-cursor {
+    opacity: 1;
+  }
+}
+
+/* Faint grid lines that fade out from the middle: depth without noise. */
+.home-hero::before {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image:
+    linear-gradient(rgb(255 255 255 / 4%) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(255 255 255 / 4%) 1px, transparent 1px);
+  background-size: 56px 56px;
+  mask-image: radial-gradient(ellipse 70% 60% at 60% 40%, #000 30%, transparent 75%);
+  content: '';
+}
+
+.home-hero-glow {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+}
+
+.home-hero-glow span {
+  position: absolute;
+  border-radius: 50%;
+  opacity: 0.55;
+  will-change: transform;
+  animation: glow-drift 22s ease-in-out infinite alternate;
+}
+
+.home-hero-glow span:nth-child(1) {
+  top: -20%;
+  right: -10%;
+  width: 60rem;
+  height: 40rem;
+  background: radial-gradient(closest-side, rgb(99 102 241 / 45%), transparent);
+}
+
+.home-hero-glow span:nth-child(2) {
+  bottom: -30%;
+  left: -15%;
+  width: 50rem;
+  height: 36rem;
+  background: radial-gradient(closest-side, rgb(233 185 73 / 22%), transparent);
+  animation-duration: 28s;
+  animation-direction: alternate-reverse;
+}
+
+.home-hero-glow span:nth-child(3) {
+  top: 30%;
+  left: 40%;
+  width: 36rem;
+  height: 28rem;
+  background: radial-gradient(closest-side, rgb(139 92 246 / 26%), transparent);
+  animation-duration: 18s;
+}
+
+@keyframes glow-drift {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+
+  to {
+    transform: translate3d(-6%, 4%, 0) scale(1.08);
+  }
+}
+
+.home-hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
+  grid-template-areas:
+    'copy scene'
+    'trust scene';
+  grid-template-rows: auto 1fr;
+  gap: var(--space-6) clamp(2.5rem, 4vw, 4.5rem);
+  align-items: center;
+  max-width: calc(1360px + 2 * var(--pub-gutter));
+}
+
+.pub-home .hero-copy {
+  grid-area: copy;
+  align-self: end;
+}
+
+.hero-scene {
+  grid-area: scene;
+}
+
+.hero-trust {
+  display: grid;
+  grid-area: trust;
+  align-self: start;
+  gap: var(--space-4);
+  animation: fade-rise 600ms cubic-bezier(0.2, 0.7, 0.2, 1) 760ms both;
+}
+
+.hero-trust > * {
+  margin: 0;
+}
+
+/* The hero's light pauses with the scene's Pause button. */
+.home-hero:has(.classroom[data-playing='false']) .home-hero-glow span {
+  animation-play-state: paused;
+}
+
+.pub-home .hero-copy {
+  display: grid;
+  gap: var(--space-6);
+  align-content: center;
+  min-width: 0;
+}
+
+.pub-home .hero-copy > * {
+  margin: 0;
+  min-width: 0;
+  animation: fade-rise 600ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+.pub-home .hero-copy > :nth-child(1) {
+  animation-delay: 40ms;
+}
+
+.pub-home .hero-copy > :nth-child(2) {
+  animation: none;
+}
+
+.pub-home .hero-copy > :nth-child(3) {
+  animation-delay: 560ms;
+}
+
+.pub-home .hero-copy > :nth-child(4) {
+  animation-delay: 660ms;
+}
+
+@keyframes fade-rise {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+}
+
+.pub-home .hero-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: var(--space-2);
+  padding: 0.375rem 0.875rem 0.375rem 0.625rem;
+  border: 1px solid rgb(243 202 104 / 30%);
+  border-radius: 999px;
+  background: rgb(243 202 104 / 8%);
+  color: #f3ca68;
+  font: 600 0.875rem/1.3 var(--font-sans);
+}
+
+.hero-eyebrow-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--pub-gold);
+  box-shadow: 0 0 0 4px rgb(233 185 73 / 20%);
+}
+
+.pub-home .hero-title {
+  max-width: 13ch;
+  font: 600 clamp(2.5rem, 1.5rem + 2.8vw, 4rem) / 1.04 var(--font-serif);
+  letter-spacing: -0.025em;
+  color: var(--pub-on-night);
+  overflow-wrap: break-word;
+}
+
+.hero-word {
+  display: inline-block;
+  animation: fade-rise 600ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  animation-delay: calc(120ms + var(--i, 0) * 60ms);
+}
+
+/* The last two words in warm gold light (11.9:1 on night), the one flourish on the page. */
+.hero-word:nth-last-of-type(-n + 2) {
+  color: #f3ca68;
+}
+
+.pub-home .hero-text {
+  max-width: 33rem;
+  color: var(--pub-on-night-2);
+  font-size: 1.1875rem;
+  line-height: 1.6;
+}
+
+.pub-home .hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.home-hero .ivu-btn {
+  border-color: rgb(244 241 234 / 40%);
+  background: transparent;
+  color: var(--pub-on-night);
+}
+
+.home-hero .ivu-btn:hover {
+  border-color: var(--pub-on-night);
+}
+
+.home-hero .ivu-btn-primary {
+  border-color: var(--pub-gold);
+  background: var(--pub-gold);
+  color: var(--pub-night);
+  box-shadow: 0 10px 30px -10px rgb(233 185 73 / 60%);
+}
+
+.home-hero .ivu-btn-primary:hover {
+  border-color: var(--pub-gold-hover);
+  background: var(--pub-gold-hover);
+}
+
+.pub-home .hero-points {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+  padding-top: var(--space-5);
+  border-top: 1px solid rgb(255 255 255 / 10%);
+  color: var(--pub-on-night-2);
+  font-size: 0.9375rem;
+}
+
+.pub-home .hero-points li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.pub-home .hero-points svg {
+  flex: none;
+  color: var(--pub-gold);
+}
+
+.pub-home .hero-partner {
+  color: var(--pub-on-night-2);
+  font-size: 0.9375rem;
+}
+
+/* A 44px target, as every control. */
+.pub .hero-partner a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+  color: var(--pub-on-night);
+  text-underline-offset: 3px;
+}
+
+/* The scene: rises in after the headline, and tilts a little toward a mouse (desktop only). */
+.hero-scene {
+  position: relative;
+  min-width: 0;
+  perspective: 1800px;
+  animation: scene-in 600ms cubic-bezier(0.2, 0.7, 0.2, 1) 300ms both;
+}
+
+/* A soft light under the window, so it floats above the band. */
+.hero-scene::before {
+  position: absolute;
+  inset: 8% 6% -6%;
+  z-index: -1;
+  border-radius: 40px;
+  background: radial-gradient(closest-side, rgb(99 102 241 / 45%), transparent);
+  filter: blur(30px);
+  content: '';
+}
+
+@keyframes scene-in {
+  from {
+    opacity: 0;
+    transform: translateY(28px) scale(0.98);
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .hero-scene .classroom {
+    transform: rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
+    transition: transform 400ms cubic-bezier(0.2, 0.7, 0.2, 1);
+    transform-style: preserve-3d;
+  }
+}
+
+/*
+ * The live classroom scene (owner decisions 2026-12-21): a dark video-call window. The whiteboard
+ * stays white, as in the real class, for contrast.
+ */
+.classroom {
+  margin: 0;
+  min-width: 0;
+  container-type: inline-size;
+}
+
+/* Frosted glass over the navy mesh, with a light inner edge and soft layered shadows. */
+.classroom-window {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 16%);
+  border-radius: 22px;
+  background: linear-gradient(180deg, rgb(30 58 138 / 38%), rgb(11 18 38 / 62%));
+  color: var(--pub-on-night);
+  box-shadow:
+    0 1px 0 rgb(255 255 255 / 14%) inset,
+    0 0 0 1px rgb(255 255 255 / 4%) inset,
+    0 2px 6px rgb(0 0 0 / 20%),
+    0 50px 120px -40px rgb(0 0 0 / 75%);
+  backdrop-filter: blur(22px) saturate(1.4);
+}
+
+/* A slow iridescent rim (indigo, violet, gold) that breathes in opacity; it pauses with the
+   scene's Pause button, off screen and in a hidden tab. */
+.classroom-window::before {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  padding: 1px;
+  border-radius: inherit;
+  background: linear-gradient(
+    130deg,
+    rgb(129 140 248 / 90%),
+    rgb(167 139 250 / 70%) 35%,
+    rgb(243 202 104 / 80%) 65%,
+    rgb(129 140 248 / 90%)
+  );
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0.35;
+  pointer-events: none;
+  animation: rim-glow 6s ease-in-out infinite alternate;
+  content: '';
+}
+
+@keyframes rim-glow {
+  to {
+    opacity: 0.9;
+  }
+}
+
+/* Solid panels where glass is not available or the visitor asked for less transparency. */
+@supports not (backdrop-filter: blur(1px)) {
+  .classroom-window {
+    background: linear-gradient(180deg, #16295e, #0e1733);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .classroom-window {
+    background: linear-gradient(180deg, #16295e, #0e1733);
+    backdrop-filter: none;
+  }
+}
+
+.classroom-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: 0.75rem var(--space-4);
+  border-bottom: 1px solid rgb(255 255 255 / 8%);
+  font-size: 0.8125rem;
+}
+
+.classroom-dots {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.classroom-dots span {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 18%);
+}
+
+.classroom-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.classroom-live-dot {
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: 50%;
+  background: #ffffff;
+  animation: live-pulse 1.6s ease-out infinite;
+}
+
+@keyframes live-pulse {
+  50% {
+    opacity: 0.35;
+    transform: scale(0.7);
+  }
+}
+
+.classroom-title {
+  font-weight: 600;
+}
+
+.classroom-example {
+  padding: 0.125rem 0.5rem;
+  border-radius: 6px;
+  background: var(--pub-gold-soft);
+  color: var(--pub-gold-ink);
+  font-weight: 600;
+}
+
+.classroom-cc {
+  margin-inline-start: auto;
+  color: var(--pub-on-night-2);
+}
+
+.classroom-cc span {
+  margin-inline-end: 0.25rem;
+  padding: 0 0.25rem;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  font-size: 0.6875rem;
+  font-weight: 700;
+}
+
+.classroom-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr);
+}
+
+.classroom-main {
+  display: grid;
+  /* The tutor panel may be taller; the stage keeps its own height instead of stretching. */
+  align-content: start;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  min-width: 0;
+}
+
+.classroom-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+  gap: var(--space-3);
+  align-items: stretch;
+}
+
+.classroom-prof {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 14px;
+  background: #0b1226;
+}
+
+/* 4:5 tile, fixed by its aspect ratio so nothing moves when the image arrives (CLS). */
+.classroom-prof-img img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  aspect-ratio: 4 / 5;
+  object-fit: cover;
+}
+
+/* The speaking ring: a gold frame that breathes while the professor talks. */
+.classroom-prof::after {
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--pub-gold);
+  border-radius: inherit;
+  opacity: 0;
+  transition: opacity 300ms ease-out;
+  content: '';
+}
+
+.classroom-prof[data-speaking='true']::after {
+  opacity: 1;
+  animation: ring-breathe 1.8s ease-in-out infinite;
+}
+
+@keyframes ring-breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.classroom-prof-tag {
+  position: absolute;
+  inset: auto 0.5rem 0.5rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.375rem;
+}
+
+.classroom .classroom-prof-tag .ivu-chip-ai {
+  background: rgb(11 26 48 / 82%);
+  color: #c7d2fe;
+  backdrop-filter: blur(6px);
+}
+
+.classroom-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 1.25rem;
+  padding: 0 0.375rem;
+  border-radius: 6px;
+  background: rgb(11 26 48 / 82%);
+}
+
+.classroom-wave span {
+  width: 3px;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--pub-gold);
+  transform: scaleY(0.3);
+  transform-origin: center;
+}
+
+.classroom-prof[data-speaking='true'] .classroom-wave span {
+  animation: wave 900ms ease-in-out infinite;
+}
+
+.classroom-wave span:nth-child(2) {
+  animation-delay: -200ms !important;
+}
+
+.classroom-wave span:nth-child(3) {
+  animation-delay: -450ms !important;
+}
+
+.classroom-wave span:nth-child(4) {
+  animation-delay: -100ms !important;
+}
+
+.classroom-wave span:nth-child(5) {
+  animation-delay: -600ms !important;
+}
+
+@keyframes wave {
+  0%,
+  100% {
+    transform: scaleY(0.3);
+  }
+
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+/* Everything that loops stops when the scene is paused or off screen. */
+.classroom[data-playing='false'] *,
+.classroom[data-playing='false'] *::before,
+.classroom[data-playing='false'] *::after {
+  animation-play-state: paused !important;
+}
+
+.classroom-board {
+  display: grid;
+  min-width: 0;
+}
+
+.classroom .ivu-board {
+  align-content: center;
+  gap: 10px;
+  padding: 14px;
+  min-width: 0;
+  border-color: transparent;
+}
+
+.classroom-step {
+  display: inline-flex;
+  transition:
+    opacity 450ms ease-out,
+    transform 450ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.classroom-step[data-drawn='false'] {
+  opacity: 0;
+  transform: translateY(8px) scale(0.94);
+}
+
+.classroom .ivu-wb {
+  padding: 6px 10px;
+  border-radius: 10px;
+  font-size: 0.875rem;
+}
+
+.classroom .ivu-wb-sub {
+  font-size: 0.75rem;
+}
+
+.classroom .ivu-wb-note {
+  font-size: 1.125rem;
+}
+
+.classroom-caption {
+  grid-column: 1 / -1;
+  min-height: 2.9em;
+  margin: 0;
+  padding: 0.625rem 0.875rem;
+  border-radius: 10px;
+  background: rgb(0 0 0 / 50%);
+  color: #ffffff;
+  font-size: 1rem;
+  line-height: 1.45;
+}
+
+.classroom-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1.1em;
+  margin-inline-start: 2px;
+  vertical-align: text-bottom;
+  background: var(--pub-gold);
+  animation: blink 900ms steps(1) infinite;
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+.classroom-people {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.classroom-person {
+  position: relative;
+  overflow: hidden;
+  border-radius: 10px;
+  background: #0b1226;
+}
+
+.classroom-person img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 11;
+  object-fit: cover;
+}
+
+.classroom-flag {
+  position: absolute;
+  inset: auto 0.375rem 0.375rem;
+  padding: 0.125rem 0.375rem;
+  border-radius: 6px;
+  background: var(--pub-gold);
+  color: var(--pub-night);
+  font-size: 0.6875rem;
+  font-weight: 700;
+  text-align: center;
+  transition:
+    opacity 300ms ease-out,
+    transform 300ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.classroom-ai-mark {
+  position: absolute;
+  top: 0.25rem;
+  left: 0.25rem;
+  padding: 0 0.25rem;
+  border-radius: 4px;
+  background: rgb(11 26 48 / 82%);
+  color: #c7d2fe;
+  font-size: 0.625rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.classroom-person:nth-child(3) .classroom-flag {
+  background: #c7d2fe;
+  color: #312e81;
+}
+
+.classroom-flag[data-on='false'] {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.classroom-side {
+  display: grid;
+  align-content: start;
+  gap: var(--space-4);
+  /* Room at the foot for the round Pause button in the window's corner. */
+  padding: var(--space-4) var(--space-4) 4rem;
+  border-inline-start: 1px solid rgb(255 255 255 / 10%);
+  background: rgb(255 255 255 / 5%);
+  min-width: 0;
+}
+
+.classroom-tutor {
+  display: grid;
+  gap: var(--space-3);
+  justify-items: start;
+}
+
+.classroom .classroom-tutor .ivu-chip-ai {
+  background: rgb(99 102 241 / 22%);
+  color: #c7d2fe;
+}
+
+.classroom-tutor-hint {
+  color: var(--pub-on-night-2);
+  font-size: 0.875rem;
+}
+
+.classroom-chat {
+  position: relative;
+  display: grid;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 9.5rem;
+  align-content: start;
+}
+
+.classroom-q,
+.classroom-a {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: 12px;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  transition:
+    opacity 350ms ease-out,
+    transform 350ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.classroom-q {
+  justify-self: end;
+  max-width: 90%;
+  border-end-end-radius: 4px;
+  background: rgb(255 255 255 / 12%);
+  color: var(--pub-on-night);
+}
+
+.classroom-a {
+  max-width: 95%;
+  border-end-start-radius: 4px;
+  background: #eef2ff;
+  color: var(--pub-ink);
+}
+
+.classroom-q[data-on='false'],
+.classroom-a[data-on='false'] {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.classroom-typing {
+  display: inline-flex;
+  gap: 4px;
+  justify-self: start;
+  padding: 0.625rem 0.75rem;
+  border-radius: 12px;
+  background: rgb(255 255 255 / 10%);
+  transition: opacity 200ms ease-out;
+}
+
+.classroom-typing[data-on='false'] {
+  position: absolute;
+  opacity: 0;
+}
+
+.classroom-typing span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #c7d2fe;
+  animation: typing 1s ease-in-out infinite;
+}
+
+.classroom-typing span:nth-child(2) {
+  animation-delay: 150ms;
+}
+
+.classroom-typing span:nth-child(3) {
+  animation-delay: 300ms;
+}
+
+@keyframes typing {
+  50% {
+    opacity: 0.4;
+    transform: translateY(-3px);
+  }
+}
+
+.classroom-ask {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 10px;
+  color: var(--pub-on-night-2);
+  font-size: 0.8125rem;
+}
+
+.classroom-check {
+  display: grid;
+  gap: var(--space-2);
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  justify-items: start;
+  padding: 0.75rem;
+  border-radius: 12px;
+  background: #ffffff;
+  color: var(--pub-ink);
+  transition:
+    opacity 500ms ease-out,
+    transform 500ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.classroom-check[data-on='false'] {
+  opacity: 0;
+  transform: scale(1.12) rotate(-4deg);
+}
+
+.classroom-check-label {
+  color: var(--pub-ink-3);
+  font-size: 0.875rem;
+}
+
+.classroom-check .ivu-chip {
+  white-space: normal;
+}
+
+.classroom-figcaption {
+  margin-top: var(--space-3);
+  color: var(--pub-on-night-2);
+  font-size: 0.875rem;
+}
+
+/* The Pause button: a small round glass button in the window's bottom-right corner, 44px, with
+   its name in a tooltip on hover and focus (WCAG 2.2.2). */
+.classroom-toggle {
+  position: absolute;
+  right: 0.75rem;
+  bottom: 0.75rem;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 0;
+  border: 1px solid rgb(255 255 255 / 24%);
+  border-radius: 50%;
+  background: rgb(255 255 255 / 10%);
+  color: var(--pub-on-night);
+  box-shadow: 0 8px 20px -8px rgb(0 0 0 / 60%);
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+  transition: transform 150ms var(--pub-ease);
+}
+
+.classroom-toggle:hover {
+  transform: scale(1.06);
+}
+
+.classroom-toggle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.classroom-tip {
+  position: absolute;
+  top: 50%;
+  right: calc(100% + 0.25rem);
+  padding: 0.25rem 0.5rem;
+  border-radius: 6px;
+  background: var(--pub-white);
+  color: var(--pub-ink);
+  font: 600 0.8125rem/1.3 var(--font-sans);
+  white-space: nowrap;
+  opacity: 0;
+  /* No hit area while hidden, so the empty corner beside the button is not clickable. */
+  visibility: hidden;
+  transform: translate(4px, -50%);
+  transition:
+    opacity 150ms var(--pub-ease),
+    transform 150ms var(--pub-ease),
+    visibility 150ms;
+}
+
+/* Shown on hover and focus, hoverable itself, and dismissed with Escape (WCAG 1.4.13). */
+.classroom-toggle:hover .classroom-tip,
+.classroom-toggle:focus-visible .classroom-tip {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(0, -50%);
+}
+
+.classroom-toggle[data-tip='hidden'] .classroom-tip {
+  opacity: 0;
+  visibility: hidden;
+}
+
+/* A narrow window (small laptops and phones): a compact scene. */
+@container (width < 620px) {
+  .classroom-bar .classroom-cc,
+  .classroom-tutor-hint,
+  .classroom-ask {
+    display: none;
+  }
+
+  .classroom-stage {
+    grid-template-columns: minmax(0, 0.75fr) minmax(0, 1.25fr);
+  }
+
+  .classroom .ivu-board {
+    gap: 6px;
+    padding: 8px;
+  }
+
+  .classroom .ivu-wb {
+    padding: 4px 6px;
+    font-size: 0.75rem;
+  }
+
+  .classroom .ivu-wb-sub {
+    display: none;
+  }
+
+  .classroom .ivu-wb-note {
+    font-size: 0.9375rem;
+  }
+
+  .classroom-caption {
+    font-size: 0.875rem;
+  }
+
+  .classroom-chat {
+    min-height: 0;
+  }
+}
+
+/* Very narrow: the tutor panel moves under the stage. */
+@container (width < 520px) {
+  .classroom-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .classroom-main,
+  .classroom-side {
+    padding: var(--space-3);
+  }
+
+  .classroom-side {
+    /* Keep room for the corner Pause button above the results card. */
+    padding-bottom: 4rem;
+    border-inline-start: 0;
+    border-top: 1px solid rgb(255 255 255 / 8%);
+  }
+
+  .classroom-flag {
+    font-size: 0.625rem;
+  }
+
+  .classroom-wave {
+    display: none;
+  }
+}
+
+/* ---------- Bands below the hero ---------- */
+/* White and soft bands alternate, each opened by a navy-tinted hairline. */
+.home-band {
+  padding-block: var(--pub-section);
+  background: var(--pub-white);
+}
+
+.home-band-soft {
+  border-block: 1px solid var(--pub-line-navy);
+  background: var(--pub-paper);
+}
+
+.home-head {
+  display: grid;
+  gap: var(--space-4);
+  max-width: 46rem;
+  margin-bottom: clamp(2.5rem, 5vw, 4rem);
+}
+
+.home-head p {
+  color: var(--pub-ink-2);
+  font-size: 1.125rem;
+  line-height: 1.6;
+}
+
+.pub-home .home-kicker {
+  color: var(--pub-navy);
+  font: 700 0.8125rem/1.2 var(--font-sans);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.home-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 12px;
+  background: var(--pub-blue-soft);
+  color: var(--pub-navy);
+}
+
+.pub .home-more {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  min-height: var(--control-height);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.pub .home-more:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.home-arrow {
+  display: inline-block;
+  margin-inline-start: 0.375rem;
+  transition: transform 200ms var(--pub-ease);
+}
+
+.home-more:hover .home-arrow {
+  transform: translateX(4px);
+}
+
+/* Light glass: the cards on the light bands. */
+.part-card,
+.vignette,
+.home-path,
+.home-trust li {
+  border: 1px solid var(--pub-line-navy);
+  background: rgb(255 255 255 / 78%);
+  box-shadow:
+    0 1px 0 rgb(255 255 255 / 90%) inset,
+    0 1px 2px rgb(15 23 42 / 4%),
+    0 18px 40px -24px rgb(30 58 138 / 22%);
+  backdrop-filter: blur(14px) saturate(1.3);
+}
+
+/* Three parts: large glass feature cards with a picture each. */
+.home-parts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-6);
+}
+
+.part-card {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  overflow: hidden;
+  border-radius: 24px;
+}
+
+.part-media {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+}
+
+.part-media img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.part-media-badge {
+  position: absolute;
+  left: 0.75rem;
+  bottom: 0.75rem;
+}
+
+.pub-home .part-media-badge .ivu-chip-ai {
+  background: rgb(238 242 255 / 92%);
+}
+
+.part-media-ui {
+  display: grid;
+  place-items: center;
+  background:
+    radial-gradient(circle at 80% 0%, rgb(233 185 73 / 25%), transparent 55%),
+    linear-gradient(150deg, var(--pub-night), var(--pub-navy));
+}
+
+.part-media-ui ol {
+  display: grid;
+  gap: 0.5rem;
+  width: min(80%, 16rem);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.part-media-ui li {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 10px;
+  background: rgb(255 255 255 / 8%);
+  color: var(--pub-on-night);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.part-media-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--pub-gold);
+}
+
+.part-body {
+  display: grid;
+  grid-template-rows: auto auto 1fr auto;
+  gap: var(--space-3);
+  padding: var(--space-6) var(--space-6) var(--space-5);
+}
+
+.part-body p,
+.home-trust p,
+.home-path p,
+.timeline-text p {
+  color: var(--pub-ink-2);
+}
+
+.home-parts li:nth-child(1) .home-icon {
+  background: var(--ai-soft);
+  color: var(--ai-ink);
+}
+
+.home-parts li:nth-child(3) .home-icon {
+  background: var(--pub-gold-soft);
+  color: var(--pub-gold-ink);
+}
+
+/* How learning works: a timeline whose line grows as you scroll, each step lighting up. */
+.home-timeline {
+  position: relative;
+  display: grid;
+  gap: clamp(2rem, 4vw, 3rem);
+  /* Full by default, so without script the line is complete; the script sets the real value. */
+  --progress: 1;
+}
+
+.home-timeline::before,
+.home-timeline::after {
+  position: absolute;
+  top: 1.5rem;
+  bottom: 1.5rem;
+  left: calc(1.5rem - 1px);
+  width: 2px;
+  border-radius: 2px;
+  content: '';
+}
+
+.home-timeline::before {
+  background: var(--pub-line-navy);
+}
+
+.home-timeline::after {
+  background: linear-gradient(var(--pub-gold), var(--pub-ai-from), var(--pub-human));
+  transform: scaleY(var(--progress));
+  transform-origin: top;
+}
+
+.timeline-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 3rem minmax(0, 1fr) minmax(0, 1.1fr);
+  gap: var(--space-6);
+  align-items: center;
+}
+
+.timeline-dot {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 3rem;
+  height: 3rem;
+  border: 2px solid var(--pub-line-navy);
+  border-radius: 50%;
+  background: var(--pub-white);
+  color: var(--pub-navy);
+  font: 600 1.125rem/1 var(--font-serif);
+}
+
+/* The lit step: the dot fills with gold and glows. */
+.timeline-dot::after {
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  background: var(--pub-gold);
+  box-shadow: 0 0 0 6px rgb(233 185 73 / 22%);
+  opacity: 0;
+  transition: opacity 500ms var(--pub-ease);
+  content: '';
+}
+
+.timeline-dot {
+  isolation: isolate;
+}
+
+.timeline-dot::after {
+  z-index: -1;
+}
+
+.timeline-step.is-in .timeline-dot::after,
+.pub-home:not(.reveal-on) .timeline-dot::after {
+  opacity: 1;
+}
+
+.timeline-step.is-in .timeline-dot,
+.pub-home:not(.reveal-on) .timeline-dot {
+  border-color: var(--pub-gold);
+  color: var(--pub-night);
+}
+
+.timeline-text h3 {
+  margin-bottom: var(--space-2);
+}
+
+/* The step pictures. */
+.vignette {
+  display: grid;
+  gap: 0.625rem;
+  padding: var(--space-5);
+  border-radius: 20px;
+}
+
+.vignette-note {
+  color: var(--pub-ink-3);
+  font-size: 0.875rem;
+}
+
+.vignette-chip-ai {
+  display: inline-flex;
+  justify-self: start;
+  margin-inline-end: 0.375rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 6px;
+  background: var(--ai-soft);
+  color: var(--ai-ink);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.vignette-live {
+  grid-template-columns: 5.5rem minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.vignette-live-tile {
+  position: relative;
+  overflow: hidden;
+  border: 2px solid var(--pub-gold);
+  border-radius: 14px;
+}
+
+.vignette-live-tile img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 4 / 5;
+  object-fit: cover;
+}
+
+.vignette-live-pill {
+  position: absolute;
+  top: 0.375rem;
+  left: 0.375rem;
+  padding: 0 0.375rem;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 0.625rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.vignette-live-text {
+  display: grid;
+  gap: 0.375rem;
+}
+
+.vignette-live-text p {
+  padding: 0.5rem 0.75rem;
+  border-radius: 10px;
+  background: var(--pub-night);
+  color: #ffffff;
+  font-size: 0.9375rem;
+}
+
+.vignette-q,
+.vignette-a {
+  max-width: 92%;
+  padding: 0.625rem 0.875rem;
+  border-radius: 14px;
+  font-size: 0.9375rem;
+  line-height: 1.45;
+}
+
+.vignette-q {
+  justify-self: end;
+  border-end-end-radius: 4px;
+  background: var(--pub-navy);
+  color: #ffffff;
+}
+
+.vignette-a {
+  border-end-start-radius: 4px;
+  background: var(--ai-soft);
+  color: var(--pub-ink);
+}
+
+.vignette-typing {
+  display: inline-flex;
+  justify-self: start;
+  gap: 4px;
+  padding: 0.5rem 0.75rem;
+  border-radius: 12px;
+  background: var(--ai-soft);
+}
+
+.vignette-typing span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ai-ink);
+}
+
+/* A few beats of typing when the step lights up, then still (no endless loop). */
+.timeline-step.is-in .vignette-typing span {
+  animation: typing 1s var(--pub-ease) 3;
+}
+
+.timeline-step.is-in .vignette-typing span:nth-child(2) {
+  animation-delay: 150ms;
+}
+
+.timeline-step.is-in .vignette-typing span:nth-child(3) {
+  animation-delay: 300ms;
+}
+
+.vignette-release {
+  justify-items: start;
+  background:
+    radial-gradient(circle at 100% 0%, rgb(4 120 87 / 10%), transparent 60%), rgb(255 255 255 / 80%);
+}
+
+.vignette-stamp .ivu-chip {
+  padding: 0.5rem 0.75rem;
+  font-size: 1rem;
+  white-space: normal;
+}
+
+.reveal-on .timeline-step:not(.is-in) .vignette-stamp {
+  opacity: 0;
+  transform: scale(1.15) rotate(-5deg);
+}
+
+.vignette-stamp {
+  display: inline-flex;
+  transition:
+    opacity 500ms var(--pub-ease) 250ms,
+    transform 600ms var(--pub-spring) 250ms;
+}
+
+/* AI and academics: two glass panels with a glowing divider. */
+.home-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: var(--space-5);
+  align-items: stretch;
+}
+
+.home-split-col {
+  padding: var(--space-8);
+  border: 1px solid;
+  border-radius: 24px;
+  box-shadow: 0 24px 48px -32px rgb(15 23 42 / 30%);
+}
+
+.home-split-col h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+
+.home-split-col li {
+  padding-block: var(--space-4);
+  border-top: 1px solid;
+  font-size: 1.0625rem;
+}
+
+.home-split-ai {
+  border-color: var(--ai-line);
+  background:
+    radial-gradient(circle at 0% 0%, rgb(139 92 246 / 14%), transparent 55%), var(--ai-soft);
+}
+
+.home-split-ai h3 {
+  color: var(--ai-ink);
+}
+
+.home-split-ai li {
+  border-color: var(--ai-line);
+}
+
+.home-split-people {
+  border-color: var(--pub-human-line);
+  background:
+    radial-gradient(circle at 100% 0%, rgb(4 120 87 / 10%), transparent 55%), var(--pub-human-soft);
+}
+
+.home-split-people h3 {
+  color: var(--pub-human);
+}
+
+.home-split-people li {
+  border-color: var(--pub-human-line);
+}
+
+.split-faces {
+  display: flex;
+  align-items: center;
+  margin-bottom: var(--space-4);
+}
+
+.split-faces picture + picture {
+  margin-inline-start: -0.75rem;
+}
+
+.split-faces img {
+  display: block;
+  width: 3rem;
+  height: 3rem;
+  border: 3px solid #ffffff;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.split-faces-note {
+  margin-inline-start: var(--space-3);
+  color: var(--ai-ink);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.home-split-divider {
+  position: relative;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: var(--space-2);
+  width: 5.5rem;
+  color: var(--pub-ink-2);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.home-split-divider::before {
+  position: absolute;
+  top: 8%;
+  bottom: 8%;
+  left: 50%;
+  z-index: -1;
+  width: 2px;
+  background: linear-gradient(var(--pub-ai-from), var(--pub-ai-to), var(--pub-human));
+  box-shadow: 0 0 18px 2px rgb(99 102 241 / 35%);
+  content: '';
+}
+
+.home-split-divider span {
+  padding: 0.25rem 0.5rem;
+  border-radius: 999px;
+  background: var(--pub-paper);
+}
+
+.home-split-arrow {
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border: 1px solid var(--pub-line-navy);
+  background: var(--pub-white) !important;
+  color: var(--pub-navy);
+  font-size: 1.125rem;
+}
+
+/* Paths beside an overlapping photo collage. */
+.home-paths-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: clamp(2.5rem, 6vw, 6rem);
+  align-items: center;
+}
+
+.home-collage {
+  position: relative;
+  padding: 0 18% 22% 0;
+}
+
+.home-photo {
+  overflow: hidden;
+}
+
+.home-photo img {
+  display: block;
+  width: 100%;
+  height: auto;
+  object-fit: cover;
+}
+
+.collage-main {
+  border-radius: 28px;
+  box-shadow: 0 40px 80px -40px rgb(15 23 42 / 45%);
+}
+
+.collage-main img {
+  aspect-ratio: 4 / 3;
+}
+
+.collage-side {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 44%;
+  border: 6px solid var(--pub-white);
+  border-radius: 24px;
+  box-shadow: 0 30px 60px -30px rgb(15 23 42 / 50%);
+}
+
+.collage-side img {
+  aspect-ratio: 4 / 5;
+}
+
+.home-paths {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.home-path {
+  display: grid;
+  gap: var(--space-3);
+  justify-items: start;
+  padding: var(--space-6);
+  border-radius: 20px;
+  border-inline-start: 4px solid var(--pub-gold);
+}
+
+.home-path + .home-path {
+  border-inline-start-color: var(--pub-navy);
+}
+
+.pub-home .home-path h3 {
+  font: 600 1.5rem/1.2 var(--font-serif);
+}
+
+/* Promises. */
+.home-trust {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-5);
+}
+
+.home-trust li {
+  display: grid;
+  grid-template-columns: 2.75rem minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+  padding: var(--space-6);
+  border-radius: 20px;
+}
+
+.pub-home .home-trust h3 {
+  margin-bottom: var(--space-2);
+  font-size: 1.0625rem;
+}
+
+/* Closing band: a navy gradient that flows once as it comes into view, then rests. */
+.home-closing {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding-block: clamp(4.5rem, 9vw, 7rem);
+  background: var(--pub-night);
+  color: var(--pub-on-night);
+}
+
+.home-closing::before {
+  position: absolute;
+  inset: 0 -100% 0 0;
+  z-index: -2;
+  background: linear-gradient(
+    110deg,
+    var(--pub-night) 0%,
+    var(--pub-navy) 25%,
+    #312e81 40%,
+    var(--pub-night) 55%,
+    var(--pub-navy) 80%,
+    var(--pub-night) 100%
+  );
+  transform: translateX(-50%);
+  content: '';
+}
+
+/* Under 5 s, once, so it needs no pause control (WCAG 2.2.2). */
+.home-closing.is-in::before {
+  animation: band-flow 4.5s var(--pub-ease) both;
+}
+
+@keyframes band-flow {
+  from {
+    transform: translateX(0);
+  }
+
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+.home-closing-glow {
+  position: absolute;
+  inset: -40% 10% auto;
+  z-index: -1;
+  height: 140%;
+  background: radial-gradient(closest-side, rgb(233 185 73 / 18%), transparent);
+  animation: glow-breathe 2.2s ease-in-out 2 alternate both;
+}
+
+@keyframes glow-breathe {
+  from {
+    opacity: 0.6;
+    transform: scale(1);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
+.home-closing-inner {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-5);
+  text-align: center;
+}
+
+.pub-home .home-closing h2 {
+  color: var(--pub-on-night);
+}
+
+.home-closing p {
+  max-width: 36rem;
+  color: var(--pub-on-night-2);
+  font-size: 1.125rem;
+}
+
+.home-closing .hero-actions {
+  justify-content: center;
+}
+
+.home-closing .home-closing-btn {
+  border-color: var(--pub-white);
+  background: var(--pub-white);
+  color: var(--pub-night);
+  font-weight: 600;
+}
+
+.home-closing .home-closing-btn:hover {
+  border-color: var(--pub-on-night);
+  background: var(--pub-on-night);
+}
+
+.pub a.home-closing-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+  padding-inline: var(--space-3);
+  color: var(--pub-on-night);
+  text-underline-offset: 3px;
+}
+
+/* Tablets and phones: the hero stacks in page order: copy, scene, then the trust row. */
+@media (width <= 960px) {
+  .home-hero-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'copy'
+      'scene'
+      'trust';
+    grid-template-rows: auto;
+    gap: var(--space-5);
+  }
+
+  .hero-scene {
+    max-width: 46rem;
+    margin-block: var(--space-3);
+  }
+}
+
+@media (width <= 900px) {
+  .home-parts,
+  .home-trust,
+  .home-paths-wrap {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .home-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .home-split-divider {
+    grid-auto-flow: column;
+    width: auto;
+    height: 3rem;
+  }
+
+  .home-split-divider::before {
+    top: 50%;
+    bottom: auto;
+    left: 10%;
+    right: 10%;
+    width: auto;
+    height: 2px;
+    background: linear-gradient(90deg, var(--pub-ai-from), var(--pub-ai-to), var(--pub-human));
+  }
+
+  .home-split-arrow {
+    transform: rotate(90deg);
+  }
+
+  .timeline-step {
+    grid-template-columns: 3rem minmax(0, 1fr);
+  }
+
+  .timeline-step .vignette {
+    grid-column: 2;
+  }
+
+  .home-collage {
+    max-width: 34rem;
+  }
+}
+
+/* Phones. */
+@media (width <= 640px) {
+  .home-hero {
+    padding-block: var(--space-8) var(--space-10);
+  }
+
+  .pub-home .hero-copy {
+    gap: var(--space-5);
+  }
+
+  .pub-home .hero-actions .ivu-btn {
+    flex: 1 1 100%;
+  }
+
+  .home-split-col,
+  .part-body,
+  .home-path,
+  .home-trust li {
+    padding: var(--space-5);
+  }
+
+  .timeline-step {
+    gap: var(--space-4);
+  }
+
+  .vignette-live {
+    grid-template-columns: 4rem minmax(0, 1fr);
+  }
+
+  .home-closing-inner {
+    justify-items: stretch;
+  }
+}
+
+/* ---------- Motion below the hero ---------- */
+/*
+ * Scroll reveal (`useRevealOnScroll` adds `.reveal-on` in the browser only): each block fades and
+ * rises in once (500-600 ms, spring-like ease-out); groups stagger their children by 60 ms; the
+ * two "who decides" panels slide in from their sides; photos settle from a gentle zoom; timeline
+ * steps light up. Transform and opacity only.
+ */
+.reveal-on [data-reveal]:not([data-reveal='group'], [data-reveal='zoom'], [data-reveal='band']),
+.reveal-on [data-reveal='group'] > *,
+.reveal-on [data-reveal='zoom'] img {
+  transition:
+    opacity 550ms var(--pub-ease),
+    transform 600ms var(--pub-ease);
+  transition-delay: calc(var(--i, 0) * 60ms);
+}
+
+.reveal-on [data-reveal='']:not(.is-in),
+.reveal-on [data-reveal='step']:not(.is-in),
+.reveal-on [data-reveal='group']:not(.is-in) > * {
+  opacity: 0;
+  transform: translateY(24px);
+}
+
+.reveal-on [data-reveal='left']:not(.is-in) {
+  opacity: 0;
+  transform: translateX(-40px);
+}
+
+.reveal-on [data-reveal='right']:not(.is-in) {
+  opacity: 0;
+  transform: translateX(40px);
+}
+
+.reveal-on [data-reveal='zoom'] {
+  transition: opacity 600ms var(--pub-ease);
+}
+
+.reveal-on [data-reveal='zoom']:not(.is-in) {
+  opacity: 0;
+}
+
+.reveal-on [data-reveal='zoom']:not(.is-in) img {
+  transform: scale(1.08);
+}
+
+/* Hover: cards rise and tilt a little (150-250 ms); the shadow deepens by fading in a layer. */
+.part-card,
+.home-path,
+.home-trust li {
+  position: relative;
+}
+
+.part-card::after,
+.home-path::after,
+.home-trust li::after {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  box-shadow: 0 30px 60px -28px rgb(30 58 138 / 35%);
+  opacity: 0;
+  transition: opacity 250ms var(--pub-ease);
+  content: '';
+}
+
+.home-parts,
+.home-paths,
+.home-trust {
+  isolation: isolate;
+}
+
+@media (hover: hover) {
+  .reveal-on .home-parts.is-in > li,
+  .reveal-on .home-paths.is-in > .home-path,
+  .reveal-on .home-trust.is-in > li,
+  .home-parts > li,
+  .home-paths > .home-path,
+  .home-trust > li {
+    transition:
+      opacity 550ms var(--pub-ease),
+      transform 250ms var(--pub-ease);
+    transition-delay: 0s;
+  }
+
+  .home-parts > li:hover {
+    transform: perspective(900px) rotateX(2deg) translateY(-6px);
+  }
+
+  .home-paths > .home-path:hover,
+  .home-trust > li:hover {
+    transform: translateY(-4px);
+  }
+
+  .part-card:hover::after,
+  .home-path:hover::after,
+  .home-trust li:hover::after {
+    opacity: 1;
+  }
+
+  .part-card:hover .part-media img {
+    transform: scale(1.04);
+  }
+
+  .pub .ivu-btn {
+    transition: transform 150ms var(--pub-ease);
+  }
+
+  .pub .ivu-btn:hover {
+    transform: translateY(-1px);
+  }
+}
+
+.part-media img,
+.home-photo img {
+  transition: transform 600ms var(--pub-ease);
+}
+
+/* Solid fallbacks where glass is not available or the visitor asked for less transparency. */
+@supports not (backdrop-filter: blur(1px)) {
+  .part-card,
+  .vignette,
+  .home-path,
+  .home-trust li {
+    background: var(--pub-white);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .part-card,
+  .vignette,
+  .home-path,
+  .home-trust li {
+    background: var(--pub-white);
+    backdrop-filter: none;
+  }
+}
+
+/* Reduced motion: the final, still state everywhere, pseudo-elements included. */
+@media (prefers-reduced-motion: reduce) {
+  .pub *,
+  .pub *::before,
+  .pub *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .hero-scene .classroom {
+    transform: none !important;
+  }
+
+  .home-timeline::after {
+    transform: none;
+  }
+
+  .home-closing::before {
+    transform: translateX(-50%);
+  }
+}
+
+/* ---------- Text size button (public header) ---------- */
+/* One compact "Aa" button; the three sizes open in a small popover (owner decision 2026-12-21). */
+.pub-textsize {
+  position: relative;
+}
+
+.pub-textsize-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-width: var(--control-height);
+  min-height: var(--control-height);
+  padding: 0 0.5rem;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--pub-ink-2);
+  font: 700 1.0625rem/1 var(--font-serif);
+  cursor: pointer;
+  transition: transform 150ms var(--pub-ease);
+}
+
+.pub-textsize-button small {
+  font-size: 0.75em;
+}
+
+.pub-textsize-button:hover,
+.pub-textsize-button[aria-expanded='true'] {
+  border-color: var(--pub-line-navy);
+  background: var(--pub-white);
+  color: var(--pub-ink);
+}
+
+.pub-textsize-button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.pub-textsize-name {
+  display: none;
+  font: 500 1.0625rem/1 var(--font-sans);
+}
+
+.pub-textsize-panel {
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  right: 0;
+  z-index: 30;
+  padding: 0.25rem 1rem;
+  border: 1px solid var(--pub-line-navy);
+  border-radius: 14px;
+  background: rgb(255 255 255 / 92%);
+  box-shadow: 0 20px 40px -20px rgb(15 23 42 / 35%);
+  backdrop-filter: blur(14px);
+  animation: fade-rise 200ms var(--pub-ease) both;
+}
+
+.pub-textsize-panel[hidden] {
+  display: none;
+}
+
+.pub-textsize-panel .ivu-seg {
+  gap: 1.25rem;
+  border-bottom: 0;
+}
+
+/* In the phone menu: a labelled row, and the sizes open in place under it. */
+@media (width <= 760px) {
+  .pub-textsize-button {
+    justify-content: flex-start;
+    width: 100%;
+    padding-inline: 0;
+  }
+
+  .pub-textsize-name {
+    display: inline;
+  }
+
+  .pub-textsize-panel {
+    position: static;
+    margin-top: var(--space-2);
+    box-shadow: none;
+  }
+}
+
+/* Pictures are blocks, so no line gap shows under an image. */
+.pub-home picture {
+  display: block;
+}
+
+.part-media-badge {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.part-media-note {
+  padding: 0.125rem 0.5rem;
+  border-radius: 6px;
+  background: rgb(15 23 42 / 78%);
+  color: #ffffff;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+/* The tutor chat stays full through the loop: an earlier exchange from the start, then the
+   suggested questions and the new exchange in one shared place. */
+.classroom-chat {
+  min-height: 0;
+}
+
+.classroom-chat-note {
+  color: var(--pub-on-night-2);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.classroom-earlier {
+  opacity: 0.85;
+}
+
+.classroom-chat-now {
+  display: grid;
+  margin-top: var(--space-1);
+}
+
+.classroom-chat-now > * {
+  grid-area: 1 / 1;
+}
+
+.classroom-thread {
+  position: relative;
+  display: grid;
+  gap: var(--space-2);
+  align-content: start;
+}
+
+.classroom-suggest {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: start;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  transition:
+    opacity 350ms var(--pub-ease),
+    transform 350ms var(--pub-ease);
+}
+
+.classroom-suggest li {
+  padding: 0.25rem 0.625rem;
+  border: 1px solid rgb(199 210 254 / 45%);
+  border-radius: 999px;
+  color: var(--pub-ai-light);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.classroom-suggest[data-on='false'] {
+  opacity: 0;
+  transform: translateY(-6px);
+}

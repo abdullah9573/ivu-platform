@@ -1,39 +1,111 @@
 'use client';
 
-import type { ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useLocation } from '@/lib/router';
-import { Button, TextSizeControl } from '@/design-system';
+import { Button } from '@/design-system';
 import { useAuth } from '@/features/auth/AuthContext';
 import { homeFor } from '@/features/auth/portals';
 import { LaterPhaseGate } from '@/features/later-phase/LaterPhaseGate';
+import { TextSizeMenu } from './TextSizeMenu';
 
 const LINKS = [
   { to: '/programmes', label: 'Programmes' },
+  { to: '/centres', label: 'Learning centres' },
   { to: '/verify', label: 'Check a certificate' },
   // Help on every page's top bar (Design README, Layout), here as on the portals' top bar.
   { to: '/help', label: 'Help' },
 ];
 
-/** Header and footer of the public site. */
+/**
+ * The IVU mark: the three letters in a square. Decorative, so it is hidden from screen readers;
+ * the link's name is the university's full name beside it.
+ */
+function BrandMark() {
+  return (
+    <span className="pub-mark" aria-hidden="true">
+      IVU
+    </span>
+  );
+}
+
+/**
+ * Header and footer of the public site. The `pub` class applies the public site's own palette
+ * and type (owner decision 2026-12-21: public pages are not bound by the Design folder's visual
+ * style; the portals keep it). Tokens: `src/styles/public-site.css`.
+ */
 export function PublicLayout({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
   const { user } = useAuth();
+  const menuId = useId();
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
+
+  // The header gains a soft shadow once the page scrolls (CSS `[data-scrolled]`).
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 8);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  // Phone menu (a disclosure): opening moves focus to its first link.
+  useEffect(() => {
+    if (open) menu.current?.querySelector<HTMLElement>('a, button')?.focus();
+  }, [open]);
+
+  // Escape closes the menu and gives focus back to its button.
+  function onMenuKey(e: KeyboardEvent) {
+    if (e.key === 'Escape' && open) {
+      setOpen(false);
+      menuButton.current?.focus();
+    }
+  }
+
   return (
-    <>
+    <div className="pub">
       <a className="skip-link" href="#main">
         Skip to content
       </a>
-      <header className="public-header">
-        <a className="app-brand" style={{ margin: 0 }} href="/">
-          Imperial Virtual University
+      <header
+        className="public-header"
+        data-scrolled={scrolled ? 'true' : 'false'}
+        onKeyDown={onMenuKey}
+      >
+        <a className="pub-brand" href="/">
+          <BrandMark />
+          <span>Imperial Virtual University</span>
         </a>
-        <nav className="public-nav" aria-label="Main">
-          {LINKS.map((l) => (
-            <a key={l.to} href={l.to} aria-current={pathname.startsWith(l.to) ? 'page' : undefined}>
-              {l.label}
-            </a>
-          ))}
-          <TextSizeControl />
+        {/* On a phone the links and the Text size button fold into this menu, so the page's
+            headline shows first. On wider screens the button is hidden and the menu is a row. */}
+        <button
+          ref={menuButton}
+          type="button"
+          className="pub-menu-button"
+          aria-expanded={open}
+          aria-controls={menuId}
+          onClick={() => setOpen((o) => !o)}
+        >
+          <span className="pub-menu-icon" aria-hidden="true" data-open={open ? 'true' : 'false'}>
+            <span />
+            <span />
+          </span>
+          Menu
+        </button>
+        <div id={menuId} ref={menu} className="pub-menu" data-open={open ? 'true' : 'false'}>
+          <nav className="public-nav" aria-label="Main">
+            {LINKS.map((l) => (
+              <a
+                key={l.to}
+                href={l.to}
+                aria-current={pathname.startsWith(l.to) ? 'page' : undefined}
+              >
+                {l.label}
+              </a>
+            ))}
+          </nav>
+          <TextSizeMenu />
           {/* Secondary, so the header never competes with the page's one primary button
               (Design principle 1). */}
           {user ? (
@@ -41,7 +113,7 @@ export function PublicLayout({ children }: { children: ReactNode }) {
           ) : (
             <Button href="/login">Sign in</Button>
           )}
-        </nav>
+        </div>
       </header>
       <main id="main" className="public-main wide">
         <LaterPhaseGate pathname={pathname}>{children}</LaterPhaseGate>
@@ -49,10 +121,13 @@ export function PublicLayout({ children }: { children: ReactNode }) {
       <footer className="public-footer">
         <div className="footer-grid">
           <div>
-            <strong className="app-brand" style={{ margin: 0 }}>
-              Imperial Virtual University
+            <strong className="pub-brand">
+              <BrandMark />
+              <span>Imperial Virtual University</span>
             </strong>
-            <p className="muted">Simple enough for anyone. Serious enough for a university.</p>
+            <p className="footer-tag">
+              AI professors teach. Real academics oversee results and decide awards.
+            </p>
           </div>
           <div>
             <h2>Study</h2>
@@ -100,6 +175,6 @@ export function PublicLayout({ children }: { children: ReactNode }) {
           recognition that has not been confirmed.
         </p>
       </footer>
-    </>
+    </div>
   );
 }
