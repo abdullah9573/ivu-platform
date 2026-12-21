@@ -11,9 +11,9 @@ import {
   type Ciphertext,
 } from '../encryption/envelope.js';
 
-// Local fake of the key store (task 12 brings the real one, behind the same
-// port): AES-256-GCM with one random in-memory key per key id. Tests and
-// local development only.
+// Local fake of the key store (the real one is Milestone 1 task 14, behind
+// the same port): AES-256-GCM with one random in-memory key per key id.
+// Tests and local development only.
 
 export class FakeKeyStore implements AuditKeyStore {
   private readonly keys = new Map<string, Buffer>();

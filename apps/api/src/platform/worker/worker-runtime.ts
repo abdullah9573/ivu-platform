@@ -49,7 +49,7 @@ import { OutboxRelay } from '../outbox/relay/outbox-relay.js';
 // The audit tasks run only when a signer and an anchor are given: in
 // development the worker module passes the local fake signer and the
 // in-memory anchor (decision log 2026-12-19); elsewhere they wait for the
-// KMS signer and the S3 Object Lock anchor (Milestone 1).
+// KMS signer and the S3 Object Lock anchor (Milestone 1 task 13).
 
 /** How often each task runs; tests shorten these. */
 export interface WorkerSchedule {

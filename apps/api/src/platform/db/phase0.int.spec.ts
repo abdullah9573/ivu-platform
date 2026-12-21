@@ -6,7 +6,7 @@ import { connect } from './testing/test-database.js';
 // Aurora facts (Aurora PostgreSQL 18.6 ships pg_partman 5.4.3; PostgreSQL 18
 // has uuidv7() built in) come from docker/postgres/Dockerfile and
 // docker/README.md (task 3) and are recorded in the decision log; the same
-// tests run against Aurora on staging in Milestone 1.
+// tests run against Aurora on staging in Milestone 1 task 10.
 
 describe('Phase 0 database checks', () => {
   it('runs PostgreSQL 18, the major that has uuidv7() built in (D1)', async () => {

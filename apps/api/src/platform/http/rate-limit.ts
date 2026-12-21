@@ -34,7 +34,7 @@ import type { CounterStore } from '../cache/cache-store.js';
 // the window). If Valkey fails, the request goes on (fail open, logged at
 // most once a minute): the limits protect capacity, while sign-in and
 // permission checks never depend on the counter. Public routes have no
-// caller to count; the edge rate limit (WAF) covers them in Milestone 1.
+// caller to count; the edge rate limit (WAF) covers them in Milestone 1 task 12.
 
 /** The window length of both limits. */
 export const RATE_LIMIT_WINDOW_MS = 60_000;

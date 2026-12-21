@@ -7,7 +7,7 @@ import { ALLOWED_FAKE_SIGNER_ENVIRONMENTS } from './local-fake-signer.js';
 
 // Local fake of the audit anchor: an append-only list in memory that keeps
 // the AuditAnchor contract (heads only move forward). The real
-// anchor (S3 Object Lock, compliance mode) comes in Milestone 1.
+// anchor (S3 Object Lock, compliance mode) comes in Milestone 1 task 13.
 
 /**
  * In-memory AuditAnchor for development and tests. Heads are lost on

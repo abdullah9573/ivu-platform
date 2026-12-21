@@ -15,7 +15,7 @@
 // `Ciphertext` is a branded type: only a key store implementation creates
 // one, through createCiphertextFromKeyStore(). The personal-data key store
 // port (platform/key-store, task 12) extends AuditKeyStore; its KMS-backed
-// implementation comes with Milestone 1. Locally and in tests,
+// implementation comes with Milestone 1 task 14. Locally and in tests,
 // testing/fake-key-store.ts and platform/key-store/testing are the fakes.
 
 export const ENVELOPE_HEADER: Buffer = Buffer.from([0x49, 0x56, 0x45, 0x01]);

@@ -86,8 +86,9 @@ const secondStep: (code: string) => Promise<{ ok: boolean; message?: string }> =
 const listRows: (resource: string, viewer: Viewer) => Promise<pd.ListRow[]> = (resource: string) =>
   http<pd.ListRow[]>(`/${route(resource)}`);
 
-// TODO(M1-37): the chosen tenant must reach the API (for example in the path) and be checked there
-// against the membership (TEN-01). The contract is not decided; see docs/screen-data.md.
+// The chosen tenant goes in the path segment /v1/tenants/{tenantId}/... and the API checks it
+// against the membership (TEN-01; milestone 1 Decisions 17). TODO(M1-37): wire the tenant into
+// these calls.
 /** The calls the screens make. The mock server implements the same list. */
 const liveApi = {
   login: passwordSignIn,

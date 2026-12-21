@@ -34,7 +34,7 @@ export const TenantTypeSchema = z.enum([
   'centre',
 ]);
 
-/** Tenant status (data model 2.2; changed only by the franchise lifecycle, Milestone 1). */
+/** Tenant status (data model 2.2; changed only by the franchise lifecycle, Milestone 1 task 15). */
 export const TenantStatusSchema = z.enum([
   'prospect',
   'applicant',

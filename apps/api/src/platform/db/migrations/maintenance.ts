@@ -4,7 +4,7 @@ import { OUTBOX_KEEP_DAYS } from '../../outbox/retention.js';
 // Owner-run outbox partition maintenance (database design D10; review S2,
 // open question Q5 of task 10). Used by db:maintain and, after the post
 // phase, by db:migrate, so local partitions never run out. pg_cron runs the
-// same SQL as the owner in AWS (Milestone 1).
+// same SQL as the owner in AWS (Milestone 1 task 10).
 
 /** How long published outbox partitions are kept, as an SQL interval. */
 export const OUTBOX_KEEP = `${OUTBOX_KEEP_DAYS} days`;

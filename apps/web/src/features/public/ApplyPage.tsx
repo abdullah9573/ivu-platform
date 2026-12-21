@@ -73,7 +73,7 @@ export function ApplyPage() {
   }, [id, draftKey]);
   useEffect(() => {
     if (!draftLoaded) return;
-    // TODO(M1-37): no personal data in browser storage. Keep the draft on the server (or only in
+    // TODO(M1-40): no personal data in browser storage. Keep the draft on the server (or only in
     // memory) once the applicant signs in for real.
     window.sessionStorage.setItem(draftKey, JSON.stringify(v));
   }, [v, draftKey, draftLoaded]);

@@ -20,7 +20,7 @@ import type { AuditSignatureVerifier, AuditSigner } from '../signing/audit-signe
 // included, is refused. A key the database cannot reach is the whole point of
 // signing, and this fake lives in the sealer's process, so it proves the
 // format and the checks, not the protection. The KMS signer replaces it in
-// Milestone 1.
+// Milestone 1 task 13.
 //
 // By default the key exists only in memory. For local development, pass
 // `keyFile: DEV_SIGNING_KEY_FILE`: the key pair is created on first use and

@@ -24,7 +24,7 @@ import type { FgaTuple } from '../tuples/tuples.js';
 // - deployAuthorizationModel (the deploy command run by CI): models.
 // OpenFGA preshared keys are not limited by method, so the split is in
 // code and in who holds which key; per-method limits on the server are an
-// open point for Milestone 1 (decision log 2026-12-19).
+// open point for Milestone 1 task 5 (decision log 2026-12-19).
 //
 // Every query and write names the pinned authorization_model_id (FGA-2), and
 // every query context is built here from server values only (FGA-4).

@@ -15,7 +15,7 @@ import { maintainOutbox } from './maintenance.js';
 //   notifications.maintain_partitions()    email delivery partitions ahead
 //                                          (Milestone 1 task 7)
 // then the partition checks (PG-7, D10). Locally run it at least weekly; in
-// AWS pg_cron runs the same functions as the owner (Milestone 1).
+// AWS pg_cron runs the same functions as the owner (Milestone 1 task 10).
 
 function write(stream: NodeJS.WriteStream, message: string): void {
   stream.write(`${message}\n`);

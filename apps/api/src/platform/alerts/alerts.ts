@@ -4,8 +4,8 @@ import { Logger } from '@nestjs/common';
 // database checks, the long-transaction monitor; NFR-10, threat model PG-7,
 // PG-11). An alert carries a fixed code and IDs or object names only, never
 // row content or personal data (TOP-8). Until the alerting service exists
-// (Milestone 1, CloudWatch), the default sink writes an error log line that
-// log-based alarms match on the `alert <source>.<code>` prefix.
+// (Milestone 1 task 10, CloudWatch), the default sink writes an error log
+// line that log-based alarms match on the `alert <source>.<code>` prefix.
 
 /** One alert: a fixed code, the object it concerns, and a short message. */
 export interface OperationalAlert {

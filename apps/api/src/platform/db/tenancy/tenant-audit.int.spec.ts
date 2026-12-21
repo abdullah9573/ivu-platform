@@ -128,8 +128,8 @@ describe('tenant-tree audit events (D3 rule 5, AUD-4)', () => {
   });
 
   it('does not audit a direct write by the table owner only (not an application action)', async () => {
-    // Covered by database activity logging in Milestone 1; the owner could
-    // drop the trigger anyway. Only the tree functions are app actions.
+    // Covered by database activity logging in Milestone 1 task 13; the owner
+    // could drop the trigger anyway. Only the tree functions are app actions.
     const migrator = await connect('app_migrator', DB);
     try {
       const { rows } = await migrator.query<{ source: string }>(

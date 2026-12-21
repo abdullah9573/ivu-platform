@@ -163,7 +163,7 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
     // tenant-tree events into tenant jobs of the OpenFGA tuple sync, which
     // runs as app_worker with the sync worker's own OpenFGA key (FGA-1).
     // In AWS the worker needs sqs:SendMessage on its own queue for the
-    // re-send of a full tenant's events (Milestone 1 IAM task).
+    // re-send of a full tenant's events (Milestone 1 task 10).
     const alert = loggingAlertSink();
     const connection = bullConnection({
       host: config.VALKEY_HOST,
@@ -356,8 +356,8 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
   ): WorkerAuditDependencies | undefined {
     const config = this.config;
     if (config.NODE_ENV !== 'development') {
-      // TODO(M0-15): pass the KMS signer and the S3 anchor here (task 15,
-      // moved to Milestone 1).
+      // TODO(M1-13): pass the KMS signer and the S3 anchor here (was M0
+      // task 15, moved to Milestone 1 task 13).
       this.logger.warn('audit sealing is not scheduled: it needs the KMS signer and S3 anchor');
       return undefined;
     }

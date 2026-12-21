@@ -48,7 +48,7 @@ const LOGOUT_BODY_LIMIT_BYTES = 16 * 1024;
 /**
  * At most one refusal log line per minute (task 14 review N3): the route is
  * public, so a flood of bad tokens must not flood the log. The edge rate
- * limit for this path is part of the Milestone 1 WAF task.
+ * limit for this path is part of Milestone 1 task 12 (WAF).
  */
 const REFUSAL_LOG_INTERVAL_MS = 60_000;
 

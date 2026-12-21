@@ -279,7 +279,8 @@ const workerSchema = baseSchema.extend({
   DATABASE_WORKER_PASSWORD: z.string().min(1),
   DATABASE_OUTBOX_RELAY_PASSWORD: z.string().min(1),
   // The audit sealer login (app_audit_sealer). Used in development only until
-  // the KMS signer exists (Milestone 1); without it the worker does not seal.
+  // the KMS signer exists (Milestone 1 task 13); without it the worker does
+  // not seal.
   DATABASE_AUDIT_SEALER_PASSWORD: z.string().min(1).optional(),
   // This database cluster's code on every audit seal (D12). Required outside
   // development, where a wrong default would mislabel real seals (R2 nit).

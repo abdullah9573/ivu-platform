@@ -159,7 +159,8 @@ describe('all-tenant scope is refused for every role but app_api_hq (D3, threat 
 
 // Pooler tests (D21, DB-8): both transaction-local forms, SET LOCAL (used by
 // withTransactionContext) and set_config(..., true), on one pooled
-// connection. RDS Proxy pinning itself is measured on staging (Milestone 1).
+// connection. RDS Proxy pinning itself is measured on staging (Milestone 1
+// task 10).
 describe('per-transaction context on a pooled connection (D21; threat model TOP-2, PG-4)', () => {
   let clients: DatabaseClients;
   let single: pg.Client;

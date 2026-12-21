@@ -11,7 +11,7 @@ import {
 // interface, never in the database or in any database role's reach, so a
 // dump, a snapshot or a compromised login role cannot decrypt or brute-force
 // them. The production store (KMS-wrapped keys in a separate small key
-// database, D14) comes with the AWS work in Milestone 1; locally and in
+// database, D14) comes with the AWS work in Milestone 1 task 14; locally and in
 // tests the fake in ./testing/ is used.
 //
 // It extends the audit key store (task 9): audit `details` are encrypted

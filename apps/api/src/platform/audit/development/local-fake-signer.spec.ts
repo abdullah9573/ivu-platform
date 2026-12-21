@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLocalFakeSigner, DEV_SIGNING_KEY_FILE } from './local-fake-signer.js';
 
-describe('local fake audit signer (threat model AUD-3, until the KMS key in Milestone 1)', () => {
+describe('local fake audit signer (threat model AUD-3, until the KMS key of M1 task 13)', () => {
   const message = Buffer.alloc(32, 5);
 
   it('produces signatures its own verifier accepts', async () => {
