@@ -34,6 +34,11 @@ The repository allows squash merging only, so the squash commit body is the only
 2. Run `python3 .githooks/guardrails.py commit-msg <file>` on it, and stop if it fails.
 3. Only then merge with exactly that message: `gh pr merge <NN> --squash --subject "<title> (#NN)" --body "<body>"`. Never let GitHub fill in the message: its default squash body joins the branch commit messages.
 
+## Merging the decision log
+
+- `docs/00-decision-log.md` merges with git's union driver (`.gitattributes`), so when two branches both append rows, git keeps the rows from both sides instead of reporting a conflict.
+- After any merge or rebase that touches the log, check it for duplicate rows and for date order, and fix both before pushing.
+
 ## Local hook tips
 
 - The hook checks the whole message file, including the diff that `git commit -v` adds below its marker line. Commit `locales/` changes (the only place other languages are allowed) without `-v`, or the hook blocks the commit.
