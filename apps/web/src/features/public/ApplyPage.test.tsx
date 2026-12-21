@@ -20,7 +20,7 @@ describe('ApplyPage', () => {
 
   it('says what to fix and stays on the step when details are missing', async () => {
     setup();
-    await userEvent.click(await screen.findByRole('button', { name: 'Continue' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Continue to documents' }));
     expect(
       await screen.findByText('Enter your full name as it appears on your ID.'),
     ).toBeInTheDocument();
@@ -36,7 +36,7 @@ describe('ApplyPage', () => {
     await userEvent.type(screen.getByLabelText('Email'), 'sara@example.com');
     await userEvent.selectOptions(screen.getByLabelText('Country you live in'), 'Pakistan');
     await userEvent.type(screen.getByLabelText('Date of birth'), '2005-03-04');
-    await userEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Continue to documents' }));
     expect(await screen.findByLabelText('Identity and education documents')).toBeInTheDocument();
   });
 });

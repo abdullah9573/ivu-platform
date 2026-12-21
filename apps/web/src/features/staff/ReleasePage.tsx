@@ -99,9 +99,9 @@ export function ReleasePage() {
                     return m.decision?.byPersonId === viewer.personId ? (
                       <StatusChip tone="neutral">You decided this one</StatusChip>
                     ) : (
-                      <Button variant="primary" onClick={() => setTarget(m)}>
-                        Release grade
-                      </Button>
+                      // A secondary button in each row: the one primary is in the dialog, where
+                      // the release is confirmed (Design principle 1, one primary per view).
+                      <Button onClick={() => setTarget(m)}>Release grade</Button>
                     );
                   },
                 },

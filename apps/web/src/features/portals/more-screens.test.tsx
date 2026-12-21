@@ -56,13 +56,15 @@ describe('franchise forms and follow-up', () => {
     await userEvent.click(within(row).getByRole('button', { name: 'Send fix' }));
     const dialog = await screen.findByRole('dialog');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Send fix' }));
-    expect(within(dialog).getByText('Write at least a full sentence.')).toBeInTheDocument();
+    expect(
+      within(dialog).getByText('Write at least one full sentence, 20 characters or more.'),
+    ).toBeInTheDocument();
     await userEvent.type(
       within(dialog).getByLabelText('What did you fix?'),
       'New signs are on every exam room door.',
     );
     await userEvent.click(within(dialog).getByRole('button', { name: 'Send fix' }));
-    expect(await screen.findByText('Send fix done.')).toBeInTheDocument();
+    expect(await screen.findByText('Fix sent to headquarters.')).toBeInTheDocument();
   });
 
   it('FMS-09: lets only headquarters close a finding', async () => {

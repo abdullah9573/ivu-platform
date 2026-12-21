@@ -50,7 +50,8 @@ export function LoginPage() {
       setBusy(true);
       const r = await verify(code);
       setBusy(false);
-      if (!r.ok) setError(r.message ?? 'That code did not work. Try again.');
+      if (!r.ok)
+        setError(r.message ?? 'That code did not work. Type the 6 numbers from your app again.');
     }
   };
 
@@ -95,7 +96,7 @@ export function LoginPage() {
         )}
         <div className="row">
           <Button type="submit" variant="primary" size="lg" disabled={busy}>
-            {busy ? 'Checking…' : step === 'password' ? 'Sign in' : 'Confirm'}
+            {busy ? 'Checking…' : step === 'password' ? 'Sign in' : 'Confirm code'}
           </Button>
           {step === 'code' ? (
             <Button
@@ -104,7 +105,7 @@ export function LoginPage() {
                 setError('');
               }}
             >
-              Back
+              Go back
             </Button>
           ) : (
             <a href="/reset-password" style={{ alignSelf: 'center' }}>

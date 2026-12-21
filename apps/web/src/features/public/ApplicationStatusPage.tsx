@@ -36,7 +36,7 @@ export function ApplicationStatusPage() {
         />
         <div>
           <Button variant="primary" type="submit">
-            Check status
+            Check my status
           </Button>
         </div>
       </form>

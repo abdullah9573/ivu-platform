@@ -49,14 +49,16 @@ export const PAGES: Record<string, ResourceSpec> = {
     actions: [
       {
         id: 'approve',
-        label: 'Approve',
+        label: 'Approve request',
+        done: 'Request approved.',
         title: 'Approve this request',
         text: 'The money is returned or the plan starts. This is recorded and cannot be undone here.',
         primary: true,
       },
       {
         id: 'decline',
-        label: 'Decline',
+        label: 'Decline request',
+        done: 'Request declined.',
         title: 'Decline this request',
         note: 'Reason for declining',
         text: 'The student is told the request was declined and who to contact.',
@@ -85,7 +87,8 @@ export const PAGES: Record<string, ResourceSpec> = {
     actions: [
       {
         id: 'resolve',
-        label: 'Resolve',
+        label: 'Mark resolved',
+        done: 'Ticket marked resolved.',
         title: 'Mark this ticket resolved',
         text: 'The person is told it is resolved and can reply to reopen it.',
         primary: true,
@@ -129,6 +132,7 @@ export const PAGES: Record<string, ResourceSpec> = {
       {
         id: 'contacted',
         label: 'Mark contacted',
+        done: 'Lead marked as contacted.',
         title: 'Mark this lead as contacted',
         text: 'Use this after you have spoken to the person.',
         primary: true,
@@ -150,7 +154,7 @@ export const PAGES: Record<string, ResourceSpec> = {
       { key: 'status', label: 'Status', kind: 'status' },
     ],
     emptyTitle: 'No centres yet',
-    emptyText: 'Centres appear here once HQ approves them.',
+    emptyText: 'Centres appear here once headquarters approves them.',
   },
   '/franchise/staff': {
     resource: 'franchise/staff',
@@ -212,6 +216,7 @@ export const PAGES: Record<string, ResourceSpec> = {
       {
         id: 'send-fix',
         label: 'Send fix',
+        done: 'Fix sent to headquarters.',
         note: 'What did you fix?',
         title: 'Send your corrective action',
         text: 'Headquarters checks it and then closes the finding.',
@@ -246,14 +251,16 @@ export const PAGES: Record<string, ResourceSpec> = {
     actions: [
       {
         id: 'approve',
-        label: 'Approve',
+        label: 'Approve application',
+        done: 'Application approved.',
         title: 'Approve this franchise application',
         text: 'The applicant moves to contract and onboarding. A second approver signs the agreement.',
         primary: true,
       },
       {
         id: 'decline',
-        label: 'Decline',
+        label: 'Decline application',
+        done: 'Application declined.',
         title: 'Decline this application',
         note: 'Reason for declining',
         text: 'The applicant is told the decision and the reason.',
@@ -297,6 +304,7 @@ export const PAGES: Record<string, ResourceSpec> = {
       {
         id: 'close',
         label: 'Close finding',
+        done: 'Finding closed.',
         title: 'Close this finding',
         text: 'Do this after you have checked the fix. The finding stays in the history.',
       },
@@ -332,7 +340,8 @@ export const PAGES: Record<string, ResourceSpec> = {
     actions: [
       {
         id: 'accept',
-        label: 'Accept',
+        label: 'Accept transfer',
+        done: 'Transfer accepted.',
         title: 'Accept this transfer',
         text: 'Headquarters gives the final approval. The student is told and keeps access to their records.',
         primary: true,
@@ -362,7 +371,8 @@ export const PAGES: Record<string, ResourceSpec> = {
     actions: [
       {
         id: 'approve',
-        label: 'Approve',
+        label: 'Approve settlement',
+        done: 'Settlement approved.',
         title: 'Approve this settlement',
         text: 'The statement is approved and cannot be changed. The payment is recorded separately when it arrives.',
         primary: true,
@@ -421,7 +431,7 @@ export const PAGES: Record<string, ResourceSpec> = {
       needs: 'classroom.discussion.post_own',
       button: 'Start a discussion',
       title: 'Start a discussion',
-      submit: 'Post',
+      submit: 'Post my question',
       fields: [
         { key: 'course', label: 'Course', type: 'select', optionsFrom: 'me/course-codes' },
         { key: 'topic', label: 'Question', type: 'area' },
@@ -476,14 +486,16 @@ export const PAGES: Record<string, ResourceSpec> = {
     actions: [
       {
         id: 'add',
-        label: 'Add',
+        label: 'Add course',
+        done: 'Course added.',
         title: 'Add this course',
         text: 'You join the class and it appears on your timetable. Your fees are updated.',
         primary: true,
       },
       {
         id: 'drop',
-        label: 'Drop',
+        label: 'Drop course',
+        done: 'Course dropped.',
         title: 'Drop this course',
         text: 'You leave the class. Check the deadline first, because a late drop may still be charged.',
       },

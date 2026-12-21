@@ -2,27 +2,21 @@
 
 import { useState } from 'react';
 import { StatusChip, Tabs } from '@/design-system';
+import { formatDay, formatTime, viewerTimeZone } from '@/lib/format';
 import { safeHref } from '@/lib/safeHref';
 import { MonthView } from './MonthView';
 import { QueryState } from '@/lib/QueryState';
 import { useEvents } from '@/lib/useApi';
 import type { CalEvent } from '@/mocks/fixtures';
 
-const TONE = { Class: 'info', Due: 'warning', Exam: 'danger' } as const;
-const day = (iso: string) =>
-  new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }).format(
-    new Date(iso),
-  );
-const time = (iso: string) =>
-  new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false }).format(
-    new Date(iso),
-  );
-
-/** Classes, deadlines and exams in the reader's time zone. */
+/**
+ * Classes, deadlines and exams in the reader's time zone, grouped under short days ("Thu 18 Dec")
+ * with the zone named once above the list.
+ */
 export function TimetablePage() {
   const q = useEvents();
   const [view, setView] = useState('list');
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const zone = viewerTimeZone();
   return (
     <>
       <h1>Timetable</h1>
@@ -42,7 +36,7 @@ export function TimetablePage() {
         {(events) => {
           if (view === 'month') return <MonthView events={events} />;
           const byDay = events.reduce<Record<string, CalEvent[]>>((acc, e) => {
-            (acc[day(e.at)] ??= []).push(e);
+            (acc[formatDay(e.at)] ??= []).push(e);
             return acc;
           }, {});
           return Object.entries(byDay).map(([d, list]) => (
@@ -51,10 +45,12 @@ export function TimetablePage() {
               <ul className="schedule">
                 {list.map((e) => (
                   <li key={e.id}>
-                    <time>{time(e.at)}</time>
+                    <time dateTime={e.at}>{formatTime(e.at)}</time>
                     <span>
                       <a href={safeHref(e.href)}>{e.title}</a>{' '}
-                      <StatusChip tone={TONE[e.kind]}>{e.kind}</StatusChip>
+                      {/* The kind is a word, not a status: neutral, never red for an exam
+                          (Design README, Colour: status colours only for status). */}
+                      <StatusChip tone="neutral">{e.kind}</StatusChip>
                     </span>
                   </li>
                 ))}

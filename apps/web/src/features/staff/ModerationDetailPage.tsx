@@ -136,7 +136,7 @@ export function ModerationDetailPage() {
                 <section className="app-group">
                   {/* A decided item shows the server's mark, never a sum made here. */}
                   <h2>{m.decision ? 'Recorded total' : 'Preview total'}</h2>
-                  <p className="stat-big">
+                  <p className="stat">
                     {m.decision ? m.decision.totalX100 / 100 : totalOf(m.criteria, scores)}{' '}
                     <span className="muted">
                       / {m.decision ? m.decision.maxX100 / 100 : maxOf(m.criteria)}
@@ -193,7 +193,7 @@ export function ModerationDetailPage() {
                     ) : null}
                     <div>
                       <Button variant="primary" href="/staff/moderation">
-                        Back to the queue
+                        Go back to the queue
                       </Button>
                     </div>
                   </section>

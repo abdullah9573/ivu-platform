@@ -71,11 +71,7 @@ export function LessonPage() {
                           <span className="on-stage-muted">{c.professor}</span>
                         </div>
                         <div className="lesson-play">
-                          <Button
-                            variant="primary"
-                            size="lg"
-                            aria-label={`Resume at ${clock(lc.resumeSec)}`}
-                          >
+                          <Button variant="primary" size="lg">
                             {lc.resumeSec ? `Resume at ${clock(lc.resumeSec)}` : 'Play lesson'}
                           </Button>
                         </div>
@@ -107,14 +103,20 @@ export function LessonPage() {
                     onChange={setTab}
                   />
                   {tab === 'transcript' ? (
-                    <ol className="schedule" aria-label="Transcript">
-                      {lc.transcript.map((l) => (
-                        <li key={l.t}>
-                          <time>{clock(l.t)}</time>
-                          <span>{l.text}</span>
-                        </li>
-                      ))}
-                    </ol>
+                    <>
+                      {/* The AI professor wrote and spoke this text, so it is labelled (principle 7). */}
+                      <p style={{ margin: 0 }}>
+                        <AIBadge>Spoken by the AI professor</AIBadge>
+                      </p>
+                      <ol className="schedule" aria-label="Transcript">
+                        {lc.transcript.map((l) => (
+                          <li key={l.t}>
+                            <time>{clock(l.t)}</time>
+                            <span>{l.text}</span>
+                          </li>
+                        ))}
+                      </ol>
+                    </>
                   ) : (
                     <TextArea
                       label="Notes for this lesson"
@@ -135,9 +137,8 @@ export function LessonPage() {
                         Previous lesson
                       </Button>
                     ) : null}
-                    <Button variant="primary" onClick={() => setDone(true)}>
-                      Mark as done
-                    </Button>
+                    {/* Secondary: the lesson player is this screen's one primary action. */}
+                    <Button onClick={() => setDone(true)}>Mark as done</Button>
                     {next ? (
                       <Button href={`/app/courses/${id}/lessons/${next.id}`}>Next lesson</Button>
                     ) : null}

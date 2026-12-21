@@ -7,8 +7,8 @@ import { useParams } from '@/lib/router';
 import { useDetail } from '@/lib/useApi';
 
 const KINDS = {
-  application: { back: '/hq/applications', backLabel: 'All applications' },
-  contract: { back: '/hq/contracts', backLabel: 'All contracts' },
+  application: { back: '/hq/applications', backLabel: 'Go back to all applications' },
+  contract: { back: '/hq/contracts', backLabel: 'Go back to all contracts' },
 } as const;
 
 /** One record with its facts and a checklist or terms. Read only: decisions happen in the list. */

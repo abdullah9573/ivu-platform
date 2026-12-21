@@ -293,10 +293,12 @@ button.ivu-nav {
     font-weight: 600;
   }
 
-  /* Buttons stretch full width; table-row actions keep their size so rows stay readable. */
+  /* Buttons stretch full width; table-row actions keep their size so rows stay readable. The
+     border box keeps padding and border inside that width, so a button never runs off a phone. */
   .app-page .ivu-btn,
   .focus-main .ivu-btn {
     width: 100%;
+    box-sizing: border-box;
   }
 
   .app-page .ivu-table .ivu-btn {

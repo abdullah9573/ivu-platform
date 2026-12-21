@@ -1,28 +1,50 @@
-/** Dates always show the zone the user sees: "Thu 18 Dec, 10:00 (your time)". */
-export function formatDateTime(iso: string, timeZone?: string): string {
-  const d = new Date(iso);
-  const date = new Intl.DateTimeFormat('en-GB', {
+/** The time zone the person's device uses, such as "Asia/Karachi". */
+export const viewerTimeZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+/**
+ * The short day of the Design's date rule: "Thu 18 Dec" (Design README, Voice and content).
+ * Every screen formats days through here, so all dates read the same way.
+ */
+export function formatDay(iso: string, timeZone?: string): string {
+  return new Intl.DateTimeFormat('en-GB', {
     weekday: 'short',
     day: 'numeric',
     month: 'short',
     timeZone,
-  }).format(d);
-  const time = new Intl.DateTimeFormat('en-GB', {
+  }).format(new Date(iso));
+}
+
+/** A 24-hour clock time, "10:00", in the given zone or the person's own. */
+export function formatTime(iso: string, timeZone?: string): string {
+  return new Intl.DateTimeFormat('en-GB', {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
     timeZone,
-  }).format(d);
-  return `${date}, ${time} (your time)`;
+  }).format(new Date(iso));
 }
 
-/** A full date without a time, such as a deadline. */
-export function formatDate(iso: string): string {
+/**
+ * The zone note after a time: "(your time)" when the time is in the person's own zone, otherwise
+ * the zone's name, so a time shown for another place is never mistaken for local time.
+ */
+export function zoneNote(timeZone?: string): string {
+  return !timeZone || timeZone === viewerTimeZone() ? '(your time)' : `(${timeZone} time)`;
+}
+
+/** Dates always show the zone the user sees: "Thu 18 Dec, 10:00 (your time)". */
+export function formatDateTime(iso: string, timeZone?: string): string {
+  return `${formatDay(iso, timeZone)}, ${formatTime(iso, timeZone)} ${zoneNote(timeZone)}`;
+}
+
+/** A full date without a time, such as a deadline, with the year: "Tue, 22 Dec 2026". */
+export function formatDate(iso: string, timeZone?: string): string {
   return new Intl.DateTimeFormat('en-GB', {
     weekday: 'short',
     day: 'numeric',
     month: 'short',
     year: 'numeric',
+    timeZone,
   }).format(new Date(iso));
 }
 

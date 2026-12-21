@@ -30,7 +30,7 @@ describe('moderation detail', () => {
     const second = marks[1] as HTMLInputElement;
     await userEvent.clear(second);
     await userEvent.type(second, '5');
-    expect(screen.getByText('17', { selector: '.stat-big' })).toBeInTheDocument();
+    expect(screen.getByText('17', { selector: '.stat' })).toBeInTheDocument();
   });
 
   it('AI-ASSESS-07: asks for a reason before a changed mark can be sent', async () => {

@@ -67,7 +67,8 @@ const post = <T>(path: string, key: string, body?: unknown) =>
 const seg = encodeURIComponent;
 /** A resource or action name placed in a path: lower case words only, so it cannot change route. */
 const route = (name: string): string => {
-  if (!/^[a-z/-]+$/.test(name)) throw new ApiError(400, 'That request is not allowed.');
+  if (!/^[a-z/-]+$/.test(name))
+    throw new ApiError(400, 'We could not send this request. Go back and try again.');
   return name;
 };
 const NOT_CONNECTED = 'Sign-in is not connected yet. Try again later.';

@@ -67,8 +67,8 @@ export function SubmitWorkDialog({ courseId, assignment, onClose }: SubmitWorkDi
           />
           {send.isError ? (
             <Banner tone="danger" title="We could not send your work.">
-              Your file is still here. Check your connection and select Submit again. It will not be
-              sent twice.
+              Your file is still here. Check your connection and select Submit my work again. It
+              will not be sent twice.
             </Banner>
           ) : null}
           <div className="row">

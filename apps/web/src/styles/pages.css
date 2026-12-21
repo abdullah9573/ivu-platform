@@ -132,6 +132,11 @@
   border-bottom: 1px solid var(--line-soft);
 }
 
+.help-list li {
+  grid-template-columns: 14rem 1fr;
+  align-items: center;
+}
+
 .schedule time {
   font-weight: 600;
   color: var(--primary);
@@ -190,11 +195,11 @@
 }
 
 .band {
+  /* A group, not a box (principle 2: space and lines): a hairline above, no tinted panel. */
   display: grid;
   gap: var(--space-6);
-  padding: var(--space-8);
-  border-radius: var(--radius-xl);
-  background: var(--surface-sunken);
+  padding-top: var(--space-6);
+  border-top: 1px solid var(--line);
 }
 
 .levels {
@@ -265,10 +270,6 @@
   border-bottom: 1px solid var(--line);
 }
 
-.feature h3 {
-  font-size: 1.125rem;
-}
-
 .feature p {
   margin: var(--space-1) 0 0;
   color: var(--ink-secondary);
@@ -283,29 +284,20 @@
   border-bottom: 1px solid var(--line-soft);
 }
 
-.prog-row h3 {
-  font-size: 1.125rem;
-}
-
 .prog-row h3 a {
   text-decoration: none;
 }
 
 .closing {
+  /* The last group of the public home: a hairline and a secondary button, not a navy panel, so
+     it never competes with the page's one primary button (principles 1 and 2). */
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-6);
   flex-wrap: wrap;
-  padding: var(--space-8);
-  border-radius: var(--radius-xl);
-  background: var(--primary);
-  color: var(--on-primary);
-}
-
-.closing h2 {
-  font-family: var(--font-serif);
-  font-size: 1.75rem;
+  padding-top: var(--space-6);
+  border-top: 1px solid var(--line);
 }
 
 .public-footer {
@@ -413,6 +405,9 @@
   margin: 0;
 }
 .focus-main {
+  /* A grid with a gap, so the sample-data banner of a later-phase page sits clear of the title. */
+  display: grid;
+  gap: var(--space-8);
   max-width: 76rem;
   margin: 0 auto;
   padding: var(--space-6) var(--space-6) var(--space-12);
@@ -437,10 +432,6 @@
   flex-wrap: wrap;
   padding-bottom: var(--space-4);
   border-bottom: 1px solid var(--line);
-}
-
-.live-title {
-  font-size: 1.5rem;
 }
 
 .live-bar-right {
@@ -566,13 +557,12 @@
 
 /* ---------- Moderation ---------- */
 .excerpt {
+  /* A quotation marked by a rule at its start, not a tinted box (principle 2). */
   margin: 0;
-  padding: var(--space-4) var(--space-6);
-  border-radius: var(--radius-lg);
-  background: var(--surface-sunken);
+  padding-inline-start: var(--space-4);
+  border-inline-start: 2px solid var(--line-strong);
   color: var(--ink);
-  font-size: 1.0625rem;
-  line-height: 1.7;
+  font: var(--text-body);
 }
 
 .crit {
@@ -591,11 +581,35 @@
   color: var(--ai-ink);
 }
 
-.stat-big {
+.related-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+}
+
+p.stat {
   margin: 0;
-  font-size: 2rem;
-  font-weight: 600;
-  line-height: 1.1;
+}
+
+.crit-mark {
+  display: grid;
+  gap: var(--space-2);
+  align-content: start;
+}
+
+/* An answer an AI wrote sits on ai-soft (Design README, Colour: AI answers on ai-soft). */
+.ai-answer {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: 1px solid var(--ai-line);
+  border-radius: var(--radius-lg);
+  background: var(--ai-soft);
+  color: var(--ink);
+}
+
+.ai-answer p {
+  margin: 0;
 }
 
 @media (width <= 960px) {
@@ -640,15 +654,19 @@
 }
 
 .month th {
+  /* As the DataTable: no header band, a dark line under the column names (Design README, Layout). */
   text-align: start;
   padding: var(--space-2);
-  color: var(--ink-secondary);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+  border-block-end: 1px solid var(--ink);
 }
 
 .month td {
   vertical-align: top;
   padding: var(--space-2);
-  border-block-start: 1px solid var(--line);
+  border-block-end: 1px solid var(--line-soft);
   height: 5.5rem;
 }
 
@@ -660,12 +678,6 @@
 .month-event {
   display: block;
   overflow-wrap: anywhere;
-}
-
-.closing .ivu-btn {
-  background: var(--surface);
-  border-color: var(--surface);
-  color: var(--primary);
 }
 
 /* Very large text on a narrow phone: let the columns shrink and long words break. */

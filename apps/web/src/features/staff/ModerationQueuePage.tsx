@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { DataTable, SegmentedControl, StatTile, StatusChip } from '@/design-system';
+import { AIBadge, DataTable, SegmentedControl, StatTile, StatusChip } from '@/design-system';
 import { formatDateTime } from '@/lib/format';
 import { maxOf } from '@/lib/moderation';
 import { QueryState } from '@/lib/QueryState';
@@ -74,9 +74,19 @@ export function ModerationQueuePage() {
                     key: 'ai',
                     label: 'AI mark',
                     align: 'right',
+                    // This column always shows the mark the AI proposed, even after a person
+                    // decided, so it carries the AI badge (Design principle 7, AI-ASSESS-07).
                     render: (r) => {
                       const c = (r as unknown as ModItem).criteria;
-                      return `${c.reduce((s, x) => s + x.aiScore, 0)} / ${maxOf(c)}`;
+                      return (
+                        <span
+                          className="row"
+                          style={{ gap: 'var(--space-2)', justifyContent: 'flex-end' }}
+                        >
+                          {`${c.reduce((s, x) => s + x.aiScore, 0)} / ${maxOf(c)}`}
+                          <AIBadge />
+                        </span>
+                      );
                     },
                   },
                   {

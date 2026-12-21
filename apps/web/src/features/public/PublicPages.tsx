@@ -106,7 +106,7 @@ export function HomePage() {
             </li>
           </ul>
         </div>
-        <div className="hero-art">
+        <div>
           <HeroScene />
         </div>
       </section>
@@ -382,6 +382,37 @@ export function FranchisePage() {
           Start an application
         </Button>
       </div>
+    </section>
+  );
+}
+
+const HELP = [
+  {
+    href: '/application-status',
+    label: 'Follow your application',
+    text: 'Use the reference from your email.',
+  },
+  { href: '/reset-password', label: 'Reset your password', text: 'We send a link to your email.' },
+  { href: '/policies', label: 'Read our policies', text: 'Fees, refunds, appeals and privacy.' },
+  // Only services that exist today: the help desk (task 55) and the certificate check are later
+  // phases, so this page promises neither (sample-data rule, decision log 2026-12-21).
+  { href: '/login', label: 'Sign in to your portal', text: 'For students and staff.' },
+] as const;
+
+/** The public Help page: the Help link of the public header (Design README, Layout). */
+export function PublicHelpPage() {
+  return (
+    <section className="app-group" style={{ maxWidth: '40rem' }}>
+      <h1>Help</h1>
+      <p className="hero-text">Find what you need to do next.</p>
+      <ul className="schedule help-list">
+        {HELP.map((h) => (
+          <li key={h.href}>
+            <a href={h.href}>{h.label}</a>
+            <span className="muted">{h.text}</span>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }

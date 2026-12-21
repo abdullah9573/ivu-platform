@@ -30,23 +30,23 @@ describe('list screens', () => {
   it('FINF-04: lets a second person approve a refund', async () => {
     setup('/staff/finance', 'p-test');
     const row = (await screen.findByText('AED 1,200')).closest('tr') as HTMLElement;
-    await userEvent.click(within(row).getByRole('button', { name: 'Approve' }));
+    await userEvent.click(within(row).getByRole('button', { name: 'Approve request' }));
     const dialog = await screen.findByRole('dialog');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Approve' }));
-    expect(await screen.findByText('Approve done.')).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Approve request' }));
+    expect(await screen.findByText('Request approved.')).toBeInTheDocument();
   });
 
   it('FINF-04: does not offer approval to the person who requested the refund', async () => {
     setup('/staff/finance', 'p-staff');
     const row = (await screen.findByText('AED 1,200')).closest('tr') as HTMLElement;
     expect(within(row).getByText('You requested this')).toBeInTheDocument();
-    expect(within(row).queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    expect(within(row).queryByRole('button', { name: 'Approve request' })).not.toBeInTheDocument();
   });
 
   it('FMS-09: hides the approve button without the approval permission', async () => {
     setup('/staff/finance', 'p-test', 'staff', ['finance.refund.read']);
     const row = (await screen.findByText('AED 1,200')).closest('tr') as HTMLElement;
-    expect(within(row).queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    expect(within(row).queryByRole('button', { name: 'Approve request' })).not.toBeInTheDocument();
   });
 
   it('CMS-FIN-03: shows money from minor units with the currency code', async () => {
@@ -66,10 +66,10 @@ describe('student enrolment and transfers', () => {
   it('CMS-SIS-03: lets a student add an open course', async () => {
     setup('/app/enrolment', 'p-student', 'student');
     const row = (await screen.findByText('CS301 Operating Systems')).closest('tr') as HTMLElement;
-    await userEvent.click(within(row).getByRole('button', { name: 'Add' }));
+    await userEvent.click(within(row).getByRole('button', { name: 'Add course' }));
     const dialog = await screen.findByRole('dialog');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Add' }));
-    expect(await screen.findByText('Add done.')).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add course' }));
+    expect(await screen.findByText('Course added.')).toBeInTheDocument();
   });
 
   it('CMS-SIS-03: reading your own record does not let you enrol', async () => {

@@ -118,7 +118,7 @@ export function ApplyPage() {
               portal.
             </Banner>
             <div>
-              <Button href="/programmes">Back to programmes</Button>
+              <Button href="/programmes">Go back to programmes</Button>
             </div>
           </section>
         ) : (
@@ -225,10 +225,11 @@ export function ApplyPage() {
                 </>
               )}
               <div className="row">
-                {step > 1 && <Button onClick={() => setStep(step - 1)}>Back</Button>}
+                {step > 1 && <Button onClick={() => setStep(step - 1)}>Previous step</Button>}
                 {step < 4 ? (
                   <Button variant="primary" onClick={next}>
-                    Continue
+                    {/* Says where the button leads (Design voice): "Continue to documents". */}
+                    Continue to {STEPS[step]?.toLowerCase()}
                   </Button>
                 ) : (
                   <Button variant="primary" disabled={busy} onClick={submit}>

@@ -88,7 +88,7 @@ function Room({ c }: { c: LiveClass }) {
     <div className="live">
       <header className="live-bar">
         <div>
-          <h1 className="live-title">{c.title}</h1>
+          <h1>{c.title}</h1>
           <span className="muted">
             {c.topic} · {c.professor}
           </span>

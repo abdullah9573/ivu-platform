@@ -161,7 +161,7 @@ function Attempt({ exam }: { exam: Exam }) {
     <div className="exam-wrap">
       <header className="live-bar">
         <div>
-          <h1 className="live-title">{exam.title}</h1>
+          <h1>{exam.title}</h1>
           <span className="muted">
             {answered} of {exam.questions.length} answered
           </span>
@@ -181,10 +181,12 @@ function Attempt({ exam }: { exam: Exam }) {
         value={Math.round((answered / exam.questions.length) * 100)}
         valueText={`${answered} of ${exam.questions.length}`}
       />
-      <Banner tone="info" title="Lost your connection?">
-        Keep going. Your answers are saved on this device. If sending fails, you can send them
-        again. The clock keeps running.
-      </Banner>
+      {/* A hint line, not a standing banner, so the one job (the question) stays first (Design
+          principle 1). It still says what happens if the connection drops. */}
+      <p className="muted">
+        If you lose your connection, keep going: your answers are saved on this device and you can
+        send them again. The clock keeps running.
+      </p>
 
       {failed ? (
         <div role="alert">
@@ -234,7 +236,7 @@ function Attempt({ exam }: { exam: Exam }) {
             />
             <div className="row">
               <Button disabled={n === 0} onClick={() => setN(n - 1)}>
-                Previous
+                Previous question
               </Button>
               {n < exam.questions.length - 1 ? (
                 <Button variant="primary" onClick={() => setN(n + 1)}>

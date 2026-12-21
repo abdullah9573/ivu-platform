@@ -62,7 +62,7 @@ describe('auth and permission routes', () => {
     await signIn('staff@example.com');
     expect(await screen.findByRole('heading', { name: 'Check it is you' })).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText('6-digit code'), '123456');
-    await userEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm code' }));
     expect(await screen.findByRole('heading', { name: 'Staff home' })).toBeInTheDocument();
   });
 

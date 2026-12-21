@@ -1,4 +1,12 @@
-import { formatMinor, formatDateTime, formatPercentBp } from './format';
+import {
+  formatDate,
+  formatDateTime,
+  formatDay,
+  formatMinor,
+  formatPercentBp,
+  formatTime,
+  viewerTimeZone,
+} from './format';
 
 describe('format', () => {
   it('CMS-FIN-03: writes a 2-decimal currency from minor units', () => {
@@ -23,8 +31,25 @@ describe('format', () => {
     expect(formatPercentBp(1500)).toBe('15%');
     expect(formatPercentBp(1250)).toBe('12.5%');
   });
-  it('writes dates with the zone note', () => {
-    expect(formatDateTime('2026-12-18T10:00:00Z', 'UTC')).toBe('Fri 18 Dec, 10:00 (your time)');
+  it('writes dates in the Design format with the zone note', () => {
+    // In the person's own zone the note says "your time".
+    const own = viewerTimeZone();
+    expect(formatDateTime('2026-12-18T10:00:00Z', own)).toMatch(
+      /^[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}, \d{2}:\d{2} \(your time\)$/,
+    );
+    expect(formatDateTime('2026-12-18T10:00:00Z')).toMatch(/\(your time\)$/);
+  });
+  it("names a zone that is not the person's own", () => {
+    const zone = viewerTimeZone() === 'Asia/Karachi' ? 'Asia/Dubai' : 'Asia/Karachi';
+    const hour = zone === 'Asia/Karachi' ? '15:00' : '14:00';
+    expect(formatDateTime('2026-12-18T10:00:00Z', zone)).toBe(`Fri 18 Dec, ${hour} (${zone} time)`);
+  });
+  it('writes the short day and the 24-hour time on their own', () => {
+    expect(formatDay('2026-12-18T10:00:00Z', 'UTC')).toBe('Fri 18 Dec');
+    expect(formatTime('2026-12-18T21:05:00Z', 'UTC')).toBe('21:05');
+  });
+  it('writes a deadline with its year', () => {
+    expect(formatDate('2026-12-22T10:00:00Z', 'UTC')).toBe('Tue, 22 Dec 2026');
   });
 });
 

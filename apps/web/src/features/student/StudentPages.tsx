@@ -20,6 +20,7 @@ import { showLaterPhaseData } from '@/features/later-phase/laterPhase';
 import { formatDate, formatDateTime, formatMinor } from '@/lib/format';
 import { safeHref } from '@/lib/safeHref';
 import { QueryState } from '@/lib/QueryState';
+import type { Invoice } from '@/mocks/fixtures';
 import {
   useCourses,
   useEvents,
@@ -31,6 +32,25 @@ import {
 
 const TONE = { paid: 'success', 'due-soon': 'warning', overdue: 'danger' } as const;
 const LABEL = { paid: 'Paid', 'due-soon': 'Due soon', overdue: 'Overdue' } as const;
+
+/**
+ * The Up next block from the student's real invoices, for the pilot, when learning is not built
+ * yet: one job first on every home screen (Design principle 1). The first unpaid invoice is the
+ * job; with none, the block says so and offers no action.
+ */
+function FeeNextStep({ invoices }: { invoices: Invoice[] }) {
+  const due = invoices.find((i) => i.status !== 'paid');
+  return due ? (
+    <NextStepCard
+      title={`Pay ${formatMinor(due.amountMinor, due.currency)} for ${due.description}`}
+      meta={`Due ${formatDate(due.dueAt)}. Payment opens on our payment partner's secure page.`}
+      actionLabel="Go to fees and payments"
+      href="/app/fees"
+    />
+  ) : (
+    <NextStepCard title="Nothing is due right now" meta="Your next task will show here." />
+  );
+}
 
 /** Student home: the next thing to do, then courses and dates. */
 export function StudentHome({ laterPhase = showLaterPhaseData() }: { laterPhase?: boolean }) {
@@ -69,8 +89,12 @@ export function StudentHome({ laterPhase = showLaterPhaseData() }: { laterPhase?
                             {c.code} {c.title}
                           </strong>
                         </a>
+                        {/* The professor is an AI, so the name carries the AI badge (principle 7). */}
+                        <span className="muted">
+                          {c.professor} <AIBadge />
+                        </span>
                         <ProgressBar
-                          label={c.professor}
+                          label="Progress"
                           value={c.progress}
                           tone={c.progress > 75 ? 'good' : 'default'}
                         />
@@ -89,7 +113,9 @@ export function StudentHome({ laterPhase = showLaterPhaseData() }: { laterPhase?
                 </div>
               </section>
             </>
-          ) : null}
+          ) : (
+            <QueryState q={invoices}>{(inv) => <FeeNextStep invoices={inv} />}</QueryState>
+          )}
         </div>
         <aside className="split-aside" aria-label="This week">
           <section className="app-group">
@@ -156,9 +182,9 @@ export function CoursesPage() {
       <div>
         <span className="row">
           <Button href="/app/enrolment">Add or drop courses</Button>
-          <Button href="/app/courses/discussions">Discussions</Button>
-          <Button href="/app/courses/labs">Virtual labs</Button>
-          <Button href="/app/courses/library">Library</Button>
+          <Button href="/app/courses/discussions">Open discussions</Button>
+          <Button href="/app/courses/labs">Open virtual labs</Button>
+          <Button href="/app/courses/library">Open the library</Button>
         </span>
       </div>
       <QueryState q={q}>
@@ -168,7 +194,7 @@ export function CoursesPage() {
               title="You are not enrolled yet"
               text="Choose your courses to get started."
               actionLabel="Choose courses"
-              href="/app/courses"
+              href="/app/enrolment"
             />
           ) : (
             <section className="app-group">
@@ -234,7 +260,7 @@ export function GradesPage() {
                 label: 'Appeal',
                 render: (r) => (
                   <Button onClick={() => setAppealing(`${r.course}, ${r.assessment}`)}>
-                    Appeal
+                    Appeal this grade
                   </Button>
                 ),
               },
@@ -317,8 +343,11 @@ export function TutorPage() {
         {asked ? (
           <div style={{ display: 'flex', gap: 'var(--space-3)', marginTop: 'var(--space-4)' }}>
             <Avatar initials="A" name="AI tutor" ai />
-            <div>
-              <AIBadge />
+            {/* An AI answer sits on ai-soft with the AI badge (Design README, Colour). */}
+            <div className="ai-answer" role="group" aria-label="Answer from the AI tutor">
+              <p>
+                <AIBadge />
+              </p>
               <p>
                 It stores both keys in that slot, usually in a short list. This is called chaining.
               </p>

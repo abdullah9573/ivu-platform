@@ -10,6 +10,8 @@ import { LaterPhaseGate } from '@/features/later-phase/LaterPhaseGate';
 const LINKS = [
   { to: '/programmes', label: 'Programmes' },
   { to: '/verify', label: 'Check a certificate' },
+  // Help on every page's top bar (Design README, Layout), here as on the portals' top bar.
+  { to: '/help', label: 'Help' },
 ];
 
 /** Header and footer of the public site. */
@@ -32,10 +34,10 @@ export function PublicLayout({ children }: { children: ReactNode }) {
             </a>
           ))}
           <TextSizeControl />
+          {/* Secondary, so the header never competes with the page's one primary button
+              (Design principle 1). */}
           {user ? (
-            <Button variant="primary" href={homeFor(user)}>
-              My portal
-            </Button>
+            <Button href={homeFor(user)}>Go to my portal</Button>
           ) : (
             <Button href="/login">Sign in</Button>
           )}
@@ -76,7 +78,7 @@ export function PublicLayout({ children }: { children: ReactNode }) {
             <h2>Help</h2>
             <ul>
               <li>
-                <a href="/login">Contact support</a>
+                <a href="/help">Get help</a>
               </li>
               <li>
                 <a href="/programmes">How applying works</a>

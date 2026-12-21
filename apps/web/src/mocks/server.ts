@@ -253,7 +253,11 @@ export const mockApi: Api = {
   applicationStatus: async (reference) => {
     await delay(null);
     // Stands for "not yours": the real API answers 404 for another applicant's application.
-    if (reference === 'APP-000000') throw new ApiError(404, 'We could not find this application.');
+    if (reference === 'APP-000000')
+      throw new ApiError(
+        404,
+        'We could not find this application. Check the reference in your email and try again.',
+      );
     return sm.applicationStatus(reference);
   },
   offer: (reference) => copy(sm.offer(reference)),
@@ -329,7 +333,8 @@ export const mockApi: Api = {
     if (command.notOwn && row.requestedById === viewer.personId)
       throw new ApiError(403, 'You requested this, so another authorised person must approve it.');
     if (!command.from.includes(String(row.status))) throw conflict();
-    if (command.needsReason && !body.reason?.trim()) throw new ApiError(422, 'Give a reason.');
+    if (command.needsReason && !body.reason?.trim())
+      throw new ApiError(422, 'Write the reason for this decision, then try again.');
     Object.assign(row, { status: command.to }, body.reason ? { note: body.reason } : {});
     return listRow(resource, row, viewer);
   },

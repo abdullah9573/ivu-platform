@@ -200,7 +200,7 @@ export function SectionPage() {
       <EmptyState
         title="This screen is not built yet"
         text="It is planned. Until then, use the other pages in the menu."
-        actionLabel="Back to home"
+        actionLabel="Go to my home page"
         href={user ? homeFor(user) : '/'}
       />
     </>

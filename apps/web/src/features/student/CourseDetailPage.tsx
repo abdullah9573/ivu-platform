@@ -78,11 +78,14 @@ export function CourseDetailPage() {
                   </div>
                   <div className="row" style={{ gap: 'var(--space-3)', alignItems: 'center' }}>
                     <StatusChip tone={LESSON[l.status][0]}>{LESSON[l.status][1]}</StatusChip>
-                    <Button
-                      variant={l.status === 'resume' ? 'primary' : 'secondary'}
-                      href={`/app/courses/${c.id}/lessons/${l.id}`}
-                    >
-                      {l.status === 'resume' ? 'Resume' : l.status === 'done' ? 'Review' : 'Start'}
+                    {/* Rows get secondary buttons; the Up next block above leads to the lesson to
+                        resume (Design principle 1, one primary per screen). */}
+                    <Button href={`/app/courses/${c.id}/lessons/${l.id}`}>
+                      {l.status === 'resume'
+                        ? 'Resume lesson'
+                        : l.status === 'done'
+                          ? 'Review lesson'
+                          : 'Start lesson'}
                     </Button>
                   </div>
                 </div>
@@ -112,10 +115,7 @@ export function CourseDetailPage() {
                     <div className="row">
                       <StatusChip tone={DUE[a.status][0]}>{DUE[a.status][1]}</StatusChip>
                       {a.status !== 'submitted' ? (
-                        <Button
-                          variant="primary"
-                          onClick={() => setSubmitting({ id: a.id, title: a.title })}
-                        >
+                        <Button onClick={() => setSubmitting({ id: a.id, title: a.title })}>
                           Submit my work
                         </Button>
                       ) : null}

@@ -89,7 +89,7 @@ export function OfferPage() {
           variant="primary"
           onClick={() => (choice ? setConfirm(true) : setError('Choose how you want to reply.'))}
         >
-          Continue
+          Review my reply
         </Button>
       </div>
       <Dialog open={confirm} title="Send your reply?" onClose={() => setConfirm(false)}>

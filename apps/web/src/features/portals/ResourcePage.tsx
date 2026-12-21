@@ -45,7 +45,10 @@ export interface ColumnSpec {
 export interface ActionSpec {
   /** The command's name in the API path, matched against the row's allowed actions. */
   id: string;
+  /** The button: a verb and what it acts on ("Approve refund"), as the Design voice rules ask. */
   label: string;
+  /** The success message once the server has done it ("Refund approved."). */
+  done: string;
   /** Asks for a written explanation, sent with the command. */
   note?: string;
   title: string;
@@ -288,7 +291,7 @@ export function ResourcePage({ spec, bare }: { spec: ResourceSpec; bare?: boolea
   const confirm = async () => {
     if (!pending) return;
     if (pending.action.note && note.trim().length < 20) {
-      setNoteError('Write at least a full sentence.');
+      setNoteError('Write at least one full sentence, 20 characters or more.');
       return;
     }
     setBusy(true);
@@ -303,7 +306,7 @@ export function ResourcePage({ spec, bare }: { spec: ResourceSpec; bare?: boolea
         pending.key,
       );
       await client.invalidateQueries({ queryKey: ['rows', spec.resource] });
-      setDone(`${pending.action.label} done.`);
+      setDone(pending.action.done);
       setPending(null);
     } catch (e) {
       setError(
@@ -330,19 +333,23 @@ export function ResourcePage({ spec, bare }: { spec: ResourceSpec; bare?: boolea
           </Banner>
         </div>
       ) : null}
-      {spec.links?.length || canAdd ? (
-        <div className="row">
-          {canAdd && create ? (
-            <Button variant="primary" onClick={() => setAdding(true)}>
-              {create.button}
-            </Button>
-          ) : null}
-          {spec.links?.map((l) => (
-            <Button key={l.href} href={l.href}>
-              {l.label}
-            </Button>
-          ))}
+      {canAdd && create ? (
+        <div>
+          <Button variant="primary" onClick={() => setAdding(true)}>
+            {create.button}
+          </Button>
         </div>
+      ) : null}
+      {/* Related pages are links, not buttons: they go somewhere and do nothing (Design voice:
+          buttons start with a verb and say what happens). */}
+      {spec.links?.length ? (
+        <nav aria-label="Related pages" className="row related-links">
+          {spec.links.map((l) => (
+            <a key={l.href} href={l.href}>
+              {l.label}
+            </a>
+          ))}
+        </nav>
       ) : null}
       {adding && create ? (
         <CreateDialog
