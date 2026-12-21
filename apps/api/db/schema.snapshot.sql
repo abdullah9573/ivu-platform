@@ -4095,6 +4095,34 @@ ALTER FUNCTION core.privileged_removal_alert_address(p_alert_id uuid) OWNER TO f
 COMMENT ON FUNCTION core.privileged_removal_alert_address(p_alert_id uuid) IS 'Encrypted email of a current removal-alert recipient, for the email job (Milestone 1 task 4).';
 
 --
+-- Name: privileged_removal_expiry_guard(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.privileged_removal_expiry_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF OLD.status = 'pending'
+     AND OLD.expires_at <= pg_catalog.clock_timestamp()
+     AND (NEW.decided_by IS NOT NULL
+          OR NEW.suspension_confirmed_by IS DISTINCT FROM OLD.suspension_confirmed_by
+          OR NEW.suspension_confirmed_at IS DISTINCT FROM OLD.suspension_confirmed_at) THEN
+    RAISE EXCEPTION 'core.removal_expired: the request has expired' USING ERRCODE = '55000';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.privileged_removal_expiry_guard() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION privileged_removal_expiry_guard(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.privileged_removal_expiry_guard() IS 'Refuses a decision or suspension confirmation on a removal request past its end, by the clock at the write (Milestone 1 task 4).';
+
+--
 -- Name: privileged_removal_grants(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_grants
 --
 
@@ -14256,6 +14284,12 @@ CREATE TRIGGER outbox_role_permissions_update AFTER UPDATE ON core.role_permissi
 CREATE TRIGGER outbox_tree_change AFTER INSERT ON core.tenant_parents FOR EACH ROW EXECUTE FUNCTION core.outbox_tenant_tree_change();
 
 --
+-- Name: privileged_removal_requests privileged_removal_requests_expiry; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER privileged_removal_requests_expiry BEFORE UPDATE ON core.privileged_removal_requests FOR EACH ROW EXECUTE FUNCTION core.privileged_removal_expiry_guard();
+
+--
 -- Name: permissions refdata_immutable; Type: TRIGGER; Schema: core; Owner: app_migrator
 --
 
@@ -17746,6 +17780,12 @@ GRANT ALL ON FUNCTION core.privileged_removal_alert(p_alert_id uuid) TO app_work
 
 REVOKE ALL ON FUNCTION core.privileged_removal_alert_address(p_alert_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.privileged_removal_alert_address(p_alert_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION privileged_removal_expiry_guard(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.privileged_removal_expiry_guard() FROM PUBLIC;
 
 --
 -- Name: FUNCTION privileged_removal_grants(p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_grants

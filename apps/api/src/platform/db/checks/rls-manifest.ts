@@ -1339,6 +1339,9 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.is_eligible_removal_approver(uuid)': ['fn_core_identity'],
   'core.removal_approver_conflicted(uuid)': ['fn_core_identity'],
   'core.privileged_removal_unanswered(uuid)': ['app_worker'],
+  // A trigger function: no decision on a request past its end by the clock
+  // at the write (migration 20261222000100).
+  'core.privileged_removal_expiry_guard()': [],
   // A trigger function: the file status steps (Milestone 1 task 6).
   'core.check_file_change()': [],
   // The ledger core (Milestone 1 task 17). Trigger functions run without an

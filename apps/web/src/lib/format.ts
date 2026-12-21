@@ -48,10 +48,17 @@ export function formatDate(iso: string, timeZone?: string): string {
   }).format(new Date(iso));
 }
 
+/** A month and year, "December 2026" or with `short` "Dec 2026", read in UTC. */
+export function formatMonthYear(iso: string, month: 'long' | 'short' = 'long'): string {
+  return new Intl.DateTimeFormat('en-GB', { month, year: 'numeric', timeZone: 'UTC' }).format(
+    new Date(iso),
+  );
+}
+
 /**
  * Currencies whose minor unit is not 2 decimals (ISO 4217). Intl answers with display habits
  * instead (0 for IQD), which would show amounts 1000 times too large.
- * TODO(M1-37): take the exponent from the API (ref.currencies.minor_unit_exponent).
+ * TODO(M1-44): take the exponent from the API (ref.currencies.minor_unit_exponent).
  */
 const EXPONENTS: Record<string, number> = {
   ...Object.fromEntries(

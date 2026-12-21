@@ -1,0 +1,398 @@
+/*
+ * The signed-in applicant screens (milestone 1 task 40), drawn after the owner's screen designs:
+ * "IVU portal UI design - 2. Public site and sign-in", page 17 (application step, documents and identity) and page 18 (offer and application
+ * timeline). Tokens only; no new colours.
+ */
+
+/* ---------- Applicant header (pages 17 and 18) ---------- */
+.applicant-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-12);
+  border-bottom: 1px solid var(--line);
+  background: var(--page);
+}
+.applicant-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+.applicant-brand a {
+  font-family: var(--font-serif);
+  font-size: 1.375rem;
+  font-weight: 500;
+  color: var(--ink);
+  text-decoration: none;
+}
+.applicant-role {
+  padding-left: var(--space-4);
+  border-left: 1px solid var(--line);
+  color: var(--ink-muted);
+  font-size: 0.875rem;
+}
+.applicant-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  font-size: 0.875rem;
+}
+.applicant-tools a,
+.applicant-tools .ivu-text-btn {
+  color: var(--primary);
+  font-weight: 600;
+  text-decoration: underline;
+}
+.applicant-name {
+  color: var(--ink-secondary);
+}
+.applicant-main {
+  max-width: var(--content-max);
+  margin: 0 auto;
+  padding: var(--space-10) var(--space-12) var(--space-12);
+}
+.applicant-footer {
+  display: flex;
+  gap: var(--space-5);
+  max-width: var(--content-max);
+  margin: 0 auto;
+  padding: var(--space-6) var(--space-12) var(--space-10);
+  border-top: 1px solid var(--line);
+  font-size: 0.875rem;
+}
+
+/* One application on the applications page: a rule above each, as the side column of page 18. */
+.applicant-app {
+  padding-top: var(--space-5);
+  border-top: 2px solid var(--ink);
+}
+
+/* ---------- Two columns: the task and a quiet side column (pages 17 and 18) ---------- */
+.applicant-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 20rem;
+  gap: var(--space-12);
+  align-items: start;
+}
+.applicant-task {
+  display: grid;
+  gap: var(--space-6);
+  min-width: 0;
+}
+.applicant-side {
+  display: grid;
+  gap: var(--space-6);
+  padding-top: var(--space-4);
+  border-top: 2px solid var(--ink);
+}
+.applicant-side section + section {
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--line);
+}
+.applicant-side h2 {
+  font-size: 1.125rem;
+  margin-bottom: var(--space-2);
+}
+.applicant-side p {
+  color: var(--ink-secondary);
+  font-size: 0.9375rem;
+  margin: 0 0 var(--space-2);
+}
+.applicant-eyebrow {
+  color: var(--ink-muted);
+  font-size: 0.875rem;
+  margin: 0;
+}
+.applicant-title {
+  font-family: var(--font-serif);
+  font-size: 2.75rem;
+  line-height: 1.1;
+  font-weight: 500;
+  margin: 0;
+}
+.applicant-intro {
+  color: var(--ink-secondary);
+  max-width: 40rem;
+  margin: 0;
+}
+.applicant-section {
+  display: grid;
+  gap: var(--space-4);
+}
+.applicant-section > h2 {
+  font-size: 1.25rem;
+}
+
+/* ---------- Step bar (page 17): a rule above each step, "Step 2 · Done" over its name ---------- */
+.applicant-steps {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-4);
+  padding: 0;
+  list-style: none;
+}
+.applicant-steps li {
+  display: grid;
+  gap: var(--space-1);
+  padding-top: var(--space-2);
+  border-top: 3px solid var(--line-strong);
+  color: var(--ink-muted);
+  font-size: 0.875rem;
+}
+.applicant-steps .step-state {
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.applicant-steps li[data-state='done'] {
+  border-top-color: var(--success-solid);
+  color: var(--ink);
+}
+.applicant-steps li[data-state='done'] .step-state {
+  color: var(--success);
+}
+.applicant-steps li[data-state='now'] {
+  border-top-color: var(--primary);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* ---------- Document table (page 17) ---------- */
+.applicant-docs {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+}
+.applicant-docs th {
+  text-align: left;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  padding: var(--space-2) var(--space-2) var(--space-2) 0;
+  border-bottom: 2px solid var(--ink);
+}
+.applicant-docs td {
+  padding: var(--space-3) var(--space-2) var(--space-3) 0;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.applicant-docs td:first-child {
+  font-weight: 600;
+}
+.applicant-docs .doc-file {
+  display: block;
+  font-weight: 400;
+  color: var(--ink-muted);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.applicant-docs .doc-note {
+  display: block;
+  color: var(--ink-secondary);
+  font-size: 0.8125rem;
+  margin-top: var(--space-1);
+}
+.applicant-docs td:last-child {
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* The drop zone (page 17): dashed, with the file chooser inside. */
+.applicant-drop {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-md);
+}
+.applicant-drop[data-over='true'] {
+  border-color: var(--primary);
+  background: var(--primary-wash);
+}
+.applicant-drop h3 {
+  margin: 0;
+}
+.applicant-drop .ivu-field {
+  max-width: 28rem;
+}
+
+/* Choice lists (page 17, "Confirm your identity"): rows between hairlines, not boxes. */
+.applicant-choice .ivu-radio {
+  gap: 0;
+}
+.applicant-choice .ivu-radio legend {
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+.applicant-choice .ivu-radio-row {
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  padding: var(--space-3) 0;
+  background: none;
+}
+.applicant-choice .ivu-radio-row:last-of-type {
+  border-bottom: 1px solid var(--line);
+}
+.applicant-choice .ivu-radio-row[data-checked='true'] {
+  background: none;
+}
+.applicant-choice .ivu-radio-row strong {
+  display: block;
+}
+
+/* Permission (page 17): the privacy notice opens under its link. */
+.applicant-notice summary {
+  color: var(--primary);
+  text-decoration: underline;
+  cursor: pointer;
+  width: fit-content;
+}
+.applicant-notice p {
+  color: var(--ink-secondary);
+  font-size: 0.9375rem;
+}
+
+/* Footer of a step (page 17): Back, Save and continue, and when it was saved. */
+.applicant-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--line);
+}
+.applicant-saved {
+  color: var(--ink-muted);
+  font-size: 0.875rem;
+}
+
+/* ---------- Offer card (page 18) ---------- */
+.applicant-offer {
+  display: grid;
+  gap: var(--space-5);
+  padding: var(--space-8);
+  border: 1px solid var(--line);
+  border-top: 4px solid var(--primary);
+  border-radius: var(--radius-lg);
+}
+.applicant-offer-over {
+  color: var(--warning);
+  font-weight: 600;
+  font-size: 0.9375rem;
+  margin: 0;
+}
+.applicant-offer-title {
+  font-family: var(--font-serif);
+  font-size: 2.75rem;
+  line-height: 1.15;
+  font-weight: 500;
+  color: var(--primary);
+  margin: 0;
+}
+.applicant-offer-part {
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--line);
+}
+.applicant-offer-part h2 {
+  font-size: 1rem;
+  margin-bottom: var(--space-2);
+}
+.applicant-offer-part ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: var(--space-2);
+}
+.applicant-offer-part li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+/* ---------- Application timeline (page 18, "Your application") ---------- */
+.applicant-timeline {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.applicant-timeline li {
+  display: grid;
+  grid-template-columns: 1rem minmax(0, 1fr) auto;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--line);
+}
+.applicant-timeline .dot {
+  width: 0.75rem;
+  height: 0.75rem;
+  margin-top: 0.35rem;
+  border-radius: var(--radius-pill);
+  background: var(--success-solid);
+}
+.applicant-timeline li[data-state='now'] .dot {
+  background: var(--primary);
+}
+.applicant-timeline li[data-state='waiting'] .dot {
+  background: var(--warning-solid);
+}
+.applicant-timeline .what {
+  font-weight: 600;
+}
+.applicant-timeline .when {
+  display: block;
+  color: var(--ink-secondary);
+  font-weight: 400;
+  font-size: 0.875rem;
+}
+
+/* ---------- Phones (Design README, Layout; "8. Phone screens") ---------- */
+@media (max-width: 860px) {
+  .applicant-header {
+    flex-wrap: wrap;
+    padding-block: var(--space-3);
+  }
+  .applicant-brand a {
+    font-size: 1.125rem;
+    white-space: nowrap;
+  }
+  .applicant-tools {
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    width: 100%;
+    justify-content: space-between;
+  }
+  .applicant-header,
+  .applicant-main,
+  .applicant-footer {
+    padding-inline: var(--space-4);
+  }
+  .applicant-role,
+  .applicant-name {
+    display: none;
+  }
+  .applicant-columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-8);
+  }
+  .applicant-title,
+  .applicant-offer-title {
+    font-size: 2rem;
+  }
+  .applicant-steps {
+    grid-auto-columns: minmax(6.5rem, 1fr);
+    overflow-x: auto;
+  }
+  .applicant-offer {
+    padding: var(--space-5);
+  }
+  .applicant-actions .ivu-btn {
+    flex: 1 1 100%;
+  }
+  .applicant-docs td:last-child {
+    white-space: normal;
+  }
+}

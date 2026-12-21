@@ -2,7 +2,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { AuthProvider } from '@/features/auth/AuthContext';
-import { FranchiseHome, HqHome, StaffHome } from '@/features/portals/PortalPages';
+import { FranchiseDashboardPage } from '@/features/franchise/DashboardPage';
+import { SAMPLE_DATA_TITLE } from '@/features/later-phase/laterPhase';
+import { HqHome, StaffHome } from '@/features/portals/PortalPages';
 import { StudentHome } from '@/features/student/StudentPages';
 import { AppShell } from '@/layouts/AppShell';
 import { FocusLayout } from '@/layouts/FocusLayout';
@@ -16,15 +18,19 @@ vi.mock('@/lib/api', async (importOriginal) => {
   const real = await importOriginal<typeof import('@/lib/api')>();
   const answers: Record<string, unknown> = {
     studentProfile: { name: 'Sample Student', cgpaX100: 300, cgpaChangeX100: 0 },
-    franchiseSummary: {
-      activeLearners: 10,
-      learnersChange: 1,
-      newLeads: 2,
-      royaltyDueMinor: '100',
+    franchiseDashboard: {
+      period: '2026-12-01',
       currency: 'GBP',
-      royaltyDueAt: '2027-01-05T00:00:00Z',
+      territory: 'Example Territory',
       contractStatus: 'Active',
-      contractRenewsAt: '2027-08-31T00:00:00Z',
+      contractEndsAt: '2027-08-31T00:00:00Z',
+      activeLearners: 10,
+      activeLearnersChange: 1,
+      newEnrolments: 2,
+      enrolmentTarget: 3,
+      funnel: { newLeads: 2, enquiries: 4, applied: 3, offers: 1, enrolled: 0 },
+      invoicedMinor: '100',
+      collectedMinor: '50',
     },
     hqSummary: {
       applicationsReady: 1,
@@ -147,11 +153,12 @@ describe('later-phase pages outside mock mode (owner decision 9)', () => {
   });
 
   it('franchise home: shows pilot figures without the royalty tile', async () => {
-    show('/franchise', <FranchiseHome />);
+    show('/franchise', <FranchiseDashboardPage />);
     expect(await screen.findByText('Active learners')).toBeInTheDocument();
-    expect(screen.queryByText('Royalty due')).not.toBeInTheDocument();
-    // Only the pilot summary is read; no later-phase list (settlements, audits) is called.
-    expect([...new Set(calls)]).toEqual(['franchiseSummary']);
+    expect(screen.queryByText('Your share, before tax')).not.toBeInTheDocument();
+    expect(screen.queryByText(SAMPLE_DATA_TITLE)).not.toBeInTheDocument();
+    // Only the pilot dashboard is read; no later-phase figures (royalties, audits) are called.
+    expect([...new Set(calls)]).toEqual(['franchiseDashboard']);
   });
 
   it('headquarters home: shows pilot figures without the audit-findings tile', async () => {

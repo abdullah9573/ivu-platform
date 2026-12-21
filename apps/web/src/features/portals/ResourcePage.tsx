@@ -269,8 +269,19 @@ function CreateDialog({
   );
 }
 
+/** Props of ResourcePage. */
+export interface ResourcePageProps {
+  spec: ResourceSpec;
+  bare?: boolean;
+  /**
+   * A later-phase page: read-only, its actions shown but locked until the feature is built
+   * (Decisions 22). Nothing is sent to the API.
+   */
+  locked?: boolean;
+}
+
 /** A list screen built from a spec: filters, numbers, rows and their commands. */
-export function ResourcePage({ spec, bare }: { spec: ResourceSpec; bare?: boolean }) {
+export function ResourcePage({ spec, bare, locked = false }: ResourcePageProps) {
   const q = useRows(spec.resource);
   const viewer = useViewer();
   const client = useQueryClient();
@@ -289,7 +300,7 @@ export function ResourcePage({ spec, bare }: { spec: ResourceSpec; bare?: boolea
   const canAdd = Boolean(create && viewer.permissions.includes(create.needs));
 
   const confirm = async () => {
-    if (!pending) return;
+    if (!pending || locked) return;
     if (pending.action.note && note.trim().length < 20) {
       setNoteError('Write at least one full sentence, 20 characters or more.');
       return;
@@ -333,9 +344,20 @@ export function ResourcePage({ spec, bare }: { spec: ResourceSpec; bare?: boolea
           </Banner>
         </div>
       ) : null}
+      {locked && (spec.actions?.length || canAdd) ? (
+        <p className="muted" id="locked-note">
+          Actions are locked until this feature is built. You can look, but nothing here can be
+          changed yet.
+        </p>
+      ) : null}
       {canAdd && create ? (
         <div>
-          <Button variant="primary" onClick={() => setAdding(true)}>
+          <Button
+            variant="primary"
+            disabled={locked}
+            aria-describedby={locked ? 'locked-note' : undefined}
+            onClick={() => setAdding(true)}
+          >
             {create.button}
           </Button>
         </div>
@@ -351,7 +373,7 @@ export function ResourcePage({ spec, bare }: { spec: ResourceSpec; bare?: boolea
           ))}
         </nav>
       ) : null}
-      {adding && create ? (
+      {adding && create && !locked ? (
         <CreateDialog
           spec={create}
           resource={spec.resource}
@@ -397,7 +419,10 @@ export function ResourcePage({ spec, bare }: { spec: ResourceSpec; bare?: boolea
                       <Button
                         key={a.label}
                         variant="secondary"
+                        disabled={locked}
+                        aria-describedby={locked ? 'locked-note' : undefined}
                         onClick={() => {
+                          if (locked) return;
                           setDone('');
                           setNote('');
                           setNoteError('');

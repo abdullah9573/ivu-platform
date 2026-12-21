@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { Atkinson_Hyperlegible_Next, Newsreader } from 'next/font/google';
+import { headers } from 'next/headers';
 import type { ReactNode } from 'react';
 import '@/styles/globals.css';
 import { Providers } from './providers';
@@ -24,8 +25,8 @@ const serif = Newsreader({
   variable: '--ff-serif',
   display: 'swap',
 });
-// Caveat, the whiteboard's handwriting, is loaded only by the live class layout, the one place
-// that shows it (app/(focus)/live/layout.tsx).
+// Caveat, the whiteboard's handwriting, is declared only where a whiteboard shows: the live class
+// layout (app/(focus)/live/layout.tsx) and the home page (app/(public)/page.tsx).
 
 /** Title and description of every page. */
 export const metadata: Metadata = {
@@ -33,8 +34,12 @@ export const metadata: Metadata = {
   description: 'Study with AI professors and human support, wherever you are.',
 };
 
-/** The document around every page. */
-export default function RootLayout({ children }: { children: ReactNode }) {
+/**
+ * The document around every page. Reading the request headers renders every page per request, so
+ * each response gets its own Content Security Policy nonce (src/proxy.ts).
+ */
+export default async function RootLayout({ children }: { children: ReactNode }) {
+  await headers();
   return (
     <html lang="en" className={`${sans.variable} ${serif.variable}`}>
       <body>

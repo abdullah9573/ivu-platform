@@ -1,10 +1,13 @@
 /**
  * The preview backend. It applies the rules the real API must apply (who may act, two-person
- * checks, the next status), so screens never decide them. Never part of a production build.
+ * checks, the next status), so screens never decide them. Never part of a production build:
+ * `scripts/check-no-mocks.mjs` fails the build if its text reaches the build output.
  */
 import type { Api, Viewer } from '@/lib/api';
 import { ApiError, FRIENDLY } from '@/lib/errors';
+import { applicantMock } from './applicant';
 import * as fx from './fixtures';
+import { franchiseMockApi, resetFranchiseStore } from './franchise-server';
 import * as md from './more-data';
 import * as pd from './portal-data';
 import * as sm from './summaries';
@@ -22,9 +25,7 @@ const allow = (viewer: Viewer, permission: string) => {
 const STORE: Record<string, string> = {
   'finance/refunds': 'finance',
   'support/tickets': 'support',
-  'franchise/leads': 'leads',
   'franchise/centres': 'centres',
-  'franchise/staff': 'staff',
   'franchise/settlements': 'settlements',
   'franchise/transfers': 'transfers',
   'franchise/audit-findings': 'quality',
@@ -72,11 +73,8 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     resolve: {
       from: ['Open', 'Waiting for student'],
       to: 'Resolved',
-      needs: 'support.ticket.manage',
+      needs: 'services.ticket.manage',
     },
-  },
-  'franchise/leads': {
-    contacted: { from: ['New'], to: 'Contacted', needs: 'admissions.lead.manage' },
   },
   'franchise/audit-findings': {
     'send-fix': {
@@ -130,10 +128,6 @@ const NEW_RECORD: Record<
   string,
   { needs: string; fields: Record<string, string>; stamp?: string }
 > = {
-  'franchise/staff': {
-    needs: 'core.membership.manage',
-    fields: { status: 'Invited', mfa: 'Not set up' },
-  },
   'franchise/safeguarding': {
     needs: 'franchise.audit.respond',
     fields: { status: 'New' },
@@ -150,18 +144,16 @@ const NEW_RECORD: Record<
     stamp: 'filed',
   },
   'me/documents': {
-    needs: 'sis.document.request_own',
+    needs: 'sis.letter.request',
     fields: { status: 'Preparing' },
     stamp: 'requested',
   },
-  'me/tickets': { needs: 'support.ticket.create_own', fields: { status: 'Open' }, stamp: 'opened' },
+  'me/tickets': { needs: 'services.ticket.create', fields: { status: 'Open' }, stamp: 'opened' },
 };
 
 const OPTIONS: Record<string, () => string[]> = {
   'me/course-codes': () => fx.courses.map((c) => c.code),
   'franchise/centre-names': () => (rows.centres ?? []).map((r) => String(r.name)),
-  // Exam invigilators are appointed per exam sitting, not invited here.
-  'franchise/grantable-roles': () => ['Counsellor', 'Centre manager'],
 };
 
 let moderation: fx.ModItem[] = structuredClone(fx.modItems);
@@ -170,7 +162,21 @@ let rows: Record<string, pd.Row[]> = structuredClone(pd.resources);
 export const resetMockStore = () => {
   moderation = structuredClone(fx.modItems);
   rows = structuredClone(pd.resources);
+  resetFranchiseStore();
 };
+
+/**
+ * Franchise lists whose feature is later-phase (Decisions 22): they are read-only. Their commands
+ * are refused here as the real API will refuse them, whatever the screen shows.
+ */
+const LOCKED_RESOURCES = new Set([
+  'franchise/settlements',
+  'franchise/audit-findings',
+  'franchise/centres',
+  'franchise/brand-assets',
+]);
+const locked = () =>
+  new ApiError(403, 'This feature is coming. Its actions are locked until it is built.');
 
 const listRow = (resource: string, row: pd.Row, viewer: Viewer): pd.ListRow => ({
   ...structuredClone(row),
@@ -209,7 +215,7 @@ export const mockApi: Api = {
         message:
           'That email and password do not match. Check them and try again, or reset your password.',
       };
-    return { status: account.mfa ? 'mfa' : 'ok', me: structuredClone(account.me) };
+    return { status: account.mfa ? 'mfa' : 'ok', personId: account.me.personId };
   },
   verifyMfa: async (code) => {
     await delay(null);
@@ -221,6 +227,13 @@ export const mockApi: Api = {
         };
   },
   previewEmails: () => delay(fx.accounts.map((a) => a.email)),
+  // A fake GET /v1/me per preview role, in the contract's shape, so screens are built on it.
+  me: async (personId) => {
+    const account = fx.accounts.find((a) => a.me.personId === personId);
+    if (!account) throw new ApiError(401, FRIENDLY[401] ?? 'Sign in again.');
+    return copy(account.me);
+  },
+  tenantLabel: async (tenantId) => copy(fx.previewTenants[tenantId]),
 
   studentProfile: () => copy(fx.student),
   upNext: () => copy(fx.upNext),
@@ -248,23 +261,7 @@ export const mockApi: Api = {
       ? { state: hit.status, holder: hit.holder, award: hit.award, issued: hit.issued }
       : { state: 'unknown' };
   },
-  submitApplication: (_input, key) =>
-    delay({ reference: 'APP-' + key.slice(0, 6).toUpperCase(), status: 'received' as const }, 200),
-  applicationStatus: async (reference) => {
-    await delay(null);
-    // Stands for "not yours": the real API answers 404 for another applicant's application.
-    if (reference === 'APP-000000')
-      throw new ApiError(
-        404,
-        'We could not find this application. Check the reference in your email and try again.',
-      );
-    return sm.applicationStatus(reference);
-  },
-  offer: (reference) => copy(sm.offer(reference)),
-  respondToOffer: (_reference, choice) =>
-    delay({
-      status: choice === 'accept' ? 'accepted' : choice === 'decline' ? 'declined' : 'waitlisted',
-    }),
+  ...applicantMock,
 
   moderationQueue: () => copy(moderation),
   moderationItem: (id) => copy(moderation.find((m) => m.id === id)),
@@ -324,6 +321,7 @@ export const mockApi: Api = {
   rows: (resource, viewer) => delay(storeOf(resource).map((r) => listRow(resource, r, viewer))),
   runAction: async (resource, id, action, body, viewer) => {
     await delay(null, 150);
+    if (LOCKED_RESOURCES.has(resource)) throw locked();
     const row = storeOf(resource).find((r) => r.id === id);
     if (!row) throw new ApiError(404, 'We could not find this item. Go back to the list.');
     const command = COMMANDS[resource]?.[action];
@@ -340,6 +338,7 @@ export const mockApi: Api = {
   },
   create: async (resource, fields, viewer, key) => {
     await delay(null, 150);
+    if (LOCKED_RESOURCES.has(resource)) throw locked();
     const extra = NEW_RECORD[resource];
     if (!extra) throw forbidden();
     allow(viewer, extra.needs);
@@ -360,7 +359,6 @@ export const mockApi: Api = {
   options: (source) => delay(OPTIONS[source]?.() ?? []),
 
   staffSummary: () => copy(sm.staffSummary),
-  franchiseSummary: () => copy(sm.franchiseSummary),
   hqSummary: () => copy(sm.hqSummary),
   liveClass: async (courseId) => {
     await delay(null);
@@ -393,4 +391,5 @@ export const mockApi: Api = {
     return structuredClone(found);
   },
   territories: () => copy(pd.territories),
+  ...franchiseMockApi,
 };

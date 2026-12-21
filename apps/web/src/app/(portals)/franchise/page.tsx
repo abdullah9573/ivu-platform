@@ -1,6 +1,6 @@
-import { FranchiseHome } from '@/features/portals/PortalPages';
+import { FranchiseDashboardPage } from '@/features/franchise/DashboardPage';
 
 /** Route /franchise. */
 export default function Page() {
-  return <FranchiseHome />;
+  return <FranchiseDashboardPage />;
 }

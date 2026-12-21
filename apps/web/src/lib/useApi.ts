@@ -1,15 +1,15 @@
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useViewer } from '@/features/auth/useViewer';
-import { api } from './api';
+import { api, type Viewer } from './api';
 
 /** A query whose cache belongs to one tenant, so a switch never shows another tenant's data. */
 function useTenantQuery<T, S = T>(
   key: unknown[],
-  queryFn: () => Promise<T>,
+  queryFn: (tenantId: string) => Promise<T>,
   options: { enabled?: boolean; retry?: boolean; select?: (data: T) => S } = {},
 ) {
   const { tenantId } = useViewer();
-  return useQuery({ queryKey: [...key, tenantId], queryFn, ...options });
+  return useQuery({ queryKey: [...key, tenantId], queryFn: () => queryFn(tenantId), ...options });
 }
 
 /** The student's own profile. */
@@ -36,10 +36,10 @@ export const useCourse = (id: string) =>
   useTenantQuery(['course', id], () => api.course(id), { enabled: Boolean(id) });
 /** AI-marked work waiting for people. */
 export const useModerationQueue = (enabled = true) =>
-  useTenantQuery(['moderation'], () => api.moderationQueue(), { enabled });
+  useTenantQuery(['moderation'], (tenantId) => api.moderationQueue(tenantId), { enabled });
 /** One item of the moderation queue. */
 export const useModerationItem = (id: string) =>
-  useTenantQuery(['moderation', id], () => api.moderationItem(id));
+  useTenantQuery(['moderation', id], (tenantId) => api.moderationItem(id, tenantId));
 /** A lesson's transcript and position. */
 export const useLessonContent = (id: string) =>
   useTenantQuery(['lesson', id], () => api.lessonContent(id));
@@ -56,7 +56,9 @@ export const useEvents = (enabled = true) =>
   useTenantQuery(['events'], () => api.events(), { enabled });
 /** One appeal with its evidence. */
 export const useAppeal = (id: string) =>
-  useTenantQuery(['appeal', id], () => api.appeal(id), { enabled: Boolean(id) });
+  useTenantQuery(['appeal', id], (tenantId) => api.appeal(id, tenantId), {
+    enabled: Boolean(id),
+  });
 /** A list screen's rows, each with the actions this person may take. */
 export function useRows(resource: string) {
   const viewer = useViewer();
@@ -67,30 +69,17 @@ export function useRows(resource: string) {
 }
 /** The choices a form field offers. */
 export const useOptions = (source: string | undefined) =>
-  useTenantQuery(['options', source], () => api.options(source ?? ''), {
+  useTenantQuery(['options', source], (tenantId) => api.options(source ?? '', tenantId), {
     enabled: Boolean(source),
   });
 /** Numbers for the staff home. */
 export const useStaffSummary = (enabled = true) =>
-  useTenantQuery(['staff-summary'], () => api.staffSummary(), { enabled });
-/** Numbers for the franchise dashboard. */
-export const useFranchiseSummary = () =>
-  useTenantQuery(['franchise-summary'], () => api.franchiseSummary());
+  useTenantQuery(['staff-summary'], (tenantId) => api.staffSummary(tenantId), { enabled });
 /** Numbers for the headquarters overview. */
-export const useHqSummary = () => useTenantQuery(['hq-summary'], () => api.hqSummary());
+export const useHqSummary = () =>
+  useTenantQuery(['hq-summary'], (tenantId) => api.hqSummary(tenantId));
 /** Approved centres, public. */
 export const useCentres = () => useQuery({ queryKey: ['centres'], queryFn: () => api.centres() });
-/** The signed-in applicant's application. */
-export const useApplicationStatus = (reference: string) =>
-  useQuery({
-    queryKey: ['application-status', reference],
-    queryFn: () => api.applicationStatus(reference),
-    enabled: Boolean(reference),
-    retry: false,
-  });
-/** An offer made to the signed-in applicant. */
-export const useOffer = (reference: string) =>
-  useQuery({ queryKey: ['offer', reference], queryFn: () => api.offer(reference) });
 /** A live class. */
 export const useLiveClass = (courseId: string) =>
   useTenantQuery(['live', courseId], () => api.liveClass(courseId), { retry: false });
@@ -99,6 +88,54 @@ export const useExam = (id: string) =>
   useTenantQuery(['exam', id], () => api.exam(id), { retry: false });
 /** A franchise application or contract. */
 export const useDetail = (kind: 'application' | 'contract', id: string) =>
-  useTenantQuery([kind, id], () => api.detail(kind, id), { retry: false });
+  useTenantQuery([kind, id], (tenantId) => api.detail(kind, id, tenantId), { retry: false });
 /** The territory tree. */
-export const useTerritories = () => useTenantQuery(['territories'], () => api.territories());
+export const useTerritories = () =>
+  useTenantQuery(['territories'], (tenantId) => api.territories(tenantId));
+
+/**
+ * A franchise query on the session's tenant. The viewer, and with it the tenant, comes only from
+ * the session (TEN-01); the tenant id is in the key, so a switch never shows another tenant's rows.
+ */
+function useFranchiseQuery<T>(
+  key: unknown[],
+  queryFn: (viewer: Viewer) => Promise<T>,
+  options: { enabled?: boolean; retry?: boolean } = {},
+) {
+  const viewer = useViewer();
+  return useQuery({
+    queryKey: ['franchise', viewer.tenantId, ...key],
+    queryFn: () => queryFn(viewer),
+    ...options,
+  });
+}
+
+/** The franchise dashboard (OPS-01). */
+export const useFranchiseDashboard = () =>
+  useFranchiseQuery(['dashboard'], (v) => api.franchiseDashboard(v));
+/** Sample content of the later-phase parts of the centre portal, loaded only in mock mode. */
+export const useFranchiseLaterPhase = (enabled: boolean) =>
+  useFranchiseQuery(['later-phase'], (v) => api.franchiseSampleData(v), { enabled });
+/** What the add-lead form offers: catalog entries and the consent notice. */
+export const useLeadForm = () => useFranchiseQuery(['lead-form'], (v) => api.leadForm(v));
+/** The franchise's leads. */
+export const useLeads = () => useFranchiseQuery(['leads'], (v) => api.leads(v));
+/** Applications the franchise handles. */
+export const useFranchiseApplications = () =>
+  useFranchiseQuery(['applications'], (v) => api.franchiseApplications(v));
+/** One application. A 404 is final, so it is not retried. */
+export const useFranchiseApplication = (id: string) =>
+  useFranchiseQuery(['applications', id], (v) => api.franchiseApplication(v, id), {
+    enabled: Boolean(id),
+    retry: false,
+  });
+/** Staff memberships of the franchise, one keyset page after another. */
+export function useStaffMemberships() {
+  const viewer = useViewer();
+  return useInfiniteQuery({
+    queryKey: ['franchise', viewer.tenantId, 'memberships'],
+    queryFn: ({ pageParam }) => api.staffMemberships(viewer, pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+  });
+}

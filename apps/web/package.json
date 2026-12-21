@@ -5,7 +5,7 @@
   "description": "IVU web app: Next.js thin layer for the public site and all portals.",
   "type": "module",
   "scripts": {
-    "build": "next build",
+    "build": "next build && node scripts/check-no-mocks.mjs",
     "dev": "next dev --port 3100",
     "start": "next start --port 3100",
     "test": "vitest run",
@@ -15,8 +15,10 @@
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",
+    "@ivu/contracts": "workspace:*",
     "@tanstack/react-query": "5.108.7",
     "next": "16.5.2",
+    "oidc-client-ts": "3.5.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

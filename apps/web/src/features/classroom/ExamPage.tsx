@@ -5,6 +5,7 @@ import { Banner, Skeleton, Button, ProgressBar, RadioGroup, StatusChip } from '@
 import { useViewer } from '@/features/auth/useViewer';
 import { storedIdempotencyKey } from '@/lib/useIdempotencyKey';
 import { api } from '@/lib/api';
+import { USE_MOCKS } from '@/lib/mode';
 import { QueryState } from '@/lib/QueryState';
 import { useParams } from '@/lib/router';
 import { useExam } from '@/lib/useApi';
@@ -93,10 +94,11 @@ function Attempt({ exam }: { exam: Exam }) {
   }, [done, ready]);
 
   useEffect(() => {
-    if (done || !ready) return;
-    // TODO(M1-37): no personal data in browser storage in plain text; clear this backup on submit
-    // and on sign-out. The encrypted backup (a non-extractable key kept in memory) belongs to the
-    // Phase 3 exam work, when exams arrive.
+    // The device backup of answers holds only invented answers: exams are a later-phase page, which
+    // renders only in mock mode (laterPhase.ts), and sign-out clears every `ivu-` key. A real
+    // attempt never reaches browser storage in plain text (task 37); the encrypted backup (a
+    // non-extractable key kept in memory) is part of the Phase 3 exam work.
+    if (done || !ready || !USE_MOCKS) return;
     window.localStorage.setItem(KEY, JSON.stringify({ answers, flagged }));
   }, [KEY, answers, flagged, done, ready]);
 

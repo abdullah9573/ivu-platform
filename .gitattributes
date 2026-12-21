@@ -1,0 +1,5 @@
+# The decision log is append-only: almost every pull request adds rows at
+# its end. Git's built-in union driver keeps both sides of a conflicting
+# hunk, so those appends merge without a manual "keep both" step.
+# Check for duplicate rows and date order after a merge (docs/commit-messages.md).
+docs/00-decision-log.md merge=union

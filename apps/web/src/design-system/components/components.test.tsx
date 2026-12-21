@@ -188,7 +188,9 @@ describe('design-system components (Design folder, rendered reference)', () => {
         <NavItem label="Grades" icon="chart" href="/app/grades" />
       </>,
     );
-    expect(screen.getByText('37 students')).toHaveStyle({ color: 'var(--danger)' });
+    // The declared inline style, not the computed one: jsdom 31 resolves var() and rem in
+    // getComputedStyle, and the test stylesheet does not define the design tokens.
+    expect(screen.getByText('37 students').style.color).toBe('var(--danger)');
     expect(screen.getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('link', { name: 'Grades' })).not.toHaveAttribute('aria-current');
   });
@@ -281,7 +283,8 @@ describe('design-system components (Design folder, rendered reference)', () => {
       'aria-valuenow',
       '100',
     );
-    expect(screen.getByText('20 of 30').parentElement).toHaveStyle({ fontSize: '0.875rem' });
+    // Declared in rem so the Text size control scales it; jsdom 31 computes it to px.
+    expect(screen.getByText('20 of 30').parentElement?.style.fontSize).toBe('0.875rem');
   });
 
   it('Stepper: done steps show a tick, the current step is aria-current', () => {

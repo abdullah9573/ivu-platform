@@ -19,13 +19,17 @@ taken from the current mock data. The backend owns the Zod schemas in `packages/
 
 ## Priority 0: needed by every signed-in screen
 
-| Endpoint (proposed)     | Fields                                                                                                     |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `GET /v1/me`            | `personId, displayName, memberships[] { tenantId, tenantType, tenantName, permissions[], objectScopes[] }` |
-| `GET /v1/notifications` | `id, title, text, at, unread, href`                                                                        |
+| Endpoint (proposed)     | Fields                                                                                          |
+| ----------------------- | ----------------------------------------------------------------------------------------------- |
+| `GET /v1/me` (built)    | `personId, displayName, memberships[], access[] { tenantId, appliesTo, object, permissions[] }` |
+| `GET /v1/notifications` | `id, title, text, at, unread, href`                                                             |
 
 A permission counts only in the tenant that granted it. The web app keeps each tenant's data in its
-own cache and offers a switcher when a person has more than one tenant in a portal.
+own cache and offers a switcher when a person has more than one tenant in a portal. It builds the
+menus from `access` (`meFromResponse` in `src/features/auth/identity.ts`): the codes of every place
+of one tenant count for that tenant, and unknown codes are dropped. `GET /v1/me` has no tenant name
+or type, so the web app reads `GET /v1/tenants/{id}` where the person may (`core.tenant.read`) and
+otherwise shows "Your organisation" and places the tenant by its codes alone (see Open points).
 
 ## Priority 1: public site and applicant
 
@@ -33,10 +37,15 @@ own cache and offers a switcher when a person has more than one tenant in a port
 | ------------------ | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | Home, programmes   | `GET /v1/programmes` (public)                      | `id, title, level, mode, duration, feeMinor, currency, deadline`                                                              |
 | Programme detail   | `GET /v1/programmes/{id}`                          | the above plus `outcomes[]`, awarding body, recognition limits                                                                |
-| Apply (four steps) | `POST /v1/applications` (applicant sign-in)        | sends `programmeId, fullName, email, country, birthDate, documents[], altVerification, consent`; the server makes `reference` |
-| Application status | `GET /v1/applications/{reference}` (applicant)     | `status`, `stages[] { title, state, at }`; 404 for anyone else                                                                |
-| Offer              | `GET /v1/offers/{reference}` (applicant)           | `programmeTitle, intake, replyBy, status`                                                                                     |
-| Offer reply        | `POST /v1/offers/{reference}/response` (applicant) | sends `choice: accept, decline or waitlist`                                                                                   |
+| Register           | `POST /v1/registrations` (task 2 contract)          | sends `givenName, familyName` only; the email comes from the verified token; no Idempotency-Key                               |
+| Your applications  | `GET /v1/me/applications` (applicant)              | `Application[]` (`features/applicant/contracts.ts`): status, history, decision reason, appeal with outcome reason, `allowedActions`; another person's: 404          |
+| Apply: draft       | `POST /v1/me/applications`, `PATCH /v1/me/applications/{id}` | sends `intakeId`, then `formAnswers, rowVersion` (self-scope fields only; 409 on an old version)                  |
+| Apply: documents   | `POST /v1/me/applications/{id}/documents`, `.../{docId}/complete`, `.../{docId}/remove` | task 6 shape: `kind, fileName, contentType, sizeBytes, sha256` → document and presigned POST; scan state on the document |
+| Apply: consent     | `GET` and `POST /v1/me/applications/{id}/consent`  | the notice version; sends `noticeVersionId`                                                                                   |
+| Apply: submit      | `POST /v1/me/applications/{id}/submit`             | 422 `admissions.application_incomplete` with `errors[]`, or a refusal code (country, programme, franchise, under 18)          |
+| Offer              | `GET /v1/me/applications/{id}/offer`               | `kind, status, expiresAt, conditions[], allowedActions` (accept, decline)                                                     |
+| Offer reply        | `POST /v1/me/offers/{id}/accept` or `/decline`     | idempotent; no waitlist reply (only staff waitlist)                                                                           |
+| Appeal             | `POST /v1/me/applications/{id}/appeals`            | sends `grounds` (20 to 4000 characters)                                                                                       |
 | Certificate check  | `GET /v1/credentials/verify?code=` (public)        | `state: valid, revoked or unknown`, `holder, award, issued`                                                                   |
 | Learning centres   | `GET /v1/centres` (public, approved only)          | `id, name, city, country, note`                                                                                               |
 
@@ -80,15 +89,23 @@ own cache and offers a switcher when a person has more than one tenant in a port
 
 ## Priority 5: franchise
 
-| Screen             | Endpoint (proposed)                                                          | Fields                                                                                              |
-| ------------------ | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Dashboard          | `GET /v1/franchise/summary`                                                  | `activeLearners, newLeads, royaltyDueMinor, currency, royaltyDueAt, contractStatus, contractRenews` |
-| Leads              | `GET /v1/franchise/leads`, `POST .../{id}/contacted`                         | `name, programme, source, status, updated`                                                          |
-| Learning centres   | `GET /v1/franchise/centres`, `GET /v1/franchise/centre-names`                | `name, city, rooms, capacity, status`                                                               |
-| Staff              | `GET /v1/franchise/staff`, `GET /v1/franchise/grantable-roles`               | `name, role, centre, mfa, status`                                                                   |
-| Fees and royalties | `GET /v1/franchise/settlements`                                              | `period, collectedMinor, royaltyMinor, currency, status`                                            |
-| Transfers          | `GET /v1/franchise/transfers`, `POST .../{id}/accept`                        | `student, from, to, requested, requestedBy, requestedById, status`                                  |
-| Quality and audits | `GET /v1/franchise/audit-findings`, `POST .../{id}/send-fix` (with `reason`) | `finding, centre, raised, due, status`                                                              |
+Every franchise call is on the tenant chosen from the session, in the path (task 41). Shapes not yet
+in `packages/contracts` are in `src/features/franchise/model.ts`.
+
+| Screen             | Endpoint                                                                                                                  | Fields                                                                                                                                                                                                                   |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Dashboard          | `GET /v1/franchises/{tenantId}/dashboard` (task 34)                                                                       | `territory, contractStatus, contractRenewsAt, funnel{newLeads, leads, applications, offers, accepted, enrolled}, activeStudents, currency, invoicedMinor, collectedMinor`                                                |
+| Leads              | `GET` and `POST /v1/tenants/{tenantId}/leads`, `POST .../leads/{id}/{contacted,qualified,lost,check-duplicate}` (task 23) | `id, displayName, programme, campaignSource, assignedTo, status, consent, duplicateCheck, disputeId, updatedAt, allowedActions`; create sends `givenName, familyName, email, programme, campaignSource, consent`         |
+| Applications       | `GET /v1/tenants/{tenantId}/applications`, `GET .../applications/{id}` (tasks 24, 26, 27)                                 | summary: `applicationNumber, applicantName, programme, intake, submittedAt, status, eligibility, documentsVerified, documentsTotal`; detail adds `documents[], eligibilityHistory[], equivalence, offer, allowedActions` |
+| Application action | `POST .../applications/{id}/{verify-document,request-exception,make-offer,withdraw-offer,waitlist}`                       | `documentId, method, result`; `reason`; `kind, conditions[], replyBy`                                                                                                                                                    |
+| Staff              | `GET /v1/tenants/{tenantId}/memberships`, `POST .../invitations`, `POST .../memberships/{id}/end` (task 3 contract)       | contract shapes; no names or emails                                                                                                                                                                                      |
+| Learning centres   | `GET /v1/franchise/centres` (later phase, read-only)                                                                      | `name, city, rooms, capacity, status`                                                                                                                                                                                    |
+| Fees and royalties | `GET /v1/franchise/settlements` (later phase, read-only)                                                                  | `period, collectedMinor, royaltyMinor, currency, status`                                                                                                                                                                 |
+| Transfers          | `GET /v1/franchise/transfers`, `POST .../{id}/accept`                                                                     | `student, from, to, requested, requestedBy, requestedById, status`                                                                                                                                                       |
+| Quality and audits | `GET /v1/franchise/audit-findings` (later phase, read-only; `send-fix` locked)                                            | `finding, centre, raised, due, status`                                                                                                                                                                                   |
+
+**Gap in the task 3 contract:** there is no `GET /v1/tenants/{tenantId}/invitations`, so the staff
+page cannot list pending invitations or offer to revoke one.
 
 A transfer needs the receiving franchise to accept and then headquarters to approve. The sending
 franchise may comment within a time limit, after which the request goes to headquarters. The student
@@ -116,7 +133,6 @@ sending franchise's comment.
 | Library                      | `GET /v1/library`                                         | `id, title, type, access`                        |
 | Search                       | `GET /v1/search?q=` (limited to what the caller may open) | `label, href, kind`                              |
 | News, policies (public)      | `GET /v1/news`, `GET /v1/policies`                        | `id, title, publishedAt, body`                   |
-| Franchise staff invite       | `POST /v1/franchise/staff`                                | sends `name, email, role, centre`                |
 | Safeguarding                 | `GET` and `POST /v1/franchise/safeguarding`               | `id, subject, centre, opened, status`            |
 | Brand assets                 | `GET /v1/franchise/brand-assets`                          | `id, name, kind, updated, status`, download link |
 | Franchise application detail | `GET /v1/franchise-applications/{id}`                     | `heading, facts[], checks or terms[]`            |
@@ -145,23 +161,25 @@ lead's safety conditions):
 
 ## Permission codes used by the web app
 
-Format `<module>.<object>.<action>`, in `src/features/auth/permissions.ts`. The portal a person sees
-comes from the tenant type of the membership (`hq`: staff and headquarters; `master_franchise`,
-`franchise`, `centre`: franchise).
+Format `<module>.<object>.<action>`, in `src/features/auth/permissions.ts`. Every code the web app
+checks is either in the backend role catalog (`apps/api/refdata/role-catalog.json`, mirrored as
+`CATALOG_CODES`) or waits for the role-catalog task that adds it (`PENDING_CODES`); a test compares
+both lists with the catalog. Deny by default: any other code opens nothing.
 
-**From the data model:** `assessment.grade.release`, `assessment.moderation.resolve`,
-`finance.refund.approve`, `franchise.dashboard.read`, `admissions.lead.manage`,
-`sis.record.read_own`, `admissions.application.write_own`, `franchise.room.manage`,
-`core.membership.manage`.
+**Added by task 65** (now in the catalog): `services.ticket.create`, `services.ticket.manage`,
+`sis.letter.request`, `finance.refund.request`.
 
-**Proposed by the web app (please confirm or rename):**
+**Proposed by the web app, for task 64 to accept, rename or reject:**
 
-| Area         | Codes                                                                                                                                                                                                     |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Staff        | `sis.record.read`, `assessment.appeal.decide`, `finance.refund.read`, `support.ticket.manage`                                                                                                             |
-| Franchise    | `finance.settlement.read`, `sis.transfer.accept`, `franchise.audit.respond`                                                                                                                               |
-| Student      | `sis.enrolment.change_own`, `assessment.appeal.submit_own`, `support.ticket.create_own`, `sis.document.request_own`, `classroom.discussion.post_own` |
-| Headquarters | `franchise.network.read`, `franchise.application.decide`, `franchise.territory.read`, `franchise.contract.read`, `finance.settlement.approve`, `curriculum.authorization.manage`, `franchise.audit.close` |
+| Area         | Codes                                                                                                                                                                     |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Staff        | `assessment.appeal.decide`                                                                                                                                                |
+| Franchise    | `finance.settlement.read`, `sis.transfer.accept`, `franchise.audit.respond`, `support.case.read`                                                                          |
+| Student      | `sis.enrolment.change_own`, `assessment.appeal.submit_own`, `classroom.discussion.post_own`                                                                               |
+| Headquarters | `franchise.network.read`, `franchise.territory.read`, `franchise.contract.read`, `finance.settlement.approve`, `curriculum.authorization.manage`, `franchise.audit.close` |
+
+The portal homes (`/staff`, `/hq`) open for any code of their portal, so a person whose codes are
+all pending still lands somewhere they may be.
 
 Reading your own record (`sis.record.read_own`) never allows a write: every student write has its
 own code.
@@ -171,8 +189,14 @@ a grade revision: it goes through moderation and authorised release again, and r
 
 ## Open points for the API
 
-- **Chosen tenant:** a person with two franchises picks one, but no request says which. It has to
-  reach the API (for example `/v1/tenants/{id}/...`) and be checked against the membership.
+- **Chosen tenant:** sent as the path segment `/v1/tenants/{tenantId}/...` (`tenantPath` in
+  `src/lib/api.ts`, milestone 1 Decisions 17), never a header.
+- **Tenant name and type in `GET /v1/me`:** needed for the menus and the "Working for" switcher of
+  people without `core.tenant.read`. Proposed: add `tenantName` and `tenantType` to each `access`
+  entry.
+- **Step-up challenge:** the API's CORS settings must expose `WWW-Authenticate`, or the browser
+  cannot read the RFC 9470 challenge on a 401 and signs the person out instead of asking for a
+  step-up.
 - A transfer offers `accept` only to the receiving tenant.
 - Students are recognised by `sis.record.read_own` in a membership. The data model says students act
   through self scope, not memberships: how should `GET /v1/me` say that a person is a student or an

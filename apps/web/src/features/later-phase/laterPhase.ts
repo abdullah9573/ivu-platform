@@ -11,7 +11,9 @@ import { USE_MOCKS } from '@/lib/mode';
  * - `public`: a public page. It never shows invented records, not even in mock mode.
  *
  * Outside mock mode every later-phase page shows an empty state and loads nothing.
- * TODO(M1-37): show static sample content with locked actions on `sample` pages outside mock mode.
+ * TODO(M1-41): show static sample content with locked actions on the franchise `sample` pages
+ * outside mock mode. TODO(M1-43): the same for the staff and headquarters `sample` pages
+ * (milestone Decisions 48).
  *
  * This is a convenience for the screens. The API is the real check: it refuses what a caller may
  * not do, whatever the browser shows.
@@ -39,6 +41,11 @@ export const LATER_PHASE_PAGES: readonly LaterPhasePage[] = [
   { prefix: '/staff/support', kind: 'sample' },
   { prefix: '/franchise/settlements', kind: 'sample' },
   { prefix: '/franchise/quality', kind: 'sample' },
+  // Learning centres, rooms and brand assets come in Phase 4 (OPS-04, OPS-10).
+  { prefix: '/franchise/centres', kind: 'sample' },
+  // Support cases and exam sessions of the centre portal (OPS-09, HEF-08) come later too.
+  { prefix: '/franchise/support', kind: 'sample' },
+  { prefix: '/franchise/exams', kind: 'sample' },
   { prefix: '/hq/settlements', kind: 'sample' },
   { prefix: '/hq/quality', kind: 'sample' },
   // The student's own space: learning, grades, requests and the AI tutor.
@@ -73,6 +80,15 @@ export function laterPhaseOf(pathname: string): LaterPhasePage | undefined {
  * may load and show its data. Only in mock mode, where every record is invented.
  */
 export const showLaterPhaseData = (mocks: boolean = USE_MOCKS): boolean => mocks;
+
+/**
+ * Whether a page's actions are locked: a later-phase franchise page is read-only for the roles
+ * that will use it until its feature is built (Decisions 22, Milestone 1 task 41). The mock server
+ * refuses the same commands, as the real API will.
+ * TODO(M1-37): lock the staff and headquarters later-phase pages the same way.
+ */
+export const actionsLocked = (pathname: string): boolean =>
+  under(pathname, '/franchise') && laterPhaseOf(pathname)?.kind === 'sample';
 
 /** The banner title, word for word as decided. */
 export const SAMPLE_DATA_TITLE = 'Sample data — this feature is coming';

@@ -2,6 +2,8 @@
 
 GitHub Actions workflow `.github/workflows/ci.yml` (Milestone 0, task 2). It runs on every pull request to `main`, every push to `main`, and nightly on `main` (03:17 UTC). A newer push to the same pull request cancels the older run.
 
+The nightly run happens only in the main repository (`MuhammadAbdullah95/ivu-platform`): every job skips the scheduled run in any other copy, such as the private CI mirror `abdullah9573/ivu-platform`, to save that free plan's Actions minutes (decision 2026-12-22). Pull request and push runs are the same in every repository.
+
 A second workflow, `.github/workflows/pr-title.yml`, checks the pull request title. It runs on pull requests to `main` when they are opened, edited, synchronized or reopened, so editing the title re-runs it without re-running CI.
 
 ## What runs

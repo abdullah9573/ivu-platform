@@ -6,8 +6,6 @@ import { AuthProvider } from '@/features/auth/AuthContext';
 import { LoginPage } from '@/features/auth/LoginPage';
 import { ResourcePage } from '@/features/portals/ResourcePage';
 import { PAGES } from '@/features/portals/resources';
-import { ApplicationStatusPage } from '@/features/public/ApplicationStatusPage';
-import { OfferPage } from '@/features/public/OfferPage';
 import { ResetPasswordPage, VerifyPage } from '@/features/public/PublicPages';
 import { ProfilePage } from '@/features/student/ProfilePage';
 import { violations } from '@/test-utils/axe';
@@ -25,9 +23,10 @@ function renderPage(path: string, pattern: string, element: ReactNode) {
   );
 }
 
+// The signed-in applicant journey has its own axe checks in features/applicant/applicant.test.tsx.
 describe('accessibility (WCAG 2.2 AA, automated part)', () => {
   const pages: [string, string, string, ReactNode, string][] = [
-    ['sign in', '/login', '/login', <LoginPage key="a" />, 'Sign in'],
+    ['sign in', '/login', '/login', <LoginPage key="a" />, 'Welcome back'],
     [
       'reset password',
       '/reset-password',
@@ -36,14 +35,6 @@ describe('accessibility (WCAG 2.2 AA, automated part)', () => {
       'Reset your password',
     ],
     ['certificate check', '/verify', '/verify', <VerifyPage key="c" />, 'Check a certificate'],
-    [
-      'application status',
-      '/application-status',
-      '/application-status',
-      <ApplicationStatusPage key="d" />,
-      'Follow your application',
-    ],
-    ['offer reply', '/offer/APP-3F9A2C', '/offer/:ref', <OfferPage key="e" />, 'Your offer'],
     ['profile', '/app/profile', '/app/profile', <ProfilePage key="f" />, 'Your profile'],
   ];
   it.each(pages)('%s has no automated violations', async (_n, path, pattern, element, heading) => {

@@ -454,6 +454,86 @@ describe('two-person removal of HQ privileged holders (Milestone 1 task 4)', () 
     await decide(privacyOfficer, second, 'reject');
   });
 
+  it('refuses a decision that waited on the locks past the request end (expiry checked by the clock after the locks)', async () => {
+    // The order of events is fixed by the locks, not by timing: the
+    // decision's transaction starts and waits on the requests' advisory lock
+    // (738685, 12), the end then passes, and only then does it get the lock.
+    const decideAfterLockWait = async (requestId: string, call: () => Promise<unknown>) => {
+      const holder = await connect(MIGRATOR_ROLE, DB);
+      try {
+        await holder.query('BEGIN');
+        await holder.query('SELECT pg_advisory_xact_lock(738685, 12)');
+        const outcome = refusal(call());
+        for (;;) {
+          const { rows } = await owner.query<{ waiting: number }>(
+            `SELECT count(*)::int AS waiting FROM pg_locks
+              WHERE locktype = 'advisory' AND NOT granted
+                AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                AND classid = 738685 AND objid = 12 AND objsubid = 2`,
+          );
+          if (rows[0]!.waiting > 0) break;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        // The request ends now, after the waiting transaction started, so its
+        // now() is still before the end (test-only: the table owner moves it;
+        // the waiter holds no row lock yet).
+        await owner.query(
+          `UPDATE core.privileged_removal_requests SET expires_at = clock_timestamp()
+            WHERE id = $1`,
+          [requestId],
+        );
+        await holder.query('COMMIT');
+        return await outcome;
+      } finally {
+        await holder.end();
+      }
+    };
+
+    const target = await hqHolder(['examiner'], 'examiner');
+    const asker = await hqHolder(['hq_staff_admin'], 'asker');
+    const requestId = await requestRemoval(asker, target.personId);
+    expect(
+      await decideAfterLockWait(requestId, () => decide(privacyOfficer, requestId, 'approve')),
+    ).toBe('core.removal_expired');
+    expect((await grantStates(target.personId)).map((grant) => grant.status)).toEqual(['approved']);
+    expect((await account(target.personId)).status).toBe('active');
+    expect((await membershipStates(target.personId)).map((row) => row.status)).toEqual(['active']);
+
+    const rejected = await hqHolder(['registrar'], 'registrar');
+    const otherAsker = await hqHolder(['hq_staff_admin'], 'asker');
+    const rejectId = await requestRemoval(otherAsker, rejected.personId);
+    expect(
+      await decideAfterLockWait(rejectId, () => decide(privacyOfficer, rejectId, 'reject')),
+    ).toBe('core.removal_expired');
+
+    // A suspected takeover of an approver is never confirmed after its end.
+    const officer = await hqHolder(['privacy_officer'], 'suspected-officer');
+    const takeoverAsker = await hqHolder(['hq_staff_admin'], 'asker');
+    const takeover = await requestRemoval(takeoverAsker, officer.personId, 'suspected_takeover');
+    expect(
+      await decideAfterLockWait(takeover, async () =>
+        withTransactionContext(api.writer, await contextOf(auditorA), (tx) =>
+          tx.execute(sql`SELECT core.confirm_privileged_removal_suspension(${takeover}::uuid)`),
+        ),
+      ),
+    ).toBe('core.removal_expired');
+
+    const rows = await asIdentity<{
+      status: string;
+      decided_by: string | null;
+      confirmed: boolean;
+    }>(
+      `SELECT status, decided_by::text, suspension_confirmed_at IS NOT NULL AS confirmed
+         FROM core.privileged_removal_requests WHERE id = ANY ($1::uuid[]) ORDER BY id`,
+      [[requestId, rejectId, takeover]],
+    );
+    expect(rows).toEqual([
+      { status: 'pending', decided_by: null, confirmed: false },
+      { status: 'pending', decided_by: null, confirmed: false },
+      { status: 'pending', decided_by: null, confirmed: false },
+    ]);
+  });
+
   it('limits a requester: one open request, and 24 hours after a refusal for the same person (S1)', async () => {
     const asker = await hqHolder(['hq_staff_admin'], 'asker');
     const first = await hqHolder(['registrar'], 'registrar');

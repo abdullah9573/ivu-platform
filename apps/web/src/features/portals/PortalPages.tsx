@@ -6,19 +6,10 @@ import { PAGES } from './resources';
 import { ResourcePage } from './ResourcePage';
 import { TerritoriesPage } from './TerritoriesPage';
 import { useAuth } from '@/features/auth/AuthContext';
-import { homeFor } from '@/features/auth/portals';
-import { showLaterPhaseData } from '@/features/later-phase/laterPhase';
+import { NotFoundPage } from '@/features/not-found/NotFoundPage';
+import { actionsLocked, showLaterPhaseData } from '@/features/later-phase/laterPhase';
 import { QueryState } from '@/lib/QueryState';
-import { formatDate, formatMinor } from '@/lib/format';
-import {
-  useFranchiseSummary,
-  useHqSummary,
-  useModerationQueue,
-  useStaffSummary,
-} from '@/lib/useApi';
-
-/** The franchise the dashboard is showing. */
-const useViewerTenantName = () => useAuth().tenantFor('franchise')?.tenantName ?? '';
+import { useHqSummary, useModerationQueue, useStaffSummary } from '@/lib/useApi';
 
 /** Staff home: what is waiting for people. */
 export function StaffHome({ laterPhase = showLaterPhaseData() }: { laterPhase?: boolean }) {
@@ -87,58 +78,6 @@ export function StaffHome({ laterPhase = showLaterPhaseData() }: { laterPhase?: 
   );
 }
 
-/** Franchise dashboard: this month for one franchise. */
-export function FranchiseHome({ laterPhase = showLaterPhaseData() }: { laterPhase?: boolean }) {
-  // A pilot dashboard shows only figures pilot services produce: royalties are later-phase.
-  const tenant = useViewerTenantName();
-  const q = useFranchiseSummary();
-  return (
-    <>
-      <h1>{tenant}</h1>
-      <QueryState q={q}>
-        {(s) => (
-          <>
-            <NextStepCard
-              title={`${s.newLeads} new leads need a counsellor`}
-              meta="Contact each person and record the result"
-              actionLabel="Open leads"
-              href="/franchise/leads"
-            />
-            <section className="app-group">
-              <h2>This month</h2>
-              <div className="row">
-                <StatTile
-                  label="Active learners"
-                  value={String(s.activeLearners)}
-                  note={`Up ${s.learnersChange}`}
-                  trend="good"
-                />
-                {laterPhase ? (
-                  <StatTile
-                    label="Royalty due"
-                    value={formatMinor(s.royaltyDueMinor, s.currency)}
-                    note={`Due ${formatDate(s.royaltyDueAt)}`}
-                    trend="warn"
-                  />
-                ) : null}
-                <StatTile
-                  label="Contract"
-                  value={s.contractStatus}
-                  note={`Renews ${formatDate(s.contractRenewsAt)}`}
-                />
-              </div>
-            </section>
-          </>
-        )}
-      </QueryState>
-      <Banner tone="info" title="You see only your own centre.">
-        Data from other franchises is never shown here. Grades and qualifications are managed by
-        headquarters.
-      </Banner>
-    </>
-  );
-}
-
 /** Headquarters overview of the network. */
 export function HqHome({ laterPhase = showLaterPhaseData() }: { laterPhase?: boolean }) {
   // A pilot dashboard shows only figures pilot services produce: quality audits are later-phase.
@@ -187,22 +126,12 @@ export function HqHome({ laterPhase = showLaterPhaseData() }: { laterPhase?: boo
   );
 }
 
-/** Finds the screen for the current path. Anything not built yet says so plainly. */
+/** Finds the screen for the current path. Any other address is "not found". */
 export function SectionPage() {
   const { pathname } = useLocation();
-  const { user } = useAuth();
   const spec = PAGES[pathname];
-  if (spec) return <ResourcePage spec={spec} />;
+  if (spec) return <ResourcePage spec={spec} locked={actionsLocked(pathname)} />;
   if (pathname === '/hq/territories') return <TerritoriesPage />;
-  return (
-    <>
-      <h1>This page</h1>
-      <EmptyState
-        title="This screen is not built yet"
-        text="It is planned. Until then, use the other pages in the menu."
-        actionLabel="Go to my home page"
-        href={user ? homeFor(user) : '/'}
-      />
-    </>
-  );
+  // Every built screen is matched above; any other address is plainly not found.
+  return <NotFoundPage />;
 }

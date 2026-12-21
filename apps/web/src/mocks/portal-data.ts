@@ -135,32 +135,6 @@ export const resources: Record<string, Row[]> = {
     },
   ],
   // Franchise
-  leads: [
-    {
-      id: 'ld1',
-      name: 'Example Applicant A',
-      programme: 'BSc Computer Science',
-      source: 'Website',
-      status: 'New',
-      updated: '2026-12-16T09:00:00Z',
-    },
-    {
-      id: 'ld2',
-      name: 'Example Applicant B',
-      programme: 'MBA',
-      source: 'Open day',
-      status: 'Contacted',
-      updated: '2026-12-15T13:30:00Z',
-    },
-    {
-      id: 'ld3',
-      name: 'Example Applicant C',
-      programme: 'BSc Computer Science',
-      source: 'Referral',
-      status: 'Applied',
-      updated: '2026-12-12T08:15:00Z',
-    },
-  ],
   centres: [
     {
       id: 'ct1',
@@ -177,32 +151,6 @@ export const resources: Record<string, Row[]> = {
       rooms: 2,
       capacity: 40,
       status: 'Inspection due',
-    },
-  ],
-  staff: [
-    {
-      id: 'sf1',
-      name: 'Example Registrar',
-      role: 'Centre manager',
-      centre: 'IVU Dubai Centre',
-      mfa: 'On',
-      status: 'Active',
-    },
-    {
-      id: 'sf2',
-      name: 'Example Finance',
-      role: 'Counsellor',
-      centre: 'IVU Dubai Centre',
-      mfa: 'On',
-      status: 'Active',
-    },
-    {
-      id: 'sf3',
-      name: 'Example Invigilator',
-      role: 'Invigilator',
-      centre: 'IVU Sharjah Annex',
-      mfa: 'Not set up',
-      status: 'Invited',
     },
   ],
   settlements: [
