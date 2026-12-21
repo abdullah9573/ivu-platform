@@ -23,6 +23,14 @@
       "approver": "owner",
       "pullRequest": 31,
       "dataSha256": "79e2931929a7951b25170139a728aaab21d7a8fbfccea2e20159b4772a2b9635"
+    },
+    {
+      "id": "m1-17-ledger-read",
+      "summary": "Milestone 1 task 17: new permission finance.ledger.read (read a book's ledger accounts, balances, journal entries and periods) for finance_officer and finance_approver.",
+      "preparedBy": "lead_agent",
+      "approver": "owner",
+      "pullRequest": 46,
+      "dataSha256": "56f3a82f0f939738edc686513e4b3608145ea883123ba637b0c09a485c4e8c26"
     }
   ],
   "permissions": [
@@ -245,6 +253,11 @@
       "code": "cms.content.publish",
       "description": "Publish or roll back public website content (task 33).",
       "isSensitive": false
+    },
+    {
+      "code": "finance.ledger.read",
+      "description": "Read a book's ledger accounts, balances, journal entries and accounting periods (task 17).",
+      "isSensitive": false
     }
   ],
   "roles": [
@@ -396,7 +409,7 @@
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
-      "permissions": ["finance.invoice.issue"],
+      "permissions": ["finance.invoice.issue", "finance.ledger.read"],
       "grants": [],
       "removes": []
     },
@@ -415,7 +428,7 @@
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
-      "permissions": ["finance.refund.approve"],
+      "permissions": ["finance.refund.approve", "finance.ledger.read"],
       "grants": [],
       "removes": []
     },

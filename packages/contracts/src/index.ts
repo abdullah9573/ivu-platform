@@ -1,7 +1,7 @@
 // Public entry point of @ivu/contracts: the Zod schemas of the IVU HTTP API
 // (decision log 2026-12-18: the API owns these contracts; the web app may
 // propose changes in a pull request). One folder per module, plus `common`
-// for the error shape and pagination.
+// for the error shape, pagination and money.
 export {
   PROBLEM_STATUSES,
   ProblemFieldSchema,
@@ -91,3 +91,33 @@ export {
   type SetupLinkRequest,
   type SignOut,
 } from './identity/staff.js';
+export { CurrencyCodeSchema, MinorUnitsSchema, MoneySchema, type Money } from './common/money.js';
+export {
+  AccountingPeriodPageSchema,
+  AccountingPeriodSchema,
+  JournalEntryKindSchema,
+  JournalEntryPageSchema,
+  JournalEntryParamsSchema,
+  JournalEntrySchema,
+  JournalEntrySummarySchema,
+  JournalLineSchema,
+  LedgerAccountPageSchema,
+  LedgerAccountParamsSchema,
+  LedgerAccountSchema,
+  LedgerAccountTypeSchema,
+  LedgerTenantParamsSchema,
+  ListAccountingPeriodsQuerySchema,
+  ListJournalEntriesQuerySchema,
+  ListLedgerAccountsQuerySchema,
+  type AccountingPeriod,
+  type AccountingPeriodPage,
+  type JournalEntry,
+  type JournalEntryPage,
+  type JournalEntrySummary,
+  type JournalLine,
+  type LedgerAccount,
+  type LedgerAccountPage,
+  type ListAccountingPeriodsQuery,
+  type ListJournalEntriesQuery,
+  type ListLedgerAccountsQuery,
+} from './finance/ledger.js';

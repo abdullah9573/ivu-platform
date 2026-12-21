@@ -1,6 +1,7 @@
 import { Module, type DynamicModule } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import type { DestinationStream } from 'pino';
+import { createAccountingExport, FinanceModule } from './modules/finance/index.js';
 import { HealthModule } from './modules/health/index.js';
 import { IdentityModule } from './modules/identity/index.js';
 import { TenancyModule } from './modules/tenancy/index.js';
@@ -117,6 +118,9 @@ export class AppModule {
         }),
         // A creator sees the new tenant at once (task 14 review).
         TenancyModule.forRoot({ forgetCallerContext: (principal) => contexts.forget(principal) }),
+        // The ledger read routes and the accounting export of this
+        // environment: never the CSV fake in production (task 17).
+        FinanceModule.forRoot({ accountingExport: createAccountingExport(config) }),
       ],
       providers: [
         // Registered first, so it checks the body last, after the

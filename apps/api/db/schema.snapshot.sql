@@ -96,7 +96,7 @@ ALTER SCHEMA finance OWNER TO app_migrator;
 -- Name: SCHEMA finance; Type: COMMENT; Schema: -; Owner: app_migrator
 --
 
-COMMENT ON SCHEMA finance IS 'Finance: tax reference data (D2 kind R) and, later, fees, invoices and the ledger (T).';
+COMMENT ON SCHEMA finance IS 'Finance: tax reference data (D2 kind R), the ledger core (Milestone 1 task 17) and, later, fees, invoices and payments (T).';
 
 --
 -- Name: franchise; Type: SCHEMA; Schema: -; Owner: app_migrator
@@ -4374,6 +4374,878 @@ ALTER FUNCTION curriculum.refuse_late_child_row() OWNER TO fn_core_refdata;
 COMMENT ON FUNCTION curriculum.refuse_late_child_row() IS 'Child rows of approved reference rows arrive only with a new parent (task 1, B1).';
 
 --
+-- Name: check_journal_entry_insert(); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
+--
+
+CREATE FUNCTION finance.check_journal_entry_insert() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_status text;
+  v_start date;
+  v_end date;
+BEGIN
+  IF NEW.created_xid IS DISTINCT FROM pg_catalog.pg_current_xact_id() THEN
+    RAISE EXCEPTION 'finance.entry_forged: created_xid is set only by its default'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  SELECT p.status, p.period_start, p.period_end INTO v_status, v_start, v_end
+    FROM finance.accounting_periods p
+   WHERE p.tenant_id = NEW.tenant_id AND p.id = NEW.period_id
+     FOR SHARE;
+  IF v_status IS DISTINCT FROM 'open'
+     OR NEW.effective_on NOT BETWEEN v_start AND v_end THEN
+    RAISE EXCEPTION 'finance.period_not_open: no open period holds this date'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- Nothing is ever dated on or before the end of a closed period, even
+  -- in a period that should not exist there (task 17 review B1).
+  IF EXISTS (SELECT 1 FROM finance.accounting_periods p
+              WHERE p.tenant_id = NEW.tenant_id AND p.status = 'closed'
+                AND p.period_end >= NEW.effective_on) THEN
+    RAISE EXCEPTION 'finance.date_in_closed_time: the date is on or before a closed period''s end'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.check_journal_entry_insert() OWNER TO fn_finance_ledger;
+
+--
+-- Name: FUNCTION check_journal_entry_insert(); Type: COMMENT; Schema: finance; Owner: fn_finance_ledger
+--
+
+COMMENT ON FUNCTION finance.check_journal_entry_insert() IS 'BEFORE INSERT trigger on journal entries: an open period that holds the date, locked until commit (D6).';
+
+--
+-- Name: entry_balanced(); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
+--
+
+CREATE FUNCTION finance.entry_balanced() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM finance.journal_lines l
+                  WHERE l.tenant_id = NEW.tenant_id AND l.entry_id = NEW.entry_id
+                    AND l.line_no = NEW.line_no) THEN
+    RAISE EXCEPTION 'finance.entry_unverifiable: the balance check cannot read the entry'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF EXISTS (SELECT 1 FROM finance.journal_lines l
+              WHERE l.tenant_id = NEW.tenant_id AND l.entry_id = NEW.entry_id
+              GROUP BY l.currency HAVING sum(l.amount_minor) <> 0) THEN
+    RAISE EXCEPTION 'finance.entry_unbalanced: a journal entry must balance per currency'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION finance.entry_balanced() OWNER TO fn_finance_ledger;
+
+--
+-- Name: FUNCTION entry_balanced(); Type: COMMENT; Schema: finance; Owner: fn_finance_ledger
+--
+
+COMMENT ON FUNCTION finance.entry_balanced() IS 'Deferred constraint trigger on journal lines: each entry balances per currency at commit (D6).';
+
+--
+-- Name: entry_has_lines(); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
+--
+
+CREATE FUNCTION finance.entry_has_lines() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF (SELECT count(*) FROM finance.journal_lines l
+       WHERE l.tenant_id = NEW.tenant_id AND l.entry_id = NEW.id) < 2 THEN
+    RAISE EXCEPTION 'finance.entry_too_short: a journal entry needs at least two lines'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION finance.entry_has_lines() OWNER TO fn_finance_ledger;
+
+--
+-- Name: FUNCTION entry_has_lines(); Type: COMMENT; Schema: finance; Owner: fn_finance_ledger
+--
+
+COMMENT ON FUNCTION finance.entry_has_lines() IS 'Deferred constraint trigger on journal entries: at least two lines at commit (D6).';
+
+--
+-- Name: guard_account_balance_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_account_balance_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'finance.ledger_immutable: a balance row is never deleted'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (NEW.tenant_id, NEW.account_id, NEW.currency) IS DISTINCT FROM
+     (OLD.tenant_id, OLD.account_id, OLD.currency)
+     OR NEW.version IS DISTINCT FROM OLD.version + 1 THEN
+    RAISE EXCEPTION 'finance.balance_version: each posting moves the version by one'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_account_balance_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_account_balance_change(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_account_balance_change() IS 'BEFORE UPDATE OR DELETE trigger: balance rows stay; each change moves the version by one (D6).';
+
+--
+-- Name: guard_accounting_period_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_accounting_period_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'finance.ledger_immutable: an accounting period is never deleted'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (NEW.tenant_id, NEW.id, NEW.period_start, NEW.period_end, NEW.created_at)
+     IS DISTINCT FROM (OLD.tenant_id, OLD.id, OLD.period_start, OLD.period_end, OLD.created_at) THEN
+    RAISE EXCEPTION 'finance.ledger_immutable: the dates of a period never change'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.status IS DISTINCT FROM OLD.status AND NOT (
+       (OLD.status = 'open' AND NEW.status = 'closing')
+    OR (OLD.status = 'closing' AND NEW.status IN ('open', 'closed'))) THEN
+    RAISE EXCEPTION 'finance.period_transition: % -> % is not allowed', OLD.status, NEW.status
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_accounting_period_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_accounting_period_change(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_accounting_period_change() IS 'BEFORE UPDATE OR DELETE trigger: fixed dates; open -> closing -> closed, closing -> open (D6).';
+
+--
+-- Name: guard_document_series_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_document_series_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.next_value <> 2 THEN
+      RAISE EXCEPTION 'finance.series_start: a series starts by handing out number 1'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'finance.ledger_immutable: a document series is never deleted'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (NEW.tenant_id, NEW.series_code, NEW.period_year, NEW.created_at)
+     IS DISTINCT FROM (OLD.tenant_id, OLD.series_code, OLD.period_year, OLD.created_at)
+     OR NEW.next_value IS DISTINCT FROM OLD.next_value + 1 THEN
+    RAISE EXCEPTION 'finance.series_step: a series only moves up by one'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_document_series_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_document_series_change(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_document_series_change() IS 'BEFORE INSERT OR UPDATE OR DELETE trigger: gap-free series start at 1 and move up by one (D13).';
+
+--
+-- Name: guard_ledger_account_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_ledger_account_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'finance.ledger_immutable: a ledger account is never deleted'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (NEW.tenant_id, NEW.id, NEW.code, NEW.name, NEW.type, NEW.currency, NEW.holder_type,
+      NEW.holder_id, NEW.normal_side, NEW.enforce_balance, NEW.created_at)
+     IS DISTINCT FROM
+     (OLD.tenant_id, OLD.id, OLD.code, OLD.name, OLD.type, OLD.currency, OLD.holder_type,
+      OLD.holder_id, OLD.normal_side, OLD.enforce_balance, OLD.created_at)
+     OR (NEW.status IS DISTINCT FROM OLD.status
+         AND NOT (OLD.status = 'active' AND NEW.status = 'closed')) THEN
+    RAISE EXCEPTION 'finance.ledger_immutable: only an active account may be closed'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_ledger_account_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_ledger_account_change(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_ledger_account_change() IS 'BEFORE UPDATE OR DELETE trigger: accounts are never deleted; only active -> closed (D6).';
+
+--
+-- Name: ledger_actor(); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
+--
+
+CREATE FUNCTION finance.ledger_actor(OUT actor_type text, OUT actor_id uuid) RETURNS record
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  actor_id := app.person_id();
+  IF actor_id IS NOT NULL THEN
+    actor_type := 'person';
+    RETURN;
+  END IF;
+  actor_id := app.service_principal_id();
+  IF actor_id IS NOT NULL THEN
+    actor_type := 'service';
+    RETURN;
+  END IF;
+  IF SESSION_USER = 'app_worker'::name THEN
+    actor_type := 'system';
+    RETURN;
+  END IF;
+  RAISE EXCEPTION 'finance.actor_required: a ledger write needs an acting person or service'
+    USING ERRCODE = 'insufficient_privilege';
+END
+$$;
+
+ALTER FUNCTION finance.ledger_actor(OUT actor_type text, OUT actor_id uuid) OWNER TO fn_finance_ledger;
+
+--
+-- Name: FUNCTION ledger_actor(OUT actor_type text, OUT actor_id uuid); Type: COMMENT; Schema: finance; Owner: fn_finance_ledger
+--
+
+COMMENT ON FUNCTION finance.ledger_actor(OUT actor_type text, OUT actor_id uuid) IS 'The actor of a ledger write from the transaction context (D3 rule 4); helper of the ledger functions.';
+
+--
+-- Name: lines_same_tx(); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
+--
+
+CREATE FUNCTION finance.lines_same_tx() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_xid xid8;
+BEGIN
+  SELECT e.created_xid INTO v_xid
+    FROM finance.journal_entries e
+   WHERE e.tenant_id = NEW.tenant_id AND e.id = NEW.entry_id;
+  IF v_xid IS DISTINCT FROM pg_catalog.pg_current_xact_id() THEN
+    RAISE EXCEPTION 'finance.entry_sealed: lines are added only in the transaction that created the entry'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.lines_same_tx() OWNER TO fn_finance_ledger;
+
+--
+-- Name: FUNCTION lines_same_tx(); Type: COMMENT; Schema: finance; Owner: fn_finance_ledger
+--
+
+COMMENT ON FUNCTION finance.lines_same_tx() IS 'BEFORE INSERT trigger on journal lines: only the creating transaction adds lines (D6).';
+
+--
+-- Name: lock_book_periods(uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
+--
+
+CREATE FUNCTION finance.lock_book_periods(p_tenant_id uuid) RETURNS void
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN pg_advisory_xact_lock(73868516, hashtext((p_tenant_id)::text));
+
+ALTER FUNCTION finance.lock_book_periods(p_tenant_id uuid) OWNER TO fn_finance_ledger;
+
+--
+-- Name: FUNCTION lock_book_periods(p_tenant_id uuid); Type: COMMENT; Schema: finance; Owner: fn_finance_ledger
+--
+
+COMMENT ON FUNCTION finance.lock_book_periods(p_tenant_id uuid) IS 'Takes the per-book period lock (advisory key 16, task 17 review B1); helper of the period functions.';
+
+--
+-- Name: open_accounting_period(uuid, date, date, uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
+--
+
+CREATE FUNCTION finance.open_accounting_period(p_tenant_id uuid, p_period_start date, p_period_end date, p_correlation_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_id uuid;
+  v_actor record;
+  v_latest_end date;
+BEGIN
+  PERFORM finance.require_book_in_scope(p_tenant_id);
+  SELECT * INTO v_actor FROM finance.ledger_actor();
+  PERFORM finance.lock_book_periods(p_tenant_id);
+  -- Periods follow each other without gaps: a new period starts the day
+  -- after the book's latest one, so no period can open before or between
+  -- closed ones and take backdated postings (task 17 review B1).
+  SELECT max(p.period_end) INTO v_latest_end
+    FROM finance.accounting_periods p
+   WHERE p.tenant_id = p_tenant_id;
+  IF v_latest_end IS NOT NULL AND p_period_start IS DISTINCT FROM v_latest_end + 1 THEN
+    RAISE EXCEPTION 'finance.period_not_next: a new period starts the day after the latest one'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  BEGIN
+    INSERT INTO finance.accounting_periods (tenant_id, period_start, period_end)
+    VALUES (p_tenant_id, p_period_start, p_period_end)
+    RETURNING id INTO v_id;
+  EXCEPTION WHEN exclusion_violation THEN
+    RAISE EXCEPTION 'finance.period_overlap: the book already has a period on these dates'
+      USING ERRCODE = 'exclusion_violation';
+  END;
+  INSERT INTO finance.status_history (tenant_id, entity_type, entity_id, from_status, to_status,
+                                      effective_at, actor_type, actor_id, correlation_id)
+  VALUES (p_tenant_id, 'finance.accounting_period', v_id, NULL, 'open', pg_catalog.now(),
+          v_actor.actor_type, v_actor.actor_id, p_correlation_id);
+  PERFORM finance.write_ledger_audit(p_tenant_id, 'finance.accounting_period.opened', NULL,
+                                     'finance.accounting_period', v_id, p_correlation_id);
+  RETURN v_id;
+END
+$$;
+
+ALTER FUNCTION finance.open_accounting_period(p_tenant_id uuid, p_period_start date, p_period_end date, p_correlation_id uuid) OWNER TO fn_finance_ledger;
+
+--
+-- Name: FUNCTION open_accounting_period(p_tenant_id uuid, p_period_start date, p_period_end date, p_correlation_id uuid); Type: COMMENT; Schema: finance; Owner: fn_finance_ledger
+--
+
+COMMENT ON FUNCTION finance.open_accounting_period(p_tenant_id uuid, p_period_start date, p_period_end date, p_correlation_id uuid) IS 'Opens the next accounting period of the book, right after the latest one (D6, task 17 review B1).';
+
+--
+-- Name: open_ledger_account(uuid, text, text, text, text, text, text, uuid, boolean, uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
+--
+
+CREATE FUNCTION finance.open_ledger_account(p_tenant_id uuid, p_code text, p_name text, p_type text, p_currency text, p_normal_side text, p_holder_type text, p_holder_id uuid, p_enforce_balance boolean, p_correlation_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_id uuid;
+BEGIN
+  PERFORM finance.require_book_in_scope(p_tenant_id);
+  PERFORM finance.ledger_actor();
+  IF NOT EXISTS (SELECT 1 FROM ref.currencies c WHERE c.code = p_currency) THEN
+    RAISE EXCEPTION 'finance.currency_unknown: the currency is not in ref.currencies'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  BEGIN
+    INSERT INTO finance.ledger_accounts (tenant_id, code, name, type, currency, holder_type,
+                                         holder_id, normal_side, enforce_balance)
+    VALUES (p_tenant_id, p_code, p_name, p_type, p_currency, coalesce(p_holder_type, 'none'),
+            p_holder_id, p_normal_side, coalesce(p_enforce_balance, false))
+    RETURNING id INTO v_id;
+  EXCEPTION WHEN unique_violation THEN
+    RAISE EXCEPTION 'finance.account_exists: the book already has this code in this currency'
+      USING ERRCODE = 'unique_violation';
+  END;
+  IF coalesce(p_enforce_balance, false) THEN
+    INSERT INTO finance.account_balances (tenant_id, account_id, currency)
+    VALUES (p_tenant_id, v_id, p_currency);
+  END IF;
+  PERFORM finance.write_ledger_audit(p_tenant_id, 'finance.ledger_account.opened', NULL,
+                                     'finance.ledger_account', v_id, p_correlation_id);
+  RETURN v_id;
+END
+$$;
+
+ALTER FUNCTION finance.open_ledger_account(p_tenant_id uuid, p_code text, p_name text, p_type text, p_currency text, p_normal_side text, p_holder_type text, p_holder_id uuid, p_enforce_balance boolean, p_correlation_id uuid) OWNER TO fn_finance_ledger;
+
+--
+-- Name: FUNCTION open_ledger_account(p_tenant_id uuid, p_code text, p_name text, p_type text, p_currency text, p_normal_side text, p_holder_type text, p_holder_id uuid, p_enforce_balance boolean, p_correlation_id uuid); Type: COMMENT; Schema: finance; Owner: fn_finance_ledger
+--
+
+COMMENT ON FUNCTION finance.open_ledger_account(p_tenant_id uuid, p_code text, p_name text, p_type text, p_currency text, p_normal_side text, p_holder_type text, p_holder_id uuid, p_enforce_balance boolean, p_correlation_id uuid) IS 'Opens a ledger account in one fixed currency; enforce_balance accounts get a balance row (D6).';
+
+--
+-- Name: post_journal_entry(uuid, text, date, text, text, text, text, uuid, uuid[], text[], bigint[], text[], uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
+--
+
+CREATE FUNCTION finance.post_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_source_module text, p_source_type text, p_source_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid) RETURNS TABLE(entry_id uuid, replayed boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF p_kind IS NULL OR p_kind = 'reversal' THEN
+    RAISE EXCEPTION 'finance.kind_invalid: reversals go through finance.reverse_journal_entry()'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  RETURN QUERY SELECT w.entry_id, w.replayed
+    FROM finance.write_journal_entry(p_tenant_id, p_idempotency_key, p_effective_on, p_kind,
+                                     p_description, NULL, p_source_module, p_source_type,
+                                     p_source_id, NULL, p_line_accounts, p_line_currencies,
+                                     p_line_amounts, p_line_memo_codes, p_correlation_id) w;
+END
+$$;
+
+ALTER FUNCTION finance.post_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_source_module text, p_source_type text, p_source_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid) OWNER TO fn_finance_ledger;
+
+--
+-- Name: FUNCTION post_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_source_module text, p_source_type text, p_source_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid); Type: COMMENT; Schema: finance; Owner: fn_finance_ledger
+--
+
+COMMENT ON FUNCTION finance.post_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_source_module text, p_source_type text, p_source_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid) IS 'Posts one journal entry, balanced per currency, idempotent on (tenant, key) (D6, FINF-04).';
+
+--
+-- Name: require_book_in_scope(uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
+--
+
+CREATE FUNCTION finance.require_book_in_scope(p_tenant_id uuid) RETURNS void
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF p_tenant_id IS NULL OR NOT (p_tenant_id = ANY (app.tenant_ids())) THEN
+    RAISE EXCEPTION 'finance.tenant_out_of_scope: the book is not in the caller''s scope'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+END
+$$;
+
+ALTER FUNCTION finance.require_book_in_scope(p_tenant_id uuid) OWNER TO fn_finance_ledger;
+
+--
+-- Name: FUNCTION require_book_in_scope(p_tenant_id uuid); Type: COMMENT; Schema: finance; Owner: fn_finance_ledger
+--
+
+COMMENT ON FUNCTION finance.require_book_in_scope(p_tenant_id uuid) IS 'Refuses a book outside the caller''s tenant scope (D3 rule 4); helper of the ledger functions.';
+
+--
+-- Name: reverse_journal_entry(uuid, uuid, text, date, text, uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
+--
+
+CREATE FUNCTION finance.reverse_journal_entry(p_tenant_id uuid, p_entry_id uuid, p_idempotency_key text, p_effective_on date, p_reason_code text, p_correlation_id uuid) RETURNS TABLE(entry_id uuid, replayed boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+BEGIN
+  IF p_entry_id IS NULL THEN
+    RAISE EXCEPTION 'finance.entry_not_found: no such entry in this book'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  IF p_reason_code IS NULL OR p_reason_code !~ '^[a-z0-9][a-z0-9_.:-]{0,63}$' THEN
+    RAISE EXCEPTION 'finance.reason_invalid: a reversal needs a reason code'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  RETURN QUERY SELECT w.entry_id, w.replayed
+    FROM finance.write_journal_entry(p_tenant_id, p_idempotency_key, p_effective_on, 'reversal',
+                                     NULL, p_reason_code, NULL, NULL, NULL, p_entry_id,
+                                     NULL, NULL, NULL, NULL, p_correlation_id) w;
+END
+$_$;
+
+ALTER FUNCTION finance.reverse_journal_entry(p_tenant_id uuid, p_entry_id uuid, p_idempotency_key text, p_effective_on date, p_reason_code text, p_correlation_id uuid) OWNER TO fn_finance_ledger;
+
+--
+-- Name: FUNCTION reverse_journal_entry(p_tenant_id uuid, p_entry_id uuid, p_idempotency_key text, p_effective_on date, p_reason_code text, p_correlation_id uuid); Type: COMMENT; Schema: finance; Owner: fn_finance_ledger
+--
+
+COMMENT ON FUNCTION finance.reverse_journal_entry(p_tenant_id uuid, p_entry_id uuid, p_idempotency_key text, p_effective_on date, p_reason_code text, p_correlation_id uuid) IS 'Reverses one journal entry with a new entry of negated lines; never an edit (D6, D8).';
+
+--
+-- Name: set_accounting_period_status(uuid, uuid, text, text, uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
+--
+
+CREATE FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+  v_period record;
+  v_actor record;
+BEGIN
+  PERFORM finance.require_book_in_scope(p_tenant_id);
+  SELECT * INTO v_actor FROM finance.ledger_actor();
+  IF p_reason_code IS NULL OR p_reason_code !~ '^[a-z0-9][a-z0-9_.:-]{0,63}$' THEN
+    RAISE EXCEPTION 'finance.reason_invalid: a status change needs a reason code'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  PERFORM finance.lock_book_periods(p_tenant_id);
+  SELECT p.status, p.period_start, p.period_end INTO v_period
+    FROM finance.accounting_periods p
+   WHERE p.tenant_id = p_tenant_id AND p.id = p_period_id
+     FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'finance.period_not_found: no such period in this book'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  IF p_status IS NULL OR NOT (
+       (v_period.status = 'open' AND p_status = 'closing')
+    OR (v_period.status = 'closing' AND p_status IN ('open', 'closed'))) THEN
+    RAISE EXCEPTION 'finance.period_transition: this status change is not allowed'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_status = 'closed' THEN
+    IF EXISTS (SELECT 1 FROM finance.accounting_periods p
+                WHERE p.tenant_id = p_tenant_id AND p.period_end < v_period.period_start
+                  AND p.status <> 'closed') THEN
+      RAISE EXCEPTION 'finance.earlier_period_open: close the earlier periods first'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- Closing balances (+ debit, - credit) of every account with lines up to
+    -- the last day; earlier periods are closed, so no line can join them later.
+    INSERT INTO finance.account_balance_snapshots (tenant_id, account_id, period_id, currency,
+                                                   closing_minor)
+    SELECT l.tenant_id, l.account_id, p_period_id, l.currency, sum(l.amount_minor)::bigint
+      FROM finance.journal_lines l
+      JOIN finance.journal_entries e ON e.tenant_id = l.tenant_id AND e.id = l.entry_id
+     WHERE l.tenant_id = p_tenant_id AND e.effective_on <= v_period.period_end
+     GROUP BY l.tenant_id, l.account_id, l.currency;
+  END IF;
+  UPDATE finance.accounting_periods p
+     SET status = p_status,
+         closed_by = CASE WHEN p_status = 'closed' THEN v_actor.actor_id END,
+         closed_at = CASE WHEN p_status = 'closed' THEN pg_catalog.now() END,
+         row_version = p.row_version + 1,
+         updated_at = pg_catalog.now()
+   WHERE p.tenant_id = p_tenant_id AND p.id = p_period_id;
+  INSERT INTO finance.status_history (tenant_id, entity_type, entity_id, from_status, to_status,
+                                      effective_at, reason_code, actor_type, actor_id,
+                                      correlation_id)
+  VALUES (p_tenant_id, 'finance.accounting_period', p_period_id, v_period.status, p_status,
+          pg_catalog.now(), p_reason_code, v_actor.actor_type, v_actor.actor_id, p_correlation_id);
+  PERFORM finance.write_ledger_audit(p_tenant_id, 'finance.accounting_period.status_changed',
+                                     p_reason_code, 'finance.accounting_period', p_period_id,
+                                     p_correlation_id);
+END
+$_$;
+
+ALTER FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) OWNER TO fn_finance_ledger;
+
+--
+-- Name: FUNCTION set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid); Type: COMMENT; Schema: finance; Owner: fn_finance_ledger
+--
+
+COMMENT ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) IS 'Moves an accounting period open -> closing -> closed; closing writes closing balances (D6).';
+
+--
+-- Name: write_journal_entry(uuid, text, date, text, text, text, text, text, uuid, uuid, uuid[], text[], bigint[], text[], uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
+--
+
+CREATE FUNCTION finance.write_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_reason_code text, p_source_module text, p_source_type text, p_source_id uuid, p_reverses_entry_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid) RETURNS TABLE(entry_id uuid, replayed boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+  v_actor record;
+  v_constraint text;
+  v_hash bytea;
+  v_found record;
+  v_original record;
+  v_accounts uuid[] := p_line_accounts;
+  v_currencies text[] := p_line_currencies;
+  v_amounts bigint[] := p_line_amounts;
+  v_memos text[] := p_line_memo_codes;
+  v_count integer;
+  v_period uuid;
+  v_id uuid;
+  v_balance record;
+  v_delta bigint;
+  v_version bigint;
+  v_versions jsonb := '{}'::jsonb;
+BEGIN
+  PERFORM finance.require_book_in_scope(p_tenant_id);
+  SELECT * INTO v_actor FROM finance.ledger_actor();
+  IF p_idempotency_key IS NULL OR p_idempotency_key !~ '^[A-Za-z0-9_.:-]{8,128}$' THEN
+    RAISE EXCEPTION 'finance.key_invalid: the idempotency key is 8 to 128 safe characters'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+
+  -- The request hash covers everything the caller chose (FINF-04). Its
+  -- input is deterministic: jsonb normalises key order and spacing, and the
+  -- lines are an ordered array; amounts go in as text, never as numbers.
+  v_hash := pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.jsonb_build_object(
+    'effective_on', p_effective_on,
+    'kind', p_kind,
+    'description', p_description,
+    'reason_code', p_reason_code,
+    'source_module', p_source_module,
+    'source_type', p_source_type,
+    'source_id', p_source_id,
+    'reverses_entry_id', p_reverses_entry_id,
+    'lines', (SELECT coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(
+                                x.account_id, x.currency, x.amount::text, x.memo) ORDER BY x.ord),
+                              '[]'::jsonb)
+                FROM unnest(p_line_accounts, p_line_currencies, p_line_amounts, p_line_memo_codes)
+                     WITH ORDINALITY AS x(account_id, currency, amount, memo, ord))
+  )::text, 'UTF8'));
+
+  -- A retry with the same key returns the same entry; another request with
+  -- that key is refused, never silently accepted (D6, D13).
+  SELECT e.id, e.request_hash INTO v_found
+    FROM finance.journal_entries e
+   WHERE e.tenant_id = p_tenant_id AND e.idempotency_key = p_idempotency_key;
+  IF FOUND THEN
+    IF v_found.request_hash <> v_hash THEN
+      RAISE EXCEPTION 'finance.idempotency_mismatch: the key was used for another request'
+        USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    RETURN QUERY SELECT v_found.id, true;
+    RETURN;
+  END IF;
+
+  IF p_reverses_entry_id IS NOT NULL THEN
+    -- A correction is a new entry with every line negated (AGENTS.md
+    -- section 4); a reversal is never reversed, and an entry only once.
+    SELECT e.kind INTO v_original
+      FROM finance.journal_entries e
+     WHERE e.tenant_id = p_tenant_id AND e.id = p_reverses_entry_id;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'finance.entry_not_found: no such entry in this book'
+        USING ERRCODE = 'no_data_found';
+    END IF;
+    IF v_original.kind = 'reversal' THEN
+      RAISE EXCEPTION 'finance.reversal_of_reversal: post a new entry instead'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF EXISTS (SELECT 1 FROM finance.journal_entries e
+                WHERE e.tenant_id = p_tenant_id AND e.reverses_entry_id = p_reverses_entry_id) THEN
+      RAISE EXCEPTION 'finance.entry_already_reversed: the entry was reversed before'
+        USING ERRCODE = 'unique_violation';
+    END IF;
+    SELECT array_agg(l.account_id ORDER BY l.line_no), array_agg(l.currency ORDER BY l.line_no),
+           array_agg(-l.amount_minor ORDER BY l.line_no), array_agg(l.memo_code ORDER BY l.line_no)
+      INTO v_accounts, v_currencies, v_amounts, v_memos
+      FROM finance.journal_lines l
+     WHERE l.tenant_id = p_tenant_id AND l.entry_id = p_reverses_entry_id;
+  END IF;
+
+  -- The lines: 2 to 500, nothing missing, never zero (D6).
+  v_count := coalesce(pg_catalog.cardinality(v_accounts), 0);
+  IF v_count < 2 OR v_count > 500 THEN
+    RAISE EXCEPTION 'finance.entry_too_short: an entry has 2 to 500 lines'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF v_memos IS NULL THEN
+    v_memos := pg_catalog.array_fill(NULL::text, ARRAY[v_count]);
+  END IF;
+  IF coalesce(pg_catalog.cardinality(v_currencies), 0) <> v_count
+     OR coalesce(pg_catalog.cardinality(v_amounts), 0) <> v_count
+     OR pg_catalog.cardinality(v_memos) <> v_count
+     OR pg_catalog.array_position(v_accounts, NULL) IS NOT NULL
+     OR pg_catalog.array_position(v_currencies, NULL) IS NOT NULL
+     OR pg_catalog.array_position(v_amounts, NULL) IS NOT NULL
+     OR 0::bigint = ANY (v_amounts) THEN
+    RAISE EXCEPTION 'finance.lines_invalid: every line needs an account, a currency and a non-zero amount'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+
+  -- Balanced per currency (D6). The deferred trigger holds this at commit
+  -- for any writer; checking here gives the caller a clear refusal.
+  IF EXISTS (SELECT 1 FROM unnest(v_currencies, v_amounts) AS x(currency, amount)
+              GROUP BY x.currency HAVING sum(x.amount) <> 0) THEN
+    RAISE EXCEPTION 'finance.entry_unbalanced: the lines must balance per currency'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  -- Every account is an active account of this book in the line's currency
+  -- (the composite foreign key holds the currency rule too, D6).
+  IF EXISTS (SELECT 1 FROM unnest(v_accounts, v_currencies) AS x(account_id, currency)
+              WHERE NOT EXISTS (SELECT 1 FROM finance.ledger_accounts a
+                                 WHERE a.tenant_id = p_tenant_id AND a.id = x.account_id)) THEN
+    RAISE EXCEPTION 'finance.account_not_found: an account is not in this book'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF EXISTS (SELECT 1 FROM unnest(v_accounts, v_currencies) AS x(account_id, currency)
+               JOIN finance.ledger_accounts a ON a.tenant_id = p_tenant_id AND a.id = x.account_id
+              WHERE a.currency <> x.currency) THEN
+    RAISE EXCEPTION 'finance.currency_mismatch: a line''s currency is not its account''s currency'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF EXISTS (SELECT 1 FROM unnest(v_accounts) AS x(account_id)
+               JOIN finance.ledger_accounts a ON a.tenant_id = p_tenant_id AND a.id = x.account_id
+              WHERE a.status <> 'active') THEN
+    RAISE EXCEPTION 'finance.account_closed: an account is closed'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  -- The open period that holds the date (the insert trigger checks it again
+  -- under a lock).
+  SELECT p.id INTO v_period
+    FROM finance.accounting_periods p
+   WHERE p.tenant_id = p_tenant_id AND p.status = 'open'
+     AND p_effective_on BETWEEN p.period_start AND p.period_end;
+  IF v_period IS NULL THEN
+    RAISE EXCEPTION 'finance.period_not_open: no open period holds this date'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  -- The entry first: a concurrent call with the same key waits on the
+  -- unique index, and when that call commits first this one becomes its
+  -- replay before it has moved any balance. The insert trigger locks the
+  -- period until commit.
+  -- A second reversal of the same entry racing this one (another key)
+  -- fails on journal_entries_one_reversal: the same refusal as above.
+  BEGIN
+    INSERT INTO finance.journal_entries (tenant_id, period_id, effective_on, kind, description,
+                                         reason_code, source_module, source_type, source_id,
+                                         idempotency_key, request_hash, reverses_entry_id,
+                                         posted_by_type, posted_by)
+    VALUES (p_tenant_id, v_period, p_effective_on, p_kind, p_description, p_reason_code,
+            p_source_module, p_source_type, p_source_id, p_idempotency_key, v_hash,
+            p_reverses_entry_id, v_actor.actor_type, v_actor.actor_id)
+    ON CONFLICT ON CONSTRAINT journal_entries_key_unique DO NOTHING
+    RETURNING id INTO v_id;
+  EXCEPTION WHEN unique_violation THEN
+    GET STACKED DIAGNOSTICS v_constraint = CONSTRAINT_NAME;
+    IF v_constraint = 'journal_entries_one_reversal' THEN
+      RAISE EXCEPTION 'finance.entry_already_reversed: the entry was reversed before'
+        USING ERRCODE = 'unique_violation';
+    END IF;
+    RAISE;
+  END;
+  IF v_id IS NULL THEN
+    SELECT e.id, e.request_hash INTO v_found
+      FROM finance.journal_entries e
+     WHERE e.tenant_id = p_tenant_id AND e.idempotency_key = p_idempotency_key;
+    IF v_found.request_hash IS DISTINCT FROM v_hash THEN
+      RAISE EXCEPTION 'finance.idempotency_mismatch: the key was used for another request'
+        USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    RETURN QUERY SELECT v_found.id, true;
+    RETURN;
+  END IF;
+
+  -- Enforced balances (D6): rows locked in account order (no deadlock
+  -- between two postings), each moved by its net amount on the normal side
+  -- with an optimistic version check; a balance below zero is refused.
+  FOR v_balance IN
+    SELECT b.account_id, b.version, a.normal_side
+      FROM finance.account_balances b
+      JOIN finance.ledger_accounts a ON a.tenant_id = b.tenant_id AND a.id = b.account_id
+     WHERE b.tenant_id = p_tenant_id AND b.account_id = ANY (v_accounts)
+     ORDER BY b.account_id
+       FOR UPDATE OF b
+  LOOP
+    SELECT sum(x.amount)::bigint INTO v_delta
+      FROM unnest(v_accounts, v_amounts) AS x(account_id, amount)
+     WHERE x.account_id = v_balance.account_id;
+    IF v_balance.normal_side = 'credit' THEN
+      v_delta := -v_delta;
+    END IF;
+    v_version := NULL;
+    BEGIN
+      UPDATE finance.account_balances b
+         SET posted_minor = b.posted_minor + v_delta,
+             version = b.version + 1,
+             updated_at = pg_catalog.now()
+       WHERE b.tenant_id = p_tenant_id AND b.account_id = v_balance.account_id
+         AND b.version = v_balance.version
+      RETURNING b.version INTO v_version;
+    EXCEPTION WHEN check_violation THEN
+      -- Only the no-negative limit is "insufficient"; any other check (the
+      -- version guard) stays what it is (task 17 review N3).
+      GET STACKED DIAGNOSTICS v_constraint = CONSTRAINT_NAME;
+      IF v_constraint = 'account_balances_not_negative' THEN
+        RAISE EXCEPTION 'finance.balance_insufficient: the posting would take an account below zero'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      RAISE;
+    END;
+    IF v_version IS NULL THEN
+      RAISE EXCEPTION 'finance.balance_version_conflict: the balance changed; retry'
+        USING ERRCODE = 'serialization_failure';
+    END IF;
+    v_versions := v_versions || pg_catalog.jsonb_build_object(v_balance.account_id::text, v_version);
+  END LOOP;
+
+  INSERT INTO finance.journal_lines (tenant_id, entry_id, line_no, account_id, currency,
+                                     amount_minor, account_version, memo_code)
+  SELECT p_tenant_id, v_id, x.ord::integer, x.account_id, x.currency, x.amount,
+         (v_versions ->> x.account_id::text)::bigint, x.memo
+    FROM unnest(v_accounts, v_currencies, v_amounts, v_memos)
+         WITH ORDINALITY AS x(account_id, currency, amount, memo, ord);
+
+  PERFORM finance.write_ledger_audit(
+    p_tenant_id,
+    CASE WHEN p_reverses_entry_id IS NULL THEN 'finance.journal_entry.posted'
+         ELSE 'finance.journal_entry.reversed' END,
+    -- The reason of a reversal; a posting has none (its kind is on the entry).
+    p_reason_code,
+    'finance.journal_entry', v_id, p_correlation_id);
+  RETURN QUERY SELECT v_id, false;
+END
+$_$;
+
+ALTER FUNCTION finance.write_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_reason_code text, p_source_module text, p_source_type text, p_source_id uuid, p_reverses_entry_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid) OWNER TO fn_finance_ledger;
+
+--
+-- Name: FUNCTION write_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_reason_code text, p_source_module text, p_source_type text, p_source_id uuid, p_reverses_entry_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid); Type: COMMENT; Schema: finance; Owner: fn_finance_ledger
+--
+
+COMMENT ON FUNCTION finance.write_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_reason_code text, p_source_module text, p_source_type text, p_source_id uuid, p_reverses_entry_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid) IS 'Writes one journal entry (posting or reversal): replay, checks, balances, lines, audit (D6).';
+
+--
+-- Name: write_ledger_audit(uuid, text, text, text, uuid, uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
+--
+
+CREATE FUNCTION finance.write_ledger_audit(p_tenant_id uuid, p_action text, p_reason_code text, p_target_type text, p_target_id uuid, p_correlation_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_actor record;
+BEGIN
+  SELECT * INTO v_actor FROM finance.ledger_actor();
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, correlation_id)
+  VALUES (p_tenant_id, pg_catalog.now(), 1, 'finance', p_action, 'success', p_reason_code,
+          v_actor.actor_type, v_actor.actor_id, p_target_type, p_target_id, p_tenant_id,
+          p_correlation_id);
+END
+$$;
+
+ALTER FUNCTION finance.write_ledger_audit(p_tenant_id uuid, p_action text, p_reason_code text, p_target_type text, p_target_id uuid, p_correlation_id uuid) OWNER TO fn_finance_ledger;
+
+--
+-- Name: FUNCTION write_ledger_audit(p_tenant_id uuid, p_action text, p_reason_code text, p_target_type text, p_target_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: finance; Owner: fn_finance_ledger
+--
+
+COMMENT ON FUNCTION finance.write_ledger_audit(p_tenant_id uuid, p_action text, p_reason_code text, p_target_type text, p_target_id uuid, p_correlation_id uuid) IS 'Writes the audit event of a ledger write in the same transaction (D3 rule 5, D12).';
+
+--
 -- Name: refdata_new_parents; Type: TABLE; Schema: franchise; Owner: app_migrator
 --
 
@@ -8250,6 +9122,729 @@ COMMENT ON COLUMN curriculum.requirement_courses.course_id IS 'class=public';
 COMMENT ON COLUMN curriculum.requirement_courses.created_at IS 'class=internal';
 
 --
+-- Name: account_balance_snapshots; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.account_balance_snapshots (
+    tenant_id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    period_id uuid NOT NULL,
+    currency text NOT NULL,
+    closing_minor bigint NOT NULL,
+    computed_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE ONLY finance.account_balance_snapshots FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.account_balance_snapshots OWNER TO app_migrator;
+
+--
+-- Name: TABLE account_balance_snapshots; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.account_balance_snapshots IS 'Closing balances written when a period closes (D6); append-only.';
+
+--
+-- Name: COLUMN account_balance_snapshots.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.account_balance_snapshots.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN account_balance_snapshots.account_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.account_balance_snapshots.account_id IS 'class=internal';
+
+--
+-- Name: COLUMN account_balance_snapshots.period_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.account_balance_snapshots.period_id IS 'class=internal';
+
+--
+-- Name: COLUMN account_balance_snapshots.currency; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.account_balance_snapshots.currency IS 'class=internal';
+
+--
+-- Name: COLUMN account_balance_snapshots.closing_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.account_balance_snapshots.closing_minor IS 'class=confidential';
+
+--
+-- Name: COLUMN account_balance_snapshots.computed_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.account_balance_snapshots.computed_at IS 'class=internal';
+
+--
+-- Name: account_balances; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.account_balances (
+    tenant_id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    currency text NOT NULL,
+    posted_minor bigint DEFAULT 0 NOT NULL,
+    version bigint DEFAULT 0 NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT account_balances_not_negative CHECK ((posted_minor >= 0)),
+    CONSTRAINT account_balances_version_range CHECK ((version >= 0))
+);
+
+ALTER TABLE ONLY finance.account_balances FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.account_balances OWNER TO app_migrator;
+
+--
+-- Name: TABLE account_balances; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.account_balances IS 'Posted balance and version of enforce_balance accounts; written only by the posting function (D6).';
+
+--
+-- Name: COLUMN account_balances.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.account_balances.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN account_balances.account_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.account_balances.account_id IS 'class=internal';
+
+--
+-- Name: COLUMN account_balances.currency; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.account_balances.currency IS 'class=internal';
+
+--
+-- Name: COLUMN account_balances.posted_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.account_balances.posted_minor IS 'class=confidential';
+
+--
+-- Name: COLUMN account_balances.version; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.account_balances.version IS 'class=internal';
+
+--
+-- Name: COLUMN account_balances.updated_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.account_balances.updated_at IS 'class=internal';
+
+--
+-- Name: accounting_periods; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.accounting_periods (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    period_start date NOT NULL,
+    period_end date NOT NULL,
+    status text DEFAULT 'open'::text NOT NULL,
+    closed_by uuid,
+    closed_at timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT accounting_periods_closed_fields CHECK (((status = 'closed'::text) = (closed_at IS NOT NULL))),
+    CONSTRAINT accounting_periods_dates CHECK (((period_end >= period_start) AND (period_end < (period_start + 366)) AND (period_start >= '2000-01-01'::date) AND (period_end < '2200-01-01'::date))),
+    CONSTRAINT accounting_periods_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT accounting_periods_status_known CHECK ((status = ANY (ARRAY['open'::text, 'closing'::text, 'closed'::text])))
+);
+
+ALTER TABLE ONLY finance.accounting_periods FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.accounting_periods OWNER TO app_migrator;
+
+--
+-- Name: TABLE accounting_periods; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.accounting_periods IS 'Accounting periods per book: open, closing, closed. Posting needs an open period (D6).';
+
+--
+-- Name: COLUMN accounting_periods.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.accounting_periods.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN accounting_periods.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.accounting_periods.id IS 'class=internal';
+
+--
+-- Name: COLUMN accounting_periods.period_start; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.accounting_periods.period_start IS 'class=internal';
+
+--
+-- Name: COLUMN accounting_periods.period_end; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.accounting_periods.period_end IS 'class=internal';
+
+--
+-- Name: COLUMN accounting_periods.status; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.accounting_periods.status IS 'class=internal';
+
+--
+-- Name: COLUMN accounting_periods.closed_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.accounting_periods.closed_by IS 'class=internal';
+
+--
+-- Name: COLUMN accounting_periods.closed_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.accounting_periods.closed_at IS 'class=internal';
+
+--
+-- Name: COLUMN accounting_periods.row_version; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.accounting_periods.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN accounting_periods.created_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.accounting_periods.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN accounting_periods.updated_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.accounting_periods.updated_at IS 'class=internal';
+
+--
+-- Name: document_series; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.document_series (
+    tenant_id uuid NOT NULL,
+    series_code text NOT NULL,
+    period_year integer NOT NULL,
+    next_value bigint NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT document_series_code_format CHECK ((series_code ~ '^[a-z][a-z0-9_]{0,31}$'::text)),
+    CONSTRAINT document_series_next_value_range CHECK ((next_value >= 2)),
+    CONSTRAINT document_series_year_range CHECK (((period_year >= 2000) AND (period_year <= 2199)))
+);
+
+ALTER TABLE ONLY finance.document_series FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.document_series OWNER TO app_migrator;
+
+--
+-- Name: TABLE document_series; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.document_series IS 'Gap-free document number series per book, series and year (D13); a value only moves up by one.';
+
+--
+-- Name: COLUMN document_series.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.document_series.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN document_series.series_code; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.document_series.series_code IS 'class=internal';
+
+--
+-- Name: COLUMN document_series.period_year; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.document_series.period_year IS 'class=internal';
+
+--
+-- Name: COLUMN document_series.next_value; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.document_series.next_value IS 'class=internal';
+
+--
+-- Name: COLUMN document_series.created_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.document_series.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN document_series.updated_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.document_series.updated_at IS 'class=internal';
+
+--
+-- Name: journal_entries; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.journal_entries (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    period_id uuid NOT NULL,
+    effective_on date NOT NULL,
+    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
+    kind text NOT NULL,
+    description text,
+    reason_code text,
+    source_module text,
+    source_type text,
+    source_id uuid,
+    idempotency_key text NOT NULL,
+    request_hash bytea NOT NULL,
+    reverses_entry_id uuid,
+    created_xid xid8 DEFAULT pg_current_xact_id() NOT NULL,
+    posted_by_type text NOT NULL,
+    posted_by uuid,
+    CONSTRAINT journal_entries_description_shape CHECK ((((char_length(description) >= 1) AND (char_length(description) <= 500)) AND (description !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT journal_entries_effective_range CHECK (((effective_on >= '2000-01-01'::date) AND (effective_on < '2200-01-01'::date))),
+    CONSTRAINT journal_entries_hash_size CHECK ((length(request_hash) = 32)),
+    CONSTRAINT journal_entries_key_format CHECK ((idempotency_key ~ '^[A-Za-z0-9_.:-]{8,128}$'::text)),
+    CONSTRAINT journal_entries_kind_known CHECK ((kind = ANY (ARRAY['invoice'::text, 'payment'::text, 'allocation'::text, 'refund'::text, 'dispute'::text, 'credit_note'::text, 'revenue_recognition'::text, 'settlement'::text, 'fx'::text, 'payout'::text, 'adjustment'::text, 'reversal'::text]))),
+    CONSTRAINT journal_entries_posted_by_present CHECK (((posted_by_type = 'system'::text) = (posted_by IS NULL))),
+    CONSTRAINT journal_entries_posted_by_type_known CHECK ((posted_by_type = ANY (ARRAY['person'::text, 'service'::text, 'system'::text]))),
+    CONSTRAINT journal_entries_reason_code_format CHECK ((reason_code ~ '^[a-z0-9][a-z0-9_.:-]{0,63}$'::text)),
+    CONSTRAINT journal_entries_reversal_fields CHECK ((((kind = 'reversal'::text) = (reverses_entry_id IS NOT NULL)) AND ((kind <> 'reversal'::text) OR (reason_code IS NOT NULL)))),
+    CONSTRAINT journal_entries_source_fields CHECK ((((source_type IS NULL) = (source_id IS NULL)) AND ((source_type IS NULL) OR (source_module IS NOT NULL)))),
+    CONSTRAINT journal_entries_source_module_format CHECK ((source_module ~ '^[a-z][a-z0-9_]{0,31}$'::text)),
+    CONSTRAINT journal_entries_source_type_format CHECK ((source_type ~ '^[a-z][a-z0-9_.]{0,63}$'::text))
+);
+
+ALTER TABLE ONLY finance.journal_entries FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.journal_entries OWNER TO app_migrator;
+
+--
+-- Name: TABLE journal_entries; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.journal_entries IS 'Append-only journal entries; sealed at commit; corrections are reversal entries (D6, D8).';
+
+--
+-- Name: COLUMN journal_entries.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.id IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.period_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.period_id IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.effective_on; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.effective_on IS 'class=confidential';
+
+--
+-- Name: COLUMN journal_entries.recorded_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.recorded_at IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.kind; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.kind IS 'class=confidential';
+
+--
+-- Name: COLUMN journal_entries.description; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.description IS 'class=confidential';
+
+--
+-- Name: COLUMN journal_entries.reason_code; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.reason_code IS 'class=confidential';
+
+--
+-- Name: COLUMN journal_entries.source_module; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.source_module IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.source_type; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.source_type IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.source_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.source_id IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.idempotency_key; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.idempotency_key IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.request_hash; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.request_hash IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.reverses_entry_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.reverses_entry_id IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.created_xid; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.created_xid IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.posted_by_type; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.posted_by_type IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.posted_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.posted_by IS 'class=internal';
+
+--
+-- Name: journal_lines; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.journal_lines (
+    tenant_id uuid NOT NULL,
+    entry_id uuid NOT NULL,
+    line_no integer NOT NULL,
+    account_id uuid NOT NULL,
+    currency text NOT NULL,
+    amount_minor bigint NOT NULL,
+    account_version bigint,
+    memo_code text,
+    CONSTRAINT journal_lines_amount_range CHECK (((amount_minor <> 0) AND (amount_minor > '-1000000000000000000'::bigint) AND (amount_minor < '1000000000000000000'::bigint))),
+    CONSTRAINT journal_lines_line_no_range CHECK (((line_no >= 1) AND (line_no <= 500))),
+    CONSTRAINT journal_lines_memo_code_format CHECK ((memo_code ~ '^[a-z][a-z0-9_.:-]{0,63}$'::text))
+);
+
+ALTER TABLE ONLY finance.journal_lines FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.journal_lines OWNER TO app_migrator;
+
+--
+-- Name: TABLE journal_lines; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.journal_lines IS 'Append-only journal lines in minor units (+ debit, - credit); balanced per currency at commit (D6).';
+
+--
+-- Name: COLUMN journal_lines.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_lines.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN journal_lines.entry_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_lines.entry_id IS 'class=internal';
+
+--
+-- Name: COLUMN journal_lines.line_no; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_lines.line_no IS 'class=internal';
+
+--
+-- Name: COLUMN journal_lines.account_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_lines.account_id IS 'class=internal';
+
+--
+-- Name: COLUMN journal_lines.currency; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_lines.currency IS 'class=internal';
+
+--
+-- Name: COLUMN journal_lines.amount_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_lines.amount_minor IS 'class=confidential';
+
+--
+-- Name: COLUMN journal_lines.account_version; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_lines.account_version IS 'class=internal';
+
+--
+-- Name: COLUMN journal_lines.memo_code; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_lines.memo_code IS 'class=internal';
+
+--
+-- Name: ledger_accounts; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.ledger_accounts (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    code text NOT NULL,
+    name text NOT NULL,
+    type text NOT NULL,
+    currency text NOT NULL,
+    holder_type text DEFAULT 'none'::text NOT NULL,
+    holder_id uuid,
+    normal_side text NOT NULL,
+    enforce_balance boolean DEFAULT false NOT NULL,
+    status text DEFAULT 'active'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT ledger_accounts_code_format CHECK ((code ~ '^[a-z][a-z0-9_.:-]{0,63}$'::text)),
+    CONSTRAINT ledger_accounts_currency_format CHECK ((currency ~ '^[A-Z]{3}$'::text)),
+    CONSTRAINT ledger_accounts_holder_pair CHECK (((holder_type = 'none'::text) = (holder_id IS NULL))),
+    CONSTRAINT ledger_accounts_holder_type_known CHECK ((holder_type = ANY (ARRAY['none'::text, 'student'::text, 'tenant'::text, 'provider'::text]))),
+    CONSTRAINT ledger_accounts_name_shape CHECK ((((char_length(name) >= 1) AND (char_length(name) <= 200)) AND (name !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT ledger_accounts_normal_side_known CHECK ((normal_side = ANY (ARRAY['debit'::text, 'credit'::text]))),
+    CONSTRAINT ledger_accounts_status_known CHECK ((status = ANY (ARRAY['active'::text, 'closed'::text]))),
+    CONSTRAINT ledger_accounts_type_known CHECK ((type = ANY (ARRAY['asset'::text, 'liability'::text, 'income'::text, 'expense'::text, 'equity'::text])))
+);
+
+ALTER TABLE ONLY finance.ledger_accounts FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.ledger_accounts OWNER TO app_migrator;
+
+--
+-- Name: TABLE ledger_accounts; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.ledger_accounts IS 'Ledger accounts of one book (tenant); one fixed currency each (D6, data model 2.11).';
+
+--
+-- Name: COLUMN ledger_accounts.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.ledger_accounts.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN ledger_accounts.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.ledger_accounts.id IS 'class=internal';
+
+--
+-- Name: COLUMN ledger_accounts.code; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.ledger_accounts.code IS 'class=internal';
+
+--
+-- Name: COLUMN ledger_accounts.name; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.ledger_accounts.name IS 'class=internal';
+
+--
+-- Name: COLUMN ledger_accounts.type; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.ledger_accounts.type IS 'class=internal';
+
+--
+-- Name: COLUMN ledger_accounts.currency; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.ledger_accounts.currency IS 'class=internal';
+
+--
+-- Name: COLUMN ledger_accounts.holder_type; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.ledger_accounts.holder_type IS 'class=internal';
+
+--
+-- Name: COLUMN ledger_accounts.holder_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.ledger_accounts.holder_id IS 'class=confidential';
+
+--
+-- Name: COLUMN ledger_accounts.normal_side; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.ledger_accounts.normal_side IS 'class=internal';
+
+--
+-- Name: COLUMN ledger_accounts.enforce_balance; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.ledger_accounts.enforce_balance IS 'class=internal';
+
+--
+-- Name: COLUMN ledger_accounts.status; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.ledger_accounts.status IS 'class=internal';
+
+--
+-- Name: COLUMN ledger_accounts.created_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.ledger_accounts.created_at IS 'class=internal';
+
+--
+-- Name: status_history; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.status_history (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    entity_type text NOT NULL,
+    entity_id uuid NOT NULL,
+    from_status text,
+    to_status text NOT NULL,
+    effective_at timestamp with time zone NOT NULL,
+    reason_code text,
+    reason text,
+    actor_type text NOT NULL,
+    actor_id uuid,
+    correlation_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT status_history_actor_id_present CHECK (((actor_type = 'system'::text) OR (actor_id IS NOT NULL))),
+    CONSTRAINT status_history_actor_type_known CHECK ((actor_type = ANY (ARRAY['person'::text, 'service'::text, 'agent'::text, 'system'::text]))),
+    CONSTRAINT status_history_effective_at_range CHECK ((isfinite(effective_at) AND ((effective_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (effective_at <= '2200-01-01 00:00:00+00'::timestamp with time zone)))),
+    CONSTRAINT status_history_entity_type_format CHECK ((entity_type ~ '^[a-z][a-z0-9_.]{0,63}$'::text)),
+    CONSTRAINT status_history_from_status_format CHECK ((from_status ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT status_history_reason_code_format CHECK ((reason_code ~ '^[a-z0-9][a-z0-9_.:-]{0,63}$'::text)),
+    CONSTRAINT status_history_reason_shape CHECK ((((char_length(reason) >= 1) AND (char_length(reason) <= 1000)) AND (reason !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT status_history_status_changes CHECK ((from_status IS DISTINCT FROM to_status)),
+    CONSTRAINT status_history_to_status_format CHECK ((to_status ~ '^[a-z][a-z0-9_]{0,63}$'::text))
+);
+
+ALTER TABLE ONLY finance.status_history FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.status_history OWNER TO app_migrator;
+
+--
+-- Name: TABLE status_history; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.status_history IS 'Append-only business status timeline of finance entities (D8, D9); security events go to the audit log.';
+
+--
+-- Name: COLUMN status_history.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.status_history.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.status_history.id IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.entity_type; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.status_history.entity_type IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.entity_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.status_history.entity_id IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.from_status; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.status_history.from_status IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.to_status; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.status_history.to_status IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.effective_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.status_history.effective_at IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.reason_code; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.status_history.reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.reason; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.status_history.reason IS 'class=confidential; free text written by staff';
+
+--
+-- Name: COLUMN status_history.actor_type; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.status_history.actor_type IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.actor_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.status_history.actor_id IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.correlation_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.status_history.correlation_id IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.created_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.status_history.created_at IS 'class=internal';
+
+--
 -- Name: tax_codes; Type: TABLE; Schema: finance; Owner: app_migrator
 --
 
@@ -9773,6 +11368,90 @@ ALTER TABLE ONLY curriculum.requirement_courses
     ADD CONSTRAINT requirement_courses_pkey PRIMARY KEY (requirement_id, course_id);
 
 --
+-- Name: account_balance_snapshots account_balance_snapshots_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.account_balance_snapshots
+    ADD CONSTRAINT account_balance_snapshots_pkey PRIMARY KEY (tenant_id, account_id, period_id);
+
+--
+-- Name: account_balances account_balances_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.account_balances
+    ADD CONSTRAINT account_balances_pkey PRIMARY KEY (tenant_id, account_id);
+
+--
+-- Name: accounting_periods accounting_periods_no_overlap; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.accounting_periods
+    ADD CONSTRAINT accounting_periods_no_overlap EXCLUDE USING gist (tenant_id WITH =, daterange(period_start, period_end, '[]'::text) WITH &&);
+
+--
+-- Name: accounting_periods accounting_periods_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.accounting_periods
+    ADD CONSTRAINT accounting_periods_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: document_series document_series_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.document_series
+    ADD CONSTRAINT document_series_pkey PRIMARY KEY (tenant_id, series_code, period_year);
+
+--
+-- Name: journal_entries journal_entries_key_unique; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.journal_entries
+    ADD CONSTRAINT journal_entries_key_unique UNIQUE (tenant_id, idempotency_key);
+
+--
+-- Name: journal_entries journal_entries_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.journal_entries
+    ADD CONSTRAINT journal_entries_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: journal_lines journal_lines_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.journal_lines
+    ADD CONSTRAINT journal_lines_pkey PRIMARY KEY (tenant_id, entry_id, line_no);
+
+--
+-- Name: ledger_accounts ledger_accounts_code_unique; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.ledger_accounts
+    ADD CONSTRAINT ledger_accounts_code_unique UNIQUE (tenant_id, code, currency);
+
+--
+-- Name: ledger_accounts ledger_accounts_currency_key; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.ledger_accounts
+    ADD CONSTRAINT ledger_accounts_currency_key UNIQUE (tenant_id, id, currency);
+
+--
+-- Name: ledger_accounts ledger_accounts_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.ledger_accounts
+    ADD CONSTRAINT ledger_accounts_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: status_history status_history_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.status_history
+    ADD CONSTRAINT status_history_pkey PRIMARY KEY (tenant_id, id);
+
+--
 -- Name: tax_codes tax_codes_code_unique; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
 --
 
@@ -10133,6 +11812,36 @@ CREATE INDEX program_versions_rules_idx ON curriculum.program_versions USING btr
 --
 
 CREATE INDEX requirement_courses_course_idx ON curriculum.requirement_courses USING btree (course_id);
+
+--
+-- Name: account_balance_snapshots_period_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX account_balance_snapshots_period_idx ON finance.account_balance_snapshots USING btree (tenant_id, period_id);
+
+--
+-- Name: journal_entries_one_reversal; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX journal_entries_one_reversal ON finance.journal_entries USING btree (tenant_id, reverses_entry_id) WHERE (reverses_entry_id IS NOT NULL);
+
+--
+-- Name: journal_entries_period_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX journal_entries_period_idx ON finance.journal_entries USING btree (tenant_id, period_id);
+
+--
+-- Name: journal_lines_account_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX journal_lines_account_idx ON finance.journal_lines USING btree (tenant_id, account_id, entry_id);
+
+--
+-- Name: status_history_entity_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX status_history_entity_idx ON finance.status_history USING btree (tenant_id, entity_type, entity_id, effective_at);
 
 --
 -- Name: territories_parent_idx; Type: INDEX; Schema: franchise; Owner: app_migrator
@@ -10681,6 +12390,126 @@ CREATE TRIGGER refdata_register_parent AFTER INSERT ON curriculum.program_requir
 CREATE TRIGGER refdata_register_parent AFTER INSERT ON curriculum.program_versions FOR EACH ROW EXECUTE FUNCTION curriculum.refdata_register_parent();
 
 --
+-- Name: account_balance_snapshots append_only_row; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.account_balance_snapshots FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: journal_entries append_only_row; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.journal_entries FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: journal_lines append_only_row; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.journal_lines FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: status_history append_only_row; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.status_history FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: journal_entries check_insert; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER check_insert BEFORE INSERT ON finance.journal_entries FOR EACH ROW EXECUTE FUNCTION finance.check_journal_entry_insert();
+
+--
+-- Name: journal_lines entry_balanced; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE CONSTRAINT TRIGGER entry_balanced AFTER INSERT ON finance.journal_lines DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION finance.entry_balanced();
+
+--
+-- Name: journal_entries entry_has_lines; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE CONSTRAINT TRIGGER entry_has_lines AFTER INSERT ON finance.journal_entries DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION finance.entry_has_lines();
+
+--
+-- Name: account_balances guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE DELETE OR UPDATE ON finance.account_balances FOR EACH ROW EXECUTE FUNCTION finance.guard_account_balance_change();
+
+--
+-- Name: accounting_periods guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE DELETE OR UPDATE ON finance.accounting_periods FOR EACH ROW EXECUTE FUNCTION finance.guard_accounting_period_change();
+
+--
+-- Name: document_series guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON finance.document_series FOR EACH ROW EXECUTE FUNCTION finance.guard_document_series_change();
+
+--
+-- Name: ledger_accounts guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE DELETE OR UPDATE ON finance.ledger_accounts FOR EACH ROW EXECUTE FUNCTION finance.guard_ledger_account_change();
+
+--
+-- Name: journal_lines lines_same_tx; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER lines_same_tx BEFORE INSERT ON finance.journal_lines FOR EACH ROW EXECUTE FUNCTION finance.lines_same_tx();
+
+--
+-- Name: account_balance_snapshots no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.account_balance_snapshots FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: account_balances no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.account_balances FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: accounting_periods no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.accounting_periods FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: document_series no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.document_series FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: journal_entries no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.journal_entries FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: journal_lines no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.journal_lines FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: ledger_accounts no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.ledger_accounts FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: status_history no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.status_history FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: tax_codes refdata_immutable; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
@@ -11199,6 +13028,55 @@ ALTER TABLE ONLY curriculum.requirement_courses
     ADD CONSTRAINT requirement_courses_requirement_id_fkey FOREIGN KEY (requirement_id) REFERENCES curriculum.program_requirements(id);
 
 --
+-- Name: account_balance_snapshots account_balance_snapshots_tenant_id_account_id_currency_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.account_balance_snapshots
+    ADD CONSTRAINT account_balance_snapshots_tenant_id_account_id_currency_fkey FOREIGN KEY (tenant_id, account_id, currency) REFERENCES finance.ledger_accounts(tenant_id, id, currency);
+
+--
+-- Name: account_balance_snapshots account_balance_snapshots_tenant_id_period_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.account_balance_snapshots
+    ADD CONSTRAINT account_balance_snapshots_tenant_id_period_id_fkey FOREIGN KEY (tenant_id, period_id) REFERENCES finance.accounting_periods(tenant_id, id);
+
+--
+-- Name: account_balances account_balances_tenant_id_account_id_currency_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.account_balances
+    ADD CONSTRAINT account_balances_tenant_id_account_id_currency_fkey FOREIGN KEY (tenant_id, account_id, currency) REFERENCES finance.ledger_accounts(tenant_id, id, currency);
+
+--
+-- Name: journal_entries journal_entries_tenant_id_period_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.journal_entries
+    ADD CONSTRAINT journal_entries_tenant_id_period_id_fkey FOREIGN KEY (tenant_id, period_id) REFERENCES finance.accounting_periods(tenant_id, id);
+
+--
+-- Name: journal_entries journal_entries_tenant_id_reverses_entry_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.journal_entries
+    ADD CONSTRAINT journal_entries_tenant_id_reverses_entry_id_fkey FOREIGN KEY (tenant_id, reverses_entry_id) REFERENCES finance.journal_entries(tenant_id, id);
+
+--
+-- Name: journal_lines journal_lines_tenant_id_account_id_currency_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.journal_lines
+    ADD CONSTRAINT journal_lines_tenant_id_account_id_currency_fkey FOREIGN KEY (tenant_id, account_id, currency) REFERENCES finance.ledger_accounts(tenant_id, id, currency);
+
+--
+-- Name: journal_lines journal_lines_tenant_id_entry_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.journal_lines
+    ADD CONSTRAINT journal_lines_tenant_id_entry_id_fkey FOREIGN KEY (tenant_id, entry_id) REFERENCES finance.journal_entries(tenant_id, id);
+
+--
 -- Name: tax_rate_versions tax_rate_versions_tax_code_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
 --
 
@@ -11327,6 +13205,12 @@ CREATE POLICY detail_schemas_select_tenancy ON audit.detail_schemas FOR SELECT T
 --
 
 ALTER TABLE audit.events ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: events events_insert_finance_ledger; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_finance_ledger ON audit.events FOR INSERT TO fn_finance_ledger WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (category = 'finance'::text) AND (action = ANY (ARRAY['finance.ledger_account.opened'::text, 'finance.accounting_period.opened'::text, 'finance.accounting_period.status_changed'::text, 'finance.journal_entry.posted'::text, 'finance.journal_entry.reversed'::text]))));
 
 --
 -- Name: events events_insert_grants; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -12010,6 +13894,198 @@ CREATE POLICY worker_select ON core.memberships FOR SELECT TO app_worker USING (
 CREATE POLICY worker_select ON core.role_grants FOR SELECT TO app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: account_balance_snapshots; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.account_balance_snapshots ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: account_balance_snapshots account_balance_snapshots_owner_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY account_balance_snapshots_owner_insert ON finance.account_balance_snapshots FOR INSERT TO fn_finance_ledger WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: account_balance_snapshots account_balance_snapshots_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY account_balance_snapshots_select ON finance.account_balance_snapshots FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: account_balances; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.account_balances ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: account_balances account_balances_owner_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY account_balances_owner_insert ON finance.account_balances FOR INSERT TO fn_finance_ledger WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: account_balances account_balances_owner_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY account_balances_owner_select ON finance.account_balances FOR SELECT TO fn_finance_ledger USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: account_balances account_balances_owner_update; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY account_balances_owner_update ON finance.account_balances FOR UPDATE TO fn_finance_ledger USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: account_balances account_balances_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY account_balances_select ON finance.account_balances FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: accounting_periods; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.accounting_periods ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: accounting_periods accounting_periods_owner_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY accounting_periods_owner_insert ON finance.accounting_periods FOR INSERT TO fn_finance_ledger WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: accounting_periods accounting_periods_owner_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY accounting_periods_owner_select ON finance.accounting_periods FOR SELECT TO fn_finance_ledger USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: accounting_periods accounting_periods_owner_update; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY accounting_periods_owner_update ON finance.accounting_periods FOR UPDATE TO fn_finance_ledger USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: accounting_periods accounting_periods_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY accounting_periods_select ON finance.accounting_periods FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: document_series; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.document_series ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: document_series document_series_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY document_series_insert ON finance.document_series FOR INSERT TO app_api, app_worker WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: document_series document_series_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY document_series_select ON finance.document_series FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: document_series document_series_update; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY document_series_update ON finance.document_series FOR UPDATE TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: journal_entries; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.journal_entries ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: journal_entries journal_entries_owner_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY journal_entries_owner_insert ON finance.journal_entries FOR INSERT TO fn_finance_ledger WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: journal_entries journal_entries_owner_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY journal_entries_owner_select ON finance.journal_entries FOR SELECT TO fn_finance_ledger USING (true);
+
+--
+-- Name: journal_entries journal_entries_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY journal_entries_select ON finance.journal_entries FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: journal_lines; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.journal_lines ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: journal_lines journal_lines_owner_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY journal_lines_owner_insert ON finance.journal_lines FOR INSERT TO fn_finance_ledger WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: journal_lines journal_lines_owner_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY journal_lines_owner_select ON finance.journal_lines FOR SELECT TO fn_finance_ledger USING (true);
+
+--
+-- Name: journal_lines journal_lines_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY journal_lines_select ON finance.journal_lines FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: ledger_accounts; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.ledger_accounts ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: ledger_accounts ledger_accounts_owner_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY ledger_accounts_owner_insert ON finance.ledger_accounts FOR INSERT TO fn_finance_ledger WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: ledger_accounts ledger_accounts_owner_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY ledger_accounts_owner_select ON finance.ledger_accounts FOR SELECT TO fn_finance_ledger USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: ledger_accounts ledger_accounts_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY ledger_accounts_select ON finance.ledger_accounts FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: status_history; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.status_history ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: status_history status_history_owner_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY status_history_owner_insert ON finance.status_history FOR INSERT TO fn_finance_ledger WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: status_history status_history_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY status_history_select ON finance.status_history FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
 -- Name: deliveries; Type: ROW SECURITY; Schema: notifications; Owner: app_migrator
 --
 
@@ -12119,6 +14195,7 @@ GRANT USAGE ON SCHEMA app TO fn_core_person_links;
 GRANT USAGE ON SCHEMA app TO fn_core_grants;
 GRANT USAGE ON SCHEMA app TO fn_core_identity;
 GRANT USAGE ON SCHEMA app TO fn_core_refdata;
+GRANT USAGE ON SCHEMA app TO fn_finance_ledger;
 
 --
 -- Name: SCHEMA audit; Type: ACL; Schema: -; Owner: app_migrator
@@ -12135,6 +14212,7 @@ GRANT USAGE ON SCHEMA audit TO fn_core_person_links;
 GRANT USAGE ON SCHEMA audit TO fn_core_grants;
 GRANT USAGE ON SCHEMA audit TO fn_core_identity;
 GRANT USAGE ON SCHEMA audit TO fn_core_refdata;
+GRANT USAGE ON SCHEMA audit TO fn_finance_ledger;
 
 --
 -- Name: SCHEMA compliance; Type: ACL; Schema: -; Owner: app_migrator
@@ -12181,6 +14259,7 @@ GRANT USAGE ON SCHEMA finance TO app_api;
 GRANT USAGE ON SCHEMA finance TO app_api_hq;
 GRANT USAGE ON SCHEMA finance TO app_worker;
 GRANT USAGE ON SCHEMA finance TO app_refdata_sync;
+GRANT USAGE ON SCHEMA finance TO fn_finance_ledger;
 
 --
 -- Name: SCHEMA franchise; Type: ACL; Schema: -; Owner: app_migrator
@@ -12219,6 +14298,7 @@ GRANT USAGE ON SCHEMA ref TO app_api_hq;
 GRANT USAGE ON SCHEMA ref TO app_worker;
 GRANT USAGE ON SCHEMA ref TO app_refdata_sync;
 GRANT USAGE ON SCHEMA ref TO fn_core_tenancy;
+GRANT USAGE ON SCHEMA ref TO fn_finance_ledger;
 
 --
 -- Name: FUNCTION hq_tenant_id(); Type: ACL; Schema: app; Owner: app_migrator
@@ -12276,6 +14356,7 @@ GRANT ALL ON FUNCTION app.person_id() TO fn_core_memberships;
 GRANT ALL ON FUNCTION app.person_id() TO fn_core_person_links;
 GRANT ALL ON FUNCTION app.person_id() TO fn_core_grants;
 GRANT ALL ON FUNCTION app.person_id() TO fn_core_identity;
+GRANT ALL ON FUNCTION app.person_id() TO fn_finance_ledger;
 
 --
 -- Name: FUNCTION refuse_append_only_change(); Type: ACL; Schema: app; Owner: app_migrator
@@ -12339,6 +14420,7 @@ GRANT ALL ON FUNCTION app.service_principal_id() TO app_audit_reader;
 GRANT ALL ON FUNCTION app.service_principal_id() TO app_reporting;
 GRANT ALL ON FUNCTION app.service_principal_id() TO app_consistency;
 GRANT ALL ON FUNCTION app.service_principal_id() TO app_refdata_sync;
+GRANT ALL ON FUNCTION app.service_principal_id() TO fn_finance_ledger;
 
 --
 -- Name: FUNCTION tenant_ids(); Type: ACL; Schema: app; Owner: app_migrator
@@ -12364,6 +14446,7 @@ GRANT ALL ON FUNCTION app.tenant_ids() TO fn_core_memberships;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_core_person_links;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_core_grants;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_core_identity;
+GRANT ALL ON FUNCTION app.tenant_ids() TO fn_finance_ledger;
 
 --
 -- Name: FUNCTION uuidv7(); Type: ACL; Schema: app; Owner: app_migrator
@@ -12390,6 +14473,7 @@ GRANT ALL ON FUNCTION app.uuidv7() TO fn_core_person_links;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_core_grants;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_core_identity;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_core_refdata;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_finance_ledger;
 
 --
 -- Name: FUNCTION add_truncate_guards(); Type: ACL; Schema: audit; Owner: app_migrator
@@ -13156,6 +15240,124 @@ REVOKE ALL ON FUNCTION curriculum.refdata_register_parent() FROM PUBLIC;
 REVOKE ALL ON FUNCTION curriculum.refuse_late_child_row() FROM PUBLIC;
 
 --
+-- Name: FUNCTION check_journal_entry_insert(); Type: ACL; Schema: finance; Owner: fn_finance_ledger
+--
+
+REVOKE ALL ON FUNCTION finance.check_journal_entry_insert() FROM PUBLIC;
+
+--
+-- Name: FUNCTION entry_balanced(); Type: ACL; Schema: finance; Owner: fn_finance_ledger
+--
+
+REVOKE ALL ON FUNCTION finance.entry_balanced() FROM PUBLIC;
+
+--
+-- Name: FUNCTION entry_has_lines(); Type: ACL; Schema: finance; Owner: fn_finance_ledger
+--
+
+REVOKE ALL ON FUNCTION finance.entry_has_lines() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_account_balance_change(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_account_balance_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_accounting_period_change(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_accounting_period_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_document_series_change(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_document_series_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_ledger_account_change(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_ledger_account_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION ledger_actor(OUT actor_type text, OUT actor_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
+--
+
+REVOKE ALL ON FUNCTION finance.ledger_actor(OUT actor_type text, OUT actor_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION lines_same_tx(); Type: ACL; Schema: finance; Owner: fn_finance_ledger
+--
+
+REVOKE ALL ON FUNCTION finance.lines_same_tx() FROM PUBLIC;
+
+--
+-- Name: FUNCTION lock_book_periods(p_tenant_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
+--
+
+REVOKE ALL ON FUNCTION finance.lock_book_periods(p_tenant_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION open_accounting_period(p_tenant_id uuid, p_period_start date, p_period_end date, p_correlation_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
+--
+
+REVOKE ALL ON FUNCTION finance.open_accounting_period(p_tenant_id uuid, p_period_start date, p_period_end date, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.open_accounting_period(p_tenant_id uuid, p_period_start date, p_period_end date, p_correlation_id uuid) TO app_api;
+GRANT ALL ON FUNCTION finance.open_accounting_period(p_tenant_id uuid, p_period_start date, p_period_end date, p_correlation_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION open_ledger_account(p_tenant_id uuid, p_code text, p_name text, p_type text, p_currency text, p_normal_side text, p_holder_type text, p_holder_id uuid, p_enforce_balance boolean, p_correlation_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
+--
+
+REVOKE ALL ON FUNCTION finance.open_ledger_account(p_tenant_id uuid, p_code text, p_name text, p_type text, p_currency text, p_normal_side text, p_holder_type text, p_holder_id uuid, p_enforce_balance boolean, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.open_ledger_account(p_tenant_id uuid, p_code text, p_name text, p_type text, p_currency text, p_normal_side text, p_holder_type text, p_holder_id uuid, p_enforce_balance boolean, p_correlation_id uuid) TO app_api;
+GRANT ALL ON FUNCTION finance.open_ledger_account(p_tenant_id uuid, p_code text, p_name text, p_type text, p_currency text, p_normal_side text, p_holder_type text, p_holder_id uuid, p_enforce_balance boolean, p_correlation_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION post_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_source_module text, p_source_type text, p_source_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
+--
+
+REVOKE ALL ON FUNCTION finance.post_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_source_module text, p_source_type text, p_source_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.post_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_source_module text, p_source_type text, p_source_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid) TO app_api;
+GRANT ALL ON FUNCTION finance.post_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_source_module text, p_source_type text, p_source_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION require_book_in_scope(p_tenant_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
+--
+
+REVOKE ALL ON FUNCTION finance.require_book_in_scope(p_tenant_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION reverse_journal_entry(p_tenant_id uuid, p_entry_id uuid, p_idempotency_key text, p_effective_on date, p_reason_code text, p_correlation_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
+--
+
+REVOKE ALL ON FUNCTION finance.reverse_journal_entry(p_tenant_id uuid, p_entry_id uuid, p_idempotency_key text, p_effective_on date, p_reason_code text, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.reverse_journal_entry(p_tenant_id uuid, p_entry_id uuid, p_idempotency_key text, p_effective_on date, p_reason_code text, p_correlation_id uuid) TO app_api;
+GRANT ALL ON FUNCTION finance.reverse_journal_entry(p_tenant_id uuid, p_entry_id uuid, p_idempotency_key text, p_effective_on date, p_reason_code text, p_correlation_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
+--
+
+REVOKE ALL ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) TO app_api;
+GRANT ALL ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION write_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_reason_code text, p_source_module text, p_source_type text, p_source_id uuid, p_reverses_entry_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
+--
+
+REVOKE ALL ON FUNCTION finance.write_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_reason_code text, p_source_module text, p_source_type text, p_source_id uuid, p_reverses_entry_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION write_ledger_audit(p_tenant_id uuid, p_action text, p_reason_code text, p_target_type text, p_target_id uuid, p_correlation_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
+--
+
+REVOKE ALL ON FUNCTION finance.write_ledger_audit(p_tenant_id uuid, p_action text, p_reason_code text, p_target_type text, p_target_id uuid, p_correlation_id uuid) FROM PUBLIC;
+
+--
 -- Name: TABLE refdata_new_parents; Type: ACL; Schema: franchise; Owner: app_migrator
 --
 
@@ -13260,6 +15462,7 @@ GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.occurred_at; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13274,6 +15477,7 @@ GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.schema_version; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13288,6 +15492,7 @@ GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(schema_version) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.category; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13302,6 +15507,7 @@ GRANT INSERT(category) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(category) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(category) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(category) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(category) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.action; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13316,6 +15522,7 @@ GRANT INSERT(action) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(action) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(action) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(action) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(action) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.outcome; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13330,6 +15537,7 @@ GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(outcome) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.reason_code; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13344,6 +15552,7 @@ GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(reason_code) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.severity; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13358,6 +15567,7 @@ GRANT INSERT(severity) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(severity) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.actor_type; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13372,6 +15582,7 @@ GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(actor_type) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.actor_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13386,6 +15597,7 @@ GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(actor_id) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.actor_session_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13400,6 +15612,7 @@ GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.auth_method; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13414,6 +15627,7 @@ GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(auth_method) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.mfa_level; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13428,6 +15642,7 @@ GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.role_grant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13442,6 +15657,7 @@ GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.on_behalf_of_actor_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13456,6 +15672,7 @@ GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_person_link
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.agent_config_version_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13470,6 +15687,7 @@ GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_person_li
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.agent_run_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13484,6 +15702,7 @@ GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.target_type; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13498,6 +15717,7 @@ GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(target_type) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.target_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13512,6 +15732,7 @@ GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(target_id) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.target_tenant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13526,6 +15747,7 @@ GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.acting_scope_tenant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13540,6 +15762,7 @@ GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_person_lin
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.request_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13554,6 +15777,7 @@ GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(request_id) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.correlation_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13568,6 +15792,7 @@ GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.route; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13582,6 +15807,7 @@ GRANT INSERT(route) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(route) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(route) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(route) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(route) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.context_key_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13596,6 +15822,7 @@ GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.src_ip_enc; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13610,6 +15837,7 @@ GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.user_agent_enc; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13624,6 +15852,7 @@ GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.subject_person_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13638,6 +15867,7 @@ GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.details_dek_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13652,6 +15882,7 @@ GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: COLUMN events.details; Type: ACL; Schema: audit; Owner: app_migrator
@@ -13666,6 +15897,7 @@ GRANT INSERT(details) ON TABLE audit.events TO fn_core_person_links;
 GRANT INSERT(details) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(details) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(details) ON TABLE audit.events TO fn_core_refdata;
+GRANT INSERT(details) ON TABLE audit.events TO fn_finance_ledger;
 
 --
 -- Name: TABLE sealer_state; Type: ACL; Schema: audit; Owner: app_migrator
@@ -14326,6 +16558,468 @@ GRANT SELECT ON TABLE curriculum.requirement_courses TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.requirement_courses TO app_refdata_sync;
 
 --
+-- Name: TABLE account_balance_snapshots; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.account_balance_snapshots TO app_api;
+GRANT SELECT ON TABLE finance.account_balance_snapshots TO app_worker;
+
+--
+-- Name: COLUMN account_balance_snapshots.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.account_balance_snapshots TO fn_finance_ledger;
+
+--
+-- Name: COLUMN account_balance_snapshots.account_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(account_id) ON TABLE finance.account_balance_snapshots TO fn_finance_ledger;
+
+--
+-- Name: COLUMN account_balance_snapshots.period_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(period_id) ON TABLE finance.account_balance_snapshots TO fn_finance_ledger;
+
+--
+-- Name: COLUMN account_balance_snapshots.currency; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(currency) ON TABLE finance.account_balance_snapshots TO fn_finance_ledger;
+
+--
+-- Name: COLUMN account_balance_snapshots.closing_minor; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(closing_minor) ON TABLE finance.account_balance_snapshots TO fn_finance_ledger;
+
+--
+-- Name: TABLE account_balances; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.account_balances TO app_api;
+GRANT SELECT ON TABLE finance.account_balances TO app_worker;
+GRANT SELECT ON TABLE finance.account_balances TO fn_finance_ledger;
+
+--
+-- Name: COLUMN account_balances.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.account_balances TO fn_finance_ledger;
+
+--
+-- Name: COLUMN account_balances.account_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(account_id) ON TABLE finance.account_balances TO fn_finance_ledger;
+
+--
+-- Name: COLUMN account_balances.currency; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(currency) ON TABLE finance.account_balances TO fn_finance_ledger;
+
+--
+-- Name: COLUMN account_balances.posted_minor; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(posted_minor) ON TABLE finance.account_balances TO fn_finance_ledger;
+
+--
+-- Name: COLUMN account_balances.version; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(version) ON TABLE finance.account_balances TO fn_finance_ledger;
+
+--
+-- Name: COLUMN account_balances.updated_at; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE finance.account_balances TO fn_finance_ledger;
+
+--
+-- Name: TABLE accounting_periods; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.accounting_periods TO app_api;
+GRANT SELECT ON TABLE finance.accounting_periods TO app_worker;
+GRANT SELECT ON TABLE finance.accounting_periods TO fn_finance_ledger;
+
+--
+-- Name: COLUMN accounting_periods.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.accounting_periods TO fn_finance_ledger;
+
+--
+-- Name: COLUMN accounting_periods.period_start; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(period_start) ON TABLE finance.accounting_periods TO fn_finance_ledger;
+
+--
+-- Name: COLUMN accounting_periods.period_end; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(period_end) ON TABLE finance.accounting_periods TO fn_finance_ledger;
+
+--
+-- Name: COLUMN accounting_periods.status; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE finance.accounting_periods TO fn_finance_ledger;
+
+--
+-- Name: COLUMN accounting_periods.closed_by; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(closed_by) ON TABLE finance.accounting_periods TO fn_finance_ledger;
+
+--
+-- Name: COLUMN accounting_periods.closed_at; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(closed_at) ON TABLE finance.accounting_periods TO fn_finance_ledger;
+
+--
+-- Name: COLUMN accounting_periods.row_version; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(row_version) ON TABLE finance.accounting_periods TO fn_finance_ledger;
+
+--
+-- Name: COLUMN accounting_periods.updated_at; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE finance.accounting_periods TO fn_finance_ledger;
+
+--
+-- Name: TABLE document_series; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.document_series TO app_api;
+GRANT SELECT ON TABLE finance.document_series TO app_worker;
+
+--
+-- Name: COLUMN document_series.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.document_series TO app_api;
+GRANT INSERT(tenant_id) ON TABLE finance.document_series TO app_worker;
+
+--
+-- Name: COLUMN document_series.series_code; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(series_code) ON TABLE finance.document_series TO app_api;
+GRANT INSERT(series_code) ON TABLE finance.document_series TO app_worker;
+
+--
+-- Name: COLUMN document_series.period_year; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(period_year) ON TABLE finance.document_series TO app_api;
+GRANT INSERT(period_year) ON TABLE finance.document_series TO app_worker;
+
+--
+-- Name: COLUMN document_series.next_value; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(next_value),UPDATE(next_value) ON TABLE finance.document_series TO app_api;
+GRANT INSERT(next_value),UPDATE(next_value) ON TABLE finance.document_series TO app_worker;
+
+--
+-- Name: COLUMN document_series.updated_at; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE finance.document_series TO app_api;
+GRANT UPDATE(updated_at) ON TABLE finance.document_series TO app_worker;
+
+--
+-- Name: TABLE journal_entries; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.journal_entries TO app_api;
+GRANT SELECT ON TABLE finance.journal_entries TO app_worker;
+GRANT SELECT ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.period_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(period_id) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.effective_on; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(effective_on) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.kind; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(kind) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.description; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(description) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.reason_code; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(reason_code) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.source_module; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(source_module) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.source_type; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(source_type) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.source_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(source_id) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.idempotency_key; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(idempotency_key) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.request_hash; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(request_hash) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.reverses_entry_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(reverses_entry_id) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.posted_by_type; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(posted_by_type) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.posted_by; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(posted_by) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: TABLE journal_lines; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.journal_lines TO app_api;
+GRANT SELECT ON TABLE finance.journal_lines TO app_worker;
+GRANT SELECT ON TABLE finance.journal_lines TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_lines.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.journal_lines TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_lines.entry_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(entry_id) ON TABLE finance.journal_lines TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_lines.line_no; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(line_no) ON TABLE finance.journal_lines TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_lines.account_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(account_id) ON TABLE finance.journal_lines TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_lines.currency; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(currency) ON TABLE finance.journal_lines TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_lines.amount_minor; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(amount_minor) ON TABLE finance.journal_lines TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_lines.account_version; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(account_version) ON TABLE finance.journal_lines TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_lines.memo_code; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(memo_code) ON TABLE finance.journal_lines TO fn_finance_ledger;
+
+--
+-- Name: TABLE ledger_accounts; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.ledger_accounts TO app_api;
+GRANT SELECT ON TABLE finance.ledger_accounts TO app_worker;
+GRANT SELECT ON TABLE finance.ledger_accounts TO fn_finance_ledger;
+
+--
+-- Name: COLUMN ledger_accounts.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.ledger_accounts TO fn_finance_ledger;
+
+--
+-- Name: COLUMN ledger_accounts.code; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(code) ON TABLE finance.ledger_accounts TO fn_finance_ledger;
+
+--
+-- Name: COLUMN ledger_accounts.name; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(name) ON TABLE finance.ledger_accounts TO fn_finance_ledger;
+
+--
+-- Name: COLUMN ledger_accounts.type; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(type) ON TABLE finance.ledger_accounts TO fn_finance_ledger;
+
+--
+-- Name: COLUMN ledger_accounts.currency; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(currency) ON TABLE finance.ledger_accounts TO fn_finance_ledger;
+
+--
+-- Name: COLUMN ledger_accounts.holder_type; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(holder_type) ON TABLE finance.ledger_accounts TO fn_finance_ledger;
+
+--
+-- Name: COLUMN ledger_accounts.holder_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(holder_id) ON TABLE finance.ledger_accounts TO fn_finance_ledger;
+
+--
+-- Name: COLUMN ledger_accounts.normal_side; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(normal_side) ON TABLE finance.ledger_accounts TO fn_finance_ledger;
+
+--
+-- Name: COLUMN ledger_accounts.enforce_balance; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(enforce_balance) ON TABLE finance.ledger_accounts TO fn_finance_ledger;
+
+--
+-- Name: TABLE status_history; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.status_history TO app_api;
+GRANT SELECT ON TABLE finance.status_history TO app_worker;
+
+--
+-- Name: COLUMN status_history.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.status_history TO fn_finance_ledger;
+
+--
+-- Name: COLUMN status_history.entity_type; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(entity_type) ON TABLE finance.status_history TO fn_finance_ledger;
+
+--
+-- Name: COLUMN status_history.entity_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(entity_id) ON TABLE finance.status_history TO fn_finance_ledger;
+
+--
+-- Name: COLUMN status_history.from_status; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(from_status) ON TABLE finance.status_history TO fn_finance_ledger;
+
+--
+-- Name: COLUMN status_history.to_status; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(to_status) ON TABLE finance.status_history TO fn_finance_ledger;
+
+--
+-- Name: COLUMN status_history.effective_at; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(effective_at) ON TABLE finance.status_history TO fn_finance_ledger;
+
+--
+-- Name: COLUMN status_history.reason_code; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(reason_code) ON TABLE finance.status_history TO fn_finance_ledger;
+
+--
+-- Name: COLUMN status_history.reason; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(reason) ON TABLE finance.status_history TO fn_finance_ledger;
+
+--
+-- Name: COLUMN status_history.actor_type; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(actor_type) ON TABLE finance.status_history TO fn_finance_ledger;
+
+--
+-- Name: COLUMN status_history.actor_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(actor_id) ON TABLE finance.status_history TO fn_finance_ledger;
+
+--
+-- Name: COLUMN status_history.correlation_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(correlation_id) ON TABLE finance.status_history TO fn_finance_ledger;
+
+--
 -- Name: TABLE tax_codes; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
@@ -14597,6 +17291,7 @@ GRANT SELECT ON TABLE ref.currencies TO app_api;
 GRANT SELECT ON TABLE ref.currencies TO app_api_hq;
 GRANT SELECT ON TABLE ref.currencies TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE ref.currencies TO app_refdata_sync;
+GRANT SELECT ON TABLE ref.currencies TO fn_finance_ledger;
 
 --
 -- Name: TABLE languages; Type: ACL; Schema: ref; Owner: app_migrator
@@ -14624,7 +17319,7 @@ GRANT SELECT,INSERT,UPDATE ON TABLE ref.languages TO app_refdata_sync;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_notifications_retention [admin], fn_notifications_retention [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_notifications_retention [admin], fn_notifications_retention [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
@@ -14637,4 +17332,5 @@ GRANT SELECT,INSERT,UPDATE ON TABLE ref.languages TO app_refdata_sync;
 -- fn_core_person_links NOLOGIN NOINHERIT
 -- fn_core_refdata NOLOGIN NOINHERIT
 -- fn_core_tenancy NOLOGIN NOINHERIT
+-- fn_finance_ledger NOLOGIN NOINHERIT
 -- fn_notifications_retention NOLOGIN NOINHERIT

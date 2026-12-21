@@ -78,6 +78,12 @@ const baseSchema = z.object({
   // rate limit are live (owner decision 2026-12-18; Milestone 1 task 12), so
   // production refuses `true` for now. Local development may turn it on.
   SELF_REGISTRATION_ENABLED: booleanFlag.default(false),
+  // Accounting exports (FINF-06; Milestone 1 task 17, Decisions 17 of the
+  // milestone list): `none` until finance chooses the accounting system
+  // (before Phase 2 settlements), or `csv-fake`, the in-memory CSV stand-in,
+  // which is refused unless NODE_ENV is development or test (Milestone 1
+  // rule "fakes never reach production").
+  ACCOUNTING_EXPORT_PROVIDER: z.enum(['none', 'csv-fake']).default('none'),
   // Allowed signature algorithms: asymmetric only, never HS* or none.
   AUTH_ALGORITHMS: csvList(z.enum(['RS256', 'PS256', 'ES256', 'EdDSA'])).default(['RS256']),
   // Small clock skew allowed on exp, nbf and iat.
@@ -226,6 +232,17 @@ function refineBase(config: z.infer<typeof baseSchema>, ctx: z.RefinementCtx): v
         'must stay false in production until the edge CAPTCHA and registration rate limit are live',
     });
   }
+  if (
+    LOCAL_ACCOUNTING_EXPORT_PROVIDERS.includes(config.ACCOUNTING_EXPORT_PROVIDER) &&
+    config.NODE_ENV !== 'development' &&
+    config.NODE_ENV !== 'test'
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['ACCOUNTING_EXPORT_PROVIDER'],
+      message: 'csv-fake is the accounting export stand-in for development and test only',
+    });
+  }
   for (const origin of config.CORS_ALLOWED_ORIGINS ?? []) {
     const problem = corsOriginProblem(origin, config.NODE_ENV);
     if (problem !== undefined) {
@@ -340,6 +357,9 @@ const workerSchema = baseSchema.extend({
   // EMAIL_PROVIDER=local-sink.
   EMAIL_LOCAL_SINK_URL: z.url({ protocol: /^https?$/ }).default('http://localhost:8025'),
 });
+
+/** Accounting export providers that are stand-ins, never allowed in production (task 17). */
+export const LOCAL_ACCOUNTING_EXPORT_PROVIDERS: readonly string[] = ['csv-fake'];
 
 /** Email providers that are local stand-ins, never allowed in production. */
 export const LOCAL_EMAIL_PROVIDERS: readonly string[] = ['local-sink'];

@@ -51,6 +51,12 @@ describe('OpenAPI document (task 14)', () => {
       // Staff administration (Milestone 1 task 3).
       '/v1/tenants/{tenantId}/invitations',
       '/v1/tenants/{tenantId}/invitations/{invitationId}/revoke',
+      // Ledger reads (Milestone 1 task 17).
+      '/v1/tenants/{tenantId}/ledger/accounts',
+      '/v1/tenants/{tenantId}/ledger/accounts/{accountId}',
+      '/v1/tenants/{tenantId}/ledger/journal-entries',
+      '/v1/tenants/{tenantId}/ledger/journal-entries/{entryId}',
+      '/v1/tenants/{tenantId}/ledger/periods',
       '/v1/tenants/{tenantId}/memberships',
       '/v1/tenants/{tenantId}/memberships/{membershipId}',
       '/v1/tenants/{tenantId}/memberships/{membershipId}/end',

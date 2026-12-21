@@ -111,7 +111,17 @@ export type ContextTransaction = NodePgTransaction<EmptyRelations>;
 export interface TransactionContextOptions {
   /** Injected clock for the global-scope expiry check. */
   readonly now?: () => Date;
+  /**
+   * A tighter statement timeout for this transaction only, in milliseconds
+   * (1 to the role's own limit, D17). Read routes over large tables use it,
+   * so one slow page cannot hold a connection for the role's full limit
+   * (Milestone 1 task 17 review S2).
+   */
+  readonly statementTimeoutMs?: number;
 }
+
+/** The largest per-transaction statement timeout a caller may ask for (the app_api limit, D17). */
+export const MAX_TRANSACTION_STATEMENT_TIMEOUT_MS = 15_000;
 
 export async function withTransactionContext<T>(
   db: ContextDatabase,
@@ -148,9 +158,22 @@ export async function withTransactionContext<T>(
       );
     }
   }
+  const timeout = options.statementTimeoutMs;
+  if (
+    timeout !== undefined &&
+    (!Number.isInteger(timeout) || timeout < 1 || timeout > MAX_TRANSACTION_STATEMENT_TIMEOUT_MS)
+  ) {
+    throw new TransactionContextError('statementTimeoutMs must be 1 to 15000 milliseconds');
+  }
   return db.transaction(async (tx) => {
     // sql.raw is safe here only because every value passed the checks above.
     await tx.execute(sql.raw(statement));
+    if (timeout !== undefined) {
+      // Transaction-local, like the context: it ends with the transaction.
+      await tx.execute(
+        sql`SELECT pg_catalog.set_config('statement_timeout', ${`${timeout}ms`}, true)`,
+      );
+    }
     return work(tx);
   });
 }

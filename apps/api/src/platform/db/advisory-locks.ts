@@ -47,6 +47,13 @@ export const ADVISORY_LOCK_KEYS = {
    * transaction per module schema (D9) and the lock must cover them all.
    */
   refdataSync: 8,
+  /**
+   * finance.lock_book_periods(): a keyed lock class, not a single lock. The
+   * period opens and status changes of one book run one at a time, so an
+   * open never slips a period in front of a concurrent close (Milestone 1
+   * task 17 review B1). Keys 9 to 15 are left for other Milestone 1 tasks.
+   */
+  ledgerBookPeriods: 16,
 } as const;
 
 /**
@@ -63,3 +70,10 @@ export const IDEMPOTENCY_LOCK_CLASS = 7_386_855;
  * a hash only wait for each other, which is harmless.
  */
 export const IDENTITY_JOB_LOCK_CLASS = 7_386_857;
+
+/**
+ * First key of the ledger period lock class (key 16): the IVU namespace
+ * digits followed by 16. The second key is hashtext(tenant id); two books
+ * sharing a hash only wait for each other, which is harmless.
+ */
+export const LEDGER_PERIOD_LOCK_CLASS = 73_868_516;

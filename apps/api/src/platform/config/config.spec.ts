@@ -53,6 +53,7 @@ describe('parseConfig', () => {
       AUTH_SERVICE_CLIENT_IDS: ['ivu-worker'],
       AUTH_REGISTRATION_CLIENT_IDS: ['ivu-applicant'],
       SELF_REGISTRATION_ENABLED: false,
+      ACCOUNTING_EXPORT_PROVIDER: 'none',
       AUTH_ALGORITHMS: ['RS256'],
       AUTH_CLOCK_TOLERANCE_SECONDS: 10,
       AUTH_MAX_TOKEN_AGE_SECONDS: 300,
@@ -274,6 +275,21 @@ describe('sign-in settings (threat model IDN-2, IDN-9)', () => {
     expect(() => parseConfig({ NODE_ENV: 'test', SELF_REGISTRATION_ENABLED: 'yes' })).toThrow(
       ConfigError,
     );
+  });
+
+  it('refuses to start in production with the CSV fake accounting export (task 17, FINF-06)', () => {
+    const error = captureError(() =>
+      parseConfig({ ...productionAuth, ACCOUNTING_EXPORT_PROVIDER: 'csv-fake' }),
+    );
+
+    expect(error.variables).toEqual(['ACCOUNTING_EXPORT_PROVIDER']);
+    expect(parseConfig(productionAuth).ACCOUNTING_EXPORT_PROVIDER).toBe('none');
+    for (const NODE_ENV of ['development', 'test']) {
+      expect(
+        parseConfig({ NODE_ENV, ACCOUNTING_EXPORT_PROVIDER: 'csv-fake' })
+          .ACCOUNTING_EXPORT_PROVIDER,
+      ).toBe('csv-fake');
+    }
   });
 
   it('does not read the identity admin client secret (kept out of the API runtime)', () => {

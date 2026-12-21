@@ -74,6 +74,8 @@ export const PERMISSION_REGISTRY = {
   // scope on the HQ pool (task 8), so creating a tenant is D3 rule 1.
   'core.tenant.create': { self: false, requiresGlobalScope: true },
   'core.tenant.read': role,
+  // The ledger read routes (Milestone 1 task 17): finance roles read a book.
+  'finance.ledger.read': role,
 } as const satisfies Readonly<Record<string, PermissionDefinition>>;
 
 /** A permission code a route may declare. */

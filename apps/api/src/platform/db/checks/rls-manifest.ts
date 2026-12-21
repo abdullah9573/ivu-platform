@@ -11,8 +11,9 @@
 // Task 8 adds the first entries (`ref.*` and the tenant tree), task 9 the
 // `audit` tables, task 10 the core outbox, idempotency keys and status
 // history, task 12 persons, accounts, memberships, grants and the role
-// catalog, Milestone 1 task 7 the notifications tables. Every later table
-// adds its own entry in the same pull request as its migration.
+// catalog, Milestone 1 task 7 the notifications tables, Milestone 1 task 17
+// the ledger core. Every later table adds its own entry in the same pull
+// request as its migration.
 
 export const TABLE_KINDS = ['R', 'G', 'Gr', 'Gx', 'C', 'T', 'S', 'H', 'M', 'Pn'] as const;
 export type TableKind = (typeof TABLE_KINDS)[number];
@@ -95,6 +96,8 @@ const PERSON_LINKS_OWNER = 'fn_core_person_links';
 const GRANTS_OWNER = 'fn_core_grants';
 /** Owner of the account, session and service lookups and offboarding (task 12). */
 const IDENTITY_OWNER = 'fn_core_identity';
+/** Owner of the ledger write functions, the only writer of the ledger (Milestone 1 task 17). */
+const LEDGER_OWNER = 'fn_finance_ledger';
 /** Every function owner of the identity write paths (task 12). */
 const IDENTITY_FUNCTION_OWNERS = [
   MEMBERSHIPS_OWNER,
@@ -147,13 +150,18 @@ export const AUDIT_EVENT_WRITERS: readonly string[] = ['app_api', 'app_api_hq', 
 const auditWriterColumnGrants = Object.fromEntries(
   // fn_core_tenancy writes the tenant-tree events (D3 rule 5, task 9); the
   // identity function owners write their own events (task 12); fn_core_refdata
-  // the reference-data runs (Milestone 1 task 1).
-  [...AUDIT_EVENT_WRITERS, 'fn_core_tenancy', ...IDENTITY_FUNCTION_OWNERS, 'fn_core_refdata'].map(
-    (role) => [
-      role,
-      Object.fromEntries(AUDIT_EVENT_WRITER_COLUMNS.map((column) => [column, ['INSERT'] as const])),
-    ],
-  ),
+  // the reference-data runs (Milestone 1 task 1); fn_finance_ledger the
+  // ledger writes (Milestone 1 task 17).
+  [
+    ...AUDIT_EVENT_WRITERS,
+    'fn_core_tenancy',
+    ...IDENTITY_FUNCTION_OWNERS,
+    'fn_core_refdata',
+    LEDGER_OWNER,
+  ].map((role) => [
+    role,
+    Object.fromEntries(AUDIT_EVENT_WRITER_COLUMNS.map((column) => [column, ['INSERT'] as const])),
+  ]),
 );
 
 /**
@@ -629,6 +637,156 @@ const NOTIFICATIONS_TABLES: readonly ManifestTable[] = [
   },
 ];
 
+/** The app roles that read the ledger in their tenant scope (Milestone 1 task 17). */
+const LEDGER_READERS = { app_api: ['SELECT'], app_worker: ['SELECT'] } as const;
+
+/**
+ * The ledger core (Milestone 1 task 17; database design D6, D13; data
+ * model 2.11). App roles read in their tenant scope; only fn_finance_ledger
+ * writes, through its definer functions, and never the insert-time columns
+ * (id, created_xid, recorded_at, created_at, computed_at). Document series
+ * are the one table app roles write (+1 steps only, a guard trigger).
+ */
+const LEDGER_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'finance.ledger_accounts',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...LEDGER_READERS, [LEDGER_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [LEDGER_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'code',
+        'name',
+        'type',
+        'currency',
+        'holder_type',
+        'holder_id',
+        'normal_side',
+        'enforce_balance',
+      ]),
+    },
+  },
+  {
+    table: 'finance.account_balances',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...LEDGER_READERS, [LEDGER_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [LEDGER_OWNER]: {
+        ...columns('INSERT', ['tenant_id', 'account_id', 'currency']),
+        ...columns('UPDATE', ['posted_minor', 'version', 'updated_at']),
+      },
+    },
+  },
+  {
+    table: 'finance.accounting_periods',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...LEDGER_READERS, [LEDGER_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [LEDGER_OWNER]: {
+        ...columns('INSERT', ['tenant_id', 'period_start', 'period_end']),
+        ...columns('UPDATE', ['status', 'closed_by', 'closed_at', 'row_version', 'updated_at']),
+      },
+    },
+  },
+  {
+    table: 'finance.journal_entries',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...LEDGER_READERS, [LEDGER_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [LEDGER_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'period_id',
+        'effective_on',
+        'kind',
+        'description',
+        'reason_code',
+        'source_module',
+        'source_type',
+        'source_id',
+        'idempotency_key',
+        'request_hash',
+        'reverses_entry_id',
+        'posted_by_type',
+        'posted_by',
+      ]),
+    },
+  },
+  {
+    table: 'finance.journal_lines',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...LEDGER_READERS, [LEDGER_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [LEDGER_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'entry_id',
+        'line_no',
+        'account_id',
+        'currency',
+        'amount_minor',
+        'account_version',
+        'memo_code',
+      ]),
+    },
+  },
+  {
+    table: 'finance.account_balance_snapshots',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...LEDGER_READERS },
+    columnGrants: {
+      [LEDGER_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'account_id',
+        'period_id',
+        'currency',
+        'closing_minor',
+      ]),
+    },
+  },
+  {
+    table: 'finance.document_series',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...LEDGER_READERS },
+    columnGrants: Object.fromEntries(
+      ['app_api', 'app_worker'].map((role) => [
+        role,
+        {
+          ...columns('INSERT', ['tenant_id', 'series_code', 'period_year']),
+          next_value: ['INSERT', 'UPDATE'],
+          updated_at: ['UPDATE'],
+        },
+      ]),
+    ),
+  },
+  {
+    table: 'finance.status_history',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...LEDGER_READERS },
+    columnGrants: {
+      [LEDGER_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'entity_type',
+        'entity_id',
+        'from_status',
+        'to_status',
+        'effective_at',
+        'reason_code',
+        'reason',
+        'actor_type',
+        'actor_id',
+        'correlation_id',
+      ]),
+    },
+  },
+];
+
 export const RLS_MANIFEST: readonly ManifestTable[] = [
   // Global reference data (D2 kind R): app roles read, app_refdata_sync writes.
   {
@@ -640,6 +798,8 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
       app_api_hq: ['SELECT'],
       app_worker: ['SELECT'],
       app_refdata_sync: ['SELECT', 'INSERT', 'UPDATE'],
+      // An account's currency must exist (Milestone 1 task 17).
+      [LEDGER_OWNER]: ['SELECT'],
     },
   },
   {
@@ -801,6 +961,7 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
     grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], app_worker: ['SELECT'] },
   },
   ...NOTIFICATIONS_TABLES,
+  ...LEDGER_TABLES,
 ];
 
 /**
@@ -837,9 +998,20 @@ const ALL_LOGIN_ROLES = [
  * appears (checked separately); the owner is implied.
  */
 export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
-  'app.uuidv7()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS, REFDATA_OWNER],
-  'app.tenant_ids()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
-  'app.person_id()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
+  'app.uuidv7()': [
+    ...ALL_LOGIN_ROLES,
+    TENANCY_OWNER,
+    ...IDENTITY_FUNCTION_OWNERS,
+    REFDATA_OWNER,
+    LEDGER_OWNER,
+  ],
+  'app.tenant_ids()': [
+    ...ALL_LOGIN_ROLES,
+    TENANCY_OWNER,
+    ...IDENTITY_FUNCTION_OWNERS,
+    LEDGER_OWNER,
+  ],
+  'app.person_id()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS, LEDGER_OWNER],
   'app.scope_all()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
   'app.hq_tenant_id()': [
     ...ALL_LOGIN_ROLES,
@@ -848,7 +1020,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     REFDATA_OWNER,
   ],
   // The acting service principal (task 13): every login role, as policies need it.
-  'app.service_principal_id()': [...ALL_LOGIN_ROLES],
+  'app.service_principal_id()': [...ALL_LOGIN_ROLES, LEDGER_OWNER],
   // A trigger function: triggers run it without an EXECUTE check.
   'app.refuse_tenant_key_change()': [],
   'core.tenant_parent_type_allowed(text, text)': [TENANCY_OWNER],
@@ -971,6 +1143,32 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.request_staff_setup_link(uuid, uuid)': ['app_api', 'app_api_hq'],
   // A trigger function: the token cut-off never moves backwards (task 3 review R2-N1).
   'core.keep_token_cutoff()': [],
+  // The ledger core (Milestone 1 task 17). Trigger functions run without an
+  // EXECUTE check; the helpers and the shared writer run only as their
+  // owner, fn_finance_ledger; the API and the worker call the write paths.
+  'finance.guard_ledger_account_change()': [],
+  'finance.guard_account_balance_change()': [],
+  'finance.guard_accounting_period_change()': [],
+  'finance.guard_document_series_change()': [],
+  'finance.check_journal_entry_insert()': [],
+  'finance.lines_same_tx()': [],
+  'finance.entry_balanced()': [],
+  'finance.entry_has_lines()': [],
+  'finance.ledger_actor()': [],
+  'finance.require_book_in_scope(uuid)': [],
+  'finance.write_ledger_audit(uuid, text, text, text, uuid, uuid)': [],
+  'finance.lock_book_periods(uuid)': [],
+  'finance.write_journal_entry(uuid, text, date, text, text, text, text, text, uuid, uuid, uuid[], text[], bigint[], text[], uuid)':
+    [],
+  'finance.open_ledger_account(uuid, text, text, text, text, text, text, uuid, boolean, uuid)': [
+    'app_api',
+    'app_worker',
+  ],
+  'finance.open_accounting_period(uuid, date, date, uuid)': ['app_api', 'app_worker'],
+  'finance.set_accounting_period_status(uuid, uuid, text, text, uuid)': ['app_api', 'app_worker'],
+  'finance.post_journal_entry(uuid, text, date, text, text, text, text, uuid, uuid[], text[], bigint[], text[], uuid)':
+    ['app_api', 'app_worker'],
+  'finance.reverse_journal_entry(uuid, uuid, text, date, text, uuid)': ['app_api', 'app_worker'],
 };
 
 /**
