@@ -23,8 +23,73 @@ export const useCourses = (enabled = true) =>
   useTenantQuery(['courses'], () => api.courses(), { enabled });
 /** Released grades. */
 export const useGrades = () => useTenantQuery(['grades'], () => api.grades());
-/** The student's invoices. */
-export const useInvoices = () => useTenantQuery(['invoices'], () => api.invoices());
+/**
+ * A query about the signed-in student's own record. The viewer goes to the mock server only; the
+ * real API takes the student from the token. The person id is in the key, so one person's answers
+ * are never shown to the next person who signs in on the same browser.
+ */
+function useOwnQuery<T>(
+  key: unknown[],
+  queryFn: (viewer: ReturnType<typeof useViewer>) => Promise<T>,
+  options: {
+    enabled?: boolean;
+    refetchInterval?: (data: T | undefined, reads: number) => number | false;
+  } = {},
+) {
+  const viewer = useViewer();
+  return useQuery({
+    queryKey: ['own', viewer.personId, ...key, viewer.tenantId],
+    queryFn: () => queryFn(viewer),
+    enabled: options.enabled ?? true,
+    retry: false,
+    refetchInterval: options.refetchInterval
+      ? (q) => options.refetchInterval?.(q.state.data, q.state.dataUpdateCount) ?? false
+      : undefined,
+  });
+}
+
+/** The query key prefix of the signed-in student's own data, for invalidation after a change. */
+export const OWN_KEY = 'own';
+
+/** The student's own record: number, email and emergency contact. */
+export const useMyRecord = () => useOwnQuery(['record'], (v) => api.myRecord(v));
+/** The programs the student studies, with the award disclosure. */
+export const useMyPrograms = () => useOwnQuery(['programs'], (v) => api.myPrograms(v));
+/** Sessions, the courses taken and the courses that could be added. */
+export const useMyEnrolment = () => useOwnQuery(['enrolment'], (v) => api.myEnrolment(v));
+/** Active holds on the student's account. */
+export const useMyHolds = () => useOwnQuery(['holds'], (v) => api.myHolds(v));
+/** The student's issued invoices. */
+export const useInvoices = () => useOwnQuery(['invoices'], (v) => api.invoices(v));
+/** The student's payment plan, or null. */
+export const useMyPaymentPlan = () => useOwnQuery(['plan'], (v) => api.myPaymentPlan(v));
+/** The student's payments and refunds. */
+export const useMyPayments = () => useOwnQuery(['payments'], (v) => api.myPayments(v));
+/** One of the student's invoices. */
+export const useInvoice = (id: string) =>
+  useOwnQuery(['invoice', id], (v) => api.invoice(id, v), { enabled: Boolean(id) });
+/** What to show before paying one invoice (HEF-03). */
+export const useCheckoutDisclosure = (invoiceId: string, enabled: boolean) =>
+  useOwnQuery(['disclosure', invoiceId], (v) => api.checkoutDisclosure(invoiceId, v), {
+    enabled: Boolean(invoiceId) && enabled,
+  });
+/** How many times the return page asks before it says the payment is still being confirmed. */
+export const CHECKOUT_MAX_READS = 30;
+
+/** True while a checkout is waiting for the provider's signed webhook. */
+export const checkoutPending = (status: string | undefined): boolean =>
+  status === 'open' || status === 'processing';
+
+/**
+ * A checkout session after the return from the provider. It asks again while the payment is not
+ * posted yet, at most `CHECKOUT_MAX_READS` times, and stops once it is posted, failed or expired.
+ */
+export const useCheckoutSession = (sessionId: string, everyMs = 1000) =>
+  useOwnQuery(['checkout', sessionId], (v) => api.checkoutSession(sessionId, v), {
+    enabled: Boolean(sessionId),
+    refetchInterval: (data, reads) =>
+      checkoutPending(data?.status) && reads < CHECKOUT_MAX_READS ? everyMs : false,
+  });
 /** The public programme list. */
 export const useProgrammes = () =>
   useQuery({ queryKey: ['programmes'], queryFn: () => api.programmes() });
@@ -44,7 +109,8 @@ export const useModerationItem = (id: string) =>
 export const useLessonContent = (id: string) =>
   useTenantQuery(['lesson', id], () => api.lessonContent(id));
 /** The person's notifications. */
-export const useNotifications = () => useTenantQuery(['notifications'], () => api.notifications());
+export const useNotifications = (enabled = true) =>
+  useTenantQuery(['notifications'], () => api.notifications(), { enabled });
 /** The unread number on the top bar. */
 export const useUnreadCount = (enabled: boolean) =>
   useTenantQuery(['notifications'], () => api.notifications(), {

@@ -8,6 +8,7 @@ import type * as fx from '@/mocks/fixtures';
 import type * as pd from '@/mocks/portal-data';
 import type * as sm from '@/mocks/summaries';
 import type * as md from '@/mocks/more-data';
+import type * as st from './contracts/student';
 import type { TenantLabel } from '@/features/auth/identity';
 import type { StepUpRequest } from '@/features/auth/oidc';
 import { isTenantType } from '@/features/auth/identity';
@@ -193,6 +194,19 @@ const route = (name: string): string => {
   return name;
 };
 /**
+ * A read of the caller's own data. The viewer is in the signature for the mock server only: the
+ * real API knows the student from the token, so nothing about the viewer is sent.
+ */
+const ownRead =
+  <T>(path: string): ((viewer: Viewer) => Promise<T>) =>
+  () =>
+    http<T>(path);
+/** The same for one item of the caller's own data, found by id. */
+const ownReadOf =
+  <T>(path: (id: string) => string): ((id: string, viewer: Viewer) => Promise<T>) =>
+  (id) =>
+    http<T>(path(id));
+/**
  * The tenant path segment of a call, taken only from the viewer's session (TEN-01, Decisions 17).
  * With no tenant chosen nothing is sent: the screen shows "not found" instead.
  */
@@ -258,7 +272,58 @@ export const liveApi = {
   courses: () => http<fx.Course[]>('/students/me/courses'),
   /** Released grades only. */
   grades: () => http<fx.Grade[]>('/students/me/grades'),
-  invoices: () => http<fx.Invoice[]>('/students/me/invoices'),
+  // Student self-service (Milestone 1 task 44). Every path is under /students/me: the API takes the
+  // student from the token, and anything outside the caller's own record answers 404 (CMS-SIS-01).
+  // TODO(M1-44): switch to contract when task 28 lands (record, emergency contact, programs).
+  myRecord: ownRead<st.StudentRecord>('/students/me/record'),
+  saveEmergencyContact: (body: st.EmergencyContactInput, _viewer: Viewer, key: string) =>
+    post<st.StudentRecord>('/students/me/emergency-contact', key, body),
+  myPrograms: ownRead<st.ProgramEnrollment[]>('/students/me/program-enrollments'),
+  // TODO(M1-44): switch to contract when task 29 lands (course enrollment and holds).
+  myEnrolment: ownRead<st.EnrolmentView>('/students/me/course-enrollments'),
+  /** Adds a course. The server checks deadlines, prerequisites, seats and holds. */
+  addCourse: (offeringId: string, _viewer: Viewer, key: string) =>
+    post<st.CourseEnrolment>('/students/me/course-enrollments', key, { offeringId }),
+  /** Drops or withdraws. The server decides which one the date allows. */
+  changeCourse: (
+    enrolmentId: string,
+    action: st.CourseEnrolmentAction,
+    _viewer: Viewer,
+    key: string,
+  ) =>
+    post<st.CourseEnrolment>(
+      `/students/me/course-enrollments/${seg(enrolmentId)}/${route(action)}`,
+      key,
+    ),
+  myHolds: ownRead<st.Hold[]>('/students/me/holds'),
+  // TODO(M1-44): switch to contract when task 18 lands (invoices).
+  invoices: ownRead<st.StudentInvoice[]>('/students/me/invoices'),
+  invoice: ownReadOf<st.StudentInvoice>((id) => `/students/me/invoices/${seg(id)}`),
+  /** The current payment plan with its instalments and awards, or null. */
+  myPaymentPlan: ownRead<st.PaymentPlan | null>('/students/me/payment-plan'),
+  // TODO(M1-44): switch to contract when task 31 lands (hosted checkout and payments).
+  /** Payments and refunds, newest first. */
+  myPayments: ownRead<st.PaymentRecord[]>('/students/me/payments'),
+  /** The amount and the award disclosure to show before payment (HEF-03). */
+  checkoutDisclosure: ownReadOf<st.CheckoutDisclosure>(
+    (invoiceId) => `/students/me/invoices/${seg(invoiceId)}/checkout-disclosure`,
+  ),
+  /** Opens a hosted checkout session; card details never reach IVU (CMS-FIN-02). */
+  startCheckout: (
+    invoiceId: string,
+    confirmed: { amountMinor: string; disclosureId: string },
+    _viewer: Viewer,
+    key: string,
+  ) =>
+    post<st.CheckoutStart>(
+      `/students/me/invoices/${seg(invoiceId)}/checkout-sessions`,
+      key,
+      confirmed,
+    ),
+  /** Where a checkout stands after the student comes back. Posted only after the webhook. */
+  checkoutSession: ownReadOf<st.CheckoutSession>(
+    (sessionId) => `/students/me/checkout-sessions/${seg(sessionId)}`,
+  ),
   course: (id: string) => http<fx.CourseDetail | undefined>(`/students/me/courses/${seg(id)}`),
   lessonContent: (id: string) => http<fx.LessonContent>(`/lessons/${seg(id)}`),
   notifications: () => http<fx.AppNotification[]>('/notifications'),

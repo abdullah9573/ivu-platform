@@ -1,4 +1,4 @@
-import { StudentList } from '@/features/student/EnrolmentPage';
+import { StudentList } from '@/features/student/StudentList';
 
 /** Route /app/courses/labs. */
 export default function Page() {

@@ -91,6 +91,17 @@ function Account({ portal, tenant, onDone }: AccountProps) {
 }
 
 /**
+ * Breadcrumb names of portal pages that are not in the side menu, as the screen designs title them
+ * (Design/IVU portal UI design/03-student-portal pages 08 and 09).
+ */
+const PAGE_CRUMBS: Record<string, string> = {
+  '/app/profile': 'Profile and settings',
+  '/app/enrolment': 'Enrolment',
+  '/app/programme': 'Your programme',
+  '/app/holds': 'Holds on your account',
+};
+
+/**
  * One shell for every portal (Design README, Layout). The menu comes from the permissions held in
  * the chosen tenant, never from a role name. Desktop: the side menu. Phones: a bottom bar of five
  * places, four menu items plus More, which opens the rest of the menu and the account.
@@ -118,11 +129,13 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const current = nav.find((n) => n.href !== portal.base && pathname.startsWith(n.href));
   const unread = useUnreadCount(portal.id === 'student');
+  const extra = current ? undefined : PAGE_CRUMBS[pathname];
   const crumbs = [
     { label: nav[0]?.label ?? 'Home', href: nav[0]?.href ?? portal.base },
     ...(current && current.href !== nav[0]?.href
       ? [{ label: current.label, href: courseId ? current.href : undefined }]
       : []),
+    ...(extra ? [{ label: extra }] : []),
     ...(courseId && course.data ? [{ label: `${course.data.code} ${course.data.title}` }] : []),
   ];
   const moreHoldsCurrent = phone.more.some((n) => isCurrent(n, portal, pathname));

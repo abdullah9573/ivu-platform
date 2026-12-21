@@ -91,3 +91,59 @@ export function formatMinor(minor: string, currency: string): string {
 
 /** Rates travel as whole basis points: 1500 is 15%. */
 export const formatPercentBp = (bp: number): string => `${bp / 100}%`;
+
+/**
+ * A calendar day (`2026-12-28`) as the Design writes a deadline in running text: "28 December".
+ * The day is read in UTC, so it is the same day wherever the person is.
+ */
+export function formatDayMonth(day: string): string {
+  return new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'long',
+    timeZone: 'UTC',
+  }).format(new Date(`${day.slice(0, 10)}T00:00:00Z`));
+}
+
+/** A calendar day as a table date, "15 Oct 2026", read in UTC. */
+export function formatTableDate(day: string): string {
+  return new Intl.DateTimeFormat('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(new Date(`${day.slice(0, 10)}T00:00:00Z`));
+}
+
+/** A calendar day as a short phone date, "28 Dec", read in UTC. */
+export function formatShortDay(day: string): string {
+  return new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+  }).format(new Date(`${day.slice(0, 10)}T00:00:00Z`));
+}
+
+/** The plural name of a currency, "Pakistani rupees", for a sentence such as "Amounts in ...". */
+export function currencyName(currency: string): string {
+  try {
+    const parts = new Intl.NumberFormat('en', {
+      style: 'currency',
+      currency,
+      currencyDisplay: 'name',
+    }).formatToParts(2);
+    return parts.find((p) => p.type === 'currency')?.value ?? currency;
+  } catch {
+    return currency;
+  }
+}
+
+/** Today's date as the home page heads it: "Monday 21 December" on a desk, "Mon 21 Dec" on a phone. */
+export function formatToday(now: Date, short = false): string {
+  return new Intl.DateTimeFormat('en-GB', {
+    weekday: short ? 'short' : 'long',
+    day: 'numeric',
+    month: short ? 'short' : 'long',
+  })
+    .format(now)
+    .replace(',', '');
+}

@@ -362,35 +362,4 @@ export const PAGES: Record<string, ResourceSpec> = {
     emptyTitle: 'Nothing in the library yet',
     emptyText: 'Course material appears here.',
   },
-  '/app/enrolment': {
-    resource: 'enrolment/offerings',
-    title: 'Add or drop courses',
-    intro:
-      'Changes are allowed until the add and drop deadline. Dropping after it affects your record and fees.',
-    columns: [
-      { key: 'course', label: 'Course' },
-      { key: 'schedule', label: 'Class time' },
-      { key: 'seats', label: 'Seats left', align: 'right' },
-      { key: 'status', label: 'Status', kind: 'status' },
-    ],
-    actions: [
-      {
-        id: 'add',
-        label: 'Add course',
-        done: 'Course added.',
-        title: 'Add this course',
-        text: 'You join the class and it appears on your timetable. Your fees are updated.',
-        primary: true,
-      },
-      {
-        id: 'drop',
-        label: 'Drop course',
-        done: 'Course dropped.',
-        title: 'Drop this course',
-        text: 'You leave the class. Check the deadline first, because a late drop may still be charged.',
-      },
-    ],
-    emptyTitle: 'No courses to show',
-    emptyText: 'Courses open for enrolment appear here.',
-  },
 };

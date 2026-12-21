@@ -281,31 +281,6 @@ export const resources: Record<string, Row[]> = {
       note: 'Waiting for local advice',
     },
   ],
-  // Student enrolment: courses open for adding or dropping this term
-  offerings: [
-    {
-      id: 'of1',
-      course: 'CS301 Operating Systems',
-      schedule: 'Tue 14:00',
-      seats: 12,
-      status: 'Open',
-    },
-    { id: 'of2', course: 'CS220 Algorithms', schedule: 'Thu 10:00', seats: 0, status: 'Full' },
-    {
-      id: 'of3',
-      course: 'CS201 Data Structures',
-      schedule: 'Fri 10:00',
-      seats: 5,
-      status: 'Enrolled',
-    },
-    {
-      id: 'of4',
-      course: 'MA110 Discrete Mathematics',
-      schedule: 'Wed 09:00',
-      seats: 8,
-      status: 'Enrolled',
-    },
-  ],
   // Franchise: students moving between franchises. Records are never copied, only access moves.
   transfers: [
     {

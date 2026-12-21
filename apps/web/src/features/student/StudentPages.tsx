@@ -11,40 +11,48 @@ import {
   EmptyState,
   NextStepCard,
   ProgressBar,
-  StatTile,
-  StatusChip,
   TextField,
 } from '@/design-system';
 import { AppealDialog } from './AppealDialog';
+import { firstDue } from './FeesPage';
 import { showLaterPhaseData } from '@/features/later-phase/laterPhase';
-import { formatDate, formatDateTime, formatMinor } from '@/lib/format';
+import {
+  formatDate,
+  formatDateTime,
+  formatDay,
+  formatDayMonth,
+  formatMinor,
+  formatShortDay,
+  formatTime,
+  formatToday,
+} from '@/lib/format';
+import { useNavigate } from '@/lib/router';
 import { safeHref } from '@/lib/safeHref';
 import { QueryState } from '@/lib/QueryState';
-import type { Invoice } from '@/mocks/fixtures';
+import type { Hold, StudentInvoice } from '@/lib/contracts/student';
 import {
   useCourses,
   useEvents,
   useGrades,
   useInvoices,
+  useMyHolds,
+  useNotifications,
   useStudentProfile,
   useUpNext,
 } from '@/lib/useApi';
 
-const TONE = { paid: 'success', 'due-soon': 'warning', overdue: 'danger' } as const;
-const LABEL = { paid: 'Paid', 'due-soon': 'Due soon', overdue: 'Overdue' } as const;
-
 /**
  * The Up next block from the student's real invoices, for the pilot, when learning is not built
- * yet: one job first on every home screen (Design principle 1). The first unpaid invoice is the
- * job; with none, the block says so and offers no action.
+ * yet: one job first on every home screen (Design principle 1). It takes the place of the design's
+ * "Today" list, which is later-phase.
  */
-function FeeNextStep({ invoices }: { invoices: Invoice[] }) {
-  const due = invoices.find((i) => i.status !== 'paid');
+function FeeNextStep({ invoices }: { invoices: StudentInvoice[] }) {
+  const due = firstDue(invoices);
   return due ? (
     <NextStepCard
-      title={`Pay ${formatMinor(due.amountMinor, due.currency)} for ${due.description}`}
-      meta={`Due ${formatDate(due.dueAt)}. Payment opens on our payment partner's secure page.`}
-      actionLabel="Go to fees and payments"
+      title={`Pay ${formatMinor(due.balanceMinor, due.currency)} for ${due.description}`}
+      meta={`Due ${formatDayMonth(due.dueOn)}. Payment opens on our payment partner's secure page.`}
+      actionLabel="Pay or see your plan"
       href="/app/fees"
     />
   ) : (
@@ -52,121 +60,275 @@ function FeeNextStep({ invoices }: { invoices: Invoice[] }) {
   );
 }
 
-/** Student home: the next thing to do, then courses and dates. */
+/** Said in a later-phase home section outside mock mode, so the design's layout stays. */
+function ComingHere({ text }: { text: string }) {
+  return <p className="muted locked-note">{text}</p>;
+}
+
+/** The fees block of the home page (03-student-portal page 01, right column; phone 08-01). */
+function HomeFees({ invoices, holds }: { invoices: StudentInvoice[]; holds: Hold[] }) {
+  const due = firstDue(invoices);
+  return (
+    <section className="home-fees" aria-labelledby="home-fees-h">
+      <h2 id="home-fees-h" className="desk-only">
+        Fees
+      </h2>
+      {due ? (
+        <>
+          <p className="desk-only">
+            {due.description}, <strong>{formatMinor(due.balanceMinor, due.currency)}</strong>, is
+            due on {formatDayMonth(due.dueOn)}.
+          </p>
+          <p className="desk-only">
+            <a href="/app/fees">Pay or see your plan</a>
+          </p>
+          <div className="phone-only home-fee-line">
+            <span>
+              <strong>
+                {formatMinor(due.balanceMinor, due.currency)} due {formatShortDay(due.dueOn)}
+              </strong>
+              <span className="muted">{due.description}</span>
+            </span>
+            <a href="/app/fees">Pay</a>
+          </div>
+        </>
+      ) : (
+        <p>Nothing is due right now.</p>
+      )}
+      {holds.length > 0 ? (
+        <p>
+          <a href="/app/holds">
+            {holds.length} {holds.length === 1 ? 'hold' : 'holds'} on your account
+          </a>
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+/**
+ * Student home (03-student-portal page 01; phone 08-01). Learning, the AI tutor, deadlines and
+ * notices are later-phase: in mock mode they show sample data; outside it their sections keep the
+ * design's place but load nothing, so no invented record sits next to the student's real invoices
+ * (decision 9). The fees block is real.
+ */
 export function StudentHome({ laterPhase = showLaterPhaseData() }: { laterPhase?: boolean }) {
-  // Learning, grades and the timetable are later-phase: outside mock mode their widgets neither
-  // load nor show, so no invented record sits next to the student's real invoices (decision 9).
   const me = useStudentProfile();
   const next = useUpNext(laterPhase);
   const courses = useCourses(laterPhase);
-  const invoices = useInvoices();
   const events = useEvents(laterPhase);
+  const notices = useNotifications(laterPhase);
+  const invoices = useInvoices();
+  const holds = useMyHolds();
+  const navigate = useNavigate();
+  const now = new Date();
+  const classes = (events.data ?? []).filter((e) => e.kind === 'Class');
+  const due = (events.data ?? []).filter((e) => e.kind !== 'Class');
   return (
     <>
-      <QueryState q={me}>{(m) => <h1>Good morning, {m.name.split(' ')[0]}</h1>}</QueryState>
-      <div className="split">
-        <div className="app-group" style={{ gap: 'var(--space-8)' }}>
+      <header className="home-head">
+        <div>
+          <p className="muted">
+            <span className="desk-only">{formatToday(now)}</span>
+            <span className="phone-only">{formatToday(now, true)}</span>
+          </p>
+          <QueryState q={me}>
+            {(m) => (
+              <h1>
+                <span className="desk-only">Good morning, </span>
+                <span className="phone-only">Hi </span>
+                {m.name.split(' ')[0]}
+              </h1>
+            )}
+          </QueryState>
+        </div>
+        {laterPhase && events.data ? (
+          <p className="muted desk-only">
+            {due.length} {due.length === 1 ? 'thing' : 'things'} due this week ·{' '}
+            {classes.length > 0 ? 1 : 0} class today
+          </p>
+        ) : null}
+      </header>
+      <div className="home-grid">
+        <div className="home-main">
           {laterPhase ? (
-            <>
-              <QueryState q={next}>
-                {(n) => (
-                  <NextStepCard
-                    title={n.title}
-                    meta={n.meta}
-                    actionLabel={n.actionLabel}
-                    href={safeHref(n.href)}
+            <section className="home-today" aria-labelledby="today-h">
+              <h2 id="today-h">
+                <span className="desk-only">Today</span>
+                <span className="phone-only">Up next</span>
+              </h2>
+              <ul>
+                <QueryState q={next}>
+                  {(n) => (
+                    <li className="today-row today-first">
+                      <time className="today-time" dateTime={classes[0]?.at}>
+                        {classes[0] ? formatTime(classes[0].at) : ''}
+                      </time>
+                      <span>
+                        <strong>{n.title}</strong>
+                        <span className="muted">{n.meta}</span>
+                      </span>
+                      <Button variant="primary" href={safeHref(n.href)} className="today-action">
+                        {n.actionLabel}
+                      </Button>
+                    </li>
+                  )}
+                </QueryState>
+                {classes.slice(1, 3).map((e) => (
+                  <li key={e.id} className="today-row desk-only">
+                    <time className="today-time" dateTime={e.at}>
+                      {formatTime(e.at)}
+                    </time>
+                    <span>
+                      <a href={safeHref(e.href)}>
+                        <strong>{e.title}</strong>
+                      </a>
+                      <span className="muted">{formatDay(e.at)}</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : (
+            <QueryState q={invoices}>{(inv) => <FeeNextStep invoices={inv} />}</QueryState>
+          )}
+
+          <section className="home-ask desk-only" aria-labelledby="ask-h">
+            <h2 id="ask-h">Stuck on something?</h2>
+            {laterPhase ? (
+              <>
+                <form
+                  className="ask-row"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    navigate('/app/tutor');
+                  }}
+                >
+                  <input
+                    className="ivu-input"
+                    aria-label="Your question for the AI tutor"
+                    placeholder="Ask your AI tutor, in your own words"
                   />
-                )}
-              </QueryState>
-              <section className="app-group">
-                <h2>My courses</h2>
-                <QueryState q={courses}>
-                  {(list) =>
-                    list.map((c) => (
-                      <div key={c.id} className="app-group" style={{ gap: 'var(--space-2)' }}>
-                        <a href={`/app/courses/${c.id}`}>
-                          <strong>
-                            {c.code} {c.title}
-                          </strong>
-                        </a>
-                        {/* The professor is an AI, so the name carries the AI badge (principle 7). */}
-                        <span className="muted">
-                          {c.professor} <AIBadge />
+                  <Button type="submit" variant="ai">
+                    Ask
+                  </Button>
+                </form>
+                <p className="muted">
+                  <AIBadge /> Your tutor is an AI. Answers come from your approved course notes,
+                  with the source shown.
+                </p>
+              </>
+            ) : (
+              <ComingHere text="The AI tutor is coming. It will answer from your course notes, with the source shown." />
+            )}
+          </section>
+
+          <section className="home-courses desk-only" aria-labelledby="courses-h">
+            <div className="section-head">
+              <h2 id="courses-h">My courses</h2>
+              <span className="section-links">
+                <a href="/app/enrolment">Enrolment</a>
+                <a href="/app/courses/library">Library</a>
+                <a href="/app/courses">All courses</a>
+              </span>
+            </div>
+            {laterPhase ? (
+              <QueryState q={courses}>
+                {(list) => (
+                  <ul>
+                    {list.map((c) => (
+                      <li key={c.id} className="course-row">
+                        <span>
+                          <span>
+                            <a href={`/app/courses/${encodeURIComponent(c.id)}`}>
+                              <strong>{c.title}</strong>
+                            </a>{' '}
+                            <span className="muted">{c.code}</span>
+                          </span>
+                          <span className="muted">
+                            {c.professor} <AIBadge />
+                          </span>
                         </span>
                         <ProgressBar
                           label="Progress"
                           value={c.progress}
-                          tone={c.progress > 75 ? 'good' : 'default'}
+                          valueText={`${c.progress}% done`}
                         />
-                      </div>
-                    ))
-                  }
-                </QueryState>
-              </section>
-              <section className="app-group">
-                <h2>Ask your AI tutor</h2>
-                <p>Stuck on something? Get an answer from your course material, with sources.</p>
-                <div>
-                  <Button variant="ai" href="/app/tutor">
-                    Ask the tutor
-                  </Button>
-                </div>
-              </section>
-            </>
-          ) : (
-            <QueryState q={invoices}>{(inv) => <FeeNextStep invoices={inv} />}</QueryState>
-          )}
-        </div>
-        <aside className="split-aside" aria-label="This week">
-          <section className="app-group">
-            <h2>This week</h2>
-            {laterPhase ? (
-              <QueryState q={me}>
-                {(m) => (
-                  <StatTile
-                    label="Cumulative GPA"
-                    value={(m.cgpaX100 / 100).toFixed(2)}
-                    note={`${m.cgpaChangeX100 >= 0 ? 'Up' : 'Down'} ${(Math.abs(m.cgpaChangeX100) / 100).toFixed(2)} this term`}
-                    trend={m.cgpaChangeX100 >= 0 ? 'good' : 'warn'}
-                  />
-                )}
-              </QueryState>
-            ) : null}
-            <QueryState q={invoices}>
-              {(inv) => {
-                const due = inv.find((i) => i.status !== 'paid');
-                return due ? (
-                  <StatTile
-                    label="Next payment"
-                    value={formatMinor(due.amountMinor, due.currency)}
-                    note={`Due ${formatDate(due.dueAt)}`}
-                    trend="warn"
-                  />
-                ) : (
-                  <StatTile label="Next payment" value="None due" />
-                );
-              }}
-            </QueryState>
-          </section>
-          {laterPhase ? (
-            <section className="app-group">
-              <h2>Coming up</h2>
-              <QueryState q={events}>
-                {(list) => (
-                  <ul className="schedule">
-                    {list.slice(0, 4).map((e) => (
-                      <li key={e.id}>
-                        <time dateTime={e.at}>{formatDateTime(e.at)}</time>
-                        <span>
-                          <a href={safeHref(e.href)}>{e.title}</a>
-                        </span>
                       </li>
                     ))}
                   </ul>
                 )}
               </QueryState>
-            </section>
+            ) : (
+              <ComingHere text="Your courses and progress show here when learning opens. You can already choose your courses under Enrolment." />
+            )}
+          </section>
+        </div>
+
+        <aside className="home-side" aria-label="This week">
+          <section className="home-due" aria-labelledby="due-h">
+            <div className="section-head">
+              <h2 id="due-h">
+                <span className="desk-only">Due</span>
+                <span className="phone-only">Due soon</span>
+              </h2>
+              {laterPhase ? <a href="/app/timetable">See all</a> : null}
+            </div>
+            {laterPhase ? (
+              <ul>
+                {due.slice(0, 3).map((e) => (
+                  <li key={e.id} className="due-row">
+                    <span className="due-date" aria-hidden="true">
+                      <small>{formatShortDay(e.at).split(' ')[1]}</small>
+                      <strong>{formatShortDay(e.at).split(' ')[0]}</strong>
+                    </span>
+                    <span>
+                      <a href={safeHref(e.href)}>
+                        <strong>{e.title}</strong>
+                      </a>
+                      <span className="muted">{formatDateTime(e.at)}</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <ComingHere text="Deadlines and exams show here when learning opens." />
+            )}
+          </section>
+
+          {laterPhase ? (
+            <a className="phone-only home-tutor-card" href="/app/tutor">
+              <strong>Ask your AI tutor</strong>
+              <span className="muted">Stuck? Ask in your own words</span>
+              <AIBadge />
+            </a>
           ) : null}
+
+          <QueryState q={invoices}>
+            {(inv) => <HomeFees invoices={inv} holds={holds.data ?? []} />}
+          </QueryState>
+
+          <section className="home-notices desk-only" aria-labelledby="notices-h">
+            <h2 id="notices-h">Notices</h2>
+            {laterPhase ? (
+              <QueryState q={notices}>
+                {(list) => (
+                  <ul>
+                    {list.slice(0, 2).map((n) => (
+                      <li key={n.id} className="notice-row">
+                        <a href={safeHref(n.href)}>
+                          <strong>{n.title}</strong>
+                        </a>
+                        <span className="muted">{formatDay(n.at)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </QueryState>
+            ) : (
+              <ComingHere text="Notices from the registry and your centre show here." />
+            )}
+          </section>
         </aside>
       </div>
     </>
@@ -269,59 +431,6 @@ export function GradesPage() {
         )}
       </QueryState>
       <AppealDialog subject={appealing} onClose={() => setAppealing(null)} />
-    </>
-  );
-}
-
-/** Invoices and what is due (CMS-FIN-01). */
-export function FeesPage() {
-  const q = useInvoices();
-  return (
-    <>
-      <h1>Fees and payments</h1>
-      <QueryState q={q}>
-        {(rows) => (
-          <>
-            <DataTable
-              caption="Invoices"
-              rows={rows as unknown as Record<string, unknown>[]}
-              columns={[
-                { key: 'description', label: 'For' },
-                {
-                  key: 'amountMinor',
-                  label: 'Amount',
-                  align: 'right',
-                  render: (r) => formatMinor(String(r.amountMinor), String(r.currency)),
-                },
-                { key: 'dueAt', label: 'Due', render: (r) => formatDate(String(r.dueAt)) },
-                {
-                  key: 'status',
-                  label: 'Status',
-                  render: (r) => (
-                    <StatusChip tone={TONE[r.status as keyof typeof TONE]}>
-                      {LABEL[r.status as keyof typeof LABEL]}
-                    </StatusChip>
-                  ),
-                },
-              ]}
-            />
-            <p className="muted">
-              Payment opens on our payment partner&apos;s secure page. You will get an email
-              receipt.
-            </p>
-            {rows
-              .filter((r) => r.status === 'due-soon')
-              .slice(0, 1)
-              .map((r) => (
-                <div key={r.id}>
-                  <Button variant="primary" size="lg">
-                    Pay {formatMinor(r.amountMinor, r.currency)}
-                  </Button>
-                </div>
-              ))}
-          </>
-        )}
-      </QueryState>
     </>
   );
 }

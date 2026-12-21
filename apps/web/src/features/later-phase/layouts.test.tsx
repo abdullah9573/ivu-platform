@@ -44,11 +44,17 @@ vi.mock('@/lib/api', async (importOriginal) => {
     invoices: [
       {
         id: 'inv-1',
+        invoiceNumber: 'INV-0001',
         description: 'Tuition',
-        amountMinor: '10000',
         currency: 'GBP',
-        dueAt: '2027-01-15T00:00:00Z',
-        status: 'due-soon',
+        issuedOn: '2026-12-01',
+        dueOn: '2027-01-15',
+        lines: [{ description: 'Tuition', amountMinor: '10000', taxMinor: '0' }],
+        totalMinor: '10000',
+        paidMinor: '0',
+        balanceMinor: '10000',
+        state: 'unpaid',
+        payable: true,
       },
     ],
   };
@@ -137,11 +143,15 @@ describe('later-phase pages outside mock mode (owner decision 9)', () => {
 
   it('student home: shows real invoices without later-phase widgets or their calls', async () => {
     show('/app', <StudentHome />);
-    expect(await screen.findByText('Good morning, Sample')).toBeInTheDocument();
-    expect(await screen.findByText('Next payment')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent(
+      /Good morning, .*Sample/,
+    );
+    expect(await screen.findByRole('region', { name: 'Up next' })).toHaveTextContent(/Pay GBP 100/);
     expect(screen.queryByText('Cumulative GPA')).not.toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'My courses' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Coming up' })).not.toBeInTheDocument();
+    // The design's later-phase sections keep their place but hold no records, only a note.
+    const courses = screen.getByRole('heading', { name: 'My courses' }).closest('section');
+    expect(courses).toHaveTextContent(/show here when learning opens/);
+    expect(courses?.querySelectorAll('li')).toHaveLength(0);
     for (const name of ['courses', 'upNext', 'events']) expect(calls).not.toContain(name);
   });
 

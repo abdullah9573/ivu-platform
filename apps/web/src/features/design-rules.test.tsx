@@ -142,15 +142,18 @@ describe('Up next comes first on home screens (Design principle 1)', () => {
   beforeEach(() => resetMockStore());
 
   it('student home in the pilot: the next fee is the one job', async () => {
-    show('student', '/app', '/app', <StudentHome laterPhase={false} />);
+    // The invoices belong to the preview student; anyone else gets 404 (CMS-SIS-01).
+    show('student', '/app', '/app', <StudentHome laterPhase={false} />, 'p-student');
     await expectUpNextFirst();
     expect(screen.getByRole('region', { name: 'Up next' })).toHaveTextContent(/^Up nextPay PKR /);
     expect(screenPrimaryButtons().length).toBeLessThanOrEqual(1);
   });
 
-  it('student home with sample data', async () => {
+  it('student home with sample data: the Today list of the design is the up-next block', async () => {
     show('student', '/app', '/app', <StudentHome laterPhase />);
-    await expectUpNextFirst();
+    // 03-student-portal page 01 names the first block "Today" (on a phone, "Up next").
+    const today = await screen.findByRole('region', { name: /^Today/ });
+    expect([...document.querySelectorAll('section, aside')][0]).toBe(today);
     expect(screenPrimaryButtons().length).toBeLessThanOrEqual(1);
   });
 
@@ -199,9 +202,9 @@ describe('AI is always labelled (Design principle 7)', () => {
     const courses = (await screen.findByRole('heading', { name: 'My courses' })).closest(
       'section',
     ) as HTMLElement;
-    await within(courses).findAllByRole('link');
-    const badges = courses.querySelectorAll('.ivu-chip-ai');
-    expect(badges.length).toBe(within(courses).getAllByRole('link').length);
+    const rows = await within(courses).findAllByRole('listitem');
+    const badges = courses.querySelectorAll('li .ivu-chip-ai');
+    expect(badges.length).toBe(rows.length);
   });
 });
 

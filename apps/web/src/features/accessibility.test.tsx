@@ -9,9 +9,12 @@ import { PAGES } from '@/features/portals/resources';
 import { ResetPasswordPage, VerifyPage } from '@/features/public/PublicPages';
 import { ProfilePage } from '@/features/student/ProfilePage';
 import { violations } from '@/test-utils/axe';
+import { signInAs } from '@/test-utils/session';
 import { TestRouter } from '@/test-utils/test-router';
 
 function renderPage(path: string, pattern: string, element: ReactNode) {
+  // A student page reads the signed-in student's own record.
+  if (path.startsWith('/app/')) signInAs('student', { personId: 'p-student' });
   return render(
     <AuthProvider>
       <ToastProvider>
@@ -35,7 +38,7 @@ describe('accessibility (WCAG 2.2 AA, automated part)', () => {
       'Reset your password',
     ],
     ['certificate check', '/verify', '/verify', <VerifyPage key="c" />, 'Check a certificate'],
-    ['profile', '/app/profile', '/app/profile', <ProfilePage key="f" />, 'Your profile'],
+    ['profile', '/app/profile', '/app/profile', <ProfilePage key="f" />, 'Example Student'],
   ];
   it.each(pages)('%s has no automated violations', async (_n, path, pattern, element, heading) => {
     const { container } = renderPage(path, pattern, element);

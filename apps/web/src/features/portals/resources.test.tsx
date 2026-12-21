@@ -3,7 +3,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { PortalId } from '@/features/auth/permissions';
 import { AuthProvider } from '@/features/auth/AuthContext';
-import { mockApi, resetMockStore } from '@/mocks/server';
+import { resetMockStore } from '@/mocks/server';
 import { TestRouter } from '@/test-utils/test-router';
 import { signInAs } from '@/test-utils/session';
 import { SectionPage } from './PortalPages';
@@ -61,27 +61,8 @@ describe('list screens', () => {
   });
 });
 
-describe('student enrolment and transfers', () => {
+describe('transfers', () => {
   beforeEach(() => resetMockStore());
-
-  it('CMS-SIS-03: lets a student add an open course', async () => {
-    setup('/app/enrolment', 'p-student', 'student');
-    const row = (await screen.findByText('CS301 Operating Systems')).closest('tr') as HTMLElement;
-    await userEvent.click(within(row).getByRole('button', { name: 'Add course' }));
-    const dialog = await screen.findByRole('dialog');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Add course' }));
-    expect(await screen.findByText('Course added.')).toBeInTheDocument();
-  });
-
-  it('CMS-SIS-03: reading your own record does not let you enrol', async () => {
-    const viewer = { personId: 'p-student', displayName: 'Example Student' };
-    const reader = { ...viewer, permissions: ['sis.record.read_own'] };
-    const [row] = await mockApi.rows('enrolment/offerings', reader);
-    expect(row?.allowedActions).toEqual([]);
-    await expect(mockApi.create('me/appeals', {}, reader, 'key-1')).rejects.toMatchObject({
-      status: 403,
-    });
-  });
 
   it('OPS-06: keeps a transfer from being accepted by its requester', async () => {
     setup('/franchise/transfers', 'p-finance', 'franchise');

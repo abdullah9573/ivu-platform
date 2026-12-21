@@ -35,15 +35,6 @@ export interface Grade {
   checkedBy: string;
   aiMarked: boolean;
 }
-/** Preview shape of an invoice; money is a decimal string of minor units. */
-export interface Invoice {
-  id: string;
-  description: string;
-  amountMinor: string;
-  currency: string;
-  dueAt: string;
-  status: 'paid' | 'due-soon' | 'overdue';
-}
 /** Preview shape of the next step. */
 export interface UpNext {
   title: string;
@@ -104,7 +95,7 @@ export const courses: Course[] = [
     id: 'ma110',
     code: 'MA110',
     title: 'Discrete Mathematics',
-    professor: 'AI Prof. Euler',
+    professor: 'AI Prof. Orin',
     progress: 81,
     credits: 3,
   },
@@ -141,34 +132,6 @@ export const grades: Grade[] = [
     releasedAt: '2026-11-28T08:00:00Z',
     checkedBy: 'Dr. Example Second',
     aiMarked: false,
-  },
-];
-
-/** Invented invoices for the preview. */
-export const invoices: Invoice[] = [
-  {
-    id: 'INV-2201',
-    description: 'Tuition, instalment 2 of 4',
-    amountMinor: '8500000',
-    currency: 'PKR',
-    dueAt: '2026-12-22T00:00:00Z',
-    status: 'due-soon',
-  },
-  {
-    id: 'INV-2102',
-    description: 'Tuition, instalment 1 of 4',
-    amountMinor: '8500000',
-    currency: 'PKR',
-    dueAt: '2026-09-22T00:00:00Z',
-    status: 'paid',
-  },
-  {
-    id: 'INV-2050',
-    description: 'Registration fee',
-    amountMinor: '1200000',
-    currency: 'PKR',
-    dueAt: '2026-08-30T00:00:00Z',
-    status: 'paid',
   },
 ];
 

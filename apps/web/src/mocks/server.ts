@@ -11,6 +11,7 @@ import { franchiseMockApi, resetFranchiseStore } from './franchise-server';
 import * as md from './more-data';
 import * as pd from './portal-data';
 import * as sm from './summaries';
+import { resetStudentStore, studentMockApi } from './student-server';
 
 const delay = <T>(v: T, ms = 120) => new Promise<T>((r) => setTimeout(() => r(v), ms));
 const copy = <T>(v: T, ms?: number) => delay(structuredClone(v), ms);
@@ -36,7 +37,6 @@ const STORE: Record<string, string> = {
   'hq/contracts': 'contracts',
   'hq/authorizations': 'authorizations',
   'hq/settlements': 'hq-settlements',
-  'enrolment/offerings': 'offerings',
   'me/appeals': 'my-appeals',
   'me/documents': 'my-documents',
   'me/tickets': 'my-tickets',
@@ -117,10 +117,6 @@ const COMMANDS: Record<string, Record<string, Command>> = {
       notOwn: true,
     },
   },
-  'enrolment/offerings': {
-    add: { from: ['Open'], to: 'Enrolled', needs: 'sis.enrolment.change_own' },
-    drop: { from: ['Enrolled'], to: 'Open', needs: 'sis.enrolment.change_own' },
-  },
 };
 
 /** What the server adds to a new record, so the browser never chooses it. */
@@ -162,6 +158,7 @@ let rows: Record<string, pd.Row[]> = structuredClone(pd.resources);
 export const resetMockStore = () => {
   moderation = structuredClone(fx.modItems);
   rows = structuredClone(pd.resources);
+  resetStudentStore();
   resetFranchiseStore();
 };
 
@@ -236,10 +233,10 @@ export const mockApi: Api = {
   tenantLabel: async (tenantId) => copy(fx.previewTenants[tenantId]),
 
   studentProfile: () => copy(fx.student),
+  ...studentMockApi,
   upNext: () => copy(fx.upNext),
   courses: () => copy(fx.courses),
   grades: () => copy(fx.grades),
-  invoices: () => copy(fx.invoices),
   course: (id) => copy(fx.courseDetail(id)),
   lessonContent: (id) => copy(fx.lessonContentFor(id)),
   notifications: () => copy(fx.notifications),
