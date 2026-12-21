@@ -91,7 +91,7 @@ function Gallery() {
         href="/app/courses"
       />
       <Avatar initials="ES" name="Example Student" />
-      <Avatar initials="A" name="Prof. Ada, AI professor" ai size={52} />
+      <Avatar initials="A" name="Prof. Aria, AI professor" ai size={52} />
       <Whiteboard label="Whiteboard: key, then hash function, then index">
         <WhiteboardNode kind="input">Key: &quot;apple&quot;</WhiteboardNode>
         <WhiteboardNode kind="process" sub='h("apple")'>
