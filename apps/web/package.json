@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",
+    "@ivu/contracts": "workspace:*",
     "@tanstack/react-query": "5.108.7",
     "next": "16.5.2",
     "oidc-client-ts": "3.5.0",

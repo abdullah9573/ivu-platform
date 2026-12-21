@@ -89,15 +89,23 @@ otherwise shows "Your organisation" and places the tenant by its codes alone (se
 
 ## Priority 5: franchise
 
-| Screen             | Endpoint (proposed)                                                          | Fields                                                                                              |
-| ------------------ | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Dashboard          | `GET /v1/franchise/summary`                                                  | `activeLearners, newLeads, royaltyDueMinor, currency, royaltyDueAt, contractStatus, contractRenews` |
-| Leads              | `GET /v1/franchise/leads`, `POST .../{id}/contacted`                         | `name, programme, source, status, updated`                                                          |
-| Learning centres   | `GET /v1/franchise/centres`, `GET /v1/franchise/centre-names`                | `name, city, rooms, capacity, status`                                                               |
-| Staff              | `GET /v1/franchise/staff`, `GET /v1/franchise/grantable-roles`               | `name, role, centre, mfa, status`                                                                   |
-| Fees and royalties | `GET /v1/franchise/settlements`                                              | `period, collectedMinor, royaltyMinor, currency, status`                                            |
-| Transfers          | `GET /v1/franchise/transfers`, `POST .../{id}/accept`                        | `student, from, to, requested, requestedBy, requestedById, status`                                  |
-| Quality and audits | `GET /v1/franchise/audit-findings`, `POST .../{id}/send-fix` (with `reason`) | `finding, centre, raised, due, status`                                                              |
+Every franchise call is on the tenant chosen from the session, in the path (task 41). Shapes not yet
+in `packages/contracts` are in `src/features/franchise/model.ts`.
+
+| Screen             | Endpoint                                                                                                                  | Fields                                                                                                                                                                                                                   |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Dashboard          | `GET /v1/franchises/{tenantId}/dashboard` (task 34)                                                                       | `territory, contractStatus, contractRenewsAt, funnel{newLeads, leads, applications, offers, accepted, enrolled}, activeStudents, currency, invoicedMinor, collectedMinor`                                                |
+| Leads              | `GET` and `POST /v1/tenants/{tenantId}/leads`, `POST .../leads/{id}/{contacted,qualified,lost,check-duplicate}` (task 23) | `id, displayName, programme, campaignSource, assignedTo, status, consent, duplicateCheck, disputeId, updatedAt, allowedActions`; create sends `givenName, familyName, email, programme, campaignSource, consent`         |
+| Applications       | `GET /v1/tenants/{tenantId}/applications`, `GET .../applications/{id}` (tasks 24, 26, 27)                                 | summary: `applicationNumber, applicantName, programme, intake, submittedAt, status, eligibility, documentsVerified, documentsTotal`; detail adds `documents[], eligibilityHistory[], equivalence, offer, allowedActions` |
+| Application action | `POST .../applications/{id}/{verify-document,request-exception,make-offer,withdraw-offer,waitlist}`                       | `documentId, method, result`; `reason`; `kind, conditions[], replyBy`                                                                                                                                                    |
+| Staff              | `GET /v1/tenants/{tenantId}/memberships`, `POST .../invitations`, `POST .../memberships/{id}/end` (task 3 contract)       | contract shapes; no names or emails                                                                                                                                                                                      |
+| Learning centres   | `GET /v1/franchise/centres` (later phase, read-only)                                                                      | `name, city, rooms, capacity, status`                                                                                                                                                                                    |
+| Fees and royalties | `GET /v1/franchise/settlements` (later phase, read-only)                                                                  | `period, collectedMinor, royaltyMinor, currency, status`                                                                                                                                                                 |
+| Transfers          | `GET /v1/franchise/transfers`, `POST .../{id}/accept`                                                                     | `student, from, to, requested, requestedBy, requestedById, status`                                                                                                                                                       |
+| Quality and audits | `GET /v1/franchise/audit-findings` (later phase, read-only; `send-fix` locked)                                            | `finding, centre, raised, due, status`                                                                                                                                                                                   |
+
+**Gap in the task 3 contract:** there is no `GET /v1/tenants/{tenantId}/invitations`, so the staff
+page cannot list pending invitations or offer to revoke one.
 
 A transfer needs the receiving franchise to accept and then headquarters to approve. The sending
 franchise may comment within a time limit, after which the request goes to headquarters. The student
@@ -125,7 +133,6 @@ sending franchise's comment.
 | Library                      | `GET /v1/library`                                         | `id, title, type, access`                        |
 | Search                       | `GET /v1/search?q=` (limited to what the caller may open) | `label, href, kind`                              |
 | News, policies (public)      | `GET /v1/news`, `GET /v1/policies`                        | `id, title, publishedAt, body`                   |
-| Franchise staff invite       | `POST /v1/franchise/staff`                                | sends `name, email, role, centre`                |
 | Safeguarding                 | `GET` and `POST /v1/franchise/safeguarding`               | `id, subject, centre, opened, status`            |
 | Brand assets                 | `GET /v1/franchise/brand-assets`                          | `id, name, kind, updated, status`, download link |
 | Franchise application detail | `GET /v1/franchise-applications/{id}`                     | `heading, facts[], checks or terms[]`            |
@@ -167,7 +174,7 @@ both lists with the catalog. Deny by default: any other code opens nothing.
 | Area         | Codes                                                                                                                                                                     |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Staff        | `assessment.appeal.decide`                                                                                                                                                |
-| Franchise    | `finance.settlement.read`, `sis.transfer.accept`, `franchise.audit.respond`                                                                                               |
+| Franchise    | `finance.settlement.read`, `sis.transfer.accept`, `franchise.audit.respond`, `support.case.read`                                                                          |
 | Student      | `sis.enrolment.change_own`, `assessment.appeal.submit_own`, `classroom.discussion.post_own`                                                                               |
 | Headquarters | `franchise.network.read`, `franchise.territory.read`, `franchise.contract.read`, `finance.settlement.approve`, `curriculum.authorization.manage`, `franchise.audit.close` |
 

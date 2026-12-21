@@ -106,6 +106,7 @@ export const PENDING_CODES = {
   'franchise.territory.read': 'M1-64',
   'franchise.contract.read': 'M1-64',
   'curriculum.authorization.manage': 'M1-64',
+  'support.case.read': 'M1-64',
 } as const;
 
 /**
@@ -139,7 +140,12 @@ export const FRANCHISE_LEVEL_CODES = {
     'services.ticket.create',
     'services.ticket.manage',
   ],
-  pending: ['finance.settlement.read', 'sis.transfer.accept', 'franchise.audit.respond'],
+  pending: [
+    'finance.settlement.read',
+    'sis.transfer.accept',
+    'franchise.audit.respond',
+    'support.case.read',
+  ],
 } as const;
 
 const FRANCHISE_LEVEL: ReadonlySet<string> = new Set<string>([
@@ -195,6 +201,13 @@ export const PERMISSIONS = {
     'finance.settlement.read',
     'sis.transfer.accept',
     'franchise.audit.respond',
+    // Role catalog: the counsellor reviews applications, verifies documents and issues offers to
+    // rule-eligible applicants (Milestone 1 Q-16).
+    'admissions.application.review',
+    // Menu of the centre portal screen designs (07): exam sessions use the catalog code of the
+    // `invigilator` role; support cases use a read code proposed for task 64.
+    'assessment.session.open',
+    'support.case.read',
   ],
   hq: [
     'franchise.network.read',

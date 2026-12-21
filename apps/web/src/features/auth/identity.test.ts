@@ -41,7 +41,7 @@ describe('menus from GET /v1/me (task 37)', () => {
     });
     expect(navFor('franchise', me.memberships[0]?.permissions ?? []).map((n) => n.label)).toEqual([
       'Dashboard',
-      'Leads',
+      'Leads and students',
     ]);
   });
 

@@ -77,7 +77,7 @@ describe('calls to the API (live mode)', () => {
     const student = { personId: 'p-student', displayName: 'Example Student', permissions: [] };
     await api.rows('me/tickets', student);
     await api.rows('franchise/leads', { ...student, tenantId: 't-franchise' });
-    await api.franchiseSummary('t-franchise');
+    await api.franchiseDashboard({ ...student, tenantId: 't-franchise' });
     await api.options('me/course-codes', '');
     const urls = fetchMock.mock.calls.map(([url]) => String(url));
     expect(urls[0]).toMatch(/\/v1\/me\/tickets$/);

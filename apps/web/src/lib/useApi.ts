@@ -1,6 +1,6 @@
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useViewer } from '@/features/auth/useViewer';
-import { api } from './api';
+import { api, type Viewer } from './api';
 
 /** A query whose cache belongs to one tenant, so a switch never shows another tenant's data. */
 function useTenantQuery<T, S = T>(
@@ -75,9 +75,6 @@ export const useOptions = (source: string | undefined) =>
 /** Numbers for the staff home. */
 export const useStaffSummary = (enabled = true) =>
   useTenantQuery(['staff-summary'], (tenantId) => api.staffSummary(tenantId), { enabled });
-/** Numbers for the franchise dashboard. */
-export const useFranchiseSummary = () =>
-  useTenantQuery(['franchise-summary'], (tenantId) => api.franchiseSummary(tenantId));
 /** Numbers for the headquarters overview. */
 export const useHqSummary = () =>
   useTenantQuery(['hq-summary'], (tenantId) => api.hqSummary(tenantId));
@@ -95,3 +92,50 @@ export const useDetail = (kind: 'application' | 'contract', id: string) =>
 /** The territory tree. */
 export const useTerritories = () =>
   useTenantQuery(['territories'], (tenantId) => api.territories(tenantId));
+
+/**
+ * A franchise query on the session's tenant. The viewer, and with it the tenant, comes only from
+ * the session (TEN-01); the tenant id is in the key, so a switch never shows another tenant's rows.
+ */
+function useFranchiseQuery<T>(
+  key: unknown[],
+  queryFn: (viewer: Viewer) => Promise<T>,
+  options: { enabled?: boolean; retry?: boolean } = {},
+) {
+  const viewer = useViewer();
+  return useQuery({
+    queryKey: ['franchise', viewer.tenantId, ...key],
+    queryFn: () => queryFn(viewer),
+    ...options,
+  });
+}
+
+/** The franchise dashboard (OPS-01). */
+export const useFranchiseDashboard = () =>
+  useFranchiseQuery(['dashboard'], (v) => api.franchiseDashboard(v));
+/** Sample content of the later-phase parts of the centre portal, loaded only in mock mode. */
+export const useFranchiseLaterPhase = (enabled: boolean) =>
+  useFranchiseQuery(['later-phase'], (v) => api.franchiseSampleData(v), { enabled });
+/** What the add-lead form offers: catalog entries and the consent notice. */
+export const useLeadForm = () => useFranchiseQuery(['lead-form'], (v) => api.leadForm(v));
+/** The franchise's leads. */
+export const useLeads = () => useFranchiseQuery(['leads'], (v) => api.leads(v));
+/** Applications the franchise handles. */
+export const useFranchiseApplications = () =>
+  useFranchiseQuery(['applications'], (v) => api.franchiseApplications(v));
+/** One application. A 404 is final, so it is not retried. */
+export const useFranchiseApplication = (id: string) =>
+  useFranchiseQuery(['applications', id], (v) => api.franchiseApplication(v, id), {
+    enabled: Boolean(id),
+    retry: false,
+  });
+/** Staff memberships of the franchise, one keyset page after another. */
+export function useStaffMemberships() {
+  const viewer = useViewer();
+  return useInfiniteQuery({
+    queryKey: ['franchise', viewer.tenantId, 'memberships'],
+    queryFn: ({ pageParam }) => api.staffMemberships(viewer, pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+  });
+}

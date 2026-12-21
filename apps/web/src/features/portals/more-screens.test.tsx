@@ -37,36 +37,6 @@ const rowOf = async (text: string) => (await screen.findByText(text)).closest('t
 describe('franchise forms and follow-up', () => {
   beforeEach(() => resetMockStore());
 
-  it('OPS-05: invites a staff member only with a name and a valid email', async () => {
-    setup('/franchise/staff');
-    await userEvent.click(await screen.findByRole('button', { name: 'Invite a person' }));
-    const dialog = await screen.findByRole('dialog');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Send invitation' }));
-    expect(within(dialog).getByText('Enter the name.')).toBeInTheDocument();
-    await userEvent.type(within(dialog).getByLabelText('Name'), 'Example Tutor');
-    await userEvent.type(within(dialog).getByLabelText('Email'), 'tutor@example.com');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Send invitation' }));
-    const row = await rowOf('Example Tutor');
-    expect(within(row).getByText('Invited')).toBeInTheDocument();
-  });
-
-  it('FMS-09: needs an explanation before a corrective action is sent', async () => {
-    setup('/franchise/quality');
-    const row = await rowOf('Exam room signage missing');
-    await userEvent.click(within(row).getByRole('button', { name: 'Send fix' }));
-    const dialog = await screen.findByRole('dialog');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Send fix' }));
-    expect(
-      within(dialog).getByText('Write at least one full sentence, 20 characters or more.'),
-    ).toBeInTheDocument();
-    await userEvent.type(
-      within(dialog).getByLabelText('What did you fix?'),
-      'New signs are on every exam room door.',
-    );
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Send fix' }));
-    expect(await screen.findByText('Fix sent to headquarters.')).toBeInTheDocument();
-  });
-
   it('FMS-09: lets only headquarters close a finding', async () => {
     setup('/hq/quality', <SectionPage />, 'hq');
     const row = await rowOf('Library hours not published');

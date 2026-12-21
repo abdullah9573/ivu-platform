@@ -7,17 +7,6 @@ export interface StaffSummary {
   openTickets: number;
   averageReplyHours: number;
 }
-/** Numbers of the franchise dashboard. */
-export interface FranchiseSummary {
-  activeLearners: number;
-  learnersChange: number;
-  newLeads: number;
-  royaltyDueMinor: string;
-  currency: string;
-  royaltyDueAt: string;
-  contractStatus: string;
-  contractRenewsAt: string;
-}
 /** Numbers of the headquarters overview. */
 export interface HqSummary {
   applicationsReady: number;
@@ -43,18 +32,6 @@ export const staffSummary: StaffSummary = {
   appealsDueTomorrow: 1,
   openTickets: 9,
   averageReplyHours: 2,
-};
-
-/** Invented franchise numbers. */
-export const franchiseSummary: FranchiseSummary = {
-  activeLearners: 184,
-  learnersChange: 12,
-  newLeads: 3,
-  royaltyDueMinor: '4120000',
-  currency: 'AED',
-  royaltyDueAt: '2027-01-05T00:00:00Z',
-  contractStatus: 'Active',
-  contractRenewsAt: '2027-08-31T00:00:00Z',
 };
 
 /** Invented headquarters numbers. */

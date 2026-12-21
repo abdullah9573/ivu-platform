@@ -24,12 +24,29 @@ export interface NavEntry {
    */
   phone?: true;
 }
+/** A page with no menu item of its own, still behind its own permission. */
+export interface PageRule {
+  href: string;
+  /** Needed to open the page and the pages below it. */
+  needs: Permission;
+}
 /** One signed-in area and its menu. */
 export interface Portal {
   id: PortalId;
   label: string;
   base: string;
   nav: NavEntry[];
+  /**
+   * Pages reached from another page rather than the menu, so the menu keeps seven items
+   * (principle 4). `canOpen` checks them like menu items: none of them is open by default.
+   */
+  pages?: PageRule[];
+  /**
+   * Deny by default: a path that matches no menu item and no page rule opens only when it is one
+   * of these, the portal's own search, help and notifications (ASVS V4.1.3). Portals without the
+   * list keep the earlier rule (portal access is enough). TODO(M1-37): deny by default everywhere.
+   */
+  openPaths?: string[];
 }
 
 // Seven menu items at most per portal (design system principle 4); four per portal carry `phone`.
@@ -111,8 +128,11 @@ export const PORTALS: Record<PortalId, Portal> = {
   },
   franchise: {
     id: 'franchise',
-    label: 'Franchise portal',
+    // The screen designs call it the centre portal (Design/IVU portal UI design, 07).
+    label: 'Centre portal',
     base: '/franchise',
+    // The menu of the screen designs, in their order (07, pages 01, 04, 06, 10, 11). Each item
+    // keeps its own code; a page whose feature is not built shows as later-phase.
     nav: [
       {
         label: 'Dashboard',
@@ -122,40 +142,59 @@ export const PORTALS: Record<PortalId, Portal> = {
         phone: true,
       },
       {
-        label: 'Leads',
+        label: 'Leads and students',
         icon: 'inbox',
         href: '/franchise/leads',
         needs: 'admissions.lead.manage',
         phone: true,
       },
       {
-        label: 'Learning centres',
+        // Later-phase (Phase 4, OPS-04), but the catalog role `centre_manager` holds only centre
+        // codes, so this is its way into the portal.
+        label: 'Centre and rooms',
         icon: 'book',
         href: '/franchise/centres',
         needs: 'franchise.room.manage',
         phone: true,
       },
-      { label: 'Staff', icon: 'task', href: '/franchise/staff', needs: 'core.membership.manage' },
       {
-        label: 'Fees and royalties',
-        icon: 'card',
-        href: '/franchise/settlements',
-        needs: 'finance.settlement.read',
+        label: 'Staff',
+        icon: 'check',
+        href: '/franchise/staff',
+        needs: 'core.membership.manage',
         phone: true,
       },
       {
-        label: 'Student transfers',
-        icon: 'inbox',
-        href: '/franchise/transfers',
-        needs: 'sis.transfer.accept',
+        // Later-phase (OPS-09). A read code proposed for task 64.
+        label: 'Support cases',
+        icon: 'help',
+        href: '/franchise/support',
+        needs: 'support.case.read',
       },
       {
-        label: 'Quality and audits',
+        // Later-phase (HEF-08). The catalog role `invigilator` holds this code (OPS-08:
+        // centres facilitate exams but never change results).
+        label: 'Exam sessions',
+        icon: 'task',
+        href: '/franchise/exams',
+        needs: 'assessment.session.open',
+      },
+      {
+        label: 'Compliance',
         icon: 'chart',
         href: '/franchise/quality',
         needs: 'franchise.audit.respond',
       },
     ],
+    // Pages reached from another page, each behind its own code: applications from the
+    // Leads and students tabs (Q-16), settlements from the dashboard statement, transfers from
+    // the Students tab.
+    pages: [
+      { href: '/franchise/applications', needs: 'admissions.application.review' },
+      { href: '/franchise/settlements', needs: 'finance.settlement.read' },
+      { href: '/franchise/transfers', needs: 'sis.transfer.accept' },
+    ],
+    openPaths: ['/franchise/search', '/franchise/help', '/franchise/notifications'],
   },
   hq: {
     id: 'hq',
@@ -225,11 +264,11 @@ const TENANTS: Record<PortalId, TenantType[] | null> = {
 };
 
 /** The codes of which any one opens a menu item. */
-export const needsOf = (entry: NavEntry): readonly Permission[] =>
+export const needsOf = (entry: Pick<NavEntry, 'needs'>): readonly Permission[] =>
   typeof entry.needs === 'string' ? [entry.needs] : entry.needs;
 
 /** True when the granted codes open the menu item. Deny by default: no match, no access. */
-const opens = (entry: NavEntry, granted: Granted): boolean =>
+const opens = (entry: Pick<NavEntry, 'needs'>, granted: Granted): boolean =>
   needsOf(entry).some((code) => granted.includes(code));
 
 /** The menu items these permissions open. */
@@ -308,14 +347,19 @@ export const homeFor = (me: Me): string => {
   return canApply(me) ? '/application-status' : '/';
 };
 
-/** The most specific menu item decides. Pages with no item of their own only need portal access. */
+/**
+ * The most specific menu item or page rule decides. A page with neither needs only portal access,
+ * except in a portal with `openPaths`, where it is closed unless listed.
+ */
 export const canOpen = (path: string, portal: PortalId, granted: Granted): boolean => {
   if (navFor(portal, granted).length === 0) return false;
   // A portal home only matches itself; every other item also covers the pages below it.
-  const match = PORTALS[portal].nav
+  const match = [...PORTALS[portal].nav, ...(PORTALS[portal].pages ?? [])]
     .filter((n) => (n.href === PORTALS[portal].base ? path === n.href : under(path, n.href)))
     .sort((a, b) => b.href.length - a.href.length)[0];
-  return match ? opens(match, granted) : true;
+  if (match) return opens(match, granted);
+  const open = PORTALS[portal].openPaths;
+  return open ? open.includes(path) : true;
 };
 
 /** Only pages this person may open are allowed after sign-in, never another site. */

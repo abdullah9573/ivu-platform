@@ -18,7 +18,8 @@ import { TimetablePage } from '@/features/student/TimetablePage';
 import { ExamPage } from '@/features/classroom/ExamPage';
 import { ReleasePage } from '@/features/staff/ReleasePage';
 import { ModerationQueuePage } from '@/features/staff/ModerationQueuePage';
-import { FranchiseHome, HqHome, StaffHome } from '@/features/portals/PortalPages';
+import { FranchiseDashboardPage } from '@/features/franchise/DashboardPage';
+import { HqHome, StaffHome } from '@/features/portals/PortalPages';
 
 function show(
   portal: PortalId,
@@ -154,12 +155,13 @@ describe('Up next comes first on home screens (Design principle 1)', () => {
   });
 
   it('staff, franchise and headquarters homes', async () => {
-    for (const [portal, ui] of [
-      ['staff', <StaffHome key="s" laterPhase />],
-      ['franchise', <FranchiseHome key="f" laterPhase={false} />],
-      ['hq', <HqHome key="h" laterPhase={false} />],
+    // Each home on its own path: the franchise dashboard reads the tenant of the portal it is in.
+    for (const [portal, path, ui] of [
+      ['staff', '/staff', <StaffHome key="s" laterPhase />],
+      ['franchise', '/franchise', <FranchiseDashboardPage key="f" laterPhase={false} />],
+      ['hq', '/hq', <HqHome key="h" laterPhase={false} />],
     ] as const) {
-      const { unmount } = show(portal, '/home', '/home', ui);
+      const { unmount } = show(portal, path, path, ui);
       await expectUpNextFirst();
       expect(screenPrimaryButtons().length).toBeLessThanOrEqual(1);
       unmount();

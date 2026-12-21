@@ -133,7 +133,8 @@ describe('auth and permission routes', () => {
     const me = signInAs('franchise', {
       memberships: [
         membership('franchise', ['admissions.lead.manage'], 't-a'),
-        membership('franchise', ['finance.settlement.read'], 't-b'),
+        // A code with a menu item of its own in the centre portal (07 design menu).
+        membership('franchise', ['franchise.audit.respond'], 't-b'),
       ],
     });
     expect(can(me, 'admissions.lead.manage', 't-a')).toBe(true);

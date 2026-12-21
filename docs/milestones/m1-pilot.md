@@ -146,6 +146,12 @@ All main tools come from the approved architecture (section 5). The cloud accoun
 | 53 (closure drill) | Staging (10–12) for the final run | The drill runs on the local stack first |
 | 60 (backups, restore, egress) | Everything (9, 10, 12) | Nothing: cloud only |
 
+### Follow-ups to merged tasks
+
+| Follow-up to | What | Why |
+|---|---|---|
+| 3 (staff administration) | `GET /v1/tenants/{tenantId}/memberships` (and the single-membership read) returns each person's display name, decrypted on the server and visible only to callers who hold `core.membership.manage` on the same tenant; no email, and nothing for any other caller (another tenant answers 404; the single-membership read follows the same rule; the decrypted name never reaches logs or audit records, SEC-08). The web staff list reads it at `TODO(M1-3)` in `apps/web/src/features/franchise/StaffPage.tsx`. | Owner decision 2026-12-21 (recommended solution): the staff screen shows names, as screen design 07 page 11 does (OPS-05). |
+
 ## Rules set in this milestone
 
 - **Tenant in the path.** A tenant-scoped route takes the chosen tenant as `/v1/tenants/{tenantId}/...`, checked against server-side membership, never from a header or body (TEN-01). Routes this list already names keep their shape; for a route without a tenant path segment the acting tenant comes from verified membership or the student link, and a tenant ID in the body is checked against membership or an HQ grant, a mismatch answering 404 (Decisions 17, lead decision flagged).

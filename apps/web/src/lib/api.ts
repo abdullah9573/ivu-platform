@@ -1,3 +1,9 @@
+import type {
+  CreateInvitationRequest,
+  CreatedInvitation,
+  Membership as StaffMembership,
+} from '@ivu/contracts';
+import type * as fr from '@/features/franchise/model';
 import type * as fx from '@/mocks/fixtures';
 import type * as pd from '@/mocks/portal-data';
 import type * as sm from '@/mocks/summaries';
@@ -16,7 +22,11 @@ export interface Viewer {
   personId: string;
   displayName: string;
   permissions: string[];
-  /** The chosen tenant. Live calls put it in the path (`tenantPath`); the preview server reads it. */
+  /**
+   * The tenant chosen from the person's own memberships in the session, never from the address,
+   * a form or a query (TEN-01). Live calls put it in the path (`tenantPath`, or `tenantOf` for the
+   * franchise calls), and the API checks it against the membership; the preview server reads it.
+   */
   tenantId?: string;
 }
 
@@ -182,6 +192,14 @@ const route = (name: string): string => {
     throw new ApiError(400, 'We could not send this request. Go back and try again.');
   return name;
 };
+/**
+ * The tenant path segment of a call, taken only from the viewer's session (TEN-01, Decisions 17).
+ * With no tenant chosen nothing is sent: the screen shows "not found" instead.
+ */
+const tenantOf = (viewer: Viewer): string => {
+  if (!viewer.tenantId) throw new ApiError(404, 'We could not find this.');
+  return seg(viewer.tenantId);
+};
 const NOT_CONNECTED = 'Sign-in is not connected yet. Try again later.';
 
 /** The preview form has nothing to sign in to outside mock mode: the real sign-in is Keycloak. */
@@ -335,9 +353,6 @@ export const liveApi = {
     ),
 
   staffSummary: (tenantId: string) => http<sm.StaffSummary>(tenantPath(tenantId, '/staff/summary')),
-  /** Task 34 names this route (`GET /v1/franchises/{id}/dashboard`); it keeps its shape. */
-  franchiseSummary: (tenantId: string) =>
-    http<sm.FranchiseSummary>(`/franchises/${seg(tenantId)}/dashboard`),
   hqSummary: (tenantId: string) => http<sm.HqSummary>(tenantPath(tenantId, '/hq/summary')),
   liveClass: (courseId: string) => http<fx.LiveClass>(`/live-classes/${seg(courseId)}`),
   askInClass: (classId: string, text: string, key: string) =>
@@ -355,6 +370,66 @@ export const liveApi = {
         : tenantPath(tenantId, `/contracts/${seg(id)}`),
     ),
   territories: (tenantId: string) => http<pd.TerritoryNode[]>(tenantPath(tenantId, '/territories')),
+
+  // Franchise portal (Milestone 1 task 41). Every call is on the session's tenant. Shapes that are
+  // not in packages/contracts yet are proposals in features/franchise/model.ts.
+  /** OPS-01 dashboard of the caller's franchise (task 34, SRS section 27 route). */
+  franchiseDashboard: (viewer: Viewer) =>
+    http<fr.FranchiseDashboard>(`/franchises/${tenantOf(viewer)}/dashboard`),
+  /** Royalties, support, quality, rooms and training are later-phase: nothing to call outside mock mode. */
+  franchiseSampleData: async (viewer: Viewer): Promise<fr.FranchiseSampleData> => {
+    // No endpoint exists yet; the tenant check still runs so the call has the same shape.
+    tenantOf(viewer);
+    throw new ApiError(404, 'This feature is coming.');
+  },
+  /** Leads of the caller's franchise (task 23). */
+  leads: (viewer: Viewer) => http<fr.Lead[]>(`/tenants/${tenantOf(viewer)}/leads`),
+  /** What the add-lead form offers: the franchise's catalog entries and the consent notice. */
+  leadForm: (viewer: Viewer) => http<fr.LeadForm>(`/tenants/${tenantOf(viewer)}/leads/form`),
+  /** Adds a lead with the person's consent. The server sets status, counsellor and times. */
+  createLead: (viewer: Viewer, body: fr.NewLead, key: string) =>
+    post<fr.Lead>(`/tenants/${tenantOf(viewer)}/leads`, key, body),
+  /** One named command on a lead, such as the duplicate check. The server decides the result. */
+  leadCommand: (viewer: Viewer, id: string, command: fr.LeadCommand, key: string) =>
+    post<fr.Lead>(`/tenants/${tenantOf(viewer)}/leads/${seg(id)}/${route(command)}`, key),
+  /** Applications this franchise handles (tasks 24, 26, 27). */
+  franchiseApplications: (viewer: Viewer) =>
+    http<fr.ApplicationSummary[]>(`/tenants/${tenantOf(viewer)}/applications`),
+  /** One application. Another tenant's application answers 404. */
+  franchiseApplication: (viewer: Viewer, id: string) =>
+    http<fr.ApplicationDetail>(`/tenants/${tenantOf(viewer)}/applications/${seg(id)}`),
+  /** One command on an application. The server checks the rules and returns the new state. */
+  applicationCommand: (
+    viewer: Viewer,
+    id: string,
+    body: fr.ApplicationCommandBody,
+    key: string,
+  ) => {
+    const { command, ...rest } = body;
+    return post<fr.ApplicationDetail>(
+      `/tenants/${tenantOf(viewer)}/applications/${seg(id)}/${route(command)}`,
+      key,
+      rest,
+    );
+  },
+  /**
+   * Staff memberships of the tenant with each display name, for same-tenant staff administrators
+   * only; no emails (task 3 contract plus its follow-up, `TODO(M1-3)` in features/franchise/model.ts).
+   */
+  staffMemberships: (viewer: Viewer, cursor?: string) =>
+    http<fr.StaffMemberPage>(
+      `/tenants/${tenantOf(viewer)}/memberships${cursor ? `?cursor=${seg(cursor)}` : ''}`,
+    ),
+  /** Invites a person (task 3 contract). The answer holds the one-time token once. */
+  inviteStaff: (viewer: Viewer, body: CreateInvitationRequest, key: string) =>
+    post<CreatedInvitation>(`/tenants/${tenantOf(viewer)}/invitations`, key, body),
+  /** Ends a membership with a reason code (task 3 contract, OPS-05). */
+  endMembership: (viewer: Viewer, membershipId: string, reasonCode: string, key: string) =>
+    post<StaffMembership>(
+      `/tenants/${tenantOf(viewer)}/memberships/${seg(membershipId)}/end`,
+      key,
+      { reasonCode },
+    ),
 };
 
 /** The list of calls, shared by the live client and the mock server. */
