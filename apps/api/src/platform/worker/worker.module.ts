@@ -162,7 +162,8 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
     });
     // Domain events (task 13): the consumer turns membership, grant and
     // tenant-tree events into tenant jobs of the OpenFGA tuple sync, which
-    // runs as app_worker with the sync worker's own OpenFGA key (FGA-1).
+    // runs as app_worker with the sync worker's own OpenFGA client (FGA-1;
+    // roles `reader` and `writer`, Milestone 1 task 5).
     // In AWS the worker needs sqs:SendMessage on its own queue for the
     // re-send of a full tenant's events (Milestone 1 task 10).
     const alert = loggingAlertSink();
@@ -177,11 +178,18 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
       apiUrl: config.OPENFGA_API_URL,
       storeId: config.OPENFGA_STORE_ID,
       authorizationModelId: config.OPENFGA_AUTHORIZATION_MODEL_ID,
-      apiKey: config.OPENFGA_SYNC_KEY,
+      credentials: {
+        tokenUrl: config.OPENFGA_TOKEN_URL,
+        audience: config.OPENFGA_TOKEN_AUDIENCE,
+        clientId: config.OPENFGA_SYNC_CLIENT_ID,
+        clientSecret: config.OPENFGA_SYNC_CLIENT_SECRET,
+      },
       timeoutMs: config.OPENFGA_SYNC_TIMEOUT_MS,
     });
-    // The sync never writes tuples for an unreviewed model (FGA-2).
+    // The sync never writes tuples for an unreviewed model (FGA-2), and never
+    // runs against an OpenFGA that would let it write models (FGA-1).
     await store.verifyPinnedModel();
+    await store.verifyMethodLimits();
     const authzSync = new AuthzTupleSync({
       db: worker.writer,
       store,

@@ -11,6 +11,7 @@ import {
   parseWorkerConfig,
   removeIdentityJobSecret,
   apiAuthzSettings,
+  parseAuthzBootstrapConfig,
   parseAuthzDeployConfig,
   parseAuthzSyncConfig,
   removeAuthzForeignKeys,
@@ -69,6 +70,9 @@ describe('parseConfig', () => {
       DATABASE_POOL_MAX: 10,
       DATABASE_CONNECTION_TIMEOUT_MS: 5000,
       OPENFGA_API_URL: 'http://localhost:8090',
+      OPENFGA_TOKEN_URL: 'http://localhost:8180/realms/ivu/protocol/openid-connect/token',
+      OPENFGA_TOKEN_AUDIENCE: 'openfga',
+      OPENFGA_API_CLIENT_ID: 'ivu-openfga-api',
       OPENFGA_TIMEOUT_MS: 2000,
       OPENFGA_LIST_OBJECTS_MAX_RESULTS: 500,
       VALKEY_HOST: '127.0.0.1',
@@ -507,7 +511,7 @@ describe('parseWorkerConfig (task 10)', () => {
     DOMAIN_EVENTS_DLQ_URL: 'http://localhost:4566/000000000000/ivu-local-domain-events-dlq',
     OPENFGA_STORE_ID: '01JF0000000000000000000STA',
     OPENFGA_AUTHORIZATION_MODEL_ID: '01JF0000000000000000000MDA',
-    OPENFGA_SYNC_KEY: 'local-openfga-sync-not-a-secret',
+    OPENFGA_SYNC_CLIENT_SECRET: 'local-openfga-sync-not-a-secret',
   };
 
   it('applies local defaults and needs only the passwords and the topic', () => {
@@ -544,7 +548,7 @@ describe('parseWorkerConfig (task 10)', () => {
       'DOMAIN_EVENTS_TOPIC_ARN',
       'OPENFGA_AUTHORIZATION_MODEL_ID',
       'OPENFGA_STORE_ID',
-      'OPENFGA_SYNC_KEY',
+      'OPENFGA_SYNC_CLIENT_SECRET',
       'VALKEY_WORKER_PASSWORD',
     ]);
   });
@@ -570,6 +574,7 @@ describe('parseWorkerConfig (task 10)', () => {
       'EMAIL_PROVIDER',
       'MALWARE_SCANNER',
       'OPENFGA_API_URL',
+      'OPENFGA_TOKEN_URL',
       'VALKEY_TLS',
     ]);
     expect(
@@ -582,6 +587,7 @@ describe('parseWorkerConfig (task 10)', () => {
         VALKEY_TLS: 'true',
         AUDIT_CLUSTER_CODE: 'cell-1',
         OPENFGA_API_URL: 'https://openfga.example.com',
+        OPENFGA_TOKEN_URL: 'https://id.example.com/realms/ivu/protocol/openid-connect/token',
       }).VALKEY_TLS,
     ).toBe(true);
   });
@@ -595,6 +601,7 @@ describe('parseWorkerConfig (task 10)', () => {
       VALKEY_TLS: 'true',
       AUDIT_CLUSTER_CODE: 'cell-1',
       OPENFGA_API_URL: 'https://openfga.example.com',
+      OPENFGA_TOKEN_URL: 'https://id.example.com/realms/ivu/protocol/openid-connect/token',
       EMAIL_FROM_ADDRESS: PRODUCTION_EMAIL.EMAIL_FROM_ADDRESS,
       MALWARE_SCANNER: 'guardduty',
     };
@@ -639,6 +646,7 @@ describe('parseWorkerConfig (task 10)', () => {
         VALKEY_TLS: 'true',
         AUDIT_CLUSTER_CODE: 'cell-1',
         OPENFGA_API_URL: 'https://openfga.example.com',
+        OPENFGA_TOKEN_URL: 'https://id.example.com/realms/ivu/protocol/openid-connect/token',
         EMAIL_PROVIDER: 'ses',
         EMAIL_FROM_ADDRESS: address,
         MALWARE_SCANNER: 'guardduty',
@@ -656,6 +664,7 @@ describe('parseWorkerConfig (task 10)', () => {
         VALKEY_TLS: 'true',
         AUDIT_CLUSTER_CODE: 'cell-1',
         OPENFGA_API_URL: 'https://openfga.example.com',
+        OPENFGA_TOKEN_URL: 'https://id.example.com/realms/ivu/protocol/openid-connect/token',
         EMAIL_PROVIDER: 'ses',
         EMAIL_FROM_ADDRESS: 'no-reply@mail.example.org',
         MALWARE_SCANNER: 'guardduty',
@@ -674,6 +683,7 @@ describe('parseWorkerConfig (task 10)', () => {
       VALKEY_TLS: 'true',
       AUDIT_CLUSTER_CODE: 'cell-1',
       OPENFGA_API_URL: 'https://openfga.example.com',
+      OPENFGA_TOKEN_URL: 'https://id.example.com/realms/ivu/protocol/openid-connect/token',
     };
     // Unset: the default is the fake, so production must choose GuardDuty.
     expect(captureError(() => parseWorkerConfig(production)).variables).toEqual([
@@ -831,30 +841,30 @@ describe('identity job settings (decision log 2026-12-17)', () => {
   });
 });
 
-describe('authorization settings (task 13; threat model FGA-1, VK-1)', () => {
+describe('authorization settings (task 13, Milestone 1 task 5; threat model FGA-1, VK-1)', () => {
   const STORE = '01JF0000000000000000000STA';
   const MODEL = '01JF0000000000000000000MDA';
-  const apiKey = 'test-only-openfga-api-key-123';
+  const apiSecret = 'test-only-openfga-api-secret-123';
   const signingKey = 'test-only-context-signing-key-of-32-chars';
 
-  it('needs the store, the pinned model, the API key and the signing key to start', () => {
+  it('needs the store, the pinned model, the API client secret and the signing key to start', () => {
     const error = captureError(() => apiAuthzSettings(parseConfig({ NODE_ENV: 'test' })));
 
     expect(error.variables).toEqual([
       'OPENFGA_STORE_ID',
       'OPENFGA_AUTHORIZATION_MODEL_ID',
-      'OPENFGA_API_KEY',
+      'OPENFGA_API_CLIENT_SECRET',
       'AUTHZ_CONTEXT_SIGNING_KEY',
     ]);
   });
 
-  it('reads them, treating an empty value as unset', () => {
+  it('reads them with the local client defaults, treating an empty value as unset', () => {
     const settings = apiAuthzSettings(
       parseConfig({
         NODE_ENV: 'test',
         OPENFGA_STORE_ID: STORE,
         OPENFGA_AUTHORIZATION_MODEL_ID: MODEL,
-        OPENFGA_API_KEY: apiKey,
+        OPENFGA_API_CLIENT_SECRET: apiSecret,
         AUTHZ_CONTEXT_SIGNING_KEY: signingKey,
       }),
     );
@@ -863,6 +873,12 @@ describe('authorization settings (task 13; threat model FGA-1, VK-1)', () => {
       storeId: STORE,
       authorizationModelId: MODEL,
       timeoutMs: 2000,
+      credentials: {
+        tokenUrl: 'http://localhost:8180/realms/ivu/protocol/openid-connect/token',
+        audience: 'openfga',
+        clientId: 'ivu-openfga-api',
+        clientSecret: apiSecret,
+      },
     });
     expect(settings.contextSigningKey.length).toBe(signingKey.length);
     expect(
@@ -870,73 +886,141 @@ describe('authorization settings (task 13; threat model FGA-1, VK-1)', () => {
     ).toBeUndefined();
   });
 
-  it('refuses a short signing key, a malformed model id and plain http in production', () => {
+  it('refuses a short secret, a malformed model id, a token URL without a path and plain http in production', () => {
     expect(
       captureError(() => parseConfig({ NODE_ENV: 'test', AUTHZ_CONTEXT_SIGNING_KEY: 'short' }))
         .variables,
     ).toEqual(['AUTHZ_CONTEXT_SIGNING_KEY']);
     expect(
+      captureError(() => parseConfig({ NODE_ENV: 'test', OPENFGA_API_CLIENT_SECRET: 'short' }))
+        .variables,
+    ).toEqual(['OPENFGA_API_CLIENT_SECRET']);
+    expect(
       captureError(() =>
         parseConfig({ NODE_ENV: 'test', OPENFGA_AUTHORIZATION_MODEL_ID: 'latest' }),
       ).variables,
     ).toEqual(['OPENFGA_AUTHORIZATION_MODEL_ID']);
+    // The SDK would append /oauth/token to a bare host (not Keycloak's path).
     expect(
       captureError(() =>
-        apiAuthzSettings(
-          parseConfig({
-            NODE_ENV: 'production',
-            ...HTTPS_AUTH,
-            OPENFGA_API_URL: 'http://openfga.example.com',
-            OPENFGA_STORE_ID: STORE,
-            OPENFGA_AUTHORIZATION_MODEL_ID: MODEL,
-            OPENFGA_API_KEY: apiKey,
-            AUTHZ_CONTEXT_SIGNING_KEY: signingKey,
-          }),
-        ),
+        parseConfig({ NODE_ENV: 'test', OPENFGA_TOKEN_URL: 'http://localhost:8180/' }),
       ).variables,
-    ).toEqual(['OPENFGA_API_URL']);
+    ).toEqual(['OPENFGA_TOKEN_URL']);
+    const production = {
+      NODE_ENV: 'production',
+      ...HTTPS_AUTH,
+      OPENFGA_API_URL: 'https://openfga.example.com',
+      OPENFGA_TOKEN_URL: 'https://id.example.com/realms/ivu/protocol/openid-connect/token',
+      OPENFGA_STORE_ID: STORE,
+      OPENFGA_AUTHORIZATION_MODEL_ID: MODEL,
+      OPENFGA_API_CLIENT_SECRET: apiSecret,
+      AUTHZ_CONTEXT_SIGNING_KEY: signingKey,
+    };
+    expect(apiAuthzSettings(parseConfig(production)).apiUrl).toBe('https://openfga.example.com');
+    for (const name of ['OPENFGA_API_URL', 'OPENFGA_TOKEN_URL'] as const) {
+      const error = captureError(() =>
+        apiAuthzSettings(parseConfig({ ...production, [name]: 'http://plain.example.com/x' })),
+      );
+      expect(error.variables).toEqual([name]);
+      expect(error.message).not.toContain(apiSecret);
+    }
   });
 
-  it('keeps the sync and deploy keys out of the API schema and environment (FGA-1)', () => {
+  it('keeps the sync and deploy secrets out of the API schema and environment (FGA-1)', () => {
     const env: Record<string, string | undefined> = {
       NODE_ENV: 'development',
-      OPENFGA_SYNC_KEY: 'test-only-sync-key-1234567',
-      OPENFGA_DEPLOY_KEY: 'test-only-deploy-key-123456',
+      OPENFGA_SYNC_CLIENT_SECRET: 'test-only-sync-secret-1234567',
+      OPENFGA_DEPLOY_CLIENT_SECRET: 'test-only-deploy-secret-123456',
+      OPENFGA_SYNC_KEY: 'test-only-retired-sync-key-1',
     };
     const warnings: string[] = [];
     removeAuthzForeignKeys(env, (text) => warnings.push(text));
 
-    expect(env).not.toHaveProperty('OPENFGA_SYNC_KEY');
-    expect(env).not.toHaveProperty('OPENFGA_DEPLOY_KEY');
+    expect(env).toEqual({ NODE_ENV: 'development' });
     expect(warnings.join('')).not.toContain('test-only');
-    expect(Object.keys(configSchema.shape)).not.toContain('OPENFGA_SYNC_KEY');
+    for (const name of ['OPENFGA_SYNC_CLIENT_SECRET', 'OPENFGA_DEPLOY_CLIENT_SECRET']) {
+      expect(Object.keys(configSchema.shape)).not.toContain(name);
+    }
     const error = captureError(() =>
       removeAuthzForeignKeys(
-        { NODE_ENV: 'production', OPENFGA_SYNC_KEY: 'test-only-sync-key-1234567' },
+        { NODE_ENV: 'production', OPENFGA_DEPLOY_CLIENT_SECRET: 'test-only-deploy-secret-1234' },
         () => undefined,
       ),
     );
+    expect(error.variables).toEqual(['OPENFGA_DEPLOY_CLIENT_SECRET']);
     expect(error.message).not.toContain('test-only');
   });
 
-  it('gives the sync worker and the deployment their own keys', () => {
-    expect(
-      parseAuthzSyncConfig({
-        NODE_ENV: 'test',
-        OPENFGA_STORE_ID: STORE,
-        OPENFGA_AUTHORIZATION_MODEL_ID: MODEL,
-        OPENFGA_SYNC_KEY: 'test-only-sync-key-1234567',
-      }).OPENFGA_SYNC_KEY,
-    ).toBe('test-only-sync-key-1234567');
+  it('gives the sync worker and the deployment their own clients', () => {
+    const sync = parseAuthzSyncConfig({
+      NODE_ENV: 'test',
+      OPENFGA_STORE_ID: STORE,
+      OPENFGA_AUTHORIZATION_MODEL_ID: MODEL,
+      OPENFGA_SYNC_CLIENT_SECRET: 'test-only-sync-secret-1234567',
+    });
+    expect(sync).toMatchObject({
+      OPENFGA_SYNC_CLIENT_ID: 'ivu-openfga-sync',
+      OPENFGA_SYNC_CLIENT_SECRET: 'test-only-sync-secret-1234567',
+    });
     expect(
       parseAuthzDeployConfig({
         NODE_ENV: 'test',
-        OPENFGA_DEPLOY_KEY: 'test-only-deploy-key-123456',
-      }).OPENFGA_STORE_ID,
-    ).toBeUndefined();
+        OPENFGA_STORE_ID: STORE,
+        OPENFGA_DEPLOY_CLIENT_SECRET: 'test-only-deploy-secret-123456',
+      }).OPENFGA_DEPLOY_CLIENT_ID,
+    ).toBe('ivu-openfga-deploy');
+    // The deploy client cannot create stores (access control), so the store is required.
+    expect(
+      captureError(() =>
+        parseAuthzDeployConfig({
+          NODE_ENV: 'test',
+          OPENFGA_DEPLOY_CLIENT_SECRET: 'test-only-deploy-secret-123456',
+        }),
+      ).variables,
+    ).toEqual(['OPENFGA_STORE_ID']);
     expect(captureError(() => parseAuthzSyncConfig({ NODE_ENV: 'test' })).variables).toContain(
-      'OPENFGA_SYNC_KEY',
+      'OPENFGA_SYNC_CLIENT_SECRET',
     );
+    expect(
+      captureError(() =>
+        parseAuthzSyncConfig({
+          NODE_ENV: 'production',
+          OPENFGA_API_URL: 'https://openfga.example.com',
+          OPENFGA_STORE_ID: STORE,
+          OPENFGA_AUTHORIZATION_MODEL_ID: MODEL,
+          OPENFGA_SYNC_CLIENT_SECRET: 'test-only-sync-secret-1234567',
+        }),
+      ).variables,
+    ).toEqual(['OPENFGA_TOKEN_URL']);
+  });
+
+  it('reads the bootstrap settings: the bootstrap server, the deploy client, optional ids', () => {
+    const config = parseAuthzBootstrapConfig({
+      NODE_ENV: 'development',
+      OPENFGA_DEPLOY_CLIENT_SECRET: 'test-only-deploy-secret-123456',
+      OPENFGA_ACCESS_CONTROL_STORE_ID: '',
+    });
+
+    expect(config).toMatchObject({
+      OPENFGA_BOOTSTRAP_API_URL: 'http://localhost:8092',
+      OPENFGA_API_CLIENT_ID: 'ivu-openfga-api',
+      OPENFGA_SYNC_CLIENT_ID: 'ivu-openfga-sync',
+      OPENFGA_DEPLOY_CLIENT_ID: 'ivu-openfga-deploy',
+    });
+    expect(config.OPENFGA_ACCESS_CONTROL_STORE_ID).toBeUndefined();
+    expect(config.OPENFGA_STORE_ID).toBeUndefined();
+    expect(captureError(() => parseAuthzBootstrapConfig({ NODE_ENV: 'test' })).variables).toEqual([
+      'OPENFGA_DEPLOY_CLIENT_SECRET',
+    ]);
+    expect(
+      captureError(() =>
+        parseAuthzBootstrapConfig({
+          NODE_ENV: 'production',
+          OPENFGA_BOOTSTRAP_API_URL: 'https://openfga-bootstrap.example.com',
+          OPENFGA_DEPLOY_CLIENT_SECRET: 'test-only-deploy-secret-123456',
+        }),
+      ).variables,
+    ).toEqual(['OPENFGA_TOKEN_URL']);
   });
 });
 
@@ -966,7 +1050,9 @@ describe('API cache settings and worker key separation (task 13; VK-1, FGA-1)', 
   it('removes the API keys from the worker environment, and refuses them in production', () => {
     const env: Record<string, string | undefined> = {
       NODE_ENV: 'development',
-      OPENFGA_API_KEY: 'test-only-api-key-1234567',
+      OPENFGA_API_CLIENT_SECRET: 'test-only-api-secret-1234567',
+      OPENFGA_DEPLOY_CLIENT_SECRET: 'test-only-deploy-secret-123456',
+      OPENFGA_API_KEY: 'test-only-retired-api-key-1',
       AUTHZ_CONTEXT_SIGNING_KEY: 'test-only-context-signing-key-of-32-chars',
     };
     const warnings: string[] = [];

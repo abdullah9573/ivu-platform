@@ -39,6 +39,19 @@ function optionalSetting<T extends z.ZodType>(schema: T) {
 /** `true` or `false`, exactly. */
 const booleanFlag = z.enum(['true', 'false']).transform((value) => value === 'true');
 
+/**
+ * The token endpoint of the OpenFGA callers' client credentials (Milestone 1
+ * task 5): a full URL with a path, because the OpenFGA SDK appends
+ * `/oauth/token` to a URL without one.
+ */
+const openFgaTokenUrl = z
+  .url({ protocol: /^https?$/ })
+  .refine((value) => !/^\/*$/.test(new URL(value).pathname), 'must include the token path')
+  .default('http://localhost:8180/realms/ivu/protocol/openid-connect/token');
+
+/** A Keycloak client ID, as OpenFGA's access control names the caller (FGA-1). */
+const openFgaClientId = z.string().regex(/^[a-z][a-z0-9-]{2,63}$/);
+
 /** Bucket names of the local emulator, refused in production. */
 export const LOCAL_FILES_BUCKETS: readonly string[] = ['ivu-local-files'];
 
@@ -140,14 +153,22 @@ const baseSchema = z.object({
   RATE_LIMIT_PRINCIPAL_PER_MINUTE: z.coerce.number().int().min(10).max(100_000).default(300),
   RATE_LIMIT_TENANT_PER_MINUTE: z.coerce.number().int().min(10).max(1_000_000).default(3_000),
   // OpenFGA for the policy guard (platform/authz; task 13). The API holds
-  // only its own key (threat model FGA-1); store, model and key are
-  // required to start (apiAuthzSettings) and optional here so tools that
-  // only parse settings do not need them.
+  // only its own client secret (threat model FGA-1); store, model and
+  // secret are required to start (apiAuthzSettings) and optional here so
+  // tools that only parse settings do not need them.
   OPENFGA_API_URL: z.url({ protocol: /^https?$/ }).default('http://localhost:8090'),
   OPENFGA_STORE_ID: optionalSetting(ulid),
   // The reviewed model's id, deployed by CI (threat model FGA-2).
   OPENFGA_AUTHORIZATION_MODEL_ID: optionalSetting(ulid),
-  OPENFGA_API_KEY: z.string().min(16).optional(),
+  // OpenFGA's per-method access control (Milestone 1 task 5, FGA-1): every
+  // caller signs in with its own Keycloak client credentials at this token
+  // endpoint, for tokens of the audience OpenFGA requires. Shared by the
+  // API, the worker and the deploy command; each has its own client.
+  OPENFGA_TOKEN_URL: openFgaTokenUrl,
+  OPENFGA_TOKEN_AUDIENCE: z.string().min(1).default('openfga'),
+  // The API's client (OpenFGA role `reader`: Check and ListObjects).
+  OPENFGA_API_CLIENT_ID: openFgaClientId.default('ivu-openfga-api'),
+  OPENFGA_API_CLIENT_SECRET: optionalSetting(z.string().min(16)),
   // A slower OpenFGA answer counts as a failure: the request gets 503 (FGA-6).
   OPENFGA_TIMEOUT_MS: z.coerce.number().int().min(100).max(10_000).default(2_000),
   // ListObjects result cap (FGA-6): at most the OpenFGA server's own cap
@@ -372,10 +393,12 @@ const workerSchema = baseSchema.extend({
   DOMAIN_EVENTS_QUEUE_URL: z.url({ protocol: /^https?$/ }),
   DOMAIN_EVENTS_DLQ_URL: z.url({ protocol: /^https?$/ }),
   // The OpenFGA tuple sync (task 13): the store, the pinned model and the
-  // sync worker's own key (threat model FGA-1); never the API's key.
+  // sync worker's own client (threat model FGA-1; OpenFGA roles `reader`
+  // and `writer`, Milestone 1 task 5); never the API's client secret.
   OPENFGA_STORE_ID: ulid,
   OPENFGA_AUTHORIZATION_MODEL_ID: ulid,
-  OPENFGA_SYNC_KEY: z.string().min(16),
+  OPENFGA_SYNC_CLIENT_ID: openFgaClientId.default('ivu-openfga-sync'),
+  OPENFGA_SYNC_CLIENT_SECRET: z.string().min(16),
   OPENFGA_SYNC_TIMEOUT_MS: z.coerce.number().int().min(100).max(60_000).default(10_000),
   // Email notifications (Milestone 1 task 7): `ses` (Amazon SES in AWS,
   // AWS_REGION) or `local-sink`, the local mail sink (docker/mailpit), which
@@ -469,6 +492,13 @@ export const workerConfigSchema = workerSchema.superRefine((config, ctx) => {
     ctx.addIssue({
       code: 'custom',
       path: ['OPENFGA_API_URL'],
+      message: 'must use https in production',
+    });
+  }
+  if (URL.parse(config.OPENFGA_TOKEN_URL)?.protocol !== 'https:') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['OPENFGA_TOKEN_URL'],
       message: 'must use https in production',
     });
   }
@@ -567,12 +597,21 @@ export function apiHqDatabaseSettings(config: AppConfig): ApiHqDatabaseSettings 
   return { ...base, user: 'app_api_hq', max: Math.min(base.max, 4) };
 }
 
+/** One OpenFGA caller's client credentials (Milestone 1 task 5, FGA-1). */
+export interface OpenFgaClientCredentials {
+  readonly tokenUrl: string;
+  readonly audience: string;
+  readonly clientId: string;
+  readonly clientSecret: string;
+}
+
 /** The policy guard's OpenFGA and cache-signing settings. */
 export interface ApiAuthzSettings {
   readonly apiUrl: string;
   readonly storeId: string;
   readonly authorizationModelId: string;
-  readonly apiKey: string;
+  /** The API's own OpenFGA client (role `reader`). */
+  readonly credentials: OpenFgaClientCredentials;
   readonly timeoutMs: number;
   readonly listObjectsMaxResults: number;
   readonly contextSigningKey: Buffer;
@@ -587,7 +626,7 @@ export function apiAuthzSettings(config: AppConfig): ApiAuthzSettings {
   const required = [
     'OPENFGA_STORE_ID',
     'OPENFGA_AUTHORIZATION_MODEL_ID',
-    'OPENFGA_API_KEY',
+    'OPENFGA_API_CLIENT_SECRET',
     'AUTHZ_CONTEXT_SIGNING_KEY',
   ] as const;
   const missing = required.filter((name) => config[name] === undefined);
@@ -597,13 +636,19 @@ export function apiAuthzSettings(config: AppConfig): ApiAuthzSettings {
       missing.map((name) => `  - ${name}: missing (the policy guard needs it)`).join('\n'),
     );
   }
-  // Authorization decisions and the API key must not travel in clear text.
+  // Authorization decisions, the client secret and the tokens must not
+  // travel in clear text.
   requireHttpsInProduction(config);
   return {
     apiUrl: config.OPENFGA_API_URL,
     storeId: config.OPENFGA_STORE_ID!,
     authorizationModelId: config.OPENFGA_AUTHORIZATION_MODEL_ID!,
-    apiKey: config.OPENFGA_API_KEY!,
+    credentials: {
+      tokenUrl: config.OPENFGA_TOKEN_URL,
+      audience: config.OPENFGA_TOKEN_AUDIENCE,
+      clientId: config.OPENFGA_API_CLIENT_ID,
+      clientSecret: config.OPENFGA_API_CLIENT_SECRET!,
+    },
     timeoutMs: config.OPENFGA_TIMEOUT_MS,
     listObjectsMaxResults: config.OPENFGA_LIST_OBJECTS_MAX_RESULTS,
     contextSigningKey: Buffer.from(config.AUTHZ_CONTEXT_SIGNING_KEY!, 'utf8'),
@@ -644,19 +689,22 @@ export function apiCacheSettings(config: AppConfig): ApiCacheSettings {
 }
 
 // The OpenFGA tuple sync (worker) and the model deployment (CI) have their
-// own keys, never read by the API (threat model FGA-1): the API's key is
-// used only for Check and ListObjects.
+// own clients, never held by the API (threat model FGA-1); OpenFGA's
+// access control lets the API's client only read (Milestone 1 task 5).
 const openFgaTargetSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']),
   OPENFGA_API_URL: z.url({ protocol: /^https?$/ }).default('http://localhost:8090'),
   OPENFGA_STORE_ID: ulid,
   OPENFGA_TIMEOUT_MS: z.coerce.number().int().min(100).max(60_000).default(10_000),
+  OPENFGA_TOKEN_URL: openFgaTokenUrl,
+  OPENFGA_TOKEN_AUDIENCE: z.string().min(1).default('openfga'),
 });
 
 /** Settings of the OpenFGA tuple sync outside the worker process (tools, tests). */
 export const authzSyncConfigSchema = openFgaTargetSchema.extend({
   OPENFGA_AUTHORIZATION_MODEL_ID: ulid,
-  OPENFGA_SYNC_KEY: z.string().min(16),
+  OPENFGA_SYNC_CLIENT_ID: openFgaClientId.default('ivu-openfga-sync'),
+  OPENFGA_SYNC_CLIENT_SECRET: z.string().min(16),
 });
 
 /** Validated tuple-sync settings. */
@@ -671,9 +719,9 @@ export function parseAuthzSyncConfig(
 
 /** Settings of the model deployment command (CI only, FGA-2). */
 export const authzDeployConfigSchema = openFgaTargetSchema.extend({
-  // Unset only for a first local deployment with --create-store.
-  OPENFGA_STORE_ID: optionalSetting(ulid),
-  OPENFGA_DEPLOY_KEY: z.string().min(16),
+  // The deploy client (OpenFGA role `model_writer`, Milestone 1 task 5).
+  OPENFGA_DEPLOY_CLIENT_ID: openFgaClientId.default('ivu-openfga-deploy'),
+  OPENFGA_DEPLOY_CLIENT_SECRET: z.string().min(16),
 });
 
 /** Validated model-deployment settings. */
@@ -686,14 +734,56 @@ export function parseAuthzDeployConfig(
   return Object.freeze(requireHttpsInProduction(parseWith(authzDeployConfigSchema, env)));
 }
 
-function requireHttpsInProduction<T extends { NODE_ENV: string; OPENFGA_API_URL: string }>(
-  config: T,
-): T {
-  if (
-    config.NODE_ENV === 'production' &&
-    URL.parse(config.OPENFGA_API_URL)?.protocol !== 'https:'
-  ) {
-    throw new ConfigError(['OPENFGA_API_URL'], '  - OPENFGA_API_URL: must use https in production');
+/**
+ * Settings of the access-control bootstrap (`authz:bootstrap`, Milestone 1
+ * task 5, FGA-1): run by an operator against the bootstrap server (the
+ * OpenFGA datastore served with access control off), signed in as the
+ * deploy client. Unset store and model ids are created and printed.
+ */
+export const authzBootstrapConfigSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']),
+  // The bootstrap server, never the normal one (access control is off there).
+  OPENFGA_BOOTSTRAP_API_URL: z.url({ protocol: /^https?$/ }).default('http://localhost:8092'),
+  OPENFGA_TIMEOUT_MS: z.coerce.number().int().min(100).max(60_000).default(10_000),
+  OPENFGA_TOKEN_URL: openFgaTokenUrl,
+  OPENFGA_TOKEN_AUDIENCE: z.string().min(1).default('openfga'),
+  OPENFGA_DEPLOY_CLIENT_ID: openFgaClientId.default('ivu-openfga-deploy'),
+  OPENFGA_DEPLOY_CLIENT_SECRET: z.string().min(16),
+  OPENFGA_ACCESS_CONTROL_STORE_ID: optionalSetting(ulid),
+  OPENFGA_ACCESS_CONTROL_MODEL_ID: optionalSetting(ulid),
+  OPENFGA_STORE_ID: optionalSetting(ulid),
+  // The clients to grant: their roles are fixed by accessControlGrants().
+  OPENFGA_API_CLIENT_ID: openFgaClientId.default('ivu-openfga-api'),
+  OPENFGA_SYNC_CLIENT_ID: openFgaClientId.default('ivu-openfga-sync'),
+});
+
+/** Validated access-control bootstrap settings. */
+export type AuthzBootstrapConfig = Readonly<z.infer<typeof authzBootstrapConfigSchema>>;
+
+/** The access-control bootstrap's settings; the message never holds the secret. */
+export function parseAuthzBootstrapConfig(
+  env: Readonly<Record<string, string | undefined>>,
+): AuthzBootstrapConfig {
+  const config = parseWith(authzBootstrapConfigSchema, env);
+  if (config.NODE_ENV === 'production') {
+    for (const name of ['OPENFGA_BOOTSTRAP_API_URL', 'OPENFGA_TOKEN_URL'] as const) {
+      if (URL.parse(config[name])?.protocol !== 'https:') {
+        throw new ConfigError([name], `  - ${name}: must use https in production`);
+      }
+    }
+  }
+  return Object.freeze(config);
+}
+
+function requireHttpsInProduction<
+  T extends { NODE_ENV: string; OPENFGA_API_URL: string; OPENFGA_TOKEN_URL: string },
+>(config: T): T {
+  if (config.NODE_ENV !== 'production') return config;
+  // The client secret and the bearer tokens must not travel in clear text.
+  for (const name of ['OPENFGA_API_URL', 'OPENFGA_TOKEN_URL'] as const) {
+    if (URL.parse(config[name])?.protocol !== 'https:') {
+      throw new ConfigError([name], `  - ${name}: must use https in production`);
+    }
   }
   return config;
 }
@@ -898,13 +988,23 @@ export function removeIdentityJobSecret(
   );
 }
 
-/** OpenFGA keys that only the sync worker and the deploy command hold (FGA-1). */
-const AUTHZ_FOREIGN_KEYS = ['OPENFGA_SYNC_KEY', 'OPENFGA_DEPLOY_KEY'] as const;
+/**
+ * OpenFGA secrets that only the sync worker and the deploy command hold
+ * (FGA-1), and the retired preshared keys of Milestone 0 (task 5 replaced
+ * them with client credentials; no process reads them any more).
+ */
+const AUTHZ_FOREIGN_KEYS = [
+  'OPENFGA_SYNC_CLIENT_SECRET',
+  'OPENFGA_DEPLOY_CLIENT_SECRET',
+  'OPENFGA_API_KEY',
+  'OPENFGA_SYNC_KEY',
+  'OPENFGA_DEPLOY_KEY',
+] as const;
 
 /**
- * The tuple-sync and model-deploy keys can write to OpenFGA, so they must
- * never reach the API process (threat model FGA-1). Outside production they
- * are removed with a warning; in production the API refuses to start.
+ * The tuple-sync and model-deploy secrets can write to OpenFGA, so they
+ * must never reach the API process (threat model FGA-1). Outside production
+ * they are removed with a warning; in production the API refuses to start.
  */
 export function removeAuthzForeignKeys(
   env: Record<string, string | undefined>,
@@ -928,7 +1028,11 @@ export function removeAuthzForeignKeys(
 
 /** Secrets of the API that the worker never holds (FGA-1, VK-1). */
 const WORKER_FOREIGN_KEYS = [
+  'OPENFGA_API_CLIENT_SECRET',
+  'OPENFGA_DEPLOY_CLIENT_SECRET',
+  // Retired preshared keys of Milestone 0 (Milestone 1 task 5).
   'OPENFGA_API_KEY',
+  'OPENFGA_SYNC_KEY',
   'OPENFGA_DEPLOY_KEY',
   'AUTHZ_CONTEXT_SIGNING_KEY',
   // The API's database logins (task 14 review S2): the worker has its own
