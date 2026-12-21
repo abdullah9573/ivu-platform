@@ -1,0 +1,84 @@
+import type { FileContentType, FilePurpose } from '@ivu/contracts';
+
+// The reviewed registry of file purposes (Milestone 1 task 6; data model 2.2
+// `files`; threat model data classes; decision log 2026-12-21). The client
+// names only a purpose; everything that decides how the file is stored,
+// who may see it and how long it is kept comes from here, never from the
+// request (threat model API-1). A new purpose is a reviewed code change,
+// together with its contract value in @ivu/contracts.
+
+/** File classification (data model 2.2; threat model data classes). */
+export type FileClassification = 'public' | 'internal' | 'confidential' | 'sensitive';
+
+/** What a purpose fixes. */
+export interface FilePurposeDefinition {
+  /** The module the document belongs to (`core.files.module`). */
+  readonly module: string;
+  readonly classification: FileClassification;
+  /** A data category of privacy.retention_rules (data model 2.3). */
+  readonly retentionCategory: string;
+  /** The types an upload for this purpose may declare. */
+  readonly contentTypes: readonly FileContentType[];
+  /** The largest upload in bytes. */
+  readonly maxBytes: number;
+  /**
+   * Who may upload for this purpose: besides core.file.upload (the route's
+   * rule), the caller must hold one of these permissions on the tenant
+   * (security review of task 6, S2). They are the permissions of the
+   * roles whose work the purpose serves, from the role catalog.
+   */
+  readonly uploadPermissions: readonly string[];
+}
+
+const MIB = 1024 * 1024;
+
+/**
+ * Every purpose of Milestone 1. Retention categories are placeholder codes
+ * until privacy.retention_rules exist (decision log 2026-12-21). No purpose
+ * is `sensitive` yet: sensitive documents need access by assignment and
+ * audited reads through a definer function (threat model "Sensitive" row, 02 D15), which no Milestone 1 task
+ * builds; the object key already puts them under their own prefix. A
+ * sensitive purpose must also sign `x-amz-server-side-encryption=aws:kms`
+ * and the per-class key id into the upload policy (S3 default encryption
+ * is per bucket, not per prefix).
+ */
+export const FILE_PURPOSES: Readonly<Record<FilePurpose, FilePurposeDefinition>> = {
+  // Due-diligence evidence of a franchise application (FMS-05, task 19).
+  'franchise.due_diligence': {
+    module: 'franchise',
+    classification: 'confidential',
+    retentionCategory: 'franchise_due_diligence',
+    contentTypes: ['application/pdf', 'image/png', 'image/jpeg'],
+    maxBytes: 20 * MIB,
+    // due_diligence_reviewer and franchise_director (HQ).
+    uploadPermissions: ['franchise.due_diligence.record', 'franchise.application.decide'],
+  },
+  // A signed franchise agreement (FMS-06, task 20; Milestone 1 Q-19: upload
+  // plus two HQ approvals until an e-signature provider is chosen).
+  'franchise.agreement': {
+    module: 'franchise',
+    classification: 'confidential',
+    retentionCategory: 'franchise_contract',
+    contentTypes: ['application/pdf'],
+    maxBytes: 20 * MIB,
+    // franchise_director (HQ), who approves agreements.
+    uploadPermissions: ['franchise.agreement.approve'],
+  },
+  // An applicant's academic evidence: transcripts and certificates
+  // (CMS-ADM-02/03, task 24). Identity documents are sensitive (threat model
+  // 3.1, 02 D15) and wait for their own sensitive purpose.
+  'admissions.evidence': {
+    module: 'admissions',
+    classification: 'confidential',
+    retentionCategory: 'admissions_evidence',
+    contentTypes: ['application/pdf', 'image/png', 'image/jpeg'],
+    maxBytes: 10 * MIB,
+    // counsellor (franchise) and admissions_officer (HQ).
+    uploadPermissions: ['admissions.application.review', 'admissions.eligibility_exception.decide'],
+  },
+};
+
+/** The definition of a purpose (every contract value has one). */
+export function filePurpose(purpose: FilePurpose): FilePurposeDefinition {
+  return FILE_PURPOSES[purpose];
+}

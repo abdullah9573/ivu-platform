@@ -31,6 +31,14 @@
       "approver": "owner",
       "pullRequest": 46,
       "dataSha256": "56f3a82f0f939738edc686513e4b3608145ea883123ba637b0c09a485c4e8c26"
+    },
+    {
+      "id": "m1-6-file-permissions",
+      "summary": "Milestone 1 task 6: core.file.upload and core.file.read for counsellor and admissions_officer (admissions.evidence) and due_diligence_reviewer and franchise_director (franchise.due_diligence, franchise.agreement). Approved by the owner on 2026-12-21 (PR #42).",
+      "preparedBy": "lead_agent",
+      "approver": "owner",
+      "pullRequest": 42,
+      "dataSha256": "0a24f11c975bb92ba9af7aee19a738b84e02d7c7529c0b358827a13de14b654a"
     }
   ],
   "permissions": [
@@ -190,6 +198,16 @@
       "isSensitive": false
     },
     {
+      "code": "core.file.upload",
+      "description": "Start and complete a file upload in a tenant, for the purposes the caller's other permissions allow (task 6).",
+      "isSensitive": false
+    },
+    {
+      "code": "core.file.read",
+      "description": "Read and download one's own checked uploads in a tenant (task 6; per-purpose reads come with tasks 19, 20 and 24).",
+      "isSensitive": false
+    },
+    {
       "code": "franchise.application.read",
       "description": "Read franchise applications and their documents (task 19).",
       "isSensitive": false
@@ -314,7 +332,12 @@
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
-      "permissions": ["admissions.lead.manage", "admissions.application.review"],
+      "permissions": [
+        "admissions.lead.manage",
+        "admissions.application.review",
+        "core.file.upload",
+        "core.file.read"
+      ],
       "grants": [],
       "removes": []
     },
@@ -681,7 +704,9 @@
         "franchise.lifecycle.suspend",
         "franchise.lifecycle.reinstate",
         "franchise.lifecycle.terminate",
-        "core.tenant.read"
+        "core.tenant.read",
+        "core.file.upload",
+        "core.file.read"
       ],
       "grants": [],
       "removes": []
@@ -701,7 +726,12 @@
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
-      "permissions": ["franchise.application.read", "franchise.due_diligence.record"],
+      "permissions": [
+        "franchise.application.read",
+        "franchise.due_diligence.record",
+        "core.file.upload",
+        "core.file.read"
+      ],
       "grants": [],
       "removes": []
     },
@@ -723,7 +753,9 @@
       "permissions": [
         "admissions.eligibility_exception.decide",
         "admissions.appeal.decide",
-        "admissions.duplicate_person.review"
+        "admissions.duplicate_person.review",
+        "core.file.upload",
+        "core.file.read"
       ],
       "grants": [],
       "removes": []

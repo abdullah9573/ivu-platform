@@ -1855,6 +1855,70 @@ ALTER FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_i
 COMMENT ON FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) IS 'Removability (R3-3): a current grant of a remover role on the tenant or an ancestor.';
 
 --
+-- Name: check_file_change(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.check_file_change() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'awaiting_upload' OR NEW.scan_status <> 'pending'
+       OR NEW.rejection_reason IS NOT NULL OR NEW.s3_version_id IS NOT NULL
+       OR NEW.uploaded_at IS NOT NULL OR NEW.scanned_at IS NOT NULL THEN
+      RAISE EXCEPTION 'core.file_start: a file starts awaiting its upload, not scanned'
+        USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF NEW.purpose IS DISTINCT FROM OLD.purpose
+     OR NEW.module IS DISTINCT FROM OLD.module
+     OR NEW.owner_person_id IS DISTINCT FROM OLD.owner_person_id
+     OR NEW.sha256 IS DISTINCT FROM OLD.sha256
+     OR NEW.size_bytes IS DISTINCT FROM OLD.size_bytes
+     OR NEW.content_type IS DISTINCT FROM OLD.content_type
+     OR NEW.classification IS DISTINCT FROM OLD.classification
+     OR NEW.retention_category IS DISTINCT FROM OLD.retention_category
+     OR NEW.uploaded_by IS DISTINCT FROM OLD.uploaded_by
+     OR NEW.upload_expires_at IS DISTINCT FROM OLD.upload_expires_at
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'core.file_fixed: what was declared for a file never changes'
+      USING ERRCODE = '23514';
+  END IF;
+  IF OLD.status IN ('available', 'rejected') THEN
+    RAISE EXCEPTION 'core.file_final: a % file never changes', OLD.status
+      USING ERRCODE = '23514';
+  END IF;
+  IF NOT (
+       (OLD.status = 'awaiting_upload' AND NEW.status = 'uploaded')
+    OR (OLD.status = 'uploaded' AND NEW.status IN ('available', 'rejected'))
+  ) THEN
+    RAISE EXCEPTION 'core.file_transition: % -> % is not allowed', OLD.status, NEW.status
+      USING ERRCODE = '23514';
+  END IF;
+  -- The scan result, version and times are written once, with the final step.
+  IF NEW.status = 'uploaded' AND (NEW.scan_status <> 'pending' OR NEW.s3_version_id IS NOT NULL
+                                  OR NEW.scanned_at IS NOT NULL) THEN
+    RAISE EXCEPTION 'core.file_scan_early: a file is checked only after its upload'
+      USING ERRCODE = '23514';
+  END IF;
+  IF NEW.status <> 'uploaded' AND NEW.uploaded_at IS DISTINCT FROM OLD.uploaded_at THEN
+    RAISE EXCEPTION 'core.file_fixed: the upload time never changes'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.check_file_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_file_change(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.check_file_change() IS 'BEFORE INSERT OR UPDATE trigger: the file status steps (Milestone 1 task 6).';
+
+--
 -- Name: consume_offboarding_request(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -6785,6 +6849,198 @@ COMMENT ON COLUMN core.authz_sync_runs.error_code IS 'class=internal';
 COMMENT ON COLUMN core.authz_sync_runs.created_at IS 'class=internal';
 
 --
+-- Name: files; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.files (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    purpose text NOT NULL,
+    module text NOT NULL,
+    owner_person_id uuid,
+    s3_key text GENERATED ALWAYS AS ((((
+CASE
+    WHEN (classification = 'sensitive'::text) THEN 'sensitive/'::text
+    ELSE 'tenants/'::text
+END || (tenant_id)::text) || '/files/'::text) || (id)::text)) STORED NOT NULL,
+    s3_version_id text,
+    sha256 bytea NOT NULL,
+    size_bytes bigint NOT NULL,
+    content_type text NOT NULL,
+    classification text NOT NULL,
+    retention_category text NOT NULL,
+    status text DEFAULT 'awaiting_upload'::text NOT NULL,
+    scan_status text DEFAULT 'pending'::text NOT NULL,
+    rejection_reason text,
+    uploaded_by uuid NOT NULL,
+    upload_expires_at timestamp with time zone NOT NULL,
+    uploaded_at timestamp with time zone,
+    scanned_at timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT files_available_needs_clean_version CHECK (((status <> 'available'::text) OR ((scan_status = 'clean'::text) AND (s3_version_id IS NOT NULL) AND (scanned_at IS NOT NULL)))),
+    CONSTRAINT files_classification_known CHECK ((classification = ANY (ARRAY['public'::text, 'internal'::text, 'confidential'::text, 'sensitive'::text]))),
+    CONSTRAINT files_content_type_known CHECK ((content_type = ANY (ARRAY['application/pdf'::text, 'image/png'::text, 'image/jpeg'::text]))),
+    CONSTRAINT files_infected_is_rejected CHECK (((scan_status <> 'infected'::text) OR ((status = 'rejected'::text) AND (rejection_reason = 'infected'::text)))),
+    CONSTRAINT files_module_format CHECK ((module ~ '^[a-z][a-z0-9_]{0,31}$'::text)),
+    CONSTRAINT files_purpose_format CHECK ((purpose ~ '^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]{0,62}$'::text)),
+    CONSTRAINT files_rejected_has_reason CHECK (((status = 'rejected'::text) = (rejection_reason IS NOT NULL))),
+    CONSTRAINT files_rejection_reason_known CHECK ((rejection_reason = ANY (ARRAY['object_missing'::text, 'size_mismatch'::text, 'checksum_mismatch'::text, 'infected'::text, 'scan_failed'::text, 'type_mismatch'::text]))),
+    CONSTRAINT files_retention_category_format CHECK ((retention_category ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT files_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT files_scan_status_known CHECK ((scan_status = ANY (ARRAY['pending'::text, 'clean'::text, 'infected'::text, 'error'::text]))),
+    CONSTRAINT files_sha256_size CHECK ((length(sha256) = 32)),
+    CONSTRAINT files_size_range CHECK (((size_bytes >= 1) AND (size_bytes <= 104857600))),
+    CONSTRAINT files_status_known CHECK ((status = ANY (ARRAY['awaiting_upload'::text, 'uploaded'::text, 'available'::text, 'rejected'::text]))),
+    CONSTRAINT files_upload_window CHECK (((upload_expires_at > created_at) AND (upload_expires_at <= (created_at + '00:15:00'::interval)))),
+    CONSTRAINT files_uploaded_at_set CHECK (((status = 'awaiting_upload'::text) = (uploaded_at IS NULL))),
+    CONSTRAINT files_version_format CHECK (((s3_version_id ~ '^[A-Za-z0-9._+/=-]+$'::text) AND (length(s3_version_id) <= 1024) AND (s3_version_id <> 'null'::text)))
+);
+
+ALTER TABLE ONLY core.files FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.files OWNER TO app_migrator;
+
+--
+-- Name: TABLE files; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.files IS 'Human-managed documents in S3 (data model 2.2; D11): key, version, hash, type, classification, scan result. Not for AI payloads.';
+
+--
+-- Name: COLUMN files.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN files.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.id IS 'class=internal';
+
+--
+-- Name: COLUMN files.purpose; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.purpose IS 'class=internal';
+
+--
+-- Name: COLUMN files.module; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.module IS 'class=internal';
+
+--
+-- Name: COLUMN files.owner_person_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.owner_person_id IS 'class=internal';
+
+--
+-- Name: COLUMN files.s3_key; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.s3_key IS 'class=internal';
+
+--
+-- Name: COLUMN files.s3_version_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.s3_version_id IS 'class=internal';
+
+--
+-- Name: COLUMN files.sha256; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.sha256 IS 'class=internal';
+
+--
+-- Name: COLUMN files.size_bytes; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.size_bytes IS 'class=internal';
+
+--
+-- Name: COLUMN files.content_type; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.content_type IS 'class=internal';
+
+--
+-- Name: COLUMN files.classification; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.classification IS 'class=internal';
+
+--
+-- Name: COLUMN files.retention_category; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.retention_category IS 'class=internal';
+
+--
+-- Name: COLUMN files.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.status IS 'class=internal';
+
+--
+-- Name: COLUMN files.scan_status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.scan_status IS 'class=internal';
+
+--
+-- Name: COLUMN files.rejection_reason; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.rejection_reason IS 'class=internal';
+
+--
+-- Name: COLUMN files.uploaded_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.uploaded_by IS 'class=internal';
+
+--
+-- Name: COLUMN files.upload_expires_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.upload_expires_at IS 'class=internal';
+
+--
+-- Name: COLUMN files.uploaded_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.uploaded_at IS 'class=internal';
+
+--
+-- Name: COLUMN files.scanned_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.scanned_at IS 'class=internal';
+
+--
+-- Name: COLUMN files.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN files.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN files.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.updated_at IS 'class=internal';
+
+--
 -- Name: idempotency_keys; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -10962,6 +11218,13 @@ ALTER TABLE ONLY core.authz_sync_runs
     ADD CONSTRAINT authz_sync_runs_pkey PRIMARY KEY (id);
 
 --
+-- Name: files files_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.files
+    ADD CONSTRAINT files_pkey PRIMARY KEY (tenant_id, id);
+
+--
 -- Name: idempotency_keys idempotency_keys_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
 --
 
@@ -12034,6 +12297,18 @@ CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON core.status_history FOR E
 --
 
 CREATE TRIGGER audit_tree_change AFTER INSERT ON core.tenant_parents FOR EACH ROW EXECUTE FUNCTION core.audit_tenant_tree_change();
+
+--
+-- Name: files check_file_change; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER check_file_change BEFORE INSERT OR UPDATE ON core.files FOR EACH ROW EXECUTE FUNCTION core.check_file_change();
+
+--
+-- Name: files keep_tenant_key; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON core.files FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
 
 --
 -- Name: invitations keep_tenant_key; Type: TRIGGER; Schema: core; Owner: app_migrator
@@ -13415,6 +13690,42 @@ CREATE POLICY accounts_select ON core.accounts FOR SELECT TO app_api USING ((per
 --
 
 ALTER TABLE core.authz_sync_runs ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: files; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.files ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: files files_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY files_insert ON core.files FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: files files_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY files_select ON core.files FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: files files_update; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY files_update ON core.files FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: files files_worker_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY files_worker_select ON core.files FOR SELECT TO app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: files files_worker_update; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY files_worker_update ON core.files FOR UPDATE TO app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: memberships fn_grants_lock; Type: POLICY; Schema: core; Owner: app_migrator
@@ -14867,6 +15178,12 @@ GRANT ALL ON FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p
 GRANT ALL ON FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) TO fn_core_identity;
 
 --
+-- Name: FUNCTION check_file_change(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.check_file_change() FROM PUBLIC;
+
+--
 -- Name: FUNCTION consume_offboarding_request(p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -15984,6 +16301,130 @@ GRANT UPDATE(updated_at) ON TABLE core.accounts TO fn_core_identity;
 --
 
 GRANT SELECT,INSERT ON TABLE core.authz_sync_runs TO app_worker;
+
+--
+-- Name: TABLE files; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.files TO app_api;
+GRANT SELECT ON TABLE core.files TO app_worker;
+
+--
+-- Name: COLUMN files.tenant_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE core.files TO app_api;
+
+--
+-- Name: COLUMN files.purpose; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(purpose) ON TABLE core.files TO app_api;
+
+--
+-- Name: COLUMN files.module; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(module) ON TABLE core.files TO app_api;
+
+--
+-- Name: COLUMN files.owner_person_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(owner_person_id) ON TABLE core.files TO app_api;
+
+--
+-- Name: COLUMN files.s3_version_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(s3_version_id) ON TABLE core.files TO app_worker;
+
+--
+-- Name: COLUMN files.sha256; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(sha256) ON TABLE core.files TO app_api;
+
+--
+-- Name: COLUMN files.size_bytes; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(size_bytes) ON TABLE core.files TO app_api;
+
+--
+-- Name: COLUMN files.content_type; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(content_type) ON TABLE core.files TO app_api;
+
+--
+-- Name: COLUMN files.classification; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(classification) ON TABLE core.files TO app_api;
+
+--
+-- Name: COLUMN files.retention_category; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(retention_category) ON TABLE core.files TO app_api;
+
+--
+-- Name: COLUMN files.status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE core.files TO app_api;
+GRANT UPDATE(status) ON TABLE core.files TO app_worker;
+
+--
+-- Name: COLUMN files.scan_status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(scan_status) ON TABLE core.files TO app_worker;
+
+--
+-- Name: COLUMN files.rejection_reason; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(rejection_reason) ON TABLE core.files TO app_worker;
+
+--
+-- Name: COLUMN files.uploaded_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(uploaded_by) ON TABLE core.files TO app_api;
+
+--
+-- Name: COLUMN files.upload_expires_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(upload_expires_at) ON TABLE core.files TO app_api;
+
+--
+-- Name: COLUMN files.uploaded_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(uploaded_at) ON TABLE core.files TO app_api;
+
+--
+-- Name: COLUMN files.scanned_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(scanned_at) ON TABLE core.files TO app_worker;
+
+--
+-- Name: COLUMN files.row_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(row_version) ON TABLE core.files TO app_api;
+GRANT UPDATE(row_version) ON TABLE core.files TO app_worker;
+
+--
+-- Name: COLUMN files.updated_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE core.files TO app_api;
+GRANT UPDATE(updated_at) ON TABLE core.files TO app_worker;
 
 --
 -- Name: TABLE idempotency_keys; Type: ACL; Schema: core; Owner: app_migrator

@@ -960,6 +960,43 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
     // App roles read only; reviewed definer functions write (review S6).
     grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], app_worker: ['SELECT'] },
   },
+  // Uploaded documents (Milestone 1 task 6; data model 2.2 `files`; D11):
+  // the API inserts the declared columns and marks the upload done; only
+  // the worker writes the scan result and the pinned object version. The
+  // object key is a generated column, so no role ever writes it.
+  {
+    table: 'core.files',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_worker: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', [
+          'tenant_id',
+          'purpose',
+          'module',
+          'owner_person_id',
+          'sha256',
+          'size_bytes',
+          'content_type',
+          'classification',
+          'retention_category',
+          'uploaded_by',
+          'upload_expires_at',
+        ]),
+        ...columns('UPDATE', ['status', 'uploaded_at', 'row_version', 'updated_at']),
+      },
+      app_worker: columns('UPDATE', [
+        'status',
+        'scan_status',
+        'rejection_reason',
+        's3_version_id',
+        'scanned_at',
+        'row_version',
+        'updated_at',
+      ]),
+    },
+  },
   ...NOTIFICATIONS_TABLES,
   ...LEDGER_TABLES,
 ];
@@ -1143,6 +1180,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.request_staff_setup_link(uuid, uuid)': ['app_api', 'app_api_hq'],
   // A trigger function: the token cut-off never moves backwards (task 3 review R2-N1).
   'core.keep_token_cutoff()': [],
+  // A trigger function: the file status steps (Milestone 1 task 6).
+  'core.check_file_change()': [],
   // The ledger core (Milestone 1 task 17). Trigger functions run without an
   // EXECUTE check; the helpers and the shared writer run only as their
   // owner, fn_finance_ledger; the API and the worker call the write paths.

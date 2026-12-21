@@ -74,6 +74,12 @@ export const PERMISSION_REGISTRY = {
   // scope on the HQ pool (task 8), so creating a tenant is D3 rule 1.
   'core.tenant.create': { self: false, requiresGlobalScope: true },
   'core.tenant.read': role,
+  // File uploads and downloads (Milestone 1 task 6; apps/api/refdata/
+  // role-catalog.json, approval m1-6-file-permissions, approved by the owner
+  // on 2026-12-21): checked on the path's tenant; the file must belong to that
+  // tenant (404 otherwise), and each purpose adds its own upload rule.
+  'core.file.upload': role,
+  'core.file.read': role,
   // The ledger read routes (Milestone 1 task 17): finance roles read a book.
   'finance.ledger.read': role,
 } as const satisfies Readonly<Record<string, PermissionDefinition>>;

@@ -48,6 +48,10 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/registrations',
       '/v1/tenants',
       '/v1/tenants/{id}',
+      '/v1/tenants/{tenantId}/files',
+      '/v1/tenants/{tenantId}/files/{fileId}',
+      '/v1/tenants/{tenantId}/files/{fileId}/complete',
+      '/v1/tenants/{tenantId}/files/{fileId}/download',
       // Staff administration (Milestone 1 task 3).
       '/v1/tenants/{tenantId}/invitations',
       '/v1/tenants/{tenantId}/invitations/{invitationId}/revoke',

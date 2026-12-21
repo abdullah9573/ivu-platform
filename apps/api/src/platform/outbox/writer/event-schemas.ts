@@ -123,6 +123,15 @@ export const OUTBOX_EVENT_SCHEMAS: Readonly<Record<string, OutboxEventSchema>> =
     aggregateType: 'core.offboarding_request',
     fields: { request_id: 'uuid', person_id: 'uuid', reason_code: 'code' },
   },
+  // The uploader said a file's upload is done (Milestone 1 task 6): written
+  // by the complete route in the same transaction; the worker's verification
+  // job re-reads the file row and checks the object itself.
+  'core.file.uploaded@1': {
+    eventType: 'core.file.uploaded',
+    schemaVersion: 1,
+    aggregateType: 'core.file',
+    fields: { file_id: 'uuid' },
+  },
 };
 
 /** Error codes of payload validation; messages never echo a value (TOP-8). */

@@ -26,9 +26,14 @@ import {
 // Smallest valid environment outside production: only NODE_ENV has no
 // default. Production also needs https sign-in URLs (see below).
 const validEnv = { NODE_ENV: 'test' };
+/**
+ * The settings every production test needs: https sign-in URLs and, since
+ * Milestone 1 task 6, a files bucket that is not the local one.
+ */
 const HTTPS_AUTH = {
   AUTH_ISSUER: 'https://id.example.com/realms/ivu',
   AUTH_JWKS_URI: 'https://id.example.com/realms/ivu/protocol/openid-connect/certs',
+  FILES_BUCKET: 'ivu-pilot-files-fake',
 };
 
 describe('parseConfig', () => {
@@ -70,6 +75,8 @@ describe('parseConfig', () => {
       VALKEY_PORT: 6379,
       VALKEY_TLS: false,
       VALKEY_API_USERNAME: 'api',
+      AWS_REGION: 'us-east-1',
+      FILES_BUCKET: 'ivu-local-files',
     });
   });
 
@@ -192,10 +199,11 @@ describe('OTLP endpoint in production', () => {
 describe('sign-in settings (threat model IDN-2, IDN-9)', () => {
   const productionAuth = { NODE_ENV: 'production', ...HTTPS_AUTH };
 
-  it('stops production startup when the sign-in URLs are left at their local defaults', () => {
+  it('stops production startup when the sign-in URLs and the files bucket are left at their local defaults', () => {
     const error = captureError(() => parseConfig({ NODE_ENV: 'production' }));
 
-    expect(error.variables).toEqual(['AUTH_ISSUER', 'AUTH_JWKS_URI']);
+    // FILES_BUCKET: bucket names are global, never the local one (M1-6).
+    expect(error.variables).toEqual(['AUTH_ISSUER', 'AUTH_JWKS_URI', 'FILES_BUCKET']);
   });
 
   it('reads comma-separated client IDs and algorithms, trimming spaces', () => {
@@ -560,6 +568,7 @@ describe('parseWorkerConfig (task 10)', () => {
       'DATABASE_SSL',
       'EMAIL_FROM_ADDRESS',
       'EMAIL_PROVIDER',
+      'MALWARE_SCANNER',
       'OPENFGA_API_URL',
       'VALKEY_TLS',
     ]);
@@ -568,6 +577,7 @@ describe('parseWorkerConfig (task 10)', () => {
         ...workerEnv,
         ...HTTPS_AUTH,
         ...PRODUCTION_EMAIL,
+        MALWARE_SCANNER: 'guardduty',
         NODE_ENV: 'production',
         VALKEY_TLS: 'true',
         AUDIT_CLUSTER_CODE: 'cell-1',
@@ -586,6 +596,7 @@ describe('parseWorkerConfig (task 10)', () => {
       AUDIT_CLUSTER_CODE: 'cell-1',
       OPENFGA_API_URL: 'https://openfga.example.com',
       EMAIL_FROM_ADDRESS: PRODUCTION_EMAIL.EMAIL_FROM_ADDRESS,
+      MALWARE_SCANNER: 'guardduty',
     };
     // Unset: the default is the local sink, so production must choose SES.
     expect(captureError(() => parseWorkerConfig(production)).variables).toEqual(['EMAIL_PROVIDER']);
@@ -630,6 +641,7 @@ describe('parseWorkerConfig (task 10)', () => {
         OPENFGA_API_URL: 'https://openfga.example.com',
         EMAIL_PROVIDER: 'ses',
         EMAIL_FROM_ADDRESS: address,
+        MALWARE_SCANNER: 'guardduty',
       }),
     );
     expect(error.variables).toEqual(['EMAIL_FROM_ADDRESS']);
@@ -646,13 +658,80 @@ describe('parseWorkerConfig (task 10)', () => {
         OPENFGA_API_URL: 'https://openfga.example.com',
         EMAIL_PROVIDER: 'ses',
         EMAIL_FROM_ADDRESS: 'no-reply@mail.example.org',
+        MALWARE_SCANNER: 'guardduty',
       }),
     );
     expect(error.variables).toEqual(['EMAIL_FROM_ADDRESS']);
   });
 
+  // Milestone 1 task 6 and the rule "fakes never reach production".
+  it('refuses to start in production with the fake malware scanner (config test, M1-6)', () => {
+    const production = {
+      ...workerEnv,
+      ...HTTPS_AUTH,
+      ...PRODUCTION_EMAIL,
+      NODE_ENV: 'production',
+      VALKEY_TLS: 'true',
+      AUDIT_CLUSTER_CODE: 'cell-1',
+      OPENFGA_API_URL: 'https://openfga.example.com',
+    };
+    // Unset: the default is the fake, so production must choose GuardDuty.
+    expect(captureError(() => parseWorkerConfig(production)).variables).toEqual([
+      'MALWARE_SCANNER',
+    ]);
+    const explicit = captureError(() =>
+      parseWorkerConfig({ ...production, MALWARE_SCANNER: 'local-fake' }),
+    );
+    expect(explicit.variables).toEqual(['MALWARE_SCANNER']);
+    expect(explicit.message).toContain('development and test only');
+    expect(parseWorkerConfig({ ...production, MALWARE_SCANNER: 'guardduty' }).MALWARE_SCANNER).toBe(
+      'guardduty',
+    );
+  });
+
+  it('allows the fake malware scanner in development and test only (M1-6)', () => {
+    for (const nodeEnv of ['development', 'test']) {
+      const config = parseWorkerConfig({
+        ...workerEnv,
+        NODE_ENV: nodeEnv,
+        AUDIT_CLUSTER_CODE: 'cell-test',
+      });
+      expect(config).toMatchObject({
+        MALWARE_SCANNER: 'local-fake',
+        FILES_BUCKET: 'ivu-local-files',
+      });
+    }
+  });
+
   it('is not read by the API: the API schema ignores the worker variables', () => {
     expect(parseConfig({ ...workerEnv })).not.toHaveProperty('DATABASE_WORKER_PASSWORD');
+  });
+});
+
+describe('API file storage settings (M1-6)', () => {
+  it('defaults to the local files bucket and allows the emulator outside production', () => {
+    const config = parseConfig({ ...validEnv, AWS_ENDPOINT_URL: 'http://localhost:4566' });
+
+    expect(config).toMatchObject({
+      FILES_BUCKET: 'ivu-local-files',
+      AWS_REGION: 'us-east-1',
+      AWS_ENDPOINT_URL: 'http://localhost:4566',
+    });
+  });
+
+  it('refuses the emulator endpoint and an invalid bucket name in the API too', () => {
+    expect(
+      captureError(() =>
+        parseConfig({
+          NODE_ENV: 'production',
+          ...HTTPS_AUTH,
+          AWS_ENDPOINT_URL: 'http://localhost:4566',
+        }),
+      ).variables,
+    ).toEqual(['AWS_ENDPOINT_URL']);
+    expect(
+      captureError(() => parseConfig({ ...validEnv, FILES_BUCKET: 'Not_A_Bucket' })).variables,
+    ).toEqual(['FILES_BUCKET']);
   });
 });
 

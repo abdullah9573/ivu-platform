@@ -166,6 +166,10 @@ export type {
 export { loggingAlertSink } from './alerts/alerts.js';
 export type { AlertSink, OperationalAlert } from './alerts/alerts.js';
 export * from './outbox/index.js';
+// The audit writer for module transactions (D12; Milestone 1 task 6 is the
+// first module that writes its own events). Sealing stays platform-only.
+export { writeAuditEvent } from './audit/index.js';
+export type { AuditEventInput, AuditCategory } from './audit/index.js';
 export * from './idempotency/index.js';
 export * from './jobs/index.js';
 export { HorizonMonitor } from './monitoring/horizon-monitor.js';

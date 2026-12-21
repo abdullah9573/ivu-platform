@@ -87,7 +87,10 @@
         "VALKEY_PORT",
         "VALKEY_TLS",
         "VALKEY_API_USERNAME",
-        "VALKEY_API_PASSWORD"
+        "VALKEY_API_PASSWORD",
+        "AWS_REGION",
+        "AWS_ENDPOINT_URL",
+        "FILES_BUCKET"
       ]
     },
     "worker:dev": {
@@ -140,6 +143,8 @@
         "ACCOUNTING_EXPORT_PROVIDER",
         "EMAIL_FROM_ADDRESS",
         "EMAIL_LOCAL_SINK_URL",
+        "FILES_BUCKET",
+        "MALWARE_SCANNER",
         "IDENTITY_JOBS_KEYCLOAK_ADMIN_CLIENT_ID",
         "IDENTITY_JOBS_KEYCLOAK_ADMIN_SECRET"
       ]

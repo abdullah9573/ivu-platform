@@ -392,6 +392,7 @@ Threats not in the top 10 (IDN-6 to IDN-8, IDN-11, API-3, API-4, API-7, API-8, F
 | RR-5 | Erasure by crypto-shredding completes only when the last key-store backup expires (up to 7 days); its legal status is not settled. | Stated in the privacy impact assessment (02 D14). | Privacy module |
 | RR-6 | All AI controls are design-only. | No AI runs before Phase 2. | Phase 2 |
 | RR-7 | Self-hosting Keycloak and OpenFGA means IVU owns patching; a slow patch leaves a known hole. | ADR-004; managed fallback exists. | M1 (`m0-foundation.md` Q-4) |
+| RR-9 | Uploaded files (Milestone 1 task 6): downloads are S3 presigned GETs without `X-Content-Type-Options: nosniff` (S3 cannot add it), and a file that passes every check can still be active content within its type: a clean PDF may carry JavaScript or launch actions, and the malware scanner and magic-byte check do not remove them. | Downloads are attachments with the signed stored type, from the S3 origin (never the app's origin), 60 s, uploader only; only PDF, PNG and JPEG are accepted and their magic bytes checked. Owner decision 2026-12-21 (PR #42): nosniff through the task 12 CloudFront response-headers policy before production and before any route serves a file to someone other than its uploader; the bucket is never served from a custom domain under the IVU app domain without it (decision log 2026-12-21). | Task 12; content disarm (PDF sanitising) is not planned |
 
 ### 7.2 Owner decisions on the review questions (2026-12-17)
 

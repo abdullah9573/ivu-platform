@@ -1,6 +1,7 @@
 import { Module, type DynamicModule } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import type { DestinationStream } from 'pino';
+import { FilesModule, S3ObjectStorage, type ObjectStorage } from './modules/files/index.js';
 import { createAccountingExport, FinanceModule } from './modules/finance/index.js';
 import { HealthModule } from './modules/health/index.js';
 import { IdentityModule } from './modules/identity/index.js';
@@ -39,6 +40,8 @@ export interface AppModuleOptions {
   readonly keyStore?: PersonalDataKeyStore;
   /** Where log lines go; tests capture them (for example: no token in a log). */
   readonly logDestination?: DestinationStream;
+  /** Where file objects live; defaults to S3 (or the emulator) from the config (task 6). */
+  readonly fileStorage?: ObjectStorage;
 }
 
 @Module({})
@@ -118,6 +121,19 @@ export class AppModule {
         }),
         // A creator sees the new tenant at once (task 14 review).
         TenancyModule.forRoot({ forgetCallerContext: (principal) => contexts.forget(principal) }),
+        // Uploads and checked downloads (Milestone 1 task 6): presigning only,
+        // the API never handles file bytes.
+        FilesModule.forRoot({
+          storage:
+            options.fileStorage ??
+            new S3ObjectStorage({
+              bucket: config.FILES_BUCKET,
+              region: config.AWS_REGION,
+              ...(config.AWS_ENDPOINT_URL === undefined
+                ? {}
+                : { endpoint: config.AWS_ENDPOINT_URL }),
+            }),
+        }),
         // The ledger read routes and the accounting export of this
         // environment: never the CSV fake in production (task 17).
         FinanceModule.forRoot({ accountingExport: createAccountingExport(config) }),

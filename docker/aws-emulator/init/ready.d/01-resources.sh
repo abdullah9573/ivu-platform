@@ -29,6 +29,13 @@ create_bucket() {
 # Files (uploads, documents). Private, versioned.
 create_bucket "$PREFIX-files"
 aws s3api put-bucket-versioning --bucket "$PREFIX-files" --versioning-configuration Status=Enabled
+# Browsers send uploads straight to the bucket with a presigned POST
+# (Milestone 1 task 6), so the web app's origin may POST; downloads are
+# presigned GETs. Nothing else is allowed cross-origin. Versioning above is
+# required: the API pins the checked version of every file.
+files_origin="${IVU_FILES_CORS_ORIGIN:-http://localhost:3100}"
+aws s3api put-bucket-cors --bucket "$PREFIX-files" --cors-configuration \
+  "{\"CORSRules\":[{\"AllowedOrigins\":[\"$files_origin\"],\"AllowedMethods\":[\"POST\",\"GET\"],\"AllowedHeaders\":[\"*\"],\"MaxAgeSeconds\":600}]}"
 
 # Domain events: outbox relay -> SNS topic -> SQS queue (with dead-letter queue).
 # The outbox relay (Milestone 0 task 10) publishes to this topic (DOMAIN_EVENTS_TOPIC_ARN).

@@ -111,12 +111,14 @@ cosign verify \
 
 | Resource | Name |
 |---|---|
-| S3 bucket (private, versioned; public access blocked on every start) | `ivu-local-files` |
+| S3 bucket of uploaded files (private, versioned; public access blocked on every start; CORS lets the web origin `http://localhost:3100`, or `IVU_FILES_CORS_ORIGIN`, send presigned POST uploads; Milestone 1 task 6) | `ivu-local-files` |
 | SNS topic (**placeholder**, task 10 may change it) | `ivu-local-domain-events` |
 | SQS queue, subscribed to the topic with raw delivery (**placeholder**, task 10 may change it) | `ivu-local-domain-events` |
 | SQS dead-letter queue after 5 receives (**placeholder**) | `ivu-local-domain-events-dlq` |
 
 The audit anchor bucket (S3 Object Lock, D12) is left for later, with the audit anchors themselves.
+
+Floci checks a presigned POST's policy (key, content type, `content-length-range`) but not its signature, and does not verify `x-amz-checksum-*` values; the API's own checks (size, SHA-256, magic bytes, malware scan) never rely on either. The local malware scanner is the fake (`MALWARE_SCANNER=local-fake`), which flags the EICAR test string.
 
 The script uses only the standard AWS CLI, so switching to another emulator (LocalStack or Moto) means changing the image and health check in `aws-emulator/compose.yaml`.
 

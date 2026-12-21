@@ -39,6 +39,9 @@ function optionalSetting<T extends z.ZodType>(schema: T) {
 /** `true` or `false`, exactly. */
 const booleanFlag = z.enum(['true', 'false']).transform((value) => value === 'true');
 
+/** Bucket names of the local emulator, refused in production. */
+export const LOCAL_FILES_BUCKETS: readonly string[] = ['ivu-local-files'];
+
 const baseSchema = z.object({
   // Required: picks safe behaviour (JSON logs in production, readable logs in
   // development). There is no default, so a forgotten setting stops startup.
@@ -166,6 +169,21 @@ const baseSchema = z.object({
     .default('api'),
   // Required to start the API (apiCacheSettings).
   VALKEY_API_PASSWORD: optionalSetting(z.string().min(1)),
+  // AWS (S3 for files in the API and the worker; SNS, SQS and SES in the
+  // worker). In AWS the task role gives the credentials.
+  AWS_REGION: z
+    .string()
+    .regex(/^[a-z]{2}(?:-[a-z]+)+-\d$/)
+    .default('us-east-1'),
+  // Only for the local AWS emulator (docker/aws-emulator); refused in production.
+  AWS_ENDPOINT_URL: z.url({ protocol: /^https?$/ }).optional(),
+  // The private, versioned S3 bucket of uploaded documents (Milestone 1
+  // task 6; docker/aws-emulator creates `ivu-local-files`). Object keys are
+  // always built by the server under the tenant's prefix.
+  FILES_BUCKET: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/)
+    .default('ivu-local-files'),
 });
 
 function refineBase(config: z.infer<typeof baseSchema>, ctx: z.RefinementCtx): void {
@@ -230,6 +248,24 @@ function refineBase(config: z.infer<typeof baseSchema>, ctx: z.RefinementCtx): v
       path: ['SELF_REGISTRATION_ENABLED'],
       message:
         'must stay false in production until the edge CAPTCHA and registration rate limit are live',
+    });
+  }
+  // The emulator endpoint (path-style, fixed test credentials) is never a
+  // production setting: AWS clients there use the region's own endpoints.
+  if (config.NODE_ENV === 'production' && config.AWS_ENDPOINT_URL !== undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['AWS_ENDPOINT_URL'],
+      message: 'is for the local AWS emulator only; unset it in production',
+    });
+  }
+  // Bucket names are global: production must name its own bucket, never
+  // fall back to the local emulator's (Milestone 1 task 6).
+  if (config.NODE_ENV === 'production' && LOCAL_FILES_BUCKETS.includes(config.FILES_BUCKET)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['FILES_BUCKET'],
+      message: 'must name the production files bucket, not the local one',
     });
   }
   if (
@@ -328,13 +364,8 @@ const workerSchema = baseSchema.extend({
     .regex(/^[a-z][a-z0-9_-]{0,31}$/)
     .default('worker'),
   VALKEY_WORKER_PASSWORD: z.string().min(1),
-  // SNS for domain events (the outbox relay, D13).
-  AWS_REGION: z
-    .string()
-    .regex(/^[a-z]{2}(?:-[a-z]+)+-\d$/)
-    .default('us-east-1'),
-  // Only for the local AWS emulator (docker/aws-emulator); refused in production.
-  AWS_ENDPOINT_URL: z.url({ protocol: /^https?$/ }).optional(),
+  // SNS for domain events (the outbox relay, D13); AWS_REGION and
+  // AWS_ENDPOINT_URL are shared settings of the base schema.
   DOMAIN_EVENTS_TOPIC_ARN: z.string().regex(/^arn:aws:sns:[a-z0-9-]+:\d{12}:[A-Za-z0-9_-]{1,256}$/),
   // The SQS queue the domain-event consumer reads, and its dead-letter queue
   // (docker/aws-emulator; task 13 starts the consumer with the OpenFGA sync).
@@ -356,8 +387,16 @@ const workerSchema = baseSchema.extend({
   // The local mail sink's HTTP API (Mailpit's send API); used only with
   // EMAIL_PROVIDER=local-sink.
   EMAIL_LOCAL_SINK_URL: z.url({ protocol: /^https?$/ }).default('http://localhost:8025'),
+  // The malware scanner of uploaded files (Milestone 1 task 6): `guardduty`
+  // reads the scan result GuardDuty Malware Protection for S3 tags on each
+  // object version, or `local-fake`, the local stand-in, which is refused
+  // unless NODE_ENV is development or test (Milestone 1 rule "fakes never
+  // reach production").
+  MALWARE_SCANNER: z.enum(['guardduty', 'local-fake']).default('local-fake'),
 });
 
+/** Malware scanners that are local stand-ins, never allowed in production. */
+export const LOCAL_MALWARE_SCANNERS: readonly string[] = ['local-fake'];
 /** Accounting export providers that are stand-ins, never allowed in production (task 17). */
 export const LOCAL_ACCOUNTING_EXPORT_PROVIDERS: readonly string[] = ['csv-fake'];
 
@@ -398,6 +437,21 @@ export const workerConfigSchema = workerSchema.superRefine((config, ctx) => {
       message: 'local-sink is the local mail sink for development and test only; set ses',
     });
   }
+  // The fake malware scanner passes every file without the EICAR marker: it
+  // starts only when the validated config says development or test
+  // (Milestone 1 rule "fakes never reach production", task 6).
+  if (
+    LOCAL_MALWARE_SCANNERS.includes(config.MALWARE_SCANNER) &&
+    config.NODE_ENV !== 'development' &&
+    config.NODE_ENV !== 'test'
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['MALWARE_SCANNER'],
+      message:
+        'local-fake is the local malware scanner for development and test only; set guardduty',
+    });
+  }
   if (config.NODE_ENV !== 'production') return;
   if (RESERVED_EMAIL_DOMAIN.test(config.EMAIL_FROM_ADDRESS)) {
     ctx.addIssue({
@@ -410,13 +464,6 @@ export const workerConfigSchema = workerSchema.superRefine((config, ctx) => {
   // base rule already refuses DATABASE_SSL=off in production.
   if (!config.VALKEY_TLS) {
     ctx.addIssue({ code: 'custom', path: ['VALKEY_TLS'], message: 'must be true in production' });
-  }
-  if (config.AWS_ENDPOINT_URL !== undefined) {
-    ctx.addIssue({
-      code: 'custom',
-      path: ['AWS_ENDPOINT_URL'],
-      message: 'is for the local AWS emulator only; unset it in production',
-    });
   }
   if (URL.parse(config.OPENFGA_API_URL)?.protocol !== 'https:') {
     ctx.addIssue({

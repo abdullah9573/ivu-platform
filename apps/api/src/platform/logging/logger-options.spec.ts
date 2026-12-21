@@ -10,6 +10,8 @@ const config = parseConfig({
   // Production needs https sign-in URLs (fake example host).
   AUTH_ISSUER: 'https://id.example.com/realms/ivu',
   AUTH_JWKS_URI: 'https://id.example.com/realms/ivu/protocol/openid-connect/certs',
+  // Production names its own files bucket (fake name, M1-6).
+  FILES_BUCKET: 'ivu-pilot-files-fake',
 });
 // 2026-01-02T03:04:05.678Z: an injected clock, never the real time.
 const FIXED_TIME_MS = Date.UTC(2026, 0, 2, 3, 4, 5, 678);

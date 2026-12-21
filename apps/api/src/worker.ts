@@ -1,13 +1,14 @@
 // The worker process: scheduled maintenance (outbox relay, database checks,
 // long-transaction alert, idempotency and session-denylist purges, OpenFGA
 // drift check) and the domain-event consumer with its tenant jobs (the
-// OpenFGA tuple sync, the identity jobs and, from Milestone 1 task 7, the
-// email notifications of the notifications module).
+// OpenFGA tuple sync, the identity jobs and, from Milestone 1 tasks 6 and 7,
+// the file checks and the email notifications).
 // Start with: node --import ./dist/platform/tracing/register.js dist/worker.js
 import 'reflect-metadata';
 import { Logger as NestLogger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Logger } from 'nestjs-pino';
+import { workerFileJobs } from './modules/files/index.js';
 import { workerNotificationJobs } from './modules/notifications/index.js';
 import {
   exitOnConfigError,
@@ -41,15 +42,20 @@ function readConfig(): { config: WorkerConfig; identityJobs: IdentityJobConfig |
 }
 
 /**
- * The module job sets (Milestone 1 task 7): the email jobs. workerNotificationJobs()
- * stops startup only when no key store is passed (review S2/D4).
+ * The module job sets: the email jobs (Milestone 1 task 7;
+ * workerNotificationJobs() stops startup only when no key store is passed,
+ * review S2/D4) and the file checks (task 6; the fake malware scanner is
+ * refused outside development and test).
  */
 function moduleJobs(
   config: WorkerConfig,
   keyStore: PersonalDataKeyStore | undefined,
 ): ModuleJobSet[] {
   try {
-    return workerNotificationJobs(config, keyStore, new NestLogger('Worker'));
+    return [
+      ...workerNotificationJobs(config, keyStore, new NestLogger('Worker')),
+      ...workerFileJobs(config),
+    ];
   } catch (error) {
     return exitOnConfigError(error);
   }

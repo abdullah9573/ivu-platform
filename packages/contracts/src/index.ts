@@ -91,6 +91,28 @@ export {
   type SetupLinkRequest,
   type SignOut,
 } from './identity/staff.js';
+export {
+  CreateFileUploadRequestSchema,
+  FileContentTypeSchema,
+  FileDownloadSchema,
+  FileParamsSchema,
+  FilePurposeSchema,
+  FileRejectionReasonSchema,
+  FileScanStatusSchema,
+  FileSchema,
+  FileStatusSchema,
+  FileTenantParamsSchema,
+  FileUploadSchema,
+  MAX_FILE_SIZE_BYTES,
+  PresignedUploadSchema,
+  type CreateFileUploadRequest,
+  type FileContentType,
+  type FileDownload,
+  type FilePurpose,
+  type FileRecord,
+  type FileUpload,
+  type PresignedUpload,
+} from './files/files.js';
 export { CurrencyCodeSchema, MinorUnitsSchema, MoneySchema, type Money } from './common/money.js';
 export {
   AccountingPeriodPageSchema,

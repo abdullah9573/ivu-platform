@@ -1,0 +1,31 @@
+// Public entry point of the files module (data model 2.2 `files`;
+// Milestone 1 task 6): uploads through presigned S3 POSTs, the worker's
+// checks (size, SHA-256, malware scan through the MalwareScanner port,
+// magic bytes) and checked downloads. Other code imports it only through
+// this file (ADR-009).
+export { FilesModule } from './files.module.js';
+export type { FilesModuleOptions } from './files.module.js';
+export {
+  FILE_JOB_ATTEMPTS,
+  FILES_QUEUE,
+  fileJobSet,
+  fileSubscriptions,
+  workerFileJobs,
+} from './file-jobs.js';
+export type { FileJobOptions } from './file-jobs.js';
+export {
+  S3ObjectStorage,
+  createFilesS3Client,
+} from './storage/infrastructure/s3-object-storage.js';
+export type { S3ObjectStorageOptions } from './storage/infrastructure/s3-object-storage.js';
+export type { ObjectStorage } from './storage/domain/object-storage.js';
+export type { MalwareScanner, ScanVerdict } from './scanning/domain/malware-scanner.js';
+export {
+  FILE_VERIFICATION_JOB,
+  FileVerificationJob,
+} from './files/application/file-verification-job.js';
+export { fileObjectKey } from './files/domain/object-key.js';
+export {
+  EICAR_TEST_STRING,
+  LocalFakeMalwareScanner,
+} from './scanning/infrastructure/local-fake-malware-scanner.js';
