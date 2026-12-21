@@ -1731,7 +1731,7 @@ All tables are kind R. Versions are immutable once approved; each `*_versions` t
 | `evaluations` | G | `agent_config_version_id`, `dataset_version`, `metrics jsonb`, `report_file_id`, `passed`, `approved_by` | §18 offline evaluation |
 | `kill_switches` | G | `scope_type` (global / agent / course / tenant), `scope_id`, `agent_config_id`, `active`, `reason`, `set_by`, `set_at`, `cleared_at` | SEC-10; cached in the gateway with outbox invalidation |
 | `conversations` | M | `student_id` (NULL for staff conversations), `tenant_id` (delivering at start, immutable), `course_offering_id` (loose), `agent_config_version_id`, `reset_at` | AI-TEACH-06, TEN-03. DM-6 policy (2.19): a row with a `student_id` is visible only through `app.scope_students`, never through `tenant_id` |
-| `agent_runs` (Part: `id`, monthly; AO) | M | `tenant_id`, `student_id` (NULL for non-student runs), `conversation_id`, `agent_config_version_id`, `purpose`, `provider`, `model_id`, `inference_profile`, `inference_geo`, `input_s3_key`, `input_sha256`, `input_bytes`, `output_s3_key`, `output_sha256`, `output_bytes`, `input_tokens`, `output_tokens`, `latency_ms`, `confidence_bp`, `escalated`, `correlation_id`; `CHECK (purpose NOT IN ('tutoring','grading','advising') OR student_id IS NOT NULL)` | Metadata only; **a run about a student must set `student_id`**; **no `core.files` rows** (D11). 13 months hot. DM-6 policy (2.19): `(student_id IS NULL AND tenant_id = ANY(...)) OR student_id IN (SELECT student_id FROM app.scope_students)`. Payloads are encrypted per tenant, not per person; erasure deletes them through a DSR task (D14) |
+| `agent_runs` (Part: `id`, monthly; AO) | M | `tenant_id`, `student_id` (NULL for non-student runs), `conversation_id`, `agent_config_version_id`, `purpose`, `provider`, `model_id`, `inference_profile`, `inference_geo`, `input_s3_key`, `input_sha256`, `input_bytes`, `output_s3_key`, `output_sha256`, `output_bytes`, `input_tokens`, `output_tokens`, `latency_ms`, `confidence_bp`, `escalated`, `correlation_id`; `CHECK (purpose NOT IN ('tutoring','grading','advising') OR student_id IS NOT NULL)` | Metadata only; **a run about a student must set `student_id`**; **no `core.files` rows** (D11). 13 months hot. DM-6 policy (2.19): `(student_id IS NULL AND tenant_id = ANY(...)) OR student_id = ANY ((SELECT array_agg(s.student_id) FROM app.scope_students s)::uuid[])`. Payloads are encrypted per tenant, not per person; erasure deletes them through a DSR task (D14) |
 | `agent_run_citations` (Part: `agent_run_id`, monthly; AO) | M | `agent_run_id`, `rank`, `content_chunk_id`, `tenant_id`, `student_id` (copied from the run); PK `(agent_run_id, rank)` | Drops with its run. Same DM-6 policy as `agent_runs` |
 | `tool_calls` (Part: `agent_run_id`, monthly; AO) | M | `agent_run_id`, `call_no`, `tenant_id`, `student_id` (copied from the run), `tool_code`, `args_sha256`, `decision` (allowed / denied / needs_approval), `approved_by`; PK `(agent_run_id, call_no)` | SEC-10 tool decisions. Same DM-6 policy as `agent_runs` |
 | `escalations` | S | `agent_run_id` (plain reference), `student_id`, `reason` (unsafe / uncertain / out_of_scope / disputed), `assigned_to`, `status` | AI-TEACH-07; outlives the run |
@@ -2219,10 +2219,12 @@ Every `<module>.outbox` gets the same column grants (excluding `id`, `writer_xid
 #### 2.19.7 Section-scoped content (kind `C`) and exam items (kind `Gx`)
 
 ```sql
--- classroom.posts: the wall is the section.
+-- classroom.posts: the wall is the section. Reads use the array form of 02 D4 (2026-12-21):
+-- an IN (subquery) inside a policy stays a hashed SubPlan and scans the table. The section
+-- scope is load-tested when the classroom module is built.
 CREATE POLICY c_select ON classroom.posts FOR SELECT TO app_api
-  USING (section_id IN (SELECT section_id FROM app.scope_sections)
-         OR author_person_id IN (SELECT student_id FROM app.scope_students));
+  USING (section_id = ANY ((SELECT array_agg(c.section_id) FROM app.scope_sections c)::uuid[])
+         OR author_person_id = ANY ((SELECT array_agg(s.student_id) FROM app.scope_students s)::uuid[]));
 CREATE POLICY c_insert ON classroom.posts FOR INSERT TO app_api
   WITH CHECK (author_person_id = (SELECT app.person_id())
               AND section_id IN (SELECT section_id FROM app.scope_sections));
@@ -2316,7 +2318,7 @@ CREATE TRIGGER role_grants_approval_guard BEFORE INSERT OR UPDATE ON core.role_g
 ```sql
 CREATE POLICY m_select ON ai.agent_runs FOR SELECT TO app_api
   USING (   (student_id IS NULL AND tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]))
-         OR  student_id IN (SELECT student_id FROM app.scope_students));
+         OR  student_id = ANY ((SELECT array_agg(s.student_id) FROM app.scope_students s)::uuid[]));
 CREATE POLICY hq_select ON ai.agent_runs FOR SELECT TO app_api_hq
   USING ((SELECT app.scope_all()));
 -- Gateway: runs with no student in the caller's tenants; a student's own runs; and staff runs
@@ -2324,7 +2326,7 @@ CREATE POLICY hq_select ON ai.agent_runs FOR SELECT TO app_api_hq
 CREATE POLICY gw_insert ON ai.agent_runs FOR INSERT TO app_ai_gateway
   WITH CHECK (   (student_id IS NULL AND tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]))
               OR  student_id = (SELECT app.person_id())
-              OR  student_id IN (SELECT student_id FROM app.scope_students));
+              OR  student_id = ANY ((SELECT array_agg(s.student_id) FROM app.scope_students s)::uuid[]));
 -- Grading runs: the grader's own policy. Academic data is HQ-owned and the grading request was
 -- checked before it reached the grader, so the check is on the shape of the row, not the scope.
 CREATE POLICY grader_insert ON ai.agent_runs FOR INSERT TO app_ai_grader
@@ -2502,7 +2504,7 @@ General rules are in 02 (D3, D4, D19, D21). These are the queries that run on al
 | Every request: who is this? | `accounts` by `(idp_issuer, idp_subject)` | Unique index; then the cached context |
 | Every request: grants and scope | memberships by `person_id`; grants by membership; scope from `tenant_closure` | `(person_id, valid_to)`; `(tenant_id, membership_id) WHERE revoked_at IS NULL`; `tenant_closure (ancestor_id)`; cached with outbox invalidation |
 | Permission check | OpenFGA `Check`, `BatchCheck`, `ListObjects` | OpenFGA's store and cache |
-| Academic RLS (every academic read) | `student_id IN (SELECT … FROM app.scope_students)` | `student_tenant_links (tenant_id, student_id) INCLUDE (valid_from, valid_to)` plus an index leading with `student_id` on every `S` table. **Phase 0 load test** (02 D4) |
+| Academic RLS (every academic read) | `student_id = ANY ((SELECT array_agg(…) FROM app.scope_students …)::uuid[])` (02 D4, changed 2026-12-21 after the load test); app queries keyed by student, delivery, section or attempt id | `student_tenant_links (tenant_id, student_id) INCLUDE (valid_from, valid_to)` plus an index leading with `student_id` on every `S` table. **Phase 0 load test** done (02 D4; `apps/api/db/explain/academic-rls-load.md`) |
 | Student dashboard | Course enrollments for a student this session | `UNIQUE (student_id, id)` plus `(student_id, status)` on `course_enrollments` |
 | Exam autosave (peak ~133 writes/s) | Upsert `attempt_responses` | PK `(attempt_id, item_version_id)`; skip when `content_sha256` is unchanged; `fillfactor = 70`; `autovacuum_vacuum_scale_factor = 0.01` and the same for TOAST; history on change only, at most once a minute. Load-tested in k6 with 2,000 essay exams |
 | Gradebook | Latest released grade per student and delivery | `current_grades` PK `(student_id, delivery_id)`; staff lists by a `(delivery_id)` index |

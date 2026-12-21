@@ -12,6 +12,7 @@
     "worker:start": "node --import ./dist/platform/tracing/register.js dist/worker.js",
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.ts",
+    "test:load": "vitest run --config vitest.load.config.ts",
     "lint": "eslint .",
     "check-types": "tsc -p tsconfig.json --noEmit",
     "db:migrate": "node --env-file-if-exists=../../.env.migrator dist/platform/db/migrations/cli.js",

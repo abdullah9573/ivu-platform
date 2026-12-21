@@ -60,6 +60,8 @@ semgrep scan --config p/default --config p/typescript --config p/nodejs \
   --error --metrics=off --exclude node_modules --exclude dist   # SAST
 ```
 
+Not in CI or local CI: the academic RLS load test (`pnpm --filter @ivu/api test:load`, threat model Q-10, Milestone 1 task 8). It loads about 2 million rows and runs pgbench, so it is run on purpose: after a change to the academic policy, the scope view, the link table or an index of a kind `S` table, and before a release that adds a kind `S` or `M` table. It needs Docker, takes about 5 minutes and rewrites `apps/api/db/explain/academic-rls-load.md`; commit that file with the change.
+
 Run `actionlint` locally on workflow changes if you have it (it is not run in CI). The SBOM upload runs only on GitHub.
 
 ## Required checks on `main`

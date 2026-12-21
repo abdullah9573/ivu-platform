@@ -1,5 +1,10 @@
 # Academic RLS policy prototype: recorded plans
 
+> **Superseded (Milestone 1 task 8, 2026-12-21).** These are the plans of the first D4 policy form,
+> kept as history. The Q-10 load test confirmed the full scan at 2 million attempts, so the policy
+> is now the D4 fallback (`student_id = ANY (array of in-scope students)`); see
+> `academic-rls-load.md` and the decision log. The prototype test now asserts the new plan shape.
+
 **Milestone 0 task 8** (database design D4, DB-9; threat model PG-11). Recorded on 2026-12-18 by
 `src/platform/db/tenancy/academic-policy.int.spec.ts` on PostgreSQL 18.7 (the pinned local image),
 `EXPLAIN (COSTS OFF)`, run as `app_api` (franchise and student) or `app_api_hq` (HQ).

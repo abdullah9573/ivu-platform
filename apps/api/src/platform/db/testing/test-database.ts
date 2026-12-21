@@ -37,6 +37,7 @@ export const SCRATCH_DATABASES = [
   'scratch_tenant_audit',
   'scratch_tenancy',
   'scratch_academic',
+  'scratch_student_template',
   'scratch_template',
   'scratch_kit',
   'scratch_outbox',

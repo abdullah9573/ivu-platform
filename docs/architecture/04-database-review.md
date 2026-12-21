@@ -193,7 +193,7 @@
 | D-4 | Naming crosswalk (E-31) | First OneRoster or LTI integration |
 | D-5 | Hash partitioning of permanent academic tables | Any of them passes 1 billion rows, or vacuum falls behind (D10) |
 | D-6 | PostGIS for territories | A need for "which territory holds this address" queries (DB-19) |
-| D-7 | Per-tenant projection of student links | The Phase 0 academic RLS load test misses its target (D4) |
+| D-7 | Per-tenant projection of student links | Not needed: the load test (2026-12-21) met its target with the array policy (D4). Only if a re-run of `test:load` misses it |
 
 ### 1.6 Reviewer fixes we replaced with a different fix
 
