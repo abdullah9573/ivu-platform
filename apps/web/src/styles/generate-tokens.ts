@@ -2,8 +2,9 @@
  * Turns the Design folder's `tokens.json` into the app's CSS. Pure functions, so the token test
  * can check the output without touching the disk; `scripts/build-tokens.mjs` writes the files.
  *
- * The output follows the Design folder's `tokens.css` line for line, with one difference: font
- * sizes and control heights are in rem (16px base) instead of px. The Text size control changes
+ * The output follows the Design folder's `tokens.css` line for line, with two differences: font
+ * sizes and control heights are in rem (16px base) instead of px, and the spacing scale gets the
+ * README's 40px step (`README_SPACING`). The Text size control changes
  * the root font size, and only rem values follow it (Design principle 6, "a Text size control on
  * every page"; decision log 2026-12-21). At the default size every value is the same as the
  * Design's px value, which each line keeps in its comment.
@@ -44,6 +45,28 @@ export const REM_BASE_PX = 16;
 
 /** Size tokens that are text or control heights, so they follow the Text size control. */
 const SCALED_SIZE_TOKENS = new Set(['control-height', 'control-height-lg']);
+
+/**
+ * Spacing steps the Design README's Layout names but `tokens.json` does not have yet: "8 inside a
+ * row, 16 between rows, 40 between groups" (audit C10; decision log 2026-12-21, for the Design
+ * owner to add upstream). A step that `tokens.json` gains later is taken from there instead.
+ */
+export const README_SPACING: readonly Token[] = [
+  {
+    name: 'space-10',
+    value: '40px',
+    usage:
+      'Between groups on a page (Design README, Layout). Added by the app until tokens.json has it.',
+  },
+];
+
+/** The Design spacing scale plus the README steps it lacks, smallest first. */
+export function spacingTokens(t: TokensJson): Token[] {
+  const names = new Set(t.spacing.tokens.map((x) => x.name));
+  const all = [...t.spacing.tokens, ...README_SPACING.filter((x) => !names.has(x.name))];
+  const px = (x: Token) => Number.parseFloat(typeof x.value === 'string' ? x.value : '0');
+  return all.sort((a, b) => px(a) - px(b));
+}
 
 /** `44px` becomes `2.75rem`. Values that are not px are returned unchanged. */
 export function pxToRem(value: string): string {
@@ -102,7 +125,7 @@ export function buildTokensCss(t: TokensJson): string {
     out.push(line(c.name, colourValue(tokenValue(c, theme)), c.usage));
   for (const s of t.shadow.tokens) out.push(line(s.name, tokenValue(s, theme), s.usage));
   out.push('}', ':root {');
-  for (const group of [t.spacing.tokens, t.radius.tokens]) {
+  for (const group of [spacingTokens(t), t.radius.tokens]) {
     for (const x of group) out.push(line(x.name, tokenValue(x, theme), x.usage));
   }
   for (const x of t.size.tokens) {
@@ -171,7 +194,7 @@ export function buildThemeCss(t: TokensJson): string {
     '  --*: initial;',
   ];
   for (const c of t.color.tokens) out.push(line(`color-${c.name}`, `var(--${c.name})`));
-  for (const s of t.spacing.tokens) {
+  for (const s of spacingTokens(t)) {
     out.push(line(s.name.replace(/^space-/, 'spacing-'), `var(--${s.name})`));
   }
   for (const r of t.radius.tokens) out.push(line(r.name, tokenValue(r, theme)));

@@ -53,12 +53,21 @@ export function TextSizeControl() {
 /** Props of TopBar. */
 export interface TopBarProps {
   breadcrumb: BreadcrumbProps['items'];
+  /**
+   * The current portal's pages. Required, so a staff, franchise or headquarters page never sends
+   * people to the student portal's Help or Notifications.
+   */
+  links: { help: string; notifications: string; search: string };
   right?: ReactNode;
   notifications?: number;
   onSearch?: (q: string) => void;
 }
-/** README: breadcrumb, search, Text size, Help, notifications. Every control has a written label. */
-export function TopBar({ breadcrumb, right, notifications = 0, onSearch }: TopBarProps) {
+/**
+ * README Layout: breadcrumb, search, Text size, Help, notifications. Every control has a written
+ * label. On narrow screens the search box gives way to a written "Search" link to the same
+ * portal's search page, so search stays reachable at every width.
+ */
+export function TopBar({ breadcrumb, links, right, notifications = 0, onSearch }: TopBarProps) {
   return (
     <div className="shell-topbar">
       <Breadcrumb items={breadcrumb} />
@@ -71,7 +80,7 @@ export function TopBar({ breadcrumb, right, notifications = 0, onSearch }: TopBa
             onSearch?.(String(new FormData(e.currentTarget).get('q') ?? ''));
           }}
         >
-          <Icon name="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4" size={18} />
+          <Icon name="search" size={18} />
           <input
             name="q"
             type="search"
@@ -80,12 +89,16 @@ export function TopBar({ breadcrumb, right, notifications = 0, onSearch }: TopBa
             placeholder="Search"
           />
         </form>
-        <a className="shell-toplink" href="/app/help">
+        <a className="shell-toplink shell-search-link" href={links.search}>
+          <Icon name="search" size={18} />
+          Search
+        </a>
+        <a className="shell-toplink" href={links.help}>
           <Icon name="help" size={18} />
           Help
         </a>
-        <a className="shell-toplink" href="/app/notifications">
-          <Icon name="M6 9a6 6 0 1 1 12 0c0 6 2 7 2 7H4s2-1 2-7zM10 20a2 2 0 0 0 4 0" size={18} />
+        <a className="shell-toplink" href={links.notifications}>
+          <Icon name="bell" size={18} />
           Notifications
           {notifications ? (
             <span className="ivu-nav-badge" aria-label={`${notifications} new`}>

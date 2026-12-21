@@ -13,6 +13,11 @@ const PATHS = {
   alert: 'M12 3l10 18H2zM12 10v4M12 17.5v.5',
   inbox: 'M3 13l3-8h12l3 8v6H3zM3 13h5l1 2h6l1-2h5',
   wifi: 'M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 19.5v.5M3 3l18 18',
+  // App additions for the shell, drawn on the same 24px grid with the same stroke.
+  search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',
+  bell: 'M6 9a6 6 0 1 1 12 0c0 6 2 7 2 7H4s2-1 2-7zM10 20a2 2 0 0 0 4 0',
+  logout: 'M10 4H5v16h5M15 8l4 4-4 4M19 12H9',
+  more: 'M4 7h16M4 12h16M4 17h16',
 } as const;
 
 /** The icons of the design system. */

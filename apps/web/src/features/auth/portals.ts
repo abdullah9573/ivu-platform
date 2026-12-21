@@ -8,6 +8,12 @@ export interface NavEntry {
   href: string;
   /** Needed to see the menu item and to open the page and the pages below it. */
   needs: Permission;
+  /**
+   * One of the four items the phone bottom bar shows for this portal (Design README, Layout:
+   * "a bottom bar of 5 items"; the fifth is More). Chosen under standing authority, decision log
+   * 2026-12-21, for owner review.
+   */
+  phone?: true;
 }
 /** One signed-in area and its menu. */
 export interface Portal {
@@ -17,7 +23,7 @@ export interface Portal {
   nav: NavEntry[];
 }
 
-// Seven menu items at most per portal (design system principle 4).
+// Seven menu items at most per portal (design system principle 4); four per portal carry `phone`.
 /** Every portal and its menu, in the order a person with several is sent to them. */
 export const PORTALS: Record<PortalId, Portal> = {
   student: {
@@ -25,10 +31,28 @@ export const PORTALS: Record<PortalId, Portal> = {
     label: 'Student portal',
     base: '/app',
     nav: [
-      { label: 'Home', icon: 'home', href: '/app', needs: 'sis.record.read_own' },
-      { label: 'My courses', icon: 'book', href: '/app/courses', needs: 'sis.record.read_own' },
-      { label: 'Timetable', icon: 'task', href: '/app/timetable', needs: 'sis.record.read_own' },
-      { label: 'Grades', icon: 'chart', href: '/app/grades', needs: 'sis.record.read_own' },
+      { label: 'Home', icon: 'home', href: '/app', needs: 'sis.record.read_own', phone: true },
+      {
+        label: 'My courses',
+        icon: 'book',
+        href: '/app/courses',
+        needs: 'sis.record.read_own',
+        phone: true,
+      },
+      {
+        label: 'Timetable',
+        icon: 'task',
+        href: '/app/timetable',
+        needs: 'sis.record.read_own',
+        phone: true,
+      },
+      {
+        label: 'Grades',
+        icon: 'chart',
+        href: '/app/grades',
+        needs: 'sis.record.read_own',
+        phone: true,
+      },
       { label: 'Fees and payments', icon: 'card', href: '/app/fees', needs: 'sis.record.read_own' },
       { label: 'Requests', icon: 'inbox', href: '/app/requests', needs: 'sis.record.read_own' },
       { label: 'Ask your AI tutor', icon: 'ai', href: '/app/tutor', needs: 'sis.record.read_own' },
@@ -39,20 +63,34 @@ export const PORTALS: Record<PortalId, Portal> = {
     label: 'Staff portal',
     base: '/staff',
     nav: [
-      { label: 'Home', icon: 'home', href: '/staff', needs: 'assessment.moderation.resolve' },
+      {
+        label: 'Home',
+        icon: 'home',
+        href: '/staff',
+        needs: 'assessment.moderation.resolve',
+        phone: true,
+      },
       {
         label: 'Grade moderation',
         icon: 'check',
         href: '/staff/moderation',
         needs: 'assessment.moderation.resolve',
+        phone: true,
       },
       {
         label: 'Grade release',
         icon: 'chart',
         href: '/staff/release',
         needs: 'assessment.grade.release',
+        phone: true,
       },
-      { label: 'Student records', icon: 'book', href: '/staff/records', needs: 'sis.record.read' },
+      {
+        label: 'Student records',
+        icon: 'book',
+        href: '/staff/records',
+        needs: 'sis.record.read',
+        phone: true,
+      },
       { label: 'Appeals', icon: 'task', href: '/staff/appeals', needs: 'assessment.appeal.decide' },
       { label: 'Finance', icon: 'card', href: '/staff/finance', needs: 'finance.refund.read' },
       {
@@ -68,13 +106,26 @@ export const PORTALS: Record<PortalId, Portal> = {
     label: 'Franchise portal',
     base: '/franchise',
     nav: [
-      { label: 'Dashboard', icon: 'home', href: '/franchise', needs: 'franchise.dashboard.read' },
-      { label: 'Leads', icon: 'inbox', href: '/franchise/leads', needs: 'admissions.lead.manage' },
+      {
+        label: 'Dashboard',
+        icon: 'home',
+        href: '/franchise',
+        needs: 'franchise.dashboard.read',
+        phone: true,
+      },
+      {
+        label: 'Leads',
+        icon: 'inbox',
+        href: '/franchise/leads',
+        needs: 'admissions.lead.manage',
+        phone: true,
+      },
       {
         label: 'Learning centres',
         icon: 'book',
         href: '/franchise/centres',
         needs: 'franchise.room.manage',
+        phone: true,
       },
       { label: 'Staff', icon: 'task', href: '/franchise/staff', needs: 'core.membership.manage' },
       {
@@ -82,6 +133,7 @@ export const PORTALS: Record<PortalId, Portal> = {
         icon: 'card',
         href: '/franchise/settlements',
         needs: 'finance.settlement.read',
+        phone: true,
       },
       {
         label: 'Student transfers',
@@ -102,12 +154,19 @@ export const PORTALS: Record<PortalId, Portal> = {
     label: 'Headquarters',
     base: '/hq',
     nav: [
-      { label: 'Overview', icon: 'home', href: '/hq', needs: 'franchise.network.read' },
+      {
+        label: 'Overview',
+        icon: 'home',
+        href: '/hq',
+        needs: 'franchise.network.read',
+        phone: true,
+      },
       {
         label: 'Franchise applications',
         icon: 'inbox',
         href: '/hq/applications',
         needs: 'franchise.application.decide',
+        phone: true,
       },
       {
         label: 'Territories',
@@ -115,12 +174,19 @@ export const PORTALS: Record<PortalId, Portal> = {
         href: '/hq/territories',
         needs: 'franchise.territory.read',
       },
-      { label: 'Contracts', icon: 'task', href: '/hq/contracts', needs: 'franchise.contract.read' },
+      {
+        label: 'Contracts',
+        icon: 'task',
+        href: '/hq/contracts',
+        needs: 'franchise.contract.read',
+        phone: true,
+      },
       {
         label: 'Settlements',
         icon: 'card',
         href: '/hq/settlements',
         needs: 'finance.settlement.approve',
+        phone: true,
       },
       {
         label: 'Country approvals',
@@ -153,6 +219,32 @@ const TENANTS: Record<PortalId, TenantType[] | null> = {
 /** The menu items these permissions open. */
 export const navFor = (portal: PortalId, granted: Granted): NavEntry[] =>
   PORTALS[portal].nav.filter((n) => granted.includes(n.needs));
+
+/** Menu items on the phone bottom bar; the fifth place is always More. */
+export const PHONE_BAR_ITEMS = 4;
+
+/**
+ * Splits a permitted menu into the phone bottom bar and the More sheet (Design README, Layout:
+ * "the side menu becomes a bottom bar of 5 items"). The bar takes the items marked `phone`, then
+ * fills any place left from the rest of the menu, and keeps the menu's order. It only rearranges
+ * the menu it is given, so it never shows an item the permissions do not open.
+ */
+export function phoneBarFor(menu: readonly NavEntry[]): { bar: NavEntry[]; more: NavEntry[] } {
+  const chosen = [...menu.filter((n) => n.phone), ...menu.filter((n) => !n.phone)].slice(
+    0,
+    PHONE_BAR_ITEMS,
+  );
+  return {
+    bar: menu.filter((n) => chosen.includes(n)),
+    more: menu.filter((n) => !chosen.includes(n)),
+  };
+}
+
+/** The top bar's Help, Notifications and Search pages of a portal, never another portal's. */
+export const topBarLinksFor = (portal: PortalId) => {
+  const base = PORTALS[portal].base;
+  return { help: `${base}/help`, notifications: `${base}/notifications`, search: `${base}/search` };
+};
 
 /** The memberships that open a portal: the right kind of tenant and at least one menu item. */
 export const membershipsFor = (portal: PortalId, me: Me): Membership[] =>

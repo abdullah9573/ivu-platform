@@ -38,6 +38,24 @@
   color: var(--primary);
 }
 
+/* The search page's own box: field and button on one line, the button at the field's foot. */
+.search-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2);
+  max-width: 36rem;
+}
+
+.search-form .ivu-field {
+  flex: 1 1 16rem;
+}
+
+/* The written Search link replaces the search box where the box is hidden (see below). */
+.shell-search-link {
+  display: none;
+}
+
 .app-user {
   margin-top: auto;
   display: grid;
@@ -358,6 +376,10 @@
     display: none;
   }
 
+  .shell-search-link {
+    display: inline-flex;
+  }
+
   .public-footer {
     padding-inline: var(--space-4);
   }
@@ -375,6 +397,21 @@
 }
 
 /* ---------- Focus mode: live class and exam ---------- */
+
+/* The name and the Text size control; no menu (Design README, Layout: focus mode). */
+.focus-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  padding: var(--space-3) var(--space-6);
+  border-bottom: 1px solid var(--line);
+}
+
+.focus-bar .app-brand {
+  margin: 0;
+}
 .focus-main {
   max-width: 76rem;
   margin: 0 auto;

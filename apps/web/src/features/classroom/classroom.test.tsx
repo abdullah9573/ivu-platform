@@ -69,6 +69,17 @@ describe('exam', () => {
     send.mockRestore();
   });
 
+  it('focus mode: the exam header gives a clear way out that goes to the review step', async () => {
+    setup('/exam/cs210-quiz4', '/exam/:id', <ExamPage />);
+    const header = (await screen.findByRole('timer', { name: 'Time left' })).closest('header');
+    await userEvent.click(within(header!).getByRole('button', { name: 'Finish exam' }));
+    expect(screen.getByRole('heading', { name: 'Review your answers' })).toHaveFocus();
+    // Only the review step's button sends; the header one is gone so there is no second one.
+    expect(screen.getAllByRole('button', { name: 'Finish exam' })).toHaveLength(1);
+    await userEvent.click(screen.getByRole('button', { name: 'Go back to questions' }));
+    expect(screen.getByRole('region', { name: 'Question 1' })).toHaveFocus();
+  });
+
   it('says plainly when the exam does not exist', async () => {
     setup('/exam/nothing', '/exam/:id', <ExamPage />);
     expect(await screen.findByText('We could not find this.')).toBeInTheDocument();
@@ -76,6 +87,14 @@ describe('exam', () => {
 });
 
 describe('live class', () => {
+  it('focus mode: the header gives a clear way out of the class', async () => {
+    setup('/live/cs201', '/live/:id', <LiveClassPage />);
+    expect(await screen.findByRole('link', { name: 'Leave class' })).toHaveAttribute(
+      'href',
+      expect.stringMatching(/^\/app\/courses\//),
+    );
+  });
+
   it('adds a sent question to the queue and refuses an empty one', async () => {
     setup('/live/cs201', '/live/:id', <LiveClassPage />);
     await userEvent.click(await screen.findByRole('button', { name: 'Send my question' }));

@@ -73,6 +73,17 @@ function Attempt({ exam }: { exam: Exam }) {
   const left = endsAt === null ? exam.minutes * 60 : Math.max(0, Math.ceil((endsAt - now) / 1000));
   const [n, setN] = useState(0);
   const [reviewing, setReviewing] = useState(false);
+  // The button pressed to open or leave the review step disappears with it, so focus moves to
+  // the new step's start instead of falling back to the top of the page (WCAG 2.4.3).
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+  const questionArea = useRef<HTMLElement>(null);
+  const reviewSeen = useRef(false);
+  useEffect(() => {
+    if (reviewing) {
+      reviewSeen.current = true;
+      reviewHeading.current?.focus();
+    } else if (reviewSeen.current) questionArea.current?.focus();
+  }, [reviewing]);
   const [done, setDone] = useState(false);
 
   useEffect(() => {
@@ -160,6 +171,9 @@ function Attempt({ exam }: { exam: Exam }) {
             {clock(left)}
           </span>
           <StatusChip tone="success">Saved automatically</StatusChip>
+          {/* The clear way out of focus mode (Design README, Layout). It opens the review step,
+              where the person sees what is unanswered before sending; it never sends by itself. */}
+          {reviewing ? null : <Button onClick={() => setReviewing(true)}>Finish exam</Button>}
         </div>
       </header>
       <ProgressBar
@@ -183,7 +197,9 @@ function Attempt({ exam }: { exam: Exam }) {
 
       {reviewing ? (
         <section className="app-group">
-          <h2>Review your answers</h2>
+          <h2 ref={reviewHeading} tabIndex={-1}>
+            Review your answers
+          </h2>
           <ul className="schedule">
             {exam.questions.map((x, i) => (
               <li key={x.id}>
@@ -204,7 +220,12 @@ function Attempt({ exam }: { exam: Exam }) {
         </section>
       ) : !q ? null : (
         <div className="split exam-split">
-          <section className="app-group" aria-label={`Question ${n + 1}`}>
+          <section
+            ref={questionArea}
+            tabIndex={-1}
+            className="app-group"
+            aria-label={`Question ${n + 1}`}
+          >
             <RadioGroup
               legend={`${n + 1}. ${q.text}`}
               options={q.options}

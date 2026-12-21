@@ -113,6 +113,14 @@ describe('search and calendar', () => {
     expect(screen.queryByRole('link', { name: 'Grade release' })).not.toBeInTheDocument();
   });
 
+  it('has its own search box, so search works where the top bar hides its box', async () => {
+    setup('/staff/search', <SearchPage />, 'staff', ['finance.refund.read']);
+    const form = screen.getByRole('search');
+    await userEvent.type(within(form).getByRole('searchbox', { name: 'Search for' }), 'fin');
+    await userEvent.click(within(form).getByRole('button', { name: 'Search' }));
+    expect(await screen.findByRole('link', { name: 'Finance' })).toBeInTheDocument();
+  });
+
   it('finds a course for a student', async () => {
     setup('/app/search?q=data', <SearchPage />, 'student');
     expect(await screen.findByRole('link', { name: 'CS201 Data Structures' })).toBeInTheDocument();

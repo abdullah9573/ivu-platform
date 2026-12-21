@@ -42,11 +42,27 @@
   flex: none;
   box-sizing: border-box;
   width: var(--sidebar-width);
-  padding: var(--space-6) var(--space-4);
+  /*
+   * 14px sides: the reference NavItem is 220px wide (bundle.css .ivu-nav), so it sits centred in
+   * the 248px side menu with (248 - 220) / 2 = 14px each side and never sticks out (audit L1).
+   */
+  padding: var(--space-6) 14px;
   background: var(--surface-sunken);
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+}
+
+.app-portal {
+  margin-bottom: var(--space-2);
+}
+
+/* A menu row that is an action (Sign out, More) is a real button with the NavItem look. */
+button.ivu-nav {
+  border: 0;
+  background: none;
+  cursor: pointer;
+  text-align: start;
 }
 
 .app-brand {
@@ -66,10 +82,14 @@
   padding: 0 var(--space-12) var(--space-12);
 }
 
+/*
+ * Design README, Layout: page padding 48px (audit C6: the README wins over the space-8 token
+ * comment) and 40px between groups (space-10, audit C10).
+ */
 .app-page {
   display: grid;
-  gap: var(--space-8);
-  padding-top: var(--space-8);
+  gap: var(--space-10);
+  padding-top: var(--space-12);
 }
 
 .app-group {
@@ -166,20 +186,6 @@
     flex-direction: column;
   }
 
-  .app-sidebar {
-    order: 2;
-    width: auto;
-    flex-direction: row;
-    justify-content: space-around;
-    padding: var(--space-2);
-    position: sticky;
-    inset-block-end: 0;
-  }
-
-  .app-brand {
-    display: none;
-  }
-
   .app-main {
     padding-inline: var(--space-4);
   }
@@ -210,50 +216,96 @@
   border-bottom: 1px solid var(--line-soft);
 }
 
-/* Phone: the menu becomes a bottom bar that scrolls sideways, so seven items never get squeezed. */
+/* ---------- Phones: bottom bar, full-width buttons (Design README, Layout) ---------- */
+
+/* The bottom bar exists only on phones; the side menu only above them. */
+.app-tabbar {
+  display: none;
+}
+
+/* The More sheet: the rest of the menu and the account, as full-width rows. */
+.app-more {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.app-more .ivu-nav {
+  width: 100%;
+}
+
+.app-more .app-user {
+  margin-top: var(--space-2);
+}
+
 @media (width <= 760px) {
   .app-sidebar {
-    overflow: auto hidden;
-    justify-content: flex-start;
-    gap: var(--space-1);
-    max-inline-size: 100vw;
-    border-block-start: 1px solid var(--line);
-  }
-
-  .app-sidebar > .muted,
-  .app-user-row {
     display: none;
   }
 
-  .app-user {
-    flex: none;
-    display: grid;
-    place-items: center;
-    min-inline-size: 5.5rem;
-    min-block-size: var(--control-height);
-    margin: 0;
-    padding: 0;
-    border: 0;
+  /*
+   * Five places, all always on screen (no sideways scroll): the four menu items share the width
+   * equally and More takes only what its short word needs. With the tight padding below, every
+   * label word of every portal fits whole at 390px and up at the default text size (measured).
+   * On narrower phones or at Large text a long word ("applications", "Settlements") breaks
+   * inside, with a hyphen where the browser can hyphenate; shorter phone labels need the owner.
+   */
+  .app-tabbar {
+    position: sticky;
+    inset-block-end: 0;
+    z-index: 5;
+    display: flex;
+    padding: var(--space-1);
+    border-block-start: 1px solid var(--line);
+    background: var(--surface-sunken);
   }
 
-  .app-sidebar .ivu-nav {
-    flex: none;
+  /* Icon above a written label; the label is 14px at least (README, Type) and may wrap. */
+  .app-tabbar .ivu-nav {
+    flex: 1 1 0;
+    min-width: 0;
     flex-direction: column;
+    justify-content: center;
     gap: var(--space-1);
     width: auto;
-    min-inline-size: 5.5rem;
-    padding: var(--space-2);
-    font-size: 0.8125rem;
+    padding: var(--space-2) 2px;
+    font-size: 0.875rem;
+    line-height: 1.2;
     text-align: center;
+    hyphens: auto;
+    overflow-wrap: anywhere;
+  }
+
+  .app-tabbar button.ivu-nav {
+    flex: none;
+    padding-inline: var(--space-2);
+  }
+
+  .app-tabbar .ivu-nav svg {
+    flex: none;
+    width: 24px;
+    height: 24px;
+  }
+
+  /* More is current when the page is one of the items it holds. */
+  .app-tabbar .ivu-nav[data-current] {
+    background: var(--primary-soft);
+    color: var(--primary);
+    font-weight: 600;
+  }
+
+  /* Buttons stretch full width; table-row actions keep their size so rows stay readable. */
+  .app-page .ivu-btn,
+  .focus-main .ivu-btn {
+    width: 100%;
+  }
+
+  .app-page .ivu-table .ivu-btn {
+    width: auto;
   }
 
   .shell-topbar-right {
     flex-wrap: wrap;
     gap: var(--space-3);
-  }
-
-  .shell-search {
-    flex: 1 1 100%;
   }
 
   .public-header,
@@ -262,8 +314,17 @@
     gap: var(--space-3);
   }
 
+  /*
+   * Tables scroll sideways inside their box (Design README, Layout) instead of squeezing columns
+   * until words break: cells keep their text on one line.
+   */
   .ivu-table-wrap {
     overflow-x: auto;
+  }
+
+  .ivu-table th,
+  .ivu-table td {
+    white-space: nowrap;
   }
 
   .ivu-seg {

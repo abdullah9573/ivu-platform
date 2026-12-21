@@ -57,6 +57,7 @@
   --space-5: 20px; /* Card padding (compact). */
   --space-6: 24px; /* Card padding; gap between page sections. */
   --space-8: 32px; /* Page padding on desktop. */
+  --space-10: 40px; /* Between groups on a page (Design README, Layout). Added by the app until tokens.json has it. */
   --space-12: 48px; /* Space between big page bands. */
   --radius-sm: 3px; /* Small tags, code chips. */
   --radius-md: 4px; /* Buttons, inputs, nav items. */

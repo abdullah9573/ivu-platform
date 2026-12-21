@@ -1,10 +1,10 @@
 'use client';
 
-import { EmptyState } from '@/design-system';
+import { Button, EmptyState, TextField } from '@/design-system';
 import { safeHref } from '@/lib/safeHref';
 import { useViewer } from '@/features/auth/useViewer';
 import { navFor, portalOfPath } from '@/features/auth/portals';
-import { useLocation, useQueryParams } from '@/lib/router';
+import { useLocation, useNavigate, useQueryParams } from '@/lib/router';
 import { useCourses, useEvents } from '@/lib/useApi';
 
 interface Hit {
@@ -49,6 +49,7 @@ function StudentResults({ term, pages }: { term: string; pages: Hit[] }) {
 /** Searches what this person may open. Record search comes with the API. */
 export function SearchPage() {
   const { pathname } = useLocation();
+  const navigate = useNavigate();
   const params = useQueryParams();
   const viewer = useViewer();
   const term = (params.get('q') ?? '').trim();
@@ -61,8 +62,22 @@ export function SearchPage() {
   return (
     <>
       <h1>Search results</h1>
+      {/* The page has its own box: the top bar's box is hidden on narrow screens, where the top
+          bar links here instead (Design README, Layout: search on every page). */}
+      <form
+        role="search"
+        className="search-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const q = String(new FormData(e.currentTarget).get('q') ?? '').trim();
+          navigate(q ? `${pathname}?q=${encodeURIComponent(q)}` : pathname);
+        }}
+      >
+        <TextField label="Search for" name="q" type="search" defaultValue={term} key={term} />
+        <Button type="submit">Search</Button>
+      </form>
       {!term ? (
-        <EmptyState title="Type a word to search" text="Use the search box at the top." />
+        <EmptyState title="Type a word to search" text="Use the search box above." />
       ) : portal === 'student' ? (
         <StudentResults term={term} pages={pages} />
       ) : (
