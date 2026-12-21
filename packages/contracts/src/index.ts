@@ -48,6 +48,24 @@ export {
   type TenantPage,
 } from './tenancy/tenants.js';
 export {
+  RejectTenantStatusChangeRequestSchema,
+  ReviewSuspensionRequestSchema,
+  SuspensionReviewOutcomeSchema,
+  SuspensionReviewStateSchema,
+  TenantStatusApprovalSchema,
+  TenantStatusChangeParamsSchema,
+  TenantStatusChangeRequestSchema,
+  TenantStatusChangeSchema,
+  TenantStatusChangeStateSchema,
+  TenantStatusReasonCodeSchema,
+  type RejectTenantStatusChangeRequest,
+  type ReviewSuspensionRequest,
+  type TenantStatus,
+  type TenantStatusApproval,
+  type TenantStatusChange,
+  type TenantStatusChangeRequest,
+} from './tenancy/lifecycle.js';
+export {
   CreateInvitationRequestSchema,
   CreateStaffRequestSchema,
   CreatedInvitationSchema,

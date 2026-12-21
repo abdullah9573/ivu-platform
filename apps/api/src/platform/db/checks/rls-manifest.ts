@@ -869,8 +869,12 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
       app_api_hq: ['SELECT'],
       [TENANCY_OWNER]: ['SELECT', 'INSERT'],
     },
-    // The role-grant functions check the tenant type (task 12).
-    columnGrants: { [GRANTS_OWNER]: { id: ['SELECT'], type: ['SELECT'] } },
+    // The role-grant functions check the tenant type (task 12); the
+    // lifecycle functions change only the status (Milestone 1 task 15).
+    columnGrants: {
+      [GRANTS_OWNER]: { id: ['SELECT'], type: ['SELECT'] },
+      [TENANCY_OWNER]: columns('UPDATE', ['status', 'row_version', 'updated_at']),
+    },
   },
   {
     table: 'core.tenant_parents',
@@ -1002,6 +1006,75 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
     scopeColumns: ['tenant_id'],
     // App roles read only; reviewed definer functions write (review S6).
     grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], app_worker: ['SELECT'] },
+    // core.set_tenant_status() writes the tenant timeline, codes only, never
+    // the free-text reason (Milestone 1 task 15, review S1).
+    columnGrants: {
+      [TENANCY_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'entity_type',
+        'entity_id',
+        'from_status',
+        'to_status',
+        'effective_at',
+        'reason_code',
+        'actor_type',
+        'actor_id',
+        'correlation_id',
+      ]),
+    },
+  },
+  // Franchise lifecycle changes and their approval evidence (Milestone 1
+  // task 15): read only by callers with HQ in scope (review S1), written
+  // only by the lifecycle functions.
+  {
+    table: 'core.tenant_status_changes',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: {
+      app_api_hq: ['SELECT'],
+      [TENANCY_OWNER]: ['SELECT', 'INSERT'],
+    },
+    columnGrants: {
+      // Every column but the free-text reason (review round 2).
+      app_api: columns('SELECT', [
+        'tenant_id',
+        'id',
+        'from_status',
+        'to_status',
+        'approval',
+        'permission_code',
+        'reason_code',
+        'requested_by',
+        'requested_at',
+        'expires_at',
+        'state',
+        'decided_by',
+        'decided_at',
+        'decision_reason_code',
+        'applied_at',
+        'applied_xid',
+        'review_state',
+        'reviewed_by',
+        'reviewed_at',
+        'review_reason_code',
+        'row_version',
+        'updated_at',
+      ]),
+      [TENANCY_OWNER]: columns('UPDATE', [
+        'state',
+        'decided_by',
+        'decided_at',
+        'decision_reason_code',
+        'applied_at',
+        'applied_xid',
+        'review_state',
+        'reviewed_by',
+        'reviewed_at',
+        'review_reason_code',
+        'row_version',
+        'updated_at',
+      ]),
+    },
   },
   // Uploaded documents (Milestone 1 task 6; data model 2.2 `files`; D11):
   // the API inserts the declared columns and marks the upload done; only
@@ -1223,6 +1296,24 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.request_staff_setup_link(uuid, uuid)': ['app_api', 'app_api_hq'],
   // A trigger function: the token cut-off never moves backwards (task 3 review R2-N1).
   'core.keep_token_cutoff()': [],
+  // Franchise lifecycle (Milestone 1 task 15, migration 20261221150000).
+  // The transition table: the change-row checks run it as fn_core_tenancy.
+  'core.tenant_status_approval(text, text)': [TENANCY_OWNER],
+  'core.tenant_status_permission(text, text)': [TENANCY_OWNER],
+  // A definer owned by fn_core_identity: the lifecycle approvals' permission check.
+  'core.holds_hq_permission(uuid, text)': [TENANCY_OWNER],
+  // Trigger functions: the tenant status wall and the franchise birth status.
+  'core.tenant_status_guard()': [],
+  'core.tenant_birth_status_guard()': [],
+  // Helpers that only their owner, fn_core_tenancy, runs.
+  'core.apply_tenant_status_change(uuid, uuid)': [],
+  'core.lock_lifecycle_tenant(uuid)': [],
+  'core.lifecycle_change_tenant(uuid)': [],
+  'core.set_tenant_status(uuid, text, text, text)': ['app_api', 'app_api_hq'],
+  'core.approve_tenant_status_change(uuid)': ['app_api', 'app_api_hq'],
+  'core.reject_tenant_status_change(uuid, text)': ['app_api', 'app_api_hq'],
+  'core.review_tenant_suspension(uuid, text, text)': ['app_api', 'app_api_hq'],
+  'core.tenant_lifecycle_refusal(uuid, text)': ['app_api', 'app_api_hq', 'app_worker'],
   // Two-person removal of HQ privileged holders (Milestone 1 task 4,
   // migration 20261221040000): the requests and decisions on app_api; the
   // checks and the grant and membership helpers only inside the

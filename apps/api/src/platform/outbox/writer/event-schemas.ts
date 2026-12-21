@@ -123,6 +123,61 @@ export const OUTBOX_EVENT_SCHEMAS: Readonly<Record<string, OutboxEventSchema>> =
     aggregateType: 'core.offboarding_request',
     fields: { request_id: 'uuid', person_id: 'uuid', reason_code: 'code' },
   },
+  // The franchise lifecycle (Milestone 1 task 15, migration 20261221150000),
+  // written by core.set_tenant_status() and its approval functions on the
+  // franchise's own tenant. `core.tenant.activated` is the SRS
+  // FranchiseActivated event (go-live only), `core.tenant.reinstated` the
+  // return from a suspension, and `core.tenant.suspended` the SRS
+  // FranchiseSuspended event.
+  // Consumers re-read core.tenant_status_changes, never the payload alone.
+  'core.tenant.status_changed@1': {
+    eventType: 'core.tenant.status_changed',
+    schemaVersion: 1,
+    aggregateType: 'core.tenant',
+    fields: {
+      tenant_id: 'uuid',
+      change_id: 'uuid',
+      from_status: 'code',
+      to_status: 'code',
+      reason_code: 'code',
+    },
+  },
+  'core.tenant.activated@1': {
+    eventType: 'core.tenant.activated',
+    schemaVersion: 1,
+    aggregateType: 'core.tenant',
+    fields: { tenant_id: 'uuid', change_id: 'uuid' },
+  },
+  'core.tenant.reinstated@1': {
+    eventType: 'core.tenant.reinstated',
+    schemaVersion: 1,
+    aggregateType: 'core.tenant',
+    fields: { tenant_id: 'uuid', change_id: 'uuid' },
+  },
+  'core.tenant.suspended@1': {
+    eventType: 'core.tenant.suspended',
+    schemaVersion: 1,
+    aggregateType: 'core.tenant',
+    fields: { tenant_id: 'uuid', change_id: 'uuid', reason_code: 'code' },
+  },
+  'core.tenant.status_change_requested@1': {
+    eventType: 'core.tenant.status_change_requested',
+    schemaVersion: 1,
+    aggregateType: 'core.tenant',
+    fields: { tenant_id: 'uuid', change_id: 'uuid', to_status: 'code' },
+  },
+  'core.tenant.status_change_rejected@1': {
+    eventType: 'core.tenant.status_change_rejected',
+    schemaVersion: 1,
+    aggregateType: 'core.tenant',
+    fields: { tenant_id: 'uuid', change_id: 'uuid', reason_code: 'code' },
+  },
+  'core.tenant.suspension_reviewed@1': {
+    eventType: 'core.tenant.suspension_reviewed',
+    schemaVersion: 1,
+    aggregateType: 'core.tenant',
+    fields: { tenant_id: 'uuid', change_id: 'uuid', outcome: 'code' },
+  },
   // A security auditor is to be told about a requested removal of an HQ
   // privileged holder (Milestone 1 task 4): one event per alert row, written
   // by core.request_privileged_removal() (migration 20261221040000); the
