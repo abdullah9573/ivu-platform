@@ -16,6 +16,12 @@ const LANGUAGES = [{ value: 'en', label: 'English' }];
 /** Props of SignInFrame. */
 export interface SignInFrameProps {
   children: ReactNode;
+  /** The calm line on the navy half; the sign-in line when left out. */
+  panelLine?: string;
+  /** The promises under it; the sign-in promises when left out. */
+  promises?: readonly string[];
+  /** The navy half's accessible name. */
+  panelLabel?: string;
 }
 
 /**
@@ -23,7 +29,12 @@ export interface SignInFrameProps {
  * the wordmark, the Language choice, the page and the help links, and a navy half with one calm
  * line and three promises. On a phone the navy half is hidden, so the form comes first.
  */
-export function SignInFrame({ children }: SignInFrameProps) {
+export function SignInFrame({
+  children,
+  panelLine = 'Your classes, your tutor and your records, in one calm place.',
+  promises = PROMISES,
+  panelLabel = 'Why sign in',
+}: SignInFrameProps) {
   const languageId = useId();
   return (
     <div className="sign-in">
@@ -54,12 +65,10 @@ export function SignInFrame({ children }: SignInFrameProps) {
           </nav>
         </footer>
       </div>
-      <aside className="sign-in-panel" aria-label="Why sign in">
-        <p className="sign-in-panel-line">
-          Your classes, your tutor and your records, in one calm place.
-        </p>
+      <aside className="sign-in-panel" aria-label={panelLabel}>
+        <p className="sign-in-panel-line">{panelLine}</p>
         <ul>
-          {PROMISES.map((p) => (
+          {promises.map((p) => (
             <li key={p}>
               <span className="sign-in-tick">
                 <Icon name="check" size={14} />

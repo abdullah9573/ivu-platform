@@ -5,6 +5,7 @@
  */
 import type { Api, Viewer } from '@/lib/api';
 import { ApiError, FRIENDLY } from '@/lib/errors';
+import { applicantMock } from './applicant';
 import * as fx from './fixtures';
 import * as md from './more-data';
 import * as pd from './portal-data';
@@ -256,23 +257,7 @@ export const mockApi: Api = {
       ? { state: hit.status, holder: hit.holder, award: hit.award, issued: hit.issued }
       : { state: 'unknown' };
   },
-  submitApplication: (_input, key) =>
-    delay({ reference: 'APP-' + key.slice(0, 6).toUpperCase(), status: 'received' as const }, 200),
-  applicationStatus: async (reference) => {
-    await delay(null);
-    // Stands for "not yours": the real API answers 404 for another applicant's application.
-    if (reference === 'APP-000000')
-      throw new ApiError(
-        404,
-        'We could not find this application. Check the reference in your email and try again.',
-      );
-    return sm.applicationStatus(reference);
-  },
-  offer: (reference) => copy(sm.offer(reference)),
-  respondToOffer: (_reference, choice) =>
-    delay({
-      status: choice === 'accept' ? 'accepted' : choice === 'decline' ? 'declined' : 'waitlisted',
-    }),
+  ...applicantMock,
 
   moderationQueue: () => copy(moderation),
   moderationItem: (id) => copy(moderation.find((m) => m.id === id)),

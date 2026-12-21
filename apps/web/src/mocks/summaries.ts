@@ -36,24 +36,6 @@ export interface Centre {
   country: string;
   note: string;
 }
-/** One stage of an application. */
-export interface ApplicationStage {
-  title: string;
-  state: 'done' | 'now' | 'next';
-}
-/** Where an application is. */
-export interface ApplicationStatus {
-  reference: string;
-  headline: string;
-  stages: ApplicationStage[];
-}
-/** An admission offer. */
-export interface Offer {
-  reference: string;
-  programmeTitle: string;
-  intake: string;
-  replyBy: string;
-}
 
 /** Invented staff counts. */
 export const staffSummary: StaffSummary = {
@@ -103,23 +85,3 @@ export const centres: Centre[] = [
     note: 'Approved for classes and exams',
   },
 ];
-
-/** Invented application status. */
-export const applicationStatus = (reference: string): ApplicationStatus => ({
-  reference,
-  headline: 'We are reviewing your application.',
-  stages: [
-    { title: 'Received', state: 'done' },
-    { title: 'Documents checked', state: 'done' },
-    { title: 'Under review', state: 'now' },
-    { title: 'Decision', state: 'next' },
-  ],
-});
-
-/** Invented offer. */
-export const offer = (reference: string): Offer => ({
-  reference,
-  programmeTitle: 'BSc Computer Science',
-  intake: 'Fall 2026',
-  replyBy: '2026-12-31T17:00:00Z',
-});

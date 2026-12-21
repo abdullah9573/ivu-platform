@@ -37,10 +37,15 @@ otherwise shows "Your organisation" and places the tenant by its codes alone (se
 | ------------------ | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | Home, programmes   | `GET /v1/programmes` (public)                      | `id, title, level, mode, duration, feeMinor, currency, deadline`                                                              |
 | Programme detail   | `GET /v1/programmes/{id}`                          | the above plus `outcomes[]`, awarding body, recognition limits                                                                |
-| Apply (four steps) | `POST /v1/applications` (applicant sign-in)        | sends `programmeId, fullName, email, country, birthDate, documents[], altVerification, consent`; the server makes `reference` |
-| Application status | `GET /v1/applications/{reference}` (applicant)     | `status`, `stages[] { title, state, at }`; 404 for anyone else                                                                |
-| Offer              | `GET /v1/offers/{reference}` (applicant)           | `programmeTitle, intake, replyBy, status`                                                                                     |
-| Offer reply        | `POST /v1/offers/{reference}/response` (applicant) | sends `choice: accept, decline or waitlist`                                                                                   |
+| Register           | `POST /v1/registrations` (task 2 contract)          | sends `givenName, familyName` only; the email comes from the verified token; no Idempotency-Key                               |
+| Your applications  | `GET /v1/me/applications` (applicant)              | `Application[]` (`features/applicant/contracts.ts`): status, history, decision reason, appeal with outcome reason, `allowedActions`; another person's: 404          |
+| Apply: draft       | `POST /v1/me/applications`, `PATCH /v1/me/applications/{id}` | sends `intakeId`, then `formAnswers, rowVersion` (self-scope fields only; 409 on an old version)                  |
+| Apply: documents   | `POST /v1/me/applications/{id}/documents`, `.../{docId}/complete`, `.../{docId}/remove` | task 6 shape: `kind, fileName, contentType, sizeBytes, sha256` → document and presigned POST; scan state on the document |
+| Apply: consent     | `GET` and `POST /v1/me/applications/{id}/consent`  | the notice version; sends `noticeVersionId`                                                                                   |
+| Apply: submit      | `POST /v1/me/applications/{id}/submit`             | 422 `admissions.application_incomplete` with `errors[]`, or a refusal code (country, programme, franchise, under 18)          |
+| Offer              | `GET /v1/me/applications/{id}/offer`               | `kind, status, expiresAt, conditions[], allowedActions` (accept, decline)                                                     |
+| Offer reply        | `POST /v1/me/offers/{id}/accept` or `/decline`     | idempotent; no waitlist reply (only staff waitlist)                                                                           |
+| Appeal             | `POST /v1/me/applications/{id}/appeals`            | sends `grounds` (20 to 4000 characters)                                                                                       |
 | Certificate check  | `GET /v1/credentials/verify?code=` (public)        | `state: valid, revoked or unknown`, `holder, award, issued`                                                                   |
 | Learning centres   | `GET /v1/centres` (public, approved only)          | `id, name, city, country, note`                                                                                               |
 

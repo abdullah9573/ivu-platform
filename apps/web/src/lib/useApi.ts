@@ -83,17 +83,6 @@ export const useHqSummary = () =>
   useTenantQuery(['hq-summary'], (tenantId) => api.hqSummary(tenantId));
 /** Approved centres, public. */
 export const useCentres = () => useQuery({ queryKey: ['centres'], queryFn: () => api.centres() });
-/** The signed-in applicant's application. */
-export const useApplicationStatus = (reference: string) =>
-  useQuery({
-    queryKey: ['application-status', reference],
-    queryFn: () => api.applicationStatus(reference),
-    enabled: Boolean(reference),
-    retry: false,
-  });
-/** An offer made to the signed-in applicant. */
-export const useOffer = (reference: string) =>
-  useQuery({ queryKey: ['offer', reference], queryFn: () => api.offer(reference) });
 /** A live class. */
 export const useLiveClass = (courseId: string) =>
   useTenantQuery(['live', courseId], () => api.liveClass(courseId), { retry: false });

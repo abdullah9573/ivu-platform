@@ -5,7 +5,9 @@ import type * as md from '@/mocks/more-data';
 import type { TenantLabel } from '@/features/auth/identity';
 import type { StepUpRequest } from '@/features/auth/oidc';
 import { isTenantType } from '@/features/auth/identity';
-import { ApiError, FRIENDLY } from './errors';
+import type * as ap from '@/features/applicant/contracts';
+import { originOf } from './csp';
+import { ApiError, FRIENDLY, readProblem } from './errors';
 
 export { ApiError };
 
@@ -110,11 +112,16 @@ async function http<T>(path: string, init?: RequestInit): Promise<T> {
     }
     auth.onSignedOut();
   }
-  if (!res.ok)
+  if (!res.ok) {
+    // Only the problem's fixed code and field paths are kept; its text never reaches the screen.
+    const problem = readProblem(await res.json().catch(() => null));
     throw new ApiError(
       res.status,
       FRIENDLY[res.status] ?? 'Something went wrong on our side. Try again in a moment.',
+      problem.code,
+      problem.fields,
     );
+  }
   return res.json() as Promise<T>;
 }
 
@@ -125,6 +132,48 @@ const post = <T>(path: string, key: string, body?: unknown) =>
     headers: { 'Idempotency-Key': key },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
+
+/** A change to an existing record, with its idempotency key. */
+const patch = <T>(path: string, key: string, body: unknown) =>
+  http<T>(path, {
+    method: 'PATCH',
+    headers: { 'Idempotency-Key': key },
+    body: JSON.stringify(body),
+  });
+
+/**
+ * True when a presigned upload URL is under the configured upload URL: the same origin and a path
+ * that starts with the configured path, so a shared storage host never lets another bucket through
+ * (security review). Query strings and fragments in either are never allowed.
+ */
+export function isUploadUrl(url: string, configured: string | undefined): boolean {
+  const origin = originOf(configured);
+  if (!origin || !configured || originOf(url) !== origin) return false;
+  const base = new URL(configured);
+  const target = new URL(url);
+  if (base.search || base.hash || target.hash) return false;
+  const prefix = base.pathname.endsWith('/') ? base.pathname : `${base.pathname}/`;
+  return target.pathname === base.pathname || target.pathname.startsWith(prefix);
+}
+
+/**
+ * The browser sends a document's bytes straight to storage with the presigned POST (task 6). Only
+ * to the configured upload origin, which the Content Security Policy also allows, and without
+ * cookies or the API token: the signed policy is the only permission.
+ */
+async function sendToStorage(upload: ap.PresignedUpload, file: Blob): Promise<void> {
+  if (!isUploadUrl(upload.url, process.env.NEXT_PUBLIC_FILES_UPLOAD_URL))
+    throw new ApiError(400, 'We could not upload this file. Try again later.');
+  const form = new FormData();
+  for (const [name, value] of Object.entries(upload.fields)) form.append(name, value);
+  form.append('file', file);
+  const res = await fetch(upload.url, { method: 'POST', body: form, credentials: 'omit' });
+  if (!res.ok)
+    throw new ApiError(
+      res.status,
+      'We could not upload this file. Check your connection and try again.',
+    );
+}
 
 const seg = encodeURIComponent;
 /** A resource or action name placed in a path: lower case words only, so it cannot change route. */
@@ -205,14 +254,52 @@ export const liveApi = {
   centres: () => http<sm.Centre[]>('/centres'),
   checkCertificate: (code: string) =>
     http<CertificateResult>(`/credentials/verify?code=${seg(code)}`),
-  /** Applicant routes need the applicant's sign-in; the server answers 404 for anyone else's. */
-  submitApplication: (input: fx.ApplicationInput, key: string) =>
-    post<{ reference: string; status: 'received' }>('/applications', key, input),
-  applicationStatus: (reference: string) =>
-    http<sm.ApplicationStatus>(`/applications/${seg(reference)}`),
-  offer: (reference: string) => http<sm.Offer>(`/offers/${seg(reference)}`),
-  respondToOffer: (reference: string, choice: 'accept' | 'decline' | 'waitlist', key: string) =>
-    post<{ status: string }>(`/offers/${seg(reference)}/response`, key, { choice }),
+  // The applicant journey (task 40). Every route is a self route: the person comes from the token
+  // and no tenant travels (Decisions 17); the API answers 404 for anyone else's application.
+  // TODO(M1-40): switch to contract when task 24 lands (route names are the web app's proposal).
+  /** Creates the signed-in person (task 2). Idempotent by itself: no Idempotency-Key. */
+  register: (body: ap.RegisterPersonRequest) =>
+    http<ap.RegisteredPerson>('/registrations', { method: 'POST', body: JSON.stringify(body) }),
+  /** The signed-in applicant's own applications. */
+  myApplications: () => http<ap.Application[]>('/me/applications'),
+  /** One of the signed-in applicant's applications. */
+  myApplication: (id: string) => http<ap.Application>(`/me/applications/${seg(id)}`),
+  /** Starts a draft for an intake. The draft lives only on the server (task 24, Decisions 17). */
+  startDraft: (intakeId: string, key: string) =>
+    post<ap.Application>('/me/applications', key, { intakeId }),
+  /** Saves the draft's own answers; an older `rowVersion` answers 409. */
+  saveDraft: (id: string, body: ap.SaveDraftRequest, key: string) =>
+    patch<ap.Application>(`/me/applications/${seg(id)}`, key, body),
+  /** Asks for an upload of one document (task 6 shape, purpose `admissions.evidence`). */
+  startDocumentUpload: (id: string, body: ap.StartDocumentUploadRequest, key: string) =>
+    post<ap.DocumentUpload>(`/me/applications/${seg(id)}/documents`, key, body),
+  /** Sends the bytes to storage with the presigned POST. */
+  sendToStorage,
+  /** Says the bytes are sent; the server then checks size, hash, type and the malware scan. */
+  completeDocumentUpload: (id: string, documentId: string, key: string) =>
+    post<ap.ApplicationDocument>(
+      `/me/applications/${seg(id)}/documents/${seg(documentId)}/complete`,
+      key,
+    ),
+  /** Takes a document off the draft. */
+  removeDocument: (id: string, documentId: string, key: string) =>
+    post<ap.Application>(`/me/applications/${seg(id)}/documents/${seg(documentId)}/remove`, key),
+  /** The privacy notice version this application asks consent to. */
+  consentNotice: (id: string) => http<ap.ConsentNotice>(`/me/applications/${seg(id)}/consent`),
+  /** Records the applicant's consent to that notice version (`privacy.consent_events`). */
+  giveConsent: (id: string, noticeVersionId: string, key: string) =>
+    post<ap.Application>(`/me/applications/${seg(id)}/consent`, key, { noticeVersionId }),
+  /** Submits the draft. The server checks it is complete and the intake is open (CMS-ADM-02). */
+  submitApplication: (id: string, key: string) =>
+    post<ap.Application>(`/me/applications/${seg(id)}/submit`, key),
+  /** The offer on one of the applicant's applications. */
+  offer: (applicationId: string) => http<ap.Offer>(`/me/applications/${seg(applicationId)}/offer`),
+  /** Accepts or declines an offer. Only these two: staff alone manage the waiting list. */
+  replyToOffer: (offerId: string, reply: 'accept' | 'decline', key: string) =>
+    post<ap.Offer>(`/me/offers/${seg(offerId)}/${reply === 'accept' ? 'accept' : 'decline'}`, key),
+  /** Appeals the decision on an application, with the applicant's grounds (CMS-ADM-04). */
+  appealDecision: (applicationId: string, body: ap.AppealRequest, key: string) =>
+    post<ap.Application>(`/me/applications/${seg(applicationId)}/appeals`, key, body),
 
   moderationQueue: (tenantId: string) =>
     http<fx.ModItem[]>(tenantPath(tenantId, '/moderation/items')),

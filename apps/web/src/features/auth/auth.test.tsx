@@ -119,6 +119,16 @@ describe('auth and permission routes', () => {
     expect(homeFor(me)).toBe('/application-status');
   });
 
+  it('CMS-ADM-04: brings an applicant back to registering, an offer or an appeal, never elsewhere', () => {
+    const me = signInAs('student', { permissions: ['admissions.application.write_own'] });
+    expect(safeNext('/register?next=/apply/bsc-cs', me)).toBe('/register?next=/apply/bsc-cs');
+    expect(safeNext('/offer/a-1', me)).toBe('/offer/a-1');
+    expect(safeNext('/appeal/a-1', me)).toBe('/appeal/a-1');
+    expect(safeNext('/registerx', me)).toBe('/application-status');
+    const other = signInAs('student', { permissions: [] });
+    expect(safeNext('/appeal/a-1', other)).toBe('/');
+  });
+
   it('TEN-02: counts a permission only in the tenant that granted it', () => {
     const me = signInAs('franchise', {
       memberships: [

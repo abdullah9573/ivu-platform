@@ -15,6 +15,7 @@ export function proxy(request: NextRequest) {
     dev: process.env.NODE_ENV === 'development',
     apiOrigin: originOf(process.env.NEXT_PUBLIC_API_BASE_URL),
     keycloakOrigin: originOf(process.env.NEXT_PUBLIC_KEYCLOAK_ISSUER),
+    uploadOrigin: originOf(process.env.NEXT_PUBLIC_FILES_UPLOAD_URL),
   });
   const headers = new Headers(request.headers);
   headers.set('x-nonce', nonce);

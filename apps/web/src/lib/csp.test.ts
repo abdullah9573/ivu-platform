@@ -36,6 +36,21 @@ describe('the Content Security Policy (task 37)', () => {
     expect(policy.get('form-action')).toEqual(["'self'", 'https://id.example.com']);
   });
 
+  it('lets the browser send document bytes only to the configured upload origin (task 40)', () => {
+    const withUploads = directives(
+      contentSecurityPolicy({
+        nonce: 'bm9uY2U',
+        dev: false,
+        apiOrigin: 'https://api.example.com',
+        keycloakOrigin: 'https://id.example.com',
+        uploadOrigin: 'https://files.example.com',
+      }),
+    );
+    expect(withUploads.get('connect-src')).toContain('https://files.example.com');
+    // A presigned POST is sent with fetch, never as a form, so form-action stays as it was.
+    expect(withUploads.get('form-action')).toEqual(["'self'", 'https://id.example.com']);
+  });
+
   it('cannot be framed, load plugins or change the base URL', () => {
     expect(policy.get('frame-ancestors')).toEqual(["'none'"]);
     expect(policy.get('object-src')).toEqual(["'none'"]);

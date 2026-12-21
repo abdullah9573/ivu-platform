@@ -114,10 +114,13 @@ export interface SelectProps {
   onChange: (v: string) => void;
   error?: string;
   hint?: string;
+  /** The control's id, so an error summary can link to it; generated when left out. */
+  id?: string;
 }
 /** A labelled drop-down. */
-export function Select({ label, options, value, onChange, error, hint }: SelectProps) {
-  const id = useId();
+export function Select({ label, options, value, onChange, error, hint, id: given }: SelectProps) {
+  const auto = useId();
+  const id = given ?? auto;
   return (
     <div className="ivu-field">
       <label className="ivu-label" htmlFor={id}>
@@ -155,10 +158,13 @@ export interface CheckboxProps {
   onChange: (v: boolean) => void;
   hint?: string;
   error?: string;
+  /** The control's id, so an error summary can link to it; generated when left out. */
+  id?: string;
 }
 /** A labelled tick box. */
-export function Checkbox({ label, checked, onChange, hint, error }: CheckboxProps) {
-  const id = useId();
+export function Checkbox({ label, checked, onChange, hint, error, id: given }: CheckboxProps) {
+  const auto = useId();
+  const id = given ?? auto;
   return (
     <div className="ivu-field">
       <label className="ivu-check" htmlFor={id}>
@@ -229,26 +235,36 @@ export function FileField({ label, hint, files, onChange, error }: FileFieldProp
 /** Props of RadioGroup. */
 export interface RadioGroupProps {
   legend: string;
-  options: { value: string; label: string }[];
+  /** Each option; a `hint` is a second, quieter line under its label. */
+  options: { value: string; label: string; hint?: string }[];
   value: string | undefined;
   onChange: (v: string) => void;
+  /** Said next to the group and named by it, as on the other fields. */
+  error?: string;
+  /** The first option's id, so an error summary can link to the group; generated when left out. */
+  id?: string;
 }
 /** One choice from a short list. */
-export function RadioGroup({ legend, options, value, onChange }: RadioGroupProps) {
+export function RadioGroup({ legend, options, value, onChange, error, id }: RadioGroupProps) {
   const name = useId();
   return (
-    <fieldset className="ivu-radio">
+    <fieldset className="ivu-radio" aria-describedby={error ? `${name}-error` : undefined}>
       <legend>{legend}</legend>
-      {options.map((o) => (
+      <FieldError id={name} error={error} />
+      {options.map((o, i) => (
         <label key={o.value} className="ivu-check ivu-radio-row" data-checked={o.value === value}>
           <input
             type="radio"
+            id={i === 0 ? id : undefined}
             name={name}
             value={o.value}
             checked={o.value === value}
             onChange={() => onChange(o.value)}
           />
-          <span>{o.label}</span>
+          <span>
+            {o.hint ? <strong>{o.label}</strong> : o.label}
+            {o.hint ? <span className="ivu-hint ivu-check-hint">{o.hint}</span> : null}
+          </span>
         </label>
       ))}
     </fieldset>
@@ -263,10 +279,21 @@ export interface TextAreaProps {
   value: string;
   onChange: (v: string) => void;
   rows?: number;
+  /** The control's id, so an error summary can link to it; generated when left out. */
+  id?: string;
 }
 /** A labelled multi-line input. */
-export function TextArea({ label, hint, error, value, onChange, rows = 4 }: TextAreaProps) {
-  const id = useId();
+export function TextArea({
+  label,
+  hint,
+  error,
+  value,
+  onChange,
+  rows = 4,
+  id: given,
+}: TextAreaProps) {
+  const auto = useId();
+  const id = given ?? auto;
   return (
     <div className="ivu-field">
       <label className="ivu-label" htmlFor={id}>

@@ -8,6 +8,8 @@ export interface CspOptions {
   apiOrigin: string | undefined;
   /** The Keycloak origin: token, refresh and revocation calls, and the sign-out form POST. */
   keycloakOrigin: string | undefined;
+  /** The storage origin of presigned document uploads (task 6), for the applicant journey. */
+  uploadOrigin?: string | undefined;
 }
 
 /**
@@ -31,8 +33,8 @@ export function originOf(value: string | undefined): string | undefined {
 /**
  * The strict Content Security Policy (task 37; CONTRIBUTING.md section 4), set per response by
  * `src/proxy.ts`. Scripts run only with this response's nonce ('strict-dynamic' lets them load the
- * app's chunks), so an injected script cannot run. The browser connects only to the app, the API
- * and Keycloak, and may post a form only to them. Style attributes stay allowed
+ * app's chunks), so an injected script cannot run. The browser connects only to the app, the API,
+ * Keycloak and the document upload origin, and may post a form only to them. Style attributes stay allowed
  * (`style-src-attr`): React writes them, and they cannot run code.
  */
 export function contentSecurityPolicy({
@@ -40,8 +42,9 @@ export function contentSecurityPolicy({
   dev,
   apiOrigin,
   keycloakOrigin,
+  uploadOrigin,
 }: CspOptions): string {
-  const outside = [apiOrigin, keycloakOrigin].filter((o): o is string => Boolean(o));
+  const outside = [apiOrigin, keycloakOrigin, uploadOrigin].filter((o): o is string => Boolean(o));
   const directives = [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${dev ? " 'unsafe-eval'" : ''}`,

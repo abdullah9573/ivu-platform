@@ -1,7 +1,7 @@
 import { RequireApplicant } from '@/features/auth/RequireAccess';
-import { OfferPage } from '@/features/public/OfferPage';
+import { OfferPage } from '@/features/applicant/OfferPage';
 
-/** Answer an offer: applicant sign-in only. */
+/** Reply to an offer: applicant sign-in only. */
 export default function Page() {
   return (
     <RequireApplicant>

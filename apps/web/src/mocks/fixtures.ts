@@ -62,6 +62,11 @@ export interface Programme {
   deadline: string;
   outcomes: string[];
   mode: string;
+  /**
+   * The open intake an application goes to (data model 2.7 `intakes`). TODO(M1-39): take it from
+   * the catalog contract once task 39 builds the catalog pages.
+   */
+  intakeId?: string;
 }
 
 /** Invented student for the preview. */
@@ -179,6 +184,7 @@ export const upNext: UpNext = {
 export const programmes: Programme[] = [
   {
     id: 'bsc-cs',
+    intakeId: 'in-bsc-cs-2027',
     title: 'BSc Computer Science',
     level: 'Undergraduate',
     duration: '4 years',
@@ -194,6 +200,7 @@ export const programmes: Programme[] = [
   },
   {
     id: 'msc-ds',
+    intakeId: 'in-msc-ds-2027',
     title: 'MSc Data Science',
     level: 'Postgraduate',
     duration: '2 years',
@@ -209,6 +216,7 @@ export const programmes: Programme[] = [
   },
   {
     id: 'cert-ai',
+    intakeId: 'in-cert-ai-2027',
     title: 'Certificate in Applied AI',
     level: 'Microcredential',
     duration: '12 weeks',
@@ -252,18 +260,6 @@ export interface CourseDetail extends Course {
   materials: Material[];
   resumeAt?: string;
 }
-/** What the application form sends. */
-export interface ApplicationInput {
-  programmeId: string;
-  fullName: string;
-  email: string;
-  country: string;
-  birthDate: string;
-  documents: string[];
-  altVerification: boolean;
-  consent: boolean;
-}
-
 /** Invented course content for the preview. */
 export const courseDetails: Record<string, Omit<CourseDetail, keyof Course>> = {
   cs201: {
@@ -485,6 +481,11 @@ export const accounts: Account[] = [
     APPLY_PERMISSION,
   ]),
   account('applicant@example.com', false, 'Example Applicant', 'p-applicant', 't-hq', [
+    APPLY_PERMISSION,
+  ]),
+  // Signed up with Keycloak but has not told IVU their name yet (task 2): the journey starts with
+  // the register page.
+  account('newcomer@example.com', false, 'Example Newcomer', 'p-newcomer', 't-hq', [
     APPLY_PERMISSION,
   ]),
   account(

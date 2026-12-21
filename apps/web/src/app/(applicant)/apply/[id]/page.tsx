@@ -1,5 +1,5 @@
 import { RequireApplicant } from '@/features/auth/RequireAccess';
-import { ApplyPage } from '@/features/public/ApplyPage';
+import { ApplyPage } from '@/features/applicant/ApplyPage';
 
 /** Apply for a programme: applicant sign-in only. */
 export default function Page() {

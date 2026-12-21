@@ -291,8 +291,13 @@ export const portalOfPath = (path: string): PortalId =>
 export const canApply = (me: Me): boolean =>
   me.memberships.some((m) => m.permissions.includes(APPLY_PERMISSION));
 
+// The applicant journey (task 40): register, apply, status, offer reply and appeal.
 const isApplicantPath = (path: string) =>
-  under(path, '/apply') || under(path, '/offer') || path === '/application-status';
+  under(path, '/apply') ||
+  under(path, '/offer') ||
+  under(path, '/appeal') ||
+  path === '/register' ||
+  path === '/application-status';
 
 /** Where to send this person. A portal home they cannot open falls back to their first page. */
 export const homeFor = (me: Me): string => {

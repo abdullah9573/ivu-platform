@@ -627,3 +627,21 @@ p.stat {
     white-space: normal;
   }
 }
+
+/* Error summary of the applicant forms (task 40): a danger banner whose lines link to the fields. */
+.error-summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.error-summary-title {
+  font-size: 1.125rem;
+  margin: 0 0 var(--space-2);
+}
+.error-summary ul {
+  margin: 0;
+  padding-left: var(--space-5);
+}
+.error-summary a {
+  color: inherit;
+  text-decoration: underline;
+}
