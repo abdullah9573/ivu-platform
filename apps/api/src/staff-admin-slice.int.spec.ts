@@ -21,6 +21,7 @@ import {
   type StartedOpenFga,
 } from './platform/authz/testing/openfga-container.js';
 import {
+  asOwnerRole,
   bootstrapGrant,
   createNetworkTenant,
   fakeEmail,
@@ -92,6 +93,10 @@ describe('staff administration and provisioning (Milestone 1 task 3 "Done when")
   let adminA: Member;
   let secondAdminA: Member;
   let adminB: Member;
+  // Milestone 1 task 4: HQ holders set up by the bootstrap runbook.
+  let privacyOfficer: Member;
+  let removalTargets: Member[];
+  let otherStaffAdmin: Member;
 
   /** A staff access token at the real time; `stale` signs in an hour ago (no fresh step-up). */
   function staffToken(
@@ -165,6 +170,27 @@ describe('staff administration and provisioning (Milestone 1 task 3 "Done when")
     return { ...admin, grantId };
   }
 
+  /** A seed member of HQ with one approved grant (the bootstrap runbook). */
+  async function hqHolder(roleCode: string, label: string): Promise<Member> {
+    const person = await registerFakePerson(api, keyStore, fakeEmail(label));
+    const membershipId = randomUUID();
+    await asOwnerRole(DB, 'fn_core_memberships', (client) =>
+      client.query(
+        `INSERT INTO core.memberships (tenant_id, id, person_id, kind, origin, valid_from)
+         VALUES ($1, $2, $3, 'staff', 'seed', now())`,
+        [HQ_TENANT_ID, membershipId, person.personId],
+      ),
+    );
+    const grantId = await bootstrapGrant(DB, {
+      tenantId: HQ_TENANT_ID,
+      membershipId,
+      roleCode,
+      requestedBy: seeded.runbookA.personId,
+      approvedBy: seeded.runbookB.personId,
+    });
+    return { ...person, membershipId, grantId };
+  }
+
   async function accountIdOf(subject: string): Promise<string> {
     const account = await new DatabaseIdentityStore(api.writer).findPersonAccount({
       issuer: TEST_ISSUER,
@@ -195,6 +221,15 @@ describe('staff administration and provisioning (Milestone 1 task 3 "Done when")
     adminA = await franchiseAdmin(franchiseA);
     secondAdminA = await franchiseAdmin(franchiseA);
     adminB = await franchiseAdmin(franchiseB);
+    privacyOfficer = await hqHolder('privacy_officer', 'privacy-officer');
+    removalTargets = [
+      await hqHolder('registrar', 'removal-target-a'),
+      await hqHolder('academic_board', 'removal-target-b'),
+      await hqHolder('examiner', 'removal-target-c'),
+      await hqHolder('registrar', 'removal-target-d'),
+      await hqHolder('privacy_officer', 'removal-target-officer'),
+    ];
+    otherStaffAdmin = await hqHolder('hq_staff_admin', 'other-staff-admin');
 
     // OpenFGA from core: the drift repair writes every expected tuple.
     await new AuthzTupleSync({
@@ -785,5 +820,273 @@ describe('staff administration and provisioning (Milestone 1 task 3 "Done when")
         ),
     );
     expect(rows.rows[0]?.count).toBe(0);
+  });
+  describe('two-person removal of HQ privileged holders (Milestone 1 task 4)', () => {
+    const HQ_STEP_UP = { securityKey: true } as const;
+
+    it('answers 404 to a franchise administrator on every removal route (TEN-01)', async () => {
+      // A fresh security-key sign-in, so the approval's step-up (checked by
+      // the sign-in guard first) passes and only the HQ object refuses.
+      const token = await staffToken(adminA, HQ_STEP_UP);
+      const someone = randomUUID();
+      const routes: [method: 'GET' | 'POST', url: string, body?: unknown][] = [
+        [
+          'POST',
+          '/v1/privileged-removals',
+          { personId: removalTargets[0]!.personId, reasonCode: 'probe' },
+        ],
+        ['GET', '/v1/privileged-removals'],
+        ['GET', `/v1/privileged-removals/${someone}`],
+        ['POST', `/v1/privileged-removals/${someone}/approve`],
+        ['POST', `/v1/privileged-removals/${someone}/reject`],
+      ];
+      for (const [method, url, body] of routes) {
+        const response = await call(method, url, token, body);
+        expect({ url, status: response.statusCode }).toEqual({ url, status: 404 });
+      }
+    });
+
+    it('signs the target out on request and approves only with a fresh security-key sign-in', async () => {
+      const target = removalTargets[0]!;
+      const targetToken = await staffToken(target, HQ_STEP_UP);
+      expect((await call('GET', '/v1/me', targetToken)).statusCode).toBe(200);
+      const key = `removal-${randomUUID()}`;
+      const body = { personId: target.personId, reasonCode: 'suspected_takeover' };
+      // Asking needs a fresh second-factor sign-in too (review S1).
+      const staleAsk = await call(
+        'POST',
+        '/v1/privileged-removals',
+        await staffToken(seeded.operator, { ...HQ_STEP_UP, stale: true }),
+        body,
+      );
+      expect(staleAsk.statusCode).toBe(401);
+      expect((await call('GET', '/v1/me', targetToken)).statusCode).toBe(200);
+
+      const requested = await call(
+        'POST',
+        '/v1/privileged-removals',
+        await staffToken(seeded.operator, HQ_STEP_UP),
+        body,
+        key,
+      );
+      expect(requested.statusCode).toBe(201);
+      const removal = requested.json<{ id: string; status: string; requestedBy: string }>();
+      expect(removal).toMatchObject({
+        status: 'pending',
+        requestedBy: seeded.operator.personId,
+      });
+      // Signed out at once, before any approval (IDN-4).
+      expect((await call('GET', '/v1/me', targetToken)).statusCode).toBe(401);
+      // A retry with the same key replays the answer; nothing new happens.
+      const replay = await call(
+        'POST',
+        '/v1/privileged-removals',
+        await staffToken(seeded.operator, HQ_STEP_UP),
+        body,
+        key,
+      );
+      expect(replay.statusCode).toBe(201);
+      expect(replay.json<{ id: string }>().id).toBe(removal.id);
+
+      const approveUrl = `/v1/privileged-removals/${removal.id}/approve`;
+      // Refusing needs the same fresh security-key sign-in (review S2).
+      const staleReject = await call(
+        'POST',
+        `/v1/privileged-removals/${removal.id}/reject`,
+        await staffToken(privacyOfficer, { ...HQ_STEP_UP, stale: true }),
+      );
+      expect(staleReject.statusCode).toBe(401);
+      // A one-time code is not enough, nor a security key used an hour ago.
+      for (const options of [{}, { ...HQ_STEP_UP, stale: true }]) {
+        const refused = await call('POST', approveUrl, await staffToken(privacyOfficer, options));
+        expect(refused.statusCode).toBe(401);
+        expect(refused.headers['www-authenticate']).toContain('insufficient_user_authentication');
+      }
+      const still = await call(
+        'GET',
+        `/v1/privileged-removals/${removal.id}`,
+        await staffToken(privacyOfficer, HQ_STEP_UP),
+      );
+      expect(still.json()).toMatchObject({ status: 'pending' });
+      // The requester holds no approving role: the route itself refuses.
+      expect(
+        (await call('POST', approveUrl, await staffToken(seeded.operator, HQ_STEP_UP))).statusCode,
+      ).toBe(403);
+
+      const approved = await call('POST', approveUrl, await staffToken(privacyOfficer, HQ_STEP_UP));
+      expect(approved.statusCode).toBe(200);
+      expect(approved.json()).toMatchObject({
+        status: 'approved',
+        decidedBy: privacyOfficer.personId,
+      });
+      // A new sign-in does not help: the account is locked.
+      expect((await call('GET', '/v1/me', await staffToken(target, HQ_STEP_UP))).statusCode).toBe(
+        401,
+      );
+      const again = await call('POST', approveUrl, await staffToken(privacyOfficer, HQ_STEP_UP));
+      expect(again.statusCode).toBe(409);
+      expect(again.json()).toMatchObject({ code: 'identity.removal_not_pending' });
+    });
+
+    it('refuses a removal and lists the requests a page at a time', async () => {
+      const target = removalTargets[1]!;
+      const officer = await staffToken(privacyOfficer, HQ_STEP_UP);
+      // Two requests, each refused, so this test owns two rows (a requester
+      // waits 24 hours before asking about the same person again).
+      const ids: string[] = [];
+      for (const person of [target, removalTargets[2]!]) {
+        const requested = await call(
+          'POST',
+          '/v1/privileged-removals',
+          await staffToken(seeded.operator, HQ_STEP_UP),
+          { personId: person.personId, reasonCode: 'left_hq' },
+        );
+        expect(requested.statusCode).toBe(201);
+        const removalId = requested.json<{ id: string }>().id;
+        const rejected = await call('POST', `/v1/privileged-removals/${removalId}/reject`, officer);
+        expect(rejected.statusCode).toBe(200);
+        expect(rejected.json()).toMatchObject({
+          status: 'rejected',
+          decidedBy: privacyOfficer.personId,
+        });
+        ids.push(removalId);
+      }
+
+      const listed: string[] = [];
+      let cursor: string | null = null;
+      do {
+        const response = await call(
+          'GET',
+          `/v1/privileged-removals?limit=1${cursor === null ? '' : `&cursor=${cursor}`}`,
+          officer,
+        );
+        expect(response.statusCode).toBe(200);
+        const page = response.json<{ items: { id: string }[]; nextCursor: string | null }>();
+        expect(page.items.length).toBeLessThanOrEqual(1);
+        listed.push(...page.items.map((item) => item.id));
+        cursor = page.nextCursor;
+      } while (cursor !== null);
+      expect(listed.filter((id) => ids.includes(id))).toEqual(ids);
+    });
+
+    it('lets a requester read only their own requests, by id and in the list (round 2)', async () => {
+      const operator = await staffToken(seeded.operator, HQ_STEP_UP);
+      const officer = await staffToken(privacyOfficer, HQ_STEP_UP);
+      const others = await call(
+        'POST',
+        '/v1/privileged-removals',
+        await staffToken(otherStaffAdmin, HQ_STEP_UP),
+        { personId: removalTargets[1]!.personId, reasonCode: 'left_hq' },
+      );
+      expect(others.statusCode).toBe(201);
+      const othersId = others.json<{ id: string }>().id;
+      const mine = await call('POST', '/v1/privileged-removals', operator, {
+        personId: removalTargets[3]!.personId,
+        reasonCode: 'role_changed',
+      });
+      expect(mine.statusCode).toBe(201);
+      const mineId = mine.json<{ id: string; requestedBy: string }>().id;
+
+      const own = await call('GET', `/v1/privileged-removals/${mineId}`, operator);
+      expect(own.statusCode).toBe(200);
+      expect(own.json()).toMatchObject({ id: mineId, requestedBy: seeded.operator.personId });
+      expect((await call('GET', `/v1/privileged-removals/${othersId}`, operator)).statusCode).toBe(
+        404,
+      );
+      const listed = await call('GET', '/v1/privileged-removals?limit=100', operator);
+      expect(listed.statusCode).toBe(200);
+      const rows = listed.json<{ items: { id: string; requestedBy: string }[] }>().items;
+      expect(rows.map((row) => row.id)).toContain(mineId);
+      expect(rows.every((row) => row.requestedBy === seeded.operator.personId)).toBe(true);
+      // An approver sees both.
+      const all = await call('GET', '/v1/privileged-removals?limit=100', officer);
+      expect(all.json<{ items: { id: string }[] }>().items.map((row) => row.id)).toEqual(
+        expect.arrayContaining([mineId, othersId]),
+      );
+      for (const id of [mineId, othersId]) {
+        expect(
+          (await call('POST', `/v1/privileged-removals/${id}/reject`, officer)).statusCode,
+        ).toBe(200);
+      }
+    });
+
+    it('confirms the suspension of a suspected approver only with a fresh security key, once (round 3)', async () => {
+      const requested = await call(
+        'POST',
+        '/v1/privileged-removals',
+        await staffToken(otherStaffAdmin, HQ_STEP_UP),
+        { personId: removalTargets[4]!.personId, reasonCode: 'suspected_takeover' },
+      );
+      expect(requested.statusCode).toBe(201);
+      expect(requested.json()).toMatchObject({
+        suspensionNeedsConfirmation: true,
+        suspensionConfirmedBy: null,
+      });
+      const id = requested.json<{ id: string }>().id;
+      const url = `/v1/privileged-removals/${id}/confirm-suspension`;
+
+      // A one-time code, or a security key used an hour ago, is refused.
+      for (const options of [{}, { ...HQ_STEP_UP, stale: true }]) {
+        const refused = await call('POST', url, await staffToken(privacyOfficer, options));
+        expect(refused.statusCode).toBe(401);
+      }
+      // A staff administrator holds no approving role.
+      expect(
+        (await call('POST', url, await staffToken(otherStaffAdmin, HQ_STEP_UP))).statusCode,
+      ).toBe(403);
+
+      const key = `confirm-${randomUUID()}`;
+      const confirmed = await call(
+        'POST',
+        url,
+        await staffToken(privacyOfficer, HQ_STEP_UP),
+        undefined,
+        key,
+      );
+      expect(confirmed.statusCode).toBe(200);
+      expect(confirmed.json()).toMatchObject({
+        id,
+        suspensionConfirmedBy: privacyOfficer.personId,
+      });
+      const replay = await call(
+        'POST',
+        url,
+        await staffToken(privacyOfficer, HQ_STEP_UP),
+        undefined,
+        key,
+      );
+      expect(replay.statusCode).toBe(200);
+      expect(replay.json()).toEqual(confirmed.json());
+
+      const again = await call('POST', url, await staffToken(privacyOfficer, HQ_STEP_UP));
+      expect(again.statusCode).toBe(409);
+      expect(again.json()).toMatchObject({ code: 'identity.removal_suspension_not_pending' });
+      // The problem never echoes the database message.
+      expect(again.body).not.toContain('waits for confirmation');
+      expect(again.body).not.toContain('core.');
+
+      const rejected = await call(
+        'POST',
+        `/v1/privileged-removals/${id}/reject`,
+        await staffToken(privacyOfficer, HQ_STEP_UP),
+      );
+      expect(rejected.statusCode).toBe(200);
+    });
+
+    it('refuses a body field that would set the requester, a status or the tenant (API-1)', async () => {
+      for (const extra of [
+        { requestedBy: privacyOfficer.personId },
+        { status: 'approved' },
+        { tenantId: HQ_TENANT_ID },
+      ]) {
+        const response = await call(
+          'POST',
+          '/v1/privileged-removals',
+          await staffToken(seeded.operator, HQ_STEP_UP),
+          { personId: removalTargets[1]!.personId, reasonCode: 'left_hq', ...extra },
+        );
+        expect(response.statusCode).toBe(400);
+      }
+    });
   });
 });

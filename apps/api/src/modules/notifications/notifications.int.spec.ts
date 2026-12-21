@@ -51,6 +51,7 @@ import {
   templateKey,
   type EmailTemplateContent,
 } from './templates/domain/email-templates.js';
+import { PRIVILEGED_REMOVAL_REQUESTED_TRIGGER } from './triggers/application/privileged-removal-requested.js';
 import { ROLE_GRANTED_TRIGGER } from './triggers/application/role-granted.js';
 
 // Email notifications against the real database (Milestone 1 task 7; data
@@ -809,6 +810,130 @@ describe('email notifications (M1-7, CMS-AWARD-05)', () => {
       await queue.queue.obliterate({ force: true });
       await queue.close();
     }
+  });
+  it('tells every security auditor once about a requested HQ privileged removal (Milestone 1 task 4)', async () => {
+    // Bootstrap holders (seed memberships, no staff link), as on staging.
+    async function hqHolder(roleCode: string, label: string) {
+      const person = await registerFakePerson(api, keyStore, fakeEmail(label));
+      const membershipId = randomUUID();
+      await asOwnerRole(DB, 'fn_core_memberships', (client) =>
+        client.query(
+          `INSERT INTO core.memberships (tenant_id, id, person_id, kind, origin, valid_from)
+           VALUES ($1, $2, $3, 'staff', 'seed', now())`,
+          [HQ_TENANT_ID, membershipId, person.personId],
+        ),
+      );
+      const grantId = await bootstrapGrant(DB, {
+        tenantId: HQ_TENANT_ID,
+        membershipId,
+        roleCode,
+        requestedBy: seeded.runbookA.personId,
+        approvedBy: seeded.runbookB.personId,
+      });
+      return { ...person, grantId };
+    }
+    const auditor = await hqHolder('security_auditor', 'auditor');
+    const formerAuditor = await hqHolder('security_auditor', 'former-auditor');
+    const target = await hqHolder('registrar', 'registrar');
+    const officer = await hqHolder('privacy_officer', 'officer');
+    const secondAdmin = await hqHolder('hq_staff_admin', 'second-admin');
+    const asCaller = async (personId: string, query: ReturnType<typeof sql>) => {
+      const access = await loadCallerAccess(api.writer, personId);
+      return withTransactionContext(
+        api.writer,
+        staffContext(personId, access.tenantIds),
+        async (tx) => (await tx.execute<{ id: string }>(query)).rows[0]!.id,
+      );
+    };
+    // A first request about the same person, refused: the second one is
+    // flagged with a 7-day count of 2 (review round 2).
+    const first = await asCaller(
+      seeded.operator.personId,
+      sql`SELECT core.request_privileged_removal(${target.personId}::uuid, 'left_hq')::text AS id`,
+    );
+    await asCaller(
+      officer.personId,
+      sql`SELECT core.reject_privileged_removal(${first}::uuid)::text AS id`,
+    );
+    const requestId = await asCaller(
+      secondAdmin.personId,
+      sql`SELECT core.request_privileged_removal(${target.personId}::uuid, 'left_hq')::text AS id`,
+    );
+    const alertsOf = await asOwnerRole(
+      DB,
+      'fn_core_identity',
+      async (client) =>
+        (
+          await client.query<{ id: string; recipient: string }>(
+            `SELECT id::text, recipient_person_id::text AS recipient
+             FROM core.privileged_removal_alerts WHERE request_id = $1`,
+            [requestId],
+          )
+        ).rows,
+    );
+    const alertOf = (personId: string) => alertsOf.find((row) => row.recipient === personId)!.id;
+    // One auditor loses the role before the job runs: they are not told.
+    await asOwnerRole(DB, 'fn_core_grants', (client) =>
+      client.query(
+        `UPDATE core.role_grants SET status = 'revoked', revoked_at = now(), revoked_by = $2,
+                                     revoke_reason = 'test'
+          WHERE tenant_id = $1 AND id = $3`,
+        [HQ_TENANT_ID, seeded.runbookA.personId, formerAuditor.grantId],
+      ),
+    );
+    const handler = job.handler(PRIVILEGED_REMOVAL_REQUESTED_TRIGGER);
+
+    // Each alert event handled twice (a redelivery): one email per auditor.
+    for (const alertId of [alertOf(auditor.personId), alertOf(formerAuditor.personId)]) {
+      await runJob(handler, HQ_TENANT_ID, alertId);
+      await runJob(handler, HQ_TENANT_ID, alertId);
+    }
+    // The event is on the HQ tenant: a job in another tenant is refused.
+    expect(await runJob(handler, franchiseA, alertOf(auditor.personId))).toBe('refused');
+
+    expect(sender.to(formerAuditor.email)).toHaveLength(0);
+    expect(sender.to(auditor.email)).toHaveLength(1);
+    const [message] = sender.to(auditor.email);
+    expect(message).toMatchObject({
+      templateCode: 'identity.privileged_removal_requested',
+      subject: 'IVU security notice: removal of an HQ privileged role requested',
+    });
+    expect(message!.text).toContain(requestId);
+    expect(message!.text).toContain(
+      'Removal requests naming this person in the last 7 days, this one included: 2.',
+    );
+    expect(message!.text).toContain(
+      'Suspected takeover of a privacy officer or security auditor: no.',
+    );
+    // Never who is removed or who asked.
+    expect(message!.text).not.toContain(target.personId);
+    expect(message!.text).not.toContain(target.email);
+    expect(message!.text).not.toContain(seeded.operator.personId);
+    expect(message!.text).not.toContain(secondAdmin.personId);
+
+    // A suspected takeover of an approver says so (review rounds 2 and 3).
+    const thirdAdmin = await hqHolder('hq_staff_admin', 'third-admin');
+    const takeover = await asCaller(
+      thirdAdmin.personId,
+      sql`SELECT core.request_privileged_removal(${officer.personId}::uuid, 'suspected_takeover')::text AS id`,
+    );
+    const [takeoverAlert] = await asOwnerRole(
+      DB,
+      'fn_core_identity',
+      async (client) =>
+        (
+          await client.query<{ id: string }>(
+            `SELECT id::text FROM core.privileged_removal_alerts
+            WHERE request_id = $1 AND recipient_person_id = $2`,
+            [takeover, auditor.personId],
+          )
+        ).rows,
+    );
+    await runJob(handler, HQ_TENANT_ID, takeoverAlert!.id);
+    const takeoverMessage = sender.to(auditor.email).find((sent) => sent.text.includes(takeover));
+    expect(takeoverMessage?.text).toContain(
+      'Suspected takeover of a privacy officer or security auditor: yes.',
+    );
   });
 });
 

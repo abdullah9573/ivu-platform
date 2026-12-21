@@ -5,6 +5,7 @@ import type { AuditAnchor } from '../audit/anchoring/audit-anchor.js';
 import { AuditSealer, type AuditAlert } from '../audit/sealing/sealer.js';
 import { AuditVerifier } from '../audit/sealing/verifier.js';
 import type { AuditSignatureVerifier, AuditSigner } from '../audit/signing/audit-signer.js';
+import { expirePrivilegedRemovals } from '../auth/privileged-removal-expiry.js';
 import { purgeExpiredSessionRevocations } from '../auth/session-retention.js';
 import { purgeExpiredIdempotencyKeys } from '../idempotency/retention.js';
 import { MaintenanceScheduler, type ScheduledTask } from '../jobs/maintenance-scheduler.js';
@@ -62,6 +63,8 @@ export interface WorkerSchedule {
   readonly longTransactionCheckMs: number;
   readonly idempotencyPurgeMs: number;
   readonly sessionDenylistPurgeMs: number;
+  /** The expiry sweep of removal requests of HQ privileged holders (Milestone 1 task 4). */
+  readonly privilegedRemovalExpiryMs: number;
   readonly authzDriftCheckMs: number;
   readonly deadLetterCheckMs: number;
 }
@@ -76,6 +79,7 @@ export const DEFAULT_WORKER_SCHEDULE: WorkerSchedule = {
   longTransactionCheckMs: 60_000,
   idempotencyPurgeMs: 900_000,
   sessionDenylistPurgeMs: 900_000,
+  privilegedRemovalExpiryMs: 300_000,
   authzDriftCheckMs: 3_600_000,
   deadLetterCheckMs: 300_000,
 };
@@ -201,6 +205,13 @@ export function buildWorkerTasks(deps: WorkerRuntimeDependencies): ScheduledTask
       everyMs: schedule.sessionDenylistPurgeMs,
       run: async () => {
         await purgeExpiredSessionRevocations(deps.workerPool);
+      },
+    },
+    {
+      name: 'privileged-removal-expiry',
+      everyMs: schedule.privilegedRemovalExpiryMs,
+      run: async () => {
+        await expirePrivilegedRemovals(deps.workerPool, alert);
       },
     },
   ];

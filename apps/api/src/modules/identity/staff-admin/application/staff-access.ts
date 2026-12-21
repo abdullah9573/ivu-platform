@@ -67,6 +67,23 @@ const REFUSALS: Readonly<Record<string, 403 | 404 | 409 | 422>> = {
   'core.grant_self_approval': 403,
   'core.grant_approver_is_requester': 403,
   'core.grant_conflict': 403,
+  // Two-person removal of HQ privileged holders (Milestone 1 task 4).
+  'core.removal_self': 403,
+  'core.removal_actor_under_removal': 403,
+  'core.removal_approver_is_target': 403,
+  'core.removal_approver_is_requester': 403,
+  'core.removal_approver_not_allowed': 403,
+  'core.removal_approver_conflict': 403,
+  'core.removal_not_found': 404,
+  'core.removal_already_requested': 409,
+  'core.removal_not_pending': 409,
+  'core.removal_expired': 409,
+  'core.removal_requester_busy': 409,
+  'core.removal_cooling_down': 409,
+  'core.removal_requester_not_allowed': 409,
+  'core.removal_takeover_limit': 409,
+  'core.removal_suspension_not_pending': 409,
+  'core.removal_target_not_privileged': 422,
   // The guard already answered 404 outside the scope; inside it, the
   // object does not exist in this tenant.
   'core.tenant_out_of_scope': 404,

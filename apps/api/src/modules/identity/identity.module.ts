@@ -9,6 +9,7 @@ import { MeController } from './me/api/me.controller.js';
 import { InvitationAcceptanceController } from './memberships/api/invitation-acceptance.controller.js';
 import { StaffMembershipsController } from './memberships/api/staff-memberships.controller.js';
 import { StaffOffboardingController } from './offboarding/api/staff-offboarding.controller.js';
+import { PrivilegedRemovalsController } from './privileged-removal/api/privileged-removals.controller.js';
 import { RegistrationController } from './persons/api/registration.controller.js';
 import { StaffRoleGrantsController } from './role-grants/api/staff-role-grants.controller.js';
 import { BackchannelLogoutController } from './sessions/api/backchannel-logout.controller.js';
@@ -31,8 +32,10 @@ export interface IdentityModuleOptions {
 /**
  * The identity module's HTTP routes: GET /v1/me and the Keycloak
  * back-channel logout (Milestone 0 task 14), the staff administration
- * routes under /v1/tenants/{tenantId} (Milestone 1 task 3), and
- * self-registration and invitation acceptance (Milestone 1 task 2). It uses
+ * routes under /v1/tenants/{tenantId} (Milestone 1 task 3),
+ * self-registration and invitation acceptance (Milestone 1 task 2), and the
+ * two-person removal of HQ privileged holders under /v1/privileged-removals
+ * (Milestone 1 task 4). It uses
  * the API's database clients (DatabaseModule, global), the logout token
  * verifier and the identity store (AuthModule, global).
  */
@@ -47,6 +50,7 @@ export class IdentityModule {
         StaffMembershipsController,
         StaffRoleGrantsController,
         StaffOffboardingController,
+        PrivilegedRemovalsController,
         RegistrationController,
         InvitationAcceptanceController,
       ],

@@ -35,6 +35,8 @@ import {
 //                                  membership; Milestone 1 task 3)
 //   core.account.tokens_revoked -> sign-out          (source: the account;
 //                                  Milestone 1 task 3)
+//   core.privileged_removal.expired_unanswered -> alert (source: the removal
+//                                  request; Milestone 1 task 4)
 //
 // Each job re-reads its source row in a transaction scoped to the job's
 // tenant (TenantJobWorker, VK-2), then does its work after that transaction,
@@ -73,6 +75,7 @@ export const IDENTITY_JOBS = {
   offboarding: 'identity.offboarding',
   staffProvisioning: 'identity.staff-provisioning',
   signOut: 'identity.sign-out',
+  privilegedRemovalUnanswered: 'identity.privileged-removal-unanswered',
 } as const;
 
 /**
@@ -91,6 +94,8 @@ export const IDENTITY_JOB_EXHAUSTED_ALERTS: Readonly<Record<string, ExhaustedAle
   [IDENTITY_JOBS.staffProvisioning]: 'identity-staff-provisioning-failed',
   // A signed-out person whose Keycloak sessions may still refresh tokens.
   [IDENTITY_JOBS.signOut]: 'identity-sign-out-incomplete',
+  // The unanswered suspected takeover could not even be reported.
+  [IDENTITY_JOBS.privilegedRemovalUnanswered]: 'identity-privileged-removal-unanswered',
   [IDENTITY_JOBS.offboarding]: (error) =>
     error instanceof Error && error.name === 'OffboardingIncompleteError'
       ? 'identity-offboarding-incomplete'
@@ -140,6 +145,13 @@ export function identityJobSubscriptions(queue: ConsumerQueue): readonly EventSu
       sourceId: (event) => event.aggregateId,
       queue,
     },
+    {
+      consumer: CONSUMER,
+      eventTypes: ['core.privileged_removal.expired_unanswered'],
+      jobName: IDENTITY_JOBS.privilegedRemovalUnanswered,
+      sourceId: (event) => event.aggregateId,
+      queue,
+    },
   ];
 }
 
@@ -167,6 +179,11 @@ interface MembershipRow extends TenantSourceRow {
 interface AccountRow extends TenantSourceRow {
   readonly accountId: string;
   readonly personId: string;
+}
+
+interface RemovalRequestRow extends TenantSourceRow {
+  readonly requestId: string;
+  readonly unanswered: boolean;
 }
 
 interface OffboardingRow extends TenantSourceRow {
@@ -336,11 +353,37 @@ export function identityJobHandlers(
       }
     },
   };
+  // A suspected-takeover removal that a new request expired before the
+  // sweep did (Milestone 1 task 4, review round 3): the same alert as the
+  // sweep, never a silent expiry. The request row decides, not the payload.
+  const privilegedRemovalUnanswered: TenantJobHandler<RemovalRequestRow> = {
+    jobName: IDENTITY_JOBS.privilegedRemovalUnanswered,
+    async load(tx, requestId) {
+      const rows = await tx.execute<{ unanswered_out: boolean }>(
+        sql`SELECT unanswered_out FROM core.privileged_removal_unanswered(${requestId}::uuid)`,
+      );
+      const row = rows.rows[0];
+      return row === undefined
+        ? null
+        : { tenantId: HQ_TENANT_ID, requestId, unanswered: row.unanswered_out };
+    },
+    async handle() {},
+    async afterCommit(row) {
+      if (!row.unanswered) return;
+      runners.alert({
+        source: 'identity',
+        code: 'identity-privileged-removal-unanswered',
+        subject: row.requestId,
+        message: 'a suspected-takeover removal request expired without a decision',
+      });
+    },
+  };
   return [
     mfaEnrolment,
     loginPolicySync,
     offboarding,
     staffProvisioning,
     signOut,
+    privilegedRemovalUnanswered,
   ] as readonly TenantJobHandler<TenantSourceRow>[];
 }

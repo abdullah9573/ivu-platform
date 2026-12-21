@@ -118,6 +118,11 @@ export async function loadCallerAccess(db: Database, personId: string): Promise<
              AND g.valid_from <= now()
              AND (g.valid_to IS NULL OR g.valid_to > now())
              AND r.status = 'active'
+             -- Under a pending (confirmed) suspected-takeover removal, every
+             -- grant but a learner's (role scope self) gives no authority
+             -- (Milestone 1 task 4, S4; FMS-08, REG-06).
+             AND NOT (r.scope_level <> 'self'
+                      AND core.privileged_grants_suspended(${personId}::uuid))
            ORDER BY g.tenant_id, g.id`,
     );
     const inheriting = [

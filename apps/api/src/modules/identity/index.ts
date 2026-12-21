@@ -3,8 +3,9 @@
 // imports it only through this file (ADR-009). Task 14 adds its first HTTP
 // routes (GET /v1/me, the Keycloak back-channel logout) and the offboarding
 // request that feeds the worker's offboarding job; Milestone 1 task 3 the
-// staff administration routes under /v1/tenants/{tenantId}, and Milestone 1
-// task 2 self-registration and invitation acceptance.
+// staff administration routes under /v1/tenants/{tenantId}, Milestone 1
+// task 2 self-registration and invitation acceptance, and Milestone 1 task 4
+// the two-person removal of HQ privileged holders.
 export { IdentityModule } from './identity.module.js';
 export type { IdentityModuleOptions } from './identity.module.js';
 export { describeMe } from './me/application/me.js';
@@ -48,5 +49,13 @@ export type {
 } from './role-grants/application/role-grants.js';
 // What the notifications module reads (Milestone 1 task 7): the worker's
 // tenant-scoped reads of a grant and of a person's email address.
-export { readPersonEmail, readRoleGrantNotice } from './notices/application/notification-reads.js';
-export type { RoleGrantNotice } from './notices/application/notification-reads.js';
+export {
+  readPersonEmail,
+  readPrivilegedRemovalAlert,
+  readPrivilegedRemovalAlertAddress,
+  readRoleGrantNotice,
+} from './notices/application/notification-reads.js';
+export type {
+  PrivilegedRemovalAlertNotice,
+  RoleGrantNotice,
+} from './notices/application/notification-reads.js';

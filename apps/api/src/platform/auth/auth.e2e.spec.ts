@@ -50,6 +50,13 @@ class ProbeController {
     return { approved: true };
   }
 
+  // Milestone 1 task 4: a security key or passkey whatever the person's level.
+  @RequireStepUp({ phishingResistant: true })
+  @Post('key-approval')
+  approveWithKey(): { approved: true } {
+    return { approved: true };
+  }
+
   // Misconfigured on purpose: step-up only makes sense for a person.
   @PublicRoute()
   @RequireStepUp()
@@ -585,6 +592,35 @@ describe('sign-in guard (SEC-01; threat model IDN-2, IDN-4, IDN-9, IDN-10)', () 
 
       expect(response.statusCode).toBe(201);
       expect(response.json()).toEqual({ approved: true });
+    });
+  });
+
+  describe('phishing-resistant step-up (Milestone 1 task 4)', () => {
+    it('refuses a fresh one-time code even when the person needs only MFA', async () => {
+      const token = await tokens.person({
+        claims: { sub: STAFF.subject, ...MFA_OTP, auth_time: TEST_NOW_SECONDS - 10 },
+      });
+
+      const response = await call('/probe/key-approval', token, 'POST');
+
+      expect(response.statusCode).toBe(401);
+      expect(response.headers['www-authenticate']).toContain('max_age=300');
+    });
+
+    it('refuses a security-key sign-in older than the step-up max age', async () => {
+      const token = await tokens.person({
+        claims: { sub: HQ_STAFF.subject, ...MFA_KEY, auth_time: TEST_NOW_SECONDS - 3600 },
+      });
+
+      expect((await call('/probe/key-approval', token, 'POST')).statusCode).toBe(401);
+    });
+
+    it('allows a fresh security-key sign-in', async () => {
+      const token = await tokens.person({
+        claims: { sub: STAFF.subject, ...MFA_KEY, auth_time: TEST_NOW_SECONDS - 10 },
+      });
+
+      expect((await call('/probe/key-approval', token, 'POST')).statusCode).toBe(201);
     });
   });
 

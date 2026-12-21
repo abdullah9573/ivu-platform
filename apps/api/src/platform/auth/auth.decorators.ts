@@ -29,11 +29,28 @@ export const RegistrationRoute = (): MethodDecorator & ClassDecorator =>
   RouteAudienceMetadata('registration');
 
 /**
+ * The step-up rule of a route: `true` for a recent sign-in with a second
+ * factor (or the person's stronger level), `phishing_resistant` for a
+ * recent sign-in with a security key or passkey whatever the person's level.
+ */
+export const StepUpMetadata = Reflector.createDecorator<true | 'phishing_resistant'>();
+
+/** Options of @RequireStepUp(). */
+export interface StepUpOptions {
+  /**
+   * Require a phishing-resistant factor (`amr` `hwk`) for this step-up, even
+   * when the person's grants would need less (Milestone 1 task 4: approving
+   * the removal of an HQ privileged holder).
+   */
+  readonly phishingResistant?: boolean;
+}
+
+/**
  * Privileged approvals (grants, break-glass, role changes): the person must
  * have signed in again recently with a second factor (threat model IDN-10).
  */
-export const StepUpMetadata = Reflector.createDecorator<true>();
-export const RequireStepUp = (): MethodDecorator & ClassDecorator => StepUpMetadata(true);
+export const RequireStepUp = (options: StepUpOptions = {}): MethodDecorator & ClassDecorator =>
+  StepUpMetadata(options.phishingResistant === true ? 'phishing_resistant' : true);
 
 /** Request field where the guard puts the verified caller. */
 export interface AuthenticatedRequest {

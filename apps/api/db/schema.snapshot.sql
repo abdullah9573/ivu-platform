@@ -999,6 +999,110 @@ ALTER FUNCTION core.apply_person_link(p_tenant_id uuid, p_person_id uuid, p_reas
 COMMENT ON FUNCTION core.apply_person_link(p_tenant_id uuid, p_person_id uuid, p_reason text, p_source_ref_id uuid, p_source_event_id uuid, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone) IS 'The only writer of core.person_tenant_links (D3, D14): checks the source before writing.';
 
 --
+-- Name: approve_privileged_removal(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.approve_privileged_removal(p_request_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_hq uuid := app.hq_tenant_id();
+  v_request core.privileged_removal_requests%ROWTYPE;
+  v_refusal text;
+  v_learner boolean;
+  v_closed uuid;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.sign_in_required: sign in first' USING ERRCODE = '42501';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 12);
+  SELECT * INTO v_request FROM core.privileged_removal_requests r
+   WHERE r.id = p_request_id
+     FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'core.removal_not_found: no removal request with this id' USING ERRCODE = '22023';
+  END IF;
+  v_refusal := core.privileged_removal_refusal(v_me, p_request_id);
+  IF v_refusal IS NOT NULL THEN
+    RAISE EXCEPTION '%: the caller may not decide this removal', v_refusal USING ERRCODE = '42501';
+  END IF;
+  IF v_request.status <> 'pending' THEN
+    RAISE EXCEPTION 'core.removal_not_pending: the request was already decided' USING ERRCODE = '55000';
+  END IF;
+  -- An expired request does nothing (24 hours, Milestone 1 task 4).
+  IF v_request.expires_at <= pg_catalog.now() THEN
+    RAISE EXCEPTION 'core.removal_expired: the request has expired' USING ERRCODE = '55000';
+  END IF;
+  -- The requester must still hold the duty that let them ask (S3).
+  IF NOT core.has_permission(v_request.requested_by, v_hq, 'core.person.offboard') THEN
+    RAISE EXCEPTION 'core.removal_requester_not_allowed: the requester no longer holds the permission'
+      USING ERRCODE = '55000';
+  END IF;
+  UPDATE core.privileged_removal_requests r
+     SET status = 'approved', decided_by = v_me, decided_at = pg_catalog.now(),
+         decided_xid = pg_catalog.pg_current_xact_id()
+   WHERE r.id = p_request_id;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, subject_person_id)
+  VALUES (v_hq, pg_catalog.now(), 1, 'account_change', 'core.privileged_removal.approved',
+          'success', v_request.reason_code, 'person', v_me, 'core.privileged_removal_request',
+          p_request_id, v_hq, v_request.person_id);
+  -- The runbook order: memberships locked, grants revoked, accounts locked,
+  -- memberships ended.
+  PERFORM core.privileged_removal_memberships(p_request_id, false);
+  PERFORM core.privileged_removal_grants(p_request_id);
+  -- A student, applicant or guardian keeps an active account and their
+  -- learning (FMS-08, FINF-07, REG-06); their tokens are still cut off.
+  v_learner := EXISTS (SELECT 1 FROM core.person_tenant_links l
+                        WHERE l.person_id = v_request.person_id AND l.reason <> 'staff'
+                          AND (l.valid_to IS NULL OR l.valid_to > pg_catalog.now()));
+  UPDATE core.accounts a
+     SET status = CASE WHEN v_learner THEN a.status ELSE 'locked' END,
+         tokens_revoked_before = pg_catalog.now(), row_version = a.row_version + 1,
+         updated_at = pg_catalog.now()
+   WHERE a.person_id = v_request.person_id;
+  IF v_learner THEN
+    PERFORM core.write_identity_audit(v_hq, 'account_change', 'core.account.tokens_revoked',
+                                      'core.person', v_request.person_id, v_request.person_id,
+                                      v_request.reason_code);
+  ELSE
+    PERFORM core.write_identity_audit(v_hq, 'account_change', 'core.account.locked',
+                                      'core.person', v_request.person_id, v_request.person_id,
+                                      v_request.reason_code);
+  END IF;
+  PERFORM core.privileged_removal_memberships(p_request_id, true);
+  -- Nothing the removed person asked for can be finished later (S3).
+  FOR v_closed IN
+    UPDATE core.privileged_removal_requests r
+       SET status = 'rejected', decided_at = pg_catalog.now(),
+           decision_reason = 'requester_removed'
+     WHERE r.requested_by = v_request.person_id AND r.status = 'pending'
+    RETURNING r.id
+  LOOP
+    INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                              reason_code, actor_type, actor_id, target_type, target_id,
+                              target_tenant_id, subject_person_id)
+    SELECT v_hq, pg_catalog.now(), 1, 'account_change', 'core.privileged_removal.rejected',
+           'success', 'requester_removed', 'person', v_me, 'core.privileged_removal_request',
+           r.id, v_hq, r.person_id
+      FROM core.privileged_removal_requests r WHERE r.id = v_closed;
+  END LOOP;
+  RETURN v_request.person_id;
+END
+$$;
+
+ALTER FUNCTION core.approve_privileged_removal(p_request_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION approve_privileged_removal(p_request_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.approve_privileged_removal(p_request_id uuid) IS 'Second-person approval of a removal: revokes grants, locks accounts, ends memberships (Milestone 1 task 4).';
+
+--
 -- Name: approve_role_grant(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_grants
 --
 
@@ -1706,6 +1810,144 @@ ALTER FUNCTION core.authz_tenant_edges(p_tenant_id uuid) OWNER TO fn_core_identi
 COMMENT ON FUNCTION core.authz_tenant_edges(p_tenant_id uuid) IS 'Parent edges of the current tenant tree, for the OpenFGA tuple sync (D16, task 13).';
 
 --
+-- Name: privileged_removal_requests; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.privileged_removal_requests (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    person_id uuid NOT NULL,
+    requested_by uuid NOT NULL,
+    reason_code text NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    decided_by uuid,
+    decided_at timestamp with time zone,
+    decision_reason text,
+    decided_xid xid8,
+    suspension_needs_confirmation boolean DEFAULT false CONSTRAINT privileged_removal_requests_suspension_needs_confirmat_not_null NOT NULL,
+    suspension_confirmed_by uuid,
+    suspension_confirmed_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT privileged_removal_requests_confirmation CHECK ((((NOT suspension_needs_confirmation) OR (reason_code = 'suspected_takeover'::text)) AND ((suspension_confirmed_by IS NULL) = (suspension_confirmed_at IS NULL)) AND ((suspension_confirmed_at IS NULL) OR suspension_needs_confirmation) AND ((suspension_confirmed_by IS NULL) OR ((suspension_confirmed_by <> requested_by) AND (suspension_confirmed_by <> person_id))))),
+    CONSTRAINT privileged_removal_requests_decided CHECK ((((status = ANY (ARRAY['approved'::text, 'rejected'::text])) = (decided_at IS NOT NULL)) AND ((status <> 'approved'::text) OR (decided_by IS NOT NULL)) AND ((status <> 'rejected'::text) OR (decided_by IS NOT NULL) OR (decision_reason IS NOT NULL)))),
+    CONSTRAINT privileged_removal_requests_decider CHECK (((decided_by IS NULL) OR ((decided_by <> requested_by) AND (decided_by <> person_id)))),
+    CONSTRAINT privileged_removal_requests_decision_reason_known CHECK ((decision_reason = 'requester_removed'::text)),
+    CONSTRAINT privileged_removal_requests_reason_format CHECK ((reason_code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT privileged_removal_requests_status_known CHECK ((status = ANY (ARRAY['pending'::text, 'approved'::text, 'rejected'::text, 'expired'::text]))),
+    CONSTRAINT privileged_removal_requests_two_people CHECK ((requested_by <> person_id)),
+    CONSTRAINT privileged_removal_requests_xid CHECK (((status = 'approved'::text) = (decided_xid IS NOT NULL)))
+);
+
+ALTER TABLE core.privileged_removal_requests OWNER TO app_migrator;
+
+--
+-- Name: TABLE privileged_removal_requests; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.privileged_removal_requests IS 'Two-person removal of HQ privileged holders (Milestone 1 task 4): written only by fn_core_identity functions.';
+
+--
+-- Name: COLUMN privileged_removal_requests.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privileged_removal_requests.id IS 'class=internal';
+
+--
+-- Name: COLUMN privileged_removal_requests.person_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privileged_removal_requests.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN privileged_removal_requests.requested_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privileged_removal_requests.requested_by IS 'class=internal';
+
+--
+-- Name: COLUMN privileged_removal_requests.reason_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privileged_removal_requests.reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN privileged_removal_requests.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privileged_removal_requests.status IS 'class=internal';
+
+--
+-- Name: COLUMN privileged_removal_requests.expires_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privileged_removal_requests.expires_at IS 'class=internal';
+
+--
+-- Name: COLUMN privileged_removal_requests.decided_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privileged_removal_requests.decided_by IS 'class=internal';
+
+--
+-- Name: COLUMN privileged_removal_requests.decided_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privileged_removal_requests.decided_at IS 'class=internal';
+
+--
+-- Name: COLUMN privileged_removal_requests.decision_reason; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privileged_removal_requests.decision_reason IS 'class=internal';
+
+--
+-- Name: COLUMN privileged_removal_requests.decided_xid; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privileged_removal_requests.decided_xid IS 'class=internal';
+
+--
+-- Name: COLUMN privileged_removal_requests.suspension_needs_confirmation; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privileged_removal_requests.suspension_needs_confirmation IS 'class=internal';
+
+--
+-- Name: COLUMN privileged_removal_requests.suspension_confirmed_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privileged_removal_requests.suspension_confirmed_by IS 'class=internal';
+
+--
+-- Name: COLUMN privileged_removal_requests.suspension_confirmed_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privileged_removal_requests.suspension_confirmed_at IS 'class=internal';
+
+--
+-- Name: COLUMN privileged_removal_requests.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privileged_removal_requests.created_at IS 'class=internal';
+
+--
+-- Name: privileged_grants_suspended(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.privileged_grants_suspended(p_person_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM core.privileged_removal_requests r WHERE ((r.person_id = privileged_grants_suspended.p_person_id) AND (r.status = 'pending'::text) AND (r.reason_code = 'suspected_takeover'::text) AND (r.expires_at > now()) AND ((NOT r.suspension_needs_confirmation) OR (r.suspension_confirmed_at IS NOT NULL)))));
+
+ALTER FUNCTION core.privileged_grants_suspended(p_person_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION privileged_grants_suspended(p_person_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.privileged_grants_suspended(p_person_id uuid) IS 'True while a (confirmed) suspected-takeover removal of the person is pending: their non-learner grants give no authority (Milestone 1 task 4, S4).';
+
+--
 -- Name: role_grantability; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -1792,7 +2034,7 @@ COMMENT ON COLUMN core.tenant_closure.created_at IS 'class=internal';
 
 CREATE FUNCTION core.can_grant_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) RETURNS boolean
     LANGUAGE sql STABLE
-    RETURN (EXISTS (SELECT 1 FROM (((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles gr ON ((gr.id = g.role_id))) JOIN core.role_grantability x ON (((x.grantor_role_id = g.role_id) AND (x.grantable_role_id = can_grant_role.p_role_id)))) WHERE ((m.person_id = can_grant_role.p_person_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.status = 'approved'::text) AND (g.revoked_at IS NULL) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (gr.status = 'active'::text) AND ((g.tenant_id = can_grant_role.p_tenant_id) OR (gr.inherits_down AND (g.kind <> 'break_glass'::text) AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE ((c.ancestor_id = g.tenant_id) AND (c.descendant_id = can_grant_role.p_tenant_id)))))))));
+    RETURN (EXISTS (SELECT 1 FROM (((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles gr ON ((gr.id = g.role_id))) JOIN core.role_grantability x ON (((x.grantor_role_id = g.role_id) AND (x.grantable_role_id = can_grant_role.p_role_id)))) WHERE ((m.person_id = can_grant_role.p_person_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.status = 'approved'::text) AND (g.revoked_at IS NULL) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (gr.status = 'active'::text) AND (NOT ((gr.scope_level <> 'self'::text) AND core.privileged_grants_suspended(can_grant_role.p_person_id))) AND ((g.tenant_id = can_grant_role.p_tenant_id) OR (gr.inherits_down AND (g.kind <> 'break_glass'::text) AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE ((c.ancestor_id = g.tenant_id) AND (c.descendant_id = can_grant_role.p_tenant_id)))))))));
 
 ALTER FUNCTION core.can_grant_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) OWNER TO app_migrator;
 
@@ -1844,7 +2086,7 @@ COMMENT ON COLUMN core.role_removability.created_at IS 'class=internal';
 
 CREATE FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) RETURNS boolean
     LANGUAGE sql STABLE
-    RETURN (EXISTS (SELECT 1 FROM (((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles gr ON ((gr.id = g.role_id))) JOIN core.role_removability x ON (((x.remover_role_id = g.role_id) AND (x.removable_role_id = can_remove_role.p_role_id)))) WHERE ((m.person_id = can_remove_role.p_person_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.status = 'approved'::text) AND (g.revoked_at IS NULL) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (gr.status = 'active'::text) AND ((g.tenant_id = can_remove_role.p_tenant_id) OR (gr.inherits_down AND (g.kind <> 'break_glass'::text) AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE ((c.ancestor_id = g.tenant_id) AND (c.descendant_id = can_remove_role.p_tenant_id)))))))));
+    RETURN (EXISTS (SELECT 1 FROM (((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles gr ON ((gr.id = g.role_id))) JOIN core.role_removability x ON (((x.remover_role_id = g.role_id) AND (x.removable_role_id = can_remove_role.p_role_id)))) WHERE ((m.person_id = can_remove_role.p_person_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.status = 'approved'::text) AND (g.revoked_at IS NULL) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (gr.status = 'active'::text) AND (NOT ((gr.scope_level <> 'self'::text) AND core.privileged_grants_suspended(can_remove_role.p_person_id))) AND ((g.tenant_id = can_remove_role.p_tenant_id) OR (gr.inherits_down AND (g.kind <> 'break_glass'::text) AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE ((c.ancestor_id = g.tenant_id) AND (c.descendant_id = can_remove_role.p_tenant_id)))))))));
 
 ALTER FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) OWNER TO app_migrator;
 
@@ -1917,6 +2159,75 @@ ALTER FUNCTION core.check_file_change() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION core.check_file_change() IS 'BEFORE INSERT OR UPDATE trigger: the file status steps (Milestone 1 task 6).';
+
+--
+-- Name: confirm_privileged_removal_suspension(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.confirm_privileged_removal_suspension(p_request_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_hq uuid := app.hq_tenant_id();
+  v_request core.privileged_removal_requests%ROWTYPE;
+  v_refusal text;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.sign_in_required: sign in first' USING ERRCODE = '42501';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 12);
+  SELECT * INTO v_request FROM core.privileged_removal_requests r
+   WHERE r.id = p_request_id
+     FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'core.removal_not_found: no removal request with this id' USING ERRCODE = '22023';
+  END IF;
+  v_refusal := core.privileged_removal_refusal(v_me, p_request_id);
+  IF v_refusal IS NOT NULL THEN
+    RAISE EXCEPTION '%: the caller may not decide this removal', v_refusal USING ERRCODE = '42501';
+  END IF;
+  IF v_request.status <> 'pending' THEN
+    RAISE EXCEPTION 'core.removal_not_pending: the request was already decided' USING ERRCODE = '55000';
+  END IF;
+  IF v_request.expires_at <= pg_catalog.now() THEN
+    RAISE EXCEPTION 'core.removal_expired: the request has expired' USING ERRCODE = '55000';
+  END IF;
+  IF NOT v_request.suspension_needs_confirmation OR v_request.suspension_confirmed_at IS NOT NULL THEN
+    RAISE EXCEPTION 'core.removal_suspension_not_pending: no suspension waits for confirmation'
+      USING ERRCODE = '55000';
+  END IF;
+  UPDATE core.privileged_removal_requests r
+     SET suspension_confirmed_by = v_me, suspension_confirmed_at = pg_catalog.now()
+   WHERE r.id = p_request_id;
+  -- Signed out again: a session started since the request ends now too
+  -- (review round 3, R2-N2).
+  UPDATE core.accounts a
+     SET tokens_revoked_before = pg_catalog.now(), row_version = a.row_version + 1,
+         updated_at = pg_catalog.now()
+   WHERE a.person_id = v_request.person_id;
+  PERFORM core.write_identity_audit(v_hq, 'account_change', 'core.account.tokens_revoked',
+                                    'core.person', v_request.person_id, v_request.person_id,
+                                    'suspension_confirmed');
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, subject_person_id, severity)
+  VALUES (v_hq, pg_catalog.now(), 1, 'account_change',
+          'core.privileged_removal.suspension_confirmed', 'success', 'suspected_takeover',
+          'person', v_me, 'core.privileged_removal_request', p_request_id, v_hq,
+          v_request.person_id, 'high');
+  RETURN v_request.person_id;
+END
+$$;
+
+ALTER FUNCTION core.confirm_privileged_removal_suspension(p_request_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION confirm_privileged_removal_suspension(p_request_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.confirm_privileged_removal_suspension(p_request_id uuid) IS 'Second-approver confirmation of the suspension of a suspected takeover of an approver (Milestone 1 task 4).';
 
 --
 -- Name: consume_offboarding_request(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -2277,6 +2588,53 @@ ALTER FUNCTION core.end_membership(p_tenant_id uuid, p_membership_id uuid, p_rea
 COMMENT ON FUNCTION core.end_membership(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) IS 'Ends a membership, closes its person link and revokes its pending invitations (TEN-04).';
 
 --
+-- Name: expire_privileged_removals(integer); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.expire_privileged_removals(p_limit integer) RETURNS TABLE(request_id_out uuid, reason_code_out text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_hq uuid := app.hq_tenant_id();
+  v_row record;
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 1000 THEN
+    RAISE EXCEPTION 'core.expiry_limit: the batch size is 1 to 1000'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 12);
+  FOR v_row IN
+    UPDATE core.privileged_removal_requests r
+       SET status = 'expired'
+     WHERE r.id IN (SELECT e.id FROM core.privileged_removal_requests e
+                     WHERE e.status = 'pending' AND e.expires_at <= pg_catalog.now()
+                     ORDER BY e.expires_at
+                     LIMIT p_limit)
+    RETURNING r.id, r.person_id, r.reason_code
+  LOOP
+    INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                              reason_code, actor_type, actor_id, target_type, target_id,
+                              target_tenant_id, subject_person_id)
+    VALUES (v_hq, pg_catalog.now(), 1, 'account_change', 'core.privileged_removal.expired',
+            'success', 'expired_unanswered', 'system', NULL, 'core.privileged_removal_request',
+            v_row.id, v_hq, v_row.person_id);
+    request_id_out := v_row.id;
+    reason_code_out := v_row.reason_code;
+    RETURN NEXT;
+  END LOOP;
+END
+$$;
+
+ALTER FUNCTION core.expire_privileged_removals(p_limit integer) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION expire_privileged_removals(p_limit integer); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.expire_privileged_removals(p_limit integer) IS 'Worker expiry sweep of removal requests past their end, audited (Milestone 1 task 4).';
+
+--
 -- Name: find_account(text, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -2451,7 +2809,7 @@ COMMENT ON COLUMN core.role_permissions.created_at IS 'class=internal';
 
 CREATE FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) RETURNS boolean
     LANGUAGE sql STABLE
-    RETURN (EXISTS (SELECT 1 FROM (((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles r ON ((r.id = g.role_id))) JOIN core.role_permissions rp ON (((rp.role_id = g.role_id) AND (rp.permission_code = has_permission.p_permission_code)))) WHERE ((m.person_id = has_permission.p_person_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.status = 'approved'::text) AND (g.revoked_at IS NULL) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (r.status = 'active'::text) AND ((g.tenant_id = has_permission.p_tenant_id) OR (r.inherits_down AND (g.kind <> 'break_glass'::text) AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE ((c.ancestor_id = g.tenant_id) AND (c.descendant_id = has_permission.p_tenant_id)))))))));
+    RETURN (EXISTS (SELECT 1 FROM (((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles r ON ((r.id = g.role_id))) JOIN core.role_permissions rp ON (((rp.role_id = g.role_id) AND (rp.permission_code = has_permission.p_permission_code)))) WHERE ((m.person_id = has_permission.p_person_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.status = 'approved'::text) AND (g.revoked_at IS NULL) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (r.status = 'active'::text) AND (NOT ((r.scope_level <> 'self'::text) AND core.privileged_grants_suspended(has_permission.p_person_id))) AND ((g.tenant_id = has_permission.p_tenant_id) OR (r.inherits_down AND (g.kind <> 'break_glass'::text) AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE ((c.ancestor_id = g.tenant_id) AND (c.descendant_id = has_permission.p_tenant_id)))))))));
 
 ALTER FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) OWNER TO app_migrator;
 
@@ -2460,6 +2818,22 @@ ALTER FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permiss
 --
 
 COMMENT ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) IS 'In-database permission check (review S1): a current grant holding the permission on the tenant or an ancestor.';
+
+--
+-- Name: holds_hq_privileged_role(uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.holds_hq_privileged_role(p_person_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    RETURN (EXISTS (SELECT 1 FROM ((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles r ON ((r.id = g.role_id))) WHERE ((m.person_id = holds_hq_privileged_role.p_person_id) AND (m.status <> 'ended'::text) AND (g.status = 'approved'::text) AND (g.revoked_at IS NULL) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (r.scope_level = 'hq'::text) AND r.is_privileged)));
+
+ALTER FUNCTION core.holds_hq_privileged_role(p_person_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION holds_hq_privileged_role(p_person_id uuid); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.holds_hq_privileged_role(p_person_id uuid) IS 'True when the person holds a current grant on an HQ privileged role (Milestone 1 task 4).';
 
 --
 -- Name: holds_unremovable_role(uuid, uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -2519,6 +2893,22 @@ ALTER FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p
 --
 
 COMMENT ON FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) IS 'Creates an invitation (core.membership.manage); stores only the token hash (IDN-12).';
+
+--
+-- Name: is_eligible_removal_approver(uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.is_eligible_removal_approver(p_person_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    RETURN ((NOT core.privileged_grants_suspended(p_person_id)) AND (EXISTS (SELECT 1 FROM ((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles r ON ((r.id = g.role_id))) WHERE ((m.person_id = is_eligible_removal_approver.p_person_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.tenant_id = app.hq_tenant_id()) AND (g.status = 'approved'::text) AND (g.revoked_at IS NULL) AND (g.kind <> 'break_glass'::text) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (r.status = 'active'::text) AND (r.code = ANY (ARRAY['privacy_officer'::text, 'security_auditor'::text]))))));
+
+ALTER FUNCTION core.is_eligible_removal_approver(p_person_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION is_eligible_removal_approver(p_person_id uuid); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.is_eligible_removal_approver(p_person_id uuid) IS 'The eligible-approver test of the two-person removal of HQ privileged holders (Milestone 1 task 4).';
 
 --
 -- Name: is_session_denylisted(text, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -3061,6 +3451,316 @@ ALTER FUNCTION core.outbox_tenant_tree_change() OWNER TO app_migrator;
 COMMENT ON FUNCTION core.outbox_tenant_tree_change() IS 'Writes the outbox event of a tenant-tree change in the same transaction (D3 rule 5, D13).';
 
 --
+-- Name: privileged_removal_alert(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.privileged_removal_alert(p_alert_id uuid) RETURNS TABLE(request_id_out uuid, recipient_person_id_out uuid, recipient_current_out boolean, recent_requests_out integer, names_approver_out boolean)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+    SELECT a.request_id, a.recipient_person_id,
+           EXISTS (SELECT 1
+                     FROM core.role_grants g
+                     JOIN core.memberships m ON m.tenant_id = g.tenant_id AND m.id = g.membership_id
+                     JOIN core.roles r ON r.id = g.role_id
+                    WHERE g.tenant_id = app.hq_tenant_id()
+                      AND r.code = 'security_auditor'
+                      AND m.person_id = a.recipient_person_id
+                      AND m.status = 'active'
+                      AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now())
+                      AND g.status = 'approved'
+                      AND g.revoked_at IS NULL
+                      AND (g.valid_to IS NULL OR g.valid_to > pg_catalog.now())),
+           (SELECT count(*)::integer FROM core.privileged_removal_requests o
+             WHERE o.person_id = q.person_id
+               AND o.created_at <= q.created_at
+               AND o.created_at > q.created_at - interval '7 days'),
+           q.suspension_needs_confirmation
+      FROM core.privileged_removal_alerts a
+      JOIN core.privileged_removal_requests q ON q.id = a.request_id
+     WHERE a.id = p_alert_id;
+END
+$$;
+
+ALTER FUNCTION core.privileged_removal_alert(p_alert_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION privileged_removal_alert(p_alert_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.privileged_removal_alert(p_alert_id uuid) IS 'Source of the removal alert email: request, recipient, whether they still audit, recent requests (Milestone 1 task 4).';
+
+--
+-- Name: privileged_removal_alert_address(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.privileged_removal_alert_address(p_alert_id uuid) RETURNS TABLE(dek_id_out uuid, email_enc_out bytea)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+    SELECT p.dek_id, p.email_enc
+      FROM core.privileged_removal_alert(p_alert_id) a
+      JOIN core.person_pii p ON p.person_id = a.recipient_person_id_out
+     WHERE a.recipient_current_out;
+END
+$$;
+
+ALTER FUNCTION core.privileged_removal_alert_address(p_alert_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION privileged_removal_alert_address(p_alert_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.privileged_removal_alert_address(p_alert_id uuid) IS 'Encrypted email of a current removal-alert recipient, for the email job (Milestone 1 task 4).';
+
+--
+-- Name: privileged_removal_grants(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_grants
+--
+
+CREATE FUNCTION core.privileged_removal_grants(p_request_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_person uuid;
+  v_reason text;
+  v_grant record;
+BEGIN
+  SELECT r.person_id, r.reason_code INTO v_person, v_reason
+    FROM core.privileged_removal_requests r
+   WHERE r.id = p_request_id AND r.status = 'approved'
+     AND r.decided_xid = pg_catalog.pg_current_xact_id();
+  IF NOT FOUND OR v_me IS NULL THEN
+    RAISE EXCEPTION 'core.removal_not_approved_here: no request approved in this transaction'
+      USING ERRCODE = '42501';
+  END IF;
+  FOR v_grant IN
+    UPDATE core.role_grants g
+       SET status = 'revoked', revoked_at = pg_catalog.now(), revoked_by = v_me,
+           revoke_reason = v_reason, row_version = g.row_version + 1,
+           updated_at = pg_catalog.now()
+      FROM core.memberships m
+     WHERE m.tenant_id = g.tenant_id AND m.id = g.membership_id
+       AND m.person_id = v_person
+       AND g.status = 'approved'
+       AND (g.valid_to IS NULL OR g.valid_to > pg_catalog.now())
+    RETURNING g.tenant_id, g.id
+  LOOP
+    PERFORM core.write_identity_audit(v_grant.tenant_id, 'authorization', 'core.role_grant.revoked',
+                                      'core.role_grant', v_grant.id, v_person, v_reason);
+  END LOOP;
+  FOR v_grant IN
+    UPDATE core.role_grants g
+       SET status = 'rejected', row_version = g.row_version + 1, updated_at = pg_catalog.now()
+     WHERE g.status = 'requested'
+       AND (g.requested_by = v_person
+            OR g.approved_by = v_person
+            OR (g.tenant_id, g.membership_id) IN (
+                 SELECT m.tenant_id, m.id FROM core.memberships m WHERE m.person_id = v_person))
+    RETURNING g.tenant_id, g.id
+  LOOP
+    PERFORM core.write_identity_audit(v_grant.tenant_id, 'authorization', 'core.role_grant.rejected',
+                                      'core.role_grant', v_grant.id, NULL, 'approver_removed');
+  END LOOP;
+END
+$$;
+
+ALTER FUNCTION core.privileged_removal_grants(p_request_id uuid) OWNER TO fn_core_grants;
+
+--
+-- Name: FUNCTION privileged_removal_grants(p_request_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_grants
+--
+
+COMMENT ON FUNCTION core.privileged_removal_grants(p_request_id uuid) IS 'Revokes and rejects the grants of the person of a removal approved in this transaction (Milestone 1 task 4).';
+
+--
+-- Name: privileged_removal_memberships(uuid, boolean); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
+--
+
+CREATE FUNCTION core.privileged_removal_memberships(p_request_id uuid, p_end boolean) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_person uuid;
+  v_reason text;
+  v_membership record;
+  v_revoked uuid;
+BEGIN
+  SELECT r.person_id, r.reason_code INTO v_person, v_reason
+    FROM core.privileged_removal_requests r
+   WHERE r.id = p_request_id AND r.status = 'approved'
+     AND r.decided_xid = pg_catalog.pg_current_xact_id();
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'core.removal_not_approved_here: no request approved in this transaction'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NOT p_end THEN
+    PERFORM 1 FROM core.memberships m
+      WHERE m.person_id = v_person AND m.status <> 'ended'
+        FOR UPDATE;
+    RETURN;
+  END IF;
+  FOR v_membership IN
+    SELECT m.tenant_id, m.id, m.origin FROM core.memberships m
+     WHERE m.person_id = v_person AND m.status <> 'ended'
+     ORDER BY m.tenant_id, m.id
+  LOOP
+    UPDATE core.memberships m
+       SET status = 'ended',
+           valid_to = CASE WHEN m.valid_to IS NULL OR m.valid_to > pg_catalog.now()
+                           THEN pg_catalog.now() ELSE m.valid_to END,
+           ended_reason = v_reason,
+           row_version = m.row_version + 1,
+           updated_at = pg_catalog.now()
+     WHERE m.tenant_id = v_membership.tenant_id AND m.id = v_membership.id;
+    -- Only invitation and new-person memberships have a staff link; a seed
+    -- membership (bootstrap runbook) has none, and the link function would
+    -- refuse it.
+    IF v_membership.origin IN ('invitation', 'new_person') THEN
+      PERFORM core.apply_person_link(v_membership.tenant_id, v_person, 'staff', v_membership.id,
+                                     NULL, NULL, NULL);
+    END IF;
+    FOR v_revoked IN
+      UPDATE core.invitations i
+         SET status = 'revoked', row_version = i.row_version + 1, updated_at = pg_catalog.now()
+       WHERE i.tenant_id = v_membership.tenant_id AND i.invited_by = v_person
+         AND i.status = 'pending'
+      RETURNING i.id
+    LOOP
+      PERFORM core.write_identity_audit(v_membership.tenant_id, 'admin', 'core.invitation.revoked',
+                                        'core.invitation', v_revoked, NULL, 'inviter_left');
+    END LOOP;
+    PERFORM core.write_identity_audit(v_membership.tenant_id, 'admin', 'core.membership.ended',
+                                      'core.membership', v_membership.id, v_person, v_reason);
+  END LOOP;
+END
+$$;
+
+ALTER FUNCTION core.privileged_removal_memberships(p_request_id uuid, p_end boolean) OWNER TO fn_core_memberships;
+
+--
+-- Name: FUNCTION privileged_removal_memberships(p_request_id uuid, p_end boolean); Type: COMMENT; Schema: core; Owner: fn_core_memberships
+--
+
+COMMENT ON FUNCTION core.privileged_removal_memberships(p_request_id uuid, p_end boolean) IS 'Locks or ends the memberships of the person of a removal approved in this transaction (Milestone 1 task 4).';
+
+--
+-- Name: privileged_removal_refusal(uuid, uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.privileged_removal_refusal(p_person_id uuid, p_request_id uuid) RETURNS text
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_request core.privileged_removal_requests%ROWTYPE;
+BEGIN
+  SELECT * INTO v_request FROM core.privileged_removal_requests r WHERE r.id = p_request_id;
+  IF NOT FOUND THEN
+    RETURN 'core.removal_not_found';
+  END IF;
+  IF p_person_id = v_request.person_id THEN
+    RETURN 'core.removal_approver_is_target';
+  END IF;
+  IF p_person_id = v_request.requested_by THEN
+    RETURN 'core.removal_approver_is_requester';
+  END IF;
+  IF NOT core.is_eligible_removal_approver(p_person_id) THEN
+    RETURN 'core.removal_approver_not_allowed';
+  END IF;
+  IF core.removal_approver_conflicted(p_person_id) THEN
+    RETURN 'core.removal_approver_conflict';
+  END IF;
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION core.privileged_removal_refusal(p_person_id uuid, p_request_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION privileged_removal_refusal(p_person_id uuid, p_request_id uuid); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.privileged_removal_refusal(p_person_id uuid, p_request_id uuid) IS 'Why a person may not decide a removal request, or NULL (owner decision 2026-12-19).';
+
+--
+-- Name: privileged_removal_requests_view(uuid, uuid, integer); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.privileged_removal_requests_view(p_request_id uuid, p_after_id uuid, p_limit integer) RETURNS TABLE(id_out uuid, person_id_out uuid, requested_by_out uuid, reason_code_out text, status_out text, created_at_out timestamp with time zone, expires_at_out timestamp with time zone, decided_by_out uuid, decided_at_out timestamp with time zone, decision_reason_out text, suspension_needs_confirmation_out boolean, suspension_confirmed_by_out uuid, suspension_confirmed_at_out timestamp with time zone)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_hq uuid := app.hq_tenant_id();
+  v_all boolean;
+BEGIN
+  v_all := v_me IS NOT NULL AND core.has_permission(v_me, v_hq, 'core.privileged_removal.approve');
+  IF v_me IS NULL
+     OR NOT (v_all
+             OR core.has_permission(v_me, v_hq, 'core.privileged_removal.read')
+             OR core.has_permission(v_me, v_hq, 'core.person.offboard')) THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not read removal requests'
+      USING ERRCODE = '42501';
+  END IF;
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 101 THEN
+    RAISE EXCEPTION 'core.page_limit: the page size is 1 to 101' USING ERRCODE = '22023';
+  END IF;
+  RETURN QUERY
+    SELECT r.id, r.person_id, r.requested_by, r.reason_code,
+           CASE WHEN r.status = 'pending' AND r.expires_at <= pg_catalog.now() THEN 'expired'
+                ELSE r.status END,
+           r.created_at, r.expires_at, r.decided_by, r.decided_at, r.decision_reason,
+           r.suspension_needs_confirmation, r.suspension_confirmed_by, r.suspension_confirmed_at
+      FROM core.privileged_removal_requests r
+     WHERE (v_all OR r.requested_by = v_me)
+       AND (p_request_id IS NULL OR r.id = p_request_id)
+       AND (p_after_id IS NULL OR r.id > p_after_id)
+     ORDER BY r.id
+     LIMIT p_limit;
+END
+$$;
+
+ALTER FUNCTION core.privileged_removal_requests_view(p_request_id uuid, p_after_id uuid, p_limit integer) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION privileged_removal_requests_view(p_request_id uuid, p_after_id uuid, p_limit integer); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.privileged_removal_requests_view(p_request_id uuid, p_after_id uuid, p_limit integer) IS 'Removal requests: all for approvers, their own for requesters (Milestone 1 task 4).';
+
+--
+-- Name: privileged_removal_unanswered(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.privileged_removal_unanswered(p_request_id uuid) RETURNS TABLE(unanswered_out boolean)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+    SELECT (r.status = 'expired' AND r.reason_code = 'suspected_takeover')
+      FROM core.privileged_removal_requests r
+     WHERE r.id = p_request_id;
+END
+$$;
+
+ALTER FUNCTION core.privileged_removal_unanswered(p_request_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION privileged_removal_unanswered(p_request_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.privileged_removal_unanswered(p_request_id uuid) IS 'Whether a removal request is an expired suspected takeover, for the worker alert job (Milestone 1 task 4).';
+
+--
 -- Name: purge_expired_idempotency_keys(integer); Type: FUNCTION; Schema: core; Owner: fn_core_idempotency
 --
 
@@ -3371,6 +4071,61 @@ ALTER FUNCTION core.register_person(p_idp_issuer text, p_idp_subject text, p_ide
 COMMENT ON FUNCTION core.register_person(p_idp_issuer text, p_idp_subject text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_hmac_key_version integer) IS 'Creates a self-registered person with a verified email and their account (IDN-3).';
 
 --
+-- Name: reject_privileged_removal(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.reject_privileged_removal(p_request_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_hq uuid := app.hq_tenant_id();
+  v_request core.privileged_removal_requests%ROWTYPE;
+  v_refusal text;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.sign_in_required: sign in first' USING ERRCODE = '42501';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 12);
+  SELECT * INTO v_request FROM core.privileged_removal_requests r
+   WHERE r.id = p_request_id
+     FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'core.removal_not_found: no removal request with this id' USING ERRCODE = '22023';
+  END IF;
+  v_refusal := core.privileged_removal_refusal(v_me, p_request_id);
+  IF v_refusal IS NOT NULL THEN
+    RAISE EXCEPTION '%: the caller may not decide this removal', v_refusal USING ERRCODE = '42501';
+  END IF;
+  IF v_request.status <> 'pending' THEN
+    RAISE EXCEPTION 'core.removal_not_pending: the request was already decided' USING ERRCODE = '55000';
+  END IF;
+  IF v_request.expires_at <= pg_catalog.now() THEN
+    RAISE EXCEPTION 'core.removal_expired: the request has expired' USING ERRCODE = '55000';
+  END IF;
+  UPDATE core.privileged_removal_requests r
+     SET status = 'rejected', decided_by = v_me, decided_at = pg_catalog.now()
+   WHERE r.id = p_request_id;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, subject_person_id)
+  VALUES (v_hq, pg_catalog.now(), 1, 'account_change', 'core.privileged_removal.rejected',
+          'success', NULL, 'person', v_me, 'core.privileged_removal_request', p_request_id, v_hq,
+          v_request.person_id);
+  RETURN v_request.person_id;
+END
+$$;
+
+ALTER FUNCTION core.reject_privileged_removal(p_request_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION reject_privileged_removal(p_request_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.reject_privileged_removal(p_request_id uuid) IS 'Refuses a removal request (Milestone 1 task 4); the token cut-off stays where it is.';
+
+--
 -- Name: reject_role_grant(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_grants
 --
 
@@ -3417,6 +4172,67 @@ ALTER FUNCTION core.reject_role_grant(p_tenant_id uuid, p_grant_id uuid) OWNER T
 --
 
 COMMENT ON FUNCTION core.reject_role_grant(p_tenant_id uuid, p_grant_id uuid) IS 'Rejects or withdraws a requested grant (D16).';
+
+--
+-- Name: role_conflicts; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.role_conflicts (
+    role_a_id uuid NOT NULL,
+    role_b_id uuid NOT NULL,
+    reason text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT role_conflicts_ordered CHECK ((role_a_id < role_b_id)),
+    CONSTRAINT role_conflicts_reason_format CHECK ((reason ~ '^[a-z][a-z0-9_]{0,63}$'::text))
+);
+
+ALTER TABLE core.role_conflicts OWNER TO app_migrator;
+
+--
+-- Name: TABLE role_conflicts; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.role_conflicts IS 'Static separation of duties (D16, kind R), checked across overlapping scopes.';
+
+--
+-- Name: COLUMN role_conflicts.role_a_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_conflicts.role_a_id IS 'class=public';
+
+--
+-- Name: COLUMN role_conflicts.role_b_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_conflicts.role_b_id IS 'class=public';
+
+--
+-- Name: COLUMN role_conflicts.reason; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_conflicts.reason IS 'class=public';
+
+--
+-- Name: COLUMN role_conflicts.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_conflicts.created_at IS 'class=internal';
+
+--
+-- Name: removal_approver_conflicted(uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.removal_approver_conflicted(p_person_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    RETURN (core.has_permission(p_person_id, app.hq_tenant_id(), 'core.person.offboard'::text) OR (EXISTS (SELECT 1 FROM (((((core.role_grants a JOIN core.memberships am ON (((am.tenant_id = a.tenant_id) AND (am.id = a.membership_id)))) JOIN core.roles ar ON ((ar.id = a.role_id))) JOIN core.role_grants o ON ((o.role_id <> a.role_id))) JOIN core.memberships om ON (((om.tenant_id = o.tenant_id) AND (om.id = o.membership_id)))) JOIN core.role_conflicts c ON (((c.role_a_id = LEAST(a.role_id, o.role_id)) AND (c.role_b_id = GREATEST(a.role_id, o.role_id))))) WHERE ((am.person_id = removal_approver_conflicted.p_person_id) AND (om.person_id = removal_approver_conflicted.p_person_id) AND (ar.code = ANY (ARRAY['privacy_officer'::text, 'security_auditor'::text])) AND (a.status = 'approved'::text) AND (a.revoked_at IS NULL) AND ((a.valid_to IS NULL) OR (a.valid_to > now())) AND (o.status = 'approved'::text) AND (o.revoked_at IS NULL) AND ((o.valid_to IS NULL) OR (o.valid_to > now())) AND (am.status <> 'ended'::text) AND (om.status <> 'ended'::text)))));
+
+ALTER FUNCTION core.removal_approver_conflicted(p_person_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION removal_approver_conflicted(p_person_id uuid); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.removal_approver_conflicted(p_person_id uuid) IS 'True when a person is in conflict as a removal approver (Milestone 1 task 4).';
 
 --
 -- Name: reparent_tenant(uuid, uuid, timestamp with time zone); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
@@ -3614,6 +4430,191 @@ ALTER FUNCTION core.request_offboarding(p_person_id uuid, p_reason_code text) OW
 --
 
 COMMENT ON FUNCTION core.request_offboarding(p_person_id uuid, p_reason_code text) IS 'Writes an offboarding request for the calling administrator after the offboarding checks (OPS-05, R2-S3).';
+
+--
+-- Name: request_privileged_removal(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.request_privileged_removal(p_person_id uuid, p_reason_code text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+  v_me uuid := app.person_id();
+  v_hq uuid := app.hq_tenant_id();
+  v_id uuid;
+  v_row record;
+  v_recent integer;
+  v_names_approver boolean;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.sign_in_required: sign in first' USING ERRCODE = '42501';
+  END IF;
+  IF p_reason_code IS NULL OR p_reason_code !~ '^[a-z][a-z0-9_]{0,63}$' THEN
+    RAISE EXCEPTION 'core.reason_invalid: a reason code is required' USING ERRCODE = '22023';
+  END IF;
+  IF NOT core.has_permission(v_me, v_hq, 'core.person.offboard') THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not ask for this removal'
+      USING ERRCODE = '42501';
+  END IF;
+  IF p_person_id IS NULL OR p_person_id = v_me THEN
+    RAISE EXCEPTION 'core.removal_self: nobody asks for their own removal' USING ERRCODE = '42501';
+  END IF;
+  -- Requests and decisions run one at a time (review N1, N2): crossed
+  -- requests and the limits below cannot race. Two-key form, key 12
+  -- (platform/db/advisory-locks.ts).
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 12);
+  -- A person whose own removal is open asks for nobody's (S1 d).
+  IF EXISTS (SELECT 1 FROM core.privileged_removal_requests r
+              WHERE r.person_id = v_me AND r.status = 'pending'
+                AND r.expires_at > pg_catalog.now()) THEN
+    RAISE EXCEPTION 'core.removal_actor_under_removal: the caller is under an open removal request'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NOT core.holds_hq_privileged_role(p_person_id) THEN
+    RAISE EXCEPTION 'core.removal_target_not_privileged: the person holds no HQ privileged role'
+      USING ERRCODE = '22023';
+  END IF;
+  -- Requests past their end are marked expired, each with its audit event (N3).
+  FOR v_row IN
+    UPDATE core.privileged_removal_requests r
+       SET status = 'expired'
+     WHERE r.status = 'pending' AND r.expires_at <= pg_catalog.now()
+       AND (r.person_id = p_person_id OR r.requested_by = v_me)
+    RETURNING r.id, r.person_id, r.reason_code
+  LOOP
+    INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                              reason_code, actor_type, actor_id, target_type, target_id,
+                              target_tenant_id, subject_person_id)
+    VALUES (v_hq, pg_catalog.now(), 1, 'account_change', 'core.privileged_removal.expired',
+            'success', 'expired_unanswered', 'person', v_me, 'core.privileged_removal_request',
+            v_row.id, v_hq, v_row.person_id);
+    -- An unanswered suspected takeover is never expired silently (review
+    -- round 3, R2-S1): the worker turns this event into the same alert the
+    -- expiry sweep raises.
+    IF v_row.reason_code = 'suspected_takeover' THEN
+      INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
+                               aggregate_type, aggregate_id, payload)
+      VALUES (v_hq, 'person', v_me, 'core.privileged_removal.expired_unanswered', 1,
+              'core.privileged_removal_request', v_row.id,
+              pg_catalog.jsonb_build_object('request_id', v_row.id));
+    END IF;
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM core.privileged_removal_requests r
+              WHERE r.person_id = p_person_id AND r.status = 'pending') THEN
+    RAISE EXCEPTION 'core.removal_already_requested: a removal of this person is already open'
+      USING ERRCODE = '55000';
+  END IF;
+  -- At most one open request per requester (S1 b).
+  IF EXISTS (SELECT 1 FROM core.privileged_removal_requests r
+              WHERE r.requested_by = v_me AND r.status = 'pending') THEN
+    RAISE EXCEPTION 'core.removal_requester_busy: the caller already has an open removal request'
+      USING ERRCODE = '55000';
+  END IF;
+  -- At most one suspected-takeover request per requester per 24 hours,
+  -- whoever it names (review round 2).
+  IF p_reason_code = 'suspected_takeover' AND EXISTS (
+       SELECT 1 FROM core.privileged_removal_requests r
+        WHERE r.requested_by = v_me AND r.reason_code = 'suspected_takeover'
+          AND r.created_at > pg_catalog.now() - interval '24 hours') THEN
+    RAISE EXCEPTION 'core.removal_takeover_limit: one suspected-takeover request per 24 hours'
+      USING ERRCODE = '55000';
+  END IF;
+  -- No new request about the same person from the same requester within
+  -- 24 hours of a refusal or an expiry (S1 c).
+  IF EXISTS (SELECT 1 FROM core.privileged_removal_requests r
+              WHERE r.requested_by = v_me AND r.person_id = p_person_id
+                AND ((r.status = 'rejected'
+                      AND r.decided_at > pg_catalog.now() - interval '24 hours')
+                     OR (r.status = 'expired'
+                         AND r.expires_at > pg_catalog.now() - interval '24 hours'))) THEN
+    RAISE EXCEPTION 'core.removal_cooling_down: wait 24 hours after a refused or expired request'
+      USING ERRCODE = '55000';
+  END IF;
+  -- A suspected takeover of an approver waits for a second approver before
+  -- it suspends anything (review round 2: no approver lockout by one person).
+  -- Only a person who could actually decide (eligible and not in conflict)
+  -- counts as an approver here (final review).
+  v_names_approver := p_reason_code = 'suspected_takeover'
+                      AND core.is_eligible_removal_approver(p_person_id)
+                      AND NOT core.removal_approver_conflicted(p_person_id);
+  INSERT INTO core.privileged_removal_requests (person_id, requested_by, reason_code, expires_at,
+                                                suspension_needs_confirmation)
+  VALUES (p_person_id, v_me, p_reason_code, pg_catalog.now() + interval '24 hours',
+          v_names_approver)
+  RETURNING id INTO v_id;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, subject_person_id)
+  VALUES (v_hq, pg_catalog.now(), 1, 'account_change', 'core.privileged_removal.requested',
+          'success', p_reason_code, 'person', v_me, 'core.privileged_removal_request', v_id, v_hq,
+          p_person_id);
+  -- A person asked about again within 7 days is flagged (S1 f); the alert
+  -- email shows the same count.
+  SELECT count(*) INTO v_recent FROM core.privileged_removal_requests r
+   WHERE r.person_id = p_person_id AND r.created_at > pg_catalog.now() - interval '7 days';
+  IF v_recent > 1 THEN
+    INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                              reason_code, actor_type, actor_id, target_type, target_id,
+                              target_tenant_id, subject_person_id, severity)
+    VALUES (v_hq, pg_catalog.now(), 1, 'account_change', 'core.privileged_removal.repeated',
+            'success', 'repeated_within_7_days', 'person', v_me,
+            'core.privileged_removal_request', v_id, v_hq, p_person_id, 'high');
+  END IF;
+  IF v_names_approver THEN
+    INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                              reason_code, actor_type, actor_id, target_type, target_id,
+                              target_tenant_id, subject_person_id, severity)
+    VALUES (v_hq, pg_catalog.now(), 1, 'account_change', 'core.privileged_removal.approver_named',
+            'success', 'suspension_needs_confirmation', 'person', v_me,
+            'core.privileged_removal_request', v_id, v_hq, p_person_id, 'high');
+  END IF;
+  -- The target is signed out at once: the API refuses every token from an
+  -- earlier sign-in, and the account trigger's `core.account.tokens_revoked`
+  -- event makes the sign-out job end their Keycloak sessions (IDN-4).
+  UPDATE core.accounts a
+     SET tokens_revoked_before = pg_catalog.now(), row_version = a.row_version + 1,
+         updated_at = pg_catalog.now()
+   WHERE a.person_id = p_person_id;
+  PERFORM core.write_identity_audit(v_hq, 'account_change', 'core.account.tokens_revoked',
+                                    'core.person', p_person_id, p_person_id,
+                                    'privileged_removal_requested');
+  -- One alert per current security auditor (never the target): the email
+  -- job runs once per alert event.
+  FOR v_row IN
+    INSERT INTO core.privileged_removal_alerts (request_id, recipient_person_id)
+    SELECT DISTINCT v_id, m.person_id
+      FROM core.role_grants g
+      JOIN core.memberships m ON m.tenant_id = g.tenant_id AND m.id = g.membership_id
+      JOIN core.roles r ON r.id = g.role_id
+     WHERE g.tenant_id = v_hq
+       AND r.code = 'security_auditor'
+       AND m.person_id <> p_person_id
+       AND m.status = 'active'
+       AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now())
+       AND g.status = 'approved'
+       AND g.revoked_at IS NULL
+       AND g.valid_from <= pg_catalog.now()
+       AND (g.valid_to IS NULL OR g.valid_to > pg_catalog.now())
+    RETURNING id
+  LOOP
+    INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
+                             aggregate_type, aggregate_id, payload)
+    VALUES (v_hq, 'person', v_me, 'core.privileged_removal.alert', 1,
+            'core.privileged_removal_alert', v_row.id,
+            pg_catalog.jsonb_build_object('alert_id', v_row.id, 'request_id', v_id));
+  END LOOP;
+  RETURN v_id;
+END
+$_$;
+
+ALTER FUNCTION core.request_privileged_removal(p_person_id uuid, p_reason_code text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION request_privileged_removal(p_person_id uuid, p_reason_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.request_privileged_removal(p_person_id uuid, p_reason_code text) IS 'Asks for the two-person removal of an HQ privileged holder; signs them out at once (Milestone 1 task 4).';
 
 --
 -- Name: request_role_grant(uuid, uuid, text, text, uuid, text, text, text, timestamp with time zone, timestamp with time zone); Type: FUNCTION; Schema: core; Owner: fn_core_grants
@@ -7874,6 +8875,49 @@ COMMENT ON COLUMN core.persons.created_at IS 'class=internal';
 COMMENT ON COLUMN core.persons.updated_at IS 'class=internal';
 
 --
+-- Name: privileged_removal_alerts; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.privileged_removal_alerts (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    request_id uuid NOT NULL,
+    recipient_person_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE core.privileged_removal_alerts OWNER TO app_migrator;
+
+--
+-- Name: TABLE privileged_removal_alerts; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.privileged_removal_alerts IS 'One alert per security auditor and removal request (Milestone 1 task 4); written only by fn_core_identity.';
+
+--
+-- Name: COLUMN privileged_removal_alerts.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privileged_removal_alerts.id IS 'class=internal';
+
+--
+-- Name: COLUMN privileged_removal_alerts.request_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privileged_removal_alerts.request_id IS 'class=internal';
+
+--
+-- Name: COLUMN privileged_removal_alerts.recipient_person_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privileged_removal_alerts.recipient_person_id IS 'class=internal';
+
+--
+-- Name: COLUMN privileged_removal_alerts.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privileged_removal_alerts.created_at IS 'class=internal';
+
+--
 -- Name: refdata_sync_runs; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -7962,51 +9006,6 @@ COMMENT ON COLUMN core.refdata_sync_runs.finished_at IS 'class=internal';
 --
 
 COMMENT ON COLUMN core.refdata_sync_runs.created_at IS 'class=internal';
-
---
--- Name: role_conflicts; Type: TABLE; Schema: core; Owner: app_migrator
---
-
-CREATE TABLE core.role_conflicts (
-    role_a_id uuid NOT NULL,
-    role_b_id uuid NOT NULL,
-    reason text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT role_conflicts_ordered CHECK ((role_a_id < role_b_id)),
-    CONSTRAINT role_conflicts_reason_format CHECK ((reason ~ '^[a-z][a-z0-9_]{0,63}$'::text))
-);
-
-ALTER TABLE core.role_conflicts OWNER TO app_migrator;
-
---
--- Name: TABLE role_conflicts; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON TABLE core.role_conflicts IS 'Static separation of duties (D16, kind R), checked across overlapping scopes.';
-
---
--- Name: COLUMN role_conflicts.role_a_id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.role_conflicts.role_a_id IS 'class=public';
-
---
--- Name: COLUMN role_conflicts.role_b_id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.role_conflicts.role_b_id IS 'class=public';
-
---
--- Name: COLUMN role_conflicts.reason; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.role_conflicts.reason IS 'class=public';
-
---
--- Name: COLUMN role_conflicts.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.role_conflicts.created_at IS 'class=internal';
 
 --
 -- Name: service_principals; Type: TABLE; Schema: core; Owner: app_migrator
@@ -11323,6 +12322,27 @@ ALTER TABLE ONLY core.persons
     ADD CONSTRAINT persons_pkey PRIMARY KEY (id);
 
 --
+-- Name: privileged_removal_alerts privileged_removal_alerts_once; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.privileged_removal_alerts
+    ADD CONSTRAINT privileged_removal_alerts_once UNIQUE (request_id, recipient_person_id);
+
+--
+-- Name: privileged_removal_alerts privileged_removal_alerts_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.privileged_removal_alerts
+    ADD CONSTRAINT privileged_removal_alerts_pkey PRIMARY KEY (id);
+
+--
+-- Name: privileged_removal_requests privileged_removal_requests_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.privileged_removal_requests
+    ADD CONSTRAINT privileged_removal_requests_pkey PRIMARY KEY (id);
+
+--
 -- Name: refdata_sync_runs refdata_sync_runs_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
 --
 
@@ -11973,6 +12993,48 @@ CREATE INDEX person_tenant_links_source_idx ON core.person_tenant_links USING bt
 --
 
 CREATE INDEX persons_identity_hmac_idx ON core.persons USING btree (identity_hmac);
+
+--
+-- Name: privileged_removal_alerts_recipient_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX privileged_removal_alerts_recipient_idx ON core.privileged_removal_alerts USING btree (recipient_person_id);
+
+--
+-- Name: privileged_removal_requests_confirmer_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX privileged_removal_requests_confirmer_idx ON core.privileged_removal_requests USING btree (suspension_confirmed_by);
+
+--
+-- Name: privileged_removal_requests_decider_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX privileged_removal_requests_decider_idx ON core.privileged_removal_requests USING btree (decided_by);
+
+--
+-- Name: privileged_removal_requests_one_pending; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX privileged_removal_requests_one_pending ON core.privileged_removal_requests USING btree (person_id) WHERE (status = 'pending'::text);
+
+--
+-- Name: privileged_removal_requests_pending_end_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX privileged_removal_requests_pending_end_idx ON core.privileged_removal_requests USING btree (expires_at) WHERE (status = 'pending'::text);
+
+--
+-- Name: privileged_removal_requests_person_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX privileged_removal_requests_person_idx ON core.privileged_removal_requests USING btree (person_id, created_at);
+
+--
+-- Name: privileged_removal_requests_requester_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX privileged_removal_requests_requester_idx ON core.privileged_removal_requests USING btree (requested_by, status);
 
 --
 -- Name: role_conflicts_b_idx; Type: INDEX; Schema: core; Owner: app_migrator
@@ -13044,6 +14106,48 @@ ALTER TABLE ONLY core.person_tenant_links
     ADD CONSTRAINT person_tenant_links_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES core.tenants(id);
 
 --
+-- Name: privileged_removal_alerts privileged_removal_alerts_recipient_person_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.privileged_removal_alerts
+    ADD CONSTRAINT privileged_removal_alerts_recipient_person_id_fkey FOREIGN KEY (recipient_person_id) REFERENCES core.persons(id);
+
+--
+-- Name: privileged_removal_alerts privileged_removal_alerts_request_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.privileged_removal_alerts
+    ADD CONSTRAINT privileged_removal_alerts_request_id_fkey FOREIGN KEY (request_id) REFERENCES core.privileged_removal_requests(id);
+
+--
+-- Name: privileged_removal_requests privileged_removal_requests_decided_by_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.privileged_removal_requests
+    ADD CONSTRAINT privileged_removal_requests_decided_by_fkey FOREIGN KEY (decided_by) REFERENCES core.persons(id);
+
+--
+-- Name: privileged_removal_requests privileged_removal_requests_person_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.privileged_removal_requests
+    ADD CONSTRAINT privileged_removal_requests_person_id_fkey FOREIGN KEY (person_id) REFERENCES core.persons(id);
+
+--
+-- Name: privileged_removal_requests privileged_removal_requests_requested_by_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.privileged_removal_requests
+    ADD CONSTRAINT privileged_removal_requests_requested_by_fkey FOREIGN KEY (requested_by) REFERENCES core.persons(id);
+
+--
+-- Name: privileged_removal_requests privileged_removal_requests_suspension_confirmed_by_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.privileged_removal_requests
+    ADD CONSTRAINT privileged_removal_requests_suspension_confirmed_by_fkey FOREIGN KEY (suspension_confirmed_by) REFERENCES core.persons(id);
+
+--
 -- Name: role_conflicts role_conflicts_role_a_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
 --
 
@@ -13524,6 +14628,12 @@ CREATE POLICY events_insert_offboarding ON audit.events FOR INSERT TO fn_core_id
 CREATE POLICY events_insert_person_links ON audit.events FOR INSERT TO fn_core_person_links WITH CHECK (((category = 'authorization'::text) AND (action = ANY (ARRAY['core.person_link.opened'::text, 'core.person_link.closed'::text]))));
 
 --
+-- Name: events events_insert_privileged_removal; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_privileged_removal ON audit.events FOR INSERT TO fn_core_identity WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (category = 'account_change'::text) AND (action = ANY (ARRAY['core.privileged_removal.requested'::text, 'core.privileged_removal.repeated'::text, 'core.privileged_removal.approver_named'::text, 'core.privileged_removal.suspension_confirmed'::text, 'core.privileged_removal.approved'::text, 'core.privileged_removal.rejected'::text, 'core.privileged_removal.expired'::text]))));
+
+--
 -- Name: events events_insert_provisioning; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
@@ -13924,6 +15034,12 @@ CREATE POLICY outbox_insert_memberships ON core.outbox FOR INSERT TO fn_core_mem
 --
 
 CREATE POLICY outbox_insert_offboarding ON core.outbox FOR INSERT TO fn_core_identity WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (aggregate_type = 'core.offboarding_request'::text) AND (event_type = 'core.offboarding.requested'::text)));
+
+--
+-- Name: outbox outbox_insert_privileged_removal; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY outbox_insert_privileged_removal ON core.outbox FOR INSERT TO fn_core_identity WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (((aggregate_type = 'core.privileged_removal_alert'::text) AND (event_type = 'core.privileged_removal.alert'::text)) OR ((aggregate_type = 'core.privileged_removal_request'::text) AND (event_type = 'core.privileged_removal.expired_unanswered'::text)))));
 
 --
 -- Name: outbox outbox_insert_role_catalog; Type: POLICY; Schema: core; Owner: app_migrator
@@ -14863,6 +15979,13 @@ GRANT ALL ON FUNCTION core.apply_person_link(p_tenant_id uuid, p_person_id uuid,
 GRANT ALL ON FUNCTION core.apply_person_link(p_tenant_id uuid, p_person_id uuid, p_reason text, p_source_ref_id uuid, p_source_event_id uuid, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone) TO app_worker;
 
 --
+-- Name: FUNCTION approve_privileged_removal(p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.approve_privileged_removal(p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.approve_privileged_removal(p_request_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION approve_role_grant(p_tenant_id uuid, p_grant_id uuid); Type: ACL; Schema: core; Owner: fn_core_grants
 --
 
@@ -15129,6 +16252,88 @@ REVOKE ALL ON FUNCTION core.authz_tenant_edges(p_tenant_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.authz_tenant_edges(p_tenant_id uuid) TO app_worker;
 
 --
+-- Name: TABLE privileged_removal_requests; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE core.privileged_removal_requests TO fn_core_identity;
+
+--
+-- Name: COLUMN privileged_removal_requests.id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE core.privileged_removal_requests TO fn_core_grants;
+GRANT SELECT(id) ON TABLE core.privileged_removal_requests TO fn_core_memberships;
+
+--
+-- Name: COLUMN privileged_removal_requests.person_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(person_id) ON TABLE core.privileged_removal_requests TO fn_core_grants;
+GRANT SELECT(person_id) ON TABLE core.privileged_removal_requests TO fn_core_memberships;
+
+--
+-- Name: COLUMN privileged_removal_requests.reason_code; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(reason_code) ON TABLE core.privileged_removal_requests TO fn_core_grants;
+GRANT SELECT(reason_code) ON TABLE core.privileged_removal_requests TO fn_core_memberships;
+
+--
+-- Name: COLUMN privileged_removal_requests.status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE core.privileged_removal_requests TO fn_core_identity;
+GRANT SELECT(status) ON TABLE core.privileged_removal_requests TO fn_core_grants;
+GRANT SELECT(status) ON TABLE core.privileged_removal_requests TO fn_core_memberships;
+
+--
+-- Name: COLUMN privileged_removal_requests.decided_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(decided_by) ON TABLE core.privileged_removal_requests TO fn_core_identity;
+
+--
+-- Name: COLUMN privileged_removal_requests.decided_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(decided_at) ON TABLE core.privileged_removal_requests TO fn_core_identity;
+
+--
+-- Name: COLUMN privileged_removal_requests.decision_reason; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(decision_reason) ON TABLE core.privileged_removal_requests TO fn_core_identity;
+
+--
+-- Name: COLUMN privileged_removal_requests.decided_xid; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(decided_xid) ON TABLE core.privileged_removal_requests TO fn_core_identity;
+GRANT SELECT(decided_xid) ON TABLE core.privileged_removal_requests TO fn_core_grants;
+GRANT SELECT(decided_xid) ON TABLE core.privileged_removal_requests TO fn_core_memberships;
+
+--
+-- Name: COLUMN privileged_removal_requests.suspension_confirmed_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(suspension_confirmed_by) ON TABLE core.privileged_removal_requests TO fn_core_identity;
+
+--
+-- Name: COLUMN privileged_removal_requests.suspension_confirmed_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(suspension_confirmed_at) ON TABLE core.privileged_removal_requests TO fn_core_identity;
+
+--
+-- Name: FUNCTION privileged_grants_suspended(p_person_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.privileged_grants_suspended(p_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.privileged_grants_suspended(p_person_id uuid) TO fn_core_memberships;
+GRANT ALL ON FUNCTION core.privileged_grants_suspended(p_person_id uuid) TO fn_core_grants;
+GRANT ALL ON FUNCTION core.privileged_grants_suspended(p_person_id uuid) TO app_api;
+
+--
 -- Name: TABLE role_grantability; Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -15184,6 +16389,13 @@ GRANT ALL ON FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p
 REVOKE ALL ON FUNCTION core.check_file_change() FROM PUBLIC;
 
 --
+-- Name: FUNCTION confirm_privileged_removal_suspension(p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.confirm_privileged_removal_suspension(p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.confirm_privileged_removal_suspension(p_request_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION consume_offboarding_request(p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -15219,6 +16431,13 @@ REVOKE ALL ON FUNCTION core.end_membership(p_tenant_id uuid, p_membership_id uui
 GRANT ALL ON FUNCTION core.end_membership(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) TO app_api;
 GRANT ALL ON FUNCTION core.end_membership(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) TO app_api_hq;
 GRANT ALL ON FUNCTION core.end_membership(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) TO fn_core_identity;
+
+--
+-- Name: FUNCTION expire_privileged_removals(p_limit integer); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.expire_privileged_removals(p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.expire_privileged_removals(p_limit integer) TO app_worker;
 
 --
 -- Name: FUNCTION find_account(p_idp_issuer text, p_idp_subject text); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -15270,6 +16489,13 @@ GRANT ALL ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_
 GRANT ALL ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) TO fn_core_identity;
 
 --
+-- Name: FUNCTION holds_hq_privileged_role(p_person_id uuid); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.holds_hq_privileged_role(p_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.holds_hq_privileged_role(p_person_id uuid) TO fn_core_identity;
+
+--
 -- Name: FUNCTION holds_unremovable_role(p_actor_id uuid, p_target_id uuid); Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -15284,6 +16510,13 @@ GRANT ALL ON FUNCTION core.holds_unremovable_role(p_actor_id uuid, p_target_id u
 REVOKE ALL ON FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) TO app_api;
 GRANT ALL ON FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) TO app_api_hq;
+
+--
+-- Name: FUNCTION is_eligible_removal_approver(p_person_id uuid); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.is_eligible_removal_approver(p_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.is_eligible_removal_approver(p_person_id uuid) TO fn_core_identity;
 
 --
 -- Name: FUNCTION is_session_denylisted(p_idp_issuer text, p_session_id text); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -15366,6 +16599,55 @@ REVOKE ALL ON FUNCTION core.outbox_role_catalog_change() FROM PUBLIC;
 REVOKE ALL ON FUNCTION core.outbox_tenant_tree_change() FROM PUBLIC;
 
 --
+-- Name: FUNCTION privileged_removal_alert(p_alert_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.privileged_removal_alert(p_alert_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.privileged_removal_alert(p_alert_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION privileged_removal_alert_address(p_alert_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.privileged_removal_alert_address(p_alert_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.privileged_removal_alert_address(p_alert_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION privileged_removal_grants(p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_grants
+--
+
+REVOKE ALL ON FUNCTION core.privileged_removal_grants(p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.privileged_removal_grants(p_request_id uuid) TO fn_core_identity;
+
+--
+-- Name: FUNCTION privileged_removal_memberships(p_request_id uuid, p_end boolean); Type: ACL; Schema: core; Owner: fn_core_memberships
+--
+
+REVOKE ALL ON FUNCTION core.privileged_removal_memberships(p_request_id uuid, p_end boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.privileged_removal_memberships(p_request_id uuid, p_end boolean) TO fn_core_identity;
+
+--
+-- Name: FUNCTION privileged_removal_refusal(p_person_id uuid, p_request_id uuid); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.privileged_removal_refusal(p_person_id uuid, p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.privileged_removal_refusal(p_person_id uuid, p_request_id uuid) TO fn_core_identity;
+
+--
+-- Name: FUNCTION privileged_removal_requests_view(p_request_id uuid, p_after_id uuid, p_limit integer); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.privileged_removal_requests_view(p_request_id uuid, p_after_id uuid, p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.privileged_removal_requests_view(p_request_id uuid, p_after_id uuid, p_limit integer) TO app_api;
+
+--
+-- Name: FUNCTION privileged_removal_unanswered(p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.privileged_removal_unanswered(p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.privileged_removal_unanswered(p_request_id uuid) TO app_worker;
+
+--
 -- Name: FUNCTION purge_expired_idempotency_keys(p_limit integer); Type: ACL; Schema: core; Owner: fn_core_idempotency
 --
 
@@ -15422,12 +16704,37 @@ REVOKE ALL ON FUNCTION core.register_person(p_idp_issuer text, p_idp_subject tex
 GRANT ALL ON FUNCTION core.register_person(p_idp_issuer text, p_idp_subject text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_hmac_key_version integer) TO app_api;
 
 --
+-- Name: FUNCTION reject_privileged_removal(p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.reject_privileged_removal(p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.reject_privileged_removal(p_request_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION reject_role_grant(p_tenant_id uuid, p_grant_id uuid); Type: ACL; Schema: core; Owner: fn_core_grants
 --
 
 REVOKE ALL ON FUNCTION core.reject_role_grant(p_tenant_id uuid, p_grant_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.reject_role_grant(p_tenant_id uuid, p_grant_id uuid) TO app_api;
 GRANT ALL ON FUNCTION core.reject_role_grant(p_tenant_id uuid, p_grant_id uuid) TO app_api_hq;
+
+--
+-- Name: TABLE role_conflicts; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.role_conflicts TO app_api;
+GRANT SELECT ON TABLE core.role_conflicts TO app_api_hq;
+GRANT SELECT ON TABLE core.role_conflicts TO app_worker;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE core.role_conflicts TO app_refdata_sync;
+GRANT SELECT ON TABLE core.role_conflicts TO fn_core_grants;
+GRANT SELECT ON TABLE core.role_conflicts TO fn_core_identity;
+
+--
+-- Name: FUNCTION removal_approver_conflicted(p_person_id uuid); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.removal_approver_conflicted(p_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.removal_approver_conflicted(p_person_id uuid) TO fn_core_identity;
 
 --
 -- Name: FUNCTION reparent_tenant(p_tenant_id uuid, p_new_parent_id uuid, p_valid_from timestamp with time zone); Type: ACL; Schema: core; Owner: fn_core_tenancy
@@ -15443,6 +16750,13 @@ GRANT ALL ON FUNCTION core.reparent_tenant(p_tenant_id uuid, p_new_parent_id uui
 REVOKE ALL ON FUNCTION core.request_offboarding(p_person_id uuid, p_reason_code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.request_offboarding(p_person_id uuid, p_reason_code text) TO app_api;
 GRANT ALL ON FUNCTION core.request_offboarding(p_person_id uuid, p_reason_code text) TO app_api_hq;
+
+--
+-- Name: FUNCTION request_privileged_removal(p_person_id uuid, p_reason_code text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.request_privileged_removal(p_person_id uuid, p_reason_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.request_privileged_removal(p_person_id uuid, p_reason_code text) TO app_api;
 
 --
 -- Name: FUNCTION request_role_grant(p_tenant_id uuid, p_membership_id uuid, p_role_code text, p_scope_object_type text, p_scope_object_id uuid, p_kind text, p_purpose text, p_reason text, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone); Type: ACL; Schema: core; Owner: fn_core_grants
@@ -16803,20 +18117,16 @@ GRANT SELECT ON TABLE core.persons TO app_api_hq;
 GRANT INSERT ON TABLE core.persons TO fn_core_memberships;
 
 --
+-- Name: TABLE privileged_removal_alerts; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE core.privileged_removal_alerts TO fn_core_identity;
+
+--
 -- Name: TABLE refdata_sync_runs; Type: ACL; Schema: core; Owner: app_migrator
 --
 
 GRANT SELECT,INSERT ON TABLE core.refdata_sync_runs TO fn_core_refdata;
-
---
--- Name: TABLE role_conflicts; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE core.role_conflicts TO app_api;
-GRANT SELECT ON TABLE core.role_conflicts TO app_api_hq;
-GRANT SELECT ON TABLE core.role_conflicts TO app_worker;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE core.role_conflicts TO app_refdata_sync;
-GRANT SELECT ON TABLE core.role_conflicts TO fn_core_grants;
 
 --
 -- Name: TABLE service_principals; Type: ACL; Schema: core; Owner: app_migrator

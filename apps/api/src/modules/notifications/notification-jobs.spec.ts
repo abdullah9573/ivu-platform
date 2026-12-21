@@ -69,11 +69,24 @@ describe('notification job set (M1-7)', () => {
     );
     expect(jobs.exhaustedAlertCodes).toEqual({
       'notifications.role-granted': 'notifications-email-failed',
+      'notifications.privileged-removal-requested': 'notifications-email-failed',
     });
     expect(jobs.scheduledTasks?.map((task) => [task.name, task.cron])).toEqual([
       ['notifications-delivery-key-purge', '0 30 2 * * *'],
     ]);
     await expect(jobs.scheduledTasks![0]!.run()).resolves.toBeUndefined();
+  });
+});
+
+describe('the privileged-removal alert trigger (Milestone 1 task 4)', () => {
+  it('queues one job per alert event, keyed by the alert id', () => {
+    const subscription = notificationSubscriptions({} as TenantJobQueue).find(
+      (candidate) => candidate.consumer === 'notifications.privileged-removal-requested',
+    );
+    const alert = { ...EVENT, eventType: 'core.privileged_removal.alert' };
+
+    expect(subscription?.eventTypes).toEqual(['core.privileged_removal.alert']);
+    expect(subscription?.sourceId(alert)).toBe(alert.aggregateId);
   });
 });
 
