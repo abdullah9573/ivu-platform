@@ -35,7 +35,7 @@
     "eslint-plugin-boundaries": "7.4.5",
     "globals": "17.15.0",
     "prettier": "3.10.3",
-    "turbo": "2.11.14",
+    "turbo": "2.11.17",
     "typescript": "6.0.3",
     "typescript-eslint": "8.76.0"
   }
