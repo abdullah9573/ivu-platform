@@ -682,7 +682,7 @@ describe('provider statement reconciliation (M1-32, FINF-05)', () => {
   });
 
   describe('the other missing-payment case and money-only settlement (domain review)', () => {
-    it('raises the alert when a recorded payment is missing from a statement with a payout', async () => {
+    it('raises the alert when a recorded payment is missing from a statement with a payout (FINF-05)', async () => {
       const book = await newBook();
       const shown = await payment(book, '100000');
       // Recorded by the webhook, absent from the provider's statement.
@@ -743,7 +743,7 @@ describe('provider statement reconciliation (M1-32, FINF-05)', () => {
       ).rejects.toMatchObject({ response: { code: 'finance.clearing_not_zero' } });
     });
 
-    it('queues a payment whose webhook came after its own statement was posted', async () => {
+    it('queues a payment whose webhook came after its own statement was posted (FINF-05)', async () => {
       const book = await newBook('2027-01-09');
       // The provider's statement for the payment day, posted before the
       // webhook arrived: the charge is not found then.
@@ -778,7 +778,7 @@ describe('provider statement reconciliation (M1-32, FINF-05)', () => {
       ]);
     });
 
-    it('compares a relisted charge with its earlier mismatch, never counting it twice', async () => {
+    it('compares a relisted charge with its earlier mismatch, never counting it twice (FINF-05)', async () => {
       const book = await newBook('2027-01-09');
       const ref = await payment(book, '100000');
       // Statement 1 lists the payment a day early: a mismatch, posted.
@@ -817,7 +817,7 @@ describe('provider statement reconciliation (M1-32, FINF-05)', () => {
       ]);
     });
 
-    it('compares a third listing with the latest one, never counting a change twice', async () => {
+    it('compares a third listing with the latest one, never counting a change twice (FINF-05)', async () => {
       const book = await newBook('2027-01-09');
       const ref = await payment(book, '100000');
       // Each statement covers one day and its run settles before the next.
@@ -886,7 +886,7 @@ describe('provider statement reconciliation (M1-32, FINF-05)', () => {
       ).toEqual(['charge_already_reconciled:0', 'line_already_reconciled:0']);
     });
 
-    it('counts a held payment once when the provider lists it twice', async () => {
+    it('counts a held payment once when the provider lists it twice (FINF-05)', async () => {
       const book = await newBook();
       const ref = await payment(book, '6000');
       // Statement 1 (the payment day) does not list it: held as missing.
@@ -925,7 +925,7 @@ describe('provider statement reconciliation (M1-32, FINF-05)', () => {
       expect(await listOn('2027-01-12')).toEqual(['charge_already_reconciled:0']);
     });
 
-    it('reconciles the statements of an account in strict sequence from its cutoff', async () => {
+    it('reconciles the statements of an account in strict sequence from its cutoff (FINF-05)', async () => {
       const book = await newBook();
       const early = await proposed(book, [
         { kind: 'fee', providerRef: 'fake_fee_o1', amountMinor: '1', bookedOn: DAY },
@@ -956,7 +956,7 @@ describe('provider statement reconciliation (M1-32, FINF-05)', () => {
       expect((await post(book, nextRun.run.id)).run.status).toBe('posted');
     });
 
-    it('lists a payment dated before the cutoff whose webhook came after the first run', async () => {
+    it('lists a payment dated before the cutoff whose webhook came after the first run (FINF-05)', async () => {
       const book = await newBook();
       const first = await proposed(book, []);
       await post(book, first.run.id);
@@ -982,7 +982,7 @@ describe('provider statement reconciliation (M1-32, FINF-05)', () => {
       ]);
     });
 
-    it('decides the opening cutoff with two people, never after the account`s first payment', async () => {
+    it('decides the opening cutoff with two people, never after the account`s first payment (FINF-05)', async () => {
       const other = await newBookWithoutCutoff();
       // No statement before a cutoff is approved.
       await expect(imported(other, statementBytes(other, []))).rejects.toMatchObject({
@@ -1040,7 +1040,7 @@ describe('provider statement reconciliation (M1-32, FINF-05)', () => {
       ).rejects.toMatchObject({ response: { code: 'finance.opening_cutoff_set' } });
     });
 
-    it('refuses a zero adjustment for an item with a money difference', async () => {
+    it('refuses a zero adjustment for an item with a money difference (FINF-05)', async () => {
       const book = await newBook();
       const { run } = await proposed(book, [
         { kind: 'charge', providerRef: 'fake_pi_zero_1', amountMinor: '900' },
@@ -1063,7 +1063,7 @@ describe('provider statement reconciliation (M1-32, FINF-05)', () => {
       }
     });
 
-    it('settles an item only with exactly its difference, shown to the approver', async () => {
+    it('settles an item only with exactly its difference, shown to the approver (FINF-05)', async () => {
       const book = await newBook();
       const { run } = await proposed(book, [
         { kind: 'charge', providerRef: 'fake_pi_exact_1', amountMinor: '1500' },

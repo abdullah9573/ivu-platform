@@ -30660,12 +30660,6 @@ CREATE INDEX payment_allocations_payment_idx ON finance.payment_allocations USIN
 CREATE INDEX payments_account_date_idx ON finance.payments USING btree (tenant_id, provider_account_id, payment_date);
 
 --
--- Name: payments_account_received_idx; Type: INDEX; Schema: finance; Owner: app_migrator
---
-
-CREATE INDEX payments_account_received_idx ON finance.payments USING btree (tenant_id, provider_account_id, received_at);
-
---
 -- Name: payments_event_idx; Type: INDEX; Schema: finance; Owner: app_migrator
 --
 
