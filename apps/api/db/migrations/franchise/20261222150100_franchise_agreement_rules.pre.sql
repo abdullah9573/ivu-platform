@@ -299,7 +299,11 @@ BEGIN
     -- review): neither the preparer nor the evidence recorder approved.
     IF EXISTS (SELECT 1 FROM franchise.agreement_approvals a
                 WHERE a.tenant_id = NEW.tenant_id AND a.agreement_version_id = NEW.id
-                  AND a.approver_person_id IN (NEW.prepared_by, NEW.evidence_recorded_by)) THEN
+                  AND (a.approver_person_id IN (NEW.prepared_by, NEW.evidence_recorded_by)
+                       OR EXISTS (SELECT 1 FROM franchise.agreement_contributors c
+                                   WHERE c.tenant_id = a.tenant_id
+                                     AND c.agreement_version_id = a.agreement_version_id
+                                     AND c.person_id = a.approver_person_id))) THEN
       RAISE EXCEPTION 'franchise.approver_is_preparer: the preparer or evidence recorder approved'
         USING ERRCODE = '42501';
     END IF;
@@ -413,9 +417,15 @@ BEGIN
       USING ERRCODE = '42501';
   END IF;
   -- Four eyes (owner rule "follow industry standards and the SRS", as for
-  -- catalog publication): whoever prepared the draft or recorded its signed
-  -- document never approves it, so two other people always approve.
-  IF NEW.approver_person_id = v_preparer OR NEW.approver_person_id = v_recorder THEN
+  -- catalog publication): whoever prepared the draft, changed its terms,
+  -- programs, services or territory rights, or recorded its signed document
+  -- never approves it, so two other people always approve (commit security
+  -- review: every contributor is a preparer).
+  IF NEW.approver_person_id = v_preparer OR NEW.approver_person_id = v_recorder
+     OR EXISTS (SELECT 1 FROM franchise.agreement_contributors c
+                 WHERE c.tenant_id = NEW.tenant_id
+                   AND c.agreement_version_id = NEW.agreement_version_id
+                   AND c.person_id = NEW.approver_person_id) THEN
     RAISE EXCEPTION 'franchise.approver_is_preparer: the preparer or evidence recorder does not approve'
       USING ERRCODE = '42501';
   END IF;
@@ -687,6 +697,61 @@ $fn$;
 COMMENT ON FUNCTION franchise.agreement_refusal(uuid, uuid, text, text, text, text) IS
   'Why a franchise may not sell or enrol a program here now under its agreement, or NULL (FMS-02, FMS-03, FMS-06, task 20).';
 
+-- Everyone who changes a version's content joins its contributors (commit
+-- security review of task 20): creating it or changing its terms or signed
+-- evidence, and adding or removing a program, service or territory right.
+-- The four-eyes checks refuse any contributor as an approver. A definer
+-- owned by fn_franchise_history, the only writer of the append-only
+-- franchise.agreement_contributors; a write without a person (the table
+-- owner) records nothing. A status-only change (signing, withdrawal) is
+-- not a content change.
+CREATE FUNCTION franchise.record_agreement_contributor() RETURNS trigger
+  LANGUAGE plpgsql
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_me uuid := app.person_id();
+  v_row record;
+  v_version uuid;
+BEGIN
+  IF TG_TABLE_SCHEMA <> 'franchise'
+     OR TG_TABLE_NAME NOT IN ('agreement_versions', 'agreement_programs', 'agreement_services',
+                              'territory_rights')
+     OR v_me IS NULL THEN
+    RETURN NULL;
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    v_row := OLD;
+  ELSE
+    v_row := NEW;
+  END IF;
+  IF TG_TABLE_NAME = 'agreement_versions' THEN
+    IF TG_OP = 'UPDATE'
+       AND NEW.franchise_type IS NOT DISTINCT FROM OLD.franchise_type
+       AND NEW.effective_from IS NOT DISTINCT FROM OLD.effective_from
+       AND NEW.expires_on IS NOT DISTINCT FROM OLD.expires_on
+       AND NEW.renewal_notice_days IS NOT DISTINCT FROM OLD.renewal_notice_days
+       AND NEW.sub_franchising_allowed IS NOT DISTINCT FROM OLD.sub_franchising_allowed
+       AND NEW.signed_file_id IS NOT DISTINCT FROM OLD.signed_file_id
+       AND NEW.signature_provider IS NOT DISTINCT FROM OLD.signature_provider
+       AND NEW.signature_reference IS NOT DISTINCT FROM OLD.signature_reference
+       AND NEW.evidence_recorded_by IS NOT DISTINCT FROM OLD.evidence_recorded_by THEN
+      RETURN NULL;
+    END IF;
+    v_version := NEW.id;
+  ELSE
+    v_version := v_row.agreement_version_id;
+  END IF;
+  INSERT INTO franchise.agreement_contributors (tenant_id, agreement_version_id, person_id)
+  VALUES (v_row.tenant_id, v_version, v_me)
+  ON CONFLICT DO NOTHING;
+  RETURN NULL;
+END
+$fn$;
+COMMENT ON FUNCTION franchise.record_agreement_contributor() IS
+  'AFTER trigger: whoever changes a version''s content joins its contributors, who never approve it (four eyes, task 20).';
+
 -- Every version and agreement status, the first included, joins the
 -- timeline with the caller as the actor (D8). A definer owned by
 -- fn_franchise_history, the only writer of franchise.status_history. A
@@ -716,6 +781,7 @@ COMMENT ON FUNCTION franchise.record_agreement_status() IS
   'AFTER trigger: an agreement or version status change joins franchise.status_history (D8).';
 
 REVOKE ALL ON FUNCTION
+  franchise.record_agreement_contributor(),
   franchise.current_agreement_version(uuid),
   franchise.agreement_writer(oid, uuid),
   franchise.lock_open_version(uuid, uuid),

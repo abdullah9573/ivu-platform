@@ -50,6 +50,7 @@ import {
   markVersionWithdrawn,
   readAgreement,
   readApprovals,
+  readContributors,
   readPrograms,
   readRights,
   readServices,
@@ -727,6 +728,7 @@ export async function approveAgreementVersion(
             hasEvidence: version.signedFileId !== null,
             preparedBy: version.preparedBy,
             evidenceRecordedBy: version.evidenceRecordedBy,
+            contributors: await readContributors(tx, tenantId, versionId),
             approvers,
             caller: caller.personId,
           });

@@ -58,7 +58,8 @@ describe('approval (milestone Q-19: two HQ approvals)', () => {
 
   const C = '019b2a01-0000-7000-8000-00000000000c';
   const D = '019b2a01-0000-7000-8000-00000000000d';
-  const STEPS = { preparedBy: C, evidenceRecordedBy: D } as const;
+  const E = '019b2a01-0000-7000-8000-00000000000e';
+  const STEPS = { preparedBy: C, evidenceRecordedBy: D, contributors: [C, D, E] } as const;
 
   it('refuses an approval without signed evidence', () => {
     expect(approvalBlocker({ ...STEPS, hasEvidence: false, approvers: [], caller: A })).toBe(
@@ -76,8 +77,8 @@ describe('approval (milestone Q-19: two HQ approvals)', () => {
     expect(approvalBlocker({ ...STEPS, hasEvidence: true, approvers: [A], caller: B })).toBeNull();
   });
 
-  it('never lets the preparer or the evidence recorder approve (four eyes)', () => {
-    for (const caller of [C, D]) {
+  it('never lets the preparer, the evidence recorder or another editor approve (four eyes)', () => {
+    for (const caller of [C, D, E]) {
       expect(approvalBlocker({ ...STEPS, hasEvidence: true, approvers: [], caller })).toBe(
         'franchise.approver_is_preparer',
       );

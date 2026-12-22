@@ -47,7 +47,8 @@ export function termsProblem(terms: AgreementTerms): string | null {
 
 /**
  * Why the caller may not approve, or null: the signed document is recorded
- * first, the preparer and the evidence recorder never approve (four eyes,
+ * first, the preparer, the evidence recorder and anyone else who changed
+ * the version's content never approve (four eyes,
  * owner rule "follow industry standards and the SRS"), and each person
  * approves once (two approvals are two people).
  */
@@ -55,11 +56,17 @@ export function approvalBlocker(input: {
   readonly hasEvidence: boolean;
   readonly preparedBy: string;
   readonly evidenceRecordedBy: string | null;
+  /** Everyone who changed the version's content (terms, parts, evidence). */
+  readonly contributors: readonly string[];
   readonly approvers: readonly string[];
   readonly caller: string;
 }): string | null {
   if (!input.hasEvidence) return 'franchise.agreement_evidence_missing';
-  if (input.caller === input.preparedBy || input.caller === input.evidenceRecordedBy) {
+  if (
+    input.caller === input.preparedBy ||
+    input.caller === input.evidenceRecordedBy ||
+    input.contributors.includes(input.caller)
+  ) {
     return 'franchise.approver_is_preparer';
   }
   if (input.approvers.includes(input.caller)) return 'franchise.agreement_already_approved';

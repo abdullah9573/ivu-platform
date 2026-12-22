@@ -484,6 +484,19 @@ export async function readApprovals(
   }));
 }
 
+/** Everyone who changed the version's content (four eyes). */
+export async function readContributors(
+  tx: ContextTransaction,
+  tenantId: string,
+  versionId: string,
+): Promise<string[]> {
+  const result = await tx.execute<{ person_id: string }>(
+    sql`SELECT c.person_id::text FROM franchise.agreement_contributors c
+         WHERE c.tenant_id = ${tenantId}::uuid AND c.agreement_version_id = ${versionId}::uuid`,
+  );
+  return result.rows.map((row) => row.person_id);
+}
+
 /** Records the caller's approval. */
 export async function insertApproval(
   tx: ContextTransaction,

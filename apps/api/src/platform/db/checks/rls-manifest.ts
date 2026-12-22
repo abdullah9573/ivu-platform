@@ -970,6 +970,21 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
     },
   },
   {
+    // Contributors of a version (four eyes): written only by the definer
+    // trigger owned by fn_franchise_history (commit security review).
+    table: 'franchise.agreement_contributors',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_HISTORY_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [FRANCHISE_HISTORY_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'agreement_version_id',
+        'person_id',
+      ]),
+    },
+  },
+  {
     table: 'franchise.centre_requests',
     kind: 'T',
     scopeColumns: ['tenant_id'],
@@ -2271,6 +2286,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'franchise.check_centre_request()': [],
   'franchise.check_territory_overlap()': [],
   'franchise.record_agreement_status()': [],
+  'franchise.record_agreement_contributor()': [],
   'franchise.agreement_refusal(uuid, uuid, text, text, text, text)': [
     'app_api',
     'app_api_hq',

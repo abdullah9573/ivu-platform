@@ -453,6 +453,64 @@ describe('franchise agreements and territory rights (M1-20)', () => {
       expect(signed.version.status).toBe('signed');
     });
 
+    it('never lets anyone who changed a program, a service or a territory right approve (four eyes)', async () => {
+      const tenantId = await approvedFranchise();
+      const { region } = await areas();
+      const [programEditor, serviceEditor, rightGranter, approverE, approverF] = [
+        await hqHolder('franchise_director'),
+        await hqHolder('franchise_director'),
+        await hqHolder('franchise_director'),
+        await hqHolder('franchise_director'),
+        await hqHolder('franchise_director'),
+      ];
+      const PATCH = 'PATCH /v1/tenants/:tenantId/franchise-agreement/versions/:versionId';
+      const version = await draft(tenantId);
+      const programs = { rowVersion: version.rowVersion, programs: [{ programId: PROGRAM }] };
+      const afterPrograms = await updateAgreementVersion(
+        api.writer,
+        await write(programEditor, tenantId, PATCH, programs),
+        version.id,
+        programs,
+      );
+      const services = {
+        rowVersion: afterPrograms.version.rowVersion,
+        services: ['recruitment' as const],
+      };
+      await updateAgreementVersion(
+        api.writer,
+        await write(serviceEditor, tenantId, PATCH, services),
+        version.id,
+        services,
+      );
+      const right = {
+        territoryId: region,
+        exclusivity: 'non_exclusive' as const,
+        onlineRecruitmentRule: 'allowed' as const,
+      };
+      await grantTerritoryRight(
+        api.writer,
+        await write(
+          rightGranter,
+          tenantId,
+          'POST /v1/tenants/:tenantId/franchise-agreement/versions/:versionId/territory-rights',
+          right,
+        ),
+        version.id,
+        right,
+      );
+      await evidence(tenantId, version.id);
+
+      for (const editor of [programEditor, serviceEditor, rightGranter]) {
+        await expect(approve(tenantId, version.id, editor)).rejects.toMatchObject({
+          status: 403,
+          response: { code: 'franchise.approver_is_preparer' },
+        });
+      }
+      await approve(tenantId, version.id, approverE);
+      const signed = await approve(tenantId, version.id, approverF);
+      expect(signed.version.status).toBe('signed');
+    });
+
     it('never signs a version that its preparer approved, whatever path wrote the approval', async () => {
       const tenantId = await approvedFranchise();
       const version = await draft(tenantId);
@@ -1180,6 +1238,7 @@ describe('franchise agreements and territory rights (M1-20)', () => {
         'franchise.agreement_approvals': { updateColumn: 'reason_code' },
         'franchise.territory_rights': { updateColumn: 'exclusivity' },
         'franchise.centre_requests': { updateColumn: 'proposed_name' },
+        'franchise.agreement_contributors': { updateColumn: 'person_id' },
       } as const;
       for (const [table, probe] of Object.entries(probes)) {
         const violations = await checkCrossTenantIsolation({

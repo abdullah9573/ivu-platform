@@ -224,6 +224,25 @@ COMMENT ON COLUMN franchise.agreement_approvals.signed_file_id IS 'class=interna
 COMMENT ON COLUMN franchise.agreement_approvals.reason_code IS 'class=internal';
 COMMENT ON COLUMN franchise.agreement_approvals.approved_at IS 'class=internal';
 
+-- Everyone who changed a version's content (commit security review of
+-- task 20): written only by the definer trigger
+-- franchise.record_agreement_contributor() (owner fn_franchise_history);
+-- append-only. No contributor approves the version (four eyes).
+CREATE TABLE franchise.agreement_contributors (
+  tenant_id uuid NOT NULL,
+  agreement_version_id uuid NOT NULL,
+  person_id uuid NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  PRIMARY KEY (tenant_id, agreement_version_id, person_id),
+  FOREIGN KEY (tenant_id, agreement_version_id) REFERENCES franchise.agreement_versions (tenant_id, id)
+);
+COMMENT ON TABLE franchise.agreement_contributors IS
+  'People who changed an agreement version''s content; none of them approves it (four eyes, task 20).';
+COMMENT ON COLUMN franchise.agreement_contributors.tenant_id IS 'class=internal';
+COMMENT ON COLUMN franchise.agreement_contributors.agreement_version_id IS 'class=internal';
+COMMENT ON COLUMN franchise.agreement_contributors.person_id IS 'class=internal';
+COMMENT ON COLUMN franchise.agreement_contributors.created_at IS 'class=internal';
+
 CREATE TABLE franchise.territory_rights (
   tenant_id uuid NOT NULL,
   id uuid NOT NULL DEFAULT app.uuidv7(),
@@ -341,6 +360,20 @@ CREATE TRIGGER append_only_row BEFORE UPDATE OR DELETE ON franchise.agreement_ap
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON franchise.agreement_approvals
   FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
+-- Contributors (four eyes): every content change of a version.
+CREATE TRIGGER record_contributor AFTER INSERT OR UPDATE ON franchise.agreement_versions
+  FOR EACH ROW EXECUTE FUNCTION franchise.record_agreement_contributor();
+CREATE TRIGGER record_contributor AFTER INSERT OR DELETE ON franchise.agreement_programs
+  FOR EACH ROW EXECUTE FUNCTION franchise.record_agreement_contributor();
+CREATE TRIGGER record_contributor AFTER INSERT OR DELETE ON franchise.agreement_services
+  FOR EACH ROW EXECUTE FUNCTION franchise.record_agreement_contributor();
+CREATE TRIGGER record_contributor AFTER INSERT OR DELETE ON franchise.territory_rights
+  FOR EACH ROW EXECUTE FUNCTION franchise.record_agreement_contributor();
+CREATE TRIGGER append_only_row BEFORE UPDATE OR DELETE ON franchise.agreement_contributors
+  FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON franchise.agreement_contributors
+  FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
 CREATE TRIGGER check_centre_request BEFORE INSERT ON franchise.centre_requests
   FOR EACH ROW EXECUTE FUNCTION franchise.check_centre_request();
 
@@ -360,6 +393,8 @@ ALTER TABLE franchise.agreement_approvals ENABLE ROW LEVEL SECURITY;
 ALTER TABLE franchise.agreement_approvals FORCE ROW LEVEL SECURITY;
 ALTER TABLE franchise.territory_rights ENABLE ROW LEVEL SECURITY;
 ALTER TABLE franchise.territory_rights FORCE ROW LEVEL SECURITY;
+ALTER TABLE franchise.agreement_contributors ENABLE ROW LEVEL SECURITY;
+ALTER TABLE franchise.agreement_contributors FORCE ROW LEVEL SECURITY;
 ALTER TABLE franchise.centre_requests ENABLE ROW LEVEL SECURITY;
 ALTER TABLE franchise.centre_requests FORCE ROW LEVEL SECURITY;
 
@@ -426,6 +461,17 @@ CREATE POLICY hq_delete ON franchise.territory_rights FOR DELETE TO app_api
 CREATE POLICY agreements_select ON franchise.territory_rights FOR SELECT
   TO fn_franchise_agreements USING (true);
 
+-- Contributors: read in scope; inserted only by the definer trigger, with
+-- the caller as the person.
+CREATE POLICY t_select ON franchise.agreement_contributors FOR SELECT TO app_api
+  USING (tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]));
+CREATE POLICY contributors_insert_history ON franchise.agreement_contributors FOR INSERT
+  TO fn_franchise_history
+  WITH CHECK (person_id = (SELECT app.person_id()));
+CREATE POLICY contributors_select_history ON franchise.agreement_contributors FOR SELECT
+  TO fn_franchise_history
+  USING (person_id = (SELECT app.person_id()));
+
 -- A franchise's own staff file requests in their tenant scope.
 CREATE POLICY t_select ON franchise.centre_requests FOR SELECT TO app_api
   USING (tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]));
@@ -466,6 +512,9 @@ GRANT INSERT (tenant_id, agreement_version_id, territory_id, exclusivity, online
   ON franchise.territory_rights TO app_api;
 GRANT INSERT (tenant_id, proposed_name, country_code, requested_by)
   ON franchise.centre_requests TO app_api;
+GRANT SELECT ON franchise.agreement_contributors TO app_api;
+GRANT SELECT, INSERT (tenant_id, agreement_version_id, person_id)
+  ON franchise.agreement_contributors TO fn_franchise_history;
 
 GRANT USAGE ON SCHEMA franchise TO fn_franchise_agreements;
 GRANT SELECT ON franchise.agreements, franchise.agreement_versions, franchise.agreement_programs,
@@ -484,4 +533,5 @@ ALTER FUNCTION franchise.check_territory_overlap() OWNER TO fn_franchise_agreeme
 ALTER FUNCTION franchise.agreement_refusal(uuid, uuid, text, text, text, text)
   OWNER TO fn_franchise_agreements;
 ALTER FUNCTION franchise.record_agreement_status() OWNER TO fn_franchise_history;
+ALTER FUNCTION franchise.record_agreement_contributor() OWNER TO fn_franchise_history;
 REVOKE CREATE ON SCHEMA franchise FROM fn_franchise_agreements, fn_franchise_history;
