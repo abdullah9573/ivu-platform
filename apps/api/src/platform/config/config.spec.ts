@@ -62,6 +62,9 @@ describe('parseConfig', () => {
       SELF_REGISTRATION_ENABLED: false,
       ACCOUNTING_EXPORT_PROVIDER: 'none',
       ESIGNATURE_PROVIDER: 'none',
+      PAYMENT_PROVIDER: 'none',
+      PAYMENT_WEBHOOK_TOLERANCE_SECONDS: 300,
+      PAYMENT_WEBHOOK_RATE_LIMIT_PER_MINUTE: 600,
       AUTH_ALGORITHMS: ['RS256'],
       AUTH_CLOCK_TOLERANCE_SECONDS: 10,
       AUTH_MAX_TOKEN_AGE_SECONDS: 300,
@@ -318,6 +321,37 @@ describe('sign-in settings (threat model IDN-2, IDN-9)', () => {
         'local-fake',
       );
     }
+  });
+
+  it('refuses to start in production with the fake payment provider (task 31, CMS-FIN-02)', () => {
+    const secret = 'example-webhook-secret-for-tests-only-0000';
+    const error = captureError(() =>
+      parseConfig({ ...productionAuth, PAYMENT_PROVIDER: 'fake', PAYMENT_WEBHOOK_SECRET: secret }),
+    );
+
+    expect(error.variables).toEqual(['PAYMENT_PROVIDER']);
+    expect(parseConfig(productionAuth).PAYMENT_PROVIDER).toBe('none');
+    for (const NODE_ENV of ['development', 'test']) {
+      expect(
+        parseConfig({ NODE_ENV, PAYMENT_PROVIDER: 'fake', PAYMENT_WEBHOOK_SECRET: secret })
+          .PAYMENT_PROVIDER,
+      ).toBe('fake');
+    }
+  });
+
+  it('needs a webhook signing secret of at least 32 characters for a payment provider', () => {
+    expect(
+      captureError(() => parseConfig({ NODE_ENV: 'test', PAYMENT_PROVIDER: 'fake' })).variables,
+    ).toEqual(['PAYMENT_WEBHOOK_SECRET']);
+    expect(
+      captureError(() =>
+        parseConfig({
+          NODE_ENV: 'test',
+          PAYMENT_PROVIDER: 'fake',
+          PAYMENT_WEBHOOK_SECRET: 'short',
+        }),
+      ).variables,
+    ).toEqual(['PAYMENT_WEBHOOK_SECRET']);
   });
 
   it('does not read the identity admin client secret (kept out of the API runtime)', () => {

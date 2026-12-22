@@ -106,6 +106,14 @@ export const ADVISORY_LOCK_KEYS = {
    * review of PR #75; Milestone 1 task 23). Transaction-level.
    */
   leadDisputePairs: 13,
+  /**
+   * finance.open_checkout_session(): a keyed lock class, one lock per
+   * invoice. The checkouts of one invoice open one at a time, so two
+   * retries with different keys cannot both start a live checkout for the
+   * same balance (CMS-FIN-02, FINF-04; Milestone 1 task 31).
+   * Transaction-level.
+   */
+  invoiceCheckouts: 19,
 } as const;
 
 /**
@@ -169,3 +177,10 @@ export const SESSION_DATES_LOCK_CLASS = 73_868_514;
  * trees sharing a hash only wait for each other, which is harmless.
  */
 export const TERRITORY_RIGHTS_LOCK_CLASS = 73_868_515;
+
+/**
+ * First key of the invoice-checkout lock class (key 19): the IVU namespace
+ * digits followed by 19. The second key is hashtext(invoice id); two
+ * invoices sharing a hash only wait for each other, which is harmless.
+ */
+export const INVOICE_CHECKOUT_LOCK_CLASS = 73_868_519;
