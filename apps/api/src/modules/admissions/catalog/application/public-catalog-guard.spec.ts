@@ -81,4 +81,83 @@ describe('public catalog guard (task 22)', () => {
     await guard.filtersAnswer(() => new Date(), rebuild);
     expect(rebuilds).toBe(2);
   });
+
+  describe('a failed filters refresh (task 22b, security review)', () => {
+    const answer = (code: string) => ({ countries: [code], subjects: [] });
+    let clock: number;
+    const now = () => new Date(clock);
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+
+    beforeEach(() => {
+      clock = new Date('2027-01-01T00:00:00Z').getTime();
+      unhandled.length = 0;
+      process.on('unhandledRejection', onUnhandled);
+    });
+    afterEach(() => {
+      process.off('unhandledRejection', onUnhandled);
+    });
+
+    async function staleGuard(): Promise<PublicCatalogGuard> {
+      const guard = new PublicCatalogGuard({ cacheMs: 60_000, maxInFlight: 1 });
+      await guard.filtersAnswer(now, () => Promise.resolve(answer('XA')));
+      clock += 61_000;
+      return guard;
+    }
+
+    it('serves the stale answer after a database error, backs off, then refreshes', async () => {
+      const guard = await staleGuard();
+      let rebuilds = 0;
+      const failing = () => {
+        rebuilds += 1;
+        return Promise.reject(new Error('database down'));
+      };
+      await expect(guard.filtersAnswer(now, failing)).resolves.toEqual(answer('XA'));
+      await settle();
+      // Within the back-off no rebuild starts; the stale answer is served.
+      clock += 5_000;
+      await expect(guard.filtersAnswer(now, failing)).resolves.toEqual(answer('XA'));
+      expect(rebuilds).toBe(1);
+      clock += 6_000;
+      await expect(guard.filtersAnswer(now, () => Promise.resolve(answer('XB')))).resolves.toEqual(
+        answer('XA'),
+      );
+      await settle();
+      await expect(guard.filtersAnswer(now, failing)).resolves.toEqual(answer('XB'));
+      expect(unhandled).toEqual([]);
+    });
+
+    it('serves the stale answer when the guard is busy, without an unhandled rejection', async () => {
+      const guard = await staleGuard();
+      let release: () => void = () => undefined;
+      const busy = guard.run(
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
+      );
+      await expect(guard.filtersAnswer(now, () => Promise.resolve(answer('XB')))).resolves.toEqual(
+        answer('XA'),
+      );
+      await settle();
+      release();
+      await busy;
+      expect(unhandled).toEqual([]);
+    });
+
+    it('never serves an answer older than the maximum stale age, and errors reach the caller', async () => {
+      const guard = await staleGuard();
+      clock += 10 * 60_000;
+      await expect(
+        guard.filtersAnswer(now, () => Promise.reject(new Error('database down'))),
+      ).rejects.toThrow('database down');
+      // In the back-off with nothing to serve: 503, no new rebuild.
+      await expect(
+        guard.filtersAnswer(now, () => Promise.resolve(answer('XB'))),
+      ).rejects.toBeInstanceOf(ServiceUnavailableException);
+      await settle();
+      expect(unhandled).toEqual([]);
+    });
+  });
 });

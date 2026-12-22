@@ -1,4 +1,4 @@
-import { ServiceUnavailableException } from '@nestjs/common';
+import { Logger, ServiceUnavailableException } from '@nestjs/common';
 import type {
   CatalogDeliveryMode,
   PublicCatalogEntry,
@@ -80,6 +80,13 @@ const PUBLISHED_COLUMNS = sql`e.id::text, e.tenant_id::text, e.program_version_i
   (extract(epoch FROM e.published_from) * 1000)::float8 AS published_from_ms,
   (extract(epoch FROM e.published_to) * 1000)::float8 AS published_to_ms`;
 
+const logger = new Logger('PublicCatalog');
+
+/** The oldest filters answer served while a refresh runs or after it failed (task 22b). */
+export const FILTERS_MAX_STALE_MS = 10 * 60_000;
+/** No new filters refresh starts this long after a failed one (task 22b). */
+export const FILTERS_RETRY_MS = 10_000;
+
 /** Built public entries are reused this long (and never longer than the HTTP cache). */
 export const PUBLIC_CATALOG_CACHE_MS = 60_000;
 /** Public catalog requests computed at once per API process. */
@@ -101,8 +108,11 @@ const CACHE_MAX_ENTRIES = 2_000;
 export class PublicCatalogGuard {
   private inFlight = 0;
   private readonly cache = new Map<string, { readonly until: number; readonly built?: Built }>();
-  private filters: { readonly until: number; readonly value: PublicCatalogFilters } | undefined;
+  private filters:
+    | { readonly until: number; readonly builtAt: number; readonly value: PublicCatalogFilters }
+    | undefined;
   private filtersRefresh: Promise<PublicCatalogFilters> | undefined;
+  private filtersRetryAt = 0;
 
   constructor(
     private readonly options: {
@@ -133,28 +143,51 @@ export class PublicCatalogGuard {
 
   /**
    * The answer of the filters route (task 22b), refreshed by one shared
-   * rebuild at a time (single flight, security review of task 22b): a
-   * fresh answer is returned at once; a stale one is returned while a
-   * rebuild runs; only the very first callers wait for it. The cache time
-   * starts when the rebuild ends, so a slow rebuild still caches.
+   * rebuild at a time (single flight, security review of task 22b):
+   * - a fresh answer is returned at once;
+   * - a stale one (younger than FILTERS_MAX_STALE_MS) is returned at once
+   *   while one rebuild runs in the background;
+   * - otherwise callers wait for the shared rebuild and get its error.
+   * The cache time starts when the rebuild ends, so a slow rebuild still
+   * caches. A failed rebuild is logged with a fixed code (never an
+   * unhandled rejection, which would end the process) and no new rebuild
+   * starts for FILTERS_RETRY_MS: until then a caller gets the stale answer,
+   * or 503 `admissions.catalog_busy` when there is none.
    */
   async filtersAnswer(
     now: () => Date,
     rebuild: () => Promise<PublicCatalogFilters>,
   ): Promise<PublicCatalogFilters> {
+    const at = now().getTime();
     const kept = this.filters;
-    if (kept !== undefined && kept.until > now().getTime()) return kept.value;
-    this.filtersRefresh ??= this.run(rebuild)
-      .then((value) => {
-        if (this.options.cacheMs > 0) {
-          this.filters = { until: now().getTime() + this.options.cacheMs, value };
-        }
-        return value;
-      })
-      .finally(() => {
-        this.filtersRefresh = undefined;
+    if (kept !== undefined && kept.until > at) return kept.value;
+    const stale =
+      kept !== undefined && at - kept.builtAt < FILTERS_MAX_STALE_MS ? kept.value : undefined;
+    if (this.filtersRefresh === undefined) {
+      if (at < this.filtersRetryAt) {
+        if (stale !== undefined) return stale;
+        throw new ServiceUnavailableException({ code: 'admissions.catalog_busy' });
+      }
+      const refresh = this.run(rebuild)
+        .then((value) => {
+          if (this.options.cacheMs > 0) {
+            const builtAt = now().getTime();
+            this.filters = { until: builtAt + this.options.cacheMs, builtAt, value };
+          }
+          return value;
+        })
+        .finally(() => {
+          this.filtersRefresh = undefined;
+        });
+      // Handled at once: a failure keeps the stale answer and starts the
+      // back-off; callers that wait still get the error through `refresh`.
+      refresh.catch(() => {
+        this.filtersRetryAt = now().getTime() + FILTERS_RETRY_MS;
+        logger.warn('admissions.catalog_filters_refresh_failed');
       });
-    return kept?.value ?? this.filtersRefresh;
+      this.filtersRefresh = refresh;
+    }
+    return stale ?? this.filtersRefresh;
   }
 
   /** Keeps a view (or "not shown") of an entry row for the cache time. */
