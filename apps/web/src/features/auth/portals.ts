@@ -7,6 +7,21 @@ import {
   type PortalId,
 } from './permissions';
 
+/**
+ * A count the side menu may show next to an item (07-franchise-and-hq pages 01 and 02,
+ * 04-teacher-portal page 01). Each key has one data source in the shell (`useMenuCounts`); an
+ * item whose source has no answer shows no number, so a count is never invented.
+ */
+export type MenuCount =
+  | 'student.assignments'
+  | 'staff.reviews'
+  | 'staff.appeals'
+  | 'staff.tickets'
+  | 'franchise.leads'
+  | 'franchise.support'
+  | 'franchise.compliance'
+  | 'hq.applications';
+
 /** One menu item. */
 export interface NavEntry {
   label: string;
@@ -19,10 +34,29 @@ export interface NavEntry {
   needs: Permission | readonly Permission[];
   /**
    * One of the four items the phone bottom bar shows for this portal (Design README, Layout:
-   * "a bottom bar of 5 items"; the fifth is More). Chosen under standing authority, decision log
-   * 2026-12-21, for owner review.
+   * "a bottom bar of 5 items"; the fifth is More), as the phone screen designs show them
+   * (08-phone-screens pages 01 and 04).
    */
   phone?: true;
+  /** The shorter word the phone bar shows, as in the phone screen designs ("Courses", "Tasks"). */
+  phoneLabel?: string;
+  /**
+   * Shown on the phone bar only, never in the side menu: the student's AI tutor is a phone tab in
+   * 08-phone-screens page 01, and on a desktop it is reached from the home page's "Ask" box
+   * (03-student-portal page 01, whose side menu has no tutor item).
+   */
+  phoneOnly?: true;
+  /** Other pages this item is the current item for, such as Requests under Help and requests. */
+  covers?: readonly string[];
+  /** The count shown next to the label, when its data source answers. */
+  count?: MenuCount;
+  /** The staff menus the item belongs to (staff portal only); see `Portal.groups`. */
+  groups?: readonly StaffMenu[];
+  /**
+   * The side menu's second section. The headquarters areas that have no screen design yet sit
+   * there, below the eight items of 07-franchise-and-hq page 02.
+   */
+  section?: 'operations';
 }
 /** A page with no menu item of its own, still behind its own permission. */
 export interface PageRule {
@@ -30,108 +64,280 @@ export interface PageRule {
   /** Needed to open the page and the pages below it: one code, or a list of which any one is enough. */
   needs: Permission | readonly Permission[];
 }
+/** The three menus of the staff portal, as the screen designs split it (04, 05 and 06). */
+export type StaffMenu = 'teacher' | 'registry' | 'office';
+
+/** A menu of a portal that has several (the staff portal), and how its top bar reads. */
+export interface MenuGroup {
+  id: StaffMenu;
+  /** The name under the university's name in the side menu. */
+  label: string;
+  /** The first word of the top bar's breadcrumb. */
+  crumb: string;
+  /** What the top bar's search box offers to find. */
+  search: string;
+}
+
 /** One signed-in area and its menu. */
 export interface Portal {
   id: PortalId;
+  /** The name under the university's name in the side menu, as the screen designs write it. */
   label: string;
   base: string;
+  /**
+   * The first word of the top bar's breadcrumb, the person's context (the student's Home, the
+   * HQ console). Left out where it comes from the session: the centre portal shows the centre's
+   * name (07-franchise-and-hq page 01).
+   */
+  crumb?: string;
+  /** What the top bar's search box offers to find (its placeholder and accessible name). */
+  search: string;
   nav: NavEntry[];
   /**
-   * Pages reached from another page rather than the menu, so the menu keeps seven items
-   * (principle 4). `canOpen` checks them like menu items, the most specific rule first; none of
-   * them is open by default.
+   * The staff portal's three menus (owner decision 2026-12-22, menus). The side menu shows one at
+   * a time, with a link to each other one the person may use.
+   */
+  groups?: readonly MenuGroup[];
+  /**
+   * Pages reached from another page rather than the menu, so the menu stays short (principle 4).
+   * `canOpen` checks them like menu items, the most specific rule first; none of them is open by
+   * default.
    */
   pages?: PageRule[];
   /**
    * Deny by default: a path that matches no menu item and no page rule opens only when it is one
    * of these, the portal's own search, help and notifications (ASVS V4.1.3). Portals without the
-   * list keep the earlier rule (portal access is enough). TODO(M1-37): deny by default everywhere.
+   * list keep the earlier rule (portal access is enough): only the student portal now, whose pages
+   * all need the same code. TODO(M1-37): deny by default in the student portal too.
    */
   openPaths?: string[];
 }
 
-// Seven menu items at most per portal (design system principle 4); four per portal carry `phone`.
+// The menus of the screen designs (Design/IVU portal UI design), in their order, with their
+// words and icons (owner decision 2026-12-22, menus). A design item whose feature has no
+// permission code in the role catalog yet is left out rather than given an invented code; the
+// decision log lists them. Each portal's side menu shows seven items at most (principle 4), except
+// the HQ console's eight of 07-franchise-and-hq page 02 (owner decision 2026-12-22).
 /** Every portal and its menu, in the order a person with several is sent to them. */
 export const PORTALS: Record<PortalId, Portal> = {
   student: {
     id: 'student',
     label: 'Student portal',
     base: '/app',
+    crumb: 'Home',
+    search: 'Search courses, lessons or help',
+    // 01-overview-and-personas page 03 and 03-student-portal page 01; the phone bar of
+    // 08-phone-screens page 01 (Home, Courses, Tutor, Tasks, More).
     nav: [
       { label: 'Home', icon: 'home', href: '/app', needs: 'sis.record.read_own', phone: true },
+      {
+        label: 'Timetable',
+        icon: 'calendar',
+        href: '/app/timetable',
+        needs: 'sis.record.read_own',
+      },
       {
         label: 'My courses',
         icon: 'book',
         href: '/app/courses',
         needs: 'sis.record.read_own',
         phone: true,
+        phoneLabel: 'Courses',
       },
       {
-        label: 'Timetable',
+        label: 'Ask your AI tutor',
+        icon: 'ai',
+        href: '/app/tutor',
+        needs: 'sis.record.read_own',
+        phone: true,
+        phoneLabel: 'Tutor',
+        phoneOnly: true,
+      },
+      {
+        label: 'Assignments',
         icon: 'task',
-        href: '/app/timetable',
+        href: '/app/assignments',
         needs: 'sis.record.read_own',
         phone: true,
+        phoneLabel: 'Tasks',
+        count: 'student.assignments',
       },
-      {
-        label: 'Grades',
-        icon: 'chart',
-        href: '/app/grades',
-        needs: 'sis.record.read_own',
-        phone: true,
-      },
+      { label: 'Grades', icon: 'chart', href: '/app/grades', needs: 'sis.record.read_own' },
       { label: 'Fees and payments', icon: 'card', href: '/app/fees', needs: 'sis.record.read_own' },
-      { label: 'Requests', icon: 'inbox', href: '/app/requests', needs: 'sis.record.read_own' },
-      { label: 'Ask your AI tutor', icon: 'ai', href: '/app/tutor', needs: 'sis.record.read_own' },
+      {
+        label: 'Help and requests',
+        icon: 'help',
+        href: '/app/help',
+        needs: 'sis.record.read_own',
+        covers: ['/app/requests'],
+      },
     ],
   },
   staff: {
     id: 'staff',
     label: 'Staff portal',
     base: '/staff',
-    nav: [
-      { label: 'Home', icon: 'home', href: '/staff', needs: PERMISSIONS.staff, phone: true },
+    search: 'Search',
+    groups: [
+      // 04-teacher-portal page 01: the top bar reads "Home".
       {
-        label: 'Grade moderation',
+        id: 'teacher',
+        label: 'Teacher portal',
+        crumb: 'Home',
+        search: 'Search students or courses',
+      },
+      // 05-registry-and-exam-board page 01: "Registry / Results release".
+      { id: 'registry', label: 'Registry and exam board', crumb: 'Registry', search: 'Search' },
+      // 06-staff-portal page 01.
+      {
+        id: 'office',
+        label: 'Staff portal',
+        crumb: 'Staff portal',
+        search: 'Search applicants by name or ID',
+      },
+    ],
+    // Left out until the role catalog has a code for them: Question bank and AI professors
+    // (teacher), Exam timetable and Academic quality (registry), People and purchasing (office).
+    // Users and roles (office) is the HQ console's People and access, laid out as 06-staff-portal
+    // page 03, so it is not repeated here.
+    nav: [
+      {
+        label: 'Home',
+        icon: 'home',
+        href: '/staff',
+        needs: [...PERMISSIONS.staff, 'assessment.grade.propose', 'curriculum.version.review'],
+        phone: true,
+        groups: ['teacher'],
+      },
+      {
+        label: 'Reviews to do',
         icon: 'check',
         href: '/staff/moderation',
         needs: 'assessment.moderation.resolve',
         phone: true,
+        phoneLabel: 'Reviews',
+        count: 'staff.reviews',
+        groups: ['teacher'],
       },
       {
-        label: 'Grade release',
-        icon: 'chart',
+        label: 'Appeals',
+        icon: 'flag',
+        href: '/staff/appeals',
+        needs: 'assessment.appeal.decide',
+        phone: true,
+        count: 'staff.appeals',
+        groups: ['teacher'],
+      },
+      {
+        // Not built yet: a short page says so. The `marker` role proposes marks.
+        label: 'My courses',
+        icon: 'book',
+        href: '/staff/courses',
+        needs: 'assessment.grade.propose',
+        phone: true,
+        phoneLabel: 'Courses',
+        groups: ['teacher'],
+      },
+      {
+        label: 'Results release',
+        icon: 'check',
         href: '/staff/release',
         needs: 'assessment.grade.release',
         phone: true,
+        groups: ['registry'],
+      },
+      {
+        // Not built yet (05-registry-and-exam-board page 02).
+        label: 'Awards',
+        icon: 'award',
+        href: '/staff/awards',
+        needs: ['credentials.award.approve', 'credentials.credential.issue'],
+        phone: true,
+        groups: ['registry'],
+      },
+      {
+        // Not built yet (05-registry-and-exam-board page 03): the academic reviewer reviews
+        // programme versions and the academic board approves them.
+        label: 'Curriculum',
+        icon: 'layers',
+        href: '/staff/curriculum',
+        needs: ['curriculum.version.review', 'curriculum.version.approve'],
+        phone: true,
+        groups: ['registry'],
+      },
+      {
+        // Not built yet (06-staff-portal page 01): HQ admissions decisions stay in the HQ
+        // console; the equivalence check of the design's first applicant has its own role.
+        label: 'Applications',
+        icon: 'task',
+        href: '/staff/applications',
+        needs: 'admissions.equivalence.decide',
+        phone: true,
+        groups: ['office'],
       },
       {
         label: 'Student records',
-        icon: 'book',
+        icon: 'people',
         href: '/staff/records',
         needs: 'sis.record.manage',
         phone: true,
+        phoneLabel: 'Records',
+        groups: ['office'],
       },
-      { label: 'Appeals', icon: 'task', href: '/staff/appeals', needs: 'assessment.appeal.decide' },
       {
         label: 'Finance',
         icon: 'card',
         href: '/staff/finance',
         needs: ['finance.refund.request', 'finance.refund.approve'],
+        phone: true,
+        groups: ['office'],
       },
       {
+        // Not built yet (06-staff-portal page 05).
+        label: 'Website',
+        icon: 'globe',
+        href: '/staff/website',
+        needs: ['cms.content.edit', 'cms.content.publish'],
+        groups: ['office'],
+      },
+      {
+        // Not in the design's menu, kept so the support team keeps its way to its queue.
         label: 'Support desk',
-        icon: 'help',
+        icon: 'inbox',
         href: '/staff/support',
         needs: 'services.ticket.manage',
+        count: 'staff.tickets',
+        groups: ['office'],
+      },
+      {
+        label: 'Help and support',
+        icon: 'help',
+        href: '/staff/help',
+        phoneLabel: 'Help',
+        needs: [
+          ...PERMISSIONS.staff,
+          'assessment.grade.propose',
+          'curriculum.version.review',
+          'curriculum.version.approve',
+          'credentials.award.approve',
+          'credentials.credential.issue',
+          'admissions.equivalence.decide',
+          'cms.content.edit',
+          'cms.content.publish',
+        ],
+        groups: ['teacher', 'registry', 'office'],
       },
     ],
+    // Deny by default (ASVS V4.1.3; security review of the shell design pass): a staff page with no
+    // menu item or page rule stays closed, except the portal's own search, help and notifications.
+    openPaths: ['/staff/search', '/staff/help', '/staff/notifications'],
   },
   franchise: {
     id: 'franchise',
     // The screen designs call it the centre portal (Design/IVU portal UI design, 07).
     label: 'Centre portal',
     base: '/franchise',
+    search: 'Search leads or students',
     // The menu of the screen designs, in their order (07, pages 01, 04, 06, 10, 11). Each item
     // keeps its own code; a page whose feature is not built shows as later-phase.
     nav: [
@@ -144,23 +350,24 @@ export const PORTALS: Record<PortalId, Portal> = {
       },
       {
         label: 'Leads and students',
-        icon: 'inbox',
+        icon: 'people',
         href: '/franchise/leads',
         needs: 'admissions.lead.manage',
         phone: true,
+        count: 'franchise.leads',
       },
       {
         // Later-phase (Phase 4, OPS-04), but the catalog role `centre_manager` holds only centre
         // codes, so this is its way into the portal.
         label: 'Centre and rooms',
-        icon: 'book',
+        icon: 'building',
         href: '/franchise/centres',
         needs: 'franchise.room.manage',
         phone: true,
       },
       {
         label: 'Staff',
-        icon: 'check',
+        icon: 'people',
         href: '/franchise/staff',
         needs: 'core.membership.manage',
         phone: true,
@@ -171,20 +378,22 @@ export const PORTALS: Record<PortalId, Portal> = {
         icon: 'help',
         href: '/franchise/support',
         needs: 'support.case.read',
+        count: 'franchise.support',
       },
       {
         // Later-phase (HEF-08). The catalog role `invigilator` holds this code (OPS-08:
         // centres facilitate exams but never change results).
         label: 'Exam sessions',
-        icon: 'task',
+        icon: 'seat',
         href: '/franchise/exams',
         needs: 'assessment.session.open',
       },
       {
         label: 'Compliance',
-        icon: 'chart',
+        icon: 'shield',
         href: '/franchise/quality',
         needs: 'franchise.audit.respond',
+        count: 'franchise.compliance',
       },
     ],
     // Pages reached from another page, each behind its own code: applications from the
@@ -199,35 +408,74 @@ export const PORTALS: Record<PortalId, Portal> = {
   },
   hq: {
     id: 'hq',
-    label: 'Headquarters',
+    // The screen designs call it the HQ console (07-franchise-and-hq page 02).
+    label: 'HQ console',
     base: '/hq',
-    // Task 43 (decision log 2026-12-21): the network items keep their pages, and the menu gains
-    // the operations areas, each a short hub page; territories, country approvals, settlements
-    // and quality move under the hubs and the overview, so the menu keeps seven items.
+    crumb: 'HQ console',
+    search: 'Search centres, agents or countries',
+    // The eight items of 07-franchise-and-hq page 02 in their order, then the HQ operations areas
+    // of task 43 (decision log 2026-12-21), which have no screen design, in a second section.
+    // AI agents is left out until the role catalog has a code for it.
     nav: [
       {
-        label: 'Overview',
-        icon: 'home',
+        label: 'Network',
+        icon: 'globe',
         href: '/hq',
         needs: PERMISSIONS.hq,
         phone: true,
       },
       {
-        label: 'Franchise applications',
-        icon: 'inbox',
+        label: 'Territories',
+        icon: 'tree',
+        href: '/hq/territories',
+        needs: 'franchise.territory.read',
+      },
+      {
+        // The franchise pipeline starts with the applications (07-franchise-and-hq page 07);
+        // the lifecycle page of page 15 is not built yet.
+        label: 'Franchises',
+        icon: 'folder',
         href: '/hq/applications',
         needs: 'franchise.application.decide',
         phone: true,
+        count: 'hq.applications',
+      },
+      {
+        label: 'Country launches',
+        icon: 'flag',
+        href: '/hq/authorizations',
+        needs: 'curriculum.authorization.manage',
+      },
+      {
+        label: 'Royalties',
+        icon: 'card',
+        href: '/hq/settlements',
+        needs: 'finance.settlement.approve',
+      },
+      {
+        // Not built yet (07-franchise-and-hq page 16): publishing public claims (OPS-10).
+        label: 'Brand and claims',
+        icon: 'megaphone',
+        href: '/hq/brand',
+        needs: 'cms.content.publish',
+      },
+      {
+        // Not built yet (07-franchise-and-hq page 09): incidents, access checks and data requests.
+        label: 'Security',
+        icon: 'shield',
+        href: '/hq/security',
+        needs: ['audit.event.read', 'core.access_review.read', 'privacy.dsr.manage'],
       },
       {
         label: 'Contracts',
         icon: 'task',
         href: '/hq/contracts',
         needs: 'franchise.contract.read',
+        section: 'operations',
       },
       {
         label: 'People and access',
-        icon: 'check',
+        icon: 'people',
         href: '/hq/people',
         needs: [
           'core.membership.manage',
@@ -237,12 +485,14 @@ export const PORTALS: Record<PortalId, Portal> = {
           'core.privileged_removal.approve',
         ],
         phone: true,
+        section: 'operations',
       },
       {
         label: 'Admissions',
         icon: 'inbox',
         href: '/hq/admissions',
         needs: ['admissions.eligibility_exception.decide', 'admissions.duplicate_person.review'],
+        section: 'operations',
       },
       {
         label: 'Programmes and intakes',
@@ -253,6 +503,7 @@ export const PORTALS: Record<PortalId, Portal> = {
           'admissions.catalog_entry.manage',
           'curriculum.authorization.manage',
         ],
+        section: 'operations',
       },
       {
         label: 'Finance',
@@ -265,13 +516,11 @@ export const PORTALS: Record<PortalId, Portal> = {
           'finance.settlement.approve',
         ],
         phone: true,
+        section: 'operations',
       },
     ],
     pages: [
-      { href: '/hq/territories', needs: 'franchise.territory.read' },
       { href: '/hq/quality', needs: 'franchise.audit.close' },
-      { href: '/hq/authorizations', needs: 'curriculum.authorization.manage' },
-      { href: '/hq/settlements', needs: 'finance.settlement.approve' },
       { href: '/hq/people/staff', needs: ['core.membership.manage', 'core.person.offboard'] },
       { href: '/hq/people/grants', needs: 'core.role_grant.manage' },
       // Task 4: reads need core.privileged_removal.read (requesters, their own) or .approve.
@@ -287,6 +536,8 @@ export const PORTALS: Record<PortalId, Portal> = {
       },
       { href: '/hq/finance/reconciliation', needs: 'finance.reconciliation.manage' },
     ],
+    // Deny by default, as in the staff and centre portals.
+    openPaths: ['/hq/search', '/hq/help', '/hq/notifications'],
   },
 };
 
@@ -333,6 +584,59 @@ export function phoneBarFor(menu: readonly NavEntry[]): { bar: NavEntry[]; more:
     more: menu.filter((n) => !chosen.includes(n)),
   };
 }
+
+/** The side menu of a permitted menu: every item but the phone-only ones. */
+export const sideMenuOf = (menu: readonly NavEntry[]): NavEntry[] =>
+  menu.filter((n) => !n.phoneOnly);
+
+/** True when a menu item is the current page: a portal home only matches itself. */
+export const isCurrentItem = (n: NavEntry, portal: Portal, path: string): boolean =>
+  n.href === portal.base
+    ? path === portal.base
+    : [n.href, ...(n.covers ?? [])].some((href) => under(path, href));
+
+/** An item of exactly one staff menu: the items that decide which menus a person may use. */
+const ownItemOf = (n: NavEntry, portal: Portal, group: StaffMenu): boolean =>
+  n.href !== portal.base && n.groups?.length === 1 && n.groups[0] === group;
+
+/** What the shell shows for one page: the menu, its name, and the person's other menus. */
+export interface ActiveMenu {
+  /** The permitted items of the menu shown, phone-only ones included. */
+  menu: NavEntry[];
+  /** The menu shown, in a portal with several; undefined in the others. */
+  group?: MenuGroup;
+  /** The person's other menus, each with the first page it opens. */
+  others: { group: MenuGroup; href: string }[];
+}
+
+/**
+ * The menu to show on a page. A portal with one menu shows it whole. The staff portal shows the
+ * one of its three menus (teacher, registry, office) that holds the current page, otherwise the
+ * person's first; a menu counts for a person only when they hold an item of its own, besides the
+ * portal home and the items all three share. It only picks among the items the permissions open.
+ */
+export function activeMenuFor(portalId: PortalId, granted: Granted, path: string): ActiveMenu {
+  const portal = PORTALS[portalId];
+  const menu = navFor(portalId, granted);
+  const groups = (portal.groups ?? []).filter((g) => menu.some((n) => ownItemOf(n, portal, g.id)));
+  if (groups.length === 0) return { menu, others: [] };
+  const holds = (g: MenuGroup) => menu.filter((n) => n.groups?.includes(g.id));
+  const group =
+    groups.find((g) =>
+      holds(g).some((n) => n.groups?.length === 1 && isCurrentItem(n, portal, path)),
+    ) ?? groups[0];
+  const others = groups
+    .filter((g) => g !== group)
+    .map((g) => ({ group: g, href: menu.find((n) => ownItemOf(n, portal, g.id))?.href ?? '' }));
+  return { menu: group ? holds(group) : menu, group, others };
+}
+
+/**
+ * The first page of the menu a person sees on the portal home, so they land on a page that is in
+ * their side menu (a registrar lands on Results release, not on the teacher home).
+ */
+export const firstPageOf = (portal: PortalId, granted: Granted): string | undefined =>
+  sideMenuOf(activeMenuFor(portal, granted, PORTALS[portal].base).menu)[0]?.href;
 
 /** The top bar's Help, Notifications and Search pages of a portal, never another portal's. */
 export const topBarLinksFor = (portal: PortalId) => {
@@ -381,7 +685,7 @@ const isApplicantPath = (path: string) =>
 export const homeFor = (me: Me): string => {
   for (const portal of Object.values(PORTALS)) {
     const membership = membershipsFor(portal.id, me)[0];
-    if (membership) return navFor(portal.id, membership.permissions)[0]?.href ?? '/';
+    if (membership) return firstPageOf(portal.id, membership.permissions) ?? '/';
   }
   return canApply(me) ? '/application-status' : '/';
 };

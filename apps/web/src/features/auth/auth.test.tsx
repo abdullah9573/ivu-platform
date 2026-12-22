@@ -5,7 +5,8 @@ import { membership, signInAs } from '@/test-utils/session';
 import { AuthProvider } from './AuthContext';
 import { LoginPage } from './LoginPage';
 import { can } from './identity';
-import { homeFor, membershipsFor, navFor, safeNext } from './portals';
+import { HQ_OPERATIONS, permissionsFor } from './permissions';
+import { canOpen, homeFor, membershipsFor, navFor, PORTALS, safeNext } from './portals';
 import { RequireAccess } from './RequireAccess';
 
 function setup(path: string) {
@@ -107,9 +108,11 @@ describe('auth and permission routes', () => {
     expect(navFor('staff', ['finance.refund.request']).map((n) => n.label)).toEqual([
       'Home',
       'Finance',
+      'Help and support',
     ]);
-    expect(safeNext(null, finance)).toBe('/staff');
-    expect(safeNext('/staff/release', finance)).toBe('/staff');
+    // The office menu's first page, which is in the person's side menu.
+    expect(safeNext(null, finance)).toBe('/staff/finance');
+    expect(safeNext('/staff/release', finance)).toBe('/staff/finance');
     expect(safeNext('/staff/finance', finance)).toBe('/staff/finance');
   });
 
@@ -149,5 +152,76 @@ describe('auth and permission routes', () => {
     expect(
       await screen.findByRole('heading', { name: 'You do not have access to this page' }),
     ).toBeInTheDocument();
+  });
+});
+
+describe('deny by default in the staff and HQ portals (ASVS V4.1.3)', () => {
+  // Every code a staff or HQ menu item, page rule or page needs, so only the missing rule refuses.
+  const everyCode = (portal: 'staff' | 'hq') => [
+    ...new Set(
+      [...PORTALS[portal].nav, ...(PORTALS[portal].pages ?? [])].flatMap((n) =>
+        typeof n.needs === 'string' ? [n.needs] : [...n.needs],
+      ),
+    ),
+  ];
+
+  it.each(['staff', 'hq'] as const)(
+    '%s: refuses a page with no menu item or page rule, even with every code',
+    (portal) => {
+      const base = PORTALS[portal].base;
+      const all = everyCode(portal);
+      expect(canOpen(`${base}/unlisted-page`, portal, all)).toBe(false);
+      expect(canOpen(`${base}/search/extra`, portal, all)).toBe(false);
+      expect(canOpen(`${base}/notificationsx`, portal, all)).toBe(false);
+    },
+  );
+
+  it.each(['staff', 'hq'] as const)(
+    '%s: keeps its own search, help and notifications open to any member',
+    (portal) => {
+      const base = PORTALS[portal].base;
+      const one = portal === 'staff' ? ['finance.refund.request'] : ['franchise.territory.read'];
+      for (const page of ['search', 'help', 'notifications']) {
+        expect(canOpen(`${base}/${page}`, portal, one)).toBe(true);
+      }
+    },
+  );
+
+  it('still opens every built staff and HQ page for a person who holds its code', () => {
+    const staff = everyCode('staff');
+    for (const page of [
+      '/staff',
+      '/staff/moderation/m1',
+      '/staff/appeals/a1',
+      '/staff/release',
+      '/staff/records/r1',
+      '/staff/finance',
+      '/staff/support',
+      '/staff/courses',
+      '/staff/awards',
+      '/staff/curriculum',
+      '/staff/applications',
+      '/staff/website',
+    ]) {
+      expect(canOpen(page, 'staff', staff), page).toBe(true);
+    }
+    const hq = [...permissionsFor('hq'), ...HQ_OPERATIONS, ...everyCode('hq')];
+    for (const page of [
+      '/hq',
+      '/hq/territories',
+      '/hq/applications/fa1',
+      '/hq/contracts/c1',
+      '/hq/authorizations',
+      '/hq/settlements',
+      '/hq/quality',
+      '/hq/brand',
+      '/hq/security',
+      '/hq/people/grants',
+      '/hq/admissions/duplicates',
+      '/hq/catalog',
+      '/hq/finance/reconciliation',
+    ]) {
+      expect(canOpen(page, 'hq', hq), page).toBe(true);
+    }
   });
 });

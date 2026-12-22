@@ -3,8 +3,17 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { TextSizeControl } from '@/design-system';
 
+/** Props of TextSizeMenu. */
+export interface TextSizeMenuProps {
+  /**
+   * `public`: the public header's compact "Aa" button. `portal`: the portal top bar's written
+   * "Text size" button of the screen designs (for example 03-student-portal page 01).
+   */
+  variant?: 'public' | 'portal';
+}
+
 /**
- * The Text size control for the public site, folded into one compact "Aa" button (owner decision
+ * The Text size control for the public site and the portal top bar, folded into one compact "Aa" button (owner decision
  * 2026-12-21: the three visible size buttons looked like developer controls). The feature stays,
  * because low-vision readers need it (Design README, readable for every age; SRS accessibility
  * goals): the button opens a small popover with the same Small / Medium / Large radio group,
@@ -15,8 +24,9 @@ import { TextSizeControl } from '@/design-system';
  * it, and so does focus moving out of it, so the open panel never covers the next focused item
  * (WCAG 2.4.11).
  */
-export function TextSizeMenu() {
+export function TextSizeMenu({ variant = 'public' }: TextSizeMenuProps = {}) {
   const [open, setOpen] = useState(false);
+  const cls = variant === 'portal' ? 'shell-textsize' : 'pub-textsize';
   const id = useId();
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -52,27 +62,33 @@ export function TextSizeMenu() {
   }
 
   return (
-    <div ref={wrapper} className="pub-textsize" onKeyDown={onKeyDown}>
+    <div ref={wrapper} className={cls} onKeyDown={onKeyDown}>
       <button
         ref={button}
         type="button"
-        className="pub-textsize-button"
+        className={`${cls}-button`}
         aria-label="Text size"
         aria-expanded={open}
         aria-controls={id}
         onClick={() => setOpen((o) => !o)}
       >
-        <span aria-hidden="true">
-          A<small>a</small>
-        </span>
-        <span className="pub-textsize-name" aria-hidden="true">
-          Text size
-        </span>
+        {variant === 'portal' ? (
+          <span aria-hidden="true">Text size</span>
+        ) : (
+          <>
+            <span aria-hidden="true">
+              A<small>a</small>
+            </span>
+            <span className="pub-textsize-name" aria-hidden="true">
+              Text size
+            </span>
+          </>
+        )}
       </button>
       <div
         id={id}
         ref={panel}
-        className="pub-textsize-panel"
+        className={`${cls}-panel`}
         data-open={open ? 'true' : 'false'}
         hidden={!open}
       >

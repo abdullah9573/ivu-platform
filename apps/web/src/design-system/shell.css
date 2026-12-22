@@ -1,11 +1,17 @@
+/* The top bar's first words read as the person's context, in ink, as the screen designs draw them. */
 .shell-crumbs ol {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-2);
   margin: 0;
   padding: 0;
   list-style: none;
-  color: var(--ink-muted);
-  font-size: 0.875rem;
+  color: var(--ink);
+  font-size: 0.9375rem;
+}
+
+.shell-crumbs [aria-current='page'] {
+  font-weight: 600;
 }
 
 .shell-crumbs li + li::before {
@@ -14,7 +20,11 @@
 }
 
 .shell-crumbs a {
-  color: var(--primary);
+  color: var(--ink-secondary);
+}
+
+.shell-crumbs li + li::before {
+  color: var(--ink-muted);
 }
 
 .shell-topbar {
@@ -54,7 +64,107 @@
 }
 
 .app-portal {
-  margin-bottom: var(--space-2);
+  margin: calc(-1 * var(--space-6)) 0 var(--space-4);
+  padding-inline: var(--space-3);
+  color: var(--ink-secondary);
+  font-size: 0.875rem;
+}
+
+/* A second part of the side menu: a small heading over its items (HQ operations, other menus). */
+.app-menu-section {
+  margin: var(--space-4) 0 var(--space-1);
+  padding: var(--space-3) 12px 0;
+  border-top: 1px solid var(--line);
+  color: var(--ink-muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+/* A link to the person's other staff menu: a quiet text row, not a menu item. */
+.app-menu-switch {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 12px;
+  color: var(--ink-secondary);
+  font-size: 0.9375rem;
+}
+
+.app-menu-switch:hover {
+  color: var(--primary);
+}
+
+.app-menu-switch:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* The top bar's Text size button and its popover of three sizes (one control, as designed). */
+.shell-textsize {
+  position: relative;
+}
+
+.shell-textsize-button {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+  padding: 0 var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--ink-secondary);
+  font: 500 0.9375rem var(--font-sans);
+  cursor: pointer;
+}
+
+.shell-textsize-button:hover,
+.shell-textsize-button[aria-expanded='true'] {
+  border-color: var(--line);
+  color: var(--primary);
+}
+
+.shell-textsize-button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.shell-textsize-panel {
+  position: absolute;
+  top: calc(100% + var(--space-2));
+  right: 0;
+  z-index: 30;
+  padding: var(--space-1) var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.shell-textsize-panel[hidden] {
+  display: none;
+}
+
+.shell-textsize-panel .ivu-seg {
+  border-bottom: 0;
+}
+
+/* The notifications bell: drawn alone as in the designs, its count in a small dot beside it. */
+.shell-bell {
+  position: relative;
+  justify-content: center;
+  min-width: var(--control-height);
+}
+
+.shell-bell-count {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 2px;
+  min-width: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--primary);
+  color: var(--on-primary);
+  font: 700 0.75rem/1.5 var(--font-sans);
+  text-align: center;
 }
 
 /* A menu row that is an action (Sign out, More) is a real button with the NavItem look. */
@@ -67,8 +177,9 @@ button.ivu-nav {
 
 .app-brand {
   margin-bottom: var(--space-6);
+  padding-inline: var(--space-3);
   font-family: var(--font-serif);
-  font-size: 1.125rem;
+  font-size: 1.375rem;
   font-weight: 600;
   line-height: 1.25;
   color: var(--primary);
