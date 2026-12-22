@@ -6,6 +6,7 @@ import { createAccountingExport, FinanceModule } from './modules/finance/index.j
 import { FranchiseModule } from './modules/franchise/index.js';
 import { HealthModule } from './modules/health/index.js';
 import { IdentityModule } from './modules/identity/index.js';
+import { NotificationsModule } from './modules/notifications/index.js';
 import { TenancyModule } from './modules/tenancy/index.js';
 import {
   AuthContextCache,
@@ -156,6 +157,8 @@ export class AppModule {
           keyStore,
           applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
         }),
+        // The person's own in-app notices and preferences (Milestone 1 task 59).
+        NotificationsModule,
       ],
       providers: [
         // Registered first, so it checks the body last, after the

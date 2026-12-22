@@ -18,10 +18,13 @@ export type NotificationRecipient =
   /** A person: the address is their email in core.person_pii, decrypted at send time. */
   | { readonly kind: 'person'; readonly personId: string }
   /**
-   * Not a person yet (an invitation): the trigger's prepareSend() gives the
-   * address at send time; it is never stored.
+   * The trigger's prepareSend() gives the address at send time; it is never
+   * stored. Either not a person yet (an invitation: no `personId`), or a
+   * person whose address only the source module may read (a removal alert's
+   * security auditor, Milestone 1 task 4): `personId` then names them, for
+   * the delivery row, the preferences and the in-app notice (task 59).
    */
-  | { readonly kind: 'subject' };
+  | { readonly kind: 'subject'; readonly personId?: string };
 
 /** The source row of a notification, as the trigger loaded it. */
 export interface NotificationSource extends TenantSourceRow {
@@ -88,4 +91,16 @@ export interface NotificationTrigger<Source extends NotificationSource = Notific
    * recipient's address itself; only such a trigger gets the key store.
    */
   readonly decryptsRecipientAddress?: true;
+  /**
+   * True when the message also goes to the person's in-app list (Milestone 1
+   * task 59, CMS-AWARD-05): the template needs an in-app version, and the
+   * recipient must be a person. Values the email gets only at send time
+   * never reach the notice.
+   */
+  readonly inApp?: true;
+}
+
+/** The person a source's message is for, or null for a recipient who is not a person yet. */
+export function recipientPersonId(source: NotificationSource): string | null {
+  return source.recipient.personId ?? null;
 }

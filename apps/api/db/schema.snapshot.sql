@@ -10047,6 +10047,47 @@ ALTER FUNCTION notifications.check_delivery_change() OWNER TO app_migrator;
 COMMENT ON FUNCTION notifications.check_delivery_change() IS 'BEFORE INSERT OR UPDATE trigger: the delivery status steps (data model 2.15).';
 
 --
+-- Name: check_in_app_notice_change(); Type: FUNCTION; Schema: notifications; Owner: app_migrator
+--
+
+CREATE FUNCTION notifications.check_in_app_notice_change() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.read_at IS NOT NULL THEN
+      RAISE EXCEPTION 'notifications.notice_start: a notice starts unread'
+        USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF NEW.person_id IS DISTINCT FROM OLD.person_id
+     OR NEW.template_version_id IS DISTINCT FROM OLD.template_version_id
+     OR NEW.subject_type IS DISTINCT FROM OLD.subject_type
+     OR NEW.subject_id IS DISTINCT FROM OLD.subject_id
+     OR NEW.variables IS DISTINCT FROM OLD.variables
+     OR NEW.email_delivery_id IS DISTINCT FROM OLD.email_delivery_id
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'notifications.notice_fixed: what a notice says and to whom never changes'
+      USING ERRCODE = '23514';
+  END IF;
+  IF OLD.read_at IS NOT NULL AND NEW.read_at IS DISTINCT FROM OLD.read_at THEN
+    RAISE EXCEPTION 'notifications.notice_read_once: a read time is set once'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION notifications.check_in_app_notice_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_in_app_notice_change(); Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION notifications.check_in_app_notice_change() IS 'BEFORE INSERT OR UPDATE trigger: a notice starts unread and only its read time is set, once (data model 2.15).';
+
+--
 -- Name: maintain_partitions(); Type: FUNCTION; Schema: notifications; Owner: app_migrator
 --
 
@@ -10055,6 +10096,7 @@ CREATE FUNCTION notifications.maintain_partitions() RETURNS void
     AS $$
 BEGIN
   PERFORM partman.run_maintenance(p_parent_table := 'notifications.deliveries');
+  PERFORM partman.run_maintenance(p_parent_table := 'notifications.in_app_notices');
 END
 $$;
 
@@ -10094,6 +10136,41 @@ ALTER FUNCTION notifications.purge_expired_delivery_keys(p_limit integer) OWNER 
 --
 
 COMMENT ON FUNCTION notifications.purge_expired_delivery_keys(p_limit integer) IS 'Retention purge of notifications.delivery_keys: deletes up to p_limit keys older than 30 days.';
+
+--
+-- Name: purge_expired_idempotency_keys(integer); Type: FUNCTION; Schema: notifications; Owner: fn_notifications_retention
+--
+
+CREATE FUNCTION notifications.purge_expired_idempotency_keys(p_limit integer) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  purged integer;
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 10000 THEN
+    RAISE EXCEPTION 'idempotency.purge_limit: the batch size is 1 to 10000'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  DELETE FROM notifications.idempotency_keys k
+   WHERE (k.tenant_id, k.principal_id, k.key) IN (
+           SELECT e.tenant_id, e.principal_id, e.key
+             FROM notifications.idempotency_keys e
+            WHERE e.expires_at < pg_catalog.now()
+            ORDER BY e.expires_at
+            LIMIT p_limit);
+  GET DIAGNOSTICS purged = ROW_COUNT;
+  RETURN purged;
+END
+$$;
+
+ALTER FUNCTION notifications.purge_expired_idempotency_keys(p_limit integer) OWNER TO fn_notifications_retention;
+
+--
+-- Name: FUNCTION purge_expired_idempotency_keys(p_limit integer); Type: COMMENT; Schema: notifications; Owner: fn_notifications_retention
+--
+
+COMMENT ON FUNCTION notifications.purge_expired_idempotency_keys(p_limit integer) IS 'Retention purge of notifications.idempotency_keys (OBX-6): deletes up to p_limit expired rows.';
 
 --
 -- Name: refdata_new_parents; Type: TABLE; Schema: privacy; Owner: app_migrator
@@ -16333,6 +16410,274 @@ COMMENT ON COLUMN notifications.delivery_keys.delivery_id IS 'class=internal';
 COMMENT ON COLUMN notifications.delivery_keys.created_at IS 'class=internal';
 
 --
+-- Name: idempotency_keys; Type: TABLE; Schema: notifications; Owner: app_migrator
+--
+
+CREATE TABLE notifications.idempotency_keys (
+    tenant_id uuid NOT NULL,
+    principal_id uuid NOT NULL,
+    key text NOT NULL,
+    route text NOT NULL,
+    request_hash bytea NOT NULL,
+    status_code smallint NOT NULL,
+    resource_type text,
+    resource_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '24:00:00'::interval) NOT NULL,
+    CONSTRAINT idempotency_keys_hash_size CHECK ((length(request_hash) = 32)),
+    CONSTRAINT idempotency_keys_key_format CHECK ((key ~ '^[A-Za-z0-9_.:-]{8,128}$'::text)),
+    CONSTRAINT idempotency_keys_resource_pair CHECK (((resource_type IS NULL) = (resource_id IS NULL))),
+    CONSTRAINT idempotency_keys_resource_type_format CHECK ((resource_type ~ '^[a-z][a-z0-9_.]{0,63}$'::text)),
+    CONSTRAINT idempotency_keys_retention CHECK (((expires_at > created_at) AND (expires_at <= (created_at + '7 days'::interval)))),
+    CONSTRAINT idempotency_keys_route_format CHECK ((route ~ '^(POST|PUT|PATCH|DELETE) /[A-Za-z0-9_/:{}.-]{0,199}$'::text)),
+    CONSTRAINT idempotency_keys_status_success CHECK (((status_code >= 200) AND (status_code <= 299)))
+);
+
+ALTER TABLE ONLY notifications.idempotency_keys FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE notifications.idempotency_keys OWNER TO app_migrator;
+
+--
+-- Name: TABLE idempotency_keys; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON TABLE notifications.idempotency_keys IS 'Idempotency keys of the person''s notification routes, scoped by (tenant, principal, key); no response body (D13, SRS §19).';
+
+--
+-- Name: COLUMN idempotency_keys.tenant_id; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.idempotency_keys.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.principal_id; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.idempotency_keys.principal_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.key; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.idempotency_keys.key IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.route; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.idempotency_keys.route IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.request_hash; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.idempotency_keys.request_hash IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.status_code; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.idempotency_keys.status_code IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.resource_type; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.idempotency_keys.resource_type IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.resource_id; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.idempotency_keys.resource_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.created_at; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.idempotency_keys.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.expires_at; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.idempotency_keys.expires_at IS 'class=internal';
+
+--
+-- Name: in_app_notices; Type: TABLE; Schema: notifications; Owner: app_migrator
+--
+
+CREATE TABLE notifications.in_app_notices (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    person_id uuid NOT NULL,
+    template_version_id uuid NOT NULL,
+    subject_type text NOT NULL,
+    subject_id uuid NOT NULL,
+    variables jsonb NOT NULL,
+    email_delivery_id uuid,
+    read_at timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT in_app_notices_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT in_app_notices_subject_type_format CHECK ((subject_type ~ '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){1,3}$'::text)),
+    CONSTRAINT in_app_notices_variables_object CHECK ((jsonb_typeof(variables) = 'object'::text)),
+    CONSTRAINT in_app_notices_variables_size CHECK ((pg_column_size(variables) <= 2048))
+)
+PARTITION BY RANGE (id);
+
+ALTER TABLE ONLY notifications.in_app_notices FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE notifications.in_app_notices OWNER TO app_migrator;
+
+--
+-- Name: TABLE in_app_notices; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON TABLE notifications.in_app_notices IS 'One in-app notice to one person (data model 2.15). Template version and typed values only; rendered on read.';
+
+--
+-- Name: COLUMN in_app_notices.tenant_id; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.in_app_notices.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN in_app_notices.id; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.in_app_notices.id IS 'class=internal';
+
+--
+-- Name: COLUMN in_app_notices.person_id; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.in_app_notices.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN in_app_notices.template_version_id; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.in_app_notices.template_version_id IS 'class=internal';
+
+--
+-- Name: COLUMN in_app_notices.subject_type; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.in_app_notices.subject_type IS 'class=internal';
+
+--
+-- Name: COLUMN in_app_notices.subject_id; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.in_app_notices.subject_id IS 'class=internal';
+
+--
+-- Name: COLUMN in_app_notices.variables; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.in_app_notices.variables IS 'class=internal';
+
+--
+-- Name: COLUMN in_app_notices.email_delivery_id; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.in_app_notices.email_delivery_id IS 'class=internal';
+
+--
+-- Name: COLUMN in_app_notices.read_at; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.in_app_notices.read_at IS 'class=internal';
+
+--
+-- Name: COLUMN in_app_notices.row_version; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.in_app_notices.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN in_app_notices.created_at; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.in_app_notices.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN in_app_notices.updated_at; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.in_app_notices.updated_at IS 'class=internal';
+
+--
+-- Name: in_app_template_versions; Type: TABLE; Schema: notifications; Owner: app_migrator
+--
+
+CREATE TABLE notifications.in_app_template_versions (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    template_id uuid NOT NULL,
+    version_no integer NOT NULL,
+    locale text NOT NULL,
+    body_sha256 bytea NOT NULL,
+    status text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT in_app_template_versions_hash_size CHECK ((length(body_sha256) = 32)),
+    CONSTRAINT in_app_template_versions_locale_format CHECK ((locale ~ '^[a-z]{2}(-[A-Z]{2})?$'::text)),
+    CONSTRAINT in_app_template_versions_status_known CHECK ((status = ANY (ARRAY['active'::text, 'retired'::text]))),
+    CONSTRAINT in_app_template_versions_version_positive CHECK ((version_no >= 1))
+);
+
+ALTER TABLE notifications.in_app_template_versions OWNER TO app_migrator;
+
+--
+-- Name: TABLE in_app_template_versions; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON TABLE notifications.in_app_template_versions IS 'In-app text versions of a message type (data model 2.15). The content is in reviewed code; body_sha256 pins it.';
+
+--
+-- Name: COLUMN in_app_template_versions.id; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.in_app_template_versions.id IS 'class=internal';
+
+--
+-- Name: COLUMN in_app_template_versions.template_id; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.in_app_template_versions.template_id IS 'class=internal';
+
+--
+-- Name: COLUMN in_app_template_versions.version_no; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.in_app_template_versions.version_no IS 'class=internal';
+
+--
+-- Name: COLUMN in_app_template_versions.locale; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.in_app_template_versions.locale IS 'class=internal';
+
+--
+-- Name: COLUMN in_app_template_versions.body_sha256; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.in_app_template_versions.body_sha256 IS 'class=internal';
+
+--
+-- Name: COLUMN in_app_template_versions.status; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.in_app_template_versions.status IS 'class=internal';
+
+--
+-- Name: COLUMN in_app_template_versions.created_at; Type: COMMENT; Schema: notifications; Owner: app_migrator
+--
+
+COMMENT ON COLUMN notifications.in_app_template_versions.created_at IS 'class=internal';
+
+--
 -- Name: preferences; Type: TABLE; Schema: notifications; Owner: app_migrator
 --
 
@@ -17890,6 +18235,34 @@ ALTER TABLE ONLY notifications.delivery_keys
     ADD CONSTRAINT delivery_keys_pkey PRIMARY KEY (tenant_id, idempotency_key);
 
 --
+-- Name: idempotency_keys idempotency_keys_pkey; Type: CONSTRAINT; Schema: notifications; Owner: app_migrator
+--
+
+ALTER TABLE ONLY notifications.idempotency_keys
+    ADD CONSTRAINT idempotency_keys_pkey PRIMARY KEY (tenant_id, principal_id, key);
+
+--
+-- Name: in_app_notices in_app_notices_pkey; Type: CONSTRAINT; Schema: notifications; Owner: app_migrator
+--
+
+ALTER TABLE ONLY notifications.in_app_notices
+    ADD CONSTRAINT in_app_notices_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: in_app_template_versions in_app_template_versions_pkey; Type: CONSTRAINT; Schema: notifications; Owner: app_migrator
+--
+
+ALTER TABLE ONLY notifications.in_app_template_versions
+    ADD CONSTRAINT in_app_template_versions_pkey PRIMARY KEY (id);
+
+--
+-- Name: in_app_template_versions in_app_template_versions_unique; Type: CONSTRAINT; Schema: notifications; Owner: app_migrator
+--
+
+ALTER TABLE ONLY notifications.in_app_template_versions
+    ADD CONSTRAINT in_app_template_versions_unique UNIQUE (template_id, locale, version_no);
+
+--
 -- Name: preferences preferences_pkey; Type: CONSTRAINT; Schema: notifications; Owner: app_migrator
 --
 
@@ -18366,6 +18739,30 @@ CREATE INDEX territories_parent_idx ON franchise.territories USING btree (parent
 --
 
 CREATE INDEX territory_closure_descendant_idx ON franchise.territory_closure USING btree (descendant_id);
+
+--
+-- Name: idempotency_keys_expiry_idx; Type: INDEX; Schema: notifications; Owner: app_migrator
+--
+
+CREATE INDEX idempotency_keys_expiry_idx ON notifications.idempotency_keys USING btree (tenant_id, expires_at);
+
+--
+-- Name: in_app_notices_person_idx; Type: INDEX; Schema: notifications; Owner: app_migrator
+--
+
+CREATE INDEX in_app_notices_person_idx ON ONLY notifications.in_app_notices USING btree (person_id, id);
+
+--
+-- Name: in_app_notices_person_unread_idx; Type: INDEX; Schema: notifications; Owner: app_migrator
+--
+
+CREATE INDEX in_app_notices_person_unread_idx ON ONLY notifications.in_app_notices USING btree (person_id, id) WHERE (read_at IS NULL);
+
+--
+-- Name: in_app_template_versions_one_active; Type: INDEX; Schema: notifications; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX in_app_template_versions_one_active ON notifications.in_app_template_versions USING btree (template_id, locale) WHERE (status = 'active'::text);
 
 --
 -- Name: template_versions_one_active; Type: INDEX; Schema: notifications; Owner: app_migrator
@@ -19448,10 +19845,22 @@ CREATE TRIGGER refdata_register_parent AFTER INSERT ON franchise.territories FOR
 CREATE TRIGGER check_delivery_change BEFORE INSERT OR UPDATE ON notifications.deliveries FOR EACH ROW EXECUTE FUNCTION notifications.check_delivery_change();
 
 --
+-- Name: in_app_notices check_in_app_notice_change; Type: TRIGGER; Schema: notifications; Owner: app_migrator
+--
+
+CREATE TRIGGER check_in_app_notice_change BEFORE INSERT OR UPDATE ON notifications.in_app_notices FOR EACH ROW EXECUTE FUNCTION notifications.check_in_app_notice_change();
+
+--
 -- Name: deliveries keep_tenant_key; Type: TRIGGER; Schema: notifications; Owner: app_migrator
 --
 
 CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON notifications.deliveries FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: in_app_notices keep_tenant_key; Type: TRIGGER; Schema: notifications; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON notifications.in_app_notices FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
 
 --
 -- Name: notice_version_purposes refdata_child_with_parent; Type: TRIGGER; Schema: privacy; Owner: app_migrator
@@ -20241,6 +20650,20 @@ ALTER TABLE ONLY franchise.territory_closure
 
 ALTER TABLE notifications.deliveries
     ADD CONSTRAINT deliveries_template_version_id_fkey FOREIGN KEY (template_version_id) REFERENCES notifications.template_versions(id);
+
+--
+-- Name: in_app_notices in_app_notices_template_version_id_fkey; Type: FK CONSTRAINT; Schema: notifications; Owner: app_migrator
+--
+
+ALTER TABLE notifications.in_app_notices
+    ADD CONSTRAINT in_app_notices_template_version_id_fkey FOREIGN KEY (template_version_id) REFERENCES notifications.in_app_template_versions(id);
+
+--
+-- Name: in_app_template_versions in_app_template_versions_template_id_fkey; Type: FK CONSTRAINT; Schema: notifications; Owner: app_migrator
+--
+
+ALTER TABLE ONLY notifications.in_app_template_versions
+    ADD CONSTRAINT in_app_template_versions_template_id_fkey FOREIGN KEY (template_id) REFERENCES notifications.templates(id);
 
 --
 -- Name: template_versions template_versions_template_id_fkey; Type: FK CONSTRAINT; Schema: notifications; Owner: app_migrator
@@ -21897,6 +22320,12 @@ CREATE POLICY tenancy_select ON franchise.applications FOR SELECT TO fn_core_ten
 ALTER TABLE notifications.deliveries ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: deliveries deliveries_self_select; Type: POLICY; Schema: notifications; Owner: app_migrator
+--
+
+CREATE POLICY deliveries_self_select ON notifications.deliveries FOR SELECT TO app_api USING ((person_id = ( SELECT app.person_id() AS person_id)));
+
+--
 -- Name: deliveries deliveries_worker_insert; Type: POLICY; Schema: notifications; Owner: app_migrator
 --
 
@@ -21943,6 +22372,66 @@ CREATE POLICY delivery_keys_worker_insert ON notifications.delivery_keys FOR INS
 --
 
 CREATE POLICY delivery_keys_worker_select ON notifications.delivery_keys FOR SELECT TO app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: idempotency_keys; Type: ROW SECURITY; Schema: notifications; Owner: app_migrator
+--
+
+ALTER TABLE notifications.idempotency_keys ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: idempotency_keys idempotency_keys_insert_self; Type: POLICY; Schema: notifications; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_insert_self ON notifications.idempotency_keys FOR INSERT TO app_api WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: idempotency_keys idempotency_keys_purge_delete; Type: POLICY; Schema: notifications; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_purge_delete ON notifications.idempotency_keys FOR DELETE TO fn_notifications_retention USING ((expires_at < now()));
+
+--
+-- Name: idempotency_keys idempotency_keys_purge_select; Type: POLICY; Schema: notifications; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_purge_select ON notifications.idempotency_keys FOR SELECT TO fn_notifications_retention USING ((expires_at < now()));
+
+--
+-- Name: idempotency_keys idempotency_keys_select_self; Type: POLICY; Schema: notifications; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_select_self ON notifications.idempotency_keys FOR SELECT TO app_api USING (((tenant_id = app.hq_tenant_id()) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: in_app_notices; Type: ROW SECURITY; Schema: notifications; Owner: app_migrator
+--
+
+ALTER TABLE notifications.in_app_notices ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: in_app_notices in_app_notices_self_select; Type: POLICY; Schema: notifications; Owner: app_migrator
+--
+
+CREATE POLICY in_app_notices_self_select ON notifications.in_app_notices FOR SELECT TO app_api USING ((person_id = ( SELECT app.person_id() AS person_id)));
+
+--
+-- Name: in_app_notices in_app_notices_self_update; Type: POLICY; Schema: notifications; Owner: app_migrator
+--
+
+CREATE POLICY in_app_notices_self_update ON notifications.in_app_notices FOR UPDATE TO app_api USING ((person_id = ( SELECT app.person_id() AS person_id))) WITH CHECK ((person_id = ( SELECT app.person_id() AS person_id)));
+
+--
+-- Name: in_app_notices in_app_notices_worker_insert; Type: POLICY; Schema: notifications; Owner: app_migrator
+--
+
+CREATE POLICY in_app_notices_worker_insert ON notifications.in_app_notices FOR INSERT TO app_worker WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: in_app_notices in_app_notices_worker_select; Type: POLICY; Schema: notifications; Owner: app_migrator
+--
+
+CREATE POLICY in_app_notices_worker_select ON notifications.in_app_notices FOR SELECT TO app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: preferences; Type: ROW SECURITY; Schema: notifications; Owner: app_migrator
@@ -24349,6 +24838,12 @@ REVOKE ALL ON FUNCTION franchise.refuse_late_child_row() FROM PUBLIC;
 REVOKE ALL ON FUNCTION notifications.check_delivery_change() FROM PUBLIC;
 
 --
+-- Name: FUNCTION check_in_app_notice_change(); Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION notifications.check_in_app_notice_change() FROM PUBLIC;
+
+--
 -- Name: FUNCTION maintain_partitions(); Type: ACL; Schema: notifications; Owner: app_migrator
 --
 
@@ -24360,6 +24855,13 @@ REVOKE ALL ON FUNCTION notifications.maintain_partitions() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION notifications.purge_expired_delivery_keys(p_limit integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION notifications.purge_expired_delivery_keys(p_limit integer) TO app_worker;
+
+--
+-- Name: FUNCTION purge_expired_idempotency_keys(p_limit integer); Type: ACL; Schema: notifications; Owner: fn_notifications_retention
+--
+
+REVOKE ALL ON FUNCTION notifications.purge_expired_idempotency_keys(p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION notifications.purge_expired_idempotency_keys(p_limit integer) TO app_worker;
 
 --
 -- Name: TABLE refdata_new_parents; Type: ACL; Schema: privacy; Owner: app_migrator
@@ -26916,12 +27418,14 @@ GRANT SELECT ON TABLE notifications.deliveries TO app_worker;
 --
 
 GRANT INSERT(tenant_id) ON TABLE notifications.deliveries TO app_worker;
+GRANT SELECT(tenant_id) ON TABLE notifications.deliveries TO app_api;
 
 --
 -- Name: COLUMN deliveries.id; Type: ACL; Schema: notifications; Owner: app_migrator
 --
 
 GRANT INSERT(id) ON TABLE notifications.deliveries TO app_worker;
+GRANT SELECT(id) ON TABLE notifications.deliveries TO app_api;
 
 --
 -- Name: COLUMN deliveries.template_version_id; Type: ACL; Schema: notifications; Owner: app_migrator
@@ -26952,12 +27456,14 @@ GRANT INSERT(subject_id) ON TABLE notifications.deliveries TO app_worker;
 --
 
 GRANT INSERT(person_id) ON TABLE notifications.deliveries TO app_worker;
+GRANT SELECT(person_id) ON TABLE notifications.deliveries TO app_api;
 
 --
 -- Name: COLUMN deliveries.status; Type: ACL; Schema: notifications; Owner: app_migrator
 --
 
 GRANT INSERT(status),UPDATE(status) ON TABLE notifications.deliveries TO app_worker;
+GRANT SELECT(status) ON TABLE notifications.deliveries TO app_api;
 
 --
 -- Name: COLUMN deliveries.provider_code; Type: ACL; Schema: notifications; Owner: app_migrator
@@ -27033,6 +27539,141 @@ GRANT INSERT(idempotency_key) ON TABLE notifications.delivery_keys TO app_worker
 GRANT INSERT(delivery_id) ON TABLE notifications.delivery_keys TO app_worker;
 
 --
+-- Name: TABLE idempotency_keys; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE notifications.idempotency_keys TO app_api;
+GRANT SELECT,DELETE ON TABLE notifications.idempotency_keys TO fn_notifications_retention;
+
+--
+-- Name: COLUMN idempotency_keys.tenant_id; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE notifications.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.principal_id; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT INSERT(principal_id) ON TABLE notifications.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.key; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT INSERT(key) ON TABLE notifications.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.route; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT INSERT(route) ON TABLE notifications.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.request_hash; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT INSERT(request_hash) ON TABLE notifications.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.status_code; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT INSERT(status_code) ON TABLE notifications.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.resource_type; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT INSERT(resource_type) ON TABLE notifications.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.resource_id; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT INSERT(resource_id) ON TABLE notifications.idempotency_keys TO app_api;
+
+--
+-- Name: TABLE in_app_notices; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE notifications.in_app_notices TO app_api;
+GRANT SELECT ON TABLE notifications.in_app_notices TO app_worker;
+
+--
+-- Name: COLUMN in_app_notices.tenant_id; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE notifications.in_app_notices TO app_worker;
+
+--
+-- Name: COLUMN in_app_notices.id; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT INSERT(id) ON TABLE notifications.in_app_notices TO app_worker;
+
+--
+-- Name: COLUMN in_app_notices.person_id; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT INSERT(person_id) ON TABLE notifications.in_app_notices TO app_worker;
+
+--
+-- Name: COLUMN in_app_notices.template_version_id; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT INSERT(template_version_id) ON TABLE notifications.in_app_notices TO app_worker;
+
+--
+-- Name: COLUMN in_app_notices.subject_type; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT INSERT(subject_type) ON TABLE notifications.in_app_notices TO app_worker;
+
+--
+-- Name: COLUMN in_app_notices.subject_id; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT INSERT(subject_id) ON TABLE notifications.in_app_notices TO app_worker;
+
+--
+-- Name: COLUMN in_app_notices.variables; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT INSERT(variables) ON TABLE notifications.in_app_notices TO app_worker;
+
+--
+-- Name: COLUMN in_app_notices.email_delivery_id; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT INSERT(email_delivery_id) ON TABLE notifications.in_app_notices TO app_worker;
+
+--
+-- Name: COLUMN in_app_notices.read_at; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT UPDATE(read_at) ON TABLE notifications.in_app_notices TO app_api;
+
+--
+-- Name: COLUMN in_app_notices.row_version; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT UPDATE(row_version) ON TABLE notifications.in_app_notices TO app_api;
+
+--
+-- Name: COLUMN in_app_notices.updated_at; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE notifications.in_app_notices TO app_api;
+
+--
+-- Name: TABLE in_app_template_versions; Type: ACL; Schema: notifications; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE notifications.in_app_template_versions TO app_api;
+GRANT SELECT ON TABLE notifications.in_app_template_versions TO app_worker;
+
+--
 -- Name: TABLE preferences; Type: ACL; Schema: notifications; Owner: app_migrator
 --
 
@@ -27086,6 +27727,7 @@ GRANT SELECT ON TABLE notifications.template_versions TO app_worker;
 --
 
 GRANT SELECT ON TABLE notifications.templates TO app_worker;
+GRANT SELECT ON TABLE notifications.templates TO app_api;
 
 --
 -- Name: TABLE notice_version_purposes; Type: ACL; Schema: privacy; Owner: app_migrator

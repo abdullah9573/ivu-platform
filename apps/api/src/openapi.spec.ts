@@ -61,6 +61,11 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/me/franchise-applications/{applicationId}/documents/{documentId}',
       '/v1/me/franchise-applications/{applicationId}/submit',
       '/v1/me/franchise-applications/{applicationId}/withdraw',
+      '/v1/me/notification-preferences',
+      '/v1/me/notifications',
+      '/v1/me/notifications/read-all',
+      '/v1/me/notifications/unread-count',
+      '/v1/me/notifications/{notificationId}/read',
       // Two-person removal of HQ privileged holders (Milestone 1 task 4).
       '/v1/privileged-removals',
       '/v1/privileged-removals/{requestId}',

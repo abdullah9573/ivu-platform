@@ -42,6 +42,8 @@ export const PRIVILEGED_REMOVAL_REQUESTED_TRIGGER: NotificationTrigger<Privilege
     sourceId: (event: OutboxEnvelope) => event.aggregateId,
     templateCode: 'identity.privileged_removal_requested',
     decryptsRecipientAddress: true,
+    // Also in the auditor's in-app list (Milestone 1 task 59): IDs only.
+    inApp: true,
     async load(
       tx: ContextTransaction,
       alertId: string,
@@ -52,8 +54,9 @@ export const PRIVILEGED_REMOVAL_REQUESTED_TRIGGER: NotificationTrigger<Privilege
         tenantId: HQ_TENANT_ID,
         subjectType: 'core.privileged_removal_alert',
         subjectId: alert.alertId,
-        // The address is given at send time (prepareSend), never stored.
-        recipient: { kind: 'subject' },
+        // The address is given at send time (prepareSend), never stored;
+        // the person is named for the in-app notice and the delivery row.
+        recipient: { kind: 'subject', personId: alert.recipientPersonId },
         // An auditor who lost the role since is not told.
         active: alert.recipientCurrent,
         // More than 1: the same person was named again within 7 days (S1 f).

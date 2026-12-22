@@ -1,0 +1,149 @@
+import { createHash } from 'node:crypto';
+import { templateKey } from './email-templates.js';
+
+// In-app template content (Milestone 1 task 59; CMS-AWARD-05; data model
+// 2.15; decision log 2026-12-22). Like the email text, the content is
+// reviewed code: each version's row in notifications.in_app_template_versions
+// pins the SHA-256 of exactly this content, so a changed text is a new
+// version (a new entry here and a migration row).
+//
+// A notice stores its template version and the values below, never a
+// rendered text; the API renders it when the person reads it. Values are
+// typed, and only these kinds exist, so a notice can hold no personal data
+// and no sensitive content: an id, a count, a yes/no flag or the name of a
+// reference-data entry (a role name). A notice about a sensitive matter
+// (a safeguarding case, a grade before its release) says only that
+// something new is waiting and names its id; the page behind it shows the
+// details under its own permission. There is deliberately no free-text kind.
+//
+// Plain text only, never HTML, so a value can never inject markup or a link.
+
+/** The kinds of value a notice may hold. */
+export type InAppVariableKind = 'id' | 'count' | 'flag' | 'catalog_name';
+
+/** One in-app template version's content. */
+export interface InAppTemplateContent {
+  readonly code: string;
+  readonly versionNo: number;
+  readonly locale: string;
+  readonly title: string;
+  readonly text: string;
+  /** Every `{{name}}` in the title and text with the kind of its value. */
+  readonly variables: Readonly<Record<string, InAppVariableKind>>;
+}
+
+/** Thrown when values do not fit a template; the job never retries it. */
+export class InAppTemplateError extends Error {
+  override readonly name = 'InAppTemplateError';
+}
+
+const PLACEHOLDER = /\{\{([a-zA-Z][a-zA-Z0-9]*)\}\}/g;
+
+/**
+ * The exact form of each kind. A catalog name has the length of a role name
+ * (core.roles.name, 200), no control or format character and no `@`, so it
+ * can never carry an address; a value refused here skips only the notice,
+ * never the email (email-delivery-job.ts).
+ */
+const KIND_PATTERNS: Readonly<Record<InAppVariableKind, RegExp>> = {
+  id: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+  count: /^[0-9]{1,6}$/,
+  flag: /^(?:yes|no)$/,
+  catalog_name: /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}@]{1,200}$/u,
+};
+
+/**
+ * The SHA-256 of a version's content as the database pins it: the UTF-8
+ * bytes of the canonical JSON `{"title":...,"text":...}`.
+ */
+export function inAppContentHash(content: Pick<InAppTemplateContent, 'title' | 'text'>): Buffer {
+  return createHash('sha256')
+    .update(JSON.stringify({ title: content.title, text: content.text }), 'utf8')
+    .digest();
+}
+
+/**
+ * The values a notice stores: exactly the template's declared variables,
+ * each checked against its kind. Values the email needs at send time only
+ * (for example a one-time token) are dropped, never stored.
+ */
+export function pickInAppVariables(
+  template: InAppTemplateContent,
+  values: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const picked: Record<string, string> = {};
+  for (const [name, kind] of Object.entries(template.variables)) {
+    const value = values[name];
+    if (value === undefined) throw new InAppTemplateError('notifications.in_app_value_missing');
+    if (!KIND_PATTERNS[kind].test(value)) {
+      throw new InAppTemplateError('notifications.in_app_value_invalid');
+    }
+    picked[name] = value;
+  }
+  return picked;
+}
+
+/** A rendered notice. */
+export interface RenderedNotice {
+  readonly title: string;
+  readonly text: string;
+}
+
+/** Fills a template version with a notice's stored values, checking them again. */
+export function renderInApp(
+  template: InAppTemplateContent,
+  stored: Readonly<Record<string, unknown>>,
+): RenderedNotice {
+  const values: Record<string, string> = {};
+  for (const [name, value] of Object.entries(stored)) {
+    if (typeof value === 'string') values[name] = value;
+  }
+  const checked = pickInAppVariables(template, values);
+  const fill = (text: string): string =>
+    text.replace(PLACEHOLDER, (_, name: string) => checked[name] ?? '');
+  return { title: fill(template.title), text: fill(template.text) };
+}
+
+/**
+ * Who may still read a message type's notices (owner decision 2026-12-22,
+ * least privilege): a notice whose type names a role is shown only while
+ * the person holds a current grant of that role on the notice's tenant, for
+ * example removal alerts only to current HQ security auditors. A hidden
+ * notice is kept (retention, data model 2.15), never deleted, and shows
+ * again if the role is granted again. Types not listed here are about the
+ * person themself and always shown.
+ */
+export const IN_APP_AUDIENCES: Readonly<Record<string, { readonly role: string }>> = {
+  'identity.privileged_removal_requested': { role: 'security_auditor' },
+};
+
+/** Every in-app template version in code, keyed by templateKey(). */
+export const IN_APP_TEMPLATES: Readonly<Record<string, InAppTemplateContent>> = {
+  // A role was added to the person's account (account-security notice; the
+  // email of migration 20261220004100; in-app row in 20261222059100).
+  [templateKey('identity.role_granted', 1, 'en')]: {
+    code: 'identity.role_granted',
+    versionNo: 1,
+    locale: 'en',
+    title: 'A role was added to your account',
+    text:
+      'The role "{{roleName}}" was added to your IVU account. ' +
+      'If you did not expect this, contact your administrator at once.',
+    variables: { roleName: 'catalog_name' },
+  },
+  // An HQ privileged holder's removal was asked for (Milestone 1 task 4):
+  // IDs and counts only, never who is removed or who asked.
+  [templateKey('identity.privileged_removal_requested', 1, 'en')]: {
+    code: 'identity.privileged_removal_requested',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Removal of an HQ privileged role requested',
+    text:
+      'An HQ staff administrator asked to remove the privileged roles of an HQ staff member ' +
+      '(request {{requestId}}). The removal needs the approval of a privacy officer or a ' +
+      'security auditor within 24 hours. Removal requests naming this person in the last 7 ' +
+      'days: {{recentRequests}}. Suspected takeover of a privacy officer or security auditor: ' +
+      '{{namesApprover}}.',
+    variables: { requestId: 'id', recentRequests: 'count', namesApprover: 'flag' },
+  },
+};

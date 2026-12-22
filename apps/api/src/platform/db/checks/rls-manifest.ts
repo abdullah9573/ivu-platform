@@ -616,7 +616,8 @@ const NOTIFICATIONS_TABLES: readonly ManifestTable[] = [
     table: 'notifications.templates',
     kind: 'G',
     scopeColumns: [],
-    grants: { app_worker: ['SELECT'] },
+    // app_api renders in-app notices with their code, topic and flag (task 59).
+    grants: { app_api: ['SELECT'], app_worker: ['SELECT'] },
   },
   {
     table: 'notifications.template_versions',
@@ -666,6 +667,8 @@ const NOTIFICATIONS_TABLES: readonly ManifestTable[] = [
         status: ['INSERT', 'UPDATE'],
         last_error_code: ['INSERT', 'UPDATE'],
       },
+      // The person's own delivery status (Milestone 1 task 59).
+      app_api: columns('SELECT', ['tenant_id', 'id', 'person_id', 'status']),
     },
   },
   {
@@ -677,6 +680,42 @@ const NOTIFICATIONS_TABLES: readonly ManifestTable[] = [
       ['app_worker'],
       ['tenant_id', 'idempotency_key', 'delivery_id'],
     ),
+  },
+  // In-app notifications (Milestone 1 task 59, migration 20261222059100).
+  {
+    table: 'notifications.in_app_template_versions',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { app_api: ['SELECT'], app_worker: ['SELECT'] },
+  },
+  {
+    // The worker writes in the job's tenant; the person reads and marks
+    // read only their own notices (self scope).
+    table: 'notifications.in_app_notices',
+    kind: 'Pn',
+    scopeColumns: ['person_id', 'tenant_id'],
+    grants: { app_api: ['SELECT'], app_worker: ['SELECT'] },
+    columnGrants: {
+      app_worker: columns('INSERT', [
+        'tenant_id',
+        'id',
+        'person_id',
+        'template_version_id',
+        'subject_type',
+        'subject_id',
+        'variables',
+        'email_delivery_id',
+      ]),
+      app_api: columns('UPDATE', ['read_at', 'row_version', 'updated_at']),
+    },
+  },
+  {
+    // The person's own notification routes: self scope only (data model 2.18).
+    table: 'notifications.idempotency_keys',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'principal_id'],
+    grants: { app_api: ['SELECT'], [NOTIFICATIONS_RETENTION_OWNER]: ['SELECT', 'DELETE'] },
+    columnGrants: insertColumnGrants(['app_api'], IDEMPOTENCY_WRITER_COLUMNS),
   },
 ];
 
@@ -1664,6 +1703,10 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'notifications.check_delivery_change()': [],
   'notifications.maintain_partitions()': [],
   'notifications.purge_expired_delivery_keys(integer)': ['app_worker'],
+  // In-app notifications (Milestone 1 task 59): the notice trigger and the
+  // idempotency-key purge owned by fn_notifications_retention.
+  'notifications.check_in_app_notice_change()': [],
+  'notifications.purge_expired_idempotency_keys(integer)': ['app_worker'],
   // Staff provisioning and the sign-out job (Milestone 1 task 3, migration
   // 20261220000300): the worker's identity jobs only.
   'core.staff_provisioning_target(uuid, uuid, text)': ['app_worker'],

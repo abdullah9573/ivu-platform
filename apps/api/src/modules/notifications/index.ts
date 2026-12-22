@@ -1,8 +1,10 @@
 // Public entry point of the notifications module (data model 2.15;
 // Milestone 1 task 7): email deliveries planned once per outbox event and
 // recipient, rendered and addressed at send time, sent through the
-// EmailSender port (Amazon SES, or the local mail sink in development).
+// EmailSender port (Amazon SES, or the local mail sink in development),
+// plus in-app notices and preferences for the person (Milestone 1 task 59).
 // Other code imports it only through this file (ADR-009).
+export { NotificationsModule } from './notifications.module.js';
 export {
   notificationJobSet,
   notificationSubscriptions,

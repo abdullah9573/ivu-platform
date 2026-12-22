@@ -5,6 +5,9 @@ import type pg from 'pg';
 import {
   bullConnection,
   HQ_TENANT_ID,
+  idempotencyRequestHash,
+  purgeExpiredIdempotencyKeys,
+  type IdempotencyRequest,
   loadCallerAccess,
   TenantJobQueue,
   TenantJobWorker,
@@ -51,6 +54,22 @@ import {
   templateKey,
   type EmailTemplateContent,
 } from './templates/domain/email-templates.js';
+import {
+  IN_APP_TEMPLATES,
+  inAppContentHash,
+  type InAppTemplateContent,
+} from './templates/domain/in-app-templates.js';
+import {
+  noticeAudienceOf,
+  countOwnUnread,
+  listOwnNotices,
+  markAllOwnNoticesRead,
+  markOwnNoticeRead,
+} from './in-app/application/own-notices.js';
+import {
+  readOwnPreferences,
+  updateOwnPreferences,
+} from './preferences/application/own-preferences.js';
 import { PRIVILEGED_REMOVAL_REQUESTED_TRIGGER } from './triggers/application/privileged-removal-requested.js';
 import { ROLE_GRANTED_TRIGGER } from './triggers/application/role-granted.js';
 
@@ -80,6 +99,19 @@ const INVITE: EmailTemplateContent = {
   subject: 'You are invited',
   text: 'Your one-time code: {{token}}\n',
   variables: ['token'],
+};
+/** The digest's in-app text, so preferences apply to both channels (task 59). */
+const DIGEST_IN_APP: InAppTemplateContent = {
+  code: 'fixture.digest',
+  versionNo: 1,
+  locale: 'en',
+  title: 'Your digest',
+  text: '{{count}} things happened.',
+  variables: { count: 'count' },
+};
+const IN_APP: Readonly<Record<string, InAppTemplateContent>> = {
+  ...IN_APP_TEMPLATES,
+  [templateKey(DIGEST_IN_APP.code, 1, 'en')]: DIGEST_IN_APP,
 };
 const TEMPLATES: Readonly<Record<string, EmailTemplateContent>> = {
   ...EMAIL_TEMPLATES,
@@ -208,7 +240,13 @@ describe('email notifications (M1-7, CMS-AWARD-05)', () => {
       CREATE POLICY test_owner_update ON notifications.deliveries FOR UPDATE TO app_migrator
         USING (true) WITH CHECK (true);
       CREATE POLICY test_owner_insert ON notifications.preferences FOR INSERT TO app_migrator
-        WITH CHECK (true);`);
+        WITH CHECK (true);
+      CREATE POLICY test_owner_select ON notifications.in_app_notices FOR SELECT TO app_migrator
+        USING (true);
+      CREATE POLICY test_owner_select ON notifications.idempotency_keys FOR SELECT TO app_migrator
+        USING (true);
+      CREATE POLICY test_owner_update ON notifications.idempotency_keys FOR UPDATE TO app_migrator
+        USING (true) WITH CHECK (true);`);
     for (const template of [DIGEST, INVITE]) {
       const id = randomUUID();
       await owner.query(
@@ -222,6 +260,14 @@ describe('email notifications (M1-7, CMS-AWARD-05)', () => {
          VALUES ($1, 1, 'en', $2, 'active')`,
         [id, templateContentHash(template)],
       );
+      if (template === DIGEST) {
+        await owner.query(
+          `INSERT INTO notifications.in_app_template_versions (template_id, version_no, locale,
+                                                              body_sha256, status)
+           VALUES ($1, 1, 'en', $2, 'active')`,
+          [id, inAppContentHash(DIGEST_IN_APP)],
+        );
+      }
     }
   });
 
@@ -235,6 +281,7 @@ describe('email notifications (M1-7, CMS-AWARD-05)', () => {
       fromAddress: FROM,
       alert: (alert) => alerts.push(alert),
       templates: TEMPLATES,
+      inAppTemplates: IN_APP,
     });
   });
 
@@ -242,6 +289,11 @@ describe('email notifications (M1-7, CMS-AWARD-05)', () => {
     await owner.end();
     await Promise.all([api.close(), worker.close()]);
   });
+
+  /** The reader's current roles, as the policy guard's caller context gives them. */
+  async function audienceOf(personId: string) {
+    return noticeAudienceOf(await loadCallerAccess(api.writer, personId), new Date());
+  }
 
   it('a redelivered event sends one email (CMS-AWARD-05)', async () => {
     const person = await grantee(franchiseA);
@@ -734,8 +786,9 @@ describe('email notifications (M1-7, CMS-AWARD-05)', () => {
         WHERE idempotency_key LIKE '%' || $1 || '%' OR idempotency_key LIKE '%' || $2 || '%'`,
       [old.grantId, young.grantId],
     );
-    expect(rows.map((row) => row.key)).toEqual([
+    expect(rows.map((row) => row.key).sort()).toEqual([
       `identity.role_granted:core.role_grant:${young.grantId}:${young.personId}`,
+      `in_app:identity.role_granted:core.role_grant:${young.grantId}:${young.personId}`,
     ]);
   });
 
@@ -934,6 +987,530 @@ describe('email notifications (M1-7, CMS-AWARD-05)', () => {
     expect(takeoverMessage?.text).toContain(
       'Suspected takeover of a privacy officer or security auditor: yes.',
     );
+
+    // In-app too (Milestone 1 task 59): one notice per alert in the auditor's
+    // own list, with the email status; none for the former auditor.
+    const notices = await listOwnNotices(api.writer, auditor.personId, {
+      audience: await audienceOf(auditor.personId),
+      templates: IN_APP,
+      limit: 10,
+    });
+    expect(notices.map((notice) => notice.templateCode)).toEqual([
+      'identity.privileged_removal_requested',
+      'identity.privileged_removal_requested',
+    ]);
+    const forRequest = notices.find((notice) => notice.subjectId === alertOf(auditor.personId))!;
+    expect(forRequest).toMatchObject({ tenantId: HQ_TENANT_ID, emailStatus: 'sent' });
+    expect(forRequest.text).toContain(requestId);
+    expect(forRequest.text).not.toContain(target.personId);
+    expect(
+      await listOwnNotices(api.writer, formerAuditor.personId, {
+        audience: await audienceOf(formerAuditor.personId),
+        templates: IN_APP,
+        limit: 10,
+      }),
+    ).toEqual([]);
+
+    // Least privilege (owner decision 2026-12-22): once the auditor loses the
+    // role, the alerts are hidden from every read, but kept for retention.
+    await asOwnerRole(DB, 'fn_core_grants', (client) =>
+      client.query(
+        `UPDATE core.role_grants SET status = 'revoked', revoked_at = now(), revoked_by = $2,
+                                     revoke_reason = 'test'
+          WHERE tenant_id = $1 AND id = $3`,
+        [HQ_TENANT_ID, seeded.runbookA.personId, auditor.grantId],
+      ),
+    );
+    const formerView = await audienceOf(auditor.personId);
+    expect(
+      await listOwnNotices(api.writer, auditor.personId, {
+        audience: formerView,
+        templates: IN_APP,
+        limit: 10,
+      }),
+    ).toEqual([]);
+    expect(await countOwnUnread(api.writer, auditor.personId, formerView)).toBe(0);
+    const hiddenRead = await failureOf(
+      markOwnNoticeRead(api.writer, forRequest.id, {
+        personId: auditor.personId,
+        audience: formerView,
+        idempotency: idempotency(MARK_READ, null, { notificationId: forRequest.id }),
+        templates: IN_APP,
+      }),
+    );
+    expect(hiddenRead.message).toBe('notifications.notice_not_found');
+    const readAll = await markAllOwnNoticesRead(
+      api.writer,
+      { upToId: forRequest.id },
+      {
+        personId: auditor.personId,
+        audience: formerView,
+        idempotency: idempotency(READ_ALL, { upToId: forRequest.id }),
+      },
+    );
+    expect(readAll.unreadCount).toBe(0);
+    // Kept, and still unread: hiding never changed or deleted them.
+    const kept = await owner.query<{ unread: boolean }>(
+      `SELECT read_at IS NULL AS unread FROM notifications.in_app_notices WHERE person_id = $1`,
+      [auditor.personId],
+    );
+    expect(kept.rows).toEqual([{ unread: true }, { unread: true }]);
+  });
+
+  // ---------------------------------------------------------------------
+  // In-app notifications (Milestone 1 task 59; CMS-AWARD-05)
+  // ---------------------------------------------------------------------
+
+  /** An idempotency request as the interceptor builds it. */
+  function idempotency(route: string, body: unknown, params: object = {}): IdempotencyRequest {
+    const [method, pattern] = route.split(' ') as [string, string];
+    return {
+      key: `test-${randomUUID()}`,
+      route,
+      requestHash: idempotencyRequestHash({ method, route: pattern, params, body }),
+    };
+  }
+  const MARK_READ = 'POST /v1/me/notifications/:notificationId/read';
+  const READ_ALL = 'POST /v1/me/notifications/read-all';
+  const PREFERENCES = 'PUT /v1/me/notification-preferences';
+
+  /** The digest fixture: non-mandatory topic fixture_news, email and in-app. */
+  const digest = (): NotificationTrigger => ({
+    ...ROLE_GRANTED_TRIGGER,
+    jobName: 'fixture.digest',
+    templateCode: DIGEST.code,
+    async load(tx, sourceId) {
+      const source = await ROLE_GRANTED_TRIGGER.load(tx, sourceId);
+      return source === null ? null : { ...source, variables: { count: '3' } };
+    },
+  });
+
+  it('a redelivered event creates one in-app notice (CMS-AWARD-05, M1-59)', async () => {
+    const person = await grantee(franchiseA);
+    const handler = job.handler(ROLE_GRANTED_TRIGGER);
+
+    await runJob(handler, franchiseA, person.grantId);
+    await runJob(handler, franchiseA, person.grantId);
+
+    const notices = await listOwnNotices(api.writer, person.personId, {
+      audience: await audienceOf(person.personId),
+      templates: IN_APP,
+      limit: 10,
+    });
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({
+      tenantId: franchiseA,
+      templateCode: 'identity.role_granted',
+      topic: 'account_security',
+      mandatory: true,
+      title: 'A role was added to your account',
+      subjectType: 'core.role_grant',
+      subjectId: person.grantId,
+      readAt: null,
+      emailStatus: 'sent',
+    });
+    expect(notices[0]!.text).toContain('The role "Franchise administrator"');
+    expect(
+      await countOwnUnread(api.writer, person.personId, await audienceOf(person.personId)),
+    ).toBe(1);
+  });
+
+  it('still sends the mandatory email when the in-app notice is refused (review finding 1)', async () => {
+    const person = await grantee(franchiseA);
+    const oddName: NotificationTrigger = {
+      ...ROLE_GRANTED_TRIGGER,
+      async load(tx, sourceId) {
+        const source = await ROLE_GRANTED_TRIGGER.load(tx, sourceId);
+        // A value the catalog_name kind refuses (it never stores an `@`).
+        return source === null ? null : { ...source, variables: { roleName: 'Role @ Example' } };
+      },
+    };
+
+    await runJob(job.handler(oddName), franchiseA, person.grantId);
+
+    expect(sender.to(person.email)).toHaveLength(1);
+    expect(
+      await listOwnNotices(api.writer, person.personId, {
+        audience: await audienceOf(person.personId),
+        templates: IN_APP,
+        limit: 10,
+      }),
+    ).toEqual([]);
+    expect(alerts.map((alert) => alert.code)).toEqual(['notifications-in-app-refused']);
+  });
+
+  it('stores only typed values in a notice: no personal data, no rendered text', async () => {
+    const person = await grantee(franchiseA);
+    await runJob(job.handler(ROLE_GRANTED_TRIGGER), franchiseA, person.grantId);
+
+    const { rows } = await owner.query<{ row: string; variables: unknown }>(
+      `SELECT to_jsonb(n)::text AS row, n.variables FROM notifications.in_app_notices n
+        WHERE n.subject_id = $1`,
+      [person.grantId],
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.variables).toEqual({ roleName: 'Franchise administrator' });
+    expect(rows[0]!.row).not.toContain(person.email);
+    expect(rows[0]!.row).not.toContain('@');
+    expect(rows[0]!.row).not.toContain('was added');
+  });
+
+  it('applies the preferences to both channels (CMS-AWARD-05, M1-59)', async () => {
+    const emailOff = await grantee(franchiseA);
+    const inAppOff = await grantee(franchiseA);
+    await updateOwnPreferences(
+      api.writer,
+      { changes: [{ topic: 'fixture_news', channel: 'email', enabled: false }] },
+      {
+        personId: emailOff.personId,
+        idempotency: idempotency(PREFERENCES, {
+          changes: [{ topic: 'fixture_news', channel: 'email', enabled: false }],
+        }),
+      },
+    );
+    await updateOwnPreferences(
+      api.writer,
+      { changes: [{ topic: 'fixture_news', channel: 'in_app', enabled: false }] },
+      {
+        personId: inAppOff.personId,
+        idempotency: idempotency(PREFERENCES, {
+          changes: [{ topic: 'fixture_news', channel: 'in_app', enabled: false }],
+        }),
+      },
+    );
+
+    await runJob(job.handler(digest()), franchiseA, emailOff.grantId);
+    await runJob(job.handler(digest()), franchiseA, inAppOff.grantId);
+
+    // Email off: no email, the notice shows it as switched off.
+    expect(sender.to(emailOff.email)).toHaveLength(0);
+    const [notice] = await listOwnNotices(api.writer, emailOff.personId, {
+      audience: await audienceOf(emailOff.personId),
+      templates: IN_APP,
+      limit: 10,
+    });
+    expect(notice).toMatchObject({
+      templateCode: 'fixture.digest',
+      title: 'Your digest',
+      text: '3 things happened.',
+      emailStatus: 'skipped',
+    });
+    // In-app off: the email goes, no notice.
+    expect(sender.to(inAppOff.email)).toHaveLength(1);
+    expect(
+      await listOwnNotices(api.writer, inAppOff.personId, {
+        audience: await audienceOf(inAppOff.personId),
+        templates: IN_APP,
+        limit: 10,
+      }),
+    ).toEqual([]);
+    // The preferences read back per channel.
+    const prefs = await readOwnPreferences(api.writer, inAppOff.personId);
+    expect(prefs.topics.find((topic) => topic.topic === 'fixture_news')).toEqual({
+      topic: 'fixture_news',
+      mandatory: false,
+      channels: { email: true, in_app: false },
+    });
+    expect(prefs.topics.find((topic) => topic.topic === 'account_security')).toEqual({
+      topic: 'account_security',
+      mandatory: true,
+      channels: { email: true, in_app: true },
+    });
+  });
+
+  it('refuses switching off a mandatory or unknown topic, and writes nothing', async () => {
+    const person = await grantee(franchiseA);
+    const attempt = (topic: string) => {
+      const body = { changes: [{ topic, channel: 'in_app' as const, enabled: false }] };
+      return failureOf(
+        updateOwnPreferences(api.writer, body, {
+          personId: person.personId,
+          idempotency: idempotency(PREFERENCES, body),
+        }),
+      );
+    };
+
+    expect((await attempt('account_security')).message).toBe('notifications.topic_mandatory');
+    expect((await attempt('no_such_topic')).message).toBe('notifications.topic_unknown');
+    const prefs = await readOwnPreferences(api.writer, person.personId);
+    expect(prefs.topics.every((topic) => topic.channels.in_app)).toBe(true);
+  });
+
+  it('shows the person the status of their email: pending while retried, then sent', async () => {
+    const person = await grantee(franchiseA);
+    const handler = job.handler(ROLE_GRANTED_TRIGGER);
+    sender.failNext('email.throttled');
+
+    await expect(runJob(handler, franchiseA, person.grantId)).rejects.toBeInstanceOf(
+      EmailDeliveryRetryError,
+    );
+    expect(
+      (
+        await listOwnNotices(api.writer, person.personId, {
+          audience: await audienceOf(person.personId),
+          templates: IN_APP,
+          limit: 10,
+        })
+      )[0]?.emailStatus,
+    ).toBe('pending');
+
+    await runJob(handler, franchiseA, person.grantId);
+    expect(
+      (
+        await listOwnNotices(api.writer, person.personId, {
+          audience: await audienceOf(person.personId),
+          templates: IN_APP,
+          limit: 10,
+        })
+      )[0]?.emailStatus,
+    ).toBe('sent');
+  });
+
+  it('lets a person read and mark read only their own notices', async () => {
+    const own = await grantee(franchiseA);
+    const other = await grantee(franchiseB);
+    await runJob(job.handler(ROLE_GRANTED_TRIGGER), franchiseA, own.grantId);
+    await runJob(job.handler(ROLE_GRANTED_TRIGGER), franchiseB, other.grantId);
+    const [notice] = await listOwnNotices(api.writer, own.personId, {
+      audience: await audienceOf(own.personId),
+      templates: IN_APP,
+      limit: 10,
+    });
+
+    // Another person sees none of it and cannot mark it read.
+    expect(
+      (
+        await listOwnNotices(api.writer, other.personId, {
+          audience: await audienceOf(other.personId),
+          templates: IN_APP,
+          limit: 10,
+        })
+      ).map((n) => n.id),
+    ).not.toContain(notice!.id);
+    const forged = await failureOf(
+      markOwnNoticeRead(api.writer, notice!.id, {
+        personId: other.personId,
+        audience: await audienceOf(other.personId),
+        idempotency: idempotency(MARK_READ, null, { notificationId: notice!.id }),
+        templates: IN_APP,
+      }),
+    );
+    expect(forged.message).toBe('notifications.notice_not_found');
+    // A staff scope over the tenant gives no access to a person's notices.
+    const staffView = await withTransactionContext(
+      api.writer,
+      staffContext(seeded.operator.personId, [franchiseA]),
+      async (tx) =>
+        (
+          await tx.execute<{ n: number }>(
+            sql`SELECT count(*)::int AS n FROM notifications.in_app_notices
+                 WHERE id = ${notice!.id}::uuid`,
+          )
+        ).rows[0]!.n,
+    );
+    expect(staffView).toBe(0);
+    // Nor a direct update by another person.
+    const blind = await withTransactionContext(api.writer, selfContext(other.personId), (tx) =>
+      tx.execute<{ id: string }>(
+        sql`UPDATE notifications.in_app_notices SET read_at = now()
+             WHERE id = ${notice!.id}::uuid RETURNING id::text`,
+      ),
+    );
+    expect(blind.rows).toEqual([]);
+
+    // The owner marks it read; a replay of the same key answers the same.
+    const request = idempotency(MARK_READ, null, { notificationId: notice!.id });
+    const first = await markOwnNoticeRead(api.writer, notice!.id, {
+      personId: own.personId,
+      audience: await audienceOf(own.personId),
+      idempotency: request,
+      templates: IN_APP,
+    });
+    const replay = await markOwnNoticeRead(api.writer, notice!.id, {
+      personId: own.personId,
+      audience: await audienceOf(own.personId),
+      idempotency: request,
+      templates: IN_APP,
+    });
+    expect(first.notice.readAt).not.toBeNull();
+    expect(replay.outcome.replayed).toBe(true);
+    expect(replay.notice).toEqual(first.notice);
+    // A second mark-read keeps the first read time.
+    const again = await markOwnNoticeRead(api.writer, notice!.id, {
+      personId: own.personId,
+      audience: await audienceOf(own.personId),
+      idempotency: idempotency(MARK_READ, null, { notificationId: notice!.id }),
+      templates: IN_APP,
+    });
+    expect(again.notice.readAt).toBe(first.notice.readAt);
+    expect(await countOwnUnread(api.writer, own.personId, await audienceOf(own.personId))).toBe(0);
+  });
+
+  it('marks all read only up to the newest notice the screen saw', async () => {
+    const person = await grantee(franchiseA);
+    await runJob(job.handler(ROLE_GRANTED_TRIGGER), franchiseA, person.grantId);
+    await runJob(job.handler(digest()), franchiseA, person.grantId);
+    const notices = await listOwnNotices(api.writer, person.personId, {
+      audience: await audienceOf(person.personId),
+      templates: IN_APP,
+      limit: 10,
+    });
+    expect(notices).toHaveLength(2);
+    // Newest first; the screen saw only the older one.
+    const [newer, older] = notices as [(typeof notices)[0], (typeof notices)[0]];
+    expect(newer.id > older.id).toBe(true);
+
+    const body = { upToId: older.id };
+    const result = await markAllOwnNoticesRead(api.writer, body, {
+      personId: person.personId,
+      audience: await audienceOf(person.personId),
+      idempotency: idempotency(READ_ALL, body),
+    });
+
+    expect(result.unreadCount).toBe(1);
+    const unread = await listOwnNotices(api.writer, person.personId, {
+      audience: await audienceOf(person.personId),
+      templates: IN_APP,
+      limit: 10,
+      unreadOnly: true,
+    });
+    expect(unread.map((notice) => notice.id)).toEqual([newer.id]);
+    // Keyset paging: the page after the newer one holds the older one.
+    expect(
+      (
+        await listOwnNotices(api.writer, person.personId, {
+          audience: await audienceOf(person.personId),
+          templates: IN_APP,
+          limit: 10,
+          beforeId: newer.id,
+        })
+      ).map((notice) => notice.id),
+    ).toEqual([older.id]);
+  });
+
+  it('keeps a notice unchanged: only its read time is set, once, by its person', async () => {
+    const person = await grantee(franchiseA);
+    await runJob(job.handler(ROLE_GRANTED_TRIGGER), franchiseA, person.grantId);
+    const [notice] = await listOwnNotices(api.writer, person.personId, {
+      audience: await audienceOf(person.personId),
+      templates: IN_APP,
+      limit: 10,
+    });
+    const asPerson = (query: ReturnType<typeof sql>) =>
+      failureOf(
+        withTransactionContext(api.writer, selfContext(person.personId), (tx) => tx.execute(query)),
+      );
+
+    // What it says is not a column anyone may update.
+    expect(
+      (
+        await asPerson(
+          sql`UPDATE notifications.in_app_notices SET variables = '{}'::jsonb
+               WHERE id = ${notice!.id}::uuid`,
+        )
+      ).code,
+    ).toBe('42501');
+    const workerEdit = await failureOf(
+      withTransactionContext(
+        worker.writer,
+        { tenantIds: [franchiseA], personId: null, scopeAll: false },
+        (tx) =>
+          tx.execute(
+            sql`UPDATE notifications.in_app_notices SET read_at = now()
+                 WHERE id = ${notice!.id}::uuid`,
+          ),
+      ),
+    );
+    expect(workerEdit.code).toBe('42501');
+    // Read once: never back to unread, never a second time.
+    await withTransactionContext(api.writer, selfContext(person.personId), (tx) =>
+      tx.execute(
+        sql`UPDATE notifications.in_app_notices SET read_at = now() WHERE id = ${notice!.id}::uuid`,
+      ),
+    );
+    const reset = await asPerson(
+      sql`UPDATE notifications.in_app_notices SET read_at = NULL WHERE id = ${notice!.id}::uuid`,
+    );
+    expect(reset.code).toBe('23514');
+    expect(reset.message).toContain('notifications.notice_read_once');
+    // Nobody but the worker inserts a notice.
+    const insert = await asPerson(
+      sql`INSERT INTO notifications.in_app_notices (tenant_id, person_id, template_version_id,
+                                                    subject_type, subject_id, variables)
+          VALUES (${franchiseA}::uuid, ${person.personId}::uuid,
+                  '019b4520-5910-7000-8000-000000000001'::uuid, 'core.role_grant',
+                  ${randomUUID()}::uuid, '{}'::jsonb)`,
+    );
+    expect(insert.code).toBe('42501');
+  });
+
+  it('keeps in-app notices inside their tenant for every login role (TOP-1)', async () => {
+    const own = await grantee(franchiseA);
+    const other = await grantee(franchiseB);
+    await runJob(job.handler(ROLE_GRANTED_TRIGGER), franchiseA, own.grantId);
+    await runJob(job.handler(ROLE_GRANTED_TRIGGER), franchiseB, other.grantId);
+
+    const violations = await checkCrossTenantIsolation({
+      database: DB,
+      table: 'notifications.in_app_notices',
+      tenantColumn: 'tenant_id',
+      own: franchiseA,
+      other: franchiseB,
+      readers: ['app_worker'],
+      updateColumn: 'read_at',
+      insertProbe: (tenantId) =>
+        sql`INSERT INTO notifications.in_app_notices (tenant_id, person_id, template_version_id,
+                                                      subject_type, subject_id, variables)
+            VALUES (${tenantId}::uuid, ${own.personId}::uuid,
+                    '019b4520-5910-7000-8000-000000000001'::uuid, 'core.role_grant',
+                    ${randomUUID()}::uuid, '{"roleName":"Example"}'::jsonb)`,
+    });
+
+    expect(violations).toEqual([]);
+  });
+
+  it('keeps the in-app templates in the database equal to the reviewed code', async () => {
+    const { rows } = await owner.query<{
+      code: string;
+      version_no: number;
+      locale: string;
+      body_sha256: Buffer;
+    }>(
+      `SELECT t.code, v.version_no, v.locale, v.body_sha256
+         FROM notifications.in_app_template_versions v
+         JOIN notifications.templates t ON t.id = v.template_id
+        WHERE t.code NOT LIKE 'fixture.%'`,
+    );
+    const inDatabase = rows.map((row) => templateKey(row.code, row.version_no, row.locale)).sort();
+
+    expect(inDatabase).toEqual(Object.keys(IN_APP_TEMPLATES).sort());
+    for (const row of rows) {
+      const template = IN_APP_TEMPLATES[templateKey(row.code, row.version_no, row.locale)]!;
+      expect(inAppContentHash(template).equals(row.body_sha256)).toBe(true);
+    }
+  });
+
+  it('purges expired notification idempotency keys with the core ones (OBX-6)', async () => {
+    const person = await grantee(franchiseA);
+    const body = { changes: [{ topic: 'fixture_news', channel: 'email' as const, enabled: true }] };
+    const request = idempotency(PREFERENCES, body);
+    await updateOwnPreferences(api.writer, body, {
+      personId: person.personId,
+      idempotency: request,
+    });
+    await owner.query(
+      `UPDATE notifications.idempotency_keys
+          SET created_at = now() - interval '2 days', expires_at = now() - interval '1 day'
+        WHERE principal_id = $1 AND key = $2`,
+      [person.personId, request.key],
+    );
+
+    expect(await purgeExpiredIdempotencyKeys(worker.writerPool)).toBeGreaterThanOrEqual(1);
+    const { rows } = await owner.query(
+      `SELECT 1 FROM notifications.idempotency_keys WHERE principal_id = $1`,
+      [person.personId],
+    );
+    expect(rows).toEqual([]);
   });
 });
 
