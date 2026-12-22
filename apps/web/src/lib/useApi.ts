@@ -68,7 +68,8 @@ export const OWN_KEY = 'own';
 /** The student's own record: number, email and emergency contact. */
 export const useMyRecord = () => useOwnQuery(['record'], (v) => api.myRecord(v));
 /** The programs the student studies, with the award disclosure. */
-export const useMyPrograms = () => useOwnQuery(['programs'], (v) => api.myPrograms(v));
+export const useMyPrograms = (enabled = true) =>
+  useOwnQuery(['programs'], (v) => api.myPrograms(v), { enabled });
 /** Sessions, the courses taken and the courses that could be added. */
 export const useMyEnrolment = () => useOwnQuery(['enrolment'], (v) => api.myEnrolment(v));
 /** Active holds on the student's account. */
@@ -212,13 +213,14 @@ export function useAppeal(id: string) {
   );
 }
 /** A list screen's rows, each with the actions this person may take. */
-export function useRows(resource: string) {
+export function useRows(resource: string, enabled = true) {
   const viewer = useViewer();
   const { staticSample } = useLaterPhaseMode();
   return useQuery({
     queryKey: [staticSample ? 'sample-rows' : 'rows', resource, viewer.tenantId],
     queryFn: () =>
       staticSample ? Promise.resolve(sampleRows(resource)) : api.rows(resource, viewer),
+    enabled,
   });
 }
 /** The choices a form field offers. */
@@ -230,8 +232,8 @@ export const useOptions = (source: string | undefined) =>
 export const useStaffSummary = (enabled = true) =>
   useTenantQuery(['staff-summary'], (tenantId) => api.staffSummary(tenantId), { enabled });
 /** Numbers for the headquarters overview. */
-export const useHqSummary = () =>
-  useTenantQuery(['hq-summary'], (tenantId) => api.hqSummary(tenantId));
+export const useHqSummary = (enabled = true) =>
+  useTenantQuery(['hq-summary'], (tenantId) => api.hqSummary(tenantId), { enabled });
 /** Approved centres, public. */
 export const useCentres = () => useQuery({ queryKey: ['centres'], queryFn: () => api.centres() });
 /** A live class. */
@@ -292,7 +294,8 @@ export const useFranchiseLaterPhase = (enabled: boolean) =>
 /** What the add-lead form offers: catalog entries and the consent notice. */
 export const useLeadForm = () => useFranchiseQuery(['lead-form'], (v) => api.leadForm(v));
 /** The franchise's leads. */
-export const useLeads = () => useFranchiseQuery(['leads'], (v) => api.leads(v));
+export const useLeads = (enabled = true) =>
+  useFranchiseQuery(['leads'], (v) => api.leads(v), { enabled });
 /** Applications the franchise handles. */
 export const useFranchiseApplications = () =>
   useFranchiseQuery(['applications'], (v) => api.franchiseApplications(v));
