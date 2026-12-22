@@ -811,6 +811,44 @@ ALTER FUNCTION admissions.guard_lead_change() OWNER TO app_migrator;
 COMMENT ON FUNCTION admissions.guard_lead_change() IS 'Lead guard: actors and times from the context, allowed steps only, first contact with evidence and a per-tenant limit (task 23).';
 
 --
+-- Name: lead_dispute_decision_guard(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
+--
+
+CREATE FUNCTION admissions.lead_dispute_decision_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  -- Only a change to `decided` reaches the permission check, in its own
+  -- statement: PostgreSQL checks EXECUTE when it prepares an expression,
+  -- so the queue steps (open, queued) never need it.
+  -- A decision is final: a decided dispute never changes again (security
+  -- review of this fix), so no later write skips the check below.
+  IF TG_OP = 'UPDATE' AND OLD.status = 'decided' THEN
+    RAISE EXCEPTION 'admissions.dispute_not_open: the dispute is already decided'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.status <> 'decided' THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.decided_by IS DISTINCT FROM app.person_id()
+     OR NOT core.caller_holds_hq_admissions_permission('admissions.lead_dispute.decide') THEN
+    RAISE EXCEPTION 'admissions.permission_denied: the caller may not decide a lead dispute'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION admissions.lead_dispute_decision_guard() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION lead_dispute_decision_guard(); Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION admissions.lead_dispute_decision_guard() IS 'Refuses a lead dispute decision unless the signed-in decider holds admissions.lead_dispute.decide on HQ (OPS-02, Milestone 1 task 23).';
+
+--
 -- Name: published_catalog_entries(text, uuid, integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_catalog
 --
 
@@ -3132,40 +3170,40 @@ ALTER FUNCTION core.privileged_grants_suspended(p_person_id uuid) OWNER TO fn_co
 COMMENT ON FUNCTION core.privileged_grants_suspended(p_person_id uuid) IS 'True while a (confirmed) suspected-takeover removal of the person is pending: their non-learner grants give no authority (Milestone 1 task 4, S4).';
 
 --
--- Name: role_grantability; Type: TABLE; Schema: core; Owner: app_migrator
+-- Name: role_permissions; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
-CREATE TABLE core.role_grantability (
-    grantor_role_id uuid NOT NULL,
-    grantable_role_id uuid NOT NULL,
+CREATE TABLE core.role_permissions (
+    role_id uuid NOT NULL,
+    permission_code text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
-ALTER TABLE core.role_grantability OWNER TO app_migrator;
+ALTER TABLE core.role_permissions OWNER TO app_migrator;
 
 --
--- Name: TABLE role_grantability; Type: COMMENT; Schema: core; Owner: app_migrator
+-- Name: TABLE role_permissions; Type: COMMENT; Schema: core; Owner: app_migrator
 --
 
-COMMENT ON TABLE core.role_grantability IS 'Which role may grant which role (D16, kind R); replaces the v1 uuid[] array.';
+COMMENT ON TABLE core.role_permissions IS 'Permissions of each role (kind R).';
 
 --
--- Name: COLUMN role_grantability.grantor_role_id; Type: COMMENT; Schema: core; Owner: app_migrator
+-- Name: COLUMN role_permissions.role_id; Type: COMMENT; Schema: core; Owner: app_migrator
 --
 
-COMMENT ON COLUMN core.role_grantability.grantor_role_id IS 'class=public';
+COMMENT ON COLUMN core.role_permissions.role_id IS 'class=public';
 
 --
--- Name: COLUMN role_grantability.grantable_role_id; Type: COMMENT; Schema: core; Owner: app_migrator
+-- Name: COLUMN role_permissions.permission_code; Type: COMMENT; Schema: core; Owner: app_migrator
 --
 
-COMMENT ON COLUMN core.role_grantability.grantable_role_id IS 'class=public';
+COMMENT ON COLUMN core.role_permissions.permission_code IS 'class=public';
 
 --
--- Name: COLUMN role_grantability.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+-- Name: COLUMN role_permissions.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
 --
 
-COMMENT ON COLUMN core.role_grantability.created_at IS 'class=internal';
+COMMENT ON COLUMN core.role_permissions.created_at IS 'class=internal';
 
 --
 -- Name: tenant_closure; Type: TABLE; Schema: core; Owner: app_migrator
@@ -3211,6 +3249,92 @@ COMMENT ON COLUMN core.tenant_closure.depth IS 'class=internal';
 --
 
 COMMENT ON COLUMN core.tenant_closure.created_at IS 'class=internal';
+
+--
+-- Name: has_permission(uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) RETURNS boolean
+    LANGUAGE sql STABLE
+    RETURN (EXISTS (SELECT 1 FROM (((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles r ON ((r.id = g.role_id))) JOIN core.role_permissions rp ON (((rp.role_id = g.role_id) AND (rp.permission_code = has_permission.p_permission_code)))) WHERE ((m.person_id = has_permission.p_person_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.status = 'approved'::text) AND (g.revoked_at IS NULL) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (r.status = 'active'::text) AND (NOT ((r.scope_level <> 'self'::text) AND core.privileged_grants_suspended(has_permission.p_person_id))) AND ((g.tenant_id = has_permission.p_tenant_id) OR (r.inherits_down AND (g.kind <> 'break_glass'::text) AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE ((c.ancestor_id = g.tenant_id) AND (c.descendant_id = has_permission.p_tenant_id)))))))));
+
+ALTER FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) IS 'In-database permission check (review S1): a current grant holding the permission on the tenant or an ancestor.';
+
+--
+-- Name: holds_hq_permission(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.holds_hq_permission(p_person_id uuid, p_permission_code text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_person_id IS NOT NULL) AND core.has_permission(p_person_id, app.hq_tenant_id(), p_permission_code));
+
+ALTER FUNCTION core.holds_hq_permission(p_person_id uuid, p_permission_code text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION holds_hq_permission(p_person_id uuid, p_permission_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.holds_hq_permission(p_person_id uuid, p_permission_code text) IS 'The person holds the permission on the HQ tenant (lifecycle approvals, Milestone 1 task 15).';
+
+--
+-- Name: caller_holds_hq_admissions_permission(text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_holds_hq_admissions_permission(p_permission_code text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_permission_code IS NOT NULL) AND starts_with(p_permission_code, 'admissions.'::text) AND core.holds_hq_permission(app.person_id(), p_permission_code));
+
+ALTER FUNCTION core.caller_holds_hq_admissions_permission(p_permission_code text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_holds_hq_admissions_permission(p_permission_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_holds_hq_admissions_permission(p_permission_code text) IS 'The signed-in caller holds the admissions permission on the HQ tenant (lead dispute decisions, Milestone 1 task 23).';
+
+--
+-- Name: role_grantability; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.role_grantability (
+    grantor_role_id uuid NOT NULL,
+    grantable_role_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE core.role_grantability OWNER TO app_migrator;
+
+--
+-- Name: TABLE role_grantability; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.role_grantability IS 'Which role may grant which role (D16, kind R); replaces the v1 uuid[] array.';
+
+--
+-- Name: COLUMN role_grantability.grantor_role_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grantability.grantor_role_id IS 'class=public';
+
+--
+-- Name: COLUMN role_grantability.grantable_role_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grantability.grantable_role_id IS 'class=public';
+
+--
+-- Name: COLUMN role_grantability.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_grantability.created_at IS 'class=internal';
 
 --
 -- Name: can_grant_role(uuid, uuid, uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -4088,75 +4212,6 @@ ALTER FUNCTION core.grant_needs_enrolment(p_tenant_id uuid, p_grant_id uuid) OWN
 --
 
 COMMENT ON FUNCTION core.grant_needs_enrolment(p_tenant_id uuid, p_grant_id uuid) IS 'True when a current grant raised its person''s needed sign-in level (MFA enrolment job, R2-S3).';
-
---
--- Name: role_permissions; Type: TABLE; Schema: core; Owner: app_migrator
---
-
-CREATE TABLE core.role_permissions (
-    role_id uuid NOT NULL,
-    permission_code text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
-);
-
-ALTER TABLE core.role_permissions OWNER TO app_migrator;
-
---
--- Name: TABLE role_permissions; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON TABLE core.role_permissions IS 'Permissions of each role (kind R).';
-
---
--- Name: COLUMN role_permissions.role_id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.role_permissions.role_id IS 'class=public';
-
---
--- Name: COLUMN role_permissions.permission_code; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.role_permissions.permission_code IS 'class=public';
-
---
--- Name: COLUMN role_permissions.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.role_permissions.created_at IS 'class=internal';
-
---
--- Name: has_permission(uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: app_migrator
---
-
-CREATE FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) RETURNS boolean
-    LANGUAGE sql STABLE
-    RETURN (EXISTS (SELECT 1 FROM (((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles r ON ((r.id = g.role_id))) JOIN core.role_permissions rp ON (((rp.role_id = g.role_id) AND (rp.permission_code = has_permission.p_permission_code)))) WHERE ((m.person_id = has_permission.p_person_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.status = 'approved'::text) AND (g.revoked_at IS NULL) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (r.status = 'active'::text) AND (NOT ((r.scope_level <> 'self'::text) AND core.privileged_grants_suspended(has_permission.p_person_id))) AND ((g.tenant_id = has_permission.p_tenant_id) OR (r.inherits_down AND (g.kind <> 'break_glass'::text) AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE ((c.ancestor_id = g.tenant_id) AND (c.descendant_id = has_permission.p_tenant_id)))))))));
-
-ALTER FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) OWNER TO app_migrator;
-
---
--- Name: FUNCTION has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) IS 'In-database permission check (review S1): a current grant holding the permission on the tenant or an ancestor.';
-
---
--- Name: holds_hq_permission(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
---
-
-CREATE FUNCTION core.holds_hq_permission(p_person_id uuid, p_permission_code text) RETURNS boolean
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN ((p_person_id IS NOT NULL) AND core.has_permission(p_person_id, app.hq_tenant_id(), p_permission_code));
-
-ALTER FUNCTION core.holds_hq_permission(p_person_id uuid, p_permission_code text) OWNER TO fn_core_identity;
-
---
--- Name: FUNCTION holds_hq_permission(p_person_id uuid, p_permission_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
---
-
-COMMENT ON FUNCTION core.holds_hq_permission(p_person_id uuid, p_permission_code text) IS 'The person holds the permission on the HQ tenant (lifecycle approvals, Milestone 1 task 15).';
 
 --
 -- Name: holds_hq_privileged_role(uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -21944,6 +21999,12 @@ CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON admissions.status_history
 CREATE TRIGGER check_catalog_entry_change BEFORE INSERT OR UPDATE ON admissions.catalog_entries FOR EACH ROW EXECUTE FUNCTION admissions.check_catalog_entry_change();
 
 --
+-- Name: lead_disputes decision_permission; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER decision_permission BEFORE INSERT OR UPDATE ON admissions.lead_disputes FOR EACH ROW EXECUTE FUNCTION admissions.lead_dispute_decision_guard();
+
+--
 -- Name: leads guard_change; Type: TRIGGER; Schema: admissions; Owner: app_migrator
 --
 
@@ -26259,6 +26320,7 @@ GRANT USAGE ON SCHEMA core TO fn_core_grants;
 GRANT USAGE ON SCHEMA core TO fn_core_identity;
 GRANT USAGE ON SCHEMA core TO app_refdata_sync;
 GRANT USAGE ON SCHEMA core TO fn_core_refdata;
+GRANT USAGE ON SCHEMA core TO fn_admissions_dedupe;
 
 --
 -- Name: SCHEMA curriculum; Type: ACL; Schema: -; Owner: app_migrator
@@ -26357,6 +26419,12 @@ GRANT ALL ON FUNCTION admissions.decide_lead_dispute(p_dispute_id uuid, p_decisi
 --
 
 REVOKE ALL ON FUNCTION admissions.guard_lead_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION lead_dispute_decision_guard(); Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION admissions.lead_dispute_decision_guard() FROM PUBLIC;
 
 --
 -- Name: FUNCTION published_catalog_entries(p_country text, p_after uuid, p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_catalog
@@ -27070,14 +27138,15 @@ GRANT ALL ON FUNCTION core.privileged_grants_suspended(p_person_id uuid) TO fn_c
 GRANT ALL ON FUNCTION core.privileged_grants_suspended(p_person_id uuid) TO app_api;
 
 --
--- Name: TABLE role_grantability; Type: ACL; Schema: core; Owner: app_migrator
+-- Name: TABLE role_permissions; Type: ACL; Schema: core; Owner: app_migrator
 --
 
-GRANT SELECT ON TABLE core.role_grantability TO app_api;
-GRANT SELECT ON TABLE core.role_grantability TO app_api_hq;
-GRANT SELECT ON TABLE core.role_grantability TO app_worker;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE core.role_grantability TO app_refdata_sync;
-GRANT SELECT ON TABLE core.role_grantability TO fn_core_grants;
+GRANT SELECT ON TABLE core.role_permissions TO app_api;
+GRANT SELECT ON TABLE core.role_permissions TO app_api_hq;
+GRANT SELECT ON TABLE core.role_permissions TO app_worker;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE core.role_permissions TO app_refdata_sync;
+GRANT SELECT ON TABLE core.role_permissions TO fn_core_memberships;
+GRANT SELECT ON TABLE core.role_permissions TO fn_core_identity;
 
 --
 -- Name: TABLE tenant_closure; Type: ACL; Schema: core; Owner: app_migrator
@@ -27089,6 +27158,38 @@ GRANT SELECT,INSERT,DELETE ON TABLE core.tenant_closure TO fn_core_tenancy;
 GRANT SELECT ON TABLE core.tenant_closure TO fn_core_grants;
 GRANT SELECT ON TABLE core.tenant_closure TO fn_core_memberships;
 GRANT SELECT ON TABLE core.tenant_closure TO fn_core_identity;
+
+--
+-- Name: FUNCTION has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) TO fn_core_memberships;
+GRANT ALL ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) TO fn_core_identity;
+
+--
+-- Name: FUNCTION holds_hq_permission(p_person_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.holds_hq_permission(p_person_id uuid, p_permission_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.holds_hq_permission(p_person_id uuid, p_permission_code text) TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION caller_holds_hq_admissions_permission(p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_holds_hq_admissions_permission(p_permission_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_holds_hq_admissions_permission(p_permission_code text) TO fn_admissions_dedupe;
+
+--
+-- Name: TABLE role_grantability; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.role_grantability TO app_api;
+GRANT SELECT ON TABLE core.role_grantability TO app_api_hq;
+GRANT SELECT ON TABLE core.role_grantability TO app_worker;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE core.role_grantability TO app_refdata_sync;
+GRANT SELECT ON TABLE core.role_grantability TO fn_core_grants;
 
 --
 -- Name: FUNCTION can_grant_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid); Type: ACL; Schema: core; Owner: app_migrator
@@ -27221,32 +27322,6 @@ GRANT ALL ON FUNCTION core.grant_job_target(p_tenant_id uuid, p_grant_id uuid) T
 
 REVOKE ALL ON FUNCTION core.grant_needs_enrolment(p_tenant_id uuid, p_grant_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.grant_needs_enrolment(p_tenant_id uuid, p_grant_id uuid) TO app_worker;
-
---
--- Name: TABLE role_permissions; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE core.role_permissions TO app_api;
-GRANT SELECT ON TABLE core.role_permissions TO app_api_hq;
-GRANT SELECT ON TABLE core.role_permissions TO app_worker;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE core.role_permissions TO app_refdata_sync;
-GRANT SELECT ON TABLE core.role_permissions TO fn_core_memberships;
-GRANT SELECT ON TABLE core.role_permissions TO fn_core_identity;
-
---
--- Name: FUNCTION has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: app_migrator
---
-
-REVOKE ALL ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
-GRANT ALL ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) TO fn_core_memberships;
-GRANT ALL ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) TO fn_core_identity;
-
---
--- Name: FUNCTION holds_hq_permission(p_person_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
---
-
-REVOKE ALL ON FUNCTION core.holds_hq_permission(p_person_id uuid, p_permission_code text) FROM PUBLIC;
-GRANT ALL ON FUNCTION core.holds_hq_permission(p_person_id uuid, p_permission_code text) TO fn_core_tenancy;
 
 --
 -- Name: FUNCTION holds_hq_privileged_role(p_person_id uuid); Type: ACL; Schema: core; Owner: app_migrator

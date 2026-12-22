@@ -1,5 +1,6 @@
 import {
   ConflictException,
+  ForbiddenException,
   HttpException,
   HttpStatus,
   NotFoundException,
@@ -12,8 +13,11 @@ import {
 
 /** Database refusal codes (the message prefix) with their status and API code. */
 const REFUSALS: Readonly<
-  Record<string, { readonly status: 404 | 409 | 422 | 429; readonly code: string }>
+  Record<string, { readonly status: 403 | 404 | 409 | 422 | 429; readonly code: string }>
 > = {
+  // The decision guard of a lead dispute (migration 20261222141100): the
+  // route's permission guard refuses first, so this is defense in depth.
+  'admissions.permission_denied': { status: 403, code: 'admissions.permission_denied' },
   'admissions.lead_not_found': { status: 404, code: 'not_found' },
   'admissions.dispute_not_found': { status: 404, code: 'not_found' },
   'admissions.lead_status_invalid': { status: 409, code: 'admissions.lead_status_invalid' },
@@ -82,6 +86,8 @@ export function leadProblem(error: unknown): unknown {
   const known = refusal.prefix === undefined ? undefined : REFUSALS[refusal.prefix];
   if (known === undefined) return error;
   switch (known.status) {
+    case 403:
+      return new ForbiddenException({ code: known.code });
     case 404:
       return new NotFoundException();
     case 409:
