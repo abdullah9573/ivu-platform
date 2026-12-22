@@ -1,6 +1,10 @@
 import { expect, test } from '@playwright/test';
 import { expectAccessible, openPortal, signIn } from './support';
 
+/** Preview catalog entries of the mock server (src/mocks/catalog-data.ts). Clearly fake ids. */
+const OPEN_ENTRY = '00000000-0000-4000-8000-00000000c001';
+const CLOSED_ENTRY = '00000000-0000-4000-8000-00000000c003';
+
 // The critical journeys of milestone 1 task 38, each checked with axe (WCAG 2.2 AA) at every step
 // that shows a new screen or state. Each project in playwright.config.ts runs them all: desktop,
 // phone and reduced motion. Tasks 39 to 44 add the checks of their own journeys here.
@@ -15,6 +19,53 @@ test.describe('public site', () => {
       await part.scrollIntoViewIfNeeded();
     }
     await expectAccessible(page, 'home, scrolled through');
+  });
+
+  test('the programme catalogue and a programme page pass WCAG 2.2 AA (task 39)', async ({
+    page,
+  }) => {
+    await page.goto('/programmes');
+    await expect(page.getByRole('heading', { name: 'Programmes', level: 1 })).toBeVisible();
+    await expect(page.getByText(/Showing 10 programmes/)).toBeVisible();
+    await expectAccessible(page, 'programme catalogue');
+    await page.getByRole('button', { name: 'Show more programmes' }).click();
+    await expect(page.getByText(/Showing 12 programmes/)).toBeVisible();
+    await expectAccessible(page, 'programme catalogue, second page');
+    await page.getByLabel('Studying from').selectOption('AE');
+    await expect(page.getByText(/for students in United Arab Emirates\./)).toBeVisible();
+    await expectAccessible(page, 'programme catalogue, one country');
+
+    await page.goto(`/programmes/${OPEN_ENTRY}`);
+    await expect(page.getByRole('link', { name: 'Start my application' })).toBeVisible();
+    await expectAccessible(page, 'programme page, open');
+    await page.goto(`/programmes/${CLOSED_ENTRY}`);
+    await expect(page.getByText('This programme is not open for applications.')).toBeVisible();
+    await expectAccessible(page, 'programme page, not open');
+  });
+
+  test('the enquiry form passes WCAG 2.2 AA, also with its errors shown (task 39)', async ({
+    page,
+  }) => {
+    await page.goto(`/enquire?entry=${OPEN_ENTRY}`);
+    await expect(page.getByRole('heading', { name: 'Ask a question', level: 1 })).toBeVisible();
+    await expectAccessible(page, 'enquiry');
+    await page.getByRole('button', { name: 'Send my question' }).click();
+    await expect(page.getByRole('group', { name: 'Check these answers' })).toBeVisible();
+    await expectAccessible(page, 'enquiry with errors');
+  });
+
+  test('news, policies and franchise opportunities pass WCAG 2.2 AA (task 39)', async ({
+    page,
+  }) => {
+    for (const [path, heading] of [
+      ['/news', 'News'],
+      ['/policies', 'Policies'],
+      ['/franchise-opportunities', 'Run IVU in your country'],
+    ]) {
+      await page.goto(path as string);
+      await expect(page.getByRole('heading', { name: heading, level: 1 })).toBeVisible();
+      await expectAccessible(page, heading as string);
+    }
   });
 });
 
@@ -51,7 +102,7 @@ test.describe('sign up and apply', () => {
 
   test('an applicant starts an application on screens that pass WCAG 2.2 AA', async ({ page }) => {
     await signIn(page, 'student@example.com');
-    await page.goto('/apply/bsc-cs');
+    await page.goto(`/apply/${OPEN_ENTRY}`);
     await expect(page.getByRole('heading', { name: 'About you', level: 1 })).toBeVisible();
     await expectAccessible(page, 'apply, first step');
     await page.getByRole('button', { name: 'Save and continue' }).click();

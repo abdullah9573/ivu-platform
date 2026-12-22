@@ -24,7 +24,7 @@ function upNext(apps: Application[]) {
       title: `Finish your application for ${draft.programmeTitle}`,
       meta: 'Your answers are saved. You can continue where you stopped.',
       actionLabel: 'Continue my application',
-      href: `/apply/${encodeURIComponent(draft.programmeId)}`,
+      href: `/apply/${encodeURIComponent(draft.catalogEntryId)}`,
     };
   return undefined;
 }
@@ -69,7 +69,7 @@ function ApplicationRow({ app }: { app: Application }) {
       ) : null}
       <div className="row">
         {app.allowedActions.includes('edit') ? (
-          <Button href={`/apply/${encodeURIComponent(app.programmeId)}`}>
+          <Button href={`/apply/${encodeURIComponent(app.catalogEntryId)}`}>
             Continue my application
           </Button>
         ) : null}

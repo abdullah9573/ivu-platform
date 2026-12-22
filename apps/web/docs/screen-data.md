@@ -35,11 +35,12 @@ otherwise shows "Your organisation" and places the tenant by its codes alone (se
 
 | Screen             | Endpoint (proposed)                                | Fields                                                                                                                        |
 | ------------------ | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Home, programmes   | `GET /v1/programmes` (public)                      | `id, title, level, mode, duration, feeMinor, currency, deadline`                                                              |
-| Programme detail   | `GET /v1/programmes/{id}`                          | the above plus `outcomes[]`, awarding body, recognition limits                                                                |
+| Programmes         | `GET /v1/public/catalog?limit&cursor&country` (task 22, no sign-in) | `PublicCatalogPage` of `@ivu/contracts`: keyset pages of at most 20, `nextCursor`; only `country` filters |
+| Programme detail   | `GET /v1/public/catalog/{entryId}` (task 22, no sign-in) | `PublicCatalogEntryDetail`: the entry plus `entryCriteria[], outcomes[], courses[], deadlines[]`; `recognition` word for word or null |
+| Enquiry            | `POST /v1/inquiries` (task 33, public; proposed shape in `src/features/public/inquiry.ts`) | sends `catalogEntryId, givenName, familyName, email, phone?, message, consentGiven`; answers `reference` |
 | Register           | `POST /v1/registrations` (task 2 contract)          | sends `givenName, familyName` only; the email comes from the verified token; no Idempotency-Key                               |
-| Your applications  | `GET /v1/me/applications` (applicant)              | `Application[]` (`features/applicant/contracts.ts`): status, history, decision reason, appeal with outcome reason, `allowedActions`; another person's: 404          |
-| Apply: draft       | `POST /v1/me/applications`, `PATCH /v1/me/applications/{id}` | sends `intakeId`, then `formAnswers, rowVersion` (self-scope fields only; 409 on an old version)                  |
+| Your applications  | `GET /v1/me/applications` (applicant)              | `Application[]` (`features/applicant/contracts.ts`): `catalogEntryId`, status, history, decision reason, appeal with outcome reason, `allowedActions`; another person's: 404          |
+| Apply: draft       | `POST /v1/me/applications`, `PATCH /v1/me/applications/{id}` | sends `catalogEntryId` (proposal for task 24, `TODO(M1-24)`), then `formAnswers, rowVersion` (self-scope fields only; 409 on an old version)                  |
 | Apply: documents   | `POST /v1/me/applications/{id}/documents`, `.../{docId}/complete`, `.../{docId}/remove` | task 6 shape: `kind, fileName, contentType, sizeBytes, sha256` → document and presigned POST; scan state on the document |
 | Apply: consent     | `GET` and `POST /v1/me/applications/{id}/consent`  | the notice version; sends `noticeVersionId`                                                                                   |
 | Apply: submit      | `POST /v1/me/applications/{id}/submit`             | 422 `admissions.application_incomplete` with `errors[]`, or a refusal code (country, programme, franchise, under 18)          |

@@ -2,7 +2,10 @@ import type {
   CreateInvitationRequest,
   CreatedInvitation,
   Membership as StaffMembership,
+  PublicCatalogEntryDetail,
+  PublicCatalogPage,
 } from '@ivu/contracts';
+import type { InquiryReceipt, InquiryRequest } from '@/features/public/inquiry';
 import type * as fr from '@/features/franchise/model';
 import type * as fx from '@/mocks/fixtures';
 import type * as pd from '@/mocks/portal-data';
@@ -143,6 +146,54 @@ async function http<T>(path: string, init?: RequestInit): Promise<T> {
     );
   }
   return res.json() as Promise<T>;
+}
+
+/**
+ * A call to a public route (`@PublicRoute()`, no sign-in): no token is sent, even when the person
+ * is signed in, and a 401 never signs anyone out. Only the problem's code reaches the screen.
+ */
+async function publicCall<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  headers.set('Accept', 'application/json');
+  const res = await fetch(`${BASE}${path}`, { ...init, headers, credentials: 'omit' });
+  if (!res.ok) {
+    const problem = readProblem(await res.json().catch(() => null));
+    throw new ApiError(
+      res.status,
+      FRIENDLY[res.status] ?? 'Something went wrong on our side. Try again in a moment.',
+      problem.code,
+      problem.fields,
+    );
+  }
+  return res.json() as Promise<T>;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The query of the public catalog the screens send (task 22 `PublicCatalogQuerySchema`). */
+export interface PublicCatalogQueryInput {
+  limit?: number;
+  cursor?: string;
+  /** ISO 3166-1 alpha-2, for example `PK`. */
+  country?: string;
+}
+
+/** The query string of the public catalog; only the contract's fields, each checked. */
+export function publicCatalogSearch(query: PublicCatalogQueryInput = {}): string {
+  const params = new URLSearchParams();
+  if (query.limit !== undefined) params.set('limit', String(query.limit));
+  if (query.cursor !== undefined) {
+    if (!/^[A-Za-z0-9_-]{1,200}$/.test(query.cursor))
+      throw new ApiError(400, 'We could not load more programmes. Refresh the page.');
+    params.set('cursor', query.cursor);
+  }
+  if (query.country) {
+    if (!/^[A-Z]{2}$/.test(query.country))
+      throw new ApiError(400, 'Choose a country from the list.');
+    params.set('country', query.country);
+  }
+  const text = params.toString();
+  return text ? `?${text}` : '';
 }
 
 /** A command. The idempotency key makes a retried click safe (SRS section 19). */
@@ -349,8 +400,25 @@ export const liveApi = {
   submitAssignment: (_courseId: string, assignmentId: string, files: string[], key: string) =>
     post<{ receipt: string }>(`/assignments/${seg(assignmentId)}/submissions`, key, { files }),
 
-  programmes: () => http<fx.Programme[]>('/programmes'),
-  programme: (id: string) => http<fx.Programme | undefined>(`/programmes/${seg(id)}`),
+  /** One page of the public catalog (task 22; keyset pages of at most 20, no sign-in). */
+  publicCatalog: (query: PublicCatalogQueryInput = {}) =>
+    publicCall<PublicCatalogPage>(`/public/catalog${publicCatalogSearch(query)}`),
+  /** One public catalog entry with its programme page details (task 22). */
+  publicCatalogEntry: async (id: string) => {
+    // The route takes a UUID only; any other address is a page that does not exist.
+    if (!UUID.test(id)) throw new ApiError(404, 'We could not find this.');
+    return publicCall<PublicCatalogEntryDetail>(`/public/catalog/${id}`);
+  },
+  /**
+   * Sends an admissions enquiry (task 33's public route; TODO(M1-33): its contract). No token:
+   * the route is public, and the handling tenant comes from the catalog entry on the server.
+   */
+  sendInquiry: (body: InquiryRequest, key: string) =>
+    publicCall<InquiryReceipt>('/inquiries', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      body: JSON.stringify(body),
+    }),
   /** Public list of approved centres only. */
   centres: () => http<sm.Centre[]>('/centres'),
   checkCertificate: (code: string) =>
@@ -365,9 +433,13 @@ export const liveApi = {
   myApplications: () => http<ap.Application[]>('/me/applications'),
   /** One of the signed-in applicant's applications. */
   myApplication: (id: string) => http<ap.Application>(`/me/applications/${seg(id)}`),
-  /** Starts a draft for an intake. The draft lives only on the server (task 24, Decisions 17). */
-  startDraft: (intakeId: string, key: string) =>
-    post<ap.Application>('/me/applications', key, { intakeId }),
+  /**
+   * Starts a draft from a public catalog entry; the server takes the intake and the handling
+   * franchise from the entry (TODO(M1-24): the task 24 contract confirms the body). The draft
+   * lives only on the server (task 24, Decisions 17).
+   */
+  startDraft: (catalogEntryId: string, key: string) =>
+    post<ap.Application>('/me/applications', key, { catalogEntryId }),
   /** Saves the draft's own answers; an older `rowVersion` answers 409. */
   saveDraft: (id: string, body: ap.SaveDraftRequest, key: string) =>
     patch<ap.Application>(`/me/applications/${seg(id)}`, key, body),
