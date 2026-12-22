@@ -25,6 +25,14 @@ services:
       # Read by the back-channel logout URL of the web clients in realm-ivu.json:
       # the API as this container reaches it (task 14, IDN-4).
       IVU_API_BASE_URL: ${IVU_API_BASE_URL:?set IVU_API_BASE_URL in .env}
+      # Read by the secrets of the three OpenFGA clients in realm-ivu.json
+      # (Milestone 1 task 5, FGA-1); the same values the API, the worker and
+      # the deploy command read from .env. Compose refuses to start without
+      # them; an AWS import must check the same (task 11), or the realm would
+      # take the literal placeholder as the secret.
+      OPENFGA_API_CLIENT_SECRET: ${OPENFGA_API_CLIENT_SECRET:?set OPENFGA_API_CLIENT_SECRET in .env}
+      OPENFGA_SYNC_CLIENT_SECRET: ${OPENFGA_SYNC_CLIENT_SECRET:?set OPENFGA_SYNC_CLIENT_SECRET in .env}
+      OPENFGA_DEPLOY_CLIENT_SECRET: ${OPENFGA_DEPLOY_CLIENT_SECRET:?set OPENFGA_DEPLOY_CLIENT_SECRET in .env}
     # Linux has no host.docker.internal by default; Docker Desktop has it.
     extra_hosts:
       - 'host.docker.internal:host-gateway'

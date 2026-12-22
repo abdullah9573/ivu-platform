@@ -119,7 +119,6 @@ describe('OpenFGA tuple sync and drift check (D16, TOP-5)', () => {
   afterAll(async () => {
     await api?.close();
     await worker?.close();
-    await fga?.container.stop();
   });
 
   it('writes a person’s tuples from their grants, so the model decides from core', async () => {

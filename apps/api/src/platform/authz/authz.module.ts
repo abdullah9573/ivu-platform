@@ -29,8 +29,9 @@ export interface AuthzModuleOptions {
   /** Clock; defaults to the system clock. Tests pass a fixed one. */
   readonly now?: () => Date;
   /**
-   * Run before the app serves: the API passes OpenFgaChecker.verifyPinnedModel,
-   * so it never starts on an unreviewed model (FGA-2).
+   * Run before the app serves: the API passes OpenFgaChecker.verifyPinnedModel
+   * and verifyMethodLimits, so it never starts on an unreviewed model (FGA-2)
+   * or against an OpenFGA without per-method limits (FGA-1).
    */
   readonly verifyOnStartup?: () => Promise<void>;
   /** Run on shutdown (closing the cache connection). */

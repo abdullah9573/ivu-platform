@@ -300,7 +300,10 @@ describe('affected-tenant query (Milestone 1 task 48, TEN-07)', () => {
       OPENFGA_API_URL: settings.api.apiUrl,
       OPENFGA_STORE_ID: settings.api.storeId,
       OPENFGA_AUTHORIZATION_MODEL_ID: settings.api.authorizationModelId,
-      OPENFGA_API_KEY: settings.api.apiKey,
+      OPENFGA_TOKEN_URL: settings.api.credentials.tokenUrl,
+      OPENFGA_TOKEN_AUDIENCE: settings.api.credentials.audience,
+      OPENFGA_API_CLIENT_ID: settings.api.credentials.clientId,
+      OPENFGA_API_CLIENT_SECRET: settings.api.credentials.clientSecret,
       AUTHZ_CONTEXT_SIGNING_KEY: 'test-only-context-signing-key-of-32-chars',
       VALKEY_HOST: valkey.host,
       VALKEY_PORT: String(valkey.port),
@@ -331,7 +334,6 @@ describe('affected-tenant query (Milestone 1 task 48, TEN-07)', () => {
     await app?.close();
     await Promise.all([api?.close(), worker?.close(), auditReader?.close()]);
     await new Promise((resolve) => jwksServer?.close(resolve));
-    await fga?.container.stop();
   });
 
   it('lists exactly the tenants the incident touched, with counts and no person ids (TEN-07)', async () => {

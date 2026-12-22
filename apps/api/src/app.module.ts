@@ -79,15 +79,16 @@ export class AppModule {
       auditReaderSettings === undefined
         ? undefined
         : createDatabaseClients({ role: 'app_audit_reader', writer: auditReaderSettings });
-    // The policy guard (task 13, SEC-02): OpenFGA with the API's own key and
-    // the pinned model, and the caller context from the signed Valkey cache.
+    // The policy guard (task 13, SEC-02): OpenFGA with the API's own client
+    // (role `reader`, Milestone 1 task 5) and the pinned model, and the
+    // caller context from the signed Valkey cache.
     const authz = apiAuthzSettings(config);
     const checker = new OpenFgaChecker(
       {
         apiUrl: authz.apiUrl,
         storeId: authz.storeId,
         authorizationModelId: authz.authorizationModelId,
-        apiKey: authz.apiKey,
+        credentials: authz.credentials,
         timeoutMs: authz.timeoutMs,
       },
       authz.listObjectsMaxResults,
@@ -129,7 +130,12 @@ export class AppModule {
           checker,
           contexts,
           audit: new AuthzAuditWriter(database.writer),
-          verifyOnStartup: () => checker.verifyPinnedModel(),
+          // Never serve on an unreviewed model (FGA-2) or against an OpenFGA
+          // that would let the API write (FGA-1, Milestone 1 task 5).
+          verifyOnStartup: async () => {
+            await checker.verifyPinnedModel();
+            await checker.verifyMethodLimits();
+          },
           onShutdown: () => cache.close(),
         }),
         TenantRateLimitModule.forRoot(rateLimits),

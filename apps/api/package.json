@@ -20,6 +20,7 @@
     "db:draft": "drizzle-kit generate --config drizzle.config.ts",
     "refdata:apply": "node --env-file-if-exists=../../.env.refdata-sync dist/platform/refdata/cli.js",
     "authz:deploy-model": "node --env-file-if-exists=../../.env dist/platform/authz/openfga/deploy-model-cli.js",
+    "authz:bootstrap": "node --env-file-if-exists=../../.env dist/platform/authz/openfga/bootstrap-cli.js",
     "identity:finish-offboarding": "node --env-file-if-exists=../../.env --env-file-if-exists=../../.env.identity-jobs dist/platform/auth/identity-jobs/finish-offboarding-cli.js"
   },
   "dependencies": {

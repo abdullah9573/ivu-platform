@@ -1,0 +1,62 @@
+model
+  schema 1.1
+
+# OpenFGA access control model (Milestone 1 task 5; threat model FGA-1).
+#
+# OpenFGA authorizes calls to itself with this model, kept in its own
+# access-control store: each API method maps to one can_call_* relation, and
+# the caller is application:<client id> from its Keycloak client-credentials
+# token (claim azp). This is the model of the OpenFGA documentation
+# ("Setup Access Control", experimental feature enable-access-control),
+# unchanged: OpenFGA requires the relations marked "required", and a
+# customized model may need its own migration later.
+#
+# IVU grants (written only by `authz:bootstrap`, which also deletes every
+# other tuple of the access-control store):
+#   application:ivu-openfga-api     reader        store:<ivu>  Check, ListObjects, Read, read models
+#   application:ivu-openfga-sync    reader        store:<ivu>  Read, read models (drift check, pinned model)
+#   application:ivu-openfga-sync    writer        store:<ivu>  Write (tuple sync)
+#   application:ivu-openfga-deploy  model_writer  store:<ivu>  WriteAuthorizationModel, read models
+# No application is admin of system:fga: with access control on, nobody can
+# create or delete stores or change these grants; that needs the bootstrap
+# server (access control off), which only an operator with the datastore
+# credentials can start.
+#
+# A change to this file needs the matching change to
+# access-control-model.json (its reviewed file snapshot, checked by
+# model.spec.ts).
+
+type system # required
+  relations
+    define admin: [application] # required
+    define can_call_create_stores: admin # required
+    define can_call_list_stores: [application, application:*] or admin # required
+
+type application # required
+
+type store # required
+  relations
+    define system: [system] # required
+    define admin: [application] or admin from system # required
+    define model_writer: [application] or admin
+    define reader: [application] or admin
+    define writer: [application] or admin
+    define can_call_delete_store: admin # required
+    define can_call_get_store: reader or writer or model_writer # required
+    define can_call_check: reader # required
+    define can_call_expand: reader # required
+    define can_call_list_objects: reader # required
+    define can_call_list_users: reader # required
+    define can_call_read: reader # required
+    define can_call_read_assertions: reader or model_writer # required
+    define can_call_read_authorization_models: reader or model_writer # required
+    define can_call_read_changes: reader # required
+    define can_call_write: writer # required
+    define can_call_write_assertions: model_writer # required
+    define can_call_write_authorization_models: model_writer # required
+
+type module # required
+  relations
+    define store: [store] # required
+    define writer: [application]
+    define can_call_write: writer or writer from store # required

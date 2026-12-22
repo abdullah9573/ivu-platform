@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { CredentialsMethod, OpenFgaClient } from '@openfga/sdk';
 import {
   OpenFgaChecker,
   OpenFgaTupleStore,
@@ -10,6 +9,7 @@ import {
   OPENFGA_IMAGE,
   TEST_LIST_OBJECTS_MAX_RESULTS,
   createTestStore,
+  rawOpenFgaClient,
   startOpenFga,
   type StartedOpenFga,
 } from '../testing/openfga-container.js';
@@ -59,7 +59,7 @@ function grantTuples(grant: GrantFact): FgaTuple[] {
 
 describe('OpenFGA model against a real server (FGA-2)', () => {
   let fga: StartedOpenFga;
-  let settings: { api: OpenFgaSettings; sync: OpenFgaSettings };
+  let settings: { api: OpenFgaSettings; sync: OpenFgaSettings; deploy: OpenFgaSettings };
   let checker: OpenFgaChecker;
   let store: OpenFgaTupleStore;
 
@@ -78,10 +78,6 @@ describe('OpenFGA model against a real server (FGA-2)', () => {
       deletes: [],
     });
   }, 180_000);
-
-  afterAll(async () => {
-    await fga?.container.stop();
-  });
 
   async function allowed(
     grantId: string,
@@ -109,11 +105,7 @@ describe('OpenFGA model against a real server (FGA-2)', () => {
   it('accepts the deployed model as the reviewed one, and refuses any other (FGA-2)', async () => {
     await expect(checker.verifyPinnedModel()).resolves.toBeUndefined();
 
-    const admin = new OpenFgaClient({
-      apiUrl: fga.apiUrl,
-      storeId: settings.api.storeId,
-      credentials: { method: CredentialsMethod.ApiToken, config: { token: fga.keys.deploy } },
-    });
+    const admin = rawOpenFgaClient(settings.deploy);
     const widened = structuredClone(AUTHORIZATION_MODEL);
     const tenant = widened.type_definitions.find((type) => type.type === 'tenant')!;
     // An unreviewed change: grants that do not inherit (acts_here) now
@@ -196,12 +188,7 @@ describe('OpenFGA model against a real server (FGA-2)', () => {
     });
 
     it('ignores condition values a caller tries to add to the query (FGA-4)', async () => {
-      const raw = new OpenFgaClient({
-        apiUrl: fga.apiUrl,
-        storeId: settings.api.storeId,
-        authorizationModelId: settings.api.authorizationModelId,
-        credentials: { method: CredentialsMethod.ApiToken, config: { token: fga.keys.api } },
-      });
+      const raw = rawOpenFgaClient(settings.api);
       const forged = await raw.check({
         user: `person:${PERSON}`,
         relation: 'acts',
