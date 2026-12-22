@@ -663,6 +663,203 @@ $$;
 
 ALTER FUNCTION audit.refuse_change() OWNER TO app_migrator;
 
+--
+-- Name: enrollment_refusal(uuid, text, text, text, text, text, text, text); Type: FUNCTION; Schema: compliance; Owner: app_migrator
+--
+
+CREATE FUNCTION compliance.enrollment_refusal(p_program_version_id uuid, p_program_level text, p_awarding_body text, p_tenant_country text, p_delivery_country text, p_delivery_mode text, p_location_type text, p_location_ref text) RETURNS TABLE(refusal text, program_authorization_id uuid)
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_now timestamptz := pg_catalog.now();
+  v_today date := (pg_catalog.now() AT TIME ZONE 'UTC')::date;
+  v_country text;
+  v_found boolean;
+  v_status text;
+  v_review jsonb;
+  v_signoffs jsonb;
+  v_auth_id uuid;
+  v_auth_level text;
+  v_auth_body text;
+  v_auth_signoffs jsonb;
+BEGIN
+  IF p_program_version_id IS NULL OR p_program_level IS NULL OR p_awarding_body IS NULL
+     OR p_delivery_country IS NULL OR p_delivery_mode IS NULL
+     OR p_location_type IS NULL OR p_location_ref IS NULL
+     OR (p_location_type = 'country' AND p_location_ref NOT IN ('*', p_delivery_country)) THEN
+    RETURN QUERY SELECT 'compliance.request_invalid'::text, NULL::uuid;
+    RETURN;
+  END IF;
+
+  -- REG-01: the franchise's country and the delivery country, each by its
+  -- latest policy version in effect today.
+  FOREACH v_country IN ARRAY ARRAY[p_tenant_country, p_delivery_country] LOOP
+    CONTINUE WHEN v_country IS NULL;
+    SELECT true, p.launch_status, p.legal_review, p.signoffs
+      INTO v_found, v_status, v_review, v_signoffs
+      FROM compliance.country_policies p
+     WHERE p.country_code = v_country AND p.effective_from <= v_today
+     ORDER BY p.version_no DESC
+     LIMIT 1;
+    IF v_found IS NOT TRUE OR v_status IS DISTINCT FROM 'approved' THEN
+      RETURN QUERY SELECT 'compliance.country_not_approved'::text, NULL::uuid;
+      RETURN;
+    END IF;
+    -- The constraints refuse such a row; checked again so the gate never
+    -- depends on a constraint alone (Decisions 20).
+    IF NOT compliance.legal_review_complete(v_review) THEN
+      RETURN QUERY SELECT 'compliance.country_review_incomplete'::text, NULL::uuid;
+      RETURN;
+    END IF;
+    IF NOT compliance.signoffs_complete(v_signoffs) THEN
+      RETURN QUERY SELECT 'compliance.country_signoffs_incomplete'::text, NULL::uuid;
+      RETURN;
+    END IF;
+    v_found := NULL;
+  END LOOP;
+
+  -- REG-02, HEF-01: the current authorization of this program version in
+  -- the delivery country and mode (the EXCLUDE constraint allows one).
+  SELECT a.id, a.qualification_level, a.awarding_body, a.signoffs
+    INTO v_auth_id, v_auth_level, v_auth_body, v_auth_signoffs
+    FROM compliance.program_authorizations a
+   WHERE a.program_version_id = p_program_version_id
+     AND a.country_code = p_delivery_country
+     AND a.delivery_mode = p_delivery_mode
+     AND a.valid_from <= v_now
+     AND (a.valid_to IS NULL OR a.valid_to > v_now);
+  IF v_auth_id IS NULL THEN
+    RETURN QUERY SELECT
+      CASE
+        WHEN EXISTS (SELECT 1 FROM compliance.program_authorizations a
+                      WHERE a.program_version_id = p_program_version_id
+                        AND a.country_code = p_delivery_country
+                        AND a.delivery_mode = p_delivery_mode
+                        AND a.valid_to <= v_now)
+          THEN 'compliance.authorization_expired'
+        WHEN EXISTS (SELECT 1 FROM compliance.program_authorizations a
+                      WHERE a.program_version_id = p_program_version_id
+                        AND a.country_code = p_delivery_country
+                        AND a.delivery_mode = p_delivery_mode
+                        AND a.valid_from > v_now)
+          THEN 'compliance.authorization_not_yet_valid'
+        ELSE 'compliance.program_not_authorized'
+      END::text,
+      NULL::uuid;
+    RETURN;
+  END IF;
+  IF NOT compliance.signoffs_complete(v_auth_signoffs) THEN
+    RETURN QUERY SELECT 'compliance.authorization_signoffs_incomplete'::text, NULL::uuid;
+    RETURN;
+  END IF;
+  IF v_auth_level IS DISTINCT FROM p_program_level THEN
+    RETURN QUERY SELECT 'compliance.authorization_level_mismatch'::text, NULL::uuid;
+    RETURN;
+  END IF;
+  -- HEF-03: the awarding body is shown word for word, so it must match exactly.
+  IF v_auth_body IS DISTINCT FROM p_awarding_body THEN
+    RETURN QUERY SELECT 'compliance.authorization_awarding_body_mismatch'::text, NULL::uuid;
+    RETURN;
+  END IF;
+  -- HEF-01 permitted locations: the exact location, or a country-wide row
+  -- for a territory or centre. Online delivery needs its own online row.
+  IF NOT EXISTS (
+    SELECT 1 FROM compliance.program_authorization_locations l
+     WHERE l.program_authorization_id = v_auth_id
+       AND ((l.location_type = p_location_type AND l.location_ref = p_location_ref)
+            OR (l.location_type = 'country'
+                AND l.location_ref IN ('*', p_delivery_country)
+                AND p_location_type IN ('country', 'territory', 'centre')))
+  ) THEN
+    RETURN QUERY SELECT 'compliance.location_not_authorized'::text, NULL::uuid;
+    RETURN;
+  END IF;
+  RETURN QUERY SELECT NULL::text, v_auth_id;
+END
+$$;
+
+ALTER FUNCTION compliance.enrollment_refusal(p_program_version_id uuid, p_program_level text, p_awarding_body text, p_tenant_country text, p_delivery_country text, p_delivery_mode text, p_location_type text, p_location_ref text) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION enrollment_refusal(p_program_version_id uuid, p_program_level text, p_awarding_body text, p_tenant_country text, p_delivery_country text, p_delivery_mode text, p_location_type text, p_location_ref text); Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION compliance.enrollment_refusal(p_program_version_id uuid, p_program_level text, p_awarding_body text, p_tenant_country text, p_delivery_country text, p_delivery_mode text, p_location_type text, p_location_ref text) IS 'Why a program version may not be sold or enrolled here now, or the authorization that allows it (REG-01, REG-02, HEF-01, task 16).';
+
+--
+-- Name: legal_review_valid(jsonb); Type: FUNCTION; Schema: compliance; Owner: app_migrator
+--
+
+CREATE FUNCTION compliance.legal_review_valid(p_review jsonb) RETURNS boolean
+    LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+  v_entry jsonb;
+  v_areas text[] := ARRAY[]::text[];
+BEGIN
+  IF p_review IS NULL OR pg_catalog.jsonb_typeof(p_review) <> 'array'
+     OR pg_catalog.jsonb_array_length(p_review) > 8 THEN
+    RETURN false;
+  END IF;
+  FOR v_entry IN SELECT e.value FROM pg_catalog.jsonb_array_elements(p_review) AS e LOOP
+    IF pg_catalog.jsonb_typeof(v_entry) <> 'object'
+       OR (SELECT pg_catalog.array_agg(k.key ORDER BY k.key COLLATE "C")
+             FROM pg_catalog.jsonb_object_keys(v_entry) AS k(key))
+          IS DISTINCT FROM ARRAY['area', 'evidence_ref', 'outcome', 'reviewed_on']
+       OR pg_catalog.jsonb_typeof(v_entry -> 'area') <> 'string'
+       OR pg_catalog.jsonb_typeof(v_entry -> 'evidence_ref') <> 'string'
+       OR pg_catalog.jsonb_typeof(v_entry -> 'outcome') <> 'string'
+       OR pg_catalog.jsonb_typeof(v_entry -> 'reviewed_on') <> 'string'
+       OR NOT (v_entry ->> 'area' = ANY (ARRAY['franchise_disclosure', 'registration',
+                                               'education_licensing', 'consumer_protection',
+                                               'tax', 'privacy', 'employment', 'ai_delivery']))
+       OR NOT (v_entry ->> 'outcome' = ANY (ARRAY['cleared', 'not_cleared']))
+       OR v_entry ->> 'evidence_ref' !~ '^[a-z0-9][a-z0-9_.:/#-]{0,127}$'
+       OR v_entry ->> 'reviewed_on' !~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'
+       OR v_entry ->> 'area' = ANY (v_areas) THEN
+      RETURN false;
+    END IF;
+    -- A real calendar date (the pattern alone lets 2026-02-31 through).
+    BEGIN
+      PERFORM pg_catalog.make_date(pg_catalog.substr(v_entry ->> 'reviewed_on', 1, 4)::integer,
+                                   pg_catalog.substr(v_entry ->> 'reviewed_on', 6, 2)::integer,
+                                   pg_catalog.substr(v_entry ->> 'reviewed_on', 9, 2)::integer);
+    EXCEPTION WHEN datetime_field_overflow THEN
+      RETURN false;
+    END;
+    v_areas := v_areas || (v_entry ->> 'area');
+  END LOOP;
+  RETURN true;
+END
+$_$;
+
+ALTER FUNCTION compliance.legal_review_valid(p_review jsonb) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION legal_review_valid(p_review jsonb); Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION compliance.legal_review_valid(p_review jsonb) IS 'At most one REG-01 legal-review entry per area, with outcome and evidence (task 16).';
+
+--
+-- Name: legal_review_complete(jsonb); Type: FUNCTION; Schema: compliance; Owner: app_migrator
+--
+
+CREATE FUNCTION compliance.legal_review_complete(p_review jsonb) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (compliance.legal_review_valid(p_review) AND (jsonb_array_length(p_review) = 8) AND (NOT jsonb_path_exists(p_review, '$[*]?(@."outcome" != "cleared")'::jsonpath)));
+
+ALTER FUNCTION compliance.legal_review_complete(p_review jsonb) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION legal_review_complete(p_review jsonb); Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION compliance.legal_review_complete(p_review jsonb) IS 'All eight REG-01 areas reviewed and cleared (decision log 2026-12-20, task 16).';
+
 SET default_table_access_method = heap;
 
 --
@@ -782,6 +979,79 @@ ALTER FUNCTION compliance.refuse_late_child_row() OWNER TO fn_core_refdata;
 --
 
 COMMENT ON FUNCTION compliance.refuse_late_child_row() IS 'Child rows of approved reference rows arrive only with a new parent (task 1, B1).';
+
+--
+-- Name: signoffs_valid(jsonb); Type: FUNCTION; Schema: compliance; Owner: app_migrator
+--
+
+CREATE FUNCTION compliance.signoffs_valid(p_signoffs jsonb) RETURNS boolean
+    LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+  v_entry jsonb;
+  v_roles text[] := ARRAY[]::text[];
+  v_people text[] := ARRAY[]::text[];
+BEGIN
+  IF p_signoffs IS NULL OR pg_catalog.jsonb_typeof(p_signoffs) <> 'array'
+     OR pg_catalog.jsonb_array_length(p_signoffs) > 5 THEN
+    RETURN false;
+  END IF;
+  FOR v_entry IN SELECT e.value FROM pg_catalog.jsonb_array_elements(p_signoffs) AS e LOOP
+    IF pg_catalog.jsonb_typeof(v_entry) <> 'object'
+       OR (SELECT pg_catalog.array_agg(k.key ORDER BY k.key COLLATE "C")
+             FROM pg_catalog.jsonb_object_keys(v_entry) AS k(key))
+          IS DISTINCT FROM ARRAY['role', 'signatory', 'signed_on']
+       OR pg_catalog.jsonb_typeof(v_entry -> 'role') <> 'string'
+       OR pg_catalog.jsonb_typeof(v_entry -> 'signatory') <> 'string'
+       OR pg_catalog.jsonb_typeof(v_entry -> 'signed_on') <> 'string'
+       OR NOT (v_entry ->> 'role' = ANY (ARRAY['academic_board', 'registrar', 'legal_counsel',
+                                               'security_officer', 'franchise_director']))
+       OR v_entry ->> 'signatory' !~ '^[a-z][a-z0-9_]{0,63}$'
+       OR v_entry ->> 'signed_on' !~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'
+       OR v_entry ->> 'role' = ANY (v_roles)
+       OR v_entry ->> 'signatory' = ANY (v_people) THEN
+      RETURN false;
+    END IF;
+    -- A real calendar date (the pattern alone lets 2026-02-31 through).
+    BEGIN
+      PERFORM pg_catalog.make_date(pg_catalog.substr(v_entry ->> 'signed_on', 1, 4)::integer,
+                                   pg_catalog.substr(v_entry ->> 'signed_on', 6, 2)::integer,
+                                   pg_catalog.substr(v_entry ->> 'signed_on', 9, 2)::integer);
+    EXCEPTION WHEN datetime_field_overflow THEN
+      RETURN false;
+    END;
+    v_roles := v_roles || (v_entry ->> 'role');
+    v_people := v_people || (v_entry ->> 'signatory');
+  END LOOP;
+  RETURN true;
+END
+$_$;
+
+ALTER FUNCTION compliance.signoffs_valid(p_signoffs jsonb) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION signoffs_valid(p_signoffs jsonb); Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION compliance.signoffs_valid(p_signoffs jsonb) IS 'At most one sign-off per matrix role, each by a different signatory (SRS §30, task 16).';
+
+--
+-- Name: signoffs_complete(jsonb); Type: FUNCTION; Schema: compliance; Owner: app_migrator
+--
+
+CREATE FUNCTION compliance.signoffs_complete(p_signoffs jsonb) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (compliance.signoffs_valid(p_signoffs) AND (jsonb_array_length(p_signoffs) = 5));
+
+ALTER FUNCTION compliance.signoffs_complete(p_signoffs jsonb) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION signoffs_complete(p_signoffs jsonb); Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION compliance.signoffs_complete(p_signoffs jsonb) IS 'All five matrix roles signed by five different people (SRS §30, Decisions 20, task 16).';
 
 --
 -- Name: accept_invitation(text); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
@@ -2238,6 +2508,29 @@ ALTER FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_i
 --
 
 COMMENT ON FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) IS 'Removability (R3-3): a current grant of a remover role on the tenant or an ancestor.';
+
+--
+-- Name: centre_country_code(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.centre_country_code(p_tenant_id uuid, p_centre_id uuid) RETURNS text
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT t.country_code
+    FROM core.tenant_closure c
+    JOIN core.tenants t ON t.id = c.descendant_id
+   WHERE c.ancestor_id = p_tenant_id AND c.descendant_id = p_centre_id
+     AND t.type = 'centre' AND t.status = 'active'
+$$;
+
+ALTER FUNCTION core.centre_country_code(p_tenant_id uuid, p_centre_id uuid) OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION centre_country_code(p_tenant_id uuid, p_centre_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.centre_country_code(p_tenant_id uuid, p_centre_id uuid) IS 'The country of an active centre under the tenant, for the enrollment gate (HEF-01, task 16).';
 
 --
 -- Name: check_file_change(); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -6100,6 +6393,25 @@ ALTER FUNCTION core.tenant_birth_status_guard() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION core.tenant_birth_status_guard() IS 'Refuses a franchise or master franchise tenant inserted in any status but approved (FMS-08).';
+
+--
+-- Name: tenant_country_code(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.tenant_country_code(p_tenant_id uuid) RETURNS text
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT t.country_code FROM core.tenants t WHERE t.id = p_tenant_id
+$$;
+
+ALTER FUNCTION core.tenant_country_code(p_tenant_id uuid) OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION tenant_country_code(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.tenant_country_code(p_tenant_id uuid) IS 'The country a tenant operates in, for the enrollment gate (REG-01, task 16).';
 
 --
 -- Name: tenant_lifecycle_refusal(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
@@ -10140,14 +10452,19 @@ CREATE TABLE compliance.country_policies (
     approved_by text NOT NULL,
     approval_ref text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    legal_review jsonb DEFAULT '[]'::jsonb NOT NULL,
+    signoffs jsonb DEFAULT '[]'::jsonb NOT NULL,
     CONSTRAINT country_policies_ai_rules_object CHECK ((jsonb_typeof(ai_rules) = 'object'::text)),
+    CONSTRAINT country_policies_approved_complete CHECK (((launch_status <> 'approved'::text) OR (compliance.legal_review_complete(legal_review) AND compliance.signoffs_complete(signoffs)))),
     CONSTRAINT country_policies_approver_format CHECK ((approved_by ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
     CONSTRAINT country_policies_country_format CHECK ((country_code ~ '^[A-Z]{2}$'::text)),
     CONSTRAINT country_policies_guardian_age_range CHECK (((guardian_consent_age >= 1) AND (guardian_consent_age <= 25))),
     CONSTRAINT country_policies_launch_known CHECK ((launch_status = ANY (ARRAY['blocked'::text, 'approved'::text]))),
     CONSTRAINT country_policies_no_positive CHECK ((version_no >= 1)),
     CONSTRAINT country_policies_ref_format CHECK ((approval_ref ~ '^[a-z0-9][a-z0-9_.:/#-]{0,127}$'::text)),
-    CONSTRAINT country_policies_residency_known CHECK ((residency_rule = ANY (ARRAY['none'::text, 'in_country'::text, 'in_region'::text])))
+    CONSTRAINT country_policies_residency_known CHECK ((residency_rule = ANY (ARRAY['none'::text, 'in_country'::text, 'in_region'::text]))),
+    CONSTRAINT country_policies_review_shape CHECK (compliance.legal_review_valid(legal_review)),
+    CONSTRAINT country_policies_signoffs_shape CHECK (compliance.signoffs_valid(signoffs))
 );
 
 ALTER TABLE compliance.country_policies OWNER TO app_migrator;
@@ -10225,6 +10542,18 @@ COMMENT ON COLUMN compliance.country_policies.approval_ref IS 'class=internal';
 COMMENT ON COLUMN compliance.country_policies.created_at IS 'class=internal';
 
 --
+-- Name: COLUMN country_policies.legal_review; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.country_policies.legal_review IS 'class=internal';
+
+--
+-- Name: COLUMN country_policies.signoffs; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.country_policies.signoffs IS 'class=internal';
+
+--
 -- Name: program_authorization_locations; Type: TABLE; Schema: compliance; Owner: app_migrator
 --
 
@@ -10288,6 +10617,7 @@ CREATE TABLE compliance.program_authorizations (
     approved_by text NOT NULL,
     approval_ref text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    signoffs jsonb DEFAULT '[]'::jsonb NOT NULL,
     CONSTRAINT program_authorizations_approver_format CHECK ((approved_by ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
     CONSTRAINT program_authorizations_awarding_shape CHECK ((((char_length(awarding_body) >= 1) AND (char_length(awarding_body) <= 300)) AND (awarding_body !~ '[[:cntrl:]]'::text))),
     CONSTRAINT program_authorizations_country_format CHECK ((country_code ~ '^[A-Z]{2}$'::text)),
@@ -10297,6 +10627,7 @@ CREATE TABLE compliance.program_authorizations (
     CONSTRAINT program_authorizations_ref_format CHECK ((approval_ref ~ '^[a-z0-9][a-z0-9_.:/#-]{0,127}$'::text)),
     CONSTRAINT program_authorizations_rules_shape CHECK ((char_length(assessment_rules) <= 2000)),
     CONSTRAINT program_authorizations_scope_shape CHECK ((char_length(accreditation_scope) <= 2000)),
+    CONSTRAINT program_authorizations_signoffs_complete CHECK (compliance.signoffs_complete(signoffs)),
     CONSTRAINT program_authorizations_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))
 );
 
@@ -10391,6 +10722,12 @@ COMMENT ON COLUMN compliance.program_authorizations.approval_ref IS 'class=inter
 --
 
 COMMENT ON COLUMN compliance.program_authorizations.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN program_authorizations.signoffs; Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN compliance.program_authorizations.signoffs IS 'class=internal';
 
 --
 -- Name: accounts; Type: TABLE; Schema: core; Owner: app_migrator
@@ -20400,6 +20737,35 @@ REVOKE ALL ON FUNCTION audit.maintain_partitions() FROM PUBLIC;
 REVOKE ALL ON FUNCTION audit.refuse_change() FROM PUBLIC;
 
 --
+-- Name: FUNCTION enrollment_refusal(p_program_version_id uuid, p_program_level text, p_awarding_body text, p_tenant_country text, p_delivery_country text, p_delivery_mode text, p_location_type text, p_location_ref text); Type: ACL; Schema: compliance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION compliance.enrollment_refusal(p_program_version_id uuid, p_program_level text, p_awarding_body text, p_tenant_country text, p_delivery_country text, p_delivery_mode text, p_location_type text, p_location_ref text) FROM PUBLIC;
+GRANT ALL ON FUNCTION compliance.enrollment_refusal(p_program_version_id uuid, p_program_level text, p_awarding_body text, p_tenant_country text, p_delivery_country text, p_delivery_mode text, p_location_type text, p_location_ref text) TO app_api;
+GRANT ALL ON FUNCTION compliance.enrollment_refusal(p_program_version_id uuid, p_program_level text, p_awarding_body text, p_tenant_country text, p_delivery_country text, p_delivery_mode text, p_location_type text, p_location_ref text) TO app_api_hq;
+GRANT ALL ON FUNCTION compliance.enrollment_refusal(p_program_version_id uuid, p_program_level text, p_awarding_body text, p_tenant_country text, p_delivery_country text, p_delivery_mode text, p_location_type text, p_location_ref text) TO app_worker;
+
+--
+-- Name: FUNCTION legal_review_valid(p_review jsonb); Type: ACL; Schema: compliance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION compliance.legal_review_valid(p_review jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION compliance.legal_review_valid(p_review jsonb) TO app_api;
+GRANT ALL ON FUNCTION compliance.legal_review_valid(p_review jsonb) TO app_api_hq;
+GRANT ALL ON FUNCTION compliance.legal_review_valid(p_review jsonb) TO app_worker;
+GRANT ALL ON FUNCTION compliance.legal_review_valid(p_review jsonb) TO app_refdata_sync;
+
+--
+-- Name: FUNCTION legal_review_complete(p_review jsonb); Type: ACL; Schema: compliance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION compliance.legal_review_complete(p_review jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION compliance.legal_review_complete(p_review jsonb) TO app_api;
+GRANT ALL ON FUNCTION compliance.legal_review_complete(p_review jsonb) TO app_api_hq;
+GRANT ALL ON FUNCTION compliance.legal_review_complete(p_review jsonb) TO app_worker;
+GRANT ALL ON FUNCTION compliance.legal_review_complete(p_review jsonb) TO app_refdata_sync;
+
+--
 -- Name: TABLE refdata_new_parents; Type: ACL; Schema: compliance; Owner: app_migrator
 --
 
@@ -20422,6 +20788,26 @@ REVOKE ALL ON FUNCTION compliance.refdata_register_parent() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION compliance.refuse_late_child_row() FROM PUBLIC;
+
+--
+-- Name: FUNCTION signoffs_valid(p_signoffs jsonb); Type: ACL; Schema: compliance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION compliance.signoffs_valid(p_signoffs jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION compliance.signoffs_valid(p_signoffs jsonb) TO app_api;
+GRANT ALL ON FUNCTION compliance.signoffs_valid(p_signoffs jsonb) TO app_api_hq;
+GRANT ALL ON FUNCTION compliance.signoffs_valid(p_signoffs jsonb) TO app_worker;
+GRANT ALL ON FUNCTION compliance.signoffs_valid(p_signoffs jsonb) TO app_refdata_sync;
+
+--
+-- Name: FUNCTION signoffs_complete(p_signoffs jsonb); Type: ACL; Schema: compliance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION compliance.signoffs_complete(p_signoffs jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION compliance.signoffs_complete(p_signoffs jsonb) TO app_api;
+GRANT ALL ON FUNCTION compliance.signoffs_complete(p_signoffs jsonb) TO app_api_hq;
+GRANT ALL ON FUNCTION compliance.signoffs_complete(p_signoffs jsonb) TO app_worker;
+GRANT ALL ON FUNCTION compliance.signoffs_complete(p_signoffs jsonb) TO app_refdata_sync;
 
 --
 -- Name: FUNCTION accept_invitation(p_token text); Type: ACL; Schema: core; Owner: fn_core_memberships
@@ -20868,6 +21254,15 @@ REVOKE ALL ON FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, 
 GRANT ALL ON FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) TO fn_core_grants;
 GRANT ALL ON FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) TO fn_core_memberships;
 GRANT ALL ON FUNCTION core.can_remove_role(p_person_id uuid, p_tenant_id uuid, p_role_id uuid) TO fn_core_identity;
+
+--
+-- Name: FUNCTION centre_country_code(p_tenant_id uuid, p_centre_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.centre_country_code(p_tenant_id uuid, p_centre_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.centre_country_code(p_tenant_id uuid, p_centre_id uuid) TO app_api;
+GRANT ALL ON FUNCTION core.centre_country_code(p_tenant_id uuid, p_centre_id uuid) TO app_api_hq;
+GRANT ALL ON FUNCTION core.centre_country_code(p_tenant_id uuid, p_centre_id uuid) TO app_worker;
 
 --
 -- Name: FUNCTION check_file_change(); Type: ACL; Schema: core; Owner: app_migrator
@@ -21567,6 +21962,15 @@ GRANT ALL ON FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_members
 --
 
 REVOKE ALL ON FUNCTION core.tenant_birth_status_guard() FROM PUBLIC;
+
+--
+-- Name: FUNCTION tenant_country_code(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.tenant_country_code(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.tenant_country_code(p_tenant_id uuid) TO app_api;
+GRANT ALL ON FUNCTION core.tenant_country_code(p_tenant_id uuid) TO app_api_hq;
+GRANT ALL ON FUNCTION core.tenant_country_code(p_tenant_id uuid) TO app_worker;
 
 --
 -- Name: FUNCTION tenant_lifecycle_refusal(p_tenant_id uuid, p_activity text); Type: ACL; Schema: core; Owner: fn_core_tenancy

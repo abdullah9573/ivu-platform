@@ -344,6 +344,8 @@ export const REFDATA_TABLES: readonly RefdataTable[] = [
       effective_from: 'date',
       approved_by: 'text',
       approval_ref: 'text',
+      legal_review: 'jsonb',
+      signoffs: 'jsonb',
     },
     key: ['id'],
     // A policy change is a new version (REG-01).
@@ -367,6 +369,7 @@ export const REFDATA_TABLES: readonly RefdataTable[] = [
       valid_to: 'timestamptz',
       approved_by: 'text',
       approval_ref: 'text',
+      signoffs: 'jsonb',
     },
     key: ['id'],
     mutable: { valid_to: 'once' },

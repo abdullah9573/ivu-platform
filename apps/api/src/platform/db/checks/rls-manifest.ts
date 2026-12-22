@@ -1563,6 +1563,37 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.reject_tenant_status_change(uuid, text)': ['app_api', 'app_api_hq'],
   'core.review_tenant_suspension(uuid, text, text)': ['app_api', 'app_api_hq'],
   'core.tenant_lifecycle_refusal(uuid, text)': ['app_api', 'app_api_hq', 'app_worker'],
+  // The enrollment gate's tenant facts (Milestone 1 task 16, migration
+  // 20261222095000): code-only definers owned by fn_core_tenancy.
+  'core.tenant_country_code(uuid)': ['app_api', 'app_api_hq', 'app_worker'],
+  'core.centre_country_code(uuid, uuid)': ['app_api', 'app_api_hq', 'app_worker'],
+  // The enrollment gate (Milestone 1 task 16, migration 20261222100000):
+  // the matrix checks run inside the constraints as the writer
+  // (app_refdata_sync) and inside the gate as the calling app role.
+  'compliance.signoffs_valid(jsonb)': ['app_api', 'app_api_hq', 'app_worker', 'app_refdata_sync'],
+  'compliance.signoffs_complete(jsonb)': [
+    'app_api',
+    'app_api_hq',
+    'app_worker',
+    'app_refdata_sync',
+  ],
+  'compliance.legal_review_valid(jsonb)': [
+    'app_api',
+    'app_api_hq',
+    'app_worker',
+    'app_refdata_sync',
+  ],
+  'compliance.legal_review_complete(jsonb)': [
+    'app_api',
+    'app_api_hq',
+    'app_worker',
+    'app_refdata_sync',
+  ],
+  'compliance.enrollment_refusal(uuid, text, text, text, text, text, text, text)': [
+    'app_api',
+    'app_api_hq',
+    'app_worker',
+  ],
   // Two-person removal of HQ privileged holders (Milestone 1 task 4,
   // migration 20261221040000): the requests and decisions on app_api; the
   // checks and the grant and membership helpers only inside the

@@ -293,7 +293,7 @@ describe('reference-data sync (task 1, D2, D23)', () => {
     [
       'an approved country policy',
       (_prod: Files, fix: Files) => {
-        (fix['compliance.json']['countryPolicies'] as Json[])[0]!['launchStatus'] = 'approved';
+        (fix['compliance.json']['countryPolicies'] as Json[])[0]!['residencyRule'] = 'in_region';
       },
       { set: 'fix', file: 'compliance.json' } as const,
       'compliance.country_policies',

@@ -349,6 +349,44 @@ export async function tenantLifecycleDecision(
   return { allowed: refusal === null, reasonCode: refusal };
 }
 
+/**
+ * The country a tenant operates in (every franchise has one), or null for
+ * an unknown tenant or one without a country (HQ, regions). The enrollment
+ * gate (task 16) checks this country's launch policy (REG-01). Like
+ * tenantLifecycleDecision(), it answers for any caller, not only one in
+ * the tenant's scope (an applicant applies to a franchise they are not a
+ * member of): core.tenant_country_code() is a definer that returns the code
+ * only. It reads only `core`; call it in its own transaction (D9).
+ */
+export async function tenantCountryCode(
+  tx: ContextTransaction,
+  tenantId: string,
+): Promise<string | null> {
+  if (!UUID.test(tenantId)) return null;
+  const result = await tx.execute<{ country_code: string | null }>(
+    sql`SELECT core.tenant_country_code(${tenantId}::uuid) AS country_code`,
+  );
+  return result.rows[0]?.country_code ?? null;
+}
+
+/**
+ * The country of an active centre in the tenant's own subtree, or null
+ * when the id names no such centre (core.centre_country_code()), so a
+ * franchise can name only its own centres as a place of delivery (HEF-01).
+ * It reads only `core`; call it in its own transaction (D9).
+ */
+export async function centreCountryCode(
+  tx: ContextTransaction,
+  tenantId: string,
+  centreId: string,
+): Promise<string | null> {
+  if (!UUID.test(tenantId) || !UUID.test(centreId)) return null;
+  const result = await tx.execute<{ country_code: string | null }>(
+    sql`SELECT core.centre_country_code(${tenantId}::uuid, ${centreId}::uuid) AS country_code`,
+  );
+  return result.rows[0]?.country_code ?? null;
+}
+
 /** Thrown when a tenant may not recruit or enrol now; `code` is the database's fixed code. */
 export class TenantLifecycleRefusedError extends Error {
   override readonly name = 'TenantLifecycleRefusedError';

@@ -21,12 +21,14 @@ export {
   TenantLifecycleRefusedError,
   approveTenantStatusChange,
   assertTenantMayEnrol,
+  centreCountryCode,
   assertTenantMayRecruit,
   lifecycleProblem,
   readTenantStatusChange,
   rejectTenantStatusChange,
   requestTenantStatusChange,
   reviewTenantSuspension,
+  tenantCountryCode,
   tenantLifecycleDecision,
 } from './lifecycle/application/tenant-lifecycle.js';
 export type {

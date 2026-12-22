@@ -4,7 +4,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type * as z from 'zod';
 import {
+  FIXTURE_SIGNATORY_PREFIX,
+  LEGAL_REVIEW_AREAS,
   REFDATA_FILES,
+  SIGNATORY_ROLES,
   type Approval,
   type RefdataFileName,
   type RefdataSet,
@@ -22,7 +25,12 @@ import {
 //    approver record, fails here, in the unit tests and in the sync tool;
 // 3. every cross reference resolves (role codes, permission codes, course
 //    and program versions, countries, credit types, purposes, territories)
-//    and every versioned row names an approval of its own file.
+//    and every versioned row names an approval of its own file;
+// 4. every program authorization and every approved country policy has its
+//    five distinct signatories, one per role of the authorization matrix,
+//    and an approved country a cleared legal review of every REG-01 area
+//    (SRS §30, milestone Decisions 20; Milestone 1 task 16); fixture
+//    signatories, and only they, carry the fixture prefix.
 //
 // The approver record does not prove that the owner approved: the owner's
 // approval on the pull request does, and merging needs it. The record makes
@@ -190,6 +198,22 @@ function parseSet(
           `${label}${name}: approval ${record.id} is prepared and approved by the same party`,
         );
       }
+    }
+  }
+  // Fixture sign-offs carry the fixture prefix and production ones never do,
+  // so fake signatories can never pass as real ones (Decisions 25, Q-29).
+  const signatories = [
+    ...compliance.countryPolicies.flatMap((policy) => policy.signoffs),
+    ...compliance.programAuthorizations.flatMap((authorization) => authorization.signoffs),
+  ].map((entry) => entry.signatory);
+  for (const signatory of new Set(signatories)) {
+    const isFixture = signatory.startsWith(FIXTURE_SIGNATORY_PREFIX);
+    if (isFixture !== (approver === 'test_fixture')) {
+      problems.push(
+        approver === 'test_fixture'
+          ? `${label}compliance.json: fixture signatory ${signatory} must start with ${FIXTURE_SIGNATORY_PREFIX}`
+          : `${label}compliance.json: signatory ${signatory} uses the fixture prefix ${FIXTURE_SIGNATORY_PREFIX}`,
+      );
     }
   }
   if (problems.length > before) return undefined;
@@ -529,18 +553,66 @@ function checkReferences(set: RefdataSet, problems: string[]): void {
     'country policy version',
     set.compliance.countryPolicies.map((policy) => `${policy.countryCode}@${policy.versionNo}`),
   );
+  // The authorization matrix (SRS §30, Decisions 20): one sign-off per role,
+  // each by a different person; the database refuses these rows too
+  // (migration 20261222100000).
+  const checkSignoffs = (
+    name: string,
+    signoffs: readonly { role: string; signatory: string }[],
+  ) => {
+    unique(
+      'compliance.json',
+      `${name} sign-off role`,
+      signoffs.map((entry) => entry.role),
+    );
+    unique(
+      'compliance.json',
+      `${name} signatory`,
+      signoffs.map((entry) => entry.signatory),
+    );
+  };
+  const signedByAll = (signoffs: readonly { role: string; signatory: string }[]) =>
+    SIGNATORY_ROLES.every((role) => signoffs.some((entry) => entry.role === role)) &&
+    new Set(signoffs.map((entry) => entry.signatory)).size === SIGNATORY_ROLES.length;
   for (const policy of set.compliance.countryPolicies) {
+    const name = `policy ${policy.countryCode} v${policy.versionNo}`;
     if (!countries.has(policy.countryCode))
       problem(`compliance.json: policy for unknown country ${policy.countryCode}`);
-    needApproval(
-      'compliance',
-      `policy ${policy.countryCode} v${policy.versionNo}`,
-      policy.approval,
+    needApproval('compliance', name, policy.approval);
+    checkSignoffs(name, policy.signoffs);
+    unique(
+      'compliance.json',
+      `${name} legal-review area`,
+      policy.legalReview.map((entry) => entry.area),
     );
+    if (policy.launchStatus === 'approved') {
+      // REG-01: no country is approved with a legal-review area missing or
+      // not cleared (decision log 2026-12-20).
+      const cleared = new Set(
+        policy.legalReview
+          .filter((entry) => entry.outcome === 'cleared')
+          .map((entry) => entry.area),
+      );
+      const missing = LEGAL_REVIEW_AREAS.filter((area) => !cleared.has(area));
+      if (missing.length > 0) {
+        problem(
+          `compliance.json: ${name} is approved without a cleared legal review of ${missing.join(', ')}`,
+        );
+      }
+      if (!signedByAll(policy.signoffs)) {
+        problem(
+          `compliance.json: ${name} is approved without five distinct signatories, one per role`,
+        );
+      }
+    }
   }
   for (const authorization of set.compliance.programAuthorizations) {
     const name = `authorization ${authorization.id}`;
     needApproval('compliance', name, authorization.approval);
+    checkSignoffs(name, authorization.signoffs);
+    if (!signedByAll(authorization.signoffs)) {
+      problem(`compliance.json: ${name} needs five distinct signatories, one per role`);
+    }
     if (!countries.has(authorization.countryCode))
       problem(`compliance.json: ${name} names an unknown country`);
     if (!programVersions.has(`${authorization.program.code}@${authorization.program.version}`)) {

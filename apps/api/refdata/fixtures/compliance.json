@@ -7,6 +7,14 @@
       "approver": "test_fixture",
       "pullRequest": 31,
       "dataSha256": "1a7e7ce8646fce4e2e157a822fc411e380841c32acebf606cc9b8d25498f3c77"
+    },
+    {
+      "id": "fixture-m1-16-authorization-matrix",
+      "summary": "Fake test data: the fixture authorization gains five fake signatories and the fixture country an empty legal review (Milestone 1 task 16, Decisions 20); never applied in production.",
+      "preparedBy": "lead_agent",
+      "approver": "test_fixture",
+      "pullRequest": 68,
+      "dataSha256": "58a449d58155a27844703db835294696252b704b7404378798dd353c4f6a7ab9"
     }
   ],
   "countryPolicies": [
@@ -19,7 +27,9 @@
       "aiRules": {},
       "guardianConsentAge": null,
       "effectiveFrom": "2026-12-20",
-      "approval": "fixture-pilot-test-data"
+      "approval": "fixture-m1-16-authorization-matrix",
+      "legalReview": [],
+      "signoffs": []
     }
   ],
   "programAuthorizations": [
@@ -38,7 +48,34 @@
       "recognitionNotes": "",
       "validFrom": "2027-01-01T00:00:00Z",
       "validTo": null,
-      "approval": "fixture-pilot-test-data",
+      "approval": "fixture-m1-16-authorization-matrix",
+      "signoffs": [
+        {
+          "role": "academic_board",
+          "signatory": "fixture_signatory_a",
+          "signedOn": "2026-12-22"
+        },
+        {
+          "role": "registrar",
+          "signatory": "fixture_signatory_b",
+          "signedOn": "2026-12-22"
+        },
+        {
+          "role": "legal_counsel",
+          "signatory": "fixture_signatory_c",
+          "signedOn": "2026-12-22"
+        },
+        {
+          "role": "security_officer",
+          "signatory": "fixture_signatory_d",
+          "signedOn": "2026-12-22"
+        },
+        {
+          "role": "franchise_director",
+          "signatory": "fixture_signatory_e",
+          "signedOn": "2026-12-22"
+        }
+      ],
       "locations": [
         {
           "type": "online",

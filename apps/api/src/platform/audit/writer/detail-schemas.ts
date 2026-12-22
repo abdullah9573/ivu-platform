@@ -167,6 +167,23 @@ export const AUDIT_DETAIL_SCHEMAS: readonly AuditDetailSchema[] = [
       },
     },
   },
+  // db/migrations/compliance/20261222100000_enrollment_gate.pre.sql (Milestone 1 task 16)
+  {
+    action: 'compliance.enrollment.denied',
+    schemaVersion: 1,
+    allowedKeys: ['activity', 'delivery_mode', 'location_type', 'program_version_id'],
+    jsonSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['activity', 'delivery_mode', 'location_type', 'program_version_id'],
+      properties: {
+        activity: { enum: ['recruit', 'enrol'] },
+        delivery_mode: { enum: ['online', 'support_centre', 'hybrid'] },
+        location_type: { enum: ['online', 'country', 'territory', 'centre'] },
+        program_version_id: { type: 'string', format: 'uuid' },
+      },
+    },
+  },
 ];
 
 /** Fixed error codes: messages never echo a key or a value (threat model AUD-5). */

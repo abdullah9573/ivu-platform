@@ -153,6 +153,8 @@ export async function createNetworkTenant(
    * functions move it on.
    */
   status: string = type === 'centre' ? 'active' : 'approved',
+  /** The tenant's country; the test country XA unless a test needs another. */
+  countryCode = 'XA',
 ): Promise<string> {
   const id = randomUUID();
   const sourceType = type === 'centre' ? 'centre_request' : 'franchise_application';
@@ -160,8 +162,8 @@ export async function createNetworkTenant(
     await client.query(
       `INSERT INTO core.tenants (id, type, name, country_code, home_cell, timezone, status,
                                  source_type, source_id)
-       VALUES ($1, $2, $3, 'XA', 'cell-1', 'UTC', $6, $4, $5)`,
-      [id, type, name, sourceType, randomUUID(), status],
+       VALUES ($1, $2, $3, $7, 'cell-1', 'UTC', $6, $4, $5)`,
+      [id, type, name, sourceType, randomUUID(), status, countryCode],
     );
     await client.query(
       `INSERT INTO core.tenant_parents (tenant_id, valid_from, parent_id) VALUES ($1, now(), $2)`,
