@@ -1,0 +1,164 @@
+# Mirror sync (decision log, 2026-12-22). GitHub Actions on the main repository
+# is blocked by billing, so CI runs on a private mirror. This workflow copies
+# `main` and one branch from the main repository into the mirror and opens or
+# updates a mirror pull request, so the normal `pull_request` CI runs there.
+# How to trigger it, and the tokens it needs: docs/ci.md, "Private CI mirror".
+#
+# It runs only in the mirror (job-level `if`); on the main repository the job is
+# skipped. Every action is pinned to a full commit SHA, like ci.yml.
+name: Mirror sync
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch of the main repository to sync and open a pull request for
+        required: true
+        type: string
+      allow_workflow_changes:
+        description: The branch changes .github/ and the owner has read that diff
+        required: false
+        type: boolean
+        default: false
+      sha:
+        description: Full commit the owner read; required with allow_workflow_changes
+        required: false
+        type: string
+        default: ''
+
+# The workflow's own token only reads: pushes and the pull request use
+# MIRROR_PUSH_TOKEN, because events made with GITHUB_TOKEN start no `push`
+# runs and only approval-gated `pull_request` runs, and GITHUB_TOKEN can never
+# push commits that change .github/workflows/ (no `workflows` permission).
+permissions: {}
+
+# One sync at a time; a second request waits instead of racing the first.
+concurrency:
+  group: mirror-sync
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  sync:
+    name: sync
+    if: github.repository == 'abdullah9573/ivu-platform'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      # The input reaches scripts only through this variable, never through
+      # `${{ }}` inside a `run:` line, so it cannot inject shell commands.
+      BRANCH: ${{ inputs.branch }}
+      ALLOW_WORKFLOW_CHANGES: ${{ inputs.allow_workflow_changes }}
+      REVIEWED_SHA: ${{ inputs.sha }}
+      UPSTREAM_URL: https://github.com/MuhammadAbdullah95/ivu-platform.git
+    steps:
+      - name: Validate the branch name
+        run: |
+          if [[ ! "$BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+            echo "::error::Branch name may hold only letters, digits, '.', '_', '/' and '-'."
+            exit 1
+          fi
+          if [[ "$BRANCH" == "main" || "$BRANCH" == -* ]]; then
+            echo "::error::Give a branch other than main, not starting with '-'."
+            exit 1
+          fi
+          if ! git check-ref-format --branch "$BRANCH" > /dev/null; then
+            echo "::error::Not a valid git branch name."
+            exit 1
+          fi
+
+      - name: Check out the mirror
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Read-only, fine-grained token for the main repository. It goes to git
+      # as an HTTP header for this one command; it is never written to
+      # .git/config or put in a URL. The encoded form is masked in the log too.
+      - name: Fetch main and the branch from the main repository
+        env:
+          MAIN_REPO_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
+        run: |
+          if [[ -z "$MAIN_REPO_TOKEN" ]]; then
+            echo "::error::The MAIN_REPO_TOKEN secret is not set."
+            exit 1
+          fi
+          auth="$(printf 'x-access-token:%s' "$MAIN_REPO_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            fetch --no-tags "$UPSTREAM_URL" \
+            "+refs/heads/main:refs/upstream/main" \
+            "+refs/heads/${BRANCH}:refs/upstream/branch"
+          git log -1 --format='main:   %H %s' refs/upstream/main
+          git log -1 --format='branch: %H %s' refs/upstream/branch
+
+      # Any workflow on any mirror branch can read the mirror's secrets, and
+      # the pull request runs without approval (same repository). So a branch
+      # that changes .github/ could send both tokens away before anyone has
+      # reviewed it (poisoned pipeline execution, CICD-SEC-4). Such a branch is
+      # synced only when the owner has read its .github/ diff and says so.
+      # Three dots: only the branch's own changes count, not main's newer ones.
+      # The approval is tied to the commit the owner read (`sha`), so a push
+      # made after that read is refused instead of synced (CWE-367).
+      - name: Refuse unreviewed workflow changes
+        run: |
+          head="$(git rev-parse refs/upstream/branch)"
+          if [[ -n "$REVIEWED_SHA" ]]; then
+            if [[ ! "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::sha must be a full 40-character lowercase commit hash."
+              exit 1
+            fi
+            if [[ "$REVIEWED_SHA" != "$head" ]]; then
+              echo "::error::The branch head is $head, not the reviewed $REVIEWED_SHA."
+              exit 1
+            fi
+          fi
+          changed="$(git diff --name-only refs/upstream/main...refs/upstream/branch -- .github)"
+          if [[ -n "$changed" ]]; then
+            if [[ "$ALLOW_WORKFLOW_CHANGES" != "true" || -z "$REVIEWED_SHA" ]]; then
+              echo "::error::The branch changes .github/. Read that diff at $head, then rerun with -f allow_workflow_changes=true -f sha=$head."
+              exit 1
+            fi
+            echo "::warning::Syncing a branch that changes .github/ (reviewed at $REVIEWED_SHA)."
+          fi
+
+      # No force push (AGENTS.md section 6): if the mirror's copy has commits
+      # the main repository lacks, the push is refused and the run fails.
+      - name: Push main and the branch to the mirror
+        env:
+          MIRROR_PUSH_TOKEN: ${{ secrets.MIRROR_PUSH_TOKEN }}
+        run: |
+          if [[ -z "$MIRROR_PUSH_TOKEN" ]]; then
+            echo "::error::The MIRROR_PUSH_TOKEN secret is not set."
+            exit 1
+          fi
+          auth="$(printf 'x-access-token:%s' "$MIRROR_PUSH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            push --atomic "https://github.com/${GITHUB_REPOSITORY}.git" \
+            "refs/upstream/main:refs/heads/main" \
+            "refs/upstream/branch:refs/heads/${BRANCH}"
+
+      # The title is the branch head's commit subject, so the mirror's
+      # pr-title check judges the same kind of title as the main repository.
+      - name: Open or update the mirror pull request
+        env:
+          GH_TOKEN: ${{ secrets.MIRROR_PUSH_TOKEN }}
+        run: |
+          title="$(git log -1 --format=%s refs/upstream/branch)"
+          body="Synced by the mirror-sync workflow from ${UPSTREAM_URL%.git}/tree/${BRANCH} ($(git rev-parse refs/upstream/branch)). Do not merge here; merge on the main repository."
+          number="$(gh pr list -R "$GITHUB_REPOSITORY" --head "$BRANCH" --base main \
+            --state open --json number --jq '.[0].number // empty')"
+          if [[ -n "$number" ]]; then
+            gh pr edit "$number" -R "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+            echo "Updated mirror pull request #$number."
+          else
+            gh pr create -R "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+              --title "$title" --body "$body"
+          fi

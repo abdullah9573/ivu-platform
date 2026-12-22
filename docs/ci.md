@@ -42,6 +42,35 @@ Supporting rules:
 
 **Merge gate while GitHub Actions is blocked:** the owner or the lead agent reads the change, then reruns the script with `main`'s copy (for example `git show origin/main:scripts/ci/local-ci.sh > <file outside the repository>`, then `bash <that file> --allow-docker-socket <head-sha>` from the repository root) on the exact head commit of the pull request, and merges only on `RESULT: PASS`. The summary prints the full 40-character commit, which must match the pull request head. A summary pasted on the pull request is not evidence.
 
+## Private CI mirror
+
+While Actions is blocked here, the same `ci.yml` and `pr-title.yml` run for free on a private mirror, `abdullah9573/ivu-platform` (decision log, 2026-12-22). The mirror is a copy for running CI only: nothing is merged there, and its results do not replace the merge gate above until the owner decides so.
+
+`.github/workflows/mirror-sync.yml` copies `main` and one branch from this repository into the mirror, then opens or updates a mirror pull request from that branch to `main`, so the normal `pull_request` CI runs. Its job has `if: github.repository == 'abdullah9573/ivu-platform'`, so it is skipped here. It never force-pushes: if the mirror's `main` or branch has commits this repository lacks, the push is refused and the run fails.
+
+Trigger it and read the result (needs a token with access to the mirror):
+
+```bash
+GH_TOKEN=<mirror token> gh workflow run mirror-sync.yml -R abdullah9573/ivu-platform -f branch=<branch>
+GH_TOKEN=<mirror token> gh run list -R abdullah9573/ivu-platform -L 5
+GH_TOKEN=<mirror token> gh run view <run id> -R abdullah9573/ivu-platform --log-failed
+```
+
+The branch name must match `^[A-Za-z0-9._/-]+$`, must not be `main` and must not start with `-`. The mirror pull request's title is the branch head's commit subject.
+
+**Workflow changes need the owner's read first.** Any workflow on any mirror branch can read the mirror's secrets, and a same-repository pull request runs without approval. So the sync refuses a branch whose own changes touch `.github/`. The owner reads that `.github/` diff at the branch head, then reruns with `-f allow_workflow_changes=true -f sha=<full commit the owner read>`; the sync refuses the run if the branch head has moved since. `sha` may also be given alone to pin any sync to one commit. Changes outside `.github/` cannot reach the secrets, because `ci.yml` and `pr-title.yml` reference none.
+
+**Mirror results are not a merge gate.** The mirror runs the branch's own `ci.yml`, so a pull request could weaken the checks it is judged by; the local-CI rule above stays the gate until the owner decides otherwise.
+
+**Secrets in the mirror** (Settings → Secrets and variables → Actions):
+
+- `MAIN_REPO_TOKEN`: a fine-grained token created by the account that owns this repository (`MuhammadAbdullah95`; a fine-grained token reaches only its own account's repositories), for this repository only, with Contents: read and Metadata: read. It fetches `main` and the branch. If the mirror is ever compromised, revoke it at Settings → Developer settings → Fine-grained tokens of that account.
+- `MIRROR_PUSH_TOKEN`: a fine-grained token created by `abdullah9573`, for the mirror only (Contents, Pull requests and Workflows: read and write; Metadata: read). It pushes and opens the pull request. The workflow's own `GITHUB_TOKEN` cannot do this: it may not push commits that change `.github/workflows/`, and a push or pull request it makes starts no `push` run and only approval-gated `pull_request` runs. The workflow's `GITHUB_TOKEN` itself is read-only.
+
+Give both tokens a short expiry (for example 30 days) and renew them on purpose. If the mirror's plan ever offers environments for private repositories, move both secrets into an environment that only `main` may use.
+
+**One-time setup:** `workflow_dispatch` works only once the workflow is on the mirror's default branch. After this workflow is merged here, the owner pushes this repository's `main` to the mirror's `main` once (a fast-forward, no force). From then on each sync keeps the mirror's `main` equal to this one.
+
 ## Reproduce locally
 
 From the repository root, with Node.js 24 or newer and pnpm 12.23.0:
