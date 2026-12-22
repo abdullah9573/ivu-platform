@@ -19,6 +19,7 @@ import {
 import {
   DecryptMeter,
   KeyStoreError,
+  personKeyId,
   type BlindIndex,
   type BlindIndexPurpose,
   type DecryptPrincipal,
@@ -170,10 +171,23 @@ export class LocalKeyStore implements PersonalDataKeyStore {
     return Promise.resolve({ hmac: hmac.digest(), keyVersion: HMAC_KEY_VERSION });
   }
 
-  /** Destroys a data key (crypto-shredding, D14). */
-  destroyDataKey(dekId: string): void {
+  /**
+   * Destroys a data key (crypto-shredding, D14). In shared mode the key is
+   * derived from the master secret, so it stays destroyed only in this
+   * process until it restarts (local development; the KMS store of task 14
+   * deletes the key for good).
+   */
+  destroyDataKey(dekId: string): Promise<void> {
+    try {
+      personKeyId(dekId);
+    } catch (error) {
+      return Promise.reject(
+        error instanceof Error ? error : new KeyStoreError('keystore.dek_id_invalid'),
+      );
+    }
     this.keys.delete(`dek:${dekId}`);
     this.destroyed.add(`dek:${dekId}`);
+    return Promise.resolve();
   }
 
   private derive(label: string): Buffer {

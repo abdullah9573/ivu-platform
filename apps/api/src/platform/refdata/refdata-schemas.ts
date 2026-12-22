@@ -469,6 +469,44 @@ export const privacyFileSchema = z.strictObject({
       ),
     }),
   ),
+  /**
+   * Retention per data category (Milestone 1 task 46; SEC-08, TEN-06;
+   * Decisions 38). A published rule never changes: a confirmed or corrected
+   * period is a new version. `legalReview` stays `pending` until legal
+   * confirms the period for the country (Q-33).
+   */
+  retentionRules: z.array(
+    z.strictObject({
+      id,
+      dataCategory: code,
+      countryCode: countryCode.nullable(),
+      versionNo: positive,
+      legalBasis: z.enum([
+        'consent',
+        'contract',
+        'legal_obligation',
+        'legitimate_interest',
+        'vital_interest',
+        'public_task',
+      ]),
+      /** Months kept after the trigger event; null: kept permanently. */
+      keepForMonths: z.int().min(1).max(1200).nullable(),
+      triggerEvent: z.enum([
+        'created',
+        'course_end',
+        'graduation',
+        'withdrawal',
+        'last_activity',
+        'contract_end',
+        'conversion',
+        'closed',
+      ]),
+      action: z.enum(['delete', 'anonymise', 'shred', 'archive', 'keep']),
+      legalReview: z.enum(['pending', 'confirmed']),
+      validFrom: date,
+      status: z.enum(['published', 'retired']),
+    }),
+  ),
 });
 
 /** apps/api/refdata/finance-tax.json */
