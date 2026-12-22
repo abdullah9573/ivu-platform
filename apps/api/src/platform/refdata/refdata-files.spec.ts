@@ -411,6 +411,27 @@ describe('reference-data files (task 1, Q-13)', () => {
     );
   });
 
+  it('fails a program that names an unknown subject (task 22b)', async () => {
+    const { prod, fix } = await committed();
+    (fix['curriculum.json']['programs'] as Json[])[0]!['subject'] = 'no_such_subject';
+    approve(fix['curriculum.json'], 'example-change', 'test_fixture');
+
+    expect(problemsOf(prod, fix)).toContainEqual(
+      expect.stringContaining('names unknown subject no_such_subject'),
+    );
+  });
+
+  it('takes the fixture subjects although the production file has none (task 22b)', async () => {
+    const { set } = await loadRefdata({ fixtures: { nodeEnv: 'test' } });
+    expect(set.curriculum.subjects?.map((subject) => subject.code)).toContain('digital_skills');
+    const rows = refdataRows(set);
+    expect(rows.get('curriculum.subjects')).toContainEqual({
+      code: 'digital_skills',
+      name: 'Example Subject Digital Skills',
+    });
+    expect(rows.get('curriculum.programs')?.[0]).toMatchObject({ subject_code: 'digital_skills' });
+  });
+
   it('fails a published privacy notice without its text file (fix round 1, D1)', async () => {
     const { prod } = await committed();
     prod['privacy.json']['notices'] = [

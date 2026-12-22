@@ -15,9 +15,27 @@
       "approver": "test_fixture",
       "pullRequest": 76,
       "dataSha256": "62dc3eb54ab98e2685957b8d0f3a5b7b2c97d6b1ca55a0938d07f20292d05f81"
+    },
+    {
+      "id": "fixture-m1-22b-subjects",
+      "summary": "Fake subjects and the example certificate's subject for the public catalog filter tests (Milestone 1 task 22b); development and test databases only.",
+      "preparedBy": "lead_agent",
+      "approver": "test_fixture",
+      "pullRequest": 80,
+      "dataSha256": "aeacd7df61b1079e6e32502a2af17a9a94689966017f405adb468256c9c0ba14"
     }
   ],
   "creditTypes": [],
+  "subjects": [
+    {
+      "code": "digital_skills",
+      "name": "Example Subject Digital Skills"
+    },
+    {
+      "code": "example_business",
+      "name": "Example Subject Business"
+    }
+  ],
   "gradeSchemes": [
     {
       "id": "019b2a01-0000-7000-8000-000000000101",
@@ -143,6 +161,7 @@
       "code": "EX-CERT",
       "name": "Example Certificate in Digital Skills (pilot placeholder)",
       "level": "ce",
+      "subject": "digital_skills",
       "awardingBody": "Imperial Virtual University",
       "versions": [
         {

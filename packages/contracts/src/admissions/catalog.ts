@@ -128,9 +128,35 @@ export const MAX_PUBLIC_CATALOG_PAGE_SIZE = 20;
 /** Items per public page when the client sends no `limit`. */
 export const DEFAULT_PUBLIC_CATALOG_PAGE_SIZE = 10;
 
+/** A program level, as the catalog shows it. */
+export const CatalogProgramLevelSchema = z.enum(['ug', 'pg', 'ce', 'micro']);
+
+/** A subject code of the HQ curriculum (curriculum.subjects). */
+export const CatalogSubjectCodeSchema = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/);
+
+/** The most subjects one public catalog query may name. */
+export const MAX_PUBLIC_CATALOG_SUBJECTS = 20;
+/** The longest public catalog text search. */
+export const MAX_PUBLIC_CATALOG_SEARCH_LENGTH = 100;
+
+/**
+ * A comma-separated list of allow-listed values (task 22b): `ug,pg`. The
+ * pattern names every value, so nothing else reaches the server; repeats
+ * are harmless.
+ */
+function commaList(values: readonly string[], max: number) {
+  const one = `(?:${values.join('|')})`;
+  return z.string().regex(new RegExp(`^${one}(?:,${one}){0,${max - 1}}$`));
+}
+
 /**
  * Query of GET /v1/public/catalog. A `limit` above the cap is refused with
- * 400, never cut.
+ * 400, never cut. The filters (task 22b; design "2. Public site and
+ * sign-in" page 04) run in the database before paging, so a page never
+ * hides a match: values within a filter are OR-ed, the filters AND-ed.
+ * Every value is allow-listed (levels and modes are fixed lists, subjects
+ * are codes, the text search letters and digits with spaces and simple
+ * punctuation), so a filter cannot carry SQL or tsquery syntax.
  */
 export const PublicCatalogQuerySchema = z.strictObject({
   limit: z.coerce
@@ -142,7 +168,55 @@ export const PublicCatalogQuerySchema = z.strictObject({
   cursor: CursorSchema.optional(),
   /** Only entries for students in this country. */
   country: COUNTRY_CODE.optional(),
+  /** Program levels, comma-separated: `ug,pg`. */
+  level: commaList(
+    CatalogProgramLevelSchema.options,
+    CatalogProgramLevelSchema.options.length,
+  ).optional(),
+  /** Subject codes, comma-separated, at most 20. */
+  subject: z
+    .string()
+    .regex(
+      new RegExp(
+        `^[a-z][a-z0-9_]{0,39}(?:,[a-z][a-z0-9_]{0,39}){0,${MAX_PUBLIC_CATALOG_SUBJECTS - 1}}$`,
+      ),
+    )
+    .optional(),
+  /** Delivery modes ("How you study"), comma-separated: `online,hybrid`. */
+  mode: commaList(
+    CatalogDeliveryModeSchema.options,
+    CatalogDeliveryModeSchema.options.length,
+  ).optional(),
+  /**
+   * Words of the program name; each word matches the start of a word
+   * (`comp` finds "Computer Science"), and every word must match.
+   */
+  q: z
+    .string()
+    .max(MAX_PUBLIC_CATALOG_SEARCH_LENGTH)
+    .regex(/^[\p{L}\p{N}][\p{L}\p{N} '&.,-]*$/u)
+    .optional(),
 });
+
+/** Splits an allow-listed comma list of the public catalog query. */
+export function splitCatalogList<T extends string>(value: string | undefined): T[] | undefined {
+  return value === undefined ? undefined : ([...new Set(value.split(','))] as T[]);
+}
+
+/**
+ * The words of a public catalog text search: runs of letters and digits,
+ * lower-cased, without repeats (task 22b). Punctuation only separates.
+ */
+export function catalogSearchWords(q: string): string[] {
+  return [
+    ...new Set(
+      q
+        .toLowerCase()
+        .split(/[^\p{L}\p{N}]+/u)
+        .filter((word) => word !== ''),
+    ),
+  ];
+}
 
 /** Path of one public entry. */
 export const PublicCatalogEntryParamsSchema = z.strictObject({ entryId: UUID });
@@ -184,7 +258,9 @@ export const PublicCatalogEntrySchema = z.strictObject({
     programVersionId: UUID,
     code: z.string(),
     name: z.string(),
-    level: z.enum(['ug', 'pg', 'ce', 'micro']),
+    level: CatalogProgramLevelSchema,
+    /** The HQ subject the program belongs to, or null when HQ has not set one. */
+    subject: z.strictObject({ code: CatalogSubjectCodeSchema, name: z.string() }).nullable(),
   }),
   /** The catalog version: the approved program version this entry sells (CMS-ADM-01). */
   catalogVersion: z.number().int().min(1),
@@ -261,6 +337,19 @@ export const PublicCatalogPageSchema = z.strictObject({
   nextCursor: CursorSchema.nullable(),
 });
 
+/**
+ * GET /v1/public/catalog/filters (task 22b): what the catalogue's filters
+ * offer. `countries` are the markets with at least one entry the public
+ * list shows now (published, and allowed or only paused by the enrollment
+ * gate), so the "Studying from" filter never names a market IVU has not
+ * opened (SRS section 30); `subjects` are HQ's subjects that at least one
+ * program belongs to.
+ */
+export const PublicCatalogFiltersSchema = z.strictObject({
+  countries: z.array(COUNTRY_CODE).max(300),
+  subjects: z.array(z.strictObject({ code: CatalogSubjectCodeSchema, name: z.string() })).max(200),
+});
+
 /** Body of POST /v1/tenants/{tenantId}/catalog-entries. */
 export type CreateCatalogEntryRequest = z.infer<typeof CreateCatalogEntryRequestSchema>;
 /** Body of POST .../publish. */
@@ -297,3 +386,7 @@ export type PublicCatalogEntry = z.infer<typeof PublicCatalogEntrySchema>;
 export type PublicCatalogEntryDetail = z.infer<typeof PublicCatalogEntryDetailSchema>;
 /** A page of the public catalog. */
 export type PublicCatalogPage = z.infer<typeof PublicCatalogPageSchema>;
+/** A program level. */
+export type CatalogProgramLevel = z.infer<typeof CatalogProgramLevelSchema>;
+/** What the public catalogue's filters offer. */
+export type PublicCatalogFilters = z.infer<typeof PublicCatalogFiltersSchema>;

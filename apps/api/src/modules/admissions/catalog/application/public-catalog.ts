@@ -3,6 +3,7 @@ import type {
   CatalogDeliveryMode,
   PublicCatalogEntry,
   PublicCatalogEntryDetail,
+  PublicCatalogFilters,
   PublicCatalogPage,
 } from '@ivu/contracts';
 import { sql } from 'drizzle-orm';
@@ -12,8 +13,12 @@ import { readCatalogFees } from '../../../finance/index.js';
 import { readIntakeFacts, readSessionDates, type IntakeFacts } from '../../../sis/index.js';
 import { catalogGateRequest, catalogVisibility } from '../domain/catalog-rules.js';
 import {
+  findProgramVersionIds,
+  hasProgramFilter,
   readProgramPageFacts,
+  readProgramSubjects,
   readProgramVersionFacts,
+  type ProgramFilter,
   type ProgramVersionFacts,
 } from '../infrastructure/program-facts.js';
 import {
@@ -91,6 +96,7 @@ const CACHE_MAX_ENTRIES = 2_000;
 export class PublicCatalogGuard {
   private inFlight = 0;
   private readonly cache = new Map<string, { readonly until: number; readonly built?: Built }>();
+  private filters: { readonly until: number; readonly value: PublicCatalogFilters } | undefined;
 
   constructor(
     private readonly options: {
@@ -117,6 +123,18 @@ export class PublicCatalogGuard {
     const hit = this.cache.get(key);
     if (hit === undefined || hit.until <= now.getTime()) return undefined;
     return hit;
+  }
+
+  /** The cached answer of the filters route, if still fresh (task 22b). */
+  cachedFilters(now: Date): PublicCatalogFilters | undefined {
+    const hit = this.filters;
+    return hit === undefined || hit.until <= now.getTime() ? undefined : hit.value;
+  }
+
+  /** Keeps the answer of the filters route for the cache time. */
+  keepFilters(now: Date, value: PublicCatalogFilters): void {
+    if (this.options.cacheMs <= 0) return;
+    this.filters = { until: now.getTime() + this.options.cacheMs, value };
   }
 
   /** Keeps a view (or "not shown") of an entry row for the cache time. */
@@ -216,6 +234,7 @@ async function build(
         code: program.code,
         name: program.name,
         level: program.level,
+        subject: program.subject,
       },
       catalogVersion: program.versionNo,
       effectiveFrom: program.effectiveFrom,
@@ -264,33 +283,76 @@ async function cachedBuild(
 }
 
 /**
+ * A public catalog list query (task 22b filters). Values within a filter
+ * are OR-ed, the filters AND-ed. Level, subject and words are curriculum
+ * facts, resolved to program versions before the entries are read.
+ */
+export interface PublicCatalogListQuery extends ProgramFilter {
+  readonly limit: number;
+  readonly afterId?: string;
+  readonly country?: string;
+  readonly modes?: readonly CatalogDeliveryMode[];
+}
+
+/**
  * One page of the public catalog, in entry id order. The cursor follows the
  * rows read, so an entry hidden by the gate makes a page shorter but never
- * skips or repeats one.
+ * skips or repeats one. The filters run in the database before paging
+ * (task 22b), so a page never hides a match that a later page would hold.
  */
 export async function listPublicCatalog(
   db: Database,
-  query: { readonly limit: number; readonly afterId?: string; readonly country?: string },
+  query: PublicCatalogListQuery,
   now: Clock = () => new Date(),
   guard: PublicCatalogGuard = PUBLIC_CATALOG_GUARD,
 ): Promise<PublicCatalogPage> {
   return guard.run(() => listPage(db, query, now(), guard));
 }
 
-async function listPage(
+/** The published rows of one filtered keyset page (limit + 1 rows, for the cursor). */
+async function searchRows(
   db: Database,
-  query: { readonly limit: number; readonly afterId?: string; readonly country?: string },
-  at: Date,
-  guard: PublicCatalogGuard,
-): Promise<PublicCatalogPage> {
-  const rows = await catalogRead(db, PUBLIC_CONTEXT, async (tx) => {
+  query: PublicCatalogListQuery,
+  programVersions: readonly string[] | null,
+): Promise<PublishedRow[]> {
+  return catalogRead(db, PUBLIC_CONTEXT, async (tx) => {
     const result = await tx.execute<PublishedRow>(
       sql`SELECT ${PUBLISHED_COLUMNS}
-            FROM admissions.published_catalog_entries(${query.country ?? null}::text,
+            FROM admissions.search_published_catalog_entries(
+                   ${query.country ?? null}::text,
+                   ${programVersions === null ? null : `{${programVersions.join(',')}}`}::uuid[],
+                   ${query.modes === undefined ? null : `{${query.modes.join(',')}}`}::text[],
                    ${query.afterId ?? null}::uuid, ${query.limit + 1}::int) e`,
     );
     return result.rows;
   });
+}
+
+/** The program versions the curriculum filters allow, or null when there is none. */
+async function filteredVersions(
+  db: Database,
+  query: PublicCatalogListQuery,
+): Promise<string[] | null> {
+  if (!hasProgramFilter(query)) return null;
+  return catalogRefusalsMapped(() =>
+    findProgramVersionIds(db, PUBLIC_CONTEXT, {
+      ...(query.levels === undefined ? {} : { levels: query.levels }),
+      ...(query.subjects === undefined ? {} : { subjects: query.subjects }),
+      ...(query.words === undefined ? {} : { words: query.words }),
+    }),
+  );
+}
+
+async function listPage(
+  db: Database,
+  query: PublicCatalogListQuery,
+  at: Date,
+  guard: PublicCatalogGuard,
+): Promise<PublicCatalogPage> {
+  const versions = await filteredVersions(db, query);
+  // No program matches: no entry can, and no entry is read.
+  if (versions !== null && versions.length === 0) return { items: [], nextCursor: null };
+  const rows = await searchRows(db, query, versions);
   const pageRows = rows.slice(0, query.limit);
   // Read the shared facts once, and only when an entry is not cached.
   let facts: Promise<PageFacts> | undefined;
@@ -305,6 +367,74 @@ async function listPage(
     items,
     nextCursor: rows.length > query.limit && last !== undefined ? encodeIdCursor(last.id) : null,
   };
+}
+
+/** Rows of one market checked for the markets list before it is left out (task 22b). */
+export const MARKET_SCAN_ROWS = 100;
+const MARKET_SCAN_PAGE = 20;
+
+/**
+ * True when the public list shows at least one entry of the country now:
+ * the same visibility rule as the list (the enrollment gate, task 22),
+ * through the same cache. At most MARKET_SCAN_ROWS rows are checked, so a
+ * market whose first rows are all hidden is left out (fail closed: the
+ * filter never offers a market it has not confirmed).
+ */
+async function marketShown(
+  db: Database,
+  guard: PublicCatalogGuard,
+  country: string,
+  at: Date,
+): Promise<boolean> {
+  let afterId: string | undefined;
+  for (let scanned = 0; scanned < MARKET_SCAN_ROWS; scanned += MARKET_SCAN_PAGE) {
+    const rows = (
+      await searchRows(
+        db,
+        { limit: MARKET_SCAN_PAGE, country, ...(afterId === undefined ? {} : { afterId }) },
+        null,
+      )
+    ).slice(0, MARKET_SCAN_PAGE);
+    let facts: Promise<PageFacts> | undefined;
+    const pageFactsOnce = (): Promise<PageFacts> => (facts ??= pageFacts(db, rows));
+    for (const row of rows) {
+      if ((await cachedBuild(db, guard, row, pageFactsOnce, at)) !== undefined) return true;
+    }
+    if (rows.length < MARKET_SCAN_PAGE) return false;
+    afterId = rows.at(-1)!.id;
+  }
+  return false;
+}
+
+/**
+ * What the public catalogue's filters offer (task 22b): the countries with
+ * an entry the public list shows now, and HQ's subjects that a program
+ * belongs to. Built at most once a cache time per process.
+ */
+export async function readPublicCatalogFilters(
+  db: Database,
+  now: Clock = () => new Date(),
+  guard: PublicCatalogGuard = PUBLIC_CATALOG_GUARD,
+): Promise<PublicCatalogFilters> {
+  return guard.run(async () => {
+    const at = now();
+    const hit = guard.cachedFilters(at);
+    if (hit !== undefined) return hit;
+    const published = await catalogRead(db, PUBLIC_CONTEXT, async (tx) => {
+      const result = await tx.execute<{ country_code: string }>(
+        sql`SELECT c.country_code FROM admissions.published_catalog_countries() c`,
+      );
+      return result.rows.map((row) => row.country_code);
+    });
+    const countries: string[] = [];
+    for (const country of published) {
+      if (await marketShown(db, guard, country, at)) countries.push(country);
+    }
+    const subjects = await catalogRefusalsMapped(() => readProgramSubjects(db, PUBLIC_CONTEXT));
+    const filters = { countries, subjects };
+    guard.keepFilters(at, filters);
+    return filters;
+  });
 }
 
 /** One public entry with its program page facts (404 when not shown). */

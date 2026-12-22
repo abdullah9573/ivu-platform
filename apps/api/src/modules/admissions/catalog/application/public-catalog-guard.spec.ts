@@ -34,4 +34,16 @@ describe('public catalog guard (task 22)', () => {
     none.keep('entry', at, undefined);
     expect(none.cached('entry', at)).toBeUndefined();
   });
+
+  it('reuses the filters answer only within the cache time (task 22b)', () => {
+    const guard = new PublicCatalogGuard({ cacheMs: 60_000, maxInFlight: 1 });
+    const at = new Date('2027-01-01T00:00:00Z');
+    const filters = { countries: ['XA'], subjects: [] };
+    guard.keepFilters(at, filters);
+    expect(guard.cachedFilters(new Date('2027-01-01T00:00:59Z'))).toBe(filters);
+    expect(guard.cachedFilters(new Date('2027-01-01T00:01:00Z'))).toBeUndefined();
+    const none = new PublicCatalogGuard({ cacheMs: 0, maxInFlight: 1 });
+    none.keepFilters(at, filters);
+    expect(none.cachedFilters(at)).toBeUndefined();
+  });
 });

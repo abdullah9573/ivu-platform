@@ -23,6 +23,8 @@ const catalogCode = z.string().regex(/^[A-Z0-9][A-Z0-9_-]{0,39}$/, 'upper-case c
 const gradeCode = z.string().regex(/^[A-Z][A-Z0-9+-]{0,7}$/, 'grade code');
 const countryCode = z.string().regex(/^[A-Z]{2}$/, 'ISO 3166-1 alpha-2 code');
 /** Visible text: no control characters (they hide content in reviews). */
+/** A subject code (curriculum.subjects, task 22b). */
+const subjectCode = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/, 'lower-case subject code');
 const label = (max: number) =>
   z
     .string()
@@ -159,6 +161,11 @@ export const curriculumFileSchema = z.strictObject({
       sourceStandard: z.string().max(200),
     }),
   ),
+  /**
+   * Subjects that group programs for catalog search (task 22b). Optional so
+   * a file written before them stays valid (and keeps its approval hash).
+   */
+  subjects: z.array(z.strictObject({ code: subjectCode, name: label(200) })).optional(),
   gradeSchemes: z.array(
     z.strictObject({
       id,
@@ -236,6 +243,8 @@ export const curriculumFileSchema = z.strictObject({
       code: catalogCode,
       name: label(300),
       level: z.enum(['ug', 'pg', 'ce', 'micro']),
+      /** The program's subject (task 22b); set once, never changed. */
+      subject: subjectCode.optional(),
       awardingBody: label(300),
       versions: z.array(
         z.strictObject({
