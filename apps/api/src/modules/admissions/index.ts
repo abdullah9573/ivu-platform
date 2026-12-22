@@ -32,7 +32,9 @@ export {
   PublicCatalogGuard,
   listPublicCatalog,
   readPublicCatalogEntry,
+  readPublicCatalogFilters,
 } from './catalog/application/public-catalog.js';
+export type { PublicCatalogListQuery } from './catalog/application/public-catalog.js';
 export type { CatalogCaller, CatalogWriteRequest } from './catalog/application/catalog-access.js';
 // The catalog entry routes, for the test that pins their permissions
 // (src/catalog-permissions.spec.ts; owner decision on PR #76).

@@ -1,10 +1,12 @@
 /**
  * The preview backend of the public catalog and the admissions enquiry (task 39). It applies the
  * rules of the task 22 routes as the real API does: keyset pages in entry id order, a page size
- * above 20 refused with 400 (never cut), the country filter, 404 for an unknown entry, and only
+ * above 20 refused with 400 (never cut), the filters of task 22b (country, level, subject,
+ * delivery mode and name words), the markets and subjects list, 404 for an unknown entry, and only
  * the summary fields in the list. Never part of a production build (`scripts/check-no-mocks.mjs`).
  */
 import {
+  catalogSearchWords,
   DEFAULT_PUBLIC_CATALOG_PAGE_SIZE,
   MAX_PUBLIC_CATALOG_PAGE_SIZE,
   type PublicCatalogEntry,
@@ -14,6 +16,26 @@ import {
 import type { Api } from '@/lib/api';
 import { ApiError, FRIENDLY, type ProblemField } from '@/lib/errors';
 import { CATALOG_IDS, catalogEntries } from './catalog-data';
+
+/**
+ * The task 22b filters as the API applies them: values within a filter are OR-ed, the filters
+ * AND-ed, and every search word must start a word of the programme name.
+ */
+function matches(e: PublicCatalogEntryDetail, query: Parameters<Api['publicCatalog']>[0] = {}) {
+  if (query.country && e.countryCode !== query.country) return false;
+  if (query.levels?.length && !query.levels.includes(e.program.level)) return false;
+  if (query.subjects?.length && !query.subjects.includes(e.program.subject?.code ?? '')) {
+    return false;
+  }
+  if (query.modes?.length && !query.modes.includes(e.deliveryMode)) return false;
+  if (query.q) {
+    const nameWords = catalogSearchWords(e.program.name);
+    const words = catalogSearchWords(query.q);
+    if (!words.length) return false;
+    if (!words.every((w) => nameWords.some((n) => n.startsWith(w)))) return false;
+  }
+  return true;
+}
 
 const delay = <T>(v: T, ms = 120) => new Promise<T>((r) => setTimeout(() => r(v), ms));
 
@@ -50,7 +72,10 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE = /^\+[1-9][0-9]{6,14}$/;
 
 /** The calls of the public catalog and the enquiry, as the mock server answers them. */
-export const catalogMockApi: Pick<Api, 'publicCatalog' | 'publicCatalogEntry' | 'sendInquiry'> = {
+export const catalogMockApi: Pick<
+  Api,
+  'publicCatalog' | 'publicCatalogFilters' | 'publicCatalogEntry' | 'sendInquiry'
+> = {
   publicCatalog: async (query = {}) => {
     await delay(null);
     const limit = query.limit ?? DEFAULT_PUBLIC_CATALOG_PAGE_SIZE;
@@ -58,7 +83,7 @@ export const catalogMockApi: Pick<Api, 'publicCatalog' | 'publicCatalogEntry' | 
       throw new ApiError(400, FRIENDLY[400] ?? 'Check your answers.', 'validation_failed');
     const after = query.cursor ? fromCursor(query.cursor) : undefined;
     const matching = catalogEntries
-      .filter((e) => !query.country || e.countryCode === query.country)
+      .filter((e) => matches(e, query))
       .filter((e) => after === undefined || e.id > after)
       .sort((a, b) => a.id.localeCompare(b.id));
     const items = matching.slice(0, limit).map(summary);
@@ -68,6 +93,19 @@ export const catalogMockApi: Pick<Api, 'publicCatalog' | 'publicCatalogEntry' | 
       nextCursor: matching.length > limit && last ? toCursor(last.id) : null,
     };
     return page;
+  },
+  publicCatalogFilters: async () => {
+    await delay(null);
+    // Only markets and subjects with an entry the list shows (every preview entry is shown).
+    const countries = [...new Set(catalogEntries.map((e) => e.countryCode))].sort();
+    const subjects = new Map<string, { code: string; name: string }>();
+    for (const e of catalogEntries) {
+      if (e.program.subject) subjects.set(e.program.subject.code, { ...e.program.subject });
+    }
+    return {
+      countries,
+      subjects: [...subjects.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    };
   },
   publicCatalogEntry: async (id) => {
     await delay(null);

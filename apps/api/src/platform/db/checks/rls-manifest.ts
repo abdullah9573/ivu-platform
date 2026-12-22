@@ -598,6 +598,8 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
   // Entry criteria and learning outcomes of a program version (task 22).
   'curriculum.program_entry_criteria',
   'curriculum.program_outcomes',
+  // Subjects that group programs for catalog search (task 22b).
+  'curriculum.subjects',
   'compliance.country_policies',
   'compliance.program_authorizations',
   'compliance.program_authorization_locations',
@@ -2503,6 +2505,10 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.record_catalog_entry_status()': [],
   'admissions.published_catalog_entries(text, uuid, integer)': ['app_api'],
   'admissions.published_catalog_entry(uuid)': ['app_api'],
+  // Public catalog search and markets (task 22b): definers owned by
+  // fn_admissions_catalog.
+  'admissions.search_published_catalog_entries(text, uuid[], text[], uuid, integer)': ['app_api'],
+  'admissions.published_catalog_countries()': ['app_api'],
   'finance.catalog_fee_items(uuid, uuid, uuid, date)': ['app_api'],
 };
 

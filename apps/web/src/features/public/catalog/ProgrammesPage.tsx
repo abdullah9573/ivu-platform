@@ -1,10 +1,18 @@
 'use client';
 
-import type { PublicCatalogEntry } from '@ivu/contracts';
-import { useEffect, useId, useRef, useState } from 'react';
+import {
+  CatalogDeliveryModeSchema,
+  CatalogProgramLevelSchema,
+  MAX_PUBLIC_CATALOG_SEARCH_LENGTH,
+  PublicCatalogQuerySchema,
+  type CatalogDeliveryMode,
+  type CatalogProgramLevel,
+  type PublicCatalogEntry,
+} from '@ivu/contracts';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Banner, Button, EmptyState, Skeleton } from '@/design-system';
 import { formatDateTime, formatMinor, formatMonthYear } from '@/lib/format';
-import { usePublicCatalog } from '@/lib/useApi';
+import { usePublicCatalog, usePublicCatalogFilters } from '@/lib/useApi';
 import {
   CLOSED_REASON,
   canApply,
@@ -68,30 +76,82 @@ function ProgrammeRow({ entry }: { entry: PublicCatalogEntry }) {
   );
 }
 
+/** Adds or removes one value of a multi-choice filter. */
+function toggle<T>(list: readonly T[], value: T, on: boolean): T[] {
+  return on ? [...list, value] : list.filter((v) => v !== value);
+}
+
+/** A group of checkboxes with a visible legend: one filter of page 04. */
+function CheckGroup<T extends string>({
+  legend,
+  options,
+  chosen,
+  onChange,
+}: {
+  legend: string;
+  options: readonly { value: T; label: string }[];
+  chosen: readonly T[];
+  onChange: (next: T[]) => void;
+}) {
+  return (
+    <fieldset className="pp-filter-group">
+      <legend>{legend}</legend>
+      {options.map((o) => (
+        <label key={o.value} className="ivu-check">
+          <input
+            type="checkbox"
+            checked={chosen.includes(o.value)}
+            onChange={(e) => onChange(toggle(chosen, o.value, e.target.checked))}
+          />
+          <span>{o.label}</span>
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+const LEVEL_OPTIONS = CatalogProgramLevelSchema.options.map((value) => ({
+  value,
+  label: LEVEL_LABEL[value],
+}));
+const MODE_OPTIONS = CatalogDeliveryModeSchema.options.map((value) => ({
+  value,
+  label: DELIVERY_LABEL[value],
+}));
+
 /**
  * The public programme catalogue ("2. Public site and sign-in", page 04), from the public catalog
- * API of task 22: keyset pages of at most 20 (here the default of 10), loaded one after another
- * with "Show more programmes". The API filters by the student's country only; the design's level,
- * subject, study-mode and text search filters wait for the API (TODO(M1-22b)), because filtering
- * one loaded page in the browser would hide programmes on the pages not loaded yet.
+ * API of tasks 22 and 22b: keyset pages of at most 20 (here the default of 10), loaded one after
+ * another with "Show more programmes". The search words, level, subject, study mode and country
+ * are applied by the API before paging, so a loaded page never hides a programme a later page
+ * holds. The countries and subjects offered come from the API's filters route: only markets and
+ * subjects with a programme the public list shows (SRS section 30). The design's per-option
+ * counts are left out: they would cost a gate check of every published entry on each change.
  */
 export function ProgrammesPage() {
-  const countryId = useId();
+  const id = useId();
   const [country, setCountry] = useState('');
-  const q = usePublicCatalog(country);
-  // The countries offered are only those with published programmes on the pages loaded so far,
-  // so the filter never names a market IVU has not opened (SRS section 30).
-  // TODO(M1-22b): take the full list of markets from the API.
-  const all = usePublicCatalog('');
+  const [levels, setLevels] = useState<CatalogProgramLevel[]>([]);
+  const [subjects, setSubjects] = useState<string[]>([]);
+  const [modes, setModes] = useState<CatalogDeliveryMode[]>([]);
+  // What the search box holds, and the search sent (on Search, not on every key).
+  const [typed, setTyped] = useState('');
+  const [q, setQ] = useState('');
+  const [searchError, setSearchError] = useState('');
+  const query = usePublicCatalog({ country, levels, subjects, modes, q });
+  const options = usePublicCatalogFilters();
   const countries = [
-    ...new Set([
-      ...(all.data?.pages.flatMap((p) => p.items.map((e) => e.countryCode)) ?? []),
-      ...(country ? [country] : []),
-    ]),
+    ...new Set([...(options.data?.countries ?? []), ...(country ? [country] : [])]),
   ].sort((a, b) => countryName(a).localeCompare(countryName(b)));
-  const items = q.data?.pages.flatMap((p) => p.items) ?? [];
+  const subjectOptions = (options.data?.subjects ?? []).map((s) => ({
+    value: s.code,
+    label: s.name,
+  }));
+  const items = query.data?.pages.flatMap((p) => p.items) ?? [];
   const list = useRef<HTMLUListElement>(null);
   const shownBefore = useRef(0);
+  const filtered =
+    Boolean(country || q) || levels.length > 0 || subjects.length > 0 || modes.length > 0;
 
   // After "Show more", focus moves to the first new programme, so a keyboard or screen reader user
   // carries on from where the list grew instead of starting again at the top (WCAG 2.4.3).
@@ -101,6 +161,39 @@ export function ProgrammesPage() {
       list.current?.querySelectorAll<HTMLAnchorElement>('.pp-item h3 a')[before]?.focus();
   }, [items.length]);
 
+  /** Any filter change starts the list again from its first page. */
+  const changed =
+    <T,>(set: (value: T) => void) =>
+    (value: T) => {
+      shownBefore.current = 0;
+      set(value);
+    };
+
+  const search = (e: FormEvent) => {
+    e.preventDefault();
+    const words = typed.trim();
+    // The contract's own check, so the message comes before the request (task 22b).
+    if (words && !PublicCatalogQuerySchema.shape.q.safeParse(words).success) {
+      setSearchError(
+        `Use letters and numbers only, up to ${MAX_PUBLIC_CATALOG_SEARCH_LENGTH} characters.`,
+      );
+      return;
+    }
+    setSearchError('');
+    changed(setQ)(words);
+  };
+
+  const clearAll = () => {
+    shownBefore.current = 0;
+    setCountry('');
+    setLevels([]);
+    setSubjects([]);
+    setModes([]);
+    setTyped('');
+    setQ('');
+    setSearchError('');
+  };
+
   const where = country ? ` for students in ${countryName(country)}` : '';
 
   return (
@@ -109,26 +202,73 @@ export function ProgrammesPage() {
         crumbs={[{ label: 'Home', href: '/' }, { label: 'Programmes' }]}
         title="Programmes"
         lead="Every programme shows its length, start date, fees and deadline up front, and its page says who awards it."
-      />
+      >
+        <form className="pp-search" role="search" onSubmit={search} noValidate>
+          <label className="ivu-visually-hidden" htmlFor={`${id}-q`}>
+            Search programmes
+          </label>
+          <input
+            id={`${id}-q`}
+            className="ivu-input"
+            type="search"
+            value={typed}
+            maxLength={MAX_PUBLIC_CATALOG_SEARCH_LENGTH}
+            placeholder="Search programmes, for example computer"
+            aria-invalid={searchError ? true : undefined}
+            aria-describedby={searchError ? `${id}-q-error` : undefined}
+            onChange={(e) => setTyped(e.target.value)}
+          />
+          <Button type="submit">Search</Button>
+          {searchError ? (
+            <p id={`${id}-q-error`} className="pp-search-error" role="alert">
+              {searchError}
+            </p>
+          ) : null}
+        </form>
+      </PageHero>
       <div className="pp-wrap pp-catalog">
-        <aside className="pp-filters" aria-labelledby={`${countryId}-heading`}>
-          <h2 id={`${countryId}-heading`}>Filter</h2>
+        <aside className="pp-filters" aria-labelledby={`${id}-heading`}>
+          <div className="pp-filters-head">
+            <h2 id={`${id}-heading`}>Filter</h2>
+            {filtered ? (
+              <button type="button" className="pp-clear" onClick={clearAll}>
+                Clear all
+              </button>
+            ) : null}
+          </div>
+          <CheckGroup
+            legend="Level"
+            options={LEVEL_OPTIONS}
+            chosen={levels}
+            onChange={changed(setLevels)}
+          />
+          {subjectOptions.length > 0 ? (
+            <CheckGroup
+              legend="Subject"
+              options={subjectOptions}
+              chosen={subjects}
+              onChange={changed(setSubjects)}
+            />
+          ) : null}
+          <CheckGroup
+            legend="How you study"
+            options={MODE_OPTIONS}
+            chosen={modes}
+            onChange={changed(setModes)}
+          />
           <div className="ivu-field">
-            <label className="ivu-label" htmlFor={countryId}>
+            <label className="ivu-label" htmlFor={`${id}-country`}>
               Studying from
             </label>
-            <span className="ivu-hint" id={`${countryId}-hint`}>
+            <span className="ivu-hint" id={`${id}-country-hint`}>
               Programmes, fees and approvals differ by country.
             </span>
             <select
-              id={countryId}
+              id={`${id}-country`}
               className="ivu-input"
               value={country}
-              aria-describedby={`${countryId}-hint`}
-              onChange={(e) => {
-                shownBefore.current = 0;
-                setCountry(e.target.value);
-              }}
+              aria-describedby={`${id}-country-hint`}
+              onChange={(e) => changed(setCountry)(e.target.value)}
             >
               <option value="">All countries</option>
               {countries.map((c) => (
@@ -138,25 +278,34 @@ export function ProgrammesPage() {
               ))}
             </select>
           </div>
+          {options.error && !options.data ? (
+            <p className="pp-filter-note">
+              We could not load the list of countries and subjects. The other filters still work.
+            </p>
+          ) : null}
           <p className="pp-filter-note">
             Questions about a programme? Open its page and choose <em>Ask a question</em>. A member
             of our admissions team replies.
           </p>
         </aside>
-        <section className="pp-results" aria-labelledby={`${countryId}-results`}>
-          <h2 id={`${countryId}-results`} className="pp-results-title">
+        <section className="pp-results" aria-labelledby={`${id}-results`}>
+          <h2 id={`${id}-results`} className="pp-results-title">
             Programmes{where}
           </h2>
-          {q.isLoading ? <Skeleton /> : null}
-          {q.error && !q.data ? (
+          {query.isLoading ? <Skeleton /> : null}
+          {query.error && !query.data ? (
             <Banner tone="danger" title="We could not load the programmes.">
               Refresh the page. If it keeps happening, try again later.
             </Banner>
           ) : null}
-          {q.data && items.length === 0 ? (
+          {query.data && items.length === 0 ? (
             <EmptyState
-              title="No programmes to show"
-              text="No programme is open to students from this country yet. Choose another country, or all countries."
+              title="No programmes match"
+              text={
+                filtered
+                  ? 'Try fewer filters or other words, or clear all filters.'
+                  : 'No programme is open for applications yet. Please come back later.'
+              }
             />
           ) : null}
           {items.length > 0 ? (
@@ -171,21 +320,21 @@ export function ProgrammesPage() {
               ? `Showing ${items.length} programme${items.length === 1 ? '' : 's'}${where}.`
               : ''}
           </p>
-          {q.error && q.data ? (
+          {query.error && query.data ? (
             <Banner tone="danger" title="We could not load more programmes.">
               Try again in a moment.
             </Banner>
           ) : null}
-          {q.hasNextPage ? (
+          {query.hasNextPage ? (
             <div>
               <Button
-                disabled={q.isFetchingNextPage}
+                disabled={query.isFetchingNextPage}
                 onClick={() => {
                   shownBefore.current = items.length;
-                  void q.fetchNextPage();
+                  void query.fetchNextPage();
                 }}
               >
-                {q.isFetchingNextPage ? 'Loading more programmes' : 'Show more programmes'}
+                {query.isFetchingNextPage ? 'Loading more programmes' : 'Show more programmes'}
               </Button>
             </div>
           ) : null}
