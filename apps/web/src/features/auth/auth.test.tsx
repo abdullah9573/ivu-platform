@@ -107,9 +107,11 @@ describe('auth and permission routes', () => {
     expect(navFor('staff', ['finance.refund.request']).map((n) => n.label)).toEqual([
       'Home',
       'Finance',
+      'Help and support',
     ]);
-    expect(safeNext(null, finance)).toBe('/staff');
-    expect(safeNext('/staff/release', finance)).toBe('/staff');
+    // The office menu's first page, which is in the person's side menu.
+    expect(safeNext(null, finance)).toBe('/staff/finance');
+    expect(safeNext('/staff/release', finance)).toBe('/staff/finance');
     expect(safeNext('/staff/finance', finance)).toBe('/staff/finance');
   });
 
