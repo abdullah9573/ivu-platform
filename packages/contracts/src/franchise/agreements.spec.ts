@@ -11,6 +11,7 @@ import {
 
 const PROGRAM = '019b2a01-0000-7000-8000-000000000401';
 const TERRITORY = '019b2a01-0000-7000-8000-000000000501';
+const APPROVAL = { rowVersion: 3, signedFileId: '019b2a01-0000-7000-8000-000000000601' };
 
 const DRAFT = {
   franchiseType: 'hybrid',
@@ -68,10 +69,20 @@ describe('franchise agreement contracts (FMS-06, API-4)', () => {
 
   it('takes an approval reason as a code, never free text', () => {
     expect(
-      ApproveAgreementVersionRequestSchema.safeParse({ reasonCode: 'terms_checked' }).success,
+      ApproveAgreementVersionRequestSchema.safeParse({ ...APPROVAL, reasonCode: 'terms_checked' })
+        .success,
     ).toBe(true);
     expect(
-      ApproveAgreementVersionRequestSchema.safeParse({ reasonCode: 'Looks fine to me' }).success,
+      ApproveAgreementVersionRequestSchema.safeParse({
+        ...APPROVAL,
+        reasonCode: 'Looks fine to me',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('binds an approval to the reviewed row version and signed document', () => {
+    expect(
+      ApproveAgreementVersionRequestSchema.safeParse({ reasonCode: 'terms_checked' }).success,
     ).toBe(false);
   });
 });

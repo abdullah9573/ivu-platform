@@ -30,7 +30,13 @@ export interface SignatureRecord {
   readonly reference: string;
 }
 
-/** Records the signed evidence of agreement versions. */
+/**
+ * Records the signed evidence of agreement versions. The API calls it
+ * inside an open database transaction that holds the version's row lock and
+ * the idempotency lock, so a real provider's adapter must use a short
+ * request timeout and never retry inside the call: a slow provider must not
+ * hold the agreement or a database connection (security review of task 20).
+ */
 export interface ESignatureProvider {
   readonly provider: string;
   recordSignedDocument(document: SignedDocument): Promise<SignatureRecord>;

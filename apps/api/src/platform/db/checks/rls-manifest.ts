@@ -946,6 +946,7 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
         'tenant_id',
         'agreement_version_id',
         'approver_person_id',
+        'signed_file_id',
         'reason_code',
       ]),
     },
@@ -2261,6 +2262,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // core.governing_franchise_id() is a read-only definer of fn_core_tenancy.
   'franchise.agreement_writer(oid, uuid)': ['app_api'],
   'franchise.lock_open_version(uuid, uuid)': ['app_api'],
+  // The current version: the centre-request trigger and the gate definer.
+  'franchise.current_agreement_version(uuid)': ['app_api', 'fn_franchise_agreements'],
   'franchise.check_agreement_change()': [],
   'franchise.check_agreement_version_change()': [],
   'franchise.check_agreement_part_change()': [],

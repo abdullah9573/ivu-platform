@@ -68,10 +68,11 @@ import {
 // the franchise_director role's inheritance, every franchise below it. The
 // route rule (`franchise.agreement.approve` on the tenant in the path)
 // decides who may act; the database decides what may change: only callers
-// whose scope holds HQ write, a version changes only while it is an
-// unapproved draft, its signed evidence only before the first approval, two
-// different people approve, and the version is signed with the second
-// approval in the same transaction. A signed version never changes again.
+// whose scope holds HQ write, a version changes only while it is a draft
+// without signed evidence and without approvals, its signed evidence only
+// before the first approval, two different people approve the reviewed
+// document, and the version is signed with the second approval in the same
+// transaction. A signed or withdrawn version never changes again.
 // Territory rights are checked for exclusive overlaps by a definer under
 // advisory lock key 15 (FMS-03).
 
@@ -106,6 +107,7 @@ const REFUSALS: Readonly<Record<string, 403 | 409 | 422>> = {
   'franchise.agreement_approvals_missing': 409,
   'franchise.agreement_evidence_missing': 409,
   'franchise.agreement_incomplete': 409,
+  'franchise.version_conflict': 409,
   'franchise.territory_conflict': 409,
   'franchise.agreement_application_invalid': 422,
   'franchise.agreement_too_many_parts': 422,
@@ -273,6 +275,7 @@ async function versionView(tx: ContextTransaction, row: VersionRow): Promise<Agr
           },
     approvals: approvals.map((approval) => ({
       approverPersonId: approval.approverPersonId,
+      signedFileId: approval.signedFileId,
       reasonCode: approval.reasonCode,
       approvedAt: iso(approval.approvedAtMs),
     })),
@@ -583,7 +586,7 @@ export async function grantTerritoryRight(
   return respond(db, write, outcome);
 }
 
-/** Removes a territory right from an unapproved draft. */
+/** Removes a territory right from a draft without signed evidence or approvals. */
 export async function removeTerritoryRight(
   db: Database,
   write: AgreementWrite,
@@ -725,10 +728,19 @@ export async function approveAgreementVersion(
             caller: caller.personId,
           });
           if (blocker !== null) throw new ConflictException({ code: blocker });
+          // The approval binds the content the approver reviewed: the row
+          // version and the signed document (commit security review).
+          if (
+            version.rowVersion !== body.rowVersion ||
+            version.signedFileId !== body.signedFileId
+          ) {
+            throw new ConflictException({ code: 'franchise.version_conflict' });
+          }
           await insertApproval(tx, {
             tenantId,
             versionId,
             approverPersonId: caller.personId,
+            signedFileId: body.signedFileId,
             reasonCode: body.reasonCode,
           });
           await auditAgreement(tx, {

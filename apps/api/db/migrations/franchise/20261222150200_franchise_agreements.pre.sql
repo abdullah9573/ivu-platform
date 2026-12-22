@@ -203,6 +203,9 @@ CREATE TABLE franchise.agreement_approvals (
   id uuid NOT NULL DEFAULT app.uuidv7(),
   agreement_version_id uuid NOT NULL,
   approver_person_id uuid NOT NULL,
+  -- The signed document the approver reviewed: equal to the version's
+  -- evidence when approved (commit security review of task 20).
+  signed_file_id uuid NOT NULL,
   reason_code text NOT NULL
     CONSTRAINT agreement_approvals_reason_format CHECK (reason_code ~ '^[a-z][a-z0-9_]{0,63}$'),
   approved_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
@@ -217,6 +220,7 @@ COMMENT ON COLUMN franchise.agreement_approvals.tenant_id IS 'class=internal';
 COMMENT ON COLUMN franchise.agreement_approvals.id IS 'class=internal';
 COMMENT ON COLUMN franchise.agreement_approvals.agreement_version_id IS 'class=internal';
 COMMENT ON COLUMN franchise.agreement_approvals.approver_person_id IS 'class=internal';
+COMMENT ON COLUMN franchise.agreement_approvals.signed_file_id IS 'class=internal';
 COMMENT ON COLUMN franchise.agreement_approvals.reason_code IS 'class=internal';
 COMMENT ON COLUMN franchise.agreement_approvals.approved_at IS 'class=internal';
 
@@ -455,7 +459,7 @@ GRANT INSERT (tenant_id, agreement_version_id, program_id, capacity), DELETE
   ON franchise.agreement_programs TO app_api;
 GRANT INSERT (tenant_id, agreement_version_id, service_code), DELETE
   ON franchise.agreement_services TO app_api;
-GRANT INSERT (tenant_id, agreement_version_id, approver_person_id, reason_code)
+GRANT INSERT (tenant_id, agreement_version_id, approver_person_id, signed_file_id, reason_code)
   ON franchise.agreement_approvals TO app_api;
 GRANT INSERT (tenant_id, agreement_version_id, territory_id, exclusivity, online_recruitment_rule,
               valid_from, valid_to, created_by), DELETE

@@ -62,6 +62,7 @@ export interface RightRow {
 /** An approval. */
 export interface ApprovalRow {
   readonly approverPersonId: string;
+  readonly signedFileId: string;
   readonly reasonCode: string;
   readonly approvedAtMs: number;
 }
@@ -466,16 +467,18 @@ export async function readApprovals(
 ): Promise<ApprovalRow[]> {
   const result = await tx.execute<{
     approver_person_id: string;
+    signed_file_id: string;
     reason_code: string;
     approved_at_ms: number;
   }>(
-    sql`SELECT a.approver_person_id::text, a.reason_code, ${ms('a.approved_at')} AS approved_at_ms
+    sql`SELECT a.approver_person_id::text, a.signed_file_id::text, a.reason_code, ${ms('a.approved_at')} AS approved_at_ms
           FROM franchise.agreement_approvals a
          WHERE a.tenant_id = ${tenantId}::uuid AND a.agreement_version_id = ${versionId}::uuid
          ORDER BY a.approved_at, a.id`,
   );
   return result.rows.map((row) => ({
     approverPersonId: row.approver_person_id,
+    signedFileId: row.signed_file_id,
     reasonCode: row.reason_code,
     approvedAtMs: row.approved_at_ms,
   }));
@@ -488,14 +491,17 @@ export async function insertApproval(
     readonly tenantId: string;
     readonly versionId: string;
     readonly approverPersonId: string;
+    readonly signedFileId: string;
     readonly reasonCode: string;
   },
 ): Promise<void> {
   await tx.execute(
     sql`INSERT INTO franchise.agreement_approvals (tenant_id, agreement_version_id,
-                                                   approver_person_id, reason_code)
+                                                   approver_person_id, signed_file_id,
+                                                   reason_code)
         VALUES (${input.tenantId}::uuid, ${input.versionId}::uuid,
-                ${input.approverPersonId}::uuid, ${input.reasonCode})`,
+                ${input.approverPersonId}::uuid, ${input.signedFileId}::uuid,
+                ${input.reasonCode})`,
   );
 }
 

@@ -714,6 +714,12 @@ function checkReferences(set: RefdataSet, problems: string[]): void {
     if ((territory.parent === null) !== (territory.level === 'country')) {
       problem(`territories.json: ${name}: exactly the country has no parent`);
     }
+    // The enrollment gate finds a country's root area by its code (Milestone
+    // 1 task 20, franchise.agreement_refusal()): a country-wide, centre or
+    // online sale needs a right on it.
+    if (territory.level === 'country' && territory.areaCode !== territory.countryCode) {
+      problem(`territories.json: ${name}: a country's area code is its country code`);
+    }
     if (territory.parent !== null && !areas.has(`${territory.countryCode}:${territory.parent}`)) {
       problem(`territories.json: ${name} has an unknown parent`);
     }

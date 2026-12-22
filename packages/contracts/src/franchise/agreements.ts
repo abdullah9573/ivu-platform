@@ -114,8 +114,14 @@ export const RecordSignedEvidenceRequestSchema = z.strictObject({
   fileId: UUID,
 });
 
-/** Body of POST .../versions/{versionId}/approve. */
+/**
+ * Body of POST .../versions/{versionId}/approve: the row version and the
+ * signed document the approver reviewed; a version changed since answers
+ * 409 `franchise.version_conflict`.
+ */
 export const ApproveAgreementVersionRequestSchema = z.strictObject({
+  rowVersion: z.number().int().min(1),
+  signedFileId: UUID,
   reasonCode: FranchiseReasonCodeSchema,
 });
 
@@ -161,6 +167,8 @@ export const SignedEvidenceSchema = z.strictObject({
 /** One HQ approval (FMS-06 approval history). */
 export const AgreementApprovalSchema = z.strictObject({
   approverPersonId: UUID,
+  /** The signed document the approver reviewed. */
+  signedFileId: UUID,
   reasonCode: z.string(),
   approvedAt: z.iso.datetime(),
 });

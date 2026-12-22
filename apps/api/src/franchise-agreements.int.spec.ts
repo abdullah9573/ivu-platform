@@ -218,12 +218,16 @@ describe('franchise agreements and territory rights (M1-20)', () => {
   }
 
   let areaCounter = 0;
-  /** A new region (with its country) and a city in it. */
-  async function areas(countryCode = 'XA') {
+  /**
+   * A new test country (`Q` or `R` plus a letter) with its root area (whose
+   * code is the country code), two regions and a city in the first.
+   */
+  async function areas() {
     areaCounter += 1;
+    const countryCode = `${areaCounter <= 26 ? 'Q' : 'R'}${String.fromCharCode(64 + (((areaCounter - 1) % 26) + 1))}`;
     const root = await territoryFixture(DB, {
       countryCode,
-      areaCode: `ROOT${areaCounter}`,
+      areaCode: countryCode,
       level: 'country',
     });
     const region = await territoryFixture(DB, {
@@ -244,7 +248,7 @@ describe('franchise agreements and territory rights (M1-20)', () => {
       level: 'city',
       parentId: region,
     });
-    return { root, region, otherRegion, city, cityCode: `T${areaCounter}` };
+    return { countryCode, root, region, otherRegion, city, cityCode: `T${areaCounter}` };
   }
 
   const TERMS: CreateAgreementVersionRequest = {
@@ -308,8 +312,19 @@ describe('franchise agreements and territory rights (M1-20)', () => {
     );
   }
 
-  async function approve(tenantId: string, versionId: string, by: FakePerson) {
-    const body = { reasonCode: 'terms_checked' };
+  /** An approval of the version as it now stands (row version and signed document). */
+  async function approve(
+    tenantId: string,
+    versionId: string,
+    by: FakePerson,
+    reviewed: { rowVersion?: number; signedFileId?: string } = {},
+  ) {
+    const current = await readAgreementVersion(api.writer, await callerOf(by), tenantId, versionId);
+    const body = {
+      rowVersion: reviewed.rowVersion ?? current.rowVersion,
+      signedFileId: reviewed.signedFileId ?? current.signedEvidence?.fileId ?? randomUUID(),
+      reasonCode: 'terms_checked',
+    };
     return approveAgreementVersion(
       api.writer,
       await write(
@@ -412,6 +427,82 @@ describe('franchise agreements and territory rights (M1-20)', () => {
         ),
       );
       expect(failure.message).toContain('franchise.agreement_approvals_missing');
+    });
+
+    it('binds an approval to the reviewed row version and signed document', async () => {
+      const tenantId = await approvedFranchise();
+      const { region } = await areas();
+      const version = await draft(tenantId);
+      await grant(tenantId, version.id, region, 'non_exclusive');
+      const recorded = await evidence(tenantId, version.id);
+      await expect(
+        approve(tenantId, version.id, directorA, { rowVersion: recorded.version.rowVersion - 1 }),
+      ).rejects.toMatchObject({ response: { code: 'franchise.version_conflict' } });
+      await expect(
+        approve(tenantId, version.id, directorA, { signedFileId: randomUUID() }),
+      ).rejects.toMatchObject({ response: { code: 'franchise.version_conflict' } });
+      const approved = await approve(tenantId, version.id, directorA);
+      expect(approved.version.approvals[0]!.signedFileId).toBe(
+        recorded.version.signedEvidence!.fileId,
+      );
+
+      // The database refuses an approval naming another document, and signing
+      // when an approval names another document than the version's.
+      const context = staffContext(directorB.personId, (await callerOf(directorB)).tenantIds);
+      const wrongFile = await failureOf(
+        withTransactionContext(api.writer, context, (tx) =>
+          tx.execute(
+            sql`INSERT INTO franchise.agreement_approvals (tenant_id, agreement_version_id,
+                  approver_person_id, signed_file_id, reason_code)
+                VALUES (${tenantId}::uuid, ${version.id}::uuid, ${directorB.personId}::uuid,
+                        ${randomUUID()}::uuid, 'terms_checked')`,
+          ),
+        ),
+      );
+      expect(wrongFile.message).toContain('franchise.version_conflict');
+    });
+
+    it('never signs a version whose approvals name another document than its own', async () => {
+      // A second approval naming another document, written as the table
+      // owner past the approval trigger (a repair gone wrong).
+      const other = await approvedFranchise();
+      const swapped = await draft(other);
+      await grant(other, swapped.id, (await areas()).region, 'non_exclusive');
+      await evidence(other, swapped.id);
+      await approve(other, swapped.id, directorA);
+      const client = await connect(MIGRATOR_ROLE, DB);
+      try {
+        await client.query('BEGIN');
+        await client.query('ALTER TABLE franchise.agreement_approvals NO FORCE ROW LEVEL SECURITY');
+        await client.query(
+          'ALTER TABLE franchise.agreement_approvals DISABLE TRIGGER check_agreement_approval',
+        );
+        await client.query(
+          `INSERT INTO franchise.agreement_approvals (tenant_id, agreement_version_id,
+             approver_person_id, signed_file_id, reason_code)
+           VALUES ($1, $2, $3, $4, 'terms_checked')`,
+          [other, swapped.id, directorB.personId, randomUUID()],
+        );
+        await client.query(
+          'ALTER TABLE franchise.agreement_approvals ENABLE TRIGGER check_agreement_approval',
+        );
+        await client.query('ALTER TABLE franchise.agreement_approvals FORCE ROW LEVEL SECURITY');
+        await client.query('COMMIT');
+      } finally {
+        await client.end();
+      }
+      const failure = await failureOf(
+        withTransactionContext(
+          api.writer,
+          staffContext(directorA.personId, (await callerOf(directorA)).tenantIds),
+          (tx) =>
+            tx.execute(
+              sql`UPDATE franchise.agreement_versions SET status = 'signed', signed_at = now()
+                   WHERE tenant_id = ${other}::uuid AND id = ${swapped.id}::uuid`,
+            ),
+        ),
+      );
+      expect(failure.message).toContain('franchise.version_conflict');
     });
 
     it('refuses an approval of a draft without a program or territory right', async () => {
@@ -883,40 +974,95 @@ describe('franchise agreements and territory rights (M1-20)', () => {
       ).toEqual({ allowed: false, reasonCode: 'franchise.territory_not_granted' });
     });
 
-    it('refuses online recruitment where the rights do not allow it (FMS-03)', async () => {
+    it('refuses online recruitment where the right on the country does not allow it (FMS-03)', async () => {
       const tenantId = await activeFranchise();
-      const { region } = await areas();
+      const { countryCode, root } = await areas();
       await signedAgreementFor(DB, tenantId, {
         programVersionIds: [FIXTURE_PROGRAM_VERSION],
-        territoryIds: [region],
+        territoryIds: [root],
         onlineRecruitmentRule: 'not_allowed',
       });
-      expect(await gate(tenantId)).toEqual({
+      expect(await gate(tenantId, { deliveryCountryCode: countryCode })).toEqual({
         allowed: false,
         reasonCode: 'franchise.online_recruitment_not_permitted',
       });
     });
 
-    it('refuses a named territory the franchise holds no right on, and passes one it holds (FMS-03)', async () => {
+    it('does not let a right on part of a country sell country-wide, at a centre or online (FMS-03)', async () => {
       const tenantId = await activeFranchise();
-      const { region, cityCode } = await areas();
-      const other = await areas();
+      const { countryCode, region } = await areas();
       await signedAgreementFor(DB, tenantId, {
         programVersionIds: [FIXTURE_PROGRAM_VERSION],
         territoryIds: [region],
       });
-      expect(
-        await gate(tenantId, {
+      for (const request of [
+        { deliveryMode: 'hybrid' as const, location: { type: 'country' as const, ref: '*' } },
+        { deliveryMode: 'online' as const, location: { type: 'online' as const, ref: '*' } },
+      ]) {
+        expect(await gate(tenantId, { deliveryCountryCode: countryCode, ...request })).toEqual({
+          allowed: false,
+          reasonCode: 'franchise.territory_not_granted',
+        });
+      }
+    });
+
+    it('never falls back to an older version when the current one has expired (FMS-06)', async () => {
+      const tenantId = await activeFranchise();
+      const { countryCode, root } = await areas();
+      const v1 = await draft(tenantId, { effectiveFrom: '2020-01-01', expiresOn: '2099-12-31' });
+      await grant(tenantId, v1.id, root, 'non_exclusive');
+      await evidence(tenantId, v1.id);
+      await approve(tenantId, v1.id, directorA);
+      await approve(tenantId, v1.id, directorB);
+      expect(await gate(tenantId, { deliveryCountryCode: countryCode })).not.toMatchObject({
+        reasonCode: expect.stringMatching(/^franchise\./),
+      });
+      // Version 2 started in 2021 and expired in 2022: it is the current
+      // version, so the agreement is expired, not version 1 again.
+      const v2 = await draft(tenantId, { effectiveFrom: '2021-01-01', expiresOn: '2022-12-31' });
+      await grant(tenantId, v2.id, root, 'non_exclusive');
+      await evidence(tenantId, v2.id);
+      await approve(tenantId, v2.id, directorA);
+      await approve(tenantId, v2.id, directorB);
+      expect(await gate(tenantId, { deliveryCountryCode: countryCode })).toEqual({
+        allowed: false,
+        reasonCode: 'franchise.agreement_expired',
+      });
+      await expect(
+        submitCentreRequest(
+          api.writer,
+          { personId: randomUUID(), tenantIds: [tenantId] },
+          tenantId,
+          {
+            proposedName: 'Example Centre',
+            countryCode,
+          },
+        ),
+      ).rejects.toMatchObject({ response: { code: 'franchise.centre_not_permitted' } });
+    });
+
+    it('refuses a named territory the franchise holds no right on, and passes one it holds (FMS-03)', async () => {
+      const tenantId = await activeFranchise();
+      const { countryCode, region, cityCode, otherRegion } = await areas();
+      void otherRegion;
+      await signedAgreementFor(DB, tenantId, {
+        programVersionIds: [FIXTURE_PROGRAM_VERSION],
+        territoryIds: [region],
+      });
+      const atPlace = (ref: string) =>
+        gate(tenantId, {
+          deliveryCountryCode: countryCode,
           deliveryMode: 'hybrid',
-          location: { type: 'territory', ref: other.cityCode },
-        }),
-      ).toEqual({ allowed: false, reasonCode: 'franchise.territory_not_granted' });
+          location: { type: 'territory', ref },
+        });
+      // The sibling region is not covered.
+      expect(await atPlace(`S${cityCode.slice(1)}`)).toEqual({
+        allowed: false,
+        reasonCode: 'franchise.territory_not_granted',
+      });
       // A city under the granted region passes the agreement step; the
       // compliance step then decides (no authorization for this fixture).
-      const decision = await gate(tenantId, {
-        deliveryMode: 'hybrid',
-        location: { type: 'territory', ref: cityCode },
-      });
+      const decision = await atPlace(cityCode);
       expect(decision.allowed).toBe(false);
       expect((decision as { reasonCode: string }).reasonCode).toMatch(/^compliance\./);
     });

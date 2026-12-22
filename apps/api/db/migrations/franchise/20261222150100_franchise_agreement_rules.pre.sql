@@ -286,6 +286,14 @@ BEGIN
       RAISE EXCEPTION 'franchise.agreement_evidence_missing: a version is signed only with its signed document'
         USING ERRCODE = '23514';
     END IF;
+    -- Every approval names the signed document being signed: a document
+    -- swapped after an approval is never signed (commit security review).
+    IF EXISTS (SELECT 1 FROM franchise.agreement_approvals a
+                WHERE a.tenant_id = NEW.tenant_id AND a.agreement_version_id = NEW.id
+                  AND a.signed_file_id IS DISTINCT FROM NEW.signed_file_id) THEN
+      RAISE EXCEPTION 'franchise.version_conflict: an approval names another signed document'
+        USING ERRCODE = '23514';
+    END IF;
     -- Two HQ approvals by two different people (milestone Q-19, FMS-06).
     IF (SELECT pg_catalog.count(DISTINCT a.approver_person_id) FROM franchise.agreement_approvals a
          WHERE a.tenant_id = NEW.tenant_id AND a.agreement_version_id = NEW.id) < 2 THEN
@@ -395,6 +403,12 @@ BEGIN
     RAISE EXCEPTION 'franchise.agreement_evidence_missing: a version is approved with its signed document'
       USING ERRCODE = '23514';
   END IF;
+  -- The approval names the document the approver reviewed (commit security
+  -- review of task 20).
+  IF NEW.signed_file_id IS DISTINCT FROM v_file THEN
+    RAISE EXCEPTION 'franchise.version_conflict: the approval names another signed document'
+      USING ERRCODE = '23514';
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM franchise.agreement_programs p
                   WHERE p.tenant_id = NEW.tenant_id AND p.agreement_version_id = NEW.agreement_version_id)
      OR NOT EXISTS (SELECT 1 FROM franchise.territory_rights r
@@ -410,6 +424,41 @@ COMMENT ON FUNCTION franchise.check_agreement_approval() IS
   'Row trigger before inserts: an HQ person approves a complete draft with signed evidence, once (FMS-06).';
 
 -- ---------------------------------------------------------------------------
+-- The current version (one definition for the gate and centre requests)
+-- ---------------------------------------------------------------------------
+
+-- The franchise's current agreement version: the signed version with the
+-- highest number that has started (effective_from on or before today,
+-- UTC) under a signed or active agreement. A later version replaces an
+-- earlier one from its start; an expired current version is reported as
+-- expired, never replaced by an older one (commit security review of task
+-- 20). No row: no version has started. Runs as the caller: the gate's
+-- definer reads every franchise, the centre-request trigger its own.
+CREATE FUNCTION franchise.current_agreement_version(p_tenant_id uuid)
+  RETURNS TABLE (version_id uuid, franchise_type text, expired boolean)
+  LANGUAGE plpgsql
+  STABLE
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  -- PL/pgSQL, so the body is checked when it first runs (the tables come in
+  -- 20261222150200).
+  RETURN QUERY
+  SELECT v.id, v.franchise_type,
+         v.expires_on < (pg_catalog.now() AT TIME ZONE 'UTC')::date
+    FROM franchise.agreement_versions v
+    JOIN franchise.agreements a ON a.tenant_id = v.tenant_id AND a.id = v.agreement_id
+   WHERE v.tenant_id = p_tenant_id AND v.status = 'signed'
+     AND a.status IN ('signed', 'active')
+     AND v.effective_from <= (pg_catalog.now() AT TIME ZONE 'UTC')::date
+   ORDER BY v.version_no DESC
+   LIMIT 1;
+END
+$fn$;
+COMMENT ON FUNCTION franchise.current_agreement_version(uuid) IS
+  'The signed version with the highest number that has started, and whether it expired (FMS-06, task 20).';
+
+-- ---------------------------------------------------------------------------
 -- centre requests (FMS-02)
 -- ---------------------------------------------------------------------------
 
@@ -423,9 +472,9 @@ CREATE FUNCTION franchise.check_centre_request() RETURNS trigger
   SET search_path = pg_catalog, pg_temp
 AS $fn$
 DECLARE
-  v_today date := (pg_catalog.now() AT TIME ZONE 'UTC')::date;
   v_version_id uuid;
   v_type text;
+  v_expired boolean;
 BEGIN
   IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
                        FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
@@ -436,15 +485,9 @@ BEGIN
     RAISE EXCEPTION 'franchise.centre_request_start: a request starts submitted by the caller'
       USING ERRCODE = '23514';
   END IF;
-  SELECT v.id, v.franchise_type INTO v_version_id, v_type
-    FROM franchise.agreement_versions v
-    JOIN franchise.agreements a ON a.tenant_id = v.tenant_id AND a.id = v.agreement_id
-   WHERE v.tenant_id = NEW.tenant_id AND v.status = 'signed'
-     AND a.status IN ('signed', 'active')
-     AND v.effective_from <= v_today AND v.expires_on >= v_today
-   ORDER BY v.version_no DESC
-   LIMIT 1;
-  IF v_version_id IS NULL OR v_type = 'online' OR NOT EXISTS (
+  SELECT c.version_id, c.franchise_type, c.expired INTO v_version_id, v_type, v_expired
+    FROM franchise.current_agreement_version(NEW.tenant_id) c;
+  IF v_version_id IS NULL OR v_expired OR v_type = 'online' OR NOT EXISTS (
        SELECT 1 FROM franchise.agreement_services s
         WHERE s.tenant_id = NEW.tenant_id AND s.agreement_version_id = v_version_id
           AND s.service_code = 'centre_operations') THEN
@@ -534,17 +577,24 @@ $fn$;
 COMMENT ON FUNCTION franchise.check_territory_overlap() IS
   'Row trigger before inserts: refuses an exclusive right that overlaps another franchise''s right on the area, an ancestor or a descendant (FMS-03).';
 
--- The agreement half of the enrollment gate (task 16, TODO(M1-20)): why
--- this franchise may not sell or enrol this program here now, or NULL. The
--- caller passes the franchise whose agreement governs (core.
--- governing_franchise_id(), read in its own transaction, D9). Fails closed:
--- no current signed version, a program outside it, a centre or hybrid
--- delivery by an online-only franchise, no current right in the delivery
--- country (for online delivery one whose online recruitment rule allows
--- it), or a named territory the franchise holds no current right on is a
--- refusal. A definer owned by
+-- The agreement half of the enrollment gate (task 16): why this franchise
+-- may not sell or enrol this program here now, or NULL. The caller passes
+-- the franchise whose agreement governs (core.governing_franchise_id(),
+-- read in its own transaction, D9). A definer owned by
 -- fn_franchise_agreements: an applicant is not in the franchise's scope;
--- the answer is a code only.
+-- the answer is a code only. Fails closed, in this order:
+-- 1. the current version (franchise.current_agreement_version()): none
+--    started, or the current one expired (SRS §29: an expired agreement
+--    blocks new enrollment; never an older version instead);
+-- 2. the program is listed;
+-- 3. an online-only franchise sells online delivery only (FMS-02);
+-- 4. FMS-03, the right that covers the place, current now: for a named
+--    territory the nearest right on it or an ancestor; for a country-wide
+--    sale, delivery at a centre (centres have no area yet; Phase 4,
+--    OPS-04) and online delivery a right on the country's root area (the
+--    area whose code is the country code). For
+--    online delivery that right's online recruitment rule must allow it
+--    (commit security review of task 20).
 CREATE FUNCTION franchise.agreement_refusal(
   p_franchise_id uuid,
   p_program_id uuid,
@@ -560,31 +610,23 @@ CREATE FUNCTION franchise.agreement_refusal(
 AS $fn$
 DECLARE
   v_now timestamptz := pg_catalog.now();
-  v_today date := (pg_catalog.now() AT TIME ZONE 'UTC')::date;
   v_version_id uuid;
   v_type text;
+  v_expired boolean;
+  v_place uuid;
+  v_rule text;
 BEGIN
   IF p_franchise_id IS NULL OR p_program_id IS NULL OR p_delivery_country IS NULL
      OR p_delivery_mode IS NULL OR p_location_type IS NULL OR p_location_ref IS NULL THEN
     RETURN 'franchise.agreement_missing';
   END IF;
-  SELECT v.id, v.franchise_type INTO v_version_id, v_type
-    FROM franchise.agreement_versions v
-    JOIN franchise.agreements a ON a.tenant_id = v.tenant_id AND a.id = v.agreement_id
-   WHERE v.tenant_id = p_franchise_id AND v.status = 'signed'
-     AND a.status IN ('signed', 'active')
-     AND v.effective_from <= v_today AND v.expires_on >= v_today
-   ORDER BY v.version_no DESC
-   LIMIT 1;
+  SELECT c.version_id, c.franchise_type, c.expired INTO v_version_id, v_type, v_expired
+    FROM franchise.current_agreement_version(p_franchise_id) c;
   IF v_version_id IS NULL THEN
-    -- SRS §29 HEF-03: an expired agreement blocks new enrollment.
-    RETURN CASE
-      WHEN EXISTS (SELECT 1 FROM franchise.agreement_versions v
-                    WHERE v.tenant_id = p_franchise_id AND v.status = 'signed'
-                      AND v.expires_on < v_today)
-        THEN 'franchise.agreement_expired'
-      ELSE 'franchise.agreement_missing'
-    END;
+    RETURN 'franchise.agreement_missing';
+  END IF;
+  IF v_expired THEN
+    RETURN 'franchise.agreement_expired';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM franchise.agreement_programs p
                   WHERE p.tenant_id = p_franchise_id AND p.agreement_version_id = v_version_id
@@ -594,31 +636,30 @@ BEGIN
   IF v_type = 'online' AND p_delivery_mode <> 'online' THEN
     RETURN 'franchise.delivery_mode_not_permitted';
   END IF;
-  -- FMS-03: a franchise sells only where it holds a current right: in the
-  -- delivery country for every place, and for online delivery under a
-  -- right whose online recruitment rule allows it (security review of task
-  -- 20).
-  IF NOT EXISTS (
-       SELECT 1
-         FROM franchise.territory_rights r
-         JOIN franchise.territories t ON t.id = r.territory_id
-        WHERE r.tenant_id = p_franchise_id AND r.agreement_version_id = v_version_id
-          AND t.country_code = p_delivery_country
-          AND r.valid_from <= v_now AND r.valid_to > v_now
-          AND ((p_location_type <> 'online' AND p_delivery_mode <> 'online')
-               OR r.online_recruitment_rule = 'allowed')) THEN
-    RETURN CASE WHEN p_location_type = 'online' OR p_delivery_mode = 'online' THEN 'franchise.online_recruitment_not_permitted'
-                ELSE 'franchise.territory_not_granted' END;
+  -- The place: the named area, or the country's root area.
+  IF p_location_type = 'territory' THEN
+    SELECT t.id INTO v_place FROM franchise.territories t
+     WHERE t.country_code = p_delivery_country AND t.area_code = p_location_ref;
+  ELSE
+    SELECT t.id INTO v_place FROM franchise.territories t
+     WHERE t.country_code = p_delivery_country AND t.parent_id IS NULL
+       AND t.area_code = p_delivery_country;
   END IF;
-  IF p_location_type = 'territory' AND NOT EXISTS (
-       SELECT 1
-         FROM franchise.territories t
-         JOIN franchise.territory_closure c ON c.descendant_id = t.id
-         JOIN franchise.territory_rights r ON r.territory_id = c.ancestor_id
-        WHERE t.country_code = p_delivery_country AND t.area_code = p_location_ref
-          AND r.tenant_id = p_franchise_id AND r.agreement_version_id = v_version_id
-          AND r.valid_from <= v_now AND r.valid_to > v_now) THEN
+  -- The nearest current right on the place or an ancestor; of two rights
+  -- on one area, a 'not_allowed' rule wins (fail closed).
+  SELECT r.online_recruitment_rule INTO v_rule
+    FROM franchise.territory_closure c
+    JOIN franchise.territory_rights r ON r.territory_id = c.ancestor_id
+   WHERE c.descendant_id = v_place
+     AND r.tenant_id = p_franchise_id AND r.agreement_version_id = v_version_id
+     AND r.valid_from <= v_now AND r.valid_to > v_now
+   ORDER BY c.depth, r.online_recruitment_rule DESC
+   LIMIT 1;
+  IF v_rule IS NULL THEN
     RETURN 'franchise.territory_not_granted';
+  END IF;
+  IF (p_location_type = 'online' OR p_delivery_mode = 'online') AND v_rule <> 'allowed' THEN
+    RETURN 'franchise.online_recruitment_not_permitted';
   END IF;
   RETURN NULL;
 END
@@ -655,6 +696,7 @@ COMMENT ON FUNCTION franchise.record_agreement_status() IS
   'AFTER trigger: an agreement or version status change joins franchise.status_history (D8).';
 
 REVOKE ALL ON FUNCTION
+  franchise.current_agreement_version(uuid),
   franchise.agreement_writer(oid, uuid),
   franchise.lock_open_version(uuid, uuid),
   franchise.check_agreement_change(),
@@ -670,3 +712,7 @@ REVOKE ALL ON FUNCTION
 GRANT EXECUTE ON FUNCTION franchise.agreement_writer(oid, uuid),
   franchise.lock_open_version(uuid, uuid)
   TO app_api;
+-- The current version: the centre-request trigger (app_api) and the gate
+-- definer (fn_franchise_agreements) read it.
+GRANT EXECUTE ON FUNCTION franchise.current_agreement_version(uuid)
+  TO app_api, fn_franchise_agreements;
