@@ -74,7 +74,7 @@ describe('menus from GET /v1/me (task 37)', () => {
     );
     expect(me.memberships[0]?.objectScopes).toEqual([{ type: 'course_offering', id: OFFERING }]);
     expect(navFor('staff', me.memberships[0]?.permissions ?? []).map((n) => n.label)).toContain(
-      'Grade moderation',
+      'Reviews to do',
     );
   });
 
