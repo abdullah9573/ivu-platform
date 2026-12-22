@@ -13,6 +13,7 @@ import {
   type IdempotencyRequest,
   type TransactionContext,
 } from './platform/index.js';
+import { signedAgreementFor } from './platform/db/testing/agreement-fixtures.js';
 import { checkCrossTenantIsolation } from './platform/db/testing/cross-tenant-kit.js';
 import {
   asOwnerRole,
@@ -245,6 +246,12 @@ describe('academic structure, intakes and catalog (M1-22)', () => {
       'approved',
       countryCode,
     );
+    // A current signed agreement listing the program, with a right in the
+    // franchise's own country (task 20's commercial step of the gate).
+    await signedAgreementFor(DB, tenantId, {
+      programVersionIds: [PROGRAM_VERSION],
+      countries: [countryCode],
+    });
     const steps: readonly TenantStatus[] =
       status === 'suspended'
         ? ['contracted', 'onboarding', 'active', 'suspended']

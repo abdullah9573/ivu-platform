@@ -115,6 +115,10 @@ export const PERMISSION_REGISTRY = {
   'franchise.application.read': role,
   'franchise.application.decide': role,
   'franchise.due_diligence.record': role,
+  // Franchise agreements and territory rights (Milestone 1 task 20, FMS-06):
+  // franchise_director, role-catalog data since Milestone 1 task 1, checked
+  // on the franchise tenant in the path (inherited from the HQ grant).
+  'franchise.agreement.approve': role,
   // Fees, awards, invoices and credit notes (Milestone 1 task 18; apps/api/
   // refdata/role-catalog.json, approval m1-18-fees-invoices, owner approval
   // on the pull request): checked on the book in the path. The database

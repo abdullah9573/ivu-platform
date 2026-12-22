@@ -1,5 +1,6 @@
 // Public entry point of the franchise module (data model 2.4): franchise
-// applications and due diligence (Milestone 1 task 19). Other code imports
+// applications and due diligence (Milestone 1 task 19); agreements,
+// franchise types and territory rights (task 20). Other code imports
 // it only through this file (ADR-009).
 export { FranchiseModule } from './franchise.module.js';
 export type { FranchiseModuleOptions } from './franchise.module.js';
@@ -43,3 +44,45 @@ export type {
   ReviewOutcome,
   ReviewWrite,
 } from './applications/application/review-applications.js';
+export {
+  approveAgreementVersion,
+  createAgreementVersion,
+  grantTerritoryRight,
+  readAgreementVersion,
+  readFranchiseAgreement,
+  recordSignedEvidence,
+  removeTerritoryRight,
+  updateAgreementVersion,
+  withdrawAgreementVersion,
+} from './agreements/application/agreements.js';
+export type {
+  AgreementCaller,
+  AgreementWrite,
+  VersionOutcome,
+} from './agreements/application/agreements.js';
+export { submitCentreRequest } from './agreements/application/centre-requests.js';
+export type { CentreRequestCaller } from './agreements/application/centre-requests.js';
+export {
+  PHASE_ONE_TYPES,
+  REQUIRED_APPROVALS,
+  approvalBlocker,
+  defaultRightPeriod,
+  termsProblem,
+} from './agreements/domain/agreement-rules.js';
+export {
+  ESignatureError,
+  UnconfiguredESignatureProvider,
+} from './agreements/domain/e-signature.js';
+export type {
+  ESignatureProvider,
+  SignatureRecord,
+  SignedDocument,
+} from './agreements/domain/e-signature.js';
+export { createESignatureProvider } from './agreements/infrastructure/e-signature-factory.js';
+export { LocalFakeESignatureProvider } from './agreements/infrastructure/local-fake-e-signature.js';
+// The agreement half of the enrollment gate (task 16, FMS-02, FMS-03).
+export {
+  AGREEMENT_REFUSAL_CODES,
+  agreementRefusal,
+} from './agreements/application/agreement-gate.js';
+export type { AgreementRefusalCode } from './agreements/application/agreement-gate.js';

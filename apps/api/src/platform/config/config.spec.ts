@@ -61,6 +61,7 @@ describe('parseConfig', () => {
       AUTH_REGISTRATION_CLIENT_IDS: ['ivu-applicant'],
       SELF_REGISTRATION_ENABLED: false,
       ACCOUNTING_EXPORT_PROVIDER: 'none',
+      ESIGNATURE_PROVIDER: 'none',
       AUTH_ALGORITHMS: ['RS256'],
       AUTH_CLOCK_TOLERANCE_SECONDS: 10,
       AUTH_MAX_TOKEN_AGE_SECONDS: 300,
@@ -302,6 +303,20 @@ describe('sign-in settings (threat model IDN-2, IDN-9)', () => {
         parseConfig({ NODE_ENV, ACCOUNTING_EXPORT_PROVIDER: 'csv-fake' })
           .ACCOUNTING_EXPORT_PROVIDER,
       ).toBe('csv-fake');
+    }
+  });
+
+  it('refuses to start in production with the fake e-signature provider (task 20, FMS-06)', () => {
+    const error = captureError(() =>
+      parseConfig({ ...productionAuth, ESIGNATURE_PROVIDER: 'local-fake' }),
+    );
+
+    expect(error.variables).toEqual(['ESIGNATURE_PROVIDER']);
+    expect(parseConfig(productionAuth).ESIGNATURE_PROVIDER).toBe('none');
+    for (const NODE_ENV of ['development', 'test']) {
+      expect(parseConfig({ NODE_ENV, ESIGNATURE_PROVIDER: 'local-fake' }).ESIGNATURE_PROVIDER).toBe(
+        'local-fake',
+      );
     }
   });
 

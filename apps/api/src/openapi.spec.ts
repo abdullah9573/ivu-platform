@@ -114,6 +114,15 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/tenants/{tenantId}/files/{fileId}',
       '/v1/tenants/{tenantId}/files/{fileId}/complete',
       '/v1/tenants/{tenantId}/files/{fileId}/download',
+      // Franchise agreements and territory rights (Milestone 1 task 20).
+      '/v1/tenants/{tenantId}/franchise-agreement',
+      '/v1/tenants/{tenantId}/franchise-agreement/versions',
+      '/v1/tenants/{tenantId}/franchise-agreement/versions/{versionId}',
+      '/v1/tenants/{tenantId}/franchise-agreement/versions/{versionId}/approve',
+      '/v1/tenants/{tenantId}/franchise-agreement/versions/{versionId}/signed-evidence',
+      '/v1/tenants/{tenantId}/franchise-agreement/versions/{versionId}/territory-rights',
+      '/v1/tenants/{tenantId}/franchise-agreement/versions/{versionId}/territory-rights/{rightId}',
+      '/v1/tenants/{tenantId}/franchise-agreement/versions/{versionId}/withdraw',
       // Staff administration (Milestone 1 task 3).
       '/v1/tenants/{tenantId}/invitations',
       '/v1/tenants/{tenantId}/invitations/{invitationId}/revoke',

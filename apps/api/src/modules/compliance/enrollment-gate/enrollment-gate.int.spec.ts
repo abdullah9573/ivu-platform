@@ -22,6 +22,7 @@ import {
   staffContext,
   type FakePerson,
 } from '../../../platform/db/testing/identity-fixtures.js';
+import { signedAgreementFor } from '../../../platform/db/testing/agreement-fixtures.js';
 import { hqContext } from '../../../platform/db/testing/tenancy-fixtures.js';
 import { connect, createTestClients } from '../../../platform/db/testing/test-database.js';
 import { LocalKeyStore } from '../../../platform/key-store/testing/local-key-store.js';
@@ -208,6 +209,9 @@ async function bypassingConstraint(
   }
 }
 
+/** The test countries; every test franchise holds a right on each (task 20). */
+const TEST_COUNTRIES = ['XB', 'XC', 'XD', 'XE', 'XG', 'XH', 'XJ', 'XK', 'XL', 'XM', 'XN', 'XP'];
+
 describe('enrollment gate (task 16, REG-01, REG-02, HEF-01)', () => {
   const keyStore = new LocalKeyStore({ nodeEnv: 'test' });
   let api: DatabaseClients;
@@ -263,6 +267,15 @@ describe('enrollment gate (task 16, REG-01, REG-02, HEF-01)', () => {
       'approved',
       countryCode,
     );
+    // A current signed agreement listing the program, with non-exclusive
+    // rights on every test country (task 20's commercial step of the gate,
+    // FMS-03: a franchise sells only where it holds a right).
+    await signedAgreementFor(DB, tenantId, {
+      programVersionIds: [PROGRAM_VERSION],
+      franchiseType: 'hybrid',
+      countries: TEST_COUNTRIES,
+      exclusivity: 'non_exclusive',
+    });
     const paths: Readonly<Record<string, readonly TenantStatus[]>> = {
       approved: [],
       active: ['contracted', 'onboarding', 'active'],
@@ -345,7 +358,7 @@ describe('enrollment gate (task 16, REG-01, REG-02, HEF-01)', () => {
     directorC = await hqHolder(['franchise_director']);
 
     await asRefdataSync(async (client) => {
-      for (const code of ['XB', 'XC', 'XD', 'XE', 'XG', 'XH', 'XJ', 'XK', 'XL', 'XM', 'XN']) {
+      for (const code of TEST_COUNTRIES) {
         await client.query(
           `INSERT INTO ref.countries (code, name, default_currency, default_timezone)
            VALUES ($1, $2, 'XTS', 'UTC') ON CONFLICT DO NOTHING`,
@@ -409,11 +422,24 @@ describe('enrollment gate (task 16, REG-01, REG-02, HEF-01)', () => {
            VALUES ($1, $2, NULL, $2, 'country', $3)`,
           [root, country, `Example Land ${country}`],
         );
+        await client.query(
+          `INSERT INTO franchise.territory_closure (ancestor_id, descendant_id, depth)
+           VALUES ($1, $1, 0)`,
+          [root],
+        );
         for (const area of regions) {
+          const region = randomUUID();
           await client.query(
             `INSERT INTO franchise.territories (id, country_code, parent_id, area_code, level, name)
              VALUES ($1, $2, $3, $4, 'region', $5)`,
-            [randomUUID(), country, root, area, `Example Region ${area}`],
+            [region, country, root, area, `Example Region ${area}`],
+          );
+          // The closure, as the reference-data sync writes it (task 20's
+          // gate step walks it for territory rights).
+          await client.query(
+            `INSERT INTO franchise.territory_closure (ancestor_id, descendant_id, depth)
+             VALUES ($1, $1, 0), ($2, $1, 1)`,
+            [region, root],
           );
         }
       }
