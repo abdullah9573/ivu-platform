@@ -62,7 +62,7 @@ The branch name must match `^[A-Za-z0-9._/-]+$`, must not be `main` and must not
 
 **Workflow changes need the owner's read first.** Any workflow on any mirror branch can read the mirror's secrets, and a same-repository pull request runs without approval. So the sync refuses a branch whose own changes touch `.github/`. The owner reads that `.github/` diff at the branch head, then reruns with `-f allow_workflow_changes=true -f sha=<full commit the owner read>`; the sync refuses the run if the branch head has moved since. `sha` may also be given alone to pin any sync to one commit. Changes outside `.github/` cannot reach the secrets, because `ci.yml` and `pr-title.yml` reference none.
 
-**Mirror results are not a merge gate.** The mirror runs the branch's own `ci.yml`, so a pull request could weaken the checks it is judged by; the local-CI rule above stays the gate until the owner decides otherwise.
+**Mirror results are the merge gate (owner decision, 2026-12-22).** A pull request merges only after the full CI passes on the mirror at its exact head commit. Because the mirror runs the branch's own `ci.yml`, a branch that changes `.github/` is merged only after the lead agent or the owner has read that diff (the sync already refuses such a branch without that read). Local CI stays available as a fallback when the mirror's free minutes run out.
 
 **Secrets in the mirror** (Settings → Secrets and variables → Actions):
 
