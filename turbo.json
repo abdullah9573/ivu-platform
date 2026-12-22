@@ -21,6 +21,11 @@
       "dependsOn": ["^build"],
       "passThroughEnv": ["DOCKER_HOST", "TESTCONTAINERS_*"]
     },
+    "test:e2e": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "passThroughEnv": ["CI", "E2E_PORT", "PLAYWRIGHT_BROWSERS_PATH"]
+    },
     "test:integration": {
       "dependsOn": ["^build"],
       "cache": false,

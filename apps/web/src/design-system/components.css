@@ -62,7 +62,8 @@ body {
 .ivu-btn:focus-visible,
 .ivu-nav:focus-visible,
 .ivu-seg button:focus-visible,
-.ivu-input:focus-visible {
+.ivu-input:focus-visible,
+.ivu-table-wrap:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }

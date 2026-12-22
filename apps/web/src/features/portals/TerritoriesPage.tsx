@@ -72,7 +72,13 @@ export function TerritoriesPage() {
                     {x.node.clash}
                   </Banner>
                 ))}
-                <div className="ivu-table-wrap">
+                {/* Focusable because it scrolls sideways on a phone (WCAG 2.1.1, task 38). */}
+                <div
+                  className="ivu-table-wrap"
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Territory tree"
+                >
                   <table className="ivu-table" aria-label="Territory tree">
                     <thead>
                       <tr>

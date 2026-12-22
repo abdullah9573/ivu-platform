@@ -22,7 +22,10 @@
 # dependencies job and the `check` job steps, exactly as ci.yml runs them, in
 # pinned containers as the current user and without the Docker socket. Only
 # the integration test step gets the socket, and only with
-# --allow-docker-socket. Uncommitted changes are never included.
+# --allow-docker-socket. Last, the accessibility job (Playwright with axe):
+# it installs the fixed CHROMIUM_LIBS Debian packages as root before any code
+# from the ref runs, then runs the tests as the current user (setpriv), also
+# without the Docker socket. Uncommitted changes are never included.
 # Exit codes: 0 every job passed and nothing was skipped; 1 a job failed;
 # 2 setup error; 3 integration tests skipped; 4 integration tests skipped and
 # accepted with --allow-skip-integration (still not a full CI run).
@@ -38,6 +41,13 @@ GITLEAKS_IMG=ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb
 # Syft v1.57.2 is the version anchore/sbom-action v0.24.4 (dfcb83b) bundles
 # (src/SyftVersion.ts at that commit). Update both together.
 SYFT_IMG=anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a
+# System libraries of the Chromium headless shell for the accessibility job
+# (Debian 12 names, from Playwright's own list for Chromium). They are
+# installed as root from Debian's signed archive before any code from the ref
+# runs; the tests then run as the current user.
+CHROMIUM_LIBS='libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2
+  libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1
+  libasound2 libpango-1.0-0 libcairo2 libatspi2.0-0 libdbus-1-3 fonts-liberation'
 # Only downloads and checks the Squawk binary for the migration lint step.
 DEBIAN_IMG=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
@@ -255,6 +265,34 @@ check_job() {
   done
 }
 
+# The accessibility job of ci.yml (milestone 1 task 38): Playwright with axe
+# against the development server with mock data. Same commands as ci.yml,
+# except that the system libraries come from CHROMIUM_LIBS (ci.yml lets
+# Playwright install them on the runner). Runs after the check job, which
+# installed the dependencies in the clone. No Docker socket.
+accessibility() {
+  # Runs as the current user, as every other Node step (the Node.js check of in_node).
+  local tests='
+    want="$(tr -d " v\r\n" < .nvmrc | cut -d. -f1)"
+    have="$(node -p "process.versions.node.split(\".\")[0]")"
+    [ "$want" = "$have" ] || { echo "Node.js $have in the image, .nvmrc wants $want: update NODE_IMG"; exit 1; }
+    mkdir -p "$HOME/bin" && corepack enable --install-directory "$HOME/bin" >/dev/null
+    export PATH="$HOME/bin:$PATH"
+    pnpm --filter @ivu/web exec playwright install --only-shell chromium
+    pnpm test:e2e'
+  docker run --rm --security-opt no-new-privileges -v "$WORK/passwd:/etc/passwd:ro" -e LIBS="$CHROMIUM_LIBS" \
+    -e U="$(id -u)" -e G="$(id -g)" -e HOME=/tmp/home -e CI=true \
+    -e TURBO_TELEMETRY_DISABLED=1 -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+    -e npm_config_store_dir=/tmp/home/pnpm-store \
+    -v "$SRC:/src" -w /src "$NODE_IMG" bash -ec '
+      # As root: Debian packages only, before anything from the ref runs.
+      apt-get -qq update >/dev/null
+      # shellcheck disable=SC2086
+      apt-get -qq install -y --no-install-recommends $LIBS >/dev/null
+      mkdir -p "$HOME" && chown "$U:$G" "$HOME"
+      exec setpriv --reuid="$U" --regid="$G" --clear-groups bash -ec "$1"' bash "$tests"
+}
+
 # --- Run ---------------------------------------------------------------------
 
 node_passwd || { echo "Cannot read /etc/passwd from $NODE_IMG"; exit 2; }
@@ -265,6 +303,11 @@ run_job secrets secrets
 run_job sbom sbom
 run_job dependencies dependencies
 check_job
+if grep -q '^FAIL check/' "$SUMMARY"; then
+  record SKIPPED accessibility "the check job failed"
+else
+  run_job accessibility accessibility
+fi
 
 say "finished: $(date -u +%FT%TZ)"
 say "commit:   $SHA"

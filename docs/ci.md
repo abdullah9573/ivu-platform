@@ -17,6 +17,7 @@ Each job is a separate status check. Its check name is the job name.
 | `sast` | Semgrep Community Edition (static analysis, SAST) with the `p/default`, `p/typescript` and `p/nodejs` rule sets, in the `semgrep/semgrep` container pinned by digest. Metrics off. Inline `nosemgrep` comments are ignored (`--disable-nosem`). | Any finding. An accepted finding is excluded by rule ID in `ci.yml` (CODEOWNERS-reviewed), with the reason in a comment and the decision log. |
 | `secrets` | gitleaks over the full git history. Inline `gitleaks:allow` comments are ignored. | Any secret is found in any commit. |
 | `dependencies` | `pnpm audit --audit-level high` against `pnpm-lock.yaml` (SCA). | Any high or critical advisory, or the registry cannot be reached. |
+| `accessibility` | Playwright with axe (milestone 1 task 38; approved in milestone 1 Decisions 10, Q-27): installs the Chromium headless shell that matches the locked Playwright version (`playwright install --with-deps --only-shell chromium`), then `pnpm test:e2e`, which starts the web development server with mock data on port 3199 and checks the critical journeys in `apps/web/e2e` against WCAG 2.2 AA on a desktop screen, a phone screen and with reduced motion. One worker, no retries. No backend and no secrets. Outside calls: the package registry, the Playwright browser download, the runner's system packages (`--with-deps`) and Google Fonts (`next/font/google` in the development server). | Any axe violation on a checked screen, a journey that cannot be completed, or the seeded-fault test no longer catching a known fault. |
 | `sbom` | Syft writes an SPDX JSON software bill of materials from `pnpm-lock.yaml`. | Syft fails. The SBOM is kept as the workflow artifact `ivu-sbom.spdx.json`. |
 
 Supporting rules:
@@ -37,6 +38,7 @@ Supporting rules:
 - **Scanners first.** Semgrep, gitleaks and Syft run before any code from the ref, on the untouched clone mounted read-only; each fails if `git status --porcelain --ignored` is not empty. gitleaks scans the ref's history in a bare clone, so a `.gitleaks.toml` or `.gitleaksignore` from the ref is never read; a scan of zero commits fails. `scanner-config` fails when the ref adds or changes any scanner control file (`.gitleaksignore`, `.gitleaks.toml`, `.semgrepignore`, `.semgrep.yml`, `.semgrep/`, `.syft.yaml`) compared with `--base` (default `origin/main`); the owner reviews such a change by hand.
 - **Pinned images, by digest:** Node.js 24 (`node:24-bookworm`; every Node step fails if its major version differs from `.nvmrc`), Semgrep 1.189.0 (the `sast` image), gitleaks 8.30.1, Syft 1.57.2 (the version `anchore/sbom-action` v0.24.4 bundles) and Debian bookworm-slim (to fetch Squawk, checked against `SQUAWK_SHA256`; the run fails if `SQUAWK_VERSION` or `SQUAWK_SHA256` is missing). Keep them in step with `ci.yml`.
 - **No Docker socket by default.** Every Node step runs as the current user without the Docker socket. Only the integration test step mounts it (Testcontainers needs it), and only with `--allow-docker-socket`; the script prints a warning before that step. **Never use `--allow-docker-socket` on a branch you have not read:** the branch's code gets root power over the host.
+- **Accessibility job:** runs after the `check` job (skipped if a check step failed), with the same commands as the `accessibility` job in `ci.yml`, in `NODE_IMG` without the Docker socket. Chromium's system libraries come from the fixed `CHROMIUM_LIBS` list, installed as root from Debian's archive before anything from the ref runs; the tests then run as the current user. `ci-drift` does not cover this job: keep it in step with `ci.yml` by hand.
 - **A skipped step is never green.** Without `--allow-docker-socket` the integration tests show as `SKIPPED` and the script exits 3 (incomplete). With `--allow-skip-integration` the result reads "PASS WITH SKIPPED STEPS" and the script exits 4: still not a pass and not a merge gate.
 - Exit code 0 only when every job passed and nothing was skipped; 1 means a job failed, 2 a setup error. Logs and the SBOM stay in the printed folder; the clones are removed unless `--keep` is given.
 
@@ -85,6 +87,8 @@ pnpm test:unit && pnpm test:scripts
 pnpm test:integration                    # needs Docker (Testcontainers)
 SQUAWK=/path/to/squawk pnpm lint:sql    # needs squawk 2.75.0
 pnpm build
+pnpm --filter @ivu/web exec playwright install --only-shell chromium   # once per Playwright version
+pnpm test:e2e                            # accessibility journeys (web dev server, mock data)
 pnpm audit --audit-level high            # dependency audit
 gitleaks git --redact --ignore-gitleaks-allow .   # needs gitleaks 8.30.1
 semgrep scan --config p/default --config p/typescript --config p/nodejs \
@@ -100,7 +104,7 @@ Run `actionlint` locally on workflow changes if you have it (it is not run in CI
 **Not enforced yet** (owner decision, 2026-12-17): branch protection on a private repository needs GitHub Pro or a paid organization. Until then, the agent merges only after every check is green. When enforcement is turned on, set in the repository settings (Settings → Rules → Rulesets, or Branches → branch protection) for `main`:
 
 1. Require a pull request before merging.
-2. Require status checks to pass, and require branches to be up to date. Add the checks `check`, `pr-title`, `sast`, `secrets`, `dependencies` and `sbom` (they appear in the list after the workflow has run once).
+2. Require status checks to pass, and require branches to be up to date. Add the checks `check`, `pr-title`, `sast`, `secrets`, `dependencies`, `sbom` and `accessibility` (they appear in the list after the workflow has run once).
 3. Require review from Code Owners (so `.github/CODEOWNERS` takes effect).
 4. Block force pushes and deletion of `main`.
 

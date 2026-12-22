@@ -63,5 +63,9 @@ apps/api/db/drafts/
 # Local development key material (audit dev signing key, decision log 2026-12-18)
 apps/api/.local/
 
+# Playwright test output (apps/web, task 38): traces and the HTML report.
+test-results/
+playwright-report/
+
 # Playwright MCP screenshots and logs from local visual checks.
 .playwright-mcp/
