@@ -21,7 +21,8 @@ export type LocationType = (typeof LOCATION_TYPES)[number];
 
 /**
  * Every reason the gate refuses, as a fixed code. The `core.` codes come
- * from the tenant lifecycle (task 15); the `compliance.` codes from the
+ * from the tenant lifecycle (task 15); the `franchise.` codes from the
+ * franchise's agreement (task 20); the `compliance.` codes from the
  * program facts and the reference data. Codes are for staff and logs; a
  * public caller is shown one generic message (task 15 review N3).
  */
@@ -44,6 +45,13 @@ export const ENROLLMENT_REFUSAL_CODES = [
   'compliance.authorization_awarding_body_mismatch',
   'compliance.location_not_authorized',
   'compliance.location_country_mismatch',
+  // The franchise's agreement (Milestone 1 task 20; FMS-02, FMS-03, FMS-06).
+  'franchise.agreement_missing',
+  'franchise.agreement_expired',
+  'franchise.program_not_in_agreement',
+  'franchise.delivery_mode_not_permitted',
+  'franchise.territory_not_granted',
+  'franchise.online_recruitment_not_permitted',
 ] as const;
 
 /** Why the gate refused. */

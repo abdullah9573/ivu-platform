@@ -416,3 +416,21 @@ export async function assertTenantMayEnrol(
   const decision = await tenantLifecycleDecision(tx, tenantId, 'enrol');
   if (!decision.allowed) throw new TenantLifecycleRefusedError(decision.reasonCode!, 'enrol');
 }
+
+/**
+ * The franchise whose agreement governs a tenant's sales: the tenant itself
+ * when it is a franchise or master franchise, the nearest one above a
+ * centre, or null for HQ, regions and countries (Milestone 1 task 20).
+ * core.governing_franchise_id() is a definer that answers an id only, for
+ * any caller. It reads only `core`; call it in its own transaction (D9).
+ */
+export async function governingFranchiseId(
+  tx: ContextTransaction,
+  tenantId: string,
+): Promise<string | null> {
+  if (!UUID.test(tenantId)) return null;
+  const result = await tx.execute<{ id: string | null }>(
+    sql`SELECT core.governing_franchise_id(${tenantId}::uuid)::text AS id`,
+  );
+  return result.rows[0]?.id ?? null;
+}

@@ -100,6 +100,12 @@ const baseSchema = z.object({
   // which is refused unless NODE_ENV is development or test (Milestone 1
   // rule "fakes never reach production").
   ACCOUNTING_EXPORT_PROVIDER: z.enum(['none', 'csv-fake']).default('none'),
+  // Signed evidence of franchise agreements (FMS-06; Milestone 1 task 20,
+  // Q-19): `none` until the owner chooses an e-signature provider (signing
+  // then answers 503), or `local-fake`, which records an uploaded signed PDF
+  // and is refused unless NODE_ENV is development or test (Milestone 1 rule
+  // "fakes never reach production").
+  ESIGNATURE_PROVIDER: z.enum(['none', 'local-fake']).default('none'),
   // Allowed signature algorithms: asymmetric only, never HS* or none.
   AUTH_ALGORITHMS: csvList(z.enum(['RS256', 'PS256', 'ES256', 'EdDSA'])).default(['RS256']),
   // Small clock skew allowed on exp, nbf and iat.
@@ -305,6 +311,17 @@ function refineBase(config: z.infer<typeof baseSchema>, ctx: z.RefinementCtx): v
       message: 'csv-fake is the accounting export stand-in for development and test only',
     });
   }
+  if (
+    LOCAL_ESIGNATURE_PROVIDERS.includes(config.ESIGNATURE_PROVIDER) &&
+    config.NODE_ENV !== 'development' &&
+    config.NODE_ENV !== 'test'
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['ESIGNATURE_PROVIDER'],
+      message: 'local-fake is the e-signature stand-in for development and test only',
+    });
+  }
   for (const origin of config.CORS_ALLOWED_ORIGINS ?? []) {
     const problem = corsOriginProblem(origin, config.NODE_ENV);
     if (problem !== undefined) {
@@ -427,6 +444,9 @@ const workerSchema = baseSchema.extend({
 export const LOCAL_MALWARE_SCANNERS: readonly string[] = ['local-fake'];
 /** Accounting export providers that are stand-ins, never allowed in production (task 17). */
 export const LOCAL_ACCOUNTING_EXPORT_PROVIDERS: readonly string[] = ['csv-fake'];
+
+/** E-signature providers that are stand-ins, never allowed in production (task 20). */
+export const LOCAL_ESIGNATURE_PROVIDERS: readonly string[] = ['local-fake'];
 
 /** Email providers that are local stand-ins, never allowed in production. */
 export const LOCAL_EMAIL_PROVIDERS: readonly string[] = ['local-sink'];
