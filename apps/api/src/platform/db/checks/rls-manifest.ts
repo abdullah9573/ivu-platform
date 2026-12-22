@@ -615,7 +615,15 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
   table,
   kind: 'R',
   scopeColumns: [],
-  grants: { ...REFERENCE_READERS, app_refdata_sync: ['SELECT', 'INSERT', 'UPDATE'] },
+  grants: {
+    ...REFERENCE_READERS,
+    app_refdata_sync: ['SELECT', 'INSERT', 'UPDATE'],
+    // The territory-overlap check and the gate read of Milestone 1 task 20
+    // walk the area tree as their owner, fn_franchise_agreements.
+    ...(table.startsWith('franchise.territor')
+      ? { fn_franchise_agreements: ['SELECT'] as const }
+      : {}),
+  },
 }));
 /** The NOLOGIN owner of notifications.purge_expired_delivery_keys() (Milestone 1 task 7). */
 const NOTIFICATIONS_RETENTION_OWNER = 'fn_notifications_retention';
@@ -740,6 +748,12 @@ const LEDGER_READERS = { app_api: ['SELECT'], app_worker: ['SELECT'] } as const;
 const FRANCHISE_RETENTION_OWNER = 'fn_franchise_retention';
 /** The NOLOGIN owner of franchise.record_application_status(), the timeline writer (task 19). */
 const FRANCHISE_HISTORY_OWNER = 'fn_franchise_history';
+/**
+ * The NOLOGIN owner of the agreement definers (Milestone 1 task 20): the
+ * territory-overlap trigger and the gate read, which see every franchise's
+ * agreements and rights.
+ */
+const FRANCHISE_AGREEMENTS_OWNER = 'fn_franchise_agreements';
 
 /**
  * Franchise applications and due diligence (Milestone 1 task 19; data model
@@ -856,6 +870,129 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
           'updated_at',
         ]),
       },
+    },
+  },
+  // Agreements, franchise types and territory rights (Milestone 1 task 20;
+  // FMS-02, FMS-03, FMS-06). app_api writes in an HQ scope under per-command
+  // policies and triggers; franchise staff read their own rows and file
+  // centre requests; fn_franchise_agreements reads every franchise's
+  // agreements and rights inside its definers (overlap check, gate read).
+  {
+    table: 'franchise.agreements',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_AGREEMENTS_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', ['tenant_id', 'application_id', 'created_by']),
+        ...columns('UPDATE', ['status', 'row_version', 'updated_at']),
+      },
+    },
+  },
+  {
+    table: 'franchise.agreement_versions',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_AGREEMENTS_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', ['tenant_id', 'agreement_id', 'version_no', 'prepared_by']),
+        ...Object.fromEntries(
+          [
+            'franchise_type',
+            'effective_from',
+            'expires_on',
+            'renewal_notice_days',
+            'sub_franchising_allowed',
+          ].map((name) => [name, ['INSERT', 'UPDATE'] as const]),
+        ),
+        ...columns('UPDATE', [
+          'status',
+          'signed_file_id',
+          'signature_provider',
+          'signature_reference',
+          'evidence_recorded_by',
+          'evidence_recorded_at',
+          'signed_at',
+          'row_version',
+          'updated_at',
+        ]),
+      },
+    },
+  },
+  {
+    table: 'franchise.agreement_programs',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT', 'DELETE'], [FRANCHISE_AGREEMENTS_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: columns('INSERT', ['tenant_id', 'agreement_version_id', 'program_id', 'capacity']),
+    },
+  },
+  {
+    table: 'franchise.agreement_services',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT', 'DELETE'] },
+    columnGrants: {
+      app_api: columns('INSERT', ['tenant_id', 'agreement_version_id', 'service_code']),
+    },
+  },
+  {
+    table: 'franchise.agreement_approvals',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'] },
+    columnGrants: {
+      app_api: columns('INSERT', [
+        'tenant_id',
+        'agreement_version_id',
+        'approver_person_id',
+        'signed_file_id',
+        'reason_code',
+      ]),
+    },
+  },
+  {
+    table: 'franchise.territory_rights',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT', 'DELETE'], [FRANCHISE_AGREEMENTS_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: columns('INSERT', [
+        'tenant_id',
+        'agreement_version_id',
+        'territory_id',
+        'exclusivity',
+        'online_recruitment_rule',
+        'valid_from',
+        'valid_to',
+        'created_by',
+      ]),
+    },
+  },
+  {
+    // Contributors of a version (four eyes): written only by the definer
+    // trigger owned by fn_franchise_history (commit security review).
+    table: 'franchise.agreement_contributors',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_HISTORY_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [FRANCHISE_HISTORY_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'agreement_version_id',
+        'person_id',
+      ]),
+    },
+  },
+  {
+    table: 'franchise.centre_requests',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'] },
+    columnGrants: {
+      app_api: columns('INSERT', ['tenant_id', 'proposed_name', 'country_code', 'requested_by']),
     },
   },
 ];
@@ -2135,6 +2272,29 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'franchise.check_due_diligence_change()': [],
   'franchise.purge_expired_idempotency_keys(integer)': ['app_worker'],
   'core.create_franchise_tenant(uuid, text)': ['app_api', 'app_api_hq'],
+  // Agreements and territory rights (Milestone 1 task 20). Trigger functions
+  // run without an EXECUTE check; their two helpers run as the writing role;
+  // the overlap trigger and the gate read are definers owned by
+  // fn_franchise_agreements, the timeline trigger by fn_franchise_history;
+  // core.governing_franchise_id() is a read-only definer of fn_core_tenancy.
+  'franchise.agreement_writer(oid, uuid)': ['app_api'],
+  'franchise.lock_open_version(uuid, uuid)': ['app_api'],
+  // The current version: the centre-request trigger and the gate definer.
+  'franchise.current_agreement_version(uuid)': ['app_api', 'fn_franchise_agreements'],
+  'franchise.check_agreement_change()': [],
+  'franchise.check_agreement_version_change()': [],
+  'franchise.check_agreement_part_change()': [],
+  'franchise.check_agreement_approval()': [],
+  'franchise.check_centre_request()': [],
+  'franchise.check_territory_overlap()': [],
+  'franchise.record_agreement_status()': [],
+  'franchise.record_agreement_contributor()': [],
+  'franchise.agreement_refusal(uuid, uuid, text, text, text, text)': [
+    'app_api',
+    'app_api_hq',
+    'app_worker',
+  ],
+  'core.governing_franchise_id(uuid)': ['app_api', 'app_api_hq', 'app_worker'],
   // Fees, awards, invoices and credit notes (Milestone 1 task 18). Trigger
   // functions run without an EXECUTE check; the helpers they call run as the
   // caller (app_api); the status-history trigger is a definer owned by

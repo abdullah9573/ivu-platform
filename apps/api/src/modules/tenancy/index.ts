@@ -25,6 +25,7 @@ export {
   assertTenantMayEnrol,
   centreCountryCode,
   assertTenantMayRecruit,
+  governingFranchiseId,
   lifecycleProblem,
   readTenantStatusChange,
   rejectTenantStatusChange,

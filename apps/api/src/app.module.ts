@@ -4,7 +4,7 @@ import type { DestinationStream } from 'pino';
 import { AdmissionsModule } from './modules/admissions/index.js';
 import { FilesModule, S3ObjectStorage, type ObjectStorage } from './modules/files/index.js';
 import { createAccountingExport, FinanceModule } from './modules/finance/index.js';
-import { FranchiseModule } from './modules/franchise/index.js';
+import { FranchiseModule, createESignatureProvider } from './modules/franchise/index.js';
 import { HealthModule } from './modules/health/index.js';
 import { IdentityModule } from './modules/identity/index.js';
 import { NotificationsModule } from './modules/notifications/index.js';
@@ -183,6 +183,8 @@ export class AppModule {
         FranchiseModule.forRoot({
           keyStore,
           applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
+          // Signed agreement evidence: never the fake in production (task 20).
+          eSignature: createESignatureProvider(config),
         }),
         // The person's own in-app notices and preferences (Milestone 1 task 59).
         NotificationsModule,

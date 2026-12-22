@@ -80,9 +80,16 @@ export const ADVISORY_LOCK_KEYS = {
    * finance.lock_book_periods(): a keyed lock class, not a single lock. The
    * period opens and status changes of one book run one at a time, so an
    * open never slips a period in front of a concurrent close (Milestone 1
-   * task 17 review B1). Key 15 is left for other Milestone 1 tasks.
+   * task 17 review B1).
    */
   ledgerBookPeriods: 16,
+  /**
+   * franchise.check_territory_overlap(): a keyed lock class, not a single
+   * lock. The territory rights of one area tree are granted one at a time, so
+   * two parallel grants cannot both pass the exclusive-overlap check (FMS-03;
+   * Milestone 1 task 20). Transaction-level.
+   */
+  territoryRights: 15,
   /**
    * admissions.check_duplicate_lead() and the first-contact step of
    * admissions.guard_lead_change(): a keyed lock class, not a single lock.
@@ -155,3 +162,10 @@ export const LEAD_DISPUTE_LOCK_CLASS = 73_868_513;
  * sessions sharing a hash only wait for each other, which is harmless.
  */
 export const SESSION_DATES_LOCK_CLASS = 73_868_514;
+
+/**
+ * First key of the territory-rights lock class (key 15): the IVU namespace
+ * digits followed by 15. The second key is hashtext(root territory id); two
+ * trees sharing a hash only wait for each other, which is harmless.
+ */
+export const TERRITORY_RIGHTS_LOCK_CLASS = 73_868_515;

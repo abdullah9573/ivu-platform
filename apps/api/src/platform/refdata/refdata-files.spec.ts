@@ -630,6 +630,15 @@ describe('reference-data files (task 1, Q-13)', () => {
     );
   });
 
+  it("fails a country territory whose area code is not its country code (the gate's root area, task 20)", async () => {
+    const { prod, fix } = await committed();
+    (fix['territories.json']['territories'] as Json[])[0]!['areaCode'] = 'ROOT';
+
+    expect(problemsOf(prod, fix)).toContainEqual(
+      expect.stringContaining("a country's area code is its country code"),
+    );
+  });
+
   it('derives rows with fixed ids, conflicts stored once with the lower id first, and the territory closure', async () => {
     const rows = refdataRows((await loadRefdata({ fixtures: { nodeEnv: 'test' } })).set);
 

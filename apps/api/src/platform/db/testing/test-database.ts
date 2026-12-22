@@ -70,6 +70,7 @@ export const SCRATCH_DATABASES = [
   'scratch_finance_api',
   'scratch_enrollment_gate',
   'scratch_franchise_applications',
+  'scratch_franchise_agreements',
   'scratch_billing',
   'scratch_security_incidents',
   'scratch_leads',
