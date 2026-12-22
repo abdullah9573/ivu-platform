@@ -12,10 +12,16 @@ import {
 import type { AuditSignatureVerifier, AuditSigner } from '../signing/audit-signer.js';
 import { InMemoryAuditAnchor } from '../testing/in-memory-anchor.js';
 import { createLocalFakeSigner } from '../testing/local-fake-signer.js';
-import { newTenantId, sampleEvent, tamper, writeEvents } from '../testing/audit-fixtures.js';
+import {
+  newTenantId,
+  sampleEvent,
+  tamper,
+  waitForSealableEvents,
+  writeEvents,
+} from '../testing/audit-fixtures.js';
 import { writeAuditEvent } from '../writer/audit-writer.js';
 import { ADVISORY_LOCK_KEYS, ADVISORY_LOCK_NAMESPACE } from '../../db/advisory-locks.js';
-import { AuditSealer, SEALER_LOCK, type AuditAlert } from './sealer.js';
+import { AuditSealer, SEALER_LOCK, type AuditAlert, type SealRunResult } from './sealer.js';
 import { AuditVerifier, type VerificationFindingCode } from './verifier.js';
 
 // Stage 2 of the audit seal against real PostgreSQL (database design D12;
@@ -77,6 +83,17 @@ async function chain(h: Harness, tenantId: string): Promise<{ seq: string; event
   return rows;
 }
 
+/**
+ * Runs the sealer once every event committed so far is below the horizon.
+ * The horizon is cluster-wide, so a transaction anywhere on the shared test
+ * server can hold it back for a moment; without the wait, a run made just
+ * then seals nothing and an assertion on that run fails at random.
+ */
+async function seal(h: Harness, sealer: AuditSealer = h.sealer): Promise<SealRunResult> {
+  await waitForSealableEvents(h.sealerClients.writerPool);
+  return sealer.sealOnce();
+}
+
 async function codes(h: Harness, tenantId: string): Promise<VerificationFindingCode[]> {
   const result = await h.verifier.verifyStream(tenantId);
   return [...new Set(result.findings.map((finding) => finding.code))].sort();
@@ -97,7 +114,7 @@ describe('audit sealer (D12)', () => {
     const tenant = newTenantId();
     await writeEvents(h.api, tenant, 3);
 
-    const result = await h.sealer.sealOnce();
+    const result = await seal(h);
 
     expect(result.status).toBe('done');
     expect((await chain(h, tenant)).map((entry) => entry.seq)).toEqual(['1', '2', '3']);
@@ -120,7 +137,7 @@ describe('audit sealer (D12)', () => {
     ).rejects.toThrow(/business rule failed/);
     await writeEvents(h.api, tenant, 1);
 
-    await h.sealer.sealOnce();
+    await seal(h);
 
     expect((await chain(h, tenant)).map((entry) => entry.seq)).toEqual(['1', '2']);
     expect((await h.verifier.verifyStream(tenant)).result).toBe('pass');
@@ -141,6 +158,7 @@ describe('audit sealer (D12)', () => {
       await writeEvents(h.api, tenant, 1);
 
       // The open transaction holds the horizon: nothing of this stream above it is sealed yet.
+      // No seal() here: its wait would never end while this transaction is open.
       await h.sealer.sealOnce();
       expect(await chain(h, tenant)).toEqual([]);
 
@@ -148,7 +166,7 @@ describe('audit sealer (D12)', () => {
     } finally {
       await late.end();
     }
-    await h.sealer.sealOnce();
+    await seal(h);
 
     expect((await chain(h, tenant)).map((entry) => entry.seq)).toEqual(['1', '2']);
     expect((await h.verifier.verifyStream(tenant)).result).toBe('pass');
@@ -157,7 +175,7 @@ describe('audit sealer (D12)', () => {
   it('writes empty-period seals so that "nothing happened" is provable', async () => {
     const tenant = newTenantId();
     await writeEvents(h.api, tenant, 1);
-    await h.sealer.sealOnce();
+    await seal(h);
     const eager = new AuditSealer(h.sealerClients.writerPool, {
       clusterCode: 'local',
       signer: h.signer,
@@ -165,7 +183,7 @@ describe('audit sealer (D12)', () => {
       emptySealAfterMs: 0,
     });
 
-    const result = await eager.sealOnce();
+    const result = await seal(h, eager);
 
     expect(result.status === 'done' && result.emptySeals).toBeGreaterThanOrEqual(1);
     const { rows } = await h.sealerClients.writerPool.query<{ event_count: string }>(
@@ -200,7 +218,7 @@ describe('audit sealer (D12)', () => {
     const other = newTenantId();
     await writeEvents(h.api, own, 1);
     await writeEvents(h.api, other, 1);
-    await h.sealer.sealOnce();
+    await seal(h);
     const reader = await connect('app_audit_reader', 'scratch_audit');
     try {
       await reader.query('BEGIN');
@@ -217,7 +235,7 @@ describe('audit sealer (D12)', () => {
   });
 
   it('verifies every stream of the cluster and records the result', async () => {
-    await h.sealer.sealOnce();
+    await seal(h);
 
     const result = await h.verifier.verifyAll();
 
@@ -233,7 +251,7 @@ describe('audit sealer (D12)', () => {
     const tenant = newTenantId();
     await writeEvents(h.api, tenant, 2);
 
-    await h.sealer.sealOnce();
+    await seal(h);
 
     const head = (await h.anchor.latestHeads('local')).get(tenant);
     expect(head?.sealNo).toBe(1n);
@@ -245,7 +263,7 @@ describe('audit sealer (D12)', () => {
   });
 
   it('caps a run at maxEventsPerRun without splitting a transaction, and continues next run', async () => {
-    await h.sealer.sealOnce();
+    await seal(h);
     const tenant = newTenantId();
     for (let index = 0; index < 3; index += 1) await writeEvents(h.api, tenant, 1);
     const capped = new AuditSealer(h.sealerClients.writerPool, {
@@ -255,17 +273,17 @@ describe('audit sealer (D12)', () => {
       maxEventsPerRun: 2,
     });
 
-    const first = await capped.sealOnce();
+    const first = await seal(h, capped);
     expect(first.status === 'done' && first.eventsSealed).toBe(2);
     expect((await chain(h, tenant)).map((entry) => entry.seq)).toEqual(['1', '2']);
 
-    await capped.sealOnce();
+    await seal(h, capped);
     expect((await chain(h, tenant)).map((entry) => entry.seq)).toEqual(['1', '2', '3']);
     expect((await h.verifier.verifyStream(tenant)).result).toBe('pass');
   });
 
   it('seals a transaction bigger than the cap whole', async () => {
-    await h.sealer.sealOnce();
+    await seal(h);
     const tenant = newTenantId();
     await writeEvents(h.api, tenant, 3);
     const capped = new AuditSealer(h.sealerClients.writerPool, {
@@ -275,7 +293,7 @@ describe('audit sealer (D12)', () => {
       maxEventsPerRun: 2,
     });
 
-    await capped.sealOnce();
+    await seal(h, capped);
 
     expect((await chain(h, tenant)).map((entry) => entry.seq)).toEqual(['1', '2', '3']);
   });
@@ -324,7 +342,7 @@ describe('audit sealer (D12)', () => {
     );
     expect(rows[0]?.details).toEqual([{ code: 'event-unsealed', count: expect.any(Number) }]);
     expect(JSON.stringify(rows[0]?.details)).not.toContain(tenant);
-    await h.sealer.sealOnce();
+    await seal(h);
   });
 });
 
@@ -342,7 +360,7 @@ describe('audit verifier detects tampering (D12, threat model AUD-1, AUD-3)', ()
   async function sealedStream(count = 3): Promise<{ tenant: string; ids: string[] }> {
     const tenant = newTenantId();
     await writeEvents(h.api, tenant, count);
-    await h.sealer.sealOnce();
+    await seal(h);
     expect((await h.verifier.verifyStream(tenant)).result).toBe('pass');
     return { tenant, ids: (await chain(h, tenant)).map((entry) => entry.event_id) };
   }
@@ -395,7 +413,7 @@ describe('audit verifier detects tampering (D12, threat model AUD-1, AUD-3)', ()
   it('detects a deleted seal', async () => {
     const { tenant } = await sealedStream(1);
     await writeEvents(h.api, tenant, 1);
-    await h.sealer.sealOnce();
+    await seal(h);
     await tamper(
       h.migrator,
       `DELETE FROM audit.seals WHERE tenant_id = '${tenant}' AND seal_no = 1`,
@@ -480,7 +498,7 @@ describe('audit verifier detects tampering (D12, threat model AUD-1, AUD-3)', ()
   it('detects a cut-off tail through the anchored head (AUTO-1)', async () => {
     const { tenant } = await sealedStream(1);
     await writeEvents(h.api, tenant, 1);
-    await h.sealer.sealOnce();
+    await seal(h);
     // Remove seal 2 and its entry, and roll the head back to seal 1: the
     // database alone is consistent again.
     const { rows } = await h.sealerClients.writerPool.query<{
@@ -516,7 +534,7 @@ describe('audit verifier detects tampering (D12, threat model AUD-1, AUD-3)', ()
       [tenant],
     );
     await writeEvents(h.api, tenant, 1);
-    await h.sealer.sealOnce();
+    await seal(h);
     expect((await h.anchor.latestHeads('local')).get(tenant)?.sealNo).toBe(2n);
     // Fork: drop seal 2 with its entries and events and rewind the head, so
     // the database alone looks like a stream that ends at seal 1.
@@ -596,7 +614,7 @@ describe('audit verifier detects tampering (D12, threat model AUD-1, AUD-3)', ()
     }
     await writeEvents(h.api, good, 1);
 
-    const result = await h.sealer.sealOnce();
+    const result = await seal(h);
 
     expect(result.status === 'done' && result.quarantined).toBe(1);
     expect(h.alerts).toContainEqual(
@@ -652,7 +670,7 @@ describe('audit verifier detects tampering (D12, threat model AUD-1, AUD-3)', ()
       "SELECT result, first_failure FROM audit.verifications WHERE scope = 'unsealed' ORDER BY id DESC LIMIT 1",
     );
     expect(rows[0]).toEqual({ result: 'fail', first_failure: 'event-unsealed' });
-    await h.sealer.sealOnce();
+    await seal(h);
     expect((await strict.checkUnsealed()).findings).not.toContainEqual(
       expect.objectContaining({ tenantId: tenant }),
     );
@@ -663,7 +681,7 @@ describe('audit verifier detects tampering (D12, threat model AUD-1, AUD-3)', ()
     const { tenant } = await sealedStream(2);
     const orphanStream = newTenantId();
     await writeEvents(h.api, orphanStream, 1);
-    await h.sealer.sealOnce();
+    await seal(h);
     await tamper(
       h.migrator,
       `DELETE FROM audit.chain_entries WHERE tenant_id = '${tenant}';
