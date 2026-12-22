@@ -9,7 +9,12 @@ import { hqGlobalScope } from '../db/testing/tenancy-fixtures.js';
 import { connect, createTestClients } from '../db/testing/test-database.js';
 import { OutboxRelay } from './relay/outbox-relay.js';
 import { InMemoryEventPublisher } from './testing/in-memory-event-publisher.js';
-import { commitFixtureEvent, outboxRows, writeFixtureEvent } from './testing/outbox-fixtures.js';
+import {
+  commitFixtureEvent,
+  outboxRows,
+  waitForRelayableEvents,
+  writeFixtureEvent,
+} from './testing/outbox-fixtures.js';
 
 // The transactional outbox and its relay against a real PostgreSQL (database
 // design D10, D12, D13; threat model OBX-1 to OBX-4; Milestone 0 task 10).
@@ -253,6 +258,7 @@ describe('transactional outbox (D13, OBX-1 to OBX-4)', () => {
       const publisher = new InMemoryEventPublisher();
       const relayer = relay(publisher);
       // Publish everything written before this test, so the run below sees only ours.
+      await waitForRelayableEvents(relayPool);
       while (((await relayer.relayOnce()) as { published: number }).published > 0) {
         /* drain */
       }
@@ -263,11 +269,13 @@ describe('transactional outbox (D13, OBX-1 to OBX-4)', () => {
       const early = await commitFixtureEvent(worker, tenant);
 
       // The early event committed, but a transaction with a lower xid is
-      // still open: the horizon holds the relay before both.
+      // still open: the horizon holds the relay before both. No wait here:
+      // it would never end while that transaction is open.
       await relayer.relayOnce();
       expect(publisher.delivered.map((event) => event.aggregateId)).toEqual([]);
 
       await late.commit();
+      await waitForRelayableEvents(relayPool);
       await relayer.relayOnce();
       expect(publisher.delivered.map((event) => event.aggregateId)).toEqual([lateId, early]);
 
@@ -287,6 +295,7 @@ describe('transactional outbox (D13, OBX-1 to OBX-4)', () => {
       const publisher = new InMemoryEventPublisher();
       const alerts: OperationalAlert[] = [];
       const relayer = relay(publisher, { alerts });
+      await waitForRelayableEvents(relayPool);
       while (((await relayer.relayOnce()) as { published: number }).published > 0) {
         /* drain */
       }
@@ -301,6 +310,7 @@ describe('transactional outbox (D13, OBX-1 to OBX-4)', () => {
         await commitFixtureEvent(worker, tenant),
         await commitFixtureEvent(worker, tenant),
       ];
+      await waitForRelayableEvents(relayPool);
 
       publisher.failNext = true;
       expect(await relayer.relayOnce()).toMatchObject({ status: 'done', published: 0 });
@@ -325,6 +335,7 @@ describe('transactional outbox (D13, OBX-1 to OBX-4)', () => {
     it('keeps each pass inside its time budget and moves the cursor over what a slow bus confirmed (R2-S1)', async () => {
       const publisher = new InMemoryEventPublisher();
       const relayer = relay(publisher, { publishBudgetMs: 500 });
+      await waitForRelayableEvents(relayPool);
       while (((await relayer.relayOnce()) as { published: number }).published > 0) {
         /* drain */
       }
@@ -332,6 +343,7 @@ describe('transactional outbox (D13, OBX-1 to OBX-4)', () => {
       const tenant = newTenantId();
       const ids: string[] = [];
       for (let index = 0; index < 6; index += 1) ids.push(await commitFixtureEvent(worker, tenant));
+      await waitForRelayableEvents(relayPool);
 
       publisher.delayPerEventMs = 200;
       const started = Date.now();
@@ -349,6 +361,7 @@ describe('transactional outbox (D13, OBX-1 to OBX-4)', () => {
       const alerts: OperationalAlert[] = [];
       await commitFixtureEvent(worker, newTenantId());
       const relayer = relay(publisher, { alerts, now: () => new Date(Date.now() + 3_600_000) });
+      await waitForRelayableEvents(relayPool);
 
       await relayer.relayOnce();
 
@@ -602,6 +615,7 @@ describe('transactional outbox (D13, OBX-1 to OBX-4)', () => {
       await migrator.query('DELETE FROM core.outbox_relay_state');
       const publisher = new InMemoryEventPublisher();
       const relayer = relay(publisher, { name: 'test-drop' });
+      await waitForRelayableEvents(relayPool);
       while (((await relayer.relayOnce()) as { published: number }).published > 0) {
         /* drain */
       }

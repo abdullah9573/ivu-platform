@@ -75,3 +75,40 @@ export async function outboxRows(
   );
   return rows;
 }
+
+/** How long {@link waitForRelayableEvents} waits before it fails the test. */
+export const RELAYABLE_WAIT_TIMEOUT_MS = 30_000;
+
+/**
+ * Waits until every outbox event committed so far in this database is below
+ * the transaction horizon, so that the next relay run can see all of them.
+ *
+ * The relay reads only rows whose `writer_xid` is below
+ * `pg_snapshot_xmin(pg_current_snapshot())` (D13). That horizon is
+ * cluster-wide: xids are shared by every database of the PostgreSQL server,
+ * so any transaction still open anywhere on the shared test container
+ * (OpenFGA's `openfga` database, autovacuum's analyze, other work) holds it
+ * back for a moment, and a run made just then correctly publishes nothing.
+ * Tests that assert what one run publishes wait here first; the test fails
+ * if the horizon does not pass within the timeout.
+ *
+ * @param relayPool - A pool of app_outbox_relay, which reads every tenant's rows.
+ */
+export async function waitForRelayableEvents(
+  relayPool: pg.Pool,
+  timeoutMs = RELAYABLE_WAIT_TIMEOUT_MS,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const { rows } = await relayPool.query<{ ready: boolean }>(
+      `SELECT coalesce(max(writer_xid) < pg_catalog.pg_snapshot_xmin(pg_catalog.pg_current_snapshot()),
+                       true) AS ready
+         FROM core.outbox`,
+    );
+    if (rows[0]?.ready === true) return;
+    if (Date.now() > deadline) {
+      throw new Error(`the transaction horizon did not pass the outbox events in ${timeoutMs} ms`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}

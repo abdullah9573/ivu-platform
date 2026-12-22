@@ -124,6 +124,20 @@ test.describe('student portal', () => {
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
     await expectAccessible(page, 'invoice');
   });
+
+  test('the portal shell with Text size open and a page that comes later pass WCAG 2.2 AA', async ({
+    page,
+  }) => {
+    await signIn(page, 'student@example.com');
+    await page.goto('/app/assignments');
+    await expect(
+      page.getByRole('heading', { name: 'Assignments and exams', level: 1 }),
+    ).toBeVisible();
+    await expectAccessible(page, 'coming-later page');
+    await page.getByRole('button', { name: 'Text size' }).click();
+    await expect(page.getByRole('radiogroup', { name: 'Text size' })).toBeVisible();
+    await expectAccessible(page, 'Text size open');
+  });
 });
 
 test.describe('franchise portal', () => {

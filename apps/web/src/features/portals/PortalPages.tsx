@@ -2,6 +2,7 @@
 
 import { useLocation } from '@/lib/router';
 import { Banner, EmptyState, NextStepCard, StatTile } from '@/design-system';
+import { COMING_LATER, ComingLaterPage } from './ComingLaterPage';
 import { PAGES } from './resources';
 import { ResourcePage } from './ResourcePage';
 import { TerritoriesPage } from './TerritoriesPage';
@@ -98,6 +99,7 @@ export function SectionPage() {
   const spec = PAGES[pathname];
   if (spec) return <ResourcePage spec={spec} locked={actionsLocked(pathname)} />;
   if (pathname === '/hq/territories') return <TerritoriesPage />;
+  if (COMING_LATER[pathname]) return <ComingLaterPage path={pathname} />;
   // Every built screen is matched above; any other address is plainly not found.
   return <NotFoundPage />;
 }
