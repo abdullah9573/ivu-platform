@@ -2163,6 +2163,12 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.check_duplicate_lead(uuid, uuid)': ['app_api'],
   'admissions.decide_lead_dispute(uuid, text, uuid)': ['app_api'],
   'admissions.purge_expired_idempotency_keys(integer)': ['app_worker'],
+  // The dispute decision needs admissions.lead_dispute.decide in the
+  // database (task 23 security review, migrations 20261222141000 and
+  // 20261222141100): a trigger function, and a definer owned by
+  // fn_core_identity that only the dispute functions' owner runs.
+  'admissions.lead_dispute_decision_guard()': [],
+  'core.caller_holds_hq_admissions_permission(text)': [DEDUPE_OWNER],
   // Academic structure, intakes and the catalog (Milestone 1 task 22).
   // Trigger functions run without an EXECUTE check; the sis purge, the public
   // catalog readers and the fee reader are definers owned by NOLOGIN roles;
