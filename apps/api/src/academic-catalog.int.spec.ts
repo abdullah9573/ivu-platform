@@ -1036,8 +1036,28 @@ describe('academic structure, intakes and catalog (M1-22)', () => {
         code: 'digital_skills',
         name: 'Example Subject Digital Skills',
       });
-      // A subject no program belongs to is not offered.
+      // A subject no shown entry belongs to is not offered.
       expect(filters.subjects.map((subject) => subject.code)).not.toContain('example_business');
+    });
+
+    it('searches program names through the name-search index (task 22b, D3 EXPLAIN rule)', async () => {
+      const client = await connect(MIGRATOR_ROLE, DB);
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL enable_seqscan = off');
+        // The same expression as findProgramVersionIds() (program-facts.ts).
+        const { rows } = await client.query<{ 'QUERY PLAN': string }>(
+          `EXPLAIN SELECT p.id FROM curriculum.programs p
+            WHERE to_tsvector('simple'::regconfig, p.name)
+                  @@ to_tsquery('simple'::regconfig, 'digi:*')`,
+        );
+        expect(rows.map((row) => row['QUERY PLAN']).join('\n')).toContain(
+          'programs_name_search_idx',
+        );
+      } finally {
+        await client.query('ROLLBACK');
+        await client.end();
+      }
     });
 
     it('refuses filter values outside the allow-list in the database reader too (task 22b)', async () => {

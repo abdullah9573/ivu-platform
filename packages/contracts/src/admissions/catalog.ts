@@ -342,8 +342,8 @@ export const PublicCatalogPageSchema = z.strictObject({
  * offer. `countries` are the markets with at least one entry the public
  * list shows now (published, and allowed or only paused by the enrollment
  * gate), so the "Studying from" filter never names a market IVU has not
- * opened (SRS section 30); `subjects` are HQ's subjects that at least one
- * program belongs to.
+ * opened (SRS section 30); `subjects` are HQ's subjects with such an entry,
+ * so the filter never offers a subject IVU does not sell now.
  */
 export const PublicCatalogFiltersSchema = z.strictObject({
   countries: z.array(COUNTRY_CODE).max(300),

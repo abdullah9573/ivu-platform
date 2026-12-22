@@ -22,9 +22,9 @@ const catalogCode = z.string().regex(/^[A-Z0-9][A-Z0-9_-]{0,39}$/, 'upper-case c
 /** A grade code of a grade scheme (A, B+, P, F). */
 const gradeCode = z.string().regex(/^[A-Z][A-Z0-9+-]{0,7}$/, 'grade code');
 const countryCode = z.string().regex(/^[A-Z]{2}$/, 'ISO 3166-1 alpha-2 code');
-/** Visible text: no control characters (they hide content in reviews). */
 /** A subject code (curriculum.subjects, task 22b). */
 const subjectCode = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/, 'lower-case subject code');
+/** Visible text: no control characters (they hide content in reviews). */
 const label = (max: number) =>
   z
     .string()

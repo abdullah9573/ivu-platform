@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import type { PublicCatalogEntryDetail } from '@ivu/contracts';
 import { sql } from 'drizzle-orm';
 import {
@@ -131,25 +132,41 @@ export function findProgramVersionIds(
                   OR to_tsvector('simple'::regconfig, p.name)
                      @@ to_tsquery('simple'::regconfig, ${query}::text))
            ORDER BY v.id
-           LIMIT ${MAX_FILTERED_PROGRAM_VERSIONS}`,
+           LIMIT ${MAX_FILTERED_PROGRAM_VERSIONS + 1}`,
     );
+    // Never a cut list shown as complete: a filter wider than the cap is
+    // refused, so a page never hides a match (domain review of task 22b).
+    if (result.rows.length > MAX_FILTERED_PROGRAM_VERSIONS) {
+      throw new BadRequestException({ code: 'admissions.filter_too_broad' });
+    }
     return result.rows.map((row) => row.id);
   });
 }
 
-/** HQ's subjects that at least one program belongs to, by name (task 22b). */
+/**
+ * HQ's subjects that at least one program belongs to, by name, each with
+ * the program versions of its programs (task 22b). The public filter keeps
+ * only the subjects with an entry the public list shows.
+ */
 export function readProgramSubjects(
   db: Database,
   context: TransactionContext,
-): Promise<{ code: string; name: string }[]> {
+): Promise<{ code: string; name: string; programVersionIds: string[] }[]> {
   return withTransactionContext(db, context, async (tx) => {
-    const result = await tx.execute<{ code: string; name: string }>(
-      sql`SELECT s.code, s.name FROM curriculum.subjects s
-           WHERE EXISTS (SELECT 1 FROM curriculum.programs p WHERE p.subject_code = s.code)
+    const result = await tx.execute<{ code: string; name: string; versions: string[] }>(
+      sql`SELECT s.code, s.name, array_agg(v.id::text ORDER BY v.id) AS versions
+            FROM curriculum.subjects s
+            JOIN curriculum.programs p ON p.subject_code = s.code
+            JOIN curriculum.program_versions v ON v.program_id = p.id
+           GROUP BY s.code, s.name
            ORDER BY s.name, s.code
            LIMIT 200`,
     );
-    return result.rows.map((row) => ({ code: row.code, name: row.name }));
+    return result.rows.map((row) => ({
+      code: row.code,
+      name: row.name,
+      programVersionIds: row.versions,
+    }));
   });
 }
 

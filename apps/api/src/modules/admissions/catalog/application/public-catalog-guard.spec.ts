@@ -35,15 +35,50 @@ describe('public catalog guard (task 22)', () => {
     expect(none.cached('entry', at)).toBeUndefined();
   });
 
-  it('reuses the filters answer only within the cache time (task 22b)', () => {
+  it('rebuilds the filters answer once for parallel callers and serves it within the cache time (task 22b)', async () => {
     const guard = new PublicCatalogGuard({ cacheMs: 60_000, maxInFlight: 1 });
-    const at = new Date('2027-01-01T00:00:00Z');
-    const filters = { countries: ['XA'], subjects: [] };
-    guard.keepFilters(at, filters);
-    expect(guard.cachedFilters(new Date('2027-01-01T00:00:59Z'))).toBe(filters);
-    expect(guard.cachedFilters(new Date('2027-01-01T00:01:00Z'))).toBeUndefined();
-    const none = new PublicCatalogGuard({ cacheMs: 0, maxInFlight: 1 });
-    none.keepFilters(at, filters);
-    expect(none.cachedFilters(at)).toBeUndefined();
+    let clock = new Date('2027-01-01T00:00:00Z').getTime();
+    const now = () => new Date(clock);
+    let rebuilds = 0;
+    let finish: (value: { countries: string[]; subjects: [] }) => void = () => undefined;
+    const rebuild = () => {
+      rebuilds += 1;
+      return new Promise<{ countries: string[]; subjects: [] }>((resolve) => {
+        finish = resolve;
+      });
+    };
+    // Eight parallel callers share one rebuild and take one guard slot.
+    const callers = Array.from({ length: 8 }, () => guard.filtersAnswer(now, rebuild));
+    expect(rebuilds).toBe(1);
+    clock += 90_000; // a slow rebuild: the cache time starts when it ends
+    finish({ countries: ['XA'], subjects: [] });
+    for (const answer of await Promise.all(callers)) expect(answer.countries).toEqual(['XA']);
+    clock += 59_000;
+    await expect(guard.filtersAnswer(now, rebuild)).resolves.toEqual({
+      countries: ['XA'],
+      subjects: [],
+    });
+    expect(rebuilds).toBe(1);
+    // Stale: the old answer is served at once while one new rebuild runs.
+    clock += 2_000;
+    const stale = await guard.filtersAnswer(now, rebuild);
+    await guard.filtersAnswer(now, rebuild);
+    expect(stale.countries).toEqual(['XA']);
+    expect(rebuilds).toBe(2);
+    finish({ countries: ['XB'], subjects: [] });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await expect(guard.filtersAnswer(now, rebuild)).resolves.toMatchObject({ countries: ['XB'] });
+  });
+
+  it('never keeps the filters answer without a cache time', async () => {
+    const guard = new PublicCatalogGuard({ cacheMs: 0, maxInFlight: 1 });
+    let rebuilds = 0;
+    const rebuild = () => {
+      rebuilds += 1;
+      return Promise.resolve({ countries: [], subjects: [] });
+    };
+    await guard.filtersAnswer(() => new Date(), rebuild);
+    await guard.filtersAnswer(() => new Date(), rebuild);
+    expect(rebuilds).toBe(2);
   });
 });
