@@ -136,6 +136,12 @@ export interface Application {
   id: string;
   /** Made by the server at submission (task 24); null while a draft. */
   applicationNumber: string | null;
+  /**
+   * The public catalog entry the application was started from (task 39): it names the intake and
+   * the market, so the server finds the handling franchise from it, never from the client, as
+   * leads do (task 23). TODO(M1-24): confirm in the task 24 contract.
+   */
+  catalogEntryId: string;
   programmeId: string;
   programmeTitle: string;
   intakeId: string;
