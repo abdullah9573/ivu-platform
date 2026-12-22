@@ -234,8 +234,8 @@ CREATE TABLE privacy.dsr_tasks (
   -- A module or an outside system that holds the person's data (data model
   -- 2.3): what the pilot holds today.
   target text NOT NULL CONSTRAINT dsr_tasks_target_known CHECK (target IN (
-    'core_identity', 'key_store', 'keycloak', 'franchise_application', 'files', 'finance', 'audit',
-    'academic_record')),
+    'core_identity', 'key_store', 'keycloak', 'franchise_application', 'files', 'invitations',
+    'finance', 'audit', 'academic_record')),
   action text NOT NULL CONSTRAINT dsr_tasks_action_known CHECK (action IN ('erase', 'shred', 'keep')),
   -- The retention rule that keeps the data (a lawful retention exception).
   retention_rule_id uuid REFERENCES privacy.retention_rules (id),
@@ -601,7 +601,7 @@ BEGIN
     -- every target (review of task 46).
     IF OLD.kind = 'erase' AND (
          SELECT pg_catalog.count(*) FROM privacy.dsr_tasks t
-          WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.id) <> 8 THEN
+          WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.id) <> 9 THEN
       RAISE EXCEPTION 'privacy.erasure_plan_missing: an erasure is approved only with its plan'
         USING ERRCODE = 'check_violation';
     END IF;

@@ -69,6 +69,13 @@ describe('the erasure plan (SEC-08 lawful retention exception)', () => {
         exemptionCode: null,
       },
       {
+        target: 'invitations',
+        action: 'erase',
+        manual: true,
+        retentionRuleId: null,
+        exemptionCode: null,
+      },
+      {
         target: 'finance',
         action: 'keep',
         manual: false,
@@ -92,8 +99,8 @@ describe('the erasure plan (SEC-08 lawful retention exception)', () => {
     ]);
   });
 
-  it('plans every one of the eight targets the database plan check counts', () => {
-    expect(ERASURE_TARGETS).toHaveLength(8);
+  it('plans every one of the nine targets the database plan check counts', () => {
+    expect(ERASURE_TARGETS).toHaveLength(9);
   });
 
   it('refuses a plan when a kept category has no rule (nothing is kept or erased on a guess)', () => {

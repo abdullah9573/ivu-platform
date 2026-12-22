@@ -427,6 +427,8 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
       const revokedId = randomUUID();
       const otherId = randomUUID();
       const otherHmac = Buffer.alloc(32, 5);
+      // An invitation to the same address another person accepted: never touched.
+      const acceptedByOtherId = randomUUID();
       await asOwnerRole(DB, 'fn_core_memberships', async (client) => {
         await client.query(
           `INSERT INTO core.invitations (tenant_id, id, kind, email_hmac, email_hmac_key_version,
@@ -453,6 +455,19 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
             [HQ_TENANT_ID, id, hmac, Buffer.alloc(32, token), runbookA.personId, status],
           );
         }
+        await client.query(
+          `INSERT INTO core.invitations (tenant_id, id, kind, email_hmac, email_hmac_key_version,
+             token_sha256, invited_by, expires_at, status, accepted_at, accepted_person_id)
+           VALUES ($1, $2, 'staff', $3, 1, $4, $5, now() + interval '1 day', 'accepted', now(), $6)`,
+          [
+            HQ_TENANT_ID,
+            acceptedByOtherId,
+            addressHmac,
+            Buffer.alloc(32, 4),
+            runbookA.personId,
+            runbookB.personId,
+          ],
+        );
       });
       expect(await canDecrypt(name)).toBe(true);
       const requestId = await subjectRequest(subject, 'erase');
@@ -470,6 +485,7 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
         ['files', 'erase', 'pending'],
         ['finance', 'keep', 'kept'],
         ['franchise_application', 'erase', 'pending'],
+        ['invitations', 'erase', 'pending'],
         ['key_store', 'shred', 'pending'],
         ['keycloak', 'erase', 'pending'],
       ]);
@@ -528,7 +544,7 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
           email_hmac: Buffer;
           status: string;
         }>('SELECT id::text AS id, email_hmac, status FROM core.invitations WHERE id = ANY ($1)', [
-          [invitationId, pendingId, revokedId, otherId],
+          [invitationId, pendingId, revokedId, otherId, acceptedByOtherId],
         ]);
         return new Map(found.map((row) => [row.id, row]));
       });
@@ -544,6 +560,9 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
         ['core.invitation.revoked', 'subject_erased'],
       ]);
       expect(await auditActions(revokedId)).toEqual([]);
+      // Another person's accepted invitation to the same address is untouched.
+      expect(invitations.get(acceptedByOtherId)).toMatchObject({ status: 'accepted' });
+      expect(invitations.get(acceptedByOtherId)!.email_hmac.equals(addressHmac)).toBe(true);
       // Another address's invitation is untouched.
       expect(invitations.get(otherId)).toMatchObject({ status: 'pending' });
       expect(invitations.get(otherId)!.email_hmac.equals(otherHmac)).toBe(true);
@@ -781,6 +800,68 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
       await confirm('keycloak');
       await confirm('franchise_application');
       expect((await confirm('files')).request.status).toBe('completed');
+    });
+
+    it('leaves invitations to an unverified address alone and lists them as a manual step', async () => {
+      const subject = await registerFakePerson(api, keyStore, fakeEmail('subject-unverified'));
+      // The address was never verified: it may be someone else's too.
+      await asTableOwner(['core.person_pii'], (client) =>
+        client.query('UPDATE core.person_pii SET email_verified_at = NULL WHERE person_id = $1', [
+          subject.personId,
+        ]),
+      );
+      const addressHmac = (await keyStore.blindIndex('email', normalizeEmail(subject.email))).hmac;
+      const sharedId = randomUUID();
+      await asOwnerRole(DB, 'fn_core_memberships', (client) =>
+        client.query(
+          `INSERT INTO core.invitations (tenant_id, id, kind, email_hmac, email_hmac_key_version,
+             token_sha256, invited_by, expires_at, status)
+           VALUES ($1, $2, 'staff', $3, 1, $4, $5, now() + interval '1 day', 'pending')`,
+          [HQ_TENANT_ID, sharedId, addressHmac, Buffer.alloc(32, 6), runbookA.personId],
+        ),
+      );
+      const requestId = await subjectRequest(subject, 'erase');
+      await verify(officerA, requestId);
+      const planKey = idem('POST /v1/privacy-requests/:requestId/erasure-plan');
+      const planned = await planRequestErasure(api.writer, {
+        caller: await staff(officerA),
+        idempotency: planKey,
+        requestId,
+      });
+      // A retried plan answers its stored result (retries are safe).
+      const replayed = await planRequestErasure(api.writer, {
+        caller: await staff(officerA),
+        idempotency: planKey,
+        requestId,
+      });
+      expect(replayed.outcome.replayed).toBe(true);
+      expect(planned.request.tasks.find((task) => task.target === 'invitations')).toMatchObject({
+        action: 'erase',
+        manual: true,
+        status: 'pending',
+      });
+      const approved = await approveErasure(officerB, requestId);
+      expect(approved.request.status).toBe('approved');
+      const invitation = await asTableOwner(['core.invitations'], async (client) => {
+        const { rows } = await client.query<{ email_hmac: Buffer; status: string }>(
+          'SELECT email_hmac, status FROM core.invitations WHERE id = $1',
+          [sharedId],
+        );
+        return rows[0]!;
+      });
+      expect(invitation.status).toBe('pending');
+      expect(invitation.email_hmac.equals(addressHmac)).toBe(true);
+      // The request completes only once the officer confirms that step too.
+      let last;
+      for (const target of ['keycloak', 'franchise_application', 'files', 'invitations'] as const) {
+        last = await confirmErasureTask(api.writer, {
+          caller: await staff(officerC),
+          idempotency: idem('POST /v1/privacy-requests/:requestId/tasks/:target/confirm'),
+          requestId,
+          target,
+        });
+      }
+      expect(last!.request.status).toBe('completed');
     });
 
     it('refuses a direct call of core erasure without an approved request', async () => {

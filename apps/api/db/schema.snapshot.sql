@@ -4054,7 +4054,7 @@ COMMENT ON FUNCTION core.end_membership(p_tenant_id uuid, p_membership_id uuid, 
 -- Name: erase_person_identity(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
-CREATE FUNCTION core.erase_person_identity(p_person_id uuid, p_request_id uuid) RETURNS uuid
+CREATE FUNCTION core.erase_person_identity(p_person_id uuid, p_request_id uuid) RETURNS TABLE(erased_dek_id uuid, address_matched boolean)
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
@@ -4065,6 +4065,7 @@ DECLARE
   v_email_hmac bytea;
   v_email_key_version integer;
   v_revoked record;
+  v_match_address boolean;
 BEGIN
   IF v_me IS NULL OR NOT core.holds_hq_permission(v_me, 'privacy.dsr.manage') THEN
     RAISE EXCEPTION 'core.permission_denied: only a privacy officer erases a person'
@@ -4083,6 +4084,9 @@ BEGIN
   END IF;
   SELECT i.dek_id, i.email_hmac, i.hmac_key_version INTO v_dek, v_email_hmac, v_email_key_version
     FROM core.person_pii i WHERE i.person_id = p_person_id FOR UPDATE;
+  -- The address branch only for a verified address no other living person
+  -- holds (commit review of PR #91); read before the hashes are cleared.
+  v_match_address := core.privacy_address_matchable(p_person_id);
   IF v_status <> 'erased' THEN
     -- A person who still holds a staff membership (active or suspended,
     -- not ended) is offboarded first (owner decision 2026-12-23). Checked
@@ -4128,8 +4132,11 @@ BEGIN
     -- hash the key destruction does not reach (D14; security reviews of
     -- PR #91): the ones they accepted and every one sent to their address
     -- (matched by the blind index and key version read before it is
-    -- cleared) get random bytes instead (the column is NOT NULL), so none
-    -- can be matched to an address again; a pending one is revoked.
+    -- cleared, only for a verified address no other living person holds,
+    -- and never a row another person accepted) get random bytes instead
+    -- (the column is NOT NULL), so none can be matched to an address again;
+    -- a pending one is revoked. When the address is not matched, the plan's
+    -- `invitations` step stays for the privacy officer.
     -- A pending one is revoked first, each with its own audit event in its
     -- tenant, as every other revocation path writes (reason
     -- `subject_erased`, codes and IDs only, D12).
@@ -4140,7 +4147,8 @@ BEGIN
              status = 'revoked', row_version = i.row_version + 1, updated_at = pg_catalog.now()
        WHERE i.status = 'pending'
          AND (i.accepted_person_id = p_person_id
-              OR (v_email_hmac IS NOT NULL AND i.email_hmac = v_email_hmac
+              OR (v_match_address AND i.accepted_person_id IS NULL
+                  AND i.email_hmac = v_email_hmac
                   AND i.email_hmac_key_version = v_email_key_version))
       RETURNING i.tenant_id, i.id
     LOOP
@@ -4153,7 +4161,8 @@ BEGIN
            row_version = i.row_version + 1, updated_at = pg_catalog.now()
      WHERE i.status <> 'pending'
        AND (i.accepted_person_id = p_person_id
-            OR (v_email_hmac IS NOT NULL AND i.email_hmac = v_email_hmac
+            OR (v_match_address AND i.accepted_person_id IS NULL
+                AND i.email_hmac = v_email_hmac
                 AND i.email_hmac_key_version = v_email_key_version));
     -- Known limits, recorded in the decision log (2026-12-22, task 46):
     -- an invitation hashed under an older HMAC key version, or sent to an
@@ -4164,7 +4173,12 @@ BEGIN
                                       'privacy.dsr_request', p_request_id, p_person_id,
                                       'privacy_erasure');
   END IF;
-  RETURN v_dek;
+  -- address_matched: true when this call matched the invitations to the
+  -- person's address itself, so the plan's `invitations` step is done;
+  -- false or NULL (already erased before) leaves that step to the officer.
+  erased_dek_id := v_dek;
+  address_matched := CASE WHEN v_status <> 'erased' THEN v_match_address END;
+  RETURN NEXT;
 END
 $$;
 
@@ -4174,7 +4188,7 @@ ALTER FUNCTION core.erase_person_identity(p_person_id uuid, p_request_id uuid) O
 -- Name: FUNCTION erase_person_identity(p_person_id uuid, p_request_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
 --
 
-COMMENT ON FUNCTION core.erase_person_identity(p_person_id uuid, p_request_id uuid) IS 'Erases a person''s identity record for an approved erasure request (status erased, keyed hashes cleared); returns the key id to destroy (task 46).';
+COMMENT ON FUNCTION core.erase_person_identity(p_person_id uuid, p_request_id uuid) IS 'Erases a person''s identity record for an approved erasure request (status erased, keyed hashes cleared); returns the key id to destroy and whether the address invitations were matched (task 46).';
 
 --
 -- Name: erased_account_guard(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -5532,6 +5546,261 @@ ALTER FUNCTION core.person_record_for_privacy(p_person_id uuid, p_request_id uui
 --
 
 COMMENT ON FUNCTION core.person_record_for_privacy(p_person_id uuid, p_request_id uuid) IS 'The encrypted person record for the export of an access request in progress; privacy officers only, audited (task 46).';
+
+--
+-- Name: person_pii; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.person_pii (
+    person_id uuid NOT NULL,
+    dek_id uuid NOT NULL,
+    given_name_enc bytea,
+    family_name_enc bytea,
+    preferred_name_enc bytea,
+    date_of_birth_enc bytea,
+    email_enc bytea,
+    email_hmac bytea,
+    email_verified_at timestamp with time zone,
+    phone_enc bytea,
+    phone_hmac bytea,
+    address_enc bytea,
+    emergency_contact_enc bytea,
+    nationality_code text,
+    hmac_key_version integer NOT NULL,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT person_pii_address_envelope CHECK (((substr(address_enc, 1, 4) = '\x49564501'::bytea) AND ((length(address_enc) >= 32) AND (length(address_enc) <= 8192)))),
+    CONSTRAINT person_pii_date_of_birth_envelope CHECK (((substr(date_of_birth_enc, 1, 4) = '\x49564501'::bytea) AND ((length(date_of_birth_enc) >= 32) AND (length(date_of_birth_enc) <= 4096)))),
+    CONSTRAINT person_pii_email_envelope CHECK (((substr(email_enc, 1, 4) = '\x49564501'::bytea) AND ((length(email_enc) >= 32) AND (length(email_enc) <= 4096)))),
+    CONSTRAINT person_pii_email_hmac_size CHECK ((length(email_hmac) = 32)),
+    CONSTRAINT person_pii_email_pair CHECK (((email_hmac IS NULL) OR (email_enc IS NOT NULL))),
+    CONSTRAINT person_pii_emergency_contact_envelope CHECK (((substr(emergency_contact_enc, 1, 4) = '\x49564501'::bytea) AND ((length(emergency_contact_enc) >= 32) AND (length(emergency_contact_enc) <= 8192)))),
+    CONSTRAINT person_pii_family_name_envelope CHECK (((substr(family_name_enc, 1, 4) = '\x49564501'::bytea) AND ((length(family_name_enc) >= 32) AND (length(family_name_enc) <= 4096)))),
+    CONSTRAINT person_pii_given_name_envelope CHECK (((substr(given_name_enc, 1, 4) = '\x49564501'::bytea) AND ((length(given_name_enc) >= 32) AND (length(given_name_enc) <= 4096)))),
+    CONSTRAINT person_pii_key_version_positive CHECK ((hmac_key_version >= 1)),
+    CONSTRAINT person_pii_nationality_format CHECK ((nationality_code ~ '^[A-Z]{2}$'::text)),
+    CONSTRAINT person_pii_phone_envelope CHECK (((substr(phone_enc, 1, 4) = '\x49564501'::bytea) AND ((length(phone_enc) >= 32) AND (length(phone_enc) <= 4096)))),
+    CONSTRAINT person_pii_phone_hmac_size CHECK ((length(phone_hmac) = 32)),
+    CONSTRAINT person_pii_phone_pair CHECK (((phone_hmac IS NULL) OR (phone_enc IS NOT NULL))),
+    CONSTRAINT person_pii_preferred_name_envelope CHECK (((substr(preferred_name_enc, 1, 4) = '\x49564501'::bytea) AND ((length(preferred_name_enc) >= 32) AND (length(preferred_name_enc) <= 4096)))),
+    CONSTRAINT person_pii_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT person_pii_verified_needs_email CHECK (((email_verified_at IS NULL) OR (email_hmac IS NOT NULL)))
+);
+
+ALTER TABLE ONLY core.person_pii FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.person_pii OWNER TO app_migrator;
+
+--
+-- Name: TABLE person_pii; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.person_pii IS 'The one record of a person''s personal data, encrypted per person (D14).';
+
+--
+-- Name: COLUMN person_pii.person_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN person_pii.dek_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.dek_id IS 'class=internal';
+
+--
+-- Name: COLUMN person_pii.given_name_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.given_name_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.family_name_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.family_name_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.preferred_name_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.preferred_name_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.date_of_birth_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.date_of_birth_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.email_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.email_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.email_hmac; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.email_hmac IS 'class=confidential; keyed HMAC blind index, key outside the database';
+
+--
+-- Name: COLUMN person_pii.email_verified_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.email_verified_at IS 'class=internal';
+
+--
+-- Name: COLUMN person_pii.phone_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.phone_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.phone_hmac; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.phone_hmac IS 'class=confidential; keyed HMAC blind index, key outside the database';
+
+--
+-- Name: COLUMN person_pii.address_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.address_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.emergency_contact_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.emergency_contact_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.nationality_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.nationality_code IS 'class=pii';
+
+--
+-- Name: COLUMN person_pii.hmac_key_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.hmac_key_version IS 'class=internal';
+
+--
+-- Name: COLUMN person_pii.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN person_pii.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN person_pii.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.updated_at IS 'class=internal';
+
+--
+-- Name: persons; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.persons (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    identity_hmac bytea,
+    identity_hmac_key_version integer,
+    status text DEFAULT 'active'::text NOT NULL,
+    erased_at timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT persons_erased CHECK ((((status = 'erased'::text) = (erased_at IS NOT NULL)) AND ((status <> 'erased'::text) OR (identity_hmac IS NULL)))),
+    CONSTRAINT persons_identity_hmac_size CHECK ((length(identity_hmac) = 32)),
+    CONSTRAINT persons_identity_key_version_positive CHECK ((identity_hmac_key_version >= 1)),
+    CONSTRAINT persons_identity_pair CHECK (((identity_hmac IS NULL) = (identity_hmac_key_version IS NULL))),
+    CONSTRAINT persons_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT persons_status_known CHECK ((status = ANY (ARRAY['active'::text, 'deceased'::text, 'erased'::text])))
+);
+
+ALTER TABLE ONLY core.persons FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.persons OWNER TO app_migrator;
+
+--
+-- Name: TABLE persons; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.persons IS 'One row per human being, no names (D14). Written only by fn_core_memberships functions.';
+
+--
+-- Name: COLUMN persons.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.id IS 'class=internal';
+
+--
+-- Name: COLUMN persons.identity_hmac; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.identity_hmac IS 'class=confidential; keyed HMAC, key outside the database';
+
+--
+-- Name: COLUMN persons.identity_hmac_key_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.identity_hmac_key_version IS 'class=internal';
+
+--
+-- Name: COLUMN persons.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.status IS 'class=internal';
+
+--
+-- Name: COLUMN persons.erased_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.erased_at IS 'class=internal';
+
+--
+-- Name: COLUMN persons.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN persons.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN persons.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.updated_at IS 'class=internal';
+
+--
+-- Name: privacy_address_matchable(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.privacy_address_matchable(p_person_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM core.person_pii i WHERE ((i.person_id = privacy_address_matchable.p_person_id) AND (i.email_hmac IS NOT NULL) AND (i.email_verified_at IS NOT NULL) AND (NOT (EXISTS (SELECT 1 FROM (core.person_pii o JOIN core.persons q ON ((q.id = o.person_id))) WHERE ((o.person_id <> privacy_address_matchable.p_person_id) AND (o.email_hmac = i.email_hmac) AND (o.hmac_key_version = i.hmac_key_version) AND (o.email_verified_at IS NOT NULL) AND (q.status <> 'erased'::text))))))));
+
+ALTER FUNCTION core.privacy_address_matchable(p_person_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION privacy_address_matchable(p_person_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.privacy_address_matchable(p_person_id uuid) IS 'Whether erasure may match invitations by the person''s address: verified and not shared (task 46).';
 
 --
 -- Name: privileged_removal_alert(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -12409,7 +12678,7 @@ BEGIN
     -- every target (review of task 46).
     IF OLD.kind = 'erase' AND (
          SELECT pg_catalog.count(*) FROM privacy.dsr_tasks t
-          WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.id) <> 8 THEN
+          WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.id) <> 9 THEN
       RAISE EXCEPTION 'privacy.erasure_plan_missing: an erasure is approved only with its plan'
         USING ERRCODE = 'check_violation';
     END IF;
@@ -15871,165 +16140,6 @@ COMMENT ON COLUMN core.permissions.is_sensitive IS 'class=internal';
 COMMENT ON COLUMN core.permissions.created_at IS 'class=internal';
 
 --
--- Name: person_pii; Type: TABLE; Schema: core; Owner: app_migrator
---
-
-CREATE TABLE core.person_pii (
-    person_id uuid NOT NULL,
-    dek_id uuid NOT NULL,
-    given_name_enc bytea,
-    family_name_enc bytea,
-    preferred_name_enc bytea,
-    date_of_birth_enc bytea,
-    email_enc bytea,
-    email_hmac bytea,
-    email_verified_at timestamp with time zone,
-    phone_enc bytea,
-    phone_hmac bytea,
-    address_enc bytea,
-    emergency_contact_enc bytea,
-    nationality_code text,
-    hmac_key_version integer NOT NULL,
-    row_version integer DEFAULT 1 NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT person_pii_address_envelope CHECK (((substr(address_enc, 1, 4) = '\x49564501'::bytea) AND ((length(address_enc) >= 32) AND (length(address_enc) <= 8192)))),
-    CONSTRAINT person_pii_date_of_birth_envelope CHECK (((substr(date_of_birth_enc, 1, 4) = '\x49564501'::bytea) AND ((length(date_of_birth_enc) >= 32) AND (length(date_of_birth_enc) <= 4096)))),
-    CONSTRAINT person_pii_email_envelope CHECK (((substr(email_enc, 1, 4) = '\x49564501'::bytea) AND ((length(email_enc) >= 32) AND (length(email_enc) <= 4096)))),
-    CONSTRAINT person_pii_email_hmac_size CHECK ((length(email_hmac) = 32)),
-    CONSTRAINT person_pii_email_pair CHECK (((email_hmac IS NULL) OR (email_enc IS NOT NULL))),
-    CONSTRAINT person_pii_emergency_contact_envelope CHECK (((substr(emergency_contact_enc, 1, 4) = '\x49564501'::bytea) AND ((length(emergency_contact_enc) >= 32) AND (length(emergency_contact_enc) <= 8192)))),
-    CONSTRAINT person_pii_family_name_envelope CHECK (((substr(family_name_enc, 1, 4) = '\x49564501'::bytea) AND ((length(family_name_enc) >= 32) AND (length(family_name_enc) <= 4096)))),
-    CONSTRAINT person_pii_given_name_envelope CHECK (((substr(given_name_enc, 1, 4) = '\x49564501'::bytea) AND ((length(given_name_enc) >= 32) AND (length(given_name_enc) <= 4096)))),
-    CONSTRAINT person_pii_key_version_positive CHECK ((hmac_key_version >= 1)),
-    CONSTRAINT person_pii_nationality_format CHECK ((nationality_code ~ '^[A-Z]{2}$'::text)),
-    CONSTRAINT person_pii_phone_envelope CHECK (((substr(phone_enc, 1, 4) = '\x49564501'::bytea) AND ((length(phone_enc) >= 32) AND (length(phone_enc) <= 4096)))),
-    CONSTRAINT person_pii_phone_hmac_size CHECK ((length(phone_hmac) = 32)),
-    CONSTRAINT person_pii_phone_pair CHECK (((phone_hmac IS NULL) OR (phone_enc IS NOT NULL))),
-    CONSTRAINT person_pii_preferred_name_envelope CHECK (((substr(preferred_name_enc, 1, 4) = '\x49564501'::bytea) AND ((length(preferred_name_enc) >= 32) AND (length(preferred_name_enc) <= 4096)))),
-    CONSTRAINT person_pii_row_version_positive CHECK ((row_version > 0)),
-    CONSTRAINT person_pii_verified_needs_email CHECK (((email_verified_at IS NULL) OR (email_hmac IS NOT NULL)))
-);
-
-ALTER TABLE ONLY core.person_pii FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE core.person_pii OWNER TO app_migrator;
-
---
--- Name: TABLE person_pii; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON TABLE core.person_pii IS 'The one record of a person''s personal data, encrypted per person (D14).';
-
---
--- Name: COLUMN person_pii.person_id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.person_id IS 'class=internal';
-
---
--- Name: COLUMN person_pii.dek_id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.dek_id IS 'class=internal';
-
---
--- Name: COLUMN person_pii.given_name_enc; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.given_name_enc IS 'class=pii; ciphertext under the person key';
-
---
--- Name: COLUMN person_pii.family_name_enc; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.family_name_enc IS 'class=pii; ciphertext under the person key';
-
---
--- Name: COLUMN person_pii.preferred_name_enc; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.preferred_name_enc IS 'class=pii; ciphertext under the person key';
-
---
--- Name: COLUMN person_pii.date_of_birth_enc; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.date_of_birth_enc IS 'class=pii; ciphertext under the person key';
-
---
--- Name: COLUMN person_pii.email_enc; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.email_enc IS 'class=pii; ciphertext under the person key';
-
---
--- Name: COLUMN person_pii.email_hmac; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.email_hmac IS 'class=confidential; keyed HMAC blind index, key outside the database';
-
---
--- Name: COLUMN person_pii.email_verified_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.email_verified_at IS 'class=internal';
-
---
--- Name: COLUMN person_pii.phone_enc; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.phone_enc IS 'class=pii; ciphertext under the person key';
-
---
--- Name: COLUMN person_pii.phone_hmac; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.phone_hmac IS 'class=confidential; keyed HMAC blind index, key outside the database';
-
---
--- Name: COLUMN person_pii.address_enc; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.address_enc IS 'class=pii; ciphertext under the person key';
-
---
--- Name: COLUMN person_pii.emergency_contact_enc; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.emergency_contact_enc IS 'class=pii; ciphertext under the person key';
-
---
--- Name: COLUMN person_pii.nationality_code; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.nationality_code IS 'class=pii';
-
---
--- Name: COLUMN person_pii.hmac_key_version; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.hmac_key_version IS 'class=internal';
-
---
--- Name: COLUMN person_pii.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.row_version IS 'class=internal';
-
---
--- Name: COLUMN person_pii.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.created_at IS 'class=internal';
-
---
--- Name: COLUMN person_pii.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.updated_at IS 'class=internal';
-
---
 -- Name: person_tenant_links; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -16104,85 +16214,6 @@ COMMENT ON COLUMN core.person_tenant_links.valid_to IS 'class=internal';
 --
 
 COMMENT ON COLUMN core.person_tenant_links.created_at IS 'class=internal';
-
---
--- Name: persons; Type: TABLE; Schema: core; Owner: app_migrator
---
-
-CREATE TABLE core.persons (
-    id uuid DEFAULT app.uuidv7() NOT NULL,
-    identity_hmac bytea,
-    identity_hmac_key_version integer,
-    status text DEFAULT 'active'::text NOT NULL,
-    erased_at timestamp with time zone,
-    row_version integer DEFAULT 1 NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT persons_erased CHECK ((((status = 'erased'::text) = (erased_at IS NOT NULL)) AND ((status <> 'erased'::text) OR (identity_hmac IS NULL)))),
-    CONSTRAINT persons_identity_hmac_size CHECK ((length(identity_hmac) = 32)),
-    CONSTRAINT persons_identity_key_version_positive CHECK ((identity_hmac_key_version >= 1)),
-    CONSTRAINT persons_identity_pair CHECK (((identity_hmac IS NULL) = (identity_hmac_key_version IS NULL))),
-    CONSTRAINT persons_row_version_positive CHECK ((row_version > 0)),
-    CONSTRAINT persons_status_known CHECK ((status = ANY (ARRAY['active'::text, 'deceased'::text, 'erased'::text])))
-);
-
-ALTER TABLE ONLY core.persons FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE core.persons OWNER TO app_migrator;
-
---
--- Name: TABLE persons; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON TABLE core.persons IS 'One row per human being, no names (D14). Written only by fn_core_memberships functions.';
-
---
--- Name: COLUMN persons.id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.persons.id IS 'class=internal';
-
---
--- Name: COLUMN persons.identity_hmac; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.persons.identity_hmac IS 'class=confidential; keyed HMAC, key outside the database';
-
---
--- Name: COLUMN persons.identity_hmac_key_version; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.persons.identity_hmac_key_version IS 'class=internal';
-
---
--- Name: COLUMN persons.status; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.persons.status IS 'class=internal';
-
---
--- Name: COLUMN persons.erased_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.persons.erased_at IS 'class=internal';
-
---
--- Name: COLUMN persons.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.persons.row_version IS 'class=internal';
-
---
--- Name: COLUMN persons.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.persons.created_at IS 'class=internal';
-
---
--- Name: COLUMN persons.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.persons.updated_at IS 'class=internal';
 
 --
 -- Name: privileged_removal_alerts; Type: TABLE; Schema: core; Owner: app_migrator
@@ -21870,7 +21901,7 @@ CREATE TABLE privacy.dsr_tasks (
     CONSTRAINT dsr_tasks_exemption_format CHECK ((exemption_code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
     CONSTRAINT dsr_tasks_keep_exemption CHECK ((((action = 'keep'::text) = (exemption_code IS NOT NULL)) AND ((action = 'keep'::text) = (retention_rule_id IS NOT NULL)) AND ((action = 'keep'::text) = (status = 'kept'::text)))),
     CONSTRAINT dsr_tasks_status_known CHECK ((status = ANY (ARRAY['pending'::text, 'done'::text, 'kept'::text]))),
-    CONSTRAINT dsr_tasks_target_known CHECK ((target = ANY (ARRAY['core_identity'::text, 'key_store'::text, 'keycloak'::text, 'franchise_application'::text, 'files'::text, 'finance'::text, 'audit'::text, 'academic_record'::text])))
+    CONSTRAINT dsr_tasks_target_known CHECK ((target = ANY (ARRAY['core_identity'::text, 'key_store'::text, 'keycloak'::text, 'franchise_application'::text, 'files'::text, 'invitations'::text, 'finance'::text, 'audit'::text, 'academic_record'::text])))
 );
 
 ALTER TABLE ONLY privacy.dsr_tasks FORCE ROW LEVEL SECURITY;
@@ -32076,6 +32107,185 @@ REVOKE ALL ON FUNCTION core.person_record_for_privacy(p_person_id uuid, p_reques
 GRANT ALL ON FUNCTION core.person_record_for_privacy(p_person_id uuid, p_request_id uuid) TO app_api;
 
 --
+-- Name: TABLE person_pii; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.person_pii TO app_api;
+GRANT SELECT ON TABLE core.person_pii TO app_api_hq;
+GRANT INSERT ON TABLE core.person_pii TO fn_core_memberships;
+
+--
+-- Name: COLUMN person_pii.person_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(person_id) ON TABLE core.person_pii TO fn_core_memberships;
+GRANT SELECT(person_id) ON TABLE core.person_pii TO fn_core_identity;
+GRANT SELECT(person_id) ON TABLE core.person_pii TO app_worker;
+
+--
+-- Name: COLUMN person_pii.dek_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(dek_id) ON TABLE core.person_pii TO fn_core_identity;
+GRANT SELECT(dek_id) ON TABLE core.person_pii TO app_worker;
+
+--
+-- Name: COLUMN person_pii.given_name_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(given_name_enc),UPDATE(given_name_enc) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.family_name_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(family_name_enc),UPDATE(family_name_enc) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.preferred_name_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(preferred_name_enc),UPDATE(preferred_name_enc) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.date_of_birth_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(date_of_birth_enc),UPDATE(date_of_birth_enc) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.email_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(email_enc),UPDATE(email_enc) ON TABLE core.person_pii TO fn_core_identity;
+GRANT SELECT(email_enc) ON TABLE core.person_pii TO app_worker;
+
+--
+-- Name: COLUMN person_pii.email_hmac; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(email_hmac) ON TABLE core.person_pii TO fn_core_memberships;
+GRANT SELECT(email_hmac),UPDATE(email_hmac) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.email_verified_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(email_verified_at) ON TABLE core.person_pii TO fn_core_memberships;
+GRANT SELECT(email_verified_at),UPDATE(email_verified_at) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.phone_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(phone_enc),UPDATE(phone_enc) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.phone_hmac; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(phone_hmac) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.address_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(address_enc),UPDATE(address_enc) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.emergency_contact_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(emergency_contact_enc),UPDATE(emergency_contact_enc) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.nationality_code; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(nationality_code),UPDATE(nationality_code) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.hmac_key_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(hmac_key_version) ON TABLE core.person_pii TO fn_core_memberships;
+GRANT SELECT(hmac_key_version) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.row_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(row_version),UPDATE(row_version) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.updated_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: TABLE persons; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.persons TO app_api;
+GRANT SELECT ON TABLE core.persons TO app_api_hq;
+GRANT INSERT ON TABLE core.persons TO fn_core_memberships;
+
+--
+-- Name: COLUMN persons.id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE core.persons TO fn_core_identity;
+
+--
+-- Name: COLUMN persons.identity_hmac; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(identity_hmac) ON TABLE core.persons TO fn_core_identity;
+
+--
+-- Name: COLUMN persons.identity_hmac_key_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(identity_hmac_key_version) ON TABLE core.persons TO fn_core_identity;
+
+--
+-- Name: COLUMN persons.status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(status),UPDATE(status) ON TABLE core.persons TO fn_core_identity;
+
+--
+-- Name: COLUMN persons.erased_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(erased_at) ON TABLE core.persons TO fn_core_identity;
+
+--
+-- Name: COLUMN persons.row_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(row_version),UPDATE(row_version) ON TABLE core.persons TO fn_core_identity;
+
+--
+-- Name: COLUMN persons.created_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(created_at) ON TABLE core.persons TO fn_core_identity;
+
+--
+-- Name: COLUMN persons.updated_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE core.persons TO fn_core_identity;
+
+--
+-- Name: FUNCTION privacy_address_matchable(p_person_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.privacy_address_matchable(p_person_id uuid) FROM PUBLIC;
+
+--
 -- Name: FUNCTION privileged_removal_alert(p_alert_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -34809,123 +35019,6 @@ GRANT SELECT ON TABLE core.permissions TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE core.permissions TO app_refdata_sync;
 
 --
--- Name: TABLE person_pii; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE core.person_pii TO app_api;
-GRANT SELECT ON TABLE core.person_pii TO app_api_hq;
-GRANT INSERT ON TABLE core.person_pii TO fn_core_memberships;
-
---
--- Name: COLUMN person_pii.person_id; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(person_id) ON TABLE core.person_pii TO fn_core_memberships;
-GRANT SELECT(person_id) ON TABLE core.person_pii TO fn_core_identity;
-GRANT SELECT(person_id) ON TABLE core.person_pii TO app_worker;
-
---
--- Name: COLUMN person_pii.dek_id; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(dek_id) ON TABLE core.person_pii TO fn_core_identity;
-GRANT SELECT(dek_id) ON TABLE core.person_pii TO app_worker;
-
---
--- Name: COLUMN person_pii.given_name_enc; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(given_name_enc),UPDATE(given_name_enc) ON TABLE core.person_pii TO fn_core_identity;
-
---
--- Name: COLUMN person_pii.family_name_enc; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(family_name_enc),UPDATE(family_name_enc) ON TABLE core.person_pii TO fn_core_identity;
-
---
--- Name: COLUMN person_pii.preferred_name_enc; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(preferred_name_enc),UPDATE(preferred_name_enc) ON TABLE core.person_pii TO fn_core_identity;
-
---
--- Name: COLUMN person_pii.date_of_birth_enc; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(date_of_birth_enc),UPDATE(date_of_birth_enc) ON TABLE core.person_pii TO fn_core_identity;
-
---
--- Name: COLUMN person_pii.email_enc; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(email_enc),UPDATE(email_enc) ON TABLE core.person_pii TO fn_core_identity;
-GRANT SELECT(email_enc) ON TABLE core.person_pii TO app_worker;
-
---
--- Name: COLUMN person_pii.email_hmac; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(email_hmac) ON TABLE core.person_pii TO fn_core_memberships;
-GRANT SELECT(email_hmac),UPDATE(email_hmac) ON TABLE core.person_pii TO fn_core_identity;
-
---
--- Name: COLUMN person_pii.email_verified_at; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(email_verified_at) ON TABLE core.person_pii TO fn_core_memberships;
-GRANT UPDATE(email_verified_at) ON TABLE core.person_pii TO fn_core_identity;
-
---
--- Name: COLUMN person_pii.phone_enc; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(phone_enc),UPDATE(phone_enc) ON TABLE core.person_pii TO fn_core_identity;
-
---
--- Name: COLUMN person_pii.phone_hmac; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(phone_hmac) ON TABLE core.person_pii TO fn_core_identity;
-
---
--- Name: COLUMN person_pii.address_enc; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(address_enc),UPDATE(address_enc) ON TABLE core.person_pii TO fn_core_identity;
-
---
--- Name: COLUMN person_pii.emergency_contact_enc; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(emergency_contact_enc),UPDATE(emergency_contact_enc) ON TABLE core.person_pii TO fn_core_identity;
-
---
--- Name: COLUMN person_pii.nationality_code; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(nationality_code),UPDATE(nationality_code) ON TABLE core.person_pii TO fn_core_identity;
-
---
--- Name: COLUMN person_pii.hmac_key_version; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(hmac_key_version) ON TABLE core.person_pii TO fn_core_memberships;
-GRANT SELECT(hmac_key_version) ON TABLE core.person_pii TO fn_core_identity;
-
---
--- Name: COLUMN person_pii.row_version; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(row_version),UPDATE(row_version) ON TABLE core.person_pii TO fn_core_identity;
-
---
--- Name: COLUMN person_pii.updated_at; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(updated_at) ON TABLE core.person_pii TO fn_core_identity;
-
---
 -- Name: TABLE person_tenant_links; Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -34958,62 +35051,6 @@ GRANT SELECT(valid_from) ON TABLE core.person_tenant_links TO app_worker;
 
 GRANT UPDATE(valid_to) ON TABLE core.person_tenant_links TO fn_core_person_links;
 GRANT SELECT(valid_to) ON TABLE core.person_tenant_links TO app_worker;
-
---
--- Name: TABLE persons; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE core.persons TO app_api;
-GRANT SELECT ON TABLE core.persons TO app_api_hq;
-GRANT INSERT ON TABLE core.persons TO fn_core_memberships;
-
---
--- Name: COLUMN persons.id; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(id) ON TABLE core.persons TO fn_core_identity;
-
---
--- Name: COLUMN persons.identity_hmac; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(identity_hmac) ON TABLE core.persons TO fn_core_identity;
-
---
--- Name: COLUMN persons.identity_hmac_key_version; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(identity_hmac_key_version) ON TABLE core.persons TO fn_core_identity;
-
---
--- Name: COLUMN persons.status; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(status),UPDATE(status) ON TABLE core.persons TO fn_core_identity;
-
---
--- Name: COLUMN persons.erased_at; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(erased_at) ON TABLE core.persons TO fn_core_identity;
-
---
--- Name: COLUMN persons.row_version; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(row_version),UPDATE(row_version) ON TABLE core.persons TO fn_core_identity;
-
---
--- Name: COLUMN persons.created_at; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(created_at) ON TABLE core.persons TO fn_core_identity;
-
---
--- Name: COLUMN persons.updated_at; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(updated_at) ON TABLE core.persons TO fn_core_identity;
 
 --
 -- Name: TABLE privileged_removal_alerts; Type: ACL; Schema: core; Owner: app_migrator

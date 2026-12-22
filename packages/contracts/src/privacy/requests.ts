@@ -153,6 +153,7 @@ export const ErasureTargetSchema = z.enum([
   'keycloak',
   'franchise_application',
   'files',
+  'invitations',
   'finance',
   'audit',
   'academic_record',

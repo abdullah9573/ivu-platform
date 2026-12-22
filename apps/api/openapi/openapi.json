@@ -11207,6 +11207,7 @@
                                     "keycloak",
                                     "franchise_application",
                                     "files",
+                                    "invitations",
                                     "finance",
                                     "audit",
                                     "academic_record"
@@ -11829,6 +11830,7 @@
                               "keycloak",
                               "franchise_application",
                               "files",
+                              "invitations",
                               "finance",
                               "audit",
                               "academic_record"
@@ -12388,6 +12390,7 @@
                               "keycloak",
                               "franchise_application",
                               "files",
+                              "invitations",
                               "finance",
                               "audit",
                               "academic_record"
@@ -12947,6 +12950,7 @@
                               "keycloak",
                               "franchise_application",
                               "files",
+                              "invitations",
                               "finance",
                               "audit",
                               "academic_record"
@@ -13512,6 +13516,7 @@
                               "keycloak",
                               "franchise_application",
                               "files",
+                              "invitations",
                               "finance",
                               "audit",
                               "academic_record"
@@ -14077,6 +14082,7 @@
                               "keycloak",
                               "franchise_application",
                               "files",
+                              "invitations",
                               "finance",
                               "audit",
                               "academic_record"
@@ -14642,6 +14648,7 @@
                               "keycloak",
                               "franchise_application",
                               "files",
+                              "invitations",
                               "finance",
                               "audit",
                               "academic_record"
@@ -15207,6 +15214,7 @@
                               "keycloak",
                               "franchise_application",
                               "files",
+                              "invitations",
                               "finance",
                               "audit",
                               "academic_record"
@@ -15772,6 +15780,7 @@
                               "keycloak",
                               "franchise_application",
                               "files",
+                              "invitations",
                               "finance",
                               "audit",
                               "academic_record"
@@ -16328,6 +16337,7 @@
                               "keycloak",
                               "franchise_application",
                               "files",
+                              "invitations",
                               "finance",
                               "audit",
                               "academic_record"
@@ -16887,6 +16897,7 @@
                               "keycloak",
                               "franchise_application",
                               "files",
+                              "invitations",
                               "finance",
                               "audit",
                               "academic_record"
@@ -17478,6 +17489,7 @@
                               "keycloak",
                               "franchise_application",
                               "files",
+                              "invitations",
                               "finance",
                               "audit",
                               "academic_record"
@@ -18049,6 +18061,7 @@
                               "keycloak",
                               "franchise_application",
                               "files",
+                              "invitations",
                               "finance",
                               "audit",
                               "academic_record"
@@ -18634,6 +18647,7 @@
                               "keycloak",
                               "franchise_application",
                               "files",
+                              "invitations",
                               "finance",
                               "audit",
                               "academic_record"
@@ -18958,6 +18972,7 @@
                 "keycloak",
                 "franchise_application",
                 "files",
+                "invitations",
                 "finance",
                 "audit",
                 "academic_record"
@@ -19223,6 +19238,7 @@
                               "keycloak",
                               "franchise_application",
                               "files",
+                              "invitations",
                               "finance",
                               "audit",
                               "academic_record"
@@ -19813,6 +19829,7 @@
                               "keycloak",
                               "franchise_application",
                               "files",
+                              "invitations",
                               "finance",
                               "audit",
                               "academic_record"

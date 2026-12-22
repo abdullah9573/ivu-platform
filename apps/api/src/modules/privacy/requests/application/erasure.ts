@@ -391,17 +391,24 @@ export async function executeErasure(
     // The identity record, in a core-only transaction (D9). Core asks privacy
     // whether this approved request still allows it (no hold) and returns the
     // key id, also when the record was erased before.
-    const dekId = await withTransactionContext(db, context, async (tx) => {
-      const result = await tx.execute<{ dek_id: string | null }>(
-        sql`SELECT core.erase_person_identity(${state.subject}::uuid, ${requestId}::uuid)::text
-                   AS dek_id`,
+    const erased = await withTransactionContext(db, context, async (tx) => {
+      const result = await tx.execute<{ dek_id: string | null; address_matched: boolean | null }>(
+        sql`SELECT e.erased_dek_id::text AS dek_id, e.address_matched
+              FROM core.erase_person_identity(${state.subject}::uuid, ${requestId}::uuid) e`,
       );
-      return result.rows[0]?.dek_id ?? null;
+      return result.rows[0];
     });
+    const dekId = erased?.dek_id ?? null;
     if (state.pending.has('core_identity')) {
-      await withTransactionContext(db, context, (tx) =>
-        markTaskDone(tx, caller, requestId, state.subject, 'core_identity', ROUTE_EXECUTE),
-      );
+      await withTransactionContext(db, context, async (tx) => {
+        await markTaskDone(tx, caller, requestId, state.subject, 'core_identity', ROUTE_EXECUTE);
+        // Core matched the invitations to the address itself in the same
+        // call: that step is done too. Otherwise (unverified or shared
+        // address, or reported by an earlier call) the officer does it.
+        if (erased?.address_matched === true && state.pending.has('invitations')) {
+          await markTaskDone(tx, caller, requestId, state.subject, 'invitations', ROUTE_EXECUTE);
+        }
+      });
     }
     if (state.pending.has('key_store')) {
       if (dekId === null) throw new NotFoundException();

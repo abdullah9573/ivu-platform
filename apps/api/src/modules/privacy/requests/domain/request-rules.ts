@@ -121,9 +121,16 @@ export const ERASURE_TARGETS: readonly {
   // has them erased by the owning team, then confirms, so the request never
   // completes with them forgotten. Confirming always means erased: keeping
   // them needs a retention rule of their own (pending legal review).
-  // The database plan check counts these eight targets.
+  // The database plan check counts all nine targets.
   { target: 'franchise_application', action: 'erase', manual: true },
   { target: 'files', action: 'erase', manual: true },
+  // Invitations sent to the person's address (commit reviews of PR #91):
+  // core matches them itself only for a verified address no other living
+  // person holds, and then reports it, so this step is done with the
+  // identity step; otherwise it stays for the officer, who checks them by
+  // hand. Decided at erasure time, so a plan made days before is never
+  // trusted.
+  { target: 'invitations', action: 'erase', manual: true },
   { target: 'finance', action: 'keep', retentionCategory: 'financial_records' },
   { target: 'audit', action: 'keep', retentionCategory: 'audit_log' },
   { target: 'academic_record', action: 'keep', retentionCategory: 'academic_record' },
@@ -143,7 +150,7 @@ export function planErasure(rules: readonly RetentionRuleFacts[]): PlannedTask[]
   if (new Set(categories).size !== categories.length) {
     throw new RequestRuleError('privacy.retention_rule_ambiguous');
   }
-  return ERASURE_TARGETS.map((entry) => {
+  const tasks = ERASURE_TARGETS.map((entry): PlannedTask => {
     if (entry.action !== 'keep') {
       return {
         target: entry.target,
@@ -163,6 +170,7 @@ export function planErasure(rules: readonly RetentionRuleFacts[]): PlannedTask[]
       exemptionCode: rule.legalBasis,
     };
   });
+  return tasks;
 }
 
 /** The retention categories the erasure plan reads. */

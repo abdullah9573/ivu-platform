@@ -346,6 +346,7 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
             'nationality_code',
             'email_hmac',
             'hmac_key_version',
+            'email_verified_at',
             'row_version',
           ],
         ],
@@ -2611,6 +2612,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.erased_account_guard()': [],
   // A trigger function: no membership for an erased person.
   'core.erased_membership_guard()': [],
+  // Whether erasure may match invitations by address: runs only as its owner.
+  'core.privacy_address_matchable(uuid)': [],
 };
 
 /**
