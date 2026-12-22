@@ -41,6 +41,7 @@ export type {
 export {
   currentStaffMembershipIds,
   findActiveMembershipId,
+  membershipBelongsTo,
 } from './memberships/application/membership-reads.js';
 export {
   approveRoleGrant,

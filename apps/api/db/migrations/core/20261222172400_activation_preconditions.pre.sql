@@ -13,7 +13,10 @@
 --   second person, while any franchise precondition is missing (FMS-05 to
 --   FMS-07, HEF-12), when the requester checked funding evidence or
 --   approved a plan, or when the approver prepared part of the onboarding
---   (four eyes).
+--   (four eyes);
+-- * a reinstatement (`suspended -> active`), requested or approved, without
+--   a current signed agreement and an approved, funded teach-out plan
+--   (owner answer on PR #92).
 --
 -- The preconditions are read by franchise.lifecycle_blockers(), a definer
 -- of the franchise module owned by fn_franchise_onboarding (02 D3 "source
@@ -51,10 +54,13 @@ BEGIN
     RETURN NEW;
   END IF;
   IF NOT ((NEW.from_status = 'approved' AND NEW.to_status = 'contracted')
-          OR (NEW.from_status = 'onboarding' AND NEW.to_status = 'active')) THEN
+          OR (NEW.from_status IN ('onboarding', 'suspended') AND NEW.to_status = 'active')) THEN
     RETURN NEW;
   END IF;
-  v_blockers := franchise.lifecycle_blockers(NEW.tenant_id, NEW.to_status, NEW.requested_by,
+  v_blockers := franchise.lifecycle_blockers(NEW.tenant_id,
+                                             CASE WHEN NEW.from_status = 'suspended' THEN 'reinstate'
+                                                  ELSE NEW.to_status END,
+                                             NEW.requested_by,
                                              CASE WHEN TG_OP = 'UPDATE' THEN NEW.decided_by END);
   IF pg_catalog.cardinality(v_blockers) > 0 THEN
     RAISE EXCEPTION '%: a precondition of the lifecycle step is missing', v_blockers[1]

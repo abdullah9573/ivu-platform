@@ -151,6 +151,12 @@ BEGIN
     RAISE EXCEPTION 'franchise.permission_denied: a staff administrator of the tenant records staff checks'
       USING ERRCODE = '42501';
   END IF;
+  -- Four eyes (commit security review): never a check of one's own
+  -- membership, whatever its status.
+  IF core.membership_is_callers(NEW.tenant_id, NEW.membership_id) THEN
+    RAISE EXCEPTION 'franchise.staff_check_own_membership: nobody records a check of their own membership'
+      USING ERRCODE = '42501';
+  END IF;
   RETURN NEW;
 END
 $fn$;
@@ -406,7 +412,9 @@ COMMENT ON FUNCTION franchise.check_funding_check() IS
 
 -- Whether the franchise's teach-out is funded now: the latest decided
 -- funding check of its current (approved or active) plan is sufficient
--- (Decisions 37, 44). A check of an earlier plan funds nothing: a new plan
+-- (Decisions 37, 44). "Latest" is by submission, so deciding an older
+-- submission late never overrides a newer one (commit security review). A
+-- check of an earlier plan funds nothing: a new plan
 -- version needs its own check (domain and security reviews). Runs as the
 -- caller (the definers below are its callers).
 CREATE FUNCTION franchise.teach_out_funded(p_tenant_id uuid) RETURNS boolean
@@ -422,7 +430,7 @@ BEGIN
                     WHERE f.tenant_id = p_tenant_id
                       AND p.status IN ('approved', 'active')
                       AND f.status IN ('sufficient', 'shortfall', 'evidence_rejected')
-                    ORDER BY f.checked_at DESC, f.id DESC
+                    ORDER BY f.submitted_at DESC, f.id DESC
                     LIMIT 1), false);
 END
 $fn$;
@@ -464,7 +472,7 @@ BEGIN
     RAISE EXCEPTION 'franchise.permission_denied: the tenant is not in the caller''s scope'
       USING ERRCODE = '42501';
   END IF;
-  IF p_to_status IS NULL OR p_to_status NOT IN ('contracted', 'active') THEN
+  IF p_to_status IS NULL OR p_to_status NOT IN ('contracted', 'active', 'reinstate') THEN
     RETURN v_blockers;
   END IF;
 
@@ -474,6 +482,18 @@ BEGIN
     v_blockers := v_blockers || 'franchise.activation_agreement_unsigned'::text;
   END IF;
   IF p_to_status = 'contracted' THEN
+    RETURN v_blockers;
+  END IF;
+  -- Reinstatement (`suspended -> active`) needs the same current agreement
+  -- and approved, funded teach-out plan as activation (owner answer on PR
+  -- #92, taken under standing authority); the onboarding itself is done.
+  IF p_to_status = 'reinstate' THEN
+    IF NOT EXISTS (SELECT 1 FROM franchise.teach_out_plans p
+                    WHERE p.tenant_id = p_tenant_id AND p.status IN ('approved', 'active')) THEN
+      v_blockers := v_blockers || 'franchise.activation_teach_out_unapproved'::text;
+    ELSIF NOT franchise.teach_out_funded(p_tenant_id) THEN
+      v_blockers := v_blockers || 'franchise.activation_teach_out_unfunded'::text;
+    END IF;
     RETURN v_blockers;
   END IF;
 
@@ -496,10 +516,16 @@ BEGIN
   IF v_missing > 0 THEN
     v_blockers := v_blockers || 'franchise.activation_checklist_incomplete'::text;
   END IF;
-  -- Training lapses after the item is recorded: a current passed check is
-  -- still needed at activation (domain review).
-  IF NOT EXISTS (SELECT 1 FROM franchise.current_staff_checks(p_tenant_id) s
-                  WHERE s.kind = 'training' AND s.outcome = 'passed')
+  -- Training lapses and staff join after the item is recorded: at
+  -- activation every current staff member still needs a current passed
+  -- training check, and there is at least one (OPS-05; domain and commit
+  -- security reviews). The memberships come from a core definer, ids only.
+  IF (pg_catalog.cardinality(core.current_staff_membership_ids(p_tenant_id)) = 0
+      OR EXISTS (SELECT 1
+                   FROM pg_catalog.unnest(core.current_staff_membership_ids(p_tenant_id)) AS m(id)
+                  WHERE NOT EXISTS (SELECT 1 FROM franchise.current_staff_checks(p_tenant_id) s
+                                     WHERE s.membership_id = m.id AND s.kind = 'training'
+                                       AND s.outcome = 'passed')))
      AND NOT ('franchise.activation_checklist_incomplete' = ANY (v_blockers)) THEN
     v_blockers := v_blockers || 'franchise.activation_checklist_incomplete'::text;
   END IF;
@@ -549,8 +575,33 @@ $fn$;
 COMMENT ON FUNCTION franchise.lifecycle_blockers(uuid, text, uuid, uuid) IS
   'Missing franchise preconditions of contracting or activating a franchise, as codes (FMS-05..07, HEF-12, task 21).';
 
+-- Whether a funding re-check has waited more than 14 days without a decided
+-- funding check of the current plan since it was opened (owner answer on PR
+-- #92: an unanswered re-check fails safe). Runs as the caller.
+CREATE FUNCTION franchise.teach_out_recheck_overdue(p_tenant_id uuid) RETURNS boolean
+  LANGUAGE plpgsql
+  STABLE
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  RETURN EXISTS (
+    SELECT 1 FROM franchise.teach_out_rechecks r
+     WHERE r.tenant_id = p_tenant_id
+       AND r.opened_at <= pg_catalog.now() - interval '14 days'
+       AND NOT EXISTS (
+             SELECT 1 FROM franchise.teach_out_funding_checks f
+               JOIN franchise.teach_out_plans p ON p.tenant_id = f.tenant_id AND p.id = f.plan_id
+              WHERE f.tenant_id = r.tenant_id AND p.status IN ('approved', 'active')
+                AND f.status IN ('sufficient', 'shortfall', 'evidence_rejected')
+                AND f.submitted_at >= r.opened_at));
+END
+$fn$;
+COMMENT ON FUNCTION franchise.teach_out_recheck_overdue(uuid) IS
+  'A funding re-check unanswered for more than 14 days (owner answer on PR #92).';
+
 -- The teach-out step of the enrollment gate (Decisions 44): NULL when the
--- franchise's teach-out is funded, else a fixed code. A shortfall blocks
+-- franchise's teach-out is funded and no re-check is more than 14 days
+-- unanswered, else a fixed code. A shortfall blocks
 -- new enrolment only; nothing here touches existing students (FMS-08,
 -- REG-06). Answers for any caller, an applicant included, with a code only.
 CREATE FUNCTION franchise.teach_out_refusal(p_tenant_id uuid) RETURNS text
@@ -563,8 +614,13 @@ BEGIN
   IF p_tenant_id IS NULL THEN
     RETURN 'franchise.teach_out_unfunded';
   END IF;
-  RETURN CASE WHEN franchise.teach_out_funded(p_tenant_id) THEN NULL
-              ELSE 'franchise.teach_out_unfunded' END;
+  IF NOT franchise.teach_out_funded(p_tenant_id) THEN
+    RETURN 'franchise.teach_out_unfunded';
+  END IF;
+  IF franchise.teach_out_recheck_overdue(p_tenant_id) THEN
+    RETURN 'franchise.teach_out_recheck_overdue';
+  END IF;
+  RETURN NULL;
 END
 $fn$;
 COMMENT ON FUNCTION franchise.teach_out_refusal(uuid) IS
@@ -579,7 +635,7 @@ COMMENT ON FUNCTION franchise.teach_out_refusal(uuid) IS
 -- check, or enrolment has risen more than 20% above its count. Ids, times
 -- and counts only.
 CREATE FUNCTION franchise.teach_out_recheck_candidates()
-  RETURNS TABLE (tenant_id uuid, check_id uuid, checked_at timestamptz, enrolled_count integer)
+  RETURNS TABLE (tenant_id uuid, check_id uuid, submitted_at timestamptz, enrolled_count integer)
   LANGUAGE plpgsql
   STABLE
   SECURITY DEFINER
@@ -587,14 +643,14 @@ CREATE FUNCTION franchise.teach_out_recheck_candidates()
 AS $fn$
 BEGIN
   RETURN QUERY
-  SELECT l.tenant_id, l.id, l.checked_at, l.enrolled_count
-    FROM (SELECT DISTINCT ON (f.tenant_id) f.tenant_id, f.id, f.checked_at, f.enrolled_count,
+  SELECT l.tenant_id, l.id, l.submitted_at, l.enrolled_count
+    FROM (SELECT DISTINCT ON (f.tenant_id) f.tenant_id, f.id, f.submitted_at, f.enrolled_count,
                  f.status
             FROM franchise.teach_out_funding_checks f
             JOIN franchise.teach_out_plans p ON p.tenant_id = f.tenant_id AND p.id = f.plan_id
            WHERE p.status IN ('approved', 'active')
              AND f.status IN ('sufficient', 'shortfall', 'evidence_rejected')
-           ORDER BY f.tenant_id, f.checked_at DESC, f.id DESC) l
+           ORDER BY f.tenant_id, f.submitted_at DESC, f.id DESC) l
    WHERE l.status = 'sufficient';
 END
 $fn$;
@@ -684,6 +740,7 @@ REVOKE ALL ON FUNCTION
   franchise.check_teach_out_plan(),
   franchise.check_funding_check(),
   franchise.teach_out_funded(uuid),
+  franchise.teach_out_recheck_overdue(uuid),
   franchise.lifecycle_blockers(uuid, text, uuid, uuid),
   franchise.teach_out_refusal(uuid),
   franchise.teach_out_recheck_candidates(),
@@ -695,6 +752,7 @@ REVOKE ALL ON FUNCTION
 GRANT EXECUTE ON FUNCTION franchise.onboarding_writer(oid, uuid) TO app_api;
 GRANT EXECUTE ON FUNCTION franchise.current_staff_checks(uuid) TO app_api, fn_franchise_onboarding;
 GRANT EXECUTE ON FUNCTION franchise.current_onboarding_tasks(uuid),
-  franchise.onboarding_task_codes(), franchise.teach_out_funded(uuid)
+  franchise.onboarding_task_codes(), franchise.teach_out_funded(uuid),
+  franchise.teach_out_recheck_overdue(uuid)
   TO app_api, fn_franchise_onboarding;
 GRANT EXECUTE ON FUNCTION franchise.current_agreement_version(uuid) TO fn_franchise_onboarding;

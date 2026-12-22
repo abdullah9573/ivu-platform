@@ -356,7 +356,11 @@ COMMENT ON COLUMN franchise.teach_out_funding_checks.check_reason_code IS 'class
 COMMENT ON COLUMN franchise.teach_out_funding_checks.row_version IS 'class=internal';
 COMMENT ON COLUMN franchise.teach_out_funding_checks.updated_at IS 'class=internal';
 CREATE INDEX teach_out_funding_checks_decided_idx
-  ON franchise.teach_out_funding_checks (tenant_id, checked_at);
+  ON franchise.teach_out_funding_checks (tenant_id, submitted_at);
+-- One submission waits for its check per plan at a time, so an older
+-- submission is never decided after a newer one (commit security review).
+CREATE UNIQUE INDEX teach_out_funding_checks_one_submitted
+  ON franchise.teach_out_funding_checks (tenant_id, plan_id) WHERE status = 'submitted';
 CREATE INDEX teach_out_funding_checks_plan_idx
   ON franchise.teach_out_funding_checks (tenant_id, plan_id);
 CREATE INDEX teach_out_funding_checks_recheck_idx

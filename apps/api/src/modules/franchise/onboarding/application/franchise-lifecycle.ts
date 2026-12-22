@@ -26,6 +26,7 @@ import {
   type OnboardingCaller,
   type OnboardingWrite,
 } from './onboarding-common.js';
+import { assertEveryStaffTrained } from './onboarding.js';
 
 // The franchise lifecycle routes (Milestone 1 task 21; SRS FMS-07, FMS-08,
 // §27 `POST /v1/franchises/{id}/activate` and FranchiseActivated,
@@ -117,6 +118,12 @@ export async function requestActivation(
   body: LifecycleStepRequest,
 ): Promise<LifecycleOutcome> {
   await assertCountryApproved(db, write);
+  await assertEveryStaffTrained(
+    db,
+    hqContext(write.caller, write.tenantId),
+    write.tenantId,
+    'franchise.activation_checklist_incomplete',
+  );
   return step(db, write, ACTION_TARGETS.activate.from, 'active', body);
 }
 
@@ -194,7 +201,15 @@ export async function approveLifecycleChange(
   action: Exclude<LifecycleAction, 'suspend'>,
 ): Promise<LifecycleOutcome> {
   await changeOfAction(db, write.caller, write.tenantId, changeId, action);
-  if (action === 'activate') await assertCountryApproved(db, write);
+  if (action === 'activate') {
+    await assertCountryApproved(db, write);
+    await assertEveryStaffTrained(
+      db,
+      hqContext(write.caller, write.tenantId),
+      write.tenantId,
+      'franchise.activation_checklist_incomplete',
+    );
+  }
   try {
     return await approveTenantStatusChange(db, { ...write, changeId });
   } catch (error) {

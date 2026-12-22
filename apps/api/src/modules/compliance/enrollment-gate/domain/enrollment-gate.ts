@@ -56,6 +56,7 @@ export const ENROLLMENT_REFUSAL_CODES = [
   // The franchise's teach-out funding, for new enrolments only (Milestone 1
   // task 21; HEF-12, Decisions 44).
   'franchise.teach_out_unfunded',
+  'franchise.teach_out_recheck_overdue',
 ] as const;
 
 /** Why the gate refused. */

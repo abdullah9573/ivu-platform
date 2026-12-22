@@ -1,4 +1,4 @@
-import { UnprocessableEntityException } from '@nestjs/common';
+import { ForbiddenException, UnprocessableEntityException } from '@nestjs/common';
 import type { RecordStaffCheckRequest, StaffCheck, StaffCheckList } from '@ivu/contracts';
 import { sql } from 'drizzle-orm';
 import {
@@ -7,7 +7,7 @@ import {
   type Database,
   type IdempotentOutcome,
 } from '../../../../platform/index.js';
-import { currentStaffMembershipIds, findActiveMembershipId } from '../../../identity/index.js';
+import { currentStaffMembershipIds, membershipBelongsTo } from '../../../identity/index.js';
 import {
   assertCheckedFile,
   auditStep,
@@ -130,11 +130,14 @@ export async function recordStaffCheck(
   }
   // Nobody records a check of their own training or background (security
   // review of task 21; four eyes).
+  // The submitted membership itself, whatever its status: a caller with
+  // several memberships is refused for each of them (commit security
+  // review); the database refuses the same (core.membership_is_callers()).
   const own = await withTransactionContext(db, context, (tx) =>
-    findActiveMembershipId(tx, tenantId, caller.personId),
+    membershipBelongsTo(tx, tenantId, body.membershipId, caller.personId),
   );
-  if (own === body.membershipId) {
-    throw new UnprocessableEntityException({ code: 'franchise.staff_check_own_membership' });
+  if (own) {
+    throw new ForbiddenException({ code: 'franchise.staff_check_own_membership' });
   }
   if (body.evidenceFileId !== undefined) {
     await assertCheckedFile(db, context, tenantId, body.evidenceFileId, 'franchise.staff_check');

@@ -75,7 +75,7 @@ describe('funding re-checks (Decisions 44)', () => {
   const candidate = {
     tenantId: '019b2a01-0000-7000-8000-00000000a001',
     checkId: '019b2a01-0000-7000-8000-00000000c001',
-    checkedAt: new Date('2027-01-10T09:00:00Z'),
+    submittedAt: new Date('2027-01-10T09:00:00Z'),
     enrolledCount: 100,
   };
 

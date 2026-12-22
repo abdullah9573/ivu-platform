@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { HQ_TENANT_ID } from '../hq-tenant.js';
 import { MIGRATOR_ROLE } from '../roles.js';
+import { asOwnerRole } from './identity-fixtures.js';
 import { connect, type TestDatabase } from './test-database.js';
 
 // Test-only: a franchise that meets every franchise precondition of the
@@ -46,6 +47,42 @@ const TASK_CODES = [
 
 /** Writes what the franchise still lacks for contracting and activation. */
 export async function lifecycleReadyFor(database: TestDatabase, tenantId: string): Promise<void> {
+  // A current staff member (a made-up person), when the franchise has none:
+  // activation needs every current staff member trained, and at least one.
+  const staff = await asOwnerRole(database, 'fn_core_memberships', async (memberships) => {
+    const found = await memberships.query<{ id: string }>(
+      `SELECT m.id::text FROM core.memberships m
+        WHERE m.tenant_id = $1 AND m.status = 'active' AND m.valid_from <= now()
+          AND (m.valid_to IS NULL OR m.valid_to > now())`,
+      [tenantId],
+    );
+    return found.rows.map((row) => row.id);
+  });
+  if (staff.length === 0) {
+    const personId = randomUUID();
+    const owner = await connect(MIGRATOR_ROLE, database);
+    try {
+      await owner.query('BEGIN');
+      await owner.query('ALTER TABLE core.persons NO FORCE ROW LEVEL SECURITY');
+      await owner.query('INSERT INTO core.persons (id) VALUES ($1)', [personId]);
+      await owner.query('ALTER TABLE core.persons FORCE ROW LEVEL SECURITY');
+      await owner.query('COMMIT');
+    } catch (error) {
+      await owner.query('ROLLBACK');
+      throw error;
+    } finally {
+      await owner.end();
+    }
+    const membershipId = randomUUID();
+    await asOwnerRole(database, 'fn_core_memberships', (memberships) =>
+      memberships.query(
+        `INSERT INTO core.memberships (tenant_id, id, person_id, kind, origin, valid_from)
+         VALUES ($1, $2, $3, 'staff', 'seed', now() - interval '1 minute')`,
+        [tenantId, membershipId, personId],
+      ),
+    );
+    staff.push(membershipId);
+  }
   const client = await connect(MIGRATOR_ROLE, database);
   try {
     await client.query('BEGIN');
@@ -125,14 +162,17 @@ export async function lifecycleReadyFor(database: TestDatabase, tenantId: string
         randomUUID(),
       ],
     );
-    await client.query(
-      `INSERT INTO franchise.staff_checks (tenant_id, membership_id, kind, outcome, checked_on,
-         evidence_file_id, recorded_by)
-       SELECT $1, $2, 'training', 'passed', '2026-01-01', $3, $4
-        WHERE NOT EXISTS (SELECT 1 FROM franchise.current_staff_checks($1) s
-                           WHERE s.kind = 'training' AND s.outcome = 'passed')`,
-      [tenantId, randomUUID(), randomUUID(), randomUUID()],
-    );
+    for (const membershipId of staff) {
+      await client.query(
+        `INSERT INTO franchise.staff_checks (tenant_id, membership_id, kind, outcome, checked_on,
+           evidence_file_id, recorded_by)
+         SELECT $1, $2, 'training', 'passed', '2026-01-01', $3, $4
+          WHERE NOT EXISTS (SELECT 1 FROM franchise.current_staff_checks($1) s
+                             WHERE s.membership_id = $2 AND s.kind = 'training'
+                               AND s.outcome = 'passed')`,
+        [tenantId, membershipId, randomUUID(), randomUUID()],
+      );
+    }
     let planId = (
       await client.query<{ id: string }>(
         `SELECT p.id::text FROM franchise.teach_out_plans p

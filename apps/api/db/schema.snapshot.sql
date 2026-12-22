@@ -3579,10 +3579,13 @@ BEGIN
     RETURN NEW;
   END IF;
   IF NOT ((NEW.from_status = 'approved' AND NEW.to_status = 'contracted')
-          OR (NEW.from_status = 'onboarding' AND NEW.to_status = 'active')) THEN
+          OR (NEW.from_status IN ('onboarding', 'suspended') AND NEW.to_status = 'active')) THEN
     RETURN NEW;
   END IF;
-  v_blockers := franchise.lifecycle_blockers(NEW.tenant_id, NEW.to_status, NEW.requested_by,
+  v_blockers := franchise.lifecycle_blockers(NEW.tenant_id,
+                                             CASE WHEN NEW.from_status = 'suspended' THEN 'reinstate'
+                                                  ELSE NEW.to_status END,
+                                             NEW.requested_by,
                                              CASE WHEN TG_OP = 'UPDATE' THEN NEW.decided_by END);
   IF pg_catalog.cardinality(v_blockers) > 0 THEN
     RAISE EXCEPTION '%: a precondition of the lifecycle step is missing', v_blockers[1]
@@ -3971,6 +3974,23 @@ ALTER FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name text, p_
 --
 
 COMMENT ON FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name text, p_source_type text, p_source_id uuid, p_legal_name text, p_country_code text, p_timezone text) IS 'The only way to create a tenant (D13): scope, type and parent checks under the tree lock.';
+
+--
+-- Name: current_staff_membership_ids(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.current_staff_membership_ids(p_tenant_id uuid) RETURNS uuid[]
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (SELECT COALESCE(array_agg(m.id), ARRAY[]::uuid[]) AS "coalesce" FROM core.memberships m WHERE ((m.tenant_id = current_staff_membership_ids.p_tenant_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now()))));
+
+ALTER FUNCTION core.current_staff_membership_ids(p_tenant_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION current_staff_membership_ids(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.current_staff_membership_ids(p_tenant_id uuid) IS 'Ids of the tenant''s current staff memberships (activation readiness, Milestone 1 task 21).';
 
 --
 -- Name: drop_published_outbox_partitions(interval, integer); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -4981,6 +5001,23 @@ ALTER FUNCTION core.maintain_outbox(p_keep interval) OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION core.maintain_outbox(p_keep interval) IS 'Owner-run outbox maintenance (D10): make partitions ahead, guard them, drop at most one published partition.';
+
+--
+-- Name: membership_is_callers(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.membership_is_callers(p_tenant_id uuid, p_membership_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((app.person_id() IS NOT NULL) AND (EXISTS (SELECT 1 FROM core.memberships m WHERE ((m.tenant_id = membership_is_callers.p_tenant_id) AND (m.id = membership_is_callers.p_membership_id) AND (m.person_id = app.person_id())))));
+
+ALTER FUNCTION core.membership_is_callers(p_tenant_id uuid, p_membership_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION membership_is_callers(p_tenant_id uuid, p_membership_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.membership_is_callers(p_tenant_id uuid, p_membership_id uuid) IS 'The membership belongs to the signed-in caller (staff checks, Milestone 1 task 21).';
 
 --
 -- Name: offboard_person(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -11568,6 +11605,12 @@ BEGIN
     RAISE EXCEPTION 'franchise.permission_denied: a staff administrator of the tenant records staff checks'
       USING ERRCODE = '42501';
   END IF;
+  -- Four eyes (commit security review): never a check of one's own
+  -- membership, whatever its status.
+  IF core.membership_is_callers(NEW.tenant_id, NEW.membership_id) THEN
+    RAISE EXCEPTION 'franchise.staff_check_own_membership: nobody records a check of their own membership'
+      USING ERRCODE = '42501';
+  END IF;
   RETURN NEW;
 END
 $$;
@@ -11888,7 +11931,7 @@ BEGIN
     RAISE EXCEPTION 'franchise.permission_denied: the tenant is not in the caller''s scope'
       USING ERRCODE = '42501';
   END IF;
-  IF p_to_status IS NULL OR p_to_status NOT IN ('contracted', 'active') THEN
+  IF p_to_status IS NULL OR p_to_status NOT IN ('contracted', 'active', 'reinstate') THEN
     RETURN v_blockers;
   END IF;
 
@@ -11898,6 +11941,18 @@ BEGIN
     v_blockers := v_blockers || 'franchise.activation_agreement_unsigned'::text;
   END IF;
   IF p_to_status = 'contracted' THEN
+    RETURN v_blockers;
+  END IF;
+  -- Reinstatement (`suspended -> active`) needs the same current agreement
+  -- and approved, funded teach-out plan as activation (owner answer on PR
+  -- #92, taken under standing authority); the onboarding itself is done.
+  IF p_to_status = 'reinstate' THEN
+    IF NOT EXISTS (SELECT 1 FROM franchise.teach_out_plans p
+                    WHERE p.tenant_id = p_tenant_id AND p.status IN ('approved', 'active')) THEN
+      v_blockers := v_blockers || 'franchise.activation_teach_out_unapproved'::text;
+    ELSIF NOT franchise.teach_out_funded(p_tenant_id) THEN
+      v_blockers := v_blockers || 'franchise.activation_teach_out_unfunded'::text;
+    END IF;
     RETURN v_blockers;
   END IF;
 
@@ -11920,10 +11975,16 @@ BEGIN
   IF v_missing > 0 THEN
     v_blockers := v_blockers || 'franchise.activation_checklist_incomplete'::text;
   END IF;
-  -- Training lapses after the item is recorded: a current passed check is
-  -- still needed at activation (domain review).
-  IF NOT EXISTS (SELECT 1 FROM franchise.current_staff_checks(p_tenant_id) s
-                  WHERE s.kind = 'training' AND s.outcome = 'passed')
+  -- Training lapses and staff join after the item is recorded: at
+  -- activation every current staff member still needs a current passed
+  -- training check, and there is at least one (OPS-05; domain and commit
+  -- security reviews). The memberships come from a core definer, ids only.
+  IF (pg_catalog.cardinality(core.current_staff_membership_ids(p_tenant_id)) = 0
+      OR EXISTS (SELECT 1
+                   FROM pg_catalog.unnest(core.current_staff_membership_ids(p_tenant_id)) AS m(id)
+                  WHERE NOT EXISTS (SELECT 1 FROM franchise.current_staff_checks(p_tenant_id) s
+                                     WHERE s.membership_id = m.id AND s.kind = 'training'
+                                       AND s.outcome = 'passed')))
      AND NOT ('franchise.activation_checklist_incomplete' = ANY (v_blockers)) THEN
     v_blockers := v_blockers || 'franchise.activation_checklist_incomplete'::text;
   END IF;
@@ -12435,7 +12496,7 @@ BEGIN
                     WHERE f.tenant_id = p_tenant_id
                       AND p.status IN ('approved', 'active')
                       AND f.status IN ('sufficient', 'shortfall', 'evidence_rejected')
-                    ORDER BY f.checked_at DESC, f.id DESC
+                    ORDER BY f.submitted_at DESC, f.id DESC
                     LIMIT 1), false);
 END
 $$;
@@ -12452,20 +12513,20 @@ COMMENT ON FUNCTION franchise.teach_out_funded(p_tenant_id uuid) IS 'The latest 
 -- Name: teach_out_recheck_candidates(); Type: FUNCTION; Schema: franchise; Owner: fn_franchise_onboarding
 --
 
-CREATE FUNCTION franchise.teach_out_recheck_candidates() RETURNS TABLE(tenant_id uuid, check_id uuid, checked_at timestamp with time zone, enrolled_count integer)
+CREATE FUNCTION franchise.teach_out_recheck_candidates() RETURNS TABLE(tenant_id uuid, check_id uuid, submitted_at timestamp with time zone, enrolled_count integer)
     LANGUAGE plpgsql STABLE SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
   RETURN QUERY
-  SELECT l.tenant_id, l.id, l.checked_at, l.enrolled_count
-    FROM (SELECT DISTINCT ON (f.tenant_id) f.tenant_id, f.id, f.checked_at, f.enrolled_count,
+  SELECT l.tenant_id, l.id, l.submitted_at, l.enrolled_count
+    FROM (SELECT DISTINCT ON (f.tenant_id) f.tenant_id, f.id, f.submitted_at, f.enrolled_count,
                  f.status
             FROM franchise.teach_out_funding_checks f
             JOIN franchise.teach_out_plans p ON p.tenant_id = f.tenant_id AND p.id = f.plan_id
            WHERE p.status IN ('approved', 'active')
              AND f.status IN ('sufficient', 'shortfall', 'evidence_rejected')
-           ORDER BY f.tenant_id, f.checked_at DESC, f.id DESC) l
+           ORDER BY f.tenant_id, f.submitted_at DESC, f.id DESC) l
    WHERE l.status = 'sufficient';
 END
 $$;
@@ -12479,6 +12540,36 @@ ALTER FUNCTION franchise.teach_out_recheck_candidates() OWNER TO fn_franchise_on
 COMMENT ON FUNCTION franchise.teach_out_recheck_candidates() IS 'Funded franchises and their last sufficient funding check, for the re-check job (Decisions 44).';
 
 --
+-- Name: teach_out_recheck_overdue(uuid); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.teach_out_recheck_overdue(p_tenant_id uuid) RETURNS boolean
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN EXISTS (
+    SELECT 1 FROM franchise.teach_out_rechecks r
+     WHERE r.tenant_id = p_tenant_id
+       AND r.opened_at <= pg_catalog.now() - interval '14 days'
+       AND NOT EXISTS (
+             SELECT 1 FROM franchise.teach_out_funding_checks f
+               JOIN franchise.teach_out_plans p ON p.tenant_id = f.tenant_id AND p.id = f.plan_id
+              WHERE f.tenant_id = r.tenant_id AND p.status IN ('approved', 'active')
+                AND f.status IN ('sufficient', 'shortfall', 'evidence_rejected')
+                AND f.submitted_at >= r.opened_at));
+END
+$$;
+
+ALTER FUNCTION franchise.teach_out_recheck_overdue(p_tenant_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION teach_out_recheck_overdue(p_tenant_id uuid); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.teach_out_recheck_overdue(p_tenant_id uuid) IS 'A funding re-check unanswered for more than 14 days (owner answer on PR #92).';
+
+--
 -- Name: teach_out_refusal(uuid); Type: FUNCTION; Schema: franchise; Owner: fn_franchise_onboarding
 --
 
@@ -12490,8 +12581,13 @@ BEGIN
   IF p_tenant_id IS NULL THEN
     RETURN 'franchise.teach_out_unfunded';
   END IF;
-  RETURN CASE WHEN franchise.teach_out_funded(p_tenant_id) THEN NULL
-              ELSE 'franchise.teach_out_unfunded' END;
+  IF NOT franchise.teach_out_funded(p_tenant_id) THEN
+    RETURN 'franchise.teach_out_unfunded';
+  END IF;
+  IF franchise.teach_out_recheck_overdue(p_tenant_id) THEN
+    RETURN 'franchise.teach_out_recheck_overdue';
+  END IF;
+  RETURN NULL;
 END
 $$;
 
@@ -24923,7 +25019,13 @@ CREATE INDEX status_history_entity_idx ON franchise.status_history USING btree (
 -- Name: teach_out_funding_checks_decided_idx; Type: INDEX; Schema: franchise; Owner: app_migrator
 --
 
-CREATE INDEX teach_out_funding_checks_decided_idx ON franchise.teach_out_funding_checks USING btree (tenant_id, checked_at);
+CREATE INDEX teach_out_funding_checks_decided_idx ON franchise.teach_out_funding_checks USING btree (tenant_id, submitted_at);
+
+--
+-- Name: teach_out_funding_checks_one_submitted; Type: INDEX; Schema: franchise; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX teach_out_funding_checks_one_submitted ON franchise.teach_out_funding_checks USING btree (tenant_id, plan_id) WHERE (status = 'submitted'::text);
 
 --
 -- Name: teach_out_funding_checks_plan_idx; Type: INDEX; Schema: franchise; Owner: app_migrator
@@ -30155,6 +30257,7 @@ GRANT USAGE ON SCHEMA core TO fn_core_identity;
 GRANT USAGE ON SCHEMA core TO app_refdata_sync;
 GRANT USAGE ON SCHEMA core TO fn_core_refdata;
 GRANT USAGE ON SCHEMA core TO fn_admissions_dedupe;
+GRANT USAGE ON SCHEMA core TO fn_franchise_onboarding;
 
 --
 -- Name: SCHEMA curriculum; Type: ACL; Schema: -; Owner: app_migrator
@@ -31134,6 +31237,13 @@ REVOKE ALL ON FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name 
 GRANT ALL ON FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name text, p_source_type text, p_source_id uuid, p_legal_name text, p_country_code text, p_timezone text) TO app_api_hq;
 
 --
+-- Name: FUNCTION current_staff_membership_ids(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.current_staff_membership_ids(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.current_staff_membership_ids(p_tenant_id uuid) TO fn_franchise_onboarding;
+
+--
 -- Name: FUNCTION drop_published_outbox_partitions(p_keep interval, p_limit integer); Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -31473,6 +31583,13 @@ REVOKE ALL ON FUNCTION core.lock_lifecycle_tenant(p_tenant_id uuid) FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION core.maintain_outbox(p_keep interval) FROM PUBLIC;
+
+--
+-- Name: FUNCTION membership_is_callers(p_tenant_id uuid, p_membership_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.membership_is_callers(p_tenant_id uuid, p_membership_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.membership_is_callers(p_tenant_id uuid, p_membership_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION offboard_person(p_person_id uuid, p_reason_code text); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -32778,6 +32895,14 @@ GRANT ALL ON FUNCTION franchise.teach_out_funded(p_tenant_id uuid) TO fn_franchi
 
 REVOKE ALL ON FUNCTION franchise.teach_out_recheck_candidates() FROM PUBLIC;
 GRANT ALL ON FUNCTION franchise.teach_out_recheck_candidates() TO app_worker;
+
+--
+-- Name: FUNCTION teach_out_recheck_overdue(p_tenant_id uuid); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.teach_out_recheck_overdue(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION franchise.teach_out_recheck_overdue(p_tenant_id uuid) TO app_api;
+GRANT ALL ON FUNCTION franchise.teach_out_recheck_overdue(p_tenant_id uuid) TO fn_franchise_onboarding;
 
 --
 -- Name: FUNCTION teach_out_refusal(p_tenant_id uuid); Type: ACL; Schema: franchise; Owner: fn_franchise_onboarding

@@ -1189,6 +1189,161 @@ describe('franchise onboarding and activation (M1-21)', () => {
     });
   });
 
+  describe('owner answers on PR #92 and the commit security review', () => {
+    async function refusalOf(tenantId: string) {
+      return withTransactionContext(api.writer, await contextOf(directorA), (tx) =>
+        teachOutRefusal(tx, tenantId),
+      );
+    }
+
+    it('blocks new enrolments once a funding re-check is more than 14 days unanswered, never recruiting', async () => {
+      const { tenantId } = await liveFranchise();
+      // The sufficient check was submitted long ago; a re-check opened since.
+      await asTableOwner(['franchise.teach_out_funding_checks'], async (client) => {
+        await client.query(
+          `UPDATE franchise.teach_out_funding_checks
+              SET submitted_at = now() - interval '30 days', checked_at = now() - interval '29 days'
+            WHERE tenant_id = $1`,
+          [tenantId],
+        );
+      });
+      const recheck = async (days: number) =>
+        asTableOwner(['franchise.teach_out_rechecks'], async (client) => {
+          await client.query(
+            `INSERT INTO franchise.teach_out_rechecks (tenant_id, trigger, trigger_ref,
+               enrolled_count, opened_at)
+             VALUES ($1, 'term_start', $2, 100, now() - make_interval(days => $3))`,
+            [tenantId, randomUUID(), days],
+          );
+        });
+      await recheck(13);
+      expect(await refusalOf(tenantId)).toBeNull();
+      await recheck(15);
+      expect(await refusalOf(tenantId)).toBe('franchise.teach_out_recheck_overdue');
+      const recruit = await withTransactionContext(api.writer, await contextOf(directorA), (tx) =>
+        tenantLifecycleDecision(tx, tenantId, 'recruit'),
+      );
+      expect(recruit.allowed).toBe(true);
+      // A new decided check answers it: enrolment opens again.
+      const plans = (await readOnboarding(api.writer, await callerOf(directorA), tenantId))
+        .teachOutPlans;
+      await funded(tenantId, plans.find((item) => item.status === 'approved')!.id);
+      expect(await refusalOf(tenantId)).toBeNull();
+    });
+
+    it('reinstates only with a current agreement and an approved, funded plan', async () => {
+      const { tenantId } = await liveFranchise();
+      const body = { reasonCode: 'quality_concern' };
+      await suspendFranchise(
+        api.writer,
+        await write(directorA, tenantId, 'POST /v1/franchises/:tenantId/suspend', body),
+        body,
+      );
+      // A new plan version without its own funding check.
+      const planId = await plan(tenantId);
+      const reinstate = async () =>
+        requestReinstatement(
+          api.writer,
+          await write(directorA, tenantId, 'POST /v1/franchises/:tenantId/reinstate', body),
+          body,
+        );
+      await expect(reinstate()).rejects.toMatchObject({
+        response: { code: 'franchise.activation_teach_out_unfunded' },
+      });
+      await funded(tenantId, planId);
+      const requested = await reinstate();
+      const approved = await approveLifecycleChange(
+        api.writer,
+        await write(
+          directorC,
+          tenantId,
+          'POST /v1/franchises/:tenantId/reinstate/:changeId/approve',
+        ),
+        requested.change.id,
+        'reinstate',
+      );
+      expect(approved.change.state).toBe('applied');
+      expect(await statusOf(tenantId)).toBe('active');
+    });
+
+    it('refuses activation while one of two staff members has no current training, then allows it', async () => {
+      const tenantId = await onboardingFranchise();
+      await checklist(tenantId);
+      const planId = await plan(tenantId);
+      await funded(tenantId, planId);
+      const untrained = await createFakeStaffPerson(
+        api,
+        await contextOf(operator),
+        keyStore,
+        tenantId,
+      );
+      await expect(activate(tenantId)).rejects.toMatchObject({
+        response: { code: 'franchise.activation_checklist_incomplete' },
+      });
+      const body = {
+        membershipId: untrained.membershipId,
+        kind: 'training' as const,
+        outcome: 'passed' as const,
+        checkedOn: '2026-12-01',
+        evidenceFileId: await checkedFile(tenantId, 'franchise.staff_check', operator),
+      };
+      await recordStaffCheck(
+        api.writer,
+        await write(operator, tenantId, 'POST /v1/tenants/:tenantId/staff-checks', body),
+        body,
+      );
+      const requested = await activate(tenantId);
+      await approveActivation(tenantId, requested.change.id, directorC);
+      expect(await statusOf(tenantId)).toBe('active');
+    });
+
+    it("refuses a staff check of any of the caller's own memberships, in the API and the database", async () => {
+      const tenantId = await onboardingFranchise();
+      // The HQ staff administrator also holds a membership in the franchise.
+      const own = randomUUID();
+      await asOwnerRole(DB, 'fn_core_memberships', (client) =>
+        client.query(
+          `INSERT INTO core.memberships (tenant_id, id, person_id, kind, origin, valid_from)
+           VALUES ($1, $2, $3, 'contractor', 'seed', now())`,
+          [tenantId, own, operator.personId],
+        ),
+      );
+      const body = {
+        membershipId: own,
+        kind: 'background_check' as const,
+        outcome: 'passed' as const,
+        checkedOn: '2026-12-01',
+      };
+      await expect(
+        recordStaffCheck(
+          api.writer,
+          await write(operator, tenantId, 'POST /v1/tenants/:tenantId/staff-checks', body),
+          body,
+        ),
+      ).rejects.toMatchObject({ response: { code: 'franchise.staff_check_own_membership' } });
+      const failure = await failureOf(
+        withTransactionContext(api.writer, await contextOf(operator), (tx) =>
+          tx.execute(
+            sql`INSERT INTO franchise.staff_checks (tenant_id, membership_id, kind, outcome,
+                                                    checked_on, recorded_by)
+                VALUES (${tenantId}::uuid, ${own}::uuid, 'background_check', 'passed',
+                        '2026-12-01', ${operator.personId}::uuid)`,
+          ),
+        ),
+      );
+      expect(failure.message).toContain('franchise.staff_check_own_membership');
+    });
+
+    it('keeps one funding submission per plan waiting for its check', async () => {
+      const tenantId = await onboardingFranchise();
+      const planId = await plan(tenantId);
+      await submitFunding(tenantId, planId, '5000000');
+      await expect(submitFunding(tenantId, planId, '6000000')).rejects.toMatchObject({
+        response: { code: 'franchise.funding_check_pending' },
+      });
+    });
+  });
+
   describe('tenant walls (TEN-01)', () => {
     it('keeps the tenant wall on every onboarding table', async () => {
       const own = await approvedFranchise();

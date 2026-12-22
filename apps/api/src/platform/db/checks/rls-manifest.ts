@@ -2466,6 +2466,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'franchise.current_onboarding_tasks(uuid)': ['app_api', FRANCHISE_ONBOARDING_OWNER],
   'franchise.current_staff_checks(uuid)': ['app_api', FRANCHISE_ONBOARDING_OWNER],
   'franchise.teach_out_funded(uuid)': ['app_api', FRANCHISE_ONBOARDING_OWNER],
+  'franchise.teach_out_recheck_overdue(uuid)': ['app_api', FRANCHISE_ONBOARDING_OWNER],
   'franchise.check_onboarding_task()': [],
   'franchise.check_staff_check()': [],
   'franchise.check_tenant_domain()': [],
@@ -2478,6 +2479,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // The caller's own onboarding or staff-administration code on one tenant
   // (a definer of fn_core_identity) and the country launch check.
   'core.caller_holds_franchise_permission(uuid, text)': ['app_api'],
+  'core.membership_is_callers(uuid, uuid)': ['app_api'],
+  'core.current_staff_membership_ids(uuid)': [FRANCHISE_ONBOARDING_OWNER],
   'compliance.country_launch_refusal(text)': ['app_api', 'app_api_hq', 'app_worker'],
   'franchise.teach_out_refusal(uuid)': ['app_api', 'app_api_hq', 'app_worker'],
   'franchise.teach_out_recheck_candidates()': ['app_worker'],

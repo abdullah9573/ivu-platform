@@ -101,7 +101,8 @@ export function enrolmentRoseBeyondLimit(enrolledAtCheck: number, enrolledNow: n
 export interface RecheckCandidate {
   readonly tenantId: string;
   readonly checkId: string;
-  readonly checkedAt: Date;
+  /** When the evidence of that check was submitted: term starts are compared with it. */
+  readonly submittedAt: Date;
   readonly enrolledCount: number;
 }
 
@@ -121,7 +122,7 @@ export interface RecheckToOpen {
 
 /**
  * The re-checks due for one funded franchise (Decisions 44): one for every
- * term that started after the day of its last sufficient check and by
+ * term that started after the day its last sufficient check was submitted and by
  * today, and one when enrolment rose more than 20% above that check's
  * count (`enrolledNow` is null while no enrolment count exists). The
  * database opens each at most once (one per trigger and reference).
@@ -132,9 +133,9 @@ export function rechecksDue(
   today: string,
   enrolledNow: number | null,
 ): RecheckToOpen[] {
-  const checkedOn = candidate.checkedAt.toISOString().slice(0, 10);
+  const submittedOn = candidate.submittedAt.toISOString().slice(0, 10);
   const due: RecheckToOpen[] = terms
-    .filter((term) => term.startsOn > checkedOn && term.startsOn <= today)
+    .filter((term) => term.startsOn > submittedOn && term.startsOn <= today)
     .map((term) => ({
       tenantId: candidate.tenantId,
       trigger: 'term_start' as const,

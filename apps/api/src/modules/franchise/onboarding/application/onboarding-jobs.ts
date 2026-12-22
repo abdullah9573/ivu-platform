@@ -55,10 +55,10 @@ export async function openDueTeachOutRechecks(
   const candidates = await pool.query<{
     tenant_id: string;
     check_id: string;
-    checked_at: Date;
+    submitted_at: Date;
     enrolled_count: number;
   }>(
-    `SELECT c.tenant_id::text, c.check_id::text, c.checked_at, c.enrolled_count
+    `SELECT c.tenant_id::text, c.check_id::text, c.submitted_at, c.enrolled_count
        FROM franchise.teach_out_recheck_candidates() c`,
   );
   let opened = 0;
@@ -66,7 +66,7 @@ export async function openDueTeachOutRechecks(
     const candidate: RecheckCandidate = {
       tenantId: row.tenant_id,
       checkId: row.check_id,
-      checkedAt: new Date(row.checked_at),
+      submittedAt: new Date(row.submitted_at),
       enrolledCount: row.enrolled_count,
     };
     const enrolledNow =

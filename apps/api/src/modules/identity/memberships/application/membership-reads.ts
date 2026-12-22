@@ -48,3 +48,24 @@ export async function currentStaffMembershipIds(
   );
   return result.rows.map((row) => row.id);
 }
+
+/**
+ * Whether the membership of the tenant belongs to the person, whatever its
+ * status (Milestone 1 task 21: nobody records a staff check of their own
+ * membership). Reads core.memberships under RLS in the transaction's
+ * context; it reads only `core`: call it in a transaction that touches no
+ * other module (D9).
+ */
+export async function membershipBelongsTo(
+  tx: ContextTransaction,
+  tenantId: string,
+  membershipId: string,
+  personId: string,
+): Promise<boolean> {
+  const result = await tx.execute<{ found: boolean }>(
+    sql`SELECT EXISTS (SELECT 1 FROM core.memberships m
+                        WHERE m.tenant_id = ${tenantId}::uuid AND m.id = ${membershipId}::uuid
+                          AND m.person_id = ${personId}::uuid) AS found`,
+  );
+  return result.rows[0]?.found === true;
+}

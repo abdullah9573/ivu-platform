@@ -292,9 +292,13 @@ async function readOpenRechecks(
   }>(
     sql`SELECT r.id::text, r.trigger, r.enrolled_count,
                (extract(epoch FROM r.opened_at) * 1000)::float8 AS opened_at_ms,
+               -- Answered by any decided check of the current plan since it
+               -- opened (the same rule as franchise.teach_out_recheck_overdue()).
                (SELECT f.id::text FROM franchise.teach_out_funding_checks f
-                 WHERE f.tenant_id = r.tenant_id AND f.recheck_id = r.id
-                   AND f.status <> 'submitted'
+                  JOIN franchise.teach_out_plans p
+                    ON p.tenant_id = f.tenant_id AND p.id = f.plan_id
+                 WHERE f.tenant_id = r.tenant_id AND p.status IN ('approved', 'active')
+                   AND f.status <> 'submitted' AND f.submitted_at >= r.opened_at
                  ORDER BY f.checked_at DESC LIMIT 1) AS answered_by
           FROM franchise.teach_out_rechecks r
          WHERE r.tenant_id = ${tenantId}::uuid
@@ -366,30 +370,49 @@ async function respond(
  * invitations); staff training needs a current passed training check of
  * every current staff member (OPS-05).
  */
+/**
+ * Refuses unless the franchise has a current staff member and every current
+ * staff member has a current passed training check (OPS-05): for the
+ * `staff_training` item and again at activation (commit security review;
+ * the database repeats it in franchise.lifecycle_blockers()).
+ */
+export async function assertEveryStaffTrained(
+  db: Database,
+  context: TransactionContext,
+  tenantId: string,
+  code = 'franchise.onboarding_training_missing',
+): Promise<void> {
+  const memberships = await withTransactionContext(db, context, (tx) =>
+    currentStaffMembershipIds(tx, tenantId),
+  );
+  const trained = await withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{ membership_id: string }>(
+      sql`SELECT s.membership_id::text FROM franchise.current_staff_checks(${tenantId}::uuid) s
+           WHERE s.kind = 'training' AND s.outcome = 'passed'`,
+    );
+    return new Set(result.rows.map((row) => row.membership_id));
+  });
+  if (memberships.length === 0 || !memberships.every((id) => trained.has(id))) {
+    throw new ConflictException({ code });
+  }
+}
+
 async function assertTaskPreconditions(
   db: Database,
   context: TransactionContext,
   tenantId: string,
   code: OnboardingTaskCode,
 ): Promise<void> {
-  if (code !== 'staff_identities' && code !== 'staff_training') return;
+  if (code === 'staff_training') {
+    await assertEveryStaffTrained(db, context, tenantId);
+    return;
+  }
+  if (code !== 'staff_identities') return;
   const memberships = await withTransactionContext(db, context, (tx) =>
     currentStaffMembershipIds(tx, tenantId),
   );
   if (memberships.length === 0) {
     throw new ConflictException({ code: 'franchise.onboarding_staff_missing' });
-  }
-  if (code === 'staff_training') {
-    const trained = await withTransactionContext(db, context, async (tx) => {
-      const result = await tx.execute<{ membership_id: string }>(
-        sql`SELECT s.membership_id::text FROM franchise.current_staff_checks(${tenantId}::uuid) s
-             WHERE s.kind = 'training' AND s.outcome = 'passed'`,
-      );
-      return new Set(result.rows.map((row) => row.membership_id));
-    });
-    if (!memberships.every((id) => trained.has(id))) {
-      throw new ConflictException({ code: 'franchise.onboarding_training_missing' });
-    }
   }
 }
 
@@ -767,15 +790,16 @@ export async function submitFundingCheck(
     body.evidenceFileId,
     'franchise.teach_out_funding',
   );
-  const outcome = await mapped(() =>
-    executeIdempotent(
-      db,
-      context,
-      { ...write.idempotency, tenantId, principalId: caller.personId },
-      async (tx) => {
-        await lockPlan(tx, tenantId, planId);
-        const result = await tx.execute<{ id: string }>(
-          sql`INSERT INTO franchise.teach_out_funding_checks (tenant_id, plan_id, reason, recheck_id,
+  const outcome = await mapped(
+    () =>
+      executeIdempotent(
+        db,
+        context,
+        { ...write.idempotency, tenantId, principalId: caller.personId },
+        async (tx) => {
+          await lockPlan(tx, tenantId, planId);
+          const result = await tx.execute<{ id: string }>(
+            sql`INSERT INTO franchise.teach_out_funding_checks (tenant_id, plan_id, reason, recheck_id,
                 instrument, currency, amount_minor, term_cost_minor, delivery_cost_6m_minor,
                 evidence_file_id, enrolled_count, submitted_by)
               VALUES (${tenantId}::uuid, ${planId}::uuid, ${body.reason},
@@ -784,21 +808,23 @@ export async function submitFundingCheck(
                       ${body.deliveryCostSixMonthsMinor}::bigint, ${body.evidenceFileId}::uuid,
                       ${body.enrolledCount}, ${caller.personId}::uuid)
               RETURNING id::text`,
-        );
-        const id = result.rows[0]!.id;
-        await auditStep(tx, {
-          tenantId,
-          personId: caller.personId,
-          action: 'franchise.teach_out_funding.submitted',
-          targetType: 'franchise.teach_out_funding_check',
-          targetId: id,
-          route: write.idempotency.route,
-          reasonCode: body.reason,
-        });
-        return written('franchise.teach_out_funding_check', id, 201);
-      },
-      { keySchema: 'franchise' },
-    ),
+          );
+          const id = result.rows[0]!.id;
+          await auditStep(tx, {
+            tenantId,
+            personId: caller.personId,
+            action: 'franchise.teach_out_funding.submitted',
+            targetType: 'franchise.teach_out_funding_check',
+            targetId: id,
+            route: write.idempotency.route,
+            reasonCode: body.reason,
+          });
+          return written('franchise.teach_out_funding_check', id, 201);
+        },
+        { keySchema: 'franchise' },
+      ),
+    // One submission per plan waits for its check (commit security review).
+    'franchise.funding_check_pending',
   );
   return respond(db, write, outcome);
 }

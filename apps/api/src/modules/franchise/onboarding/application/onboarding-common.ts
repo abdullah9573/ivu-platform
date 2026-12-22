@@ -89,6 +89,8 @@ const REFUSALS: Readonly<Record<string, 403 | 409 | 422>> = {
   'franchise.funding_outcome_invalid': 422,
   'franchise.version_conflict': 409,
   'franchise.domain_taken': 409,
+  'franchise.staff_check_own_membership': 403,
+  'franchise.funding_check_pending': 409,
 };
 
 /** SQLSTATEs: check violation (the table checks), unique violation, foreign key violation. */
