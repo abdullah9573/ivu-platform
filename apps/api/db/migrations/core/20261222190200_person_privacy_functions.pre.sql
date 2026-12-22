@@ -25,6 +25,111 @@
 -- migration-safety: allow AUDIT_SCHEMA -- reason: one insert policy on audit.events for fn_core_identity limited to the HQ stream and the two privacy actions (codes and IDs only, D12); no other statement touches the audit schema
 -- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: two definers owned by the NOLOGIN fn_core_identity (D3), executable only by app_api as FUNCTION_GRANTS lists; the grants give that owner the columns and policies of the erasure step and of the export read, as the RLS manifest lists
 
+-- The erasure record and the invitations it could not match (commit
+-- review of PR #91): when the person's address cannot be matched safely
+-- (unverified, or held by another living person too), the IDs of the
+-- unaccepted invitations with the same blind index and key version are
+-- recorded before the hash is cleared, so the privacy officer can review
+-- each one later (core.resolve_privacy_erasure_candidate()). IDs and codes
+-- only, no personal data; written only by fn_core_identity definers;
+-- append-only (a candidate changes once, from open to its resolution).
+CREATE TABLE core.privacy_erasures (
+  tenant_id uuid NOT NULL CONSTRAINT privacy_erasures_hq CHECK (tenant_id = app.hq_tenant_id()),
+  -- The privacy request (privacy.dsr_requests, loose, D9) and its subject.
+  request_id uuid NOT NULL,
+  person_id uuid NOT NULL,
+  -- Whether the erasure matched the invitations to the address itself.
+  address_matched boolean NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  PRIMARY KEY (tenant_id, request_id)
+);
+COMMENT ON TABLE core.privacy_erasures IS
+  'One row per erasure identity step: whether the address invitations were matched (task 46).';
+COMMENT ON COLUMN core.privacy_erasures.tenant_id IS 'class=internal';
+COMMENT ON COLUMN core.privacy_erasures.request_id IS 'class=internal';
+COMMENT ON COLUMN core.privacy_erasures.person_id IS 'class=internal';
+COMMENT ON COLUMN core.privacy_erasures.address_matched IS 'class=internal';
+COMMENT ON COLUMN core.privacy_erasures.created_at IS 'class=internal';
+
+CREATE TABLE core.privacy_erasure_candidates (
+  -- The invitation's tenant.
+  tenant_id uuid NOT NULL,
+  invitation_id uuid NOT NULL,
+  request_id uuid NOT NULL,
+  person_id uuid NOT NULL,
+  status text NOT NULL DEFAULT 'open'
+    CONSTRAINT privacy_erasure_candidates_status_known
+    CHECK (status IN ('open', 'scrubbed', 'not_subject')),
+  resolved_by uuid,
+  resolved_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  PRIMARY KEY (tenant_id, invitation_id, request_id),
+  FOREIGN KEY (tenant_id, invitation_id) REFERENCES core.invitations (tenant_id, id),
+  CONSTRAINT privacy_erasure_candidates_resolved CHECK (
+    (status = 'open') = (resolved_by IS NULL) AND (resolved_by IS NULL) = (resolved_at IS NULL))
+);
+COMMENT ON TABLE core.privacy_erasure_candidates IS
+  'Invitations an erasure could not match safely, for the privacy officer to review (task 46).';
+COMMENT ON COLUMN core.privacy_erasure_candidates.tenant_id IS 'class=internal';
+COMMENT ON COLUMN core.privacy_erasure_candidates.invitation_id IS 'class=internal';
+COMMENT ON COLUMN core.privacy_erasure_candidates.request_id IS 'class=internal';
+COMMENT ON COLUMN core.privacy_erasure_candidates.person_id IS 'class=internal';
+COMMENT ON COLUMN core.privacy_erasure_candidates.status IS 'class=internal';
+COMMENT ON COLUMN core.privacy_erasure_candidates.resolved_by IS 'class=internal';
+COMMENT ON COLUMN core.privacy_erasure_candidates.resolved_at IS 'class=internal';
+COMMENT ON COLUMN core.privacy_erasure_candidates.created_at IS 'class=internal';
+CREATE INDEX privacy_erasure_candidates_request_idx
+  ON core.privacy_erasure_candidates (tenant_id, request_id);
+
+-- Append-only: an erasure record never changes; a candidate changes once,
+-- from open to its resolution, with who and when.
+CREATE FUNCTION core.guard_privacy_erasure_candidate() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  IF TG_OP <> 'UPDATE' OR OLD.status <> 'open' OR NEW.status = 'open'
+     OR (NEW.tenant_id, NEW.invitation_id, NEW.request_id, NEW.person_id, NEW.created_at)
+        IS DISTINCT FROM (OLD.tenant_id, OLD.invitation_id, OLD.request_id, OLD.person_id,
+                          OLD.created_at) THEN
+    RAISE EXCEPTION 'core.candidate_change_invalid: a candidate is resolved once and never removed'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+COMMENT ON FUNCTION core.guard_privacy_erasure_candidate() IS
+  'Erasure candidates change once, from open to their resolution (task 46).';
+REVOKE ALL ON FUNCTION core.guard_privacy_erasure_candidate() FROM PUBLIC;
+CREATE TRIGGER append_only_row BEFORE UPDATE OR DELETE ON core.privacy_erasures
+  FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON core.privacy_erasures
+  FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+CREATE TRIGGER guard_change BEFORE UPDATE OR DELETE ON core.privacy_erasure_candidates
+  FOR EACH ROW EXECUTE FUNCTION core.guard_privacy_erasure_candidate();
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON core.privacy_erasure_candidates
+  FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+ALTER TABLE core.privacy_erasures ENABLE ROW LEVEL SECURITY;
+ALTER TABLE core.privacy_erasures FORCE ROW LEVEL SECURITY;
+ALTER TABLE core.privacy_erasure_candidates ENABLE ROW LEVEL SECURITY;
+ALTER TABLE core.privacy_erasure_candidates FORCE ROW LEVEL SECURITY;
+-- No app role reads or writes them: only the fn_core_identity definers.
+CREATE POLICY erasures_fn_identity_select ON core.privacy_erasures FOR SELECT
+  TO fn_core_identity USING (true);
+CREATE POLICY erasures_fn_identity_insert ON core.privacy_erasures FOR INSERT
+  TO fn_core_identity WITH CHECK (true);
+CREATE POLICY candidates_fn_identity_select ON core.privacy_erasure_candidates FOR SELECT
+  TO fn_core_identity USING (true);
+CREATE POLICY candidates_fn_identity_insert ON core.privacy_erasure_candidates FOR INSERT
+  TO fn_core_identity WITH CHECK (status = 'open');
+CREATE POLICY candidates_fn_identity_resolve ON core.privacy_erasure_candidates FOR UPDATE
+  TO fn_core_identity USING (status = 'open') WITH CHECK (status <> 'open');
+GRANT SELECT, INSERT ON core.privacy_erasures TO fn_core_identity;
+GRANT SELECT, INSERT ON core.privacy_erasure_candidates TO fn_core_identity;
+GRANT UPDATE (status, resolved_by, resolved_at) ON core.privacy_erasure_candidates
+  TO fn_core_identity;
+
 CREATE FUNCTION core.person_record_for_privacy(p_person_id uuid, p_request_id uuid)
   RETURNS TABLE (
     status text,
@@ -145,6 +250,20 @@ BEGIN
       RAISE EXCEPTION 'core.person_has_memberships: offboard the person before erasure'
         USING ERRCODE = 'check_violation';
     END IF;
+    -- Recorded before any hash is cleared, in this transaction, so a resume
+    -- reads the same answer and the officer can review what was not
+    -- matched (commit review of PR #91).
+    INSERT INTO core.privacy_erasures (tenant_id, request_id, person_id, address_matched)
+    VALUES (app.hq_tenant_id(), p_request_id, p_person_id, v_match_address)
+    ON CONFLICT DO NOTHING;
+    IF NOT v_match_address AND v_email_hmac IS NOT NULL THEN
+      INSERT INTO core.privacy_erasure_candidates (tenant_id, invitation_id, request_id, person_id)
+      SELECT i.tenant_id, i.id, p_request_id, p_person_id
+        FROM core.invitations i
+       WHERE i.accepted_person_id IS NULL AND i.email_hmac = v_email_hmac
+         AND i.email_hmac_key_version = v_email_key_version
+      ON CONFLICT DO NOTHING;
+    END IF;
     UPDATE core.persons
        SET status = 'erased', erased_at = pg_catalog.now(), identity_hmac = NULL,
            identity_hmac_key_version = NULL, row_version = row_version + 1,
@@ -221,14 +340,137 @@ BEGIN
   END IF;
   -- address_matched: true when this call matched the invitations to the
   -- person's address itself, so the plan's `invitations` step is done;
-  -- false or NULL (already erased before) leaves that step to the officer.
+  -- false leaves that step to the officer (with the recorded candidates).
+  -- Read from the erasure record, so a resume gets the same answer.
   erased_dek_id := v_dek;
-  address_matched := CASE WHEN v_status <> 'erased' THEN v_match_address END;
+  SELECT e.address_matched INTO address_matched FROM core.privacy_erasures e
+   WHERE e.tenant_id = app.hq_tenant_id() AND e.request_id = p_request_id
+     AND e.person_id = p_person_id;
   RETURN NEXT;
 END
 $fn$;
 COMMENT ON FUNCTION core.erase_person_identity(uuid, uuid) IS
   'Erases a person''s identity record for an approved erasure request (status erased, keyed hashes cleared); returns the key id to destroy and whether the address invitations were matched (task 46).';
+
+-- The invitations an erasure recorded for review (IDs and status only),
+-- for privacy officers.
+CREATE FUNCTION core.privacy_erasure_candidate_list(p_request_id uuid)
+  RETURNS TABLE (
+    tenant_id uuid,
+    invitation_id uuid,
+    status text,
+    resolved_by uuid,
+    resolved_at timestamptz,
+    created_at timestamptz
+  )
+  LANGUAGE plpgsql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF v_me IS NULL OR NOT core.holds_hq_permission(v_me, 'privacy.dsr.manage') THEN
+    RAISE EXCEPTION 'core.permission_denied: only a privacy officer reviews erasure invitations'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN QUERY
+    SELECT c.tenant_id, c.invitation_id, c.status, c.resolved_by, c.resolved_at, c.created_at
+      FROM core.privacy_erasure_candidates c
+     WHERE c.request_id = p_request_id
+     ORDER BY c.created_at, c.tenant_id, c.invitation_id;
+END
+$fn$;
+COMMENT ON FUNCTION core.privacy_erasure_candidate_list(uuid) IS
+  'The invitations an erasure recorded for review, IDs and status only; privacy officers (task 46).';
+
+-- A privacy officer resolves one recorded invitation: `scrubbed` (it was
+-- the subject's: its hash is replaced and, when pending, it is revoked
+-- with an audit event in its tenant) or `not_subject` (left as it is).
+-- Only for the approved erasure of that person with no legal hold, never
+-- by the subject, once per candidate; audited on HQ.
+CREATE FUNCTION core.resolve_privacy_erasure_candidate(p_request_id uuid, p_tenant_id uuid,
+                                                       p_invitation_id uuid, p_resolution text)
+  RETURNS void
+  LANGUAGE plpgsql
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_me uuid := app.person_id();
+  v_person uuid;
+  v_status text;
+  v_invitation_status text;
+  v_accepted uuid;
+BEGIN
+  IF v_me IS NULL OR NOT core.holds_hq_permission(v_me, 'privacy.dsr.manage') THEN
+    RAISE EXCEPTION 'core.permission_denied: only a privacy officer resolves erasure invitations'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF p_resolution IS NULL OR p_resolution NOT IN ('scrubbed', 'not_subject') THEN
+    RAISE EXCEPTION 'core.candidate_resolution_invalid: scrubbed or not_subject'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  SELECT c.person_id, c.status INTO v_person, v_status
+    FROM core.privacy_erasure_candidates c
+   WHERE c.request_id = p_request_id AND c.tenant_id = p_tenant_id
+     AND c.invitation_id = p_invitation_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'core.candidate_not_found: no such recorded invitation'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  -- Lock it while open (the update policy sees open rows only): a
+  -- concurrent resolution that won leaves nothing to lock.
+  IF v_status = 'open' THEN
+    PERFORM 1 FROM core.privacy_erasure_candidates c
+      WHERE c.request_id = p_request_id AND c.tenant_id = p_tenant_id
+        AND c.invitation_id = p_invitation_id
+        FOR UPDATE;
+    IF NOT FOUND THEN
+      v_status := 'resolved';
+    END IF;
+  END IF;
+  IF v_status <> 'open' THEN
+    RAISE EXCEPTION 'core.candidate_resolved: the invitation was already resolved'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_me = v_person OR NOT privacy.request_allows('erase', v_person, p_request_id) THEN
+    RAISE EXCEPTION 'core.privacy_request_not_allowing: no approved erasure for this person'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF p_resolution = 'scrubbed' THEN
+    SELECT i.status, i.accepted_person_id INTO v_invitation_status, v_accepted
+      FROM core.invitations i
+     WHERE i.tenant_id = p_tenant_id AND i.id = p_invitation_id
+       FOR UPDATE;
+    -- Accepted since it was recorded: someone's account now; not scrubbed.
+    IF v_accepted IS NOT NULL THEN
+      RAISE EXCEPTION 'core.candidate_accepted: the invitation was accepted; mark it not_subject'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    UPDATE core.invitations i
+       SET email_hmac = pg_catalog.sha256(pg_catalog.convert_to(
+             pg_catalog.gen_random_uuid()::text || pg_catalog.clock_timestamp()::text, 'UTF8')),
+           status = CASE WHEN i.status = 'pending' THEN 'revoked' ELSE i.status END,
+           row_version = i.row_version + 1, updated_at = pg_catalog.now()
+     WHERE i.tenant_id = p_tenant_id AND i.id = p_invitation_id;
+    IF v_invitation_status = 'pending' THEN
+      PERFORM core.write_identity_audit(p_tenant_id, 'admin', 'core.invitation.revoked',
+                                        'core.invitation', p_invitation_id, NULL, 'subject_erased');
+    END IF;
+  END IF;
+  UPDATE core.privacy_erasure_candidates c
+     SET status = p_resolution, resolved_by = v_me, resolved_at = pg_catalog.now()
+   WHERE c.request_id = p_request_id AND c.tenant_id = p_tenant_id
+     AND c.invitation_id = p_invitation_id;
+  PERFORM core.write_identity_audit(app.hq_tenant_id(), 'admin',
+                                    'core.privacy_candidate.resolved', 'privacy.dsr_request',
+                                    p_request_id, NULL, p_resolution);
+END
+$fn$;
+COMMENT ON FUNCTION core.resolve_privacy_erasure_candidate(uuid, uuid, uuid, text) IS
+  'A privacy officer resolves one invitation an erasure recorded: scrubbed or not_subject; audited (task 46).';
 
 -- An erased person never signs in again (security review of PR #91).
 -- core.find_account() is an existing definer of fn_core_identity and is
@@ -295,7 +537,8 @@ CREATE TRIGGER erased_membership_guard BEFORE INSERT OR UPDATE ON core.membershi
 CREATE POLICY events_insert_privacy ON audit.events FOR INSERT TO fn_core_identity
   WITH CHECK ((tenant_id = app.hq_tenant_id()
                AND ((category = 'data_access' AND action = 'core.person.read_for_privacy')
-                    OR (category = 'admin' AND action = 'core.person.erased')))
+                    OR (category = 'admin' AND action = 'core.person.erased')
+                    OR (category = 'admin' AND action = 'core.privacy_candidate.resolved')))
               -- An invitation revoked by an erasure, in its own tenant.
               OR (category = 'admin' AND action = 'core.invitation.revoked'
                   AND reason_code = 'subject_erased' AND target_type = 'core.invitation'
@@ -340,6 +583,10 @@ CREATE POLICY person_pii_fn_identity_erase ON core.person_pii FOR UPDATE TO fn_c
 REVOKE ALL ON FUNCTION core.person_record_for_privacy(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION core.erase_person_identity(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION core.privacy_address_matchable(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION core.privacy_erasure_candidate_list(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION core.resolve_privacy_erasure_candidate(uuid, uuid, uuid, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION core.privacy_erasure_candidate_list(uuid) TO app_api;
+GRANT EXECUTE ON FUNCTION core.resolve_privacy_erasure_candidate(uuid, uuid, uuid, text) TO app_api;
 
 GRANT EXECUTE ON FUNCTION core.person_record_for_privacy(uuid, uuid) TO app_api;
 GRANT EXECUTE ON FUNCTION core.erase_person_identity(uuid, uuid) TO app_api;
@@ -348,6 +595,8 @@ GRANT CREATE ON SCHEMA core TO fn_core_identity;
 ALTER FUNCTION core.person_record_for_privacy(uuid, uuid) OWNER TO fn_core_identity;
 ALTER FUNCTION core.erase_person_identity(uuid, uuid) OWNER TO fn_core_identity;
 ALTER FUNCTION core.privacy_address_matchable(uuid) OWNER TO fn_core_identity;
+ALTER FUNCTION core.privacy_erasure_candidate_list(uuid) OWNER TO fn_core_identity;
+ALTER FUNCTION core.resolve_privacy_erasure_candidate(uuid, uuid, uuid, text) OWNER TO fn_core_identity;
 ALTER FUNCTION core.erased_account_guard() OWNER TO fn_core_identity;
 ALTER FUNCTION core.erased_membership_guard() OWNER TO fn_core_identity;
 REVOKE CREATE ON SCHEMA core FROM fn_core_identity;

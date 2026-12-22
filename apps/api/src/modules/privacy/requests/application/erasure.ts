@@ -23,6 +23,7 @@ import {
   type RetentionRuleFacts,
 } from '../domain/request-rules.js';
 import { requestRow } from '../infrastructure/request-store.js';
+import { openInvitationCandidates } from './invitation-candidates.js';
 import { readAfter, type PrivacyWrite, type RequestOutcome } from './requests.js';
 
 // Erasure (Milestone 1 task 46; SRS SEC-08 "deletion request with lawful
@@ -399,17 +400,17 @@ export async function executeErasure(
       return result.rows[0];
     });
     const dekId = erased?.dek_id ?? null;
-    if (state.pending.has('core_identity')) {
-      await withTransactionContext(db, context, async (tx) => {
+    await withTransactionContext(db, context, async (tx) => {
+      if (state.pending.has('core_identity')) {
         await markTaskDone(tx, caller, requestId, state.subject, 'core_identity', ROUTE_EXECUTE);
-        // Core matched the invitations to the address itself in the same
-        // call: that step is done too. Otherwise (unverified or shared
-        // address, or reported by an earlier call) the officer does it.
-        if (erased?.address_matched === true && state.pending.has('invitations')) {
-          await markTaskDone(tx, caller, requestId, state.subject, 'invitations', ROUTE_EXECUTE);
-        }
-      });
-    }
+      }
+      // Core matched the invitations to the address itself (its erasure
+      // record keeps the answer, so a resume reads the same): that step is
+      // done too. Otherwise the officer reviews the recorded invitations.
+      if (erased?.address_matched === true && state.pending.has('invitations')) {
+        await markTaskDone(tx, caller, requestId, state.subject, 'invitations', ROUTE_EXECUTE);
+      }
+    });
     if (state.pending.has('key_store')) {
       if (dekId === null) throw new NotFoundException();
       // The key goes last, under the privacy holds lock (advisory key 24) so
@@ -442,6 +443,11 @@ export async function confirmErasureTask(
   request: PrivacyWrite & { readonly requestId: string; readonly target: ErasureTarget },
 ): Promise<RequestOutcome> {
   const { caller, requestId, target } = request;
+  // The invitations step closes only once every invitation the erasure
+  // recorded for review is resolved (commit review of PR #91).
+  if (target === 'invitations' && (await openInvitationCandidates(db, caller, requestId)) > 0) {
+    throw new ConflictException({ code: 'privacy.invitations_unresolved' });
+  }
   const outcome = await privacyWrite(
     db,
     {

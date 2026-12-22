@@ -42,8 +42,10 @@ import {
   planRequestErasure,
   prepareExport,
   readExportReview,
+  listInvitationCandidates,
   readPrivacyRequest,
   readSelfRequest,
+  resolveInvitationCandidate,
   rejectRequest,
   releaseLegalHold,
   requestLegalHoldRelease,
@@ -812,14 +814,20 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
       );
       const addressHmac = (await keyStore.blindIndex('email', normalizeEmail(subject.email))).hmac;
       const sharedId = randomUUID();
-      await asOwnerRole(DB, 'fn_core_memberships', (client) =>
-        client.query(
-          `INSERT INTO core.invitations (tenant_id, id, kind, email_hmac, email_hmac_key_version,
-             token_sha256, invited_by, expires_at, status)
-           VALUES ($1, $2, 'staff', $3, 1, $4, $5, now() + interval '1 day', 'pending')`,
-          [HQ_TENANT_ID, sharedId, addressHmac, Buffer.alloc(32, 6), runbookA.personId],
-        ),
-      );
+      const notSubjectId = randomUUID();
+      await asOwnerRole(DB, 'fn_core_memberships', async (client) => {
+        for (const [id, token] of [
+          [sharedId, 6],
+          [notSubjectId, 8],
+        ] as const) {
+          await client.query(
+            `INSERT INTO core.invitations (tenant_id, id, kind, email_hmac, email_hmac_key_version,
+               token_sha256, invited_by, expires_at, status)
+             VALUES ($1, $2, 'staff', $3, 1, $4, $5, now() + interval '1 day', 'pending')`,
+            [HQ_TENANT_ID, id, addressHmac, Buffer.alloc(32, token), runbookA.personId],
+          );
+        }
+      });
       const requestId = await subjectRequest(subject, 'erase');
       await verify(officerA, requestId);
       const planKey = idem('POST /v1/privacy-requests/:requestId/erasure-plan');
@@ -851,6 +859,70 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
       });
       expect(invitation.status).toBe('pending');
       expect(invitation.email_hmac.equals(addressHmac)).toBe(true);
+      // The erasure recorded both invitations (IDs only) before clearing the
+      // hash; the step cannot be confirmed while any is open.
+      const candidates = await listInvitationCandidates(
+        api.reader,
+        await staff(officerC),
+        requestId,
+      );
+      expect(candidates.items.map((item) => [item.invitationId, item.status]).sort()).toEqual(
+        [
+          [sharedId, 'open'],
+          [notSubjectId, 'open'],
+        ].sort(),
+      );
+      const confirmInvitations = async () =>
+        confirmErasureTask(api.writer, {
+          caller: await staff(officerC),
+          idempotency: idem('POST /v1/privacy-requests/:requestId/tasks/:target/confirm'),
+          requestId,
+          target: 'invitations',
+        });
+      expect(await problemOf(confirmInvitations())).toEqual({
+        status: 409,
+        code: 'privacy.invitations_unresolved',
+      });
+      const resolve = async (invitationId: string, resolution: 'scrubbed' | 'not_subject') =>
+        resolveInvitationCandidate(api.writer, {
+          caller: await staff(officerC),
+          idempotency: idem(
+            'POST /v1/privacy-requests/:requestId/invitation-candidates/:tenantId/:invitationId/resolve',
+            { resolution },
+          ),
+          requestId,
+          tenantId: HQ_TENANT_ID,
+          invitationId,
+          body: { resolution },
+        });
+      // It was the subject's: scrubbed and revoked, audited in its tenant.
+      await resolve(sharedId, 'scrubbed');
+      // Not the subject's: left exactly as it was.
+      await resolve(notSubjectId, 'not_subject');
+      expect(await problemOf(resolve(notSubjectId, 'scrubbed'))).toEqual({
+        status: 409,
+        code: 'privacy.invitation_already_resolved',
+      });
+      const after = await asTableOwner(['core.invitations'], async (client) => {
+        const { rows } = await client.query<{ id: string; email_hmac: Buffer; status: string }>(
+          'SELECT id::text AS id, email_hmac, status FROM core.invitations WHERE id = ANY ($1)',
+          [[sharedId, notSubjectId]],
+        );
+        return new Map(rows.map((row) => [row.id, row]));
+      });
+      expect(after.get(sharedId)!.status).toBe('revoked');
+      expect(after.get(sharedId)!.email_hmac.equals(addressHmac)).toBe(false);
+      expect(after.get(notSubjectId)!.status).toBe('pending');
+      expect(after.get(notSubjectId)!.email_hmac.equals(addressHmac)).toBe(true);
+      expect((await auditActions(sharedId)).map((row) => row.reason_code)).toEqual([
+        'subject_erased',
+      ]);
+      expect(
+        (await auditActions(requestId))
+          .filter((row) => row.action === 'core.privacy_candidate.resolved')
+          .map((row) => row.reason_code)
+          .sort(),
+      ).toEqual(['not_subject', 'scrubbed']);
       // The request completes only once the officer confirms that step too.
       let last;
       for (const target of ['keycloak', 'franchise_application', 'files', 'invitations'] as const) {
@@ -862,6 +934,33 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
         });
       }
       expect(last!.request.status).toBe('completed');
+    });
+
+    it('refuses the invitations step before the identity step has run', async () => {
+      const subject = await registerFakePerson(api, keyStore, fakeEmail('subject-order'));
+      const requestId = await subjectRequest(subject, 'erase');
+      await verify(officerA, requestId);
+      await plan(officerA, requestId);
+      // Approved without the automatic steps (a direct write the guard allows).
+      await withTransactionContext(
+        api.writer,
+        staffContext(officerB.personId, (await staff(officerB)).tenantIds),
+        (tx) =>
+          tx.execute(
+            sql`UPDATE privacy.dsr_requests SET status = 'approved'
+                 WHERE tenant_id = ${HQ_TENANT_ID}::uuid AND id = ${requestId}::uuid`,
+          ),
+      );
+      expect(
+        await problemOf(
+          confirmErasureTask(api.writer, {
+            caller: await staff(officerC),
+            idempotency: idem('POST /v1/privacy-requests/:requestId/tasks/:target/confirm'),
+            requestId,
+            target: 'invitations',
+          }),
+        ),
+      ).toEqual({ status: 409, code: 'privacy.erasure_order' });
     });
 
     it('refuses a direct call of core erasure without an approved request', async () => {

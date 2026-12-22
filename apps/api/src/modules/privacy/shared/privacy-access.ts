@@ -153,6 +153,11 @@ const REFUSALS: Readonly<
   'core.permission_denied': { status: 403, code: 'privacy.permission_denied' },
   'core.privacy_request_not_allowing': { status: 409, code: 'privacy.request_status_invalid' },
   'core.person_not_found': { status: 404, code: 'not_found' },
+  // Invitations an erasure recorded for review (commit review of PR #91).
+  'core.candidate_not_found': { status: 404, code: 'not_found' },
+  'core.candidate_resolved': { status: 409, code: 'privacy.invitation_already_resolved' },
+  'core.candidate_accepted': { status: 409, code: 'privacy.invitation_accepted' },
+  'core.candidate_resolution_invalid': { status: 422, code: 'privacy.request_invalid' },
   // Owner decision 2026-12-23: offboard a staff member before erasure.
   'core.person_has_memberships': { status: 409, code: 'privacy.subject_has_memberships' },
 };

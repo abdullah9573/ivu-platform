@@ -754,11 +754,15 @@ BEGIN
     RAISE EXCEPTION 'privacy.task_change_invalid: a pending task of an approved erasure becomes done'
       USING ERRCODE = 'check_violation';
   END IF;
-  IF OLD.target = 'key_store'
+  -- The key, and the invitations step, follow the identity step: the
+  -- erasure records the invitations it could not match before the identity
+  -- step is marked done, so the officer never confirms that step before
+  -- they exist (security review of PR #91).
+  IF OLD.target IN ('key_store', 'invitations')
      AND EXISTS (SELECT 1 FROM privacy.dsr_tasks t
                   WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.request_id
                     AND t.target = 'core_identity' AND t.status = 'pending') THEN
-    RAISE EXCEPTION 'privacy.erasure_order: the identity record is erased before its key'
+    RAISE EXCEPTION 'privacy.erasure_order: the identity record is erased first'
       USING ERRCODE = 'check_violation';
   END IF;
   -- No erasure step under a legal hold, manual ones included (security

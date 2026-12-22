@@ -1757,6 +1757,29 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
   },
 ];
 
+/**
+ * The erasure record and the invitations an erasure could not match
+ * (Milestone 1 task 46, commit review of PR #91): only the fn_core_identity
+ * definers read and write them; no app role has a grant.
+ */
+const PRIVACY_CORE_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'core.privacy_erasures',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
+  },
+  {
+    table: 'core.privacy_erasure_candidates',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: {
+      [IDENTITY_OWNER]: columns('UPDATE', ['status', 'resolved_by', 'resolved_at']),
+    },
+  },
+];
+
 /** The NOLOGIN owner of the privacy timeline trigger and privacy.request_allows() (task 46). */
 const PRIVACY_REQUESTS_OWNER = 'fn_privacy_requests';
 /** The NOLOGIN owner of the privacy purges (task 46). */
@@ -2201,6 +2224,7 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
   ...SIS_TABLES,
   ...CATALOG_TABLES,
   ...PRIVACY_TABLES,
+  ...PRIVACY_CORE_TABLES,
 ];
 
 /**
@@ -2614,6 +2638,11 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.erased_membership_guard()': [],
   // Whether erasure may match invitations by address: runs only as its owner.
   'core.privacy_address_matchable(uuid)': [],
+  // The erasure candidates (commit review of PR #91): the append-only
+  // trigger, and the officer's list and resolution definers.
+  'core.guard_privacy_erasure_candidate()': [],
+  'core.privacy_erasure_candidate_list(uuid)': ['app_api'],
+  'core.resolve_privacy_erasure_candidate(uuid, uuid, uuid, text)': ['app_api'],
 };
 
 /**

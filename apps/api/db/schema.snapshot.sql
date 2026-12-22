@@ -4099,6 +4099,20 @@ BEGIN
       RAISE EXCEPTION 'core.person_has_memberships: offboard the person before erasure'
         USING ERRCODE = 'check_violation';
     END IF;
+    -- Recorded before any hash is cleared, in this transaction, so a resume
+    -- reads the same answer and the officer can review what was not
+    -- matched (commit review of PR #91).
+    INSERT INTO core.privacy_erasures (tenant_id, request_id, person_id, address_matched)
+    VALUES (app.hq_tenant_id(), p_request_id, p_person_id, v_match_address)
+    ON CONFLICT DO NOTHING;
+    IF NOT v_match_address AND v_email_hmac IS NOT NULL THEN
+      INSERT INTO core.privacy_erasure_candidates (tenant_id, invitation_id, request_id, person_id)
+      SELECT i.tenant_id, i.id, p_request_id, p_person_id
+        FROM core.invitations i
+       WHERE i.accepted_person_id IS NULL AND i.email_hmac = v_email_hmac
+         AND i.email_hmac_key_version = v_email_key_version
+      ON CONFLICT DO NOTHING;
+    END IF;
     UPDATE core.persons
        SET status = 'erased', erased_at = pg_catalog.now(), identity_hmac = NULL,
            identity_hmac_key_version = NULL, row_version = row_version + 1,
@@ -4175,9 +4189,12 @@ BEGIN
   END IF;
   -- address_matched: true when this call matched the invitations to the
   -- person's address itself, so the plan's `invitations` step is done;
-  -- false or NULL (already erased before) leaves that step to the officer.
+  -- false leaves that step to the officer (with the recorded candidates).
+  -- Read from the erasure record, so a resume gets the same answer.
   erased_dek_id := v_dek;
-  address_matched := CASE WHEN v_status <> 'erased' THEN v_match_address END;
+  SELECT e.address_matched INTO address_matched FROM core.privacy_erasures e
+   WHERE e.tenant_id = app.hq_tenant_id() AND e.request_id = p_request_id
+     AND e.person_id = p_person_id;
   RETURN NEXT;
 END
 $$;
@@ -4453,6 +4470,34 @@ ALTER FUNCTION core.grant_needs_enrolment(p_tenant_id uuid, p_grant_id uuid) OWN
 --
 
 COMMENT ON FUNCTION core.grant_needs_enrolment(p_tenant_id uuid, p_grant_id uuid) IS 'True when a current grant raised its person''s needed sign-in level (MFA enrolment job, R2-S3).';
+
+--
+-- Name: guard_privacy_erasure_candidate(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.guard_privacy_erasure_candidate() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP <> 'UPDATE' OR OLD.status <> 'open' OR NEW.status = 'open'
+     OR (NEW.tenant_id, NEW.invitation_id, NEW.request_id, NEW.person_id, NEW.created_at)
+        IS DISTINCT FROM (OLD.tenant_id, OLD.invitation_id, OLD.request_id, OLD.person_id,
+                          OLD.created_at) THEN
+    RAISE EXCEPTION 'core.candidate_change_invalid: a candidate is resolved once and never removed'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.guard_privacy_erasure_candidate() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_privacy_erasure_candidate(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.guard_privacy_erasure_candidate() IS 'Erasure candidates change once, from open to their resolution (task 46).';
 
 --
 -- Name: holds_hq_privileged_role(uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -5801,6 +5846,37 @@ ALTER FUNCTION core.privacy_address_matchable(p_person_id uuid) OWNER TO fn_core
 --
 
 COMMENT ON FUNCTION core.privacy_address_matchable(p_person_id uuid) IS 'Whether erasure may match invitations by the person''s address: verified and not shared (task 46).';
+
+--
+-- Name: privacy_erasure_candidate_list(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.privacy_erasure_candidate_list(p_request_id uuid) RETURNS TABLE(tenant_id uuid, invitation_id uuid, status text, resolved_by uuid, resolved_at timestamp with time zone, created_at timestamp with time zone)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF v_me IS NULL OR NOT core.holds_hq_permission(v_me, 'privacy.dsr.manage') THEN
+    RAISE EXCEPTION 'core.permission_denied: only a privacy officer reviews erasure invitations'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN QUERY
+    SELECT c.tenant_id, c.invitation_id, c.status, c.resolved_by, c.resolved_at, c.created_at
+      FROM core.privacy_erasure_candidates c
+     WHERE c.request_id = p_request_id
+     ORDER BY c.created_at, c.tenant_id, c.invitation_id;
+END
+$$;
+
+ALTER FUNCTION core.privacy_erasure_candidate_list(p_request_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION privacy_erasure_candidate_list(p_request_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.privacy_erasure_candidate_list(p_request_id uuid) IS 'The invitations an erasure recorded for review, IDs and status only; privacy officers (task 46).';
 
 --
 -- Name: privileged_removal_alert(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -7185,6 +7261,95 @@ ALTER FUNCTION core.request_staff_setup_link(p_tenant_id uuid, p_membership_id u
 --
 
 COMMENT ON FUNCTION core.request_staff_setup_link(p_tenant_id uuid, p_membership_id uuid) IS 'Asks the worker to send the account setup link again (task 3 review D4, core.membership.manage).';
+
+--
+-- Name: resolve_privacy_erasure_candidate(uuid, uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.resolve_privacy_erasure_candidate(p_request_id uuid, p_tenant_id uuid, p_invitation_id uuid, p_resolution text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_person uuid;
+  v_status text;
+  v_invitation_status text;
+  v_accepted uuid;
+BEGIN
+  IF v_me IS NULL OR NOT core.holds_hq_permission(v_me, 'privacy.dsr.manage') THEN
+    RAISE EXCEPTION 'core.permission_denied: only a privacy officer resolves erasure invitations'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF p_resolution IS NULL OR p_resolution NOT IN ('scrubbed', 'not_subject') THEN
+    RAISE EXCEPTION 'core.candidate_resolution_invalid: scrubbed or not_subject'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  SELECT c.person_id, c.status INTO v_person, v_status
+    FROM core.privacy_erasure_candidates c
+   WHERE c.request_id = p_request_id AND c.tenant_id = p_tenant_id
+     AND c.invitation_id = p_invitation_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'core.candidate_not_found: no such recorded invitation'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  -- Lock it while open (the update policy sees open rows only): a
+  -- concurrent resolution that won leaves nothing to lock.
+  IF v_status = 'open' THEN
+    PERFORM 1 FROM core.privacy_erasure_candidates c
+      WHERE c.request_id = p_request_id AND c.tenant_id = p_tenant_id
+        AND c.invitation_id = p_invitation_id
+        FOR UPDATE;
+    IF NOT FOUND THEN
+      v_status := 'resolved';
+    END IF;
+  END IF;
+  IF v_status <> 'open' THEN
+    RAISE EXCEPTION 'core.candidate_resolved: the invitation was already resolved'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_me = v_person OR NOT privacy.request_allows('erase', v_person, p_request_id) THEN
+    RAISE EXCEPTION 'core.privacy_request_not_allowing: no approved erasure for this person'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF p_resolution = 'scrubbed' THEN
+    SELECT i.status, i.accepted_person_id INTO v_invitation_status, v_accepted
+      FROM core.invitations i
+     WHERE i.tenant_id = p_tenant_id AND i.id = p_invitation_id
+       FOR UPDATE;
+    -- Accepted since it was recorded: someone's account now; not scrubbed.
+    IF v_accepted IS NOT NULL THEN
+      RAISE EXCEPTION 'core.candidate_accepted: the invitation was accepted; mark it not_subject'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    UPDATE core.invitations i
+       SET email_hmac = pg_catalog.sha256(pg_catalog.convert_to(
+             pg_catalog.gen_random_uuid()::text || pg_catalog.clock_timestamp()::text, 'UTF8')),
+           status = CASE WHEN i.status = 'pending' THEN 'revoked' ELSE i.status END,
+           row_version = i.row_version + 1, updated_at = pg_catalog.now()
+     WHERE i.tenant_id = p_tenant_id AND i.id = p_invitation_id;
+    IF v_invitation_status = 'pending' THEN
+      PERFORM core.write_identity_audit(p_tenant_id, 'admin', 'core.invitation.revoked',
+                                        'core.invitation', p_invitation_id, NULL, 'subject_erased');
+    END IF;
+  END IF;
+  UPDATE core.privacy_erasure_candidates c
+     SET status = p_resolution, resolved_by = v_me, resolved_at = pg_catalog.now()
+   WHERE c.request_id = p_request_id AND c.tenant_id = p_tenant_id
+     AND c.invitation_id = p_invitation_id;
+  PERFORM core.write_identity_audit(app.hq_tenant_id(), 'admin',
+                                    'core.privacy_candidate.resolved', 'privacy.dsr_request',
+                                    p_request_id, NULL, p_resolution);
+END
+$$;
+
+ALTER FUNCTION core.resolve_privacy_erasure_candidate(p_request_id uuid, p_tenant_id uuid, p_invitation_id uuid, p_resolution text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION resolve_privacy_erasure_candidate(p_request_id uuid, p_tenant_id uuid, p_invitation_id uuid, p_resolution text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.resolve_privacy_erasure_candidate(p_request_id uuid, p_tenant_id uuid, p_invitation_id uuid, p_resolution text) IS 'A privacy officer resolves one invitation an erasure recorded: scrubbed or not_subject; audited (task 46).';
 
 --
 -- Name: review_tenant_suspension(uuid, text, text); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
@@ -12836,11 +13001,15 @@ BEGIN
     RAISE EXCEPTION 'privacy.task_change_invalid: a pending task of an approved erasure becomes done'
       USING ERRCODE = 'check_violation';
   END IF;
-  IF OLD.target = 'key_store'
+  -- The key, and the invitations step, follow the identity step: the
+  -- erasure records the invitations it could not match before the identity
+  -- step is marked done, so the officer never confirms that step before
+  -- they exist (security review of PR #91).
+  IF OLD.target IN ('key_store', 'invitations')
      AND EXISTS (SELECT 1 FROM privacy.dsr_tasks t
                   WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.request_id
                     AND t.target = 'core_identity' AND t.status = 'pending') THEN
-    RAISE EXCEPTION 'privacy.erasure_order: the identity record is erased before its key'
+    RAISE EXCEPTION 'privacy.erasure_order: the identity record is erased first'
       USING ERRCODE = 'check_violation';
   END IF;
   -- No erasure step under a legal hold, manual ones included (security
@@ -16214,6 +16383,134 @@ COMMENT ON COLUMN core.person_tenant_links.valid_to IS 'class=internal';
 --
 
 COMMENT ON COLUMN core.person_tenant_links.created_at IS 'class=internal';
+
+--
+-- Name: privacy_erasure_candidates; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.privacy_erasure_candidates (
+    tenant_id uuid NOT NULL,
+    invitation_id uuid NOT NULL,
+    request_id uuid NOT NULL,
+    person_id uuid NOT NULL,
+    status text DEFAULT 'open'::text NOT NULL,
+    resolved_by uuid,
+    resolved_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT privacy_erasure_candidates_resolved CHECK ((((status = 'open'::text) = (resolved_by IS NULL)) AND ((resolved_by IS NULL) = (resolved_at IS NULL)))),
+    CONSTRAINT privacy_erasure_candidates_status_known CHECK ((status = ANY (ARRAY['open'::text, 'scrubbed'::text, 'not_subject'::text])))
+);
+
+ALTER TABLE ONLY core.privacy_erasure_candidates FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.privacy_erasure_candidates OWNER TO app_migrator;
+
+--
+-- Name: TABLE privacy_erasure_candidates; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.privacy_erasure_candidates IS 'Invitations an erasure could not match safely, for the privacy officer to review (task 46).';
+
+--
+-- Name: COLUMN privacy_erasure_candidates.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privacy_erasure_candidates.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN privacy_erasure_candidates.invitation_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privacy_erasure_candidates.invitation_id IS 'class=internal';
+
+--
+-- Name: COLUMN privacy_erasure_candidates.request_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privacy_erasure_candidates.request_id IS 'class=internal';
+
+--
+-- Name: COLUMN privacy_erasure_candidates.person_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privacy_erasure_candidates.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN privacy_erasure_candidates.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privacy_erasure_candidates.status IS 'class=internal';
+
+--
+-- Name: COLUMN privacy_erasure_candidates.resolved_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privacy_erasure_candidates.resolved_by IS 'class=internal';
+
+--
+-- Name: COLUMN privacy_erasure_candidates.resolved_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privacy_erasure_candidates.resolved_at IS 'class=internal';
+
+--
+-- Name: COLUMN privacy_erasure_candidates.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privacy_erasure_candidates.created_at IS 'class=internal';
+
+--
+-- Name: privacy_erasures; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.privacy_erasures (
+    tenant_id uuid NOT NULL,
+    request_id uuid NOT NULL,
+    person_id uuid NOT NULL,
+    address_matched boolean NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT privacy_erasures_hq CHECK ((tenant_id = app.hq_tenant_id()))
+);
+
+ALTER TABLE ONLY core.privacy_erasures FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.privacy_erasures OWNER TO app_migrator;
+
+--
+-- Name: TABLE privacy_erasures; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.privacy_erasures IS 'One row per erasure identity step: whether the address invitations were matched (task 46).';
+
+--
+-- Name: COLUMN privacy_erasures.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privacy_erasures.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN privacy_erasures.request_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privacy_erasures.request_id IS 'class=internal';
+
+--
+-- Name: COLUMN privacy_erasures.person_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privacy_erasures.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN privacy_erasures.address_matched; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privacy_erasures.address_matched IS 'class=internal';
+
+--
+-- Name: COLUMN privacy_erasures.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privacy_erasures.created_at IS 'class=internal';
 
 --
 -- Name: privileged_removal_alerts; Type: TABLE; Schema: core; Owner: app_migrator
@@ -23759,6 +24056,20 @@ ALTER TABLE ONLY core.persons
     ADD CONSTRAINT persons_pkey PRIMARY KEY (id);
 
 --
+-- Name: privacy_erasure_candidates privacy_erasure_candidates_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.privacy_erasure_candidates
+    ADD CONSTRAINT privacy_erasure_candidates_pkey PRIMARY KEY (tenant_id, invitation_id, request_id);
+
+--
+-- Name: privacy_erasures privacy_erasures_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.privacy_erasures
+    ADD CONSTRAINT privacy_erasures_pkey PRIMARY KEY (tenant_id, request_id);
+
+--
 -- Name: privileged_removal_alerts privileged_removal_alerts_once; Type: CONSTRAINT; Schema: core; Owner: app_migrator
 --
 
@@ -25117,6 +25428,12 @@ CREATE INDEX person_tenant_links_source_idx ON core.person_tenant_links USING bt
 CREATE INDEX persons_identity_hmac_idx ON core.persons USING btree (identity_hmac);
 
 --
+-- Name: privacy_erasure_candidates_request_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX privacy_erasure_candidates_request_idx ON core.privacy_erasure_candidates USING btree (tenant_id, request_id);
+
+--
 -- Name: privileged_removal_alerts_recipient_idx; Type: INDEX; Schema: core; Owner: app_migrator
 --
 
@@ -25765,6 +26082,12 @@ CREATE TRIGGER accounts_keep_token_cutoff BEFORE UPDATE ON core.accounts FOR EAC
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON core.outbox FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: privacy_erasures append_only_row; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON core.privacy_erasures FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: refdata_sync_runs append_only_row; Type: TRIGGER; Schema: core; Owner: app_migrator
 --
 
@@ -25781,6 +26104,18 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON core.status_history FO
 --
 
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON core.outbox FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: privacy_erasure_candidates append_only_truncate; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON core.privacy_erasure_candidates FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: privacy_erasures append_only_truncate; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON core.privacy_erasures FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
 -- Name: refdata_sync_runs append_only_truncate; Type: TRIGGER; Schema: core; Owner: app_migrator
@@ -25817,6 +26152,12 @@ CREATE TRIGGER erased_account_guard BEFORE INSERT OR UPDATE ON core.accounts FOR
 --
 
 CREATE TRIGGER erased_membership_guard BEFORE INSERT OR UPDATE ON core.memberships FOR EACH ROW EXECUTE FUNCTION core.erased_membership_guard();
+
+--
+-- Name: privacy_erasure_candidates guard_change; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE DELETE OR UPDATE ON core.privacy_erasure_candidates FOR EACH ROW EXECUTE FUNCTION core.guard_privacy_erasure_candidate();
 
 --
 -- Name: files keep_tenant_key; Type: TRIGGER; Schema: core; Owner: app_migrator
@@ -27292,6 +27633,13 @@ ALTER TABLE ONLY core.person_tenant_links
     ADD CONSTRAINT person_tenant_links_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES core.tenants(id);
 
 --
+-- Name: privacy_erasure_candidates privacy_erasure_candidates_tenant_id_invitation_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.privacy_erasure_candidates
+    ADD CONSTRAINT privacy_erasure_candidates_tenant_id_invitation_id_fkey FOREIGN KEY (tenant_id, invitation_id) REFERENCES core.invitations(tenant_id, id);
+
+--
 -- Name: privileged_removal_alerts privileged_removal_alerts_recipient_person_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
 --
 
@@ -28436,7 +28784,7 @@ CREATE POLICY events_insert_person_links ON audit.events FOR INSERT TO fn_core_p
 -- Name: events events_insert_privacy; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
-CREATE POLICY events_insert_privacy ON audit.events FOR INSERT TO fn_core_identity WITH CHECK ((((tenant_id = app.hq_tenant_id()) AND (((category = 'data_access'::text) AND (action = 'core.person.read_for_privacy'::text)) OR ((category = 'admin'::text) AND (action = 'core.person.erased'::text)))) OR ((category = 'admin'::text) AND (action = 'core.invitation.revoked'::text) AND (reason_code = 'subject_erased'::text) AND (target_type = 'core.invitation'::text) AND (subject_person_id IS NULL))));
+CREATE POLICY events_insert_privacy ON audit.events FOR INSERT TO fn_core_identity WITH CHECK ((((tenant_id = app.hq_tenant_id()) AND (((category = 'data_access'::text) AND (action = 'core.person.read_for_privacy'::text)) OR ((category = 'admin'::text) AND (action = 'core.person.erased'::text)) OR ((category = 'admin'::text) AND (action = 'core.privacy_candidate.resolved'::text)))) OR ((category = 'admin'::text) AND (action = 'core.invitation.revoked'::text) AND (reason_code = 'subject_erased'::text) AND (target_type = 'core.invitation'::text) AND (subject_person_id IS NULL))));
 
 --
 -- Name: events events_insert_privileged_removal; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -28617,6 +28965,36 @@ CREATE POLICY accounts_select ON core.accounts FOR SELECT TO app_api USING ((per
 --
 
 ALTER TABLE core.authz_sync_runs ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: privacy_erasure_candidates candidates_fn_identity_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY candidates_fn_identity_insert ON core.privacy_erasure_candidates FOR INSERT TO fn_core_identity WITH CHECK ((status = 'open'::text));
+
+--
+-- Name: privacy_erasure_candidates candidates_fn_identity_resolve; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY candidates_fn_identity_resolve ON core.privacy_erasure_candidates FOR UPDATE TO fn_core_identity USING ((status = 'open'::text)) WITH CHECK ((status <> 'open'::text));
+
+--
+-- Name: privacy_erasure_candidates candidates_fn_identity_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY candidates_fn_identity_select ON core.privacy_erasure_candidates FOR SELECT TO fn_core_identity USING (true);
+
+--
+-- Name: privacy_erasures erasures_fn_identity_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY erasures_fn_identity_insert ON core.privacy_erasures FOR INSERT TO fn_core_identity WITH CHECK (true);
+
+--
+-- Name: privacy_erasures erasures_fn_identity_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY erasures_fn_identity_select ON core.privacy_erasures FOR SELECT TO fn_core_identity USING (true);
 
 --
 -- Name: files; Type: ROW SECURITY; Schema: core; Owner: app_migrator
@@ -29103,6 +29481,18 @@ CREATE POLICY persons_hq_select ON core.persons FOR SELECT TO app_api_hq USING (
 CREATE POLICY persons_select ON core.persons FOR SELECT TO app_api USING (((id = ( SELECT app.person_id() AS person_id)) OR (id IN ( SELECT l.person_id
    FROM core.person_tenant_links l
   WHERE ((l.tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (l.valid_from <= now()) AND ((l.valid_to IS NULL) OR (l.valid_to > now())))))));
+
+--
+-- Name: privacy_erasure_candidates; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.privacy_erasure_candidates ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: privacy_erasures; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.privacy_erasures ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: role_grants; Type: ROW SECURITY; Schema: core; Owner: app_migrator
@@ -31775,6 +32165,12 @@ REVOKE ALL ON FUNCTION core.grant_needs_enrolment(p_tenant_id uuid, p_grant_id u
 GRANT ALL ON FUNCTION core.grant_needs_enrolment(p_tenant_id uuid, p_grant_id uuid) TO app_worker;
 
 --
+-- Name: FUNCTION guard_privacy_erasure_candidate(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.guard_privacy_erasure_candidate() FROM PUBLIC;
+
+--
 -- Name: FUNCTION holds_hq_privileged_role(p_person_id uuid); Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -32286,6 +32682,13 @@ GRANT UPDATE(updated_at) ON TABLE core.persons TO fn_core_identity;
 REVOKE ALL ON FUNCTION core.privacy_address_matchable(p_person_id uuid) FROM PUBLIC;
 
 --
+-- Name: FUNCTION privacy_erasure_candidate_list(p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.privacy_erasure_candidate_list(p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.privacy_erasure_candidate_list(p_request_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION privileged_removal_alert(p_alert_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -32474,6 +32877,13 @@ GRANT ALL ON FUNCTION core.request_role_grant(p_tenant_id uuid, p_membership_id 
 REVOKE ALL ON FUNCTION core.request_staff_setup_link(p_tenant_id uuid, p_membership_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.request_staff_setup_link(p_tenant_id uuid, p_membership_id uuid) TO app_api;
 GRANT ALL ON FUNCTION core.request_staff_setup_link(p_tenant_id uuid, p_membership_id uuid) TO app_api_hq;
+
+--
+-- Name: FUNCTION resolve_privacy_erasure_candidate(p_request_id uuid, p_tenant_id uuid, p_invitation_id uuid, p_resolution text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.resolve_privacy_erasure_candidate(p_request_id uuid, p_tenant_id uuid, p_invitation_id uuid, p_resolution text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.resolve_privacy_erasure_candidate(p_request_id uuid, p_tenant_id uuid, p_invitation_id uuid, p_resolution text) TO app_api;
 
 --
 -- Name: FUNCTION review_tenant_suspension(p_change_id uuid, p_outcome text, p_reason_code text); Type: ACL; Schema: core; Owner: fn_core_tenancy
@@ -35051,6 +35461,36 @@ GRANT SELECT(valid_from) ON TABLE core.person_tenant_links TO app_worker;
 
 GRANT UPDATE(valid_to) ON TABLE core.person_tenant_links TO fn_core_person_links;
 GRANT SELECT(valid_to) ON TABLE core.person_tenant_links TO app_worker;
+
+--
+-- Name: TABLE privacy_erasure_candidates; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE core.privacy_erasure_candidates TO fn_core_identity;
+
+--
+-- Name: COLUMN privacy_erasure_candidates.status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE core.privacy_erasure_candidates TO fn_core_identity;
+
+--
+-- Name: COLUMN privacy_erasure_candidates.resolved_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(resolved_by) ON TABLE core.privacy_erasure_candidates TO fn_core_identity;
+
+--
+-- Name: COLUMN privacy_erasure_candidates.resolved_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(resolved_at) ON TABLE core.privacy_erasure_candidates TO fn_core_identity;
+
+--
+-- Name: TABLE privacy_erasures; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE core.privacy_erasures TO fn_core_identity;
 
 --
 -- Name: TABLE privileged_removal_alerts; Type: ACL; Schema: core; Owner: app_migrator

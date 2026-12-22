@@ -103,6 +103,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/privacy-requests/{requestId}/export/reopen',
       '/v1/privacy-requests/{requestId}/extend',
       '/v1/privacy-requests/{requestId}/intake-approval',
+      '/v1/privacy-requests/{requestId}/invitation-candidates',
+      '/v1/privacy-requests/{requestId}/invitation-candidates/{tenantId}/{invitationId}/resolve',
       '/v1/privacy-requests/{requestId}/reject',
       '/v1/privacy-requests/{requestId}/tasks/{target}/confirm',
       '/v1/privacy-requests/{requestId}/verify-identity',

@@ -3,6 +3,10 @@ import {
   CreatePrivacyRequestRequestSchema,
   ErasureTaskParamsSchema,
   ExtendPrivacyRequestRequestSchema,
+  InvitationCandidateListSchema,
+  InvitationCandidateParamsSchema,
+  ResolveInvitationCandidateRequestSchema,
+  type InvitationCandidateList,
   ListPrivacyRequestsQuerySchema,
   PrivacyRequestPageSchema,
   PrivacyRequestParamsSchema,
@@ -57,6 +61,10 @@ import {
   verifyIdentity,
   type RequestOutcome,
 } from '../application/requests.js';
+import {
+  listInvitationCandidates,
+  resolveInvitationCandidate,
+} from '../application/invitation-candidates.js';
 import { PRIVACY_KEY_STORE } from './privacy-tokens.js';
 
 // The privacy officer's request routes (Milestone 1 task 46; SRS SEC-08,
@@ -81,6 +89,12 @@ export class VerifyIdentityDto extends createZodDto(VerifyIdentityRequestSchema)
 export class ExtendPrivacyRequestDto extends createZodDto(ExtendPrivacyRequestRequestSchema) {}
 /** Body of POST .../reject. */
 export class RejectPrivacyRequestDto extends createZodDto(RejectPrivacyRequestRequestSchema) {}
+/** Path of the resolve route of one recorded invitation. */
+export class InvitationCandidateParamsDto extends createZodDto(InvitationCandidateParamsSchema) {}
+/** Body of the resolve route. */
+export class ResolveInvitationCandidateDto extends createZodDto(
+  ResolveInvitationCandidateRequestSchema,
+) {}
 /** Query of GET /v1/privacy-requests. */
 export class ListPrivacyRequestsQueryDto extends createZodDto(ListPrivacyRequestsQuerySchema) {}
 
@@ -469,6 +483,58 @@ export class PrivacyRequestsController {
         requestId: params.requestId,
       }),
     );
+  }
+
+  @Get(':requestId/invitation-candidates')
+  @RequirePermission('privacy.dsr.manage', HQ_TENANT_OBJECT)
+  @Header('Cache-Control', 'no-store')
+  @ApiRoute({
+    summary:
+      'Invitations the erasure could not match safely by address, to review one by one (IDs only)',
+    status: 200,
+    response: InvitationCandidateListSchema,
+    errors: [403, 404, 503],
+  })
+  async invitationCandidates(
+    @Param() params: PrivacyRequestParamsDto,
+    @CurrentPrincipal() principal: Principal | undefined,
+    @CurrentAuthorization() authorization: RequestAuthorization | undefined,
+  ): Promise<InvitationCandidateList> {
+    return listInvitationCandidates(
+      this.api.reader,
+      privacyCaller(principal, authorization),
+      params.requestId,
+    );
+  }
+
+  @Post(':requestId/invitation-candidates/:tenantId/:invitationId/resolve')
+  @Idempotent()
+  @BodyLimit(EMPTY_BODY_BYTES)
+  @RequireStepUp()
+  @RequirePermission('privacy.dsr.manage', HQ_TENANT_OBJECT)
+  @Header('Cache-Control', 'no-store')
+  @ApiRoute({
+    summary:
+      "Resolve one recorded invitation: scrubbed (it was the person's: hash replaced, a pending one revoked) or not_subject; audited",
+    status: 200,
+    response: InvitationCandidateListSchema,
+    errors: [403, 404, 409, 422, 503],
+  })
+  async resolveInvitationCandidate(
+    @Param() params: InvitationCandidateParamsDto,
+    @Body() body: ResolveInvitationCandidateDto,
+    @CurrentPrincipal() principal: Principal | undefined,
+    @CurrentAuthorization() authorization: RequestAuthorization | undefined,
+    @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
+  ): Promise<IdempotentResponse<InvitationCandidateList>> {
+    const resolved = await resolveInvitationCandidate(this.api.writer, {
+      ...this.write(principal, authorization, idempotency),
+      requestId: params.requestId,
+      tenantId: params.tenantId,
+      invitationId: params.invitationId,
+      body,
+    });
+    return idempotentResponse(resolved.outcome, resolved.list);
   }
 
   @Post(':requestId/tasks/:target/confirm')

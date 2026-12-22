@@ -165,6 +165,39 @@ export const ErasureTaskParamsSchema = z.strictObject({
   target: ErasureTargetSchema,
 });
 
+/**
+ * An invitation an erasure could not match safely by address (unverified,
+ * or another person holds it too): recorded for the officer, IDs only.
+ */
+export const InvitationCandidateSchema = z.strictObject({
+  tenantId: UUID,
+  invitationId: UUID,
+  status: z.enum(['open', 'scrubbed', 'not_subject']),
+  resolvedBy: UUID.nullable(),
+  resolvedAt: z.iso.datetime().nullable(),
+  createdAt: z.iso.datetime(),
+});
+
+/** Answer of GET /v1/privacy-requests/{requestId}/invitation-candidates. */
+export const InvitationCandidateListSchema = z.strictObject({
+  items: z.array(InvitationCandidateSchema),
+});
+
+/** Path of POST .../invitation-candidates/{tenantId}/{invitationId}/resolve. */
+export const InvitationCandidateParamsSchema = z.strictObject({
+  requestId: UUID,
+  tenantId: UUID,
+  invitationId: UUID,
+});
+
+/**
+ * Body of the resolve route: `scrubbed` (it was the subject's: its hash is
+ * replaced and a pending one revoked) or `not_subject` (left as it is).
+ */
+export const ResolveInvitationCandidateRequestSchema = z.strictObject({
+  resolution: z.enum(['scrubbed', 'not_subject']),
+});
+
 /** Query of GET /v1/privacy-requests: the queue, oldest first. */
 export const ListPrivacyRequestsQuerySchema = PageQuerySchema.extend({
   status: PrivacyRequestStatusSchema.optional(),
@@ -346,4 +379,9 @@ export type ListPrivacyRequestsQuery = z.infer<typeof ListPrivacyRequestsQuerySc
 export type ExportLink = z.infer<typeof ExportLinkSchema>;
 export type PrivacyExportPackage = z.infer<typeof PrivacyExportPackageSchema>;
 export type RetentionRule = z.infer<typeof RetentionRuleSchema>;
+export type InvitationCandidate = z.infer<typeof InvitationCandidateSchema>;
+export type InvitationCandidateList = z.infer<typeof InvitationCandidateListSchema>;
+export type ResolveInvitationCandidateRequest = z.infer<
+  typeof ResolveInvitationCandidateRequestSchema
+>;
 export type RetentionRuleList = z.infer<typeof RetentionRuleListSchema>;

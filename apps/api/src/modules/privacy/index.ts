@@ -38,6 +38,10 @@ export {
   resumeErasure,
 } from './requests/application/erasure.js';
 export {
+  listInvitationCandidates,
+  resolveInvitationCandidate,
+} from './requests/application/invitation-candidates.js';
+export {
   cancelLegalHoldRelease,
   listLegalHolds,
   placeLegalHold,
