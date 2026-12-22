@@ -8,6 +8,9 @@ import type * as fx from '@/mocks/fixtures';
 import type * as pd from '@/mocks/portal-data';
 import type * as sm from '@/mocks/summaries';
 import type * as md from '@/mocks/more-data';
+import type * as hq from '@/features/hq/model';
+import type * as sf from '@/features/staff/model';
+import type * as st from './contracts/student';
 import type { TenantLabel } from '@/features/auth/identity';
 import type { StepUpRequest } from '@/features/auth/oidc';
 import { isTenantType } from '@/features/auth/identity';
@@ -49,12 +52,19 @@ export interface DecisionBody {
   kind: 'confirm' | 'adjust' | 'hold';
   reason?: string;
   scores: Record<string, number>;
+  /** The feedback the student will see once the grade is released (04-teacher-portal page 02). */
+  feedback?: string;
 }
 
 /** The outcome of an appeal. */
 export interface AppealBody {
-  outcome: 'Upheld' | 'Adjusted' | 'Rejected';
+  /** Keep the original mark (`Rejected`), change it (`Adjusted`) or send it to the board. */
+  outcome: 'Upheld' | 'Adjusted' | 'Rejected' | 'Referred';
   reason: string;
+  /** The new mark when the mark changes; it goes through moderation and release again. */
+  newMark?: number;
+  /** Tell the course team the rubric may need clarifying (04-teacher-portal page 04). */
+  tellCourseTeam?: boolean;
 }
 
 const BASE = `${process.env.NEXT_PUBLIC_API_BASE_URL ?? ''}/v1`;
@@ -186,12 +196,34 @@ async function sendToStorage(upload: ap.PresignedUpload, file: Blob): Promise<vo
 }
 
 const seg = encodeURIComponent;
+/**
+ * A record ID placed in a path: letters, digits, `_` and `-` only, so an ID such as `..` can never
+ * change the route once the URL is normalised (task 43 security review).
+ */
+const recordId = (value: string): string => {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(value))
+    throw new ApiError(400, 'We could not send this request. Go back and try again.');
+  return value;
+};
 /** A resource or action name placed in a path: lower case words only, so it cannot change route. */
 const route = (name: string): string => {
   if (!/^[a-z/-]+$/.test(name))
     throw new ApiError(400, 'We could not send this request. Go back and try again.');
   return name;
 };
+/**
+ * A read of the caller's own data. The viewer is in the signature for the mock server only: the
+ * real API knows the student from the token, so nothing about the viewer is sent.
+ */
+const ownRead =
+  <T>(path: string): ((viewer: Viewer) => Promise<T>) =>
+  () =>
+    http<T>(path);
+/** The same for one item of the caller's own data, found by id. */
+const ownReadOf =
+  <T>(path: (id: string) => string): ((id: string, viewer: Viewer) => Promise<T>) =>
+  (id) =>
+    http<T>(path(id));
 /**
  * The tenant path segment of a call, taken only from the viewer's session (TEN-01, Decisions 17).
  * With no tenant chosen nothing is sent: the screen shows "not found" instead.
@@ -258,7 +290,58 @@ export const liveApi = {
   courses: () => http<fx.Course[]>('/students/me/courses'),
   /** Released grades only. */
   grades: () => http<fx.Grade[]>('/students/me/grades'),
-  invoices: () => http<fx.Invoice[]>('/students/me/invoices'),
+  // Student self-service (Milestone 1 task 44). Every path is under /students/me: the API takes the
+  // student from the token, and anything outside the caller's own record answers 404 (CMS-SIS-01).
+  // TODO(M1-44): switch to contract when task 28 lands (record, emergency contact, programs).
+  myRecord: ownRead<st.StudentRecord>('/students/me/record'),
+  saveEmergencyContact: (body: st.EmergencyContactInput, _viewer: Viewer, key: string) =>
+    post<st.StudentRecord>('/students/me/emergency-contact', key, body),
+  myPrograms: ownRead<st.ProgramEnrollment[]>('/students/me/program-enrollments'),
+  // TODO(M1-44): switch to contract when task 29 lands (course enrollment and holds).
+  myEnrolment: ownRead<st.EnrolmentView>('/students/me/course-enrollments'),
+  /** Adds a course. The server checks deadlines, prerequisites, seats and holds. */
+  addCourse: (offeringId: string, _viewer: Viewer, key: string) =>
+    post<st.CourseEnrolment>('/students/me/course-enrollments', key, { offeringId }),
+  /** Drops or withdraws. The server decides which one the date allows. */
+  changeCourse: (
+    enrolmentId: string,
+    action: st.CourseEnrolmentAction,
+    _viewer: Viewer,
+    key: string,
+  ) =>
+    post<st.CourseEnrolment>(
+      `/students/me/course-enrollments/${seg(enrolmentId)}/${route(action)}`,
+      key,
+    ),
+  myHolds: ownRead<st.Hold[]>('/students/me/holds'),
+  // TODO(M1-44): switch to contract when task 18 lands (invoices).
+  invoices: ownRead<st.StudentInvoice[]>('/students/me/invoices'),
+  invoice: ownReadOf<st.StudentInvoice>((id) => `/students/me/invoices/${seg(id)}`),
+  /** The current payment plan with its instalments and awards, or null. */
+  myPaymentPlan: ownRead<st.PaymentPlan | null>('/students/me/payment-plan'),
+  // TODO(M1-44): switch to contract when task 31 lands (hosted checkout and payments).
+  /** Payments and refunds, newest first. */
+  myPayments: ownRead<st.PaymentRecord[]>('/students/me/payments'),
+  /** The amount and the award disclosure to show before payment (HEF-03). */
+  checkoutDisclosure: ownReadOf<st.CheckoutDisclosure>(
+    (invoiceId) => `/students/me/invoices/${seg(invoiceId)}/checkout-disclosure`,
+  ),
+  /** Opens a hosted checkout session; card details never reach IVU (CMS-FIN-02). */
+  startCheckout: (
+    invoiceId: string,
+    confirmed: { amountMinor: string; disclosureId: string },
+    _viewer: Viewer,
+    key: string,
+  ) =>
+    post<st.CheckoutStart>(
+      `/students/me/invoices/${seg(invoiceId)}/checkout-sessions`,
+      key,
+      confirmed,
+    ),
+  /** Where a checkout stands after the student comes back. Posted only after the webhook. */
+  checkoutSession: ownReadOf<st.CheckoutSession>(
+    (sessionId) => `/students/me/checkout-sessions/${seg(sessionId)}`,
+  ),
   course: (id: string) => http<fx.CourseDetail | undefined>(`/students/me/courses/${seg(id)}`),
   lessonContent: (id: string) => http<fx.LessonContent>(`/lessons/${seg(id)}`),
   notifications: () => http<fx.AppNotification[]>('/notifications'),
@@ -322,15 +405,17 @@ export const liveApi = {
   moderationQueue: (tenantId: string) =>
     http<fx.ModItem[]>(tenantPath(tenantId, '/moderation/items')),
   moderationItem: (id: string, tenantId: string) =>
-    http<fx.ModItem | undefined>(tenantPath(tenantId, `/moderation/items/${seg(id)}`)),
+    http<fx.ModItem | undefined>(tenantPath(tenantId, `/moderation/items/${recordId(id)}`)),
   decide: (id: string, body: DecisionBody, viewer: Viewer, key: string) =>
-    post<fx.ModItem>(inTenant(viewer, `/moderation/items/${seg(id)}/decision`), key, body),
+    post<fx.ModItem>(inTenant(viewer, `/moderation/items/${recordId(id)}/decision`), key, body),
   release: (id: string, viewer: Viewer, key: string) =>
-    post<fx.ModItem>(inTenant(viewer, `/moderation/items/${seg(id)}/release`), key),
+    post<fx.ModItem>(inTenant(viewer, `/moderation/items/${recordId(id)}/release`), key),
   appeal: (id: string, tenantId: string) =>
-    http<{ row: pd.Row; detail: pd.AppealDetail }>(tenantPath(tenantId, `/appeals/${seg(id)}`)),
+    http<{ row: pd.Row; detail: pd.AppealDetail }>(
+      tenantPath(tenantId, `/appeals/${recordId(id)}`),
+    ),
   decideAppeal: (id: string, body: AppealBody, viewer: Viewer, key: string) =>
-    post<pd.Row>(inTenant(viewer, `/appeals/${seg(id)}/decision`), key, body),
+    post<pd.Row>(inTenant(viewer, `/appeals/${recordId(id)}/decision`), key, body),
 
   /** A list in the caller's scope. Each row says which actions the caller may take. */
   rows: listRows,
@@ -342,7 +427,8 @@ export const liveApi = {
     body: { reason?: string },
     viewer: Viewer,
     key: string,
-  ) => post<pd.ListRow>(`${listPath(resource, viewer)}/${seg(id)}/${route(action)}`, key, body),
+  ) =>
+    post<pd.ListRow>(`${listPath(resource, viewer)}/${recordId(id)}/${route(action)}`, key, body),
   /** Sends only what the person typed. The server sets the status, times and who acted. */
   create: (resource: string, fields: Record<string, string>, viewer: Viewer, key: string) =>
     post<pd.ListRow>(listPath(resource, viewer), key, fields),
@@ -366,11 +452,179 @@ export const liveApi = {
   detail: (kind: 'application' | 'contract', id: string, tenantId: string) =>
     http<md.Detail>(
       kind === 'application'
-        ? `/franchise-applications/${seg(id)}`
-        : tenantPath(tenantId, `/contracts/${seg(id)}`),
+        ? `/franchise-applications/${recordId(id)}`
+        : tenantPath(tenantId, `/contracts/${recordId(id)}`),
     ),
   territories: (tenantId: string) => http<pd.TerritoryNode[]>(tenantPath(tenantId, '/territories')),
 
+  // Headquarters operations (Milestone 1 task 43). Each list is on the session's HQ tenant, in the
+  // path (Decisions 17). A decision on a row a franchise owns (local fees, catalog entries,
+  // applications it handles) is sent under the row's own tenant, as the task 3 contract does for
+  // every route ("under the tenant it acts on"); the API answers 404 unless that tenant is in the
+  // caller's scope (data model 4.3). Approvals carry no body that names the approver: the API takes them from
+  // the token, and answers an approval without a fresh step-up sign-in with an RFC 9470 challenge,
+  // which `http` turns into the step-up sign-in (task 37). Shapes outside packages/contracts are
+  // proposals in features/hq/model.ts.
+  /** Staff memberships of the tenant (task 3 contract; IDs only, no names). */
+  hqMemberships: (viewer: Viewer) => http<hq.MembershipPage>(inTenant(viewer, '/memberships')),
+  /** Role grants waiting for a decision (task 3 contract). */
+  hqRoleGrants: (viewer: Viewer) =>
+    http<hq.RoleGrantPage>(inTenant(viewer, '/role-grants?status=requested')),
+  /** Approves a requested grant; the API asks for a fresh step-up (task 3). */
+  approveRoleGrant: (viewer: Viewer, grantId: string, key: string) =>
+    post<hq.RoleGrant>(inTenant(viewer, `/role-grants/${recordId(grantId)}/approve`), key),
+  /** Rejects a requested grant, or withdraws the caller's own request (task 3). */
+  rejectRoleGrant: (viewer: Viewer, grantId: string, key: string) =>
+    post<hq.RoleGrant>(inTenant(viewer, `/role-grants/${recordId(grantId)}/reject`), key),
+
+  // Task 4 contract. The routes act on the HQ tenant only, so the server fixes the tenant and the
+  // path carries none. The person comes from the
+  // token; only the preview server reads the viewer.
+  /** Removal requests: every one for an approver, the caller's own for a requester. */
+  privilegedRemovals: (viewer: Viewer) => {
+    void viewer;
+    return http<hq.PrivilegedRemovalPage>('/privileged-removals');
+  },
+  /** Asks for the two-person removal of an HQ privileged holder (task 4). */
+  requestPrivilegedRemoval: (viewer: Viewer, body: hq.RequestPrivilegedRemoval, key: string) => {
+    void viewer;
+    return post<hq.PrivilegedRemoval>('/privileged-removals', key, body);
+  },
+  /** The second person approves or refuses; approval needs a phishing-resistant step-up. */
+  decidePrivilegedRemoval: (
+    viewer: Viewer,
+    requestId: string,
+    decision: 'approve' | 'reject',
+    key: string,
+  ) => {
+    void viewer;
+    return post<hq.PrivilegedRemoval>(
+      `/privileged-removals/${recordId(requestId)}/${route(decision)}`,
+      key,
+    );
+  },
+
+  // TODO(M1-43): switch to the contract when task 26 lands.
+  /** Eligibility exception requests routed to the HQ admissions officer (CMS-ADM-03, Q-16). */
+  eligibilityExceptions: (viewer: Viewer) =>
+    http<hq.Page<hq.EligibilityException>>(inTenant(viewer, '/eligibility-exceptions')),
+  /** Approves or refuses an exception, with the reason (task 26). */
+  decideEligibilityException: (
+    viewer: Viewer,
+    row: Pick<hq.EligibilityException, 'id' | 'tenantId'>,
+    decision: 'approve' | 'refuse',
+    body: hq.EligibilityDecisionBody,
+    key: string,
+  ) => {
+    void viewer;
+    return post<hq.EligibilityException>(
+      tenantPath(row.tenantId, `/eligibility-exceptions/${recordId(row.id)}/${route(decision)}`),
+      key,
+      body,
+    );
+  },
+
+  // TODO(M1-43): switch to the contract when task 25 lands.
+  /** Possible duplicate persons flagged at submission (task 25). */
+  duplicatePersons: (viewer: Viewer) =>
+    http<hq.Page<hq.DuplicatePersonFlag>>(inTenant(viewer, '/duplicate-persons')),
+  /** Keeps the two persons separate, or links the new one to the existing person (task 25). */
+  decideDuplicatePerson: (
+    viewer: Viewer,
+    id: string,
+    decision: hq.DuplicateDecision,
+    key: string,
+  ) =>
+    post<hq.DuplicatePersonFlag>(
+      inTenant(viewer, `/duplicate-persons/${recordId(id)}/${route(decision)}`),
+      key,
+    ),
+
+  // TODO(M1-43): switch to the contract when task 22 lands.
+  /** Intakes of the academic structure (task 22, HQ registrar). */
+  intakes: (viewer: Viewer) => http<hq.Page<hq.Intake>>(inTenant(viewer, '/intakes')),
+  /** What the add-intake form offers. */
+  intakeForm: (viewer: Viewer) => http<hq.IntakeForm>(inTenant(viewer, '/intakes/form')),
+  /** Adds an intake. The server checks the authorization gate and the session. */
+  createIntake: (viewer: Viewer, body: hq.NewIntake, key: string) =>
+    post<hq.Intake>(inTenant(viewer, '/intakes'), key, body),
+  /** Catalog entries franchises asked to market (task 22). */
+  catalogEntries: (viewer: Viewer) =>
+    http<hq.Page<hq.CatalogEntry>>(inTenant(viewer, '/catalog-entries')),
+  /** Publishes, refuses or withdraws a catalog entry. */
+  catalogCommand: (
+    viewer: Viewer,
+    row: Pick<hq.CatalogEntry, 'id' | 'tenantId'>,
+    command: hq.CatalogCommand,
+    key: string,
+  ) => {
+    void viewer;
+    return post<hq.CatalogEntry>(
+      tenantPath(row.tenantId, `/catalog-entries/${recordId(row.id)}/${route(command)}`),
+      key,
+    );
+  },
+
+  // TODO(M1-43): switch to the contract when task 18 lands.
+  /** Fee schedule versions waiting for approval (FINF-01, DM-2). */
+  feeScheduleVersions: (viewer: Viewer) =>
+    http<hq.Page<hq.FeeScheduleVersion>>(inTenant(viewer, '/fee-schedule-versions')),
+  /** Approves or rejects a fee schedule version; never by the person who submitted it. */
+  decideFeeScheduleVersion: (
+    viewer: Viewer,
+    row: Pick<hq.FeeScheduleVersion, 'id' | 'tenantId'>,
+    decision: 'approve' | 'reject',
+    key: string,
+  ) => {
+    void viewer;
+    return post<hq.FeeScheduleVersion>(
+      tenantPath(row.tenantId, `/fee-schedule-versions/${recordId(row.id)}/${route(decision)}`),
+      key,
+    );
+  },
+
+  // TODO(M1-43): switch to the contract when task 32 lands.
+  /** The reconciliation queue: latest runs and unmatched statement lines (task 32). */
+  reconciliationQueue: (viewer: Viewer) =>
+    http<hq.ReconciliationQueue>(inTenant(viewer, '/reconciliation/queue')),
+  /** Matches an unmatched line by hand; the server checks the amount and currency. */
+  matchStatementLine: (viewer: Viewer, lineId: string, body: hq.MatchBody, key: string) =>
+    post<hq.UnmatchedLine>(
+      inTenant(viewer, `/reconciliation/lines/${recordId(lineId)}/match`),
+      key,
+      body,
+    ),
+  /** Marks an unmatched line for investigation, so it stays visible but leaves the queue's top. */
+  investigateStatementLine: (viewer: Viewer, lineId: string, key: string) =>
+    post<hq.UnmatchedLine>(
+      inTenant(viewer, `/reconciliation/lines/${recordId(lineId)}/investigate`),
+      key,
+    ),
+
+  // Screens laid out by the owner's screen designs (task 43). Later-phase calls run only in mock
+  // mode: outside it their pages read static sample content (Decisions 23, 48). The routes are the
+  // web app's proposals for the milestone that builds each feature.
+  /** Later-phase: the month's royalty settlements across the network (FINF-02, FINF-07). */
+  royaltyOverview: (viewer: Viewer) =>
+    http<hq.RoyaltyOverview>(inTenant(viewer, '/royalty-settlements/overview')),
+  /** Later-phase: the country launch in progress (REG-01, REG-02). */
+  countryLaunch: (viewer: Viewer) =>
+    http<hq.CountryLaunch>(inTenant(viewer, '/country-launches/current')),
+  /** Later-phase: the finance office's month (CMS-FIN-01..04). */
+  financeOverview: (viewer: Viewer) =>
+    http<sf.FinanceOverview>(inTenant(viewer, '/finance/overview')),
+  /** Later-phase: why a refund was asked for and who approved first (CMS-FIN-03). */
+  refundDetail: (viewer: Viewer, refundId: string) =>
+    http<sf.RefundDetail>(inTenant(viewer, `/finance/refunds/${recordId(refundId)}/detail`)),
+  /** Later-phase: result sets waiting for release (LMS-EXAM-06). */
+  resultSets: (viewer: Viewer) => http<sf.ResultSet[]>(inTenant(viewer, '/result-sets')),
+  /** Later-phase: releases a moderated result set; never by the person who moderated it. */
+  releaseResultSet: (viewer: Viewer, id: string, key: string) =>
+    post<sf.ResultSet>(inTenant(viewer, `/result-sets/${recordId(id)}/release`), key),
+  // TODO(M1-67): switch to the contract when task 67 lands (student record for the registrar).
+  /** One student's record as the registrar sees it (CMS-SIS-01); 404 outside the caller's scope. */
+  studentRecord: (viewer: Viewer, id: string) =>
+    http<sf.StudentRecord>(inTenant(viewer, `/students/${recordId(id)}/record`)),
   // Franchise portal (Milestone 1 task 41). Every call is on the session's tenant. Shapes that are
   // not in packages/contracts yet are proposals in features/franchise/model.ts.
   /** OPS-01 dashboard of the caller's franchise (task 34, SRS section 27 route). */

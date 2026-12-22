@@ -51,21 +51,38 @@ otherwise shows "Your organisation" and places the tenant by its codes alone (se
 
 ## Priority 2: student
 
-| Screen          | Endpoint (proposed)                                                                | Fields                                                                                                                                                              |
-| --------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Home            | `GET /v1/students/me`                                                              | `name, programme, cohort, cgpaX100, cgpaChangeX100`                                                                                                                 |
-| Home, next step | `GET /v1/students/me/up-next`                                                      | `title, meta, actionLabel, href`                                                                                                                                    |
-| Courses         | `GET /v1/students/me/courses`                                                      | `id, code, title, professor, progress, credits, nextClass`                                                                                                          |
-| Course detail   | `GET /v1/students/me/courses/{id}`                                                 | `summary, resumeAt, lessons[] { id, week, title, kind, minutes, status }, assignments[] { id, title, dueAt, status, weight }, materials[] { id, name, type, size }` |
-| Lesson          | `GET /v1/lessons/{id}`                                                             | `durationSec, resumeSec, transcript[] { t, text }`, video playback token                                                                                            |
-| Lesson notes    | `PUT /v1/lessons/{id}/progress`                                                    | `positionSec, bookmarked, note, done`                                                                                                                               |
-| Submit work     | `POST /v1/assignments/{id}/submissions`                                            | sends uploaded file ids; returns `receipt`                                                                                                                          |
-| Timetable, home | `GET /v1/students/me/calendar`                                                     | `id, at, title, kind: class, due or exam, href`                                                                                                                     |
-| Grades          | `GET /v1/students/me/grades` (released only)                                       | `courseId, course, assessment, score, outOf, releasedAt, checkedBy, aiMarked`                                                                                       |
-| Fees            | `GET /v1/students/me/invoices`                                                     | `id, description, amountMinor, currency, dueAt, status`                                                                                                             |
-| Add or drop     | `GET /v1/enrolment/offerings`, `POST /v1/enrolment/offerings/{id}/add` and `/drop` | `id, course, schedule, seats, status, allowedActions`, deadline                                                                                                     |
-| Requests        | `GET` and `POST` under `/v1/me/documents`, `/v1/me/tickets`, `/v1/me/appeals`      | `id, subject, filed or opened, status`; an appeal also sends `reason`                                                                                               |
-| Profile         | `PATCH /v1/students/me`                                                            | `phone, needsAdjustments`                                                                                                                                           |
+| Screen          | Endpoint (proposed)                                                           | Fields                                                                                                                                                              |
+| --------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Home            | `GET /v1/students/me`                                                         | `name, programme, cohort, cgpaX100, cgpaChangeX100`                                                                                                                 |
+| Home, next step | `GET /v1/students/me/up-next`                                                 | `title, meta, actionLabel, href`                                                                                                                                    |
+| Courses         | `GET /v1/students/me/courses`                                                 | `id, code, title, professor, progress, credits, nextClass`                                                                                                          |
+| Course detail   | `GET /v1/students/me/courses/{id}`                                            | `summary, resumeAt, lessons[] { id, week, title, kind, minutes, status }, assignments[] { id, title, dueAt, status, weight }, materials[] { id, name, type, size }` |
+| Lesson          | `GET /v1/lessons/{id}`                                                        | `durationSec, resumeSec, transcript[] { t, text }`, video playback token                                                                                            |
+| Lesson notes    | `PUT /v1/lessons/{id}/progress`                                               | `positionSec, bookmarked, note, done`                                                                                                                               |
+| Submit work     | `POST /v1/assignments/{id}/submissions`                                       | sends uploaded file ids; returns `receipt`                                                                                                                          |
+| Timetable, home | `GET /v1/students/me/calendar`                                                | `id, at, title, kind: class, due or exam, href`                                                                                                                     |
+| Grades          | `GET /v1/students/me/grades` (released only)                                  | `courseId, course, assessment, score, outOf, releasedAt, checkedBy, aiMarked`                                                                                       |
+| Requests        | `GET` and `POST` under `/v1/me/documents`, `/v1/me/tickets`, `/v1/me/appeals` | `id, subject, filed or opened, status`; an appeal also sends `reason`                                                                                               |
+
+### Student self-service (Milestone 1 task 44)
+
+Stand-in shapes are in `src/lib/contracts/student.ts`; each call there is marked with the task whose
+contract replaces it (18 invoices, 28 record and programmes, 29 enrolment and holds, 31 checkout).
+Every path is under `/v1/students/me`: the student comes from the token, and anything outside the
+caller's own record answers 404.
+
+| Screen         | Endpoint (proposed)                                                                                         | Fields                                                                                                                                                                                                                                                                                                                                                          |
+| -------------- | ----------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Profile        | `GET /v1/students/me/record`, `POST /v1/students/me/emergency-contact`                                      | `studentNumber, displayName, email (read-only, IDN-12), emergencyContact { name, relationship, phone }, rowVersion`; a stale `rowVersion` answers 409                                                                                                                                                                                                           |
+| Programme      | `GET /v1/students/me/program-enrollments`                                                                   | `programName, curriculumVersion, cohort, status, startedOn, enrolledVia, award { awardingBody, qualificationLevel, recognitionNotes } or null`                                                                                                                                                                                                                  |
+| Add or drop    | `GET /v1/students/me/course-enrollments`, `POST` it with `offeringId`, `POST .../{id}/drop`, `.../withdraw` | `sessions[] { addUntil, dropUntil, withdrawUntil, addOpen, creditsMin, creditsMax }`, `programCredits { earned, required }` (whole credits, rounded down by the server), `enrolled[] { status, allowedActions, offeringId, kind (required or elective), schedule, delivery, liveClassesPerWeek }`, `offerings[] { seatsLeft, prerequisites, allowedActions, notOpenReason, kind, schedule, delivery, liveClassesPerWeek, adviserNote }` (task 29; `adviserNote` is later-phase, from the AI adviser)                                                                                                                                                                                         |
+| Holds          | `GET /v1/students/me/holds`                                                                                 | `typeLabel, placedAt, source (finance, admissions or registrar), howToClear, href, blocks { registration, examEntry, award, officialTranscript }`; no hold blocks earned records, an unofficial transcript or results release, and only a manual registrar hold with a recorded reason may set `officialTranscript`                                                                                                                                                                                                                                                                              |
+| Fees           | `GET /v1/students/me/invoices`, `GET .../invoices/{id}`                                                     | `invoiceNumber, description, currency, issuedOn, dueOn, lines[], totalMinor, paidMinor, balanceMinor, state, payable` (all computed by the server)                                                                                                                                                                                                              |
+| Before you pay | `GET /v1/students/me/invoices/{id}/checkout-disclosure`                                                     | `amountMinor, currency, programName, award { disclosureId, awardingBody, qualificationLevel, recognitionNotes }`: the text recorded on the invoice at issue, word for word (HEF-03); an issued invoice is payable whatever today's authorization                                                                                                                                                                                                                                      |
+| Pay            | `POST /v1/students/me/invoices/{id}/checkout-sessions`                                                      | `sessionId, checkoutUrl` (an `https:` page on the provider's host, or a path of this site); an `open` or `processing` session for the same invoice and amount is returned again, whatever the key; the body carries the `amountMinor` the student was shown and the `disclosureId` they confirmed (kept as evidence), a mismatch answers 409, and the server charges its own balance, never the amount the browser sends |
+| Payment return | `GET /v1/students/me/checkout-sessions/{id}`                                                                | `status: open, processing, posted, failed or expired`, `receiptNumber, postedAt, balanceMinor` once posted after the signed webhook                                                                                                                                                                                                                             |
+| Payment plan    | `GET /v1/students/me/payment-plan` (task 18)                                                | `title, currency, instalments[] { dueOn, amountMinor, state: paid, due, overdue or later }, totalLabel, totalMinor, awards[] { title, note }`, or null |
+| Payment history | `GET /v1/students/me/payments` (task 31)                                                    | `id, receivedOn, description, amountMinor` (negative for a refund), `currency, state: paid, pending or refunded`; receipt files come later             |
 
 ## Priority 3: live class, exams, AI tutor
 
@@ -124,6 +141,28 @@ sending franchise's comment.
 | Country approvals      | `GET /v1/hq/authorizations`                                           | `country, programmes, status, note`                                                                 |
 | Quality and audits     | `GET /v1/hq/audit-findings`, `POST .../{id}/close`                    | same as franchise, across the network                                                               |
 
+### Headquarters operations (Milestone 1 task 43)
+
+Lists are under `/v1/tenants/{tenantId}/` (the HQ tenant from the session); a decision on a row
+a franchise owns (exceptions, catalog entries, local fees) goes under the row's own `tenantId`;
+the removal routes carry no tenant, as the server fixes it. Answers carry IDs, codes and times only; money is minor units in a
+string with its currency; lists are keyset pages `{ items, nextCursor }`. Shapes in
+`src/features/hq/model.ts`; each switches to its contract when its task lands (`TODO(M1-43)`).
+
+| Screen                  | Endpoint                                                                                     | Task, code                                                     |
+| ----------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Staff                   | `GET memberships` (contract)                                                                 | 3, `core.membership.manage`                                    |
+| Role requests           | `GET role-grants?status=requested`, `POST role-grants/{id}/approve` (step-up), `/reject`     | 3, `core.role_grant.manage`                                    |
+| Remove privileged holder| `GET /v1/privileged-removals`, `POST /v1/privileged-removals`, `POST .../{id}/approve`, `/reject` | 4, `core.person.offboard`, `core.privileged_removal.read`, `.approve` |
+| Eligibility exceptions  | `GET eligibility-exceptions`, `POST .../{id}/approve`, `/refuse` with `{ reason }`           | 26, `admissions.eligibility_exception.decide`                  |
+| Duplicate persons       | `GET duplicate-persons`, `POST .../{id}/keep-separate`, `/link`                              | 25, `admissions.duplicate_person.review`                       |
+| Intakes                 | `GET intakes`, `GET intakes/form`, `POST intakes`                                            | 22, proposed `sis.intake.manage`                               |
+| Catalog entries         | `GET catalog-entries`, `POST .../{id}/publish`, `/refuse`, `/withdraw`                       | 22, proposed `admissions.catalog_entry.manage`                 |
+| Fee approval            | `GET fee-schedule-versions`, `POST .../{id}/approve`, `/reject`                              | 18, proposed `finance.fee_schedule.approve`                    |
+| Reconciliation          | `GET reconciliation/queue`, `POST reconciliation/lines/{id}/match`, `/investigate`           | 32, proposed `finance.reconciliation.manage`                   |
+
+Every approval may answer 401 with an RFC 9470 step-up challenge; the client signs in again.
+
 ## Later screens
 
 | Screen                       | Endpoint (proposed)                                       | Fields                                           |
@@ -143,9 +182,10 @@ sending franchise's comment.
 `src/features/later-phase/laterPhase.ts` lists them (owner decision 9 of 2026-12-20 and the
 lead's safety conditions):
 
-- Outside mock mode every later-phase page shows an empty state and loads nothing, so no
-  invented record and no live action appears in a real deployment. Static sample content with
-  locked actions for the staff pages comes with Milestone 1 task 37.
+- Outside mock mode the staff and headquarters later-phase pages show static sample content
+  (`src/features/later-phase/samples.ts`, clearly fake) under the banner, with every action
+  locked, and call no API (task 43). Every other later-phase page shows an empty state and loads
+  nothing (the franchise ones until task 41).
 - In mock mode, staff, franchise and headquarters pages (moderation, release, appeals, refunds,
   settlements, help desk, quality audits) and pages in a person's own space (courses, timetable,
   grades, requests, AI tutor, exams, live classes) show the banner "Sample data — this feature is

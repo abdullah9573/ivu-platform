@@ -1,5 +1,5 @@
 import type { MeResponse, TenantLabel } from '@/features/auth/identity';
-import { APPLY_PERMISSION, permissionsFor } from '@/features/auth/permissions';
+import { APPLY_PERMISSION, HQ_OPERATIONS, permissionsFor } from '@/features/auth/permissions';
 
 // Mock data shaped like the SRS endpoints. Replace by the real API when the backend is ready.
 /** Preview shape of a student profile. */
@@ -34,15 +34,6 @@ export interface Grade {
   releasedAt: string;
   checkedBy: string;
   aiMarked: boolean;
-}
-/** Preview shape of an invoice; money is a decimal string of minor units. */
-export interface Invoice {
-  id: string;
-  description: string;
-  amountMinor: string;
-  currency: string;
-  dueAt: string;
-  status: 'paid' | 'due-soon' | 'overdue';
 }
 /** Preview shape of the next step. */
 export interface UpNext {
@@ -104,7 +95,7 @@ export const courses: Course[] = [
     id: 'ma110',
     code: 'MA110',
     title: 'Discrete Mathematics',
-    professor: 'AI Prof. Euler',
+    professor: 'AI Prof. Orin',
     progress: 81,
     credits: 3,
   },
@@ -141,34 +132,6 @@ export const grades: Grade[] = [
     releasedAt: '2026-11-28T08:00:00Z',
     checkedBy: 'Dr. Example Second',
     aiMarked: false,
-  },
-];
-
-/** Invented invoices for the preview. */
-export const invoices: Invoice[] = [
-  {
-    id: 'INV-2201',
-    description: 'Tuition, instalment 2 of 4',
-    amountMinor: '8500000',
-    currency: 'PKR',
-    dueAt: '2026-12-22T00:00:00Z',
-    status: 'due-soon',
-  },
-  {
-    id: 'INV-2102',
-    description: 'Tuition, instalment 1 of 4',
-    amountMinor: '8500000',
-    currency: 'PKR',
-    dueAt: '2026-09-22T00:00:00Z',
-    status: 'paid',
-  },
-  {
-    id: 'INV-2050',
-    description: 'Registration fee',
-    amountMinor: '1200000',
-    currency: 'PKR',
-    dueAt: '2026-08-30T00:00:00Z',
-    status: 'paid',
   },
 ];
 
@@ -504,7 +467,19 @@ export const accounts: Account[] = [
     't-franchise',
     permissionsFor('franchise'),
   ),
-  account('hq@example.com', true, 'Example Director', 'p-hq', 't-hq', permissionsFor('hq')),
+  // The headquarters preview holds the network codes and the operations codes of task 43 except
+  // approving a removal, so the two-person rules show: the approver below decides its requests.
+  account('hq@example.com', true, 'Example Director', 'p-hq', 't-hq', [
+    ...permissionsFor('hq'),
+    ...HQ_OPERATIONS.filter((code) => code !== 'core.privileged_removal.approve'),
+  ]),
+  account('hq-approver@example.com', true, 'Example Approver', 'p-hq-approver', 't-hq', [
+    'core.privileged_removal.read',
+    'core.privileged_removal.approve',
+    'core.role_grant.manage',
+    'admissions.eligibility_exception.decide',
+    'finance.fee_schedule.approve',
+  ]),
   account('finance@example.com', true, 'Example Finance', 'p-finance', 't-hq', [
     'finance.refund.request',
     'finance.refund.approve',

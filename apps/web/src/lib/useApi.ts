@@ -1,6 +1,19 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useViewer } from '@/features/auth/useViewer';
-import { api, type Viewer } from './api';
+import { useLaterPhaseMode } from '@/features/later-phase/LaterPhaseMode';
+import {
+  SAMPLE_APPEAL_DETAILS,
+  SAMPLE_APPEALS,
+  SAMPLE_MODERATION,
+  sampleModerationItem,
+  sampleRows,
+} from '@/features/later-phase/samples';
+import { api, ApiError, type Viewer } from './api';
+
+/** A sample record that does not exist reads like any record outside the caller's scope. */
+const sampleNotFound = (): never => {
+  throw new ApiError(404, 'We could not find this.');
+};
 
 /** A query whose cache belongs to one tenant, so a switch never shows another tenant's data. */
 function useTenantQuery<T, S = T>(
@@ -23,8 +36,73 @@ export const useCourses = (enabled = true) =>
   useTenantQuery(['courses'], () => api.courses(), { enabled });
 /** Released grades. */
 export const useGrades = () => useTenantQuery(['grades'], () => api.grades());
-/** The student's invoices. */
-export const useInvoices = () => useTenantQuery(['invoices'], () => api.invoices());
+/**
+ * A query about the signed-in student's own record. The viewer goes to the mock server only; the
+ * real API takes the student from the token. The person id is in the key, so one person's answers
+ * are never shown to the next person who signs in on the same browser.
+ */
+function useOwnQuery<T>(
+  key: unknown[],
+  queryFn: (viewer: ReturnType<typeof useViewer>) => Promise<T>,
+  options: {
+    enabled?: boolean;
+    refetchInterval?: (data: T | undefined, reads: number) => number | false;
+  } = {},
+) {
+  const viewer = useViewer();
+  return useQuery({
+    queryKey: ['own', viewer.personId, ...key, viewer.tenantId],
+    queryFn: () => queryFn(viewer),
+    enabled: options.enabled ?? true,
+    retry: false,
+    refetchInterval: options.refetchInterval
+      ? (q) => options.refetchInterval?.(q.state.data, q.state.dataUpdateCount) ?? false
+      : undefined,
+  });
+}
+
+/** The query key prefix of the signed-in student's own data, for invalidation after a change. */
+export const OWN_KEY = 'own';
+
+/** The student's own record: number, email and emergency contact. */
+export const useMyRecord = () => useOwnQuery(['record'], (v) => api.myRecord(v));
+/** The programs the student studies, with the award disclosure. */
+export const useMyPrograms = () => useOwnQuery(['programs'], (v) => api.myPrograms(v));
+/** Sessions, the courses taken and the courses that could be added. */
+export const useMyEnrolment = () => useOwnQuery(['enrolment'], (v) => api.myEnrolment(v));
+/** Active holds on the student's account. */
+export const useMyHolds = () => useOwnQuery(['holds'], (v) => api.myHolds(v));
+/** The student's issued invoices. */
+export const useInvoices = () => useOwnQuery(['invoices'], (v) => api.invoices(v));
+/** The student's payment plan, or null. */
+export const useMyPaymentPlan = () => useOwnQuery(['plan'], (v) => api.myPaymentPlan(v));
+/** The student's payments and refunds. */
+export const useMyPayments = () => useOwnQuery(['payments'], (v) => api.myPayments(v));
+/** One of the student's invoices. */
+export const useInvoice = (id: string) =>
+  useOwnQuery(['invoice', id], (v) => api.invoice(id, v), { enabled: Boolean(id) });
+/** What to show before paying one invoice (HEF-03). */
+export const useCheckoutDisclosure = (invoiceId: string, enabled: boolean) =>
+  useOwnQuery(['disclosure', invoiceId], (v) => api.checkoutDisclosure(invoiceId, v), {
+    enabled: Boolean(invoiceId) && enabled,
+  });
+/** How many times the return page asks before it says the payment is still being confirmed. */
+export const CHECKOUT_MAX_READS = 30;
+
+/** True while a checkout is waiting for the provider's signed webhook. */
+export const checkoutPending = (status: string | undefined): boolean =>
+  status === 'open' || status === 'processing';
+
+/**
+ * A checkout session after the return from the provider. It asks again while the payment is not
+ * posted yet, at most `CHECKOUT_MAX_READS` times, and stops once it is posted, failed or expired.
+ */
+export const useCheckoutSession = (sessionId: string, everyMs = 1000) =>
+  useOwnQuery(['checkout', sessionId], (v) => api.checkoutSession(sessionId, v), {
+    enabled: Boolean(sessionId),
+    refetchInterval: (data, reads) =>
+      checkoutPending(data?.status) && reads < CHECKOUT_MAX_READS ? everyMs : false,
+  });
 /** The public programme list. */
 export const useProgrammes = () =>
   useQuery({ queryKey: ['programmes'], queryFn: () => api.programmes() });
@@ -34,17 +112,38 @@ export const useProgramme = (id: string) =>
 /** One course with its lessons and assignments. */
 export const useCourse = (id: string) =>
   useTenantQuery(['course', id], () => api.course(id), { enabled: Boolean(id) });
+// On a later-phase page outside mock mode (task 43, Decisions 48) the hooks below read the static
+// sample content and never call the API; their cache keys start with 'sample', so sample and real
+// answers never share a cache entry.
 /** AI-marked work waiting for people. */
-export const useModerationQueue = (enabled = true) =>
-  useTenantQuery(['moderation'], (tenantId) => api.moderationQueue(tenantId), { enabled });
+export function useModerationQueue(enabled = true) {
+  const { staticSample } = useLaterPhaseMode();
+  return useTenantQuery(
+    staticSample ? ['sample', 'moderation'] : ['moderation'],
+    (tenantId) =>
+      staticSample
+        ? Promise.resolve(structuredClone([...SAMPLE_MODERATION]))
+        : api.moderationQueue(tenantId),
+    { enabled },
+  );
+}
 /** One item of the moderation queue. */
-export const useModerationItem = (id: string) =>
-  useTenantQuery(['moderation', id], (tenantId) => api.moderationItem(id, tenantId));
+export function useModerationItem(id: string) {
+  const { staticSample } = useLaterPhaseMode();
+  return useTenantQuery(
+    staticSample ? ['sample', 'moderation', id] : ['moderation', id],
+    async (tenantId) =>
+      staticSample
+        ? (sampleModerationItem(id) ?? sampleNotFound())
+        : api.moderationItem(id, tenantId),
+  );
+}
 /** A lesson's transcript and position. */
 export const useLessonContent = (id: string) =>
   useTenantQuery(['lesson', id], () => api.lessonContent(id));
 /** The person's notifications. */
-export const useNotifications = () => useTenantQuery(['notifications'], () => api.notifications());
+export const useNotifications = (enabled = true) =>
+  useTenantQuery(['notifications'], () => api.notifications(), { enabled });
 /** The unread number on the top bar. */
 export const useUnreadCount = (enabled: boolean) =>
   useTenantQuery(['notifications'], () => api.notifications(), {
@@ -55,16 +154,27 @@ export const useUnreadCount = (enabled: boolean) =>
 export const useEvents = (enabled = true) =>
   useTenantQuery(['events'], () => api.events(), { enabled });
 /** One appeal with its evidence. */
-export const useAppeal = (id: string) =>
-  useTenantQuery(['appeal', id], (tenantId) => api.appeal(id, tenantId), {
-    enabled: Boolean(id),
-  });
+export function useAppeal(id: string) {
+  const { staticSample } = useLaterPhaseMode();
+  return useTenantQuery(
+    staticSample ? ['sample', 'appeal', id] : ['appeal', id],
+    async (tenantId) => {
+      if (!staticSample) return api.appeal(id, tenantId);
+      const row = SAMPLE_APPEALS.find((r) => r.id === id);
+      const detail = SAMPLE_APPEAL_DETAILS[id];
+      return row && detail ? structuredClone({ row, detail }) : sampleNotFound();
+    },
+    { enabled: Boolean(id) },
+  );
+}
 /** A list screen's rows, each with the actions this person may take. */
 export function useRows(resource: string) {
   const viewer = useViewer();
+  const { staticSample } = useLaterPhaseMode();
   return useQuery({
-    queryKey: ['rows', resource, viewer.tenantId],
-    queryFn: () => api.rows(resource, viewer),
+    queryKey: [staticSample ? 'sample-rows' : 'rows', resource, viewer.tenantId],
+    queryFn: () =>
+      staticSample ? Promise.resolve(sampleRows(resource)) : api.rows(resource, viewer),
   });
 }
 /** The choices a form field offers. */
@@ -92,6 +202,25 @@ export const useDetail = (kind: 'application' | 'contract', id: string) =>
 /** The territory tree. */
 export const useTerritories = () =>
   useTenantQuery(['territories'], (tenantId) => api.territories(tenantId));
+
+/**
+ * A later-phase page's query: outside mock mode it answers the static sample content and never
+ * calls the API (task 43, Decisions 23 and 48); in mock mode it calls the mock server. Sample and
+ * real answers never share a cache entry.
+ */
+export function usePhaseQuery<T>(
+  key: string,
+  live: (viewer: ReturnType<typeof useViewer>) => Promise<T>,
+  sample: () => T,
+) {
+  const viewer = useViewer();
+  const { staticSample } = useLaterPhaseMode();
+  return useQuery({
+    queryKey: [staticSample ? 'sample' : 'phase', key, viewer.tenantId],
+    queryFn: () => (staticSample ? Promise.resolve(structuredClone(sample())) : live(viewer)),
+    retry: false,
+  });
+}
 
 /**
  * A franchise query on the session's tenant. The viewer, and with it the tenant, comes only from

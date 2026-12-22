@@ -3,8 +3,9 @@ import { render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { AuthProvider } from '@/features/auth/AuthContext';
 import { FranchiseDashboardPage } from '@/features/franchise/DashboardPage';
+import { HqHome, SectionPage, StaffHome } from '@/features/portals/PortalPages';
 import { SAMPLE_DATA_TITLE } from '@/features/later-phase/laterPhase';
-import { HqHome, StaffHome } from '@/features/portals/PortalPages';
+import { LOCKED_NOTE } from '@/features/later-phase/LaterPhaseMode';
 import { StudentHome } from '@/features/student/StudentPages';
 import { AppShell } from '@/layouts/AppShell';
 import { FocusLayout } from '@/layouts/FocusLayout';
@@ -44,11 +45,17 @@ vi.mock('@/lib/api', async (importOriginal) => {
     invoices: [
       {
         id: 'inv-1',
+        invoiceNumber: 'INV-0001',
         description: 'Tuition',
-        amountMinor: '10000',
         currency: 'GBP',
-        dueAt: '2027-01-15T00:00:00Z',
-        status: 'due-soon',
+        issuedOn: '2026-12-01',
+        dueOn: '2027-01-15',
+        lines: [{ description: 'Tuition', amountMinor: '10000', taxMinor: '0' }],
+        totalMinor: '10000',
+        paidMinor: '0',
+        balanceMinor: '10000',
+        state: 'unpaid',
+        payable: true,
       },
     ],
   };
@@ -94,14 +101,55 @@ describe('later-phase pages outside mock mode (owner decision 9)', () => {
     calls.length = 0;
   });
 
-  it('AppShell: a staff sample page shows no records and no actions', async () => {
+  it('AppShell: a staff sample page shows static samples, locked, and calls no API (task 43)', async () => {
     show(
-      '/staff/appeals',
+      '/staff/finance',
       <AppShell>
-        <Page />
+        <SectionPage />
       </AppShell>,
     );
-    await expectComing();
+    expect(await screen.findByText(SAMPLE_DATA_TITLE)).toBeInTheDocument();
+    expect(await screen.findByText(/to Sample Student 0001/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Approve refund' })).toBeDisabled();
+    expect(screen.getAllByText(new RegExp(LOCKED_NOTE)).length).toBeGreaterThan(0);
+    expect(calls).toEqual([]);
+  });
+
+  it('AppShell: royalty settlements show static samples with every action locked', async () => {
+    show(
+      '/hq/settlements',
+      <AppShell>
+        <SectionPage />
+      </AppShell>,
+    );
+    expect(await screen.findByRole('heading', { name: 'Royalty settlements' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close November' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Pause new enrolments' })).toBeDisabled();
+    expect(calls).toEqual([]);
+  });
+
+  it('AppShell: a country launch shows static samples and activation stays locked', async () => {
+    show(
+      '/hq/authorizations',
+      <AppShell>
+        <SectionPage />
+      </AppShell>,
+    );
+    expect(await screen.findByText('Final sign-off')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Activate Sample Country' })).toBeDisabled();
+    expect(calls).toEqual([]);
+  });
+
+  it('AppShell: a headquarters sample page shows static samples, locked (task 43)', async () => {
+    show(
+      '/hq/quality',
+      <AppShell>
+        <SectionPage />
+      </AppShell>,
+    );
+    expect(await screen.findByText('Sample finding about signage')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Close finding' })[0]).toBeDisabled();
+    expect(calls).not.toContain('rows');
   });
 
   it('AppShell: a course page shows the empty state and does not fetch the course', async () => {
@@ -137,11 +185,15 @@ describe('later-phase pages outside mock mode (owner decision 9)', () => {
 
   it('student home: shows real invoices without later-phase widgets or their calls', async () => {
     show('/app', <StudentHome />);
-    expect(await screen.findByText('Good morning, Sample')).toBeInTheDocument();
-    expect(await screen.findByText('Next payment')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent(
+      /Good morning, .*Sample/,
+    );
+    expect(await screen.findByRole('region', { name: 'Up next' })).toHaveTextContent(/Pay GBP 100/);
     expect(screen.queryByText('Cumulative GPA')).not.toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'My courses' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Coming up' })).not.toBeInTheDocument();
+    // The design's later-phase sections keep their place but hold no records, only a note.
+    const courses = screen.getByRole('heading', { name: 'My courses' }).closest('section');
+    expect(courses).toHaveTextContent(/show here when learning opens/);
+    expect(courses?.querySelectorAll('li')).toHaveLength(0);
     for (const name of ['courses', 'upNext', 'events']) expect(calls).not.toContain(name);
   });
 
@@ -163,7 +215,9 @@ describe('later-phase pages outside mock mode (owner decision 9)', () => {
 
   it('headquarters home: shows pilot figures without the audit-findings tile', async () => {
     show('/hq', <HqHome />);
-    expect(await screen.findByText('Active franchises')).toBeInTheDocument();
+    expect(await screen.findByText('Active centres')).toBeInTheDocument();
+    expect(screen.queryByText('Royalties collected')).not.toBeInTheDocument();
+    expect(screen.queryByText('AI agents')).not.toBeInTheDocument();
     expect(screen.queryByText('Open audit findings')).not.toBeInTheDocument();
     expect([...new Set(calls)]).toEqual(['hqSummary']);
   });

@@ -8,8 +8,12 @@ import { TerritoriesPage } from './TerritoriesPage';
 import { useAuth } from '@/features/auth/AuthContext';
 import { NotFoundPage } from '@/features/not-found/NotFoundPage';
 import { actionsLocked, showLaterPhaseData } from '@/features/later-phase/laterPhase';
+import { NetworkOverview } from '@/features/hq/NetworkOverview';
+import { CountryLaunchPage, RoyaltySettlementsPage } from '@/features/hq/LaterPhasePages';
+import { FinanceOfficePage } from '@/features/staff/FinanceOfficePage';
+import { FranchiseApplicationsPage } from '@/features/hq/FranchiseApplicationsPage';
 import { QueryState } from '@/lib/QueryState';
-import { useHqSummary, useModerationQueue, useStaffSummary } from '@/lib/useApi';
+import { useModerationQueue, useStaffSummary } from '@/lib/useApi';
 
 /** Staff home: what is waiting for people. */
 export function StaffHome({ laterPhase = showLaterPhaseData() }: { laterPhase?: boolean }) {
@@ -78,57 +82,19 @@ export function StaffHome({ laterPhase = showLaterPhaseData() }: { laterPhase?: 
   );
 }
 
-/** Headquarters overview of the network. */
+/** Headquarters overview of the network (07-franchise-and-hq page 02). */
 export function HqHome({ laterPhase = showLaterPhaseData() }: { laterPhase?: boolean }) {
-  // A pilot dashboard shows only figures pilot services produce: quality audits are later-phase.
-  const { user } = useAuth();
-  const q = useHqSummary();
-  return (
-    <>
-      <h1>Good morning, {user?.displayName}</h1>
-      <QueryState q={q}>
-        {(s) => (
-          <>
-            <NextStepCard
-              title={`${s.applicationsReady} franchise applications are ready for a decision`}
-              meta="Due diligence checks are complete"
-              actionLabel="Review applications"
-              href="/hq/applications"
-            />
-            <section className="app-group">
-              <h2>Network</h2>
-              <div className="row">
-                <StatTile
-                  label="Active franchises"
-                  value={String(s.activeFranchises)}
-                  note={`${s.onboarding} in onboarding`}
-                />
-                <StatTile
-                  label="Countries approved"
-                  value={String(s.countriesApproved)}
-                  note={`${s.countriesInReview} under legal review`}
-                  trend="warn"
-                />
-                {laterPhase ? (
-                  <StatTile
-                    label="Open audit findings"
-                    value={String(s.openFindings)}
-                    note={`${s.overdueFindings} overdue`}
-                    trend="bad"
-                  />
-                ) : null}
-              </div>
-            </section>
-          </>
-        )}
-      </QueryState>
-    </>
-  );
+  return <NetworkOverview laterPhase={laterPhase} />;
 }
 
 /** Finds the screen for the current path. Any other address is "not found". */
 export function SectionPage() {
   const { pathname } = useLocation();
+  // Pages laid out by the owner's screen designs (task 43) come before the generic list screens.
+  if (pathname === '/hq/settlements') return <RoyaltySettlementsPage />;
+  if (pathname === '/hq/authorizations') return <CountryLaunchPage />;
+  if (pathname === '/staff/finance') return <FinanceOfficePage />;
+  if (pathname === '/hq/applications') return <FranchiseApplicationsPage />;
   const spec = PAGES[pathname];
   if (spec) return <ResourcePage spec={spec} locked={actionsLocked(pathname)} />;
   if (pathname === '/hq/territories') return <TerritoriesPage />;

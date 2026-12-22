@@ -10,10 +10,11 @@ import { USE_MOCKS } from '@/lib/mode';
  *   person's real record.
  * - `public`: a public page. It never shows invented records, not even in mock mode.
  *
- * Outside mock mode every later-phase page shows an empty state and loads nothing.
+ * Outside mock mode the staff and headquarters `sample` pages show static sample content from
+ * `samples.ts` under the banner, with every action locked, and call no API (task 43, milestone
+ * Decisions 22, 23 and 48). Every other later-phase page shows an empty state and loads nothing.
  * TODO(M1-41): show static sample content with locked actions on the franchise `sample` pages
- * outside mock mode. TODO(M1-43): the same for the staff and headquarters `sample` pages
- * (milestone Decisions 48).
+ * outside mock mode.
  *
  * This is a convenience for the screens. The API is the real check: it refuses what a caller may
  * not do, whatever the browser shows.
@@ -48,6 +49,9 @@ export const LATER_PHASE_PAGES: readonly LaterPhasePage[] = [
   { prefix: '/franchise/exams', kind: 'sample' },
   { prefix: '/hq/settlements', kind: 'sample' },
   { prefix: '/hq/quality', kind: 'sample' },
+  // A country launch (07-franchise-and-hq page 05): more countries come in Phase 3 (Decisions 19);
+  // the pilot's authorizations are reviewed reference data (Decisions 8).
+  { prefix: '/hq/authorizations', kind: 'sample' },
   // The student's own space: learning, grades, requests and the AI tutor.
   { prefix: '/app/courses', kind: 'personal' },
   { prefix: '/app/timetable', kind: 'personal' },
@@ -80,6 +84,16 @@ export function laterPhaseOf(pathname: string): LaterPhasePage | undefined {
  * may load and show its data. Only in mock mode, where every record is invented.
  */
 export const showLaterPhaseData = (mocks: boolean = USE_MOCKS): boolean => mocks;
+
+/**
+ * True for a later-phase page that shows static sample content with locked actions outside mock
+ * mode: a staff or headquarters `sample` page (task 43, Decisions 48). Never a public page and
+ * never a person's own record page (Decisions 25).
+ */
+export function staticSampleOutsideMocks(pathname: string): boolean {
+  const page = laterPhaseOf(pathname);
+  return page?.kind === 'sample' && (under(pathname, '/staff') || under(pathname, '/hq'));
+}
 
 /**
  * Whether a page's actions are locked: a later-phase franchise page is read-only for the roles

@@ -117,6 +117,26 @@
   text-align: end;
 }
 
+/* A fact whose value is a paragraph, such as recognition notes: the text sits under its label. */
+.facts > .facts-block {
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.facts > .facts-block dd {
+  font-weight: 400;
+  text-align: start;
+}
+
+/* A short list of links, one per line, with no bullets. */
+.link-list {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
 .schedule {
   display: grid;
   margin: 0;
@@ -486,6 +506,38 @@ p.stat {
   margin: 0;
 }
 
+/* Headquarters hub pages (task 43): a list of links, hairlines between rows, no boxes (principle 2). */
+.hub-links {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.hub-links li {
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--line);
+}
+.hub-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+  font-weight: 600;
+}
+.hub-links p {
+  margin: 0;
+}
+
+/* A short list inside a table cell, such as the prices of a fee version. */
+.plain-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* A locked later-phase action: the disabled button and its written note side by side. */
+.locked-action {
+  align-items: center;
+}
+
 .crit-mark {
   display: grid;
   gap: var(--space-2);
@@ -625,6 +677,941 @@ p.stat {
 
   .app-page .ivu-btn {
     white-space: normal;
+  }
+}
+
+/* Portal screens as the owner's screen designs lay them out (src/layouts/Screen.tsx; task 43). */
+.screen-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-4);
+}
+.screen-head-text {
+  flex: 1;
+  min-width: 0;
+}
+.screen-head h1 {
+  margin: 0;
+}
+.screen-meta {
+  margin: var(--space-1) 0 0;
+  color: var(--ink-secondary);
+}
+.screen-head-actions {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.screen-head-aside {
+  font-weight: 600;
+  padding-top: var(--space-2);
+}
+.screen-head-lead {
+  flex: none;
+}
+.screen-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: var(--space-4);
+}
+.screen-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(18rem, 24rem);
+  gap: var(--space-6);
+  align-items: start;
+}
+.screen-columns-even {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.screen-main,
+.screen-side {
+  display: grid;
+  gap: var(--space-6);
+  min-width: 0;
+}
+.screen-panel {
+  display: grid;
+  gap: var(--space-3);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+.screen-panel-boxed {
+  padding: var(--space-6);
+  border: 1px solid var(--ink);
+  border-radius: var(--radius-lg);
+}
+.screen-eyebrow {
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--ink-secondary);
+}
+.screen-panel-boxed .screen-eyebrow {
+  color: var(--primary);
+  font-weight: 600;
+}
+.screen-panel-title {
+  margin: 0;
+  font-size: 1.375rem;
+  line-height: 1.3;
+}
+.screen-panel-sub {
+  margin: 0;
+  color: var(--ink-secondary);
+}
+.screen-facts > div {
+  border-bottom: 1px solid var(--line-soft);
+}
+.screen-facts dt {
+  color: var(--ink-secondary);
+}
+.screen-facts dd {
+  text-align: right;
+}
+.screen-note {
+  display: flex;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+  color: var(--ink-secondary);
+}
+.screen-note > svg {
+  flex: none;
+  margin-top: 2px;
+}
+.screen-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--line);
+}
+.screen-section-head :is(h2, h3) {
+  margin: 0;
+  font-size: 1.25rem;
+}
+.screen-section-right {
+  color: var(--ink-secondary);
+}
+.screen-checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.screen-check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.screen-check-mark {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-pill);
+  background: var(--neutral-soft);
+  color: var(--ink-secondary);
+  font-weight: 700;
+}
+.screen-check-done .screen-check-mark {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.screen-check-review .screen-check-mark {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.screen-check-text {
+  display: grid;
+  flex: 1;
+}
+.screen-check-status {
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+.screen-check-done .screen-check-status {
+  color: var(--success);
+}
+.screen-check-review .screen-check-status {
+  color: var(--warning);
+}
+.screen-after {
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--ink-secondary);
+}
+.screen-actions {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.screen-actions > .ivu-btn-primary {
+  flex: 1;
+}
+.screen-attention {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.screen-attention li {
+  display: grid;
+  grid-template-columns: 6rem minmax(0, 1fr) auto;
+  gap: var(--space-3);
+  align-items: center;
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--line-soft);
+}
+.screen-attention strong {
+  display: block;
+}
+.screen-filters {
+  display: flex;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  align-items: end;
+}
+.screen-filters .ivu-field {
+  min-width: 12rem;
+}
+.ivu-table tr.is-selected > * {
+  background: var(--surface-sunken);
+}
+.screen-avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  border-radius: var(--radius-pill);
+  background: var(--primary-wash);
+  color: var(--primary);
+  font: 600 1.5rem/1 var(--font-sans);
+}
+.screen-tree-0 {
+  font-weight: 700;
+}
+.screen-tree-indent {
+  display: inline-block;
+}
+.screen-code {
+  margin: 0;
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--stage);
+  color: var(--on-stage);
+  font: var(--text-code);
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+}
+.screen-quote {
+  margin: 0;
+  font-size: 1.125rem;
+}
+.screen-answer p {
+  font-family: var(--font-serif);
+  font-size: 1.125rem;
+  line-height: 1.7;
+}
+.screen-mark-ai {
+  background: var(--success-soft);
+}
+.screen-mark-disagree {
+  background: var(--warning-soft);
+}
+.screen-criterion {
+  display: grid;
+  gap: var(--space-2);
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--line-soft);
+}
+.screen-criterion-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.screen-criterion-head > strong {
+  flex: 1;
+}
+.screen-criterion-head .ivu-field {
+  width: 5rem;
+}
+.screen-total {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+.screen-total .ivu-stat-value {
+  font-size: 2rem;
+}
+.screen-choice {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.screen-choice label {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  min-height: var(--control-height-lg);
+  padding: 0 var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+.screen-choice label:has(input:checked) {
+  border-color: var(--primary);
+  background: var(--primary-wash);
+}
+.screen-choice input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--primary);
+}
+.screen-rule ol {
+  margin: 0;
+  padding-left: var(--space-6);
+  display: grid;
+  gap: var(--space-2);
+}
+
+@media (max-width: 960px) {
+  .screen-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .screen-head {
+    flex-wrap: wrap;
+  }
+  .screen-attention li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/*
+ * Student portal screens of Milestone 1 task 44, laid out as the owner's screen designs
+ * (Design/IVU portal UI design/03-student-portal pages 01, 05, 08 and 09; 08-phone-screens pages
+ * 01 and 08). `desk-only` and `phone-only` swap the few words and blocks the phone design changes.
+ */
+@media (width <= 760px) {
+  .desk-only {
+    display: none !important;
+  }
+}
+
+@media (width > 760px) {
+  .phone-only {
+    display: none !important;
+  }
+}
+
+.page-head {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.page-sub {
+  color: var(--ink-secondary);
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--ink);
+}
+
+.section-head h2 {
+  font: var(--text-section-title);
+}
+
+.section-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+.locked,
+.locked-note {
+  color: var(--ink-muted);
+}
+
+.locked {
+  cursor: not-allowed;
+  text-decoration: underline dotted;
+}
+
+.full-width {
+  width: 100%;
+}
+
+/* Home (page 01). */
+.home-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.home-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 28rem;
+  gap: var(--space-12);
+  align-items: start;
+}
+
+.home-main,
+.home-side {
+  display: grid;
+  gap: var(--space-10);
+}
+
+.home-main > section > h2,
+.home-side > section > h2,
+.home-today h2 {
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--ink);
+  font: var(--text-section-title);
+}
+
+.home-today ul,
+.home-courses ul,
+.home-due ul,
+.home-notices ul,
+.enrol-main ul,
+.course-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.today-row {
+  display: grid;
+  grid-template-columns: 5rem minmax(0, 1fr) auto;
+  gap: var(--space-4);
+  align-items: center;
+  padding-block: var(--space-4);
+  border-bottom: 1px solid var(--line);
+}
+
+.today-row > span,
+.course-row > span,
+.due-row > span,
+.notice-row {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.today-time {
+  font: 600 1.25rem/1 var(--font-mono);
+  color: var(--ink-secondary);
+}
+
+.today-first .today-time {
+  color: var(--primary);
+}
+
+.ask-row {
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-end;
+}
+
+.ask-row .ivu-field {
+  flex: 1;
+}
+
+.course-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 10rem;
+  gap: var(--space-4);
+  align-items: center;
+  padding-block: var(--space-4);
+  border-bottom: 1px solid var(--line);
+}
+
+.due-row {
+  display: grid;
+  grid-template-columns: 4rem minmax(0, 1fr);
+  gap: var(--space-3);
+  padding-block: var(--space-3);
+  border-bottom: 1px solid var(--line);
+}
+
+.due-date {
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.home-fees,
+.home-due,
+.home-notices {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.notice-row {
+  padding-block: var(--space-3);
+  border-bottom: 1px solid var(--line);
+}
+
+.home-tutor-card {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-4);
+  border: 1px solid var(--ai-line);
+  border-radius: var(--radius-lg);
+  background: var(--ai-soft);
+  color: var(--ai-ink);
+  text-decoration: none;
+}
+
+.home-fee-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+
+.home-fee-line > span {
+  display: grid;
+}
+
+/* Fees (page 05). */
+.fees-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-8);
+  align-items: start;
+  padding-top: var(--space-6);
+  border-top: 1px solid var(--line);
+}
+
+.fees-main,
+.fees-side {
+  display: grid;
+  gap: var(--space-6);
+}
+
+.amount-xl {
+  font: 700 3rem/1.1 var(--font-sans);
+  color: var(--ink);
+}
+
+.pay-method {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.pay-method[data-locked] {
+  cursor: not-allowed;
+  color: var(--ink-muted);
+}
+
+.pay-button {
+  width: 100%;
+}
+
+.plan-bar {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plan-step {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.plan-step-bar {
+  height: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--line);
+}
+
+.plan-step-paid .plan-step-bar {
+  background: var(--success-solid);
+}
+
+.plan-step-paid strong {
+  color: var(--success);
+}
+
+.plan-step-due .plan-step-bar {
+  background: var(--warning-solid);
+}
+
+.plan-step-due strong {
+  color: var(--warning);
+}
+
+.plan-step-overdue .plan-step-bar {
+  background: var(--danger-solid);
+}
+
+.plan-step-overdue strong {
+  color: var(--danger);
+}
+
+.trouble-paying {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding-top: var(--space-6);
+  border-top: 1px solid var(--line);
+}
+
+.scholarship-note {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+/* Profile and settings (page 08). */
+.profile-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--space-6);
+  align-items: center;
+}
+
+.settings-layout {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr);
+  gap: var(--space-8);
+  align-items: start;
+  padding-top: var(--space-6);
+  border-top: 1px solid var(--line);
+}
+
+.settings-nav ul {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-nav a {
+  display: block;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  color: var(--ink-secondary);
+  text-decoration: none;
+}
+
+.settings-nav a:hover,
+.settings-nav a:focus-visible {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.settings-body {
+  display: grid;
+  gap: var(--space-10);
+}
+
+.settings-body > section {
+  padding-bottom: var(--space-8);
+  border-bottom: 1px solid var(--line);
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding-block: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+
+.locked-check {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.text-size-choice {
+  grid-template-columns: repeat(3, max-content);
+}
+
+.settings-matrix td,
+.settings-matrix th[scope='col']:not(:first-child) {
+  text-align: center;
+}
+
+/* Enrolment (page 09). */
+.enrol-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 22rem;
+  gap: var(--space-6);
+  align-items: start;
+}
+
+.enrol-main {
+  display: grid;
+  gap: var(--space-6);
+}
+
+.course-group {
+  border-top: 1px solid var(--line);
+}
+
+.course-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-6);
+  border-bottom: 1px solid var(--line);
+}
+
+.course-group-head h2 {
+  font: var(--text-section-title);
+}
+
+.course-choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--space-4);
+  align-items: center;
+  padding: var(--space-4) var(--space-6);
+  border-bottom: 1px solid var(--line);
+}
+
+.course-choice input {
+  width: 1.5rem;
+  height: 1.5rem;
+  accent-color: var(--primary);
+}
+
+.course-choice label {
+  display: grid;
+  gap: var(--space-1);
+  cursor: pointer;
+}
+
+.course-choice[data-checked] {
+  background: var(--primary-wash);
+}
+
+.course-choice[data-locked] {
+  background: var(--surface-sunken);
+}
+
+.course-choice[data-locked] label {
+  cursor: not-allowed;
+}
+
+.course-electives {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.course-credits {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.choice-reason {
+  color: var(--warning);
+}
+
+.course-list .course-choice {
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding-inline: 0;
+}
+
+.course-list .course-choice > span {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.enrol-side {
+  display: grid;
+  gap: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+
+.enrol-side h2 {
+  font: var(--text-section-title);
+}
+
+.adviser-box {
+  display: grid;
+  gap: var(--space-3);
+  justify-items: start;
+  padding: var(--space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface-sunken);
+}
+
+@media (width <= 960px) {
+  .home-grid,
+  .fees-grid,
+  .settings-layout,
+  .enrol-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Phone (08-phone-screens pages 01 and 08). */
+@media (width <= 760px) {
+  .home-grid,
+  .home-main,
+  .home-side {
+    display: contents;
+  }
+
+  .home-today {
+    order: 1;
+  }
+
+  .home-due {
+    order: 2;
+  }
+
+  .home-tutor-card {
+    order: 3;
+  }
+
+  .home-fees {
+    order: 4;
+  }
+
+  .app-page:has(.home-grid) {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-6);
+  }
+
+  .today-first {
+    grid-template-columns: minmax(0, 1fr);
+    border-bottom: 0;
+  }
+
+  .today-first .today-time {
+    display: none;
+  }
+
+  .today-first .today-action {
+    width: 100%;
+  }
+
+  .amount-xl {
+    font-size: 2.25rem;
+  }
+
+  .pay-sticky {
+    position: sticky;
+    /* Above the phone bottom bar of the app shell. */
+    inset-block-end: calc(4.5rem + var(--space-2));
+    z-index: 1;
+  }
+
+  .profile-head {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+}
+
+/* Paragraphs inside these blocks are spaced by the grid gap, not by their own margins. */
+.page-head p,
+.home-head p,
+.pay-panel p,
+.home-fees p,
+.setting-row p,
+.adviser-box p,
+.home-ask p,
+.enrol-side p {
+  margin: 0;
+}
+
+.due-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.trouble-paying .ivu-btn {
+  white-space: nowrap;
+}
+
+.ask-row .ivu-input {
+  flex: 1;
+}
+
+.course-row .ivu-progress {
+  min-width: 0;
+  width: 100%;
+}
+
+.due-date {
+  display: grid;
+  justify-items: center;
+  line-height: 1.1;
+}
+
+.due-date strong {
+  font-size: 1.5rem;
+}
+
+.enrol-steps .ivu-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.enrol-steps .ivu-step {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+@media (width <= 760px) {
+  .enrol-steps .ivu-steps {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.home-ask,
+.home-courses {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.enrol-steps .ivu-step-now {
+  border: 2px solid var(--primary);
+}
+
+@media (width <= 760px) {
+  .home-today h2 {
+    padding: 0;
+    border: 0;
+    font: 600 0.875rem/1.3 var(--font-sans);
+    color: var(--ink-muted);
+  }
+
+  .home-today .today-first strong {
+    font-size: 1.25rem;
   }
 }
 

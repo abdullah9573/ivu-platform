@@ -63,7 +63,7 @@ describe('headquarters detail pages', () => {
     expect(
       await screen.findByRole('heading', { name: 'Example Education Ltd' }),
     ).toBeInTheDocument();
-    expect(screen.getByText('Financial standing')).toBeInTheDocument();
+    expect(screen.getByText('Money')).toBeInTheDocument();
   });
 
   it('says plainly when the record does not exist', async () => {

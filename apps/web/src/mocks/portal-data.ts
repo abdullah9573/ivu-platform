@@ -59,6 +59,7 @@ export const resources: Record<string, Row[]> = {
       currency: 'PKR',
       requestedBy: 'Example Finance',
       requestedById: 'p-finance',
+      requestedAt: '2026-12-10T09:00:00Z',
       status: 'Waiting for approval',
     },
     {
@@ -69,6 +70,7 @@ export const resources: Record<string, Row[]> = {
       currency: 'AED',
       requestedBy: 'Example Registrar',
       requestedById: 'p-staff',
+      requestedAt: '2026-12-11T10:30:00Z',
       status: 'Waiting for approval',
     },
     {
@@ -111,7 +113,7 @@ export const resources: Record<string, Row[]> = {
   records: [
     {
       id: 'st1',
-      student: 'Student 4821',
+      student: 'Example Student A',
       programme: 'BSc Computer Science',
       year: 'Year 2',
       standing: 'Good standing',
@@ -216,28 +218,31 @@ export const resources: Record<string, Row[]> = {
   // HQ
   applications: [
     {
-      id: 'fa1',
-      applicant: 'Example Education Ltd',
-      country: 'Kenya',
-      model: 'Master franchise',
-      checks: 'Complete',
-      status: 'Ready for decision',
-    },
-    {
       id: 'fa2',
       applicant: 'Example Learning Group',
+      location: 'Kuala Lumpur, Malaysia',
       country: 'Malaysia',
-      model: 'Franchise',
-      checks: 'Complete',
-      status: 'Ready for decision',
+      model: 'Hybrid centre',
+      checks: '3 of 5',
+      status: 'Checks in progress',
     },
     {
       id: 'fa3',
       applicant: 'Example Academy',
+      location: 'Cairo, Egypt',
       country: 'Egypt',
-      model: 'Franchise',
-      checks: 'In progress',
+      model: 'Exam centre',
+      checks: '1 of 5',
       status: 'Due diligence',
+    },
+    {
+      id: 'fa1',
+      applicant: 'Example Education Ltd',
+      location: 'Nairobi, Kenya',
+      country: 'Kenya',
+      model: 'Master franchise',
+      checks: '5 of 5',
+      status: 'Ready for decision',
     },
   ],
   contracts: [
@@ -279,31 +284,6 @@ export const resources: Record<string, Row[]> = {
       programmes: 'None yet',
       status: 'Under legal review',
       note: 'Waiting for local advice',
-    },
-  ],
-  // Student enrolment: courses open for adding or dropping this term
-  offerings: [
-    {
-      id: 'of1',
-      course: 'CS301 Operating Systems',
-      schedule: 'Tue 14:00',
-      seats: 12,
-      status: 'Open',
-    },
-    { id: 'of2', course: 'CS220 Algorithms', schedule: 'Thu 10:00', seats: 0, status: 'Full' },
-    {
-      id: 'of3',
-      course: 'CS201 Data Structures',
-      schedule: 'Fri 10:00',
-      seats: 5,
-      status: 'Enrolled',
-    },
-    {
-      id: 'of4',
-      course: 'MA110 Discrete Mathematics',
-      schedule: 'Wed 09:00',
-      seats: 8,
-      status: 'Enrolled',
     },
   ],
   // Franchise: students moving between franchises. Records are never copied, only access moves.
@@ -416,6 +396,22 @@ export interface AppealDetail {
   evidence: string[];
   markedBy: string;
   markedByPersonId: string;
+  // The appeal page of 04-teacher-portal page 04; optional so an older answer still renders.
+  /** The reason the student chose from the list, such as "The marking did not follow the rubric". */
+  reasonChosen?: string;
+  /** The question as the student saw it. */
+  question?: string;
+  /** The student's answer when it is code, shown on the dark stage. */
+  answerCode?: string;
+  /** The result of running the answer in the code sandbox, in words. */
+  sandbox?: string;
+  /** The mark given and the most the question allows. */
+  markGiven?: number;
+  markMax?: number;
+  /** Who marked it: the AI marker's version and the person who checked it. */
+  markedByLine?: string;
+  reasonRecorded?: string;
+  rubricSays?: string;
 }
 
 /** Extra detail shown on the appeal page. A person who marked the work cannot decide the appeal. */
@@ -429,6 +425,16 @@ export const appealDetails: Record<string, AppealDetail> = {
     evidence: ['Submission, page 3', 'Lesson 4 slides'],
     markedBy: 'Dr. Example Marker',
     markedByPersonId: 'p-marker-1',
+    reasonChosen: 'The marking did not follow the rubric',
+    question: 'Q3. Explain how your hash table handles collisions. (10 marks)',
+    answerCode:
+      'def put(table, key, value):\n    bucket = table[hash(key) % len(table)]\n    bucket.insert(0, (key, value))',
+    sandbox: 'Sandbox check: output matches the expected result (12 tests)',
+    markGiven: 6,
+    markMax: 10,
+    markedByLine: 'AI marker v2.6 · checked by Dr. Example Marker',
+    reasonRecorded: 'Correct handling. Did not use open addressing as in the model answer (-4).',
+    rubricSays: 'Full marks for any collision method that works and is explained.',
   },
   ap2: {
     id: 'ap2',
@@ -455,6 +461,10 @@ export interface TerritoryNode {
   name: string;
   kind: string;
   status: string;
+  /** Rights end, go-live or student count, as one short line (07-franchise-and-hq page 14). */
+  note?: string;
+  /** A clash with another node's rights, said in words; blocks the approval that caused it. */
+  clash?: string;
   children?: TerritoryNode[];
 }
 
@@ -462,33 +472,57 @@ export interface TerritoryNode {
 export const territories: TerritoryNode[] = [
   {
     name: 'IVU Headquarters',
-    kind: 'HQ',
+    kind: 'Headquarters',
     status: 'Active',
     children: [
       {
         name: 'Middle East and Africa',
-        kind: 'Region',
+        kind: 'Regional office',
         status: 'Active',
         children: [
           {
-            name: 'United Arab Emirates',
-            kind: 'Country',
-            status: 'Approved',
-            children: [{ name: 'IVU Dubai Franchise', kind: 'Franchise', status: 'Active' }],
+            name: 'IVU Dubai Franchise',
+            kind: 'Country master franchise · UAE',
+            status: 'Active, exclusive',
+            note: 'to Aug 2031',
+            clash:
+              'Example Learning Group (new application) asks for exclusive rights in Dubai. IVU Dubai Franchise already holds exclusive rights there until 2031. The application cannot be approved until this is resolved.',
+            children: [
+              {
+                name: 'IVU Dubai Centre',
+                kind: 'Hybrid centre',
+                status: 'Active',
+                note: '312 students',
+              },
+              {
+                name: 'IVU Sharjah Annex',
+                kind: 'Exam centre',
+                status: 'Onboarding',
+                note: 'Go-live 1 Feb',
+              },
+            ],
           },
           { name: 'Kenya', kind: 'Country', status: 'Under legal review' },
         ],
       },
       {
         name: 'South Asia',
-        kind: 'Region',
+        kind: 'Regional office',
         status: 'Active',
         children: [
           {
-            name: 'Pakistan',
-            kind: 'Country',
-            status: 'Approved',
-            children: [{ name: 'IVU Lahore Franchise', kind: 'Franchise', status: 'Active' }],
+            name: 'IVU Lahore Franchise',
+            kind: 'Direct franchise · Pakistan',
+            status: 'Active, non-exclusive',
+            note: 'to Mar 2030',
+            children: [
+              {
+                name: 'IVU Lahore Centre',
+                kind: 'Physical centre',
+                status: 'Active',
+                note: '1,046 students',
+              },
+            ],
           },
         ],
       },

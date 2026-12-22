@@ -87,11 +87,14 @@ export const CATALOG_CODES = [
 /**
  * Codes the screens use that the catalog does not hold yet, with the task that must add, rename or
  * reject them: task 64 for the codes the web app proposed (later-phase codes and the rest of
- * docs/screen-data.md); task 65's go-live codes are in the catalog now. No role holds them until
- * then, so their menus and actions stay closed outside mock mode.
+ * docs/screen-data.md), and the backend task whose endpoints the headquarters operations screens
+ * call (task 43: the codes the web app proposes to tasks 18, 22 and 32); task 65's go-live codes are
+ * in the catalog now. No role holds them until then, so their menus and actions stay closed outside
+ * mock mode.
  */
 // TODO(M1-64): move each code task 64 accepts into CATALOG_CODES under its approved name, and
 // rename or remove the ones it renames or rejects; PENDING_CODES must hold no M1-64 entry after.
+// TODO(M1-43): the same for the codes of tasks 18, 22 and 32 when each lands.
 export const PENDING_CODES = {
   'sis.enrolment.change_own': 'M1-64',
   'assessment.appeal.submit_own': 'M1-64',
@@ -106,6 +109,10 @@ export const PENDING_CODES = {
   'franchise.territory.read': 'M1-64',
   'franchise.contract.read': 'M1-64',
   'curriculum.authorization.manage': 'M1-64',
+  'sis.intake.manage': 'M1-22',
+  'admissions.catalog_entry.manage': 'M1-22',
+  'finance.fee_schedule.approve': 'M1-18',
+  'finance.reconciliation.manage': 'M1-32',
   'support.case.read': 'M1-64',
 } as const;
 
@@ -219,6 +226,27 @@ export const PERMISSIONS = {
     'franchise.audit.close',
   ],
 } as const satisfies Record<string, readonly Permission[]>;
+
+/**
+ * The codes of the headquarters operations screens (task 43): staff and grant approvals, HQ
+ * privileged removal, eligibility exceptions, duplicate persons, intakes and catalog, fee approval
+ * and reconciliation. Kept apart from `PERMISSIONS.hq`, which opens the network overview, so a
+ * person who only holds one of these lands on their own queue, never on network figures.
+ */
+export const HQ_OPERATIONS = [
+  'core.membership.manage',
+  'core.role_grant.manage',
+  'core.person.offboard',
+  'core.privileged_removal.read',
+  'core.privileged_removal.approve',
+  'admissions.eligibility_exception.decide',
+  'admissions.duplicate_person.review',
+  'sis.intake.manage',
+  'admissions.catalog_entry.manage',
+  'finance.fee_schedule.approve',
+  'finance.invoice.issue',
+  'finance.reconciliation.manage',
+] as const satisfies readonly Permission[];
 
 /** Needed to apply, follow an application and answer an offer. */
 export const APPLY_PERMISSION = 'admissions.application.write_own' satisfies Permission;

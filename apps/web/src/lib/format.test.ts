@@ -1,4 +1,8 @@
 import {
+  currencyName,
+  formatDayMonth,
+  formatShortDay,
+  formatTableDate,
   formatDate,
   formatDateTime,
   formatDay,
@@ -56,4 +60,19 @@ describe('format', () => {
 it('CMS-FIN-03: uses ISO 4217 decimals where Intl differs', () => {
   expect(formatMinor('1500', 'IQD')).toBe('IQD 1.500');
   expect(formatMinor('150', 'LBP')).toBe('LBP 1.50');
+});
+
+describe('day formats for the fees screens', () => {
+  it('writes a deadline day as "28 December"', () => {
+    expect(formatDayMonth('2026-12-28')).toBe('28 December');
+  });
+  it('writes a table date as "15 Oct 2026"', () => {
+    expect(formatTableDate('2026-10-15')).toBe('15 Oct 2026');
+  });
+  it('writes a phone date as "28 Dec"', () => {
+    expect(formatShortDay('2026-12-28')).toBe('28 Dec');
+  });
+  it('names the currency in the plural', () => {
+    expect(currencyName('PKR')).toBe('Pakistani rupees');
+  });
 });

@@ -72,14 +72,11 @@ describe('one primary button per screen (Design principle 1)', () => {
     localStorage.clear();
   });
 
-  it('grade release: rows have secondary buttons, the dialog holds the primary', async () => {
+  it('results release: rows have secondary buttons, one primary releases the chosen set', async () => {
     show('staff', '/staff/release', '/staff/release', <ReleasePage />, 'p-staff');
-    await userEvent.click(await screen.findByRole('button', { name: 'Release grade' }));
-    expect(screenPrimaryButtons()).toHaveLength(0);
-    const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByRole('button', { name: 'Release grade' })).toHaveClass(
-      'ivu-btn-primary',
-    );
+    const row = await screen.findByRole('button', { name: 'Release results' });
+    expect(row).not.toHaveClass('ivu-btn-primary');
+    expect(screenPrimaryButtons().map((b) => b.textContent)).toEqual(['Release to 214 students']);
   });
 
   it('course page: lesson and assignment rows have no primary button', async () => {
@@ -142,15 +139,18 @@ describe('Up next comes first on home screens (Design principle 1)', () => {
   beforeEach(() => resetMockStore());
 
   it('student home in the pilot: the next fee is the one job', async () => {
-    show('student', '/app', '/app', <StudentHome laterPhase={false} />);
+    // The invoices belong to the preview student; anyone else gets 404 (CMS-SIS-01).
+    show('student', '/app', '/app', <StudentHome laterPhase={false} />, 'p-student');
     await expectUpNextFirst();
     expect(screen.getByRole('region', { name: 'Up next' })).toHaveTextContent(/^Up nextPay PKR /);
     expect(screenPrimaryButtons().length).toBeLessThanOrEqual(1);
   });
 
-  it('student home with sample data', async () => {
+  it('student home with sample data: the Today list of the design is the up-next block', async () => {
     show('student', '/app', '/app', <StudentHome laterPhase />);
-    await expectUpNextFirst();
+    // 03-student-portal page 01 names the first block "Today" (on a phone, "Up next").
+    const today = await screen.findByRole('region', { name: /^Today/ });
+    expect([...document.querySelectorAll('section, aside')][0]).toBe(today);
     expect(screenPrimaryButtons().length).toBeLessThanOrEqual(1);
   });
 
@@ -159,13 +159,25 @@ describe('Up next comes first on home screens (Design principle 1)', () => {
     for (const [portal, path, ui] of [
       ['staff', '/staff', <StaffHome key="s" laterPhase />],
       ['franchise', '/franchise', <FranchiseDashboardPage key="f" laterPhase={false} />],
-      ['hq', '/hq', <HqHome key="h" laterPhase={false} />],
     ] as const) {
       const { unmount } = show(portal, path, path, ui);
       await expectUpNextFirst();
       expect(screenPrimaryButtons().length).toBeLessThanOrEqual(1);
       unmount();
     }
+  });
+});
+
+describe('headquarters network overview (07-franchise-and-hq page 02)', () => {
+  beforeEach(() => resetMockStore());
+
+  // The owner's screen design of this page opens with the title and its figures, not an Up next
+  // block, and the screen designs are the source of truth for layout (decision log 2026-12-21).
+  it('has no primary button and shows the network figures first', async () => {
+    show('hq', '/hq', '/hq', <HqHome laterPhase={false} />);
+    expect(await screen.findByRole('heading', { name: 'Network overview' })).toBeInTheDocument();
+    expect(await screen.findByRole('group', { name: 'Network figures' })).toBeInTheDocument();
+    expect(screenPrimaryButtons()).toHaveLength(0);
   });
 });
 
@@ -199,9 +211,9 @@ describe('AI is always labelled (Design principle 7)', () => {
     const courses = (await screen.findByRole('heading', { name: 'My courses' })).closest(
       'section',
     ) as HTMLElement;
-    await within(courses).findAllByRole('link');
-    const badges = courses.querySelectorAll('.ivu-chip-ai');
-    expect(badges.length).toBe(within(courses).getAllByRole('link').length);
+    const rows = await within(courses).findAllByRole('listitem');
+    const badges = courses.querySelectorAll('li .ivu-chip-ai');
+    expect(badges.length).toBe(rows.length);
   });
 });
 

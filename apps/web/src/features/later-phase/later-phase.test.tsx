@@ -1,5 +1,11 @@
 import { render, screen } from '@testing-library/react';
-import { LATER_PHASE_PAGES, laterPhaseOf, SAMPLE_DATA_TITLE } from './laterPhase';
+import {
+  LATER_PHASE_PAGES,
+  laterPhaseOf,
+  SAMPLE_DATA_TITLE,
+  staticSampleOutsideMocks,
+} from './laterPhase';
+import { useLaterPhaseMode } from './LaterPhaseMode';
 import { LaterPhaseGate } from './LaterPhaseGate';
 
 const Page = () => (
@@ -55,7 +61,41 @@ describe('later-phase pages (owner decision 9)', () => {
     expect(screen.getByText('Page content')).toBeInTheDocument();
   });
 
-  it.each(['/staff/appeals', '/hq/settlements', '/app/grades', '/exam/e1', '/verify'])(
+  it.each(['/staff/appeals', '/hq/settlements'])(
+    'shows sample content under the banner, with actions locked, on %s outside mock mode (task 43)',
+    (pathname) => {
+      const Locked = () => (useLaterPhaseMode().locked ? <p>Locked</p> : <p>Open</p>);
+      render(
+        <LaterPhaseGate pathname={pathname} mocks={false}>
+          <Page />
+          <Locked />
+        </LaterPhaseGate>,
+      );
+      expect(screen.getByText(SAMPLE_DATA_TITLE)).toBeInTheDocument();
+      expect(screen.getByText('Page content')).toBeInTheDocument();
+      expect(screen.getByText('Locked')).toBeInTheDocument();
+    },
+  );
+
+  it('keeps actions open in mock mode, where every record is a preview record', () => {
+    const Locked = () => (useLaterPhaseMode().locked ? <p>Locked</p> : <p>Open</p>);
+    render(
+      <LaterPhaseGate pathname="/staff/appeals" mocks>
+        <Locked />
+      </LaterPhaseGate>,
+    );
+    expect(screen.getByText('Open')).toBeInTheDocument();
+  });
+
+  it('never shows static samples on franchise, own-record or public pages', () => {
+    for (const path of ['/franchise/settlements', '/app/grades', '/exam/e1', '/verify']) {
+      expect(staticSampleOutsideMocks(path)).toBe(false);
+    }
+    expect(staticSampleOutsideMocks('/hq/quality')).toBe(true);
+    expect(staticSampleOutsideMocks('/hq/people')).toBe(false);
+  });
+
+  it.each(['/franchise/settlements', '/app/grades', '/exam/e1', '/verify'])(
     'shows an empty state, no records and no actions on %s outside mock mode',
     (pathname) => {
       render(

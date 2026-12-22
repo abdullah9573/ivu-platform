@@ -27,8 +27,8 @@ export interface NavEntry {
 /** A page with no menu item of its own, still behind its own permission. */
 export interface PageRule {
   href: string;
-  /** Needed to open the page and the pages below it. */
-  needs: Permission;
+  /** Needed to open the page and the pages below it: one code, or a list of which any one is enough. */
+  needs: Permission | readonly Permission[];
 }
 /** One signed-in area and its menu. */
 export interface Portal {
@@ -38,7 +38,8 @@ export interface Portal {
   nav: NavEntry[];
   /**
    * Pages reached from another page rather than the menu, so the menu keeps seven items
-   * (principle 4). `canOpen` checks them like menu items: none of them is open by default.
+   * (principle 4). `canOpen` checks them like menu items, the most specific rule first; none of
+   * them is open by default.
    */
   pages?: PageRule[];
   /**
@@ -200,6 +201,9 @@ export const PORTALS: Record<PortalId, Portal> = {
     id: 'hq',
     label: 'Headquarters',
     base: '/hq',
+    // Task 43 (decision log 2026-12-21): the network items keep their pages, and the menu gains
+    // the operations areas, each a short hub page; territories, country approvals, settlements
+    // and quality move under the hubs and the overview, so the menu keeps seven items.
     nav: [
       {
         label: 'Overview',
@@ -216,37 +220,72 @@ export const PORTALS: Record<PortalId, Portal> = {
         phone: true,
       },
       {
-        label: 'Territories',
-        icon: 'book',
-        href: '/hq/territories',
-        needs: 'franchise.territory.read',
-      },
-      {
         label: 'Contracts',
         icon: 'task',
         href: '/hq/contracts',
         needs: 'franchise.contract.read',
-        phone: true,
       },
       {
-        label: 'Settlements',
-        icon: 'card',
-        href: '/hq/settlements',
-        needs: 'finance.settlement.approve',
-        phone: true,
-      },
-      {
-        label: 'Country approvals',
+        label: 'People and access',
         icon: 'check',
-        href: '/hq/authorizations',
-        needs: 'curriculum.authorization.manage',
+        href: '/hq/people',
+        needs: [
+          'core.membership.manage',
+          'core.role_grant.manage',
+          'core.person.offboard',
+          'core.privileged_removal.read',
+          'core.privileged_removal.approve',
+        ],
+        phone: true,
       },
       {
-        label: 'Quality and audits',
-        icon: 'chart',
-        href: '/hq/quality',
-        needs: 'franchise.audit.close',
+        label: 'Admissions',
+        icon: 'inbox',
+        href: '/hq/admissions',
+        needs: ['admissions.eligibility_exception.decide', 'admissions.duplicate_person.review'],
       },
+      {
+        label: 'Programmes and intakes',
+        icon: 'book',
+        href: '/hq/catalog',
+        needs: [
+          'sis.intake.manage',
+          'admissions.catalog_entry.manage',
+          'curriculum.authorization.manage',
+        ],
+      },
+      {
+        label: 'Finance',
+        icon: 'card',
+        href: '/hq/finance',
+        needs: [
+          'finance.fee_schedule.approve',
+          'finance.invoice.issue',
+          'finance.reconciliation.manage',
+          'finance.settlement.approve',
+        ],
+        phone: true,
+      },
+    ],
+    pages: [
+      { href: '/hq/territories', needs: 'franchise.territory.read' },
+      { href: '/hq/quality', needs: 'franchise.audit.close' },
+      { href: '/hq/authorizations', needs: 'curriculum.authorization.manage' },
+      { href: '/hq/settlements', needs: 'finance.settlement.approve' },
+      { href: '/hq/people/staff', needs: ['core.membership.manage', 'core.person.offboard'] },
+      { href: '/hq/people/grants', needs: 'core.role_grant.manage' },
+      // Task 4: reads need core.privileged_removal.read (requesters, their own) or .approve.
+      {
+        href: '/hq/people/removals',
+        needs: ['core.privileged_removal.read', 'core.privileged_removal.approve'],
+      },
+      { href: '/hq/admissions/exceptions', needs: 'admissions.eligibility_exception.decide' },
+      { href: '/hq/admissions/duplicates', needs: 'admissions.duplicate_person.review' },
+      {
+        href: '/hq/finance/fees',
+        needs: ['finance.fee_schedule.approve', 'finance.invoice.issue'],
+      },
+      { href: '/hq/finance/reconciliation', needs: 'finance.reconciliation.manage' },
     ],
   },
 };
@@ -264,11 +303,11 @@ const TENANTS: Record<PortalId, TenantType[] | null> = {
 };
 
 /** The codes of which any one opens a menu item. */
-export const needsOf = (entry: Pick<NavEntry, 'needs'>): readonly Permission[] =>
+export const needsOf = (entry: NavEntry | PageRule): readonly Permission[] =>
   typeof entry.needs === 'string' ? [entry.needs] : entry.needs;
 
-/** True when the granted codes open the menu item. Deny by default: no match, no access. */
-const opens = (entry: Pick<NavEntry, 'needs'>, granted: Granted): boolean =>
+/** True when the granted codes open the menu item or page. Deny by default: no match, no access. */
+const opens = (entry: NavEntry | PageRule, granted: Granted): boolean =>
   needsOf(entry).some((code) => granted.includes(code));
 
 /** The menu items these permissions open. */

@@ -4,6 +4,7 @@ import {
   APPLY_PERMISSION,
   CATALOG_CODES,
   FRANCHISE_LEVEL_CODES,
+  HQ_OPERATIONS,
   isKnownPermission,
   PENDING_CODES,
   PERMISSIONS,
@@ -52,14 +53,21 @@ describe('permission codes and the role catalog (task 37, Decisions 17 and 22)',
     }
   });
 
-  it('names the role-catalog task that must add each pending code', () => {
-    for (const task of Object.values(PENDING_CODES)) expect(task).toMatch(/^M1-6[45]$/);
+  it('names the task that must add each pending code', () => {
+    // Role-catalog tasks 64 and 65, or the backend task whose endpoints a headquarters
+    // operations screen calls (task 43: tasks 18, 22 and 32).
+    for (const task of Object.values(PENDING_CODES)) expect(task).toMatch(/^M1-(18|22|32|6[45])$/);
   });
 
   it('checks only codes that exist in the catalog or wait for task 64 or 65', () => {
-    const used = new Set<string>([APPLY_PERMISSION, ...Object.values(PERMISSIONS).flat()]);
+    const used = new Set<string>([
+      APPLY_PERMISSION,
+      ...HQ_OPERATIONS,
+      ...Object.values(PERMISSIONS).flat(),
+    ]);
     for (const portal of Object.values(PORTALS)) {
-      for (const entry of portal.nav) for (const code of needsOf(entry)) used.add(code);
+      for (const entry of [...portal.nav, ...(portal.pages ?? [])])
+        for (const code of needsOf(entry)) used.add(code);
     }
     // Every `needs: '<code>'` in screens and in the mock server, which stands in for the API.
     for (const file of sources(SRC)) {
@@ -82,6 +90,7 @@ describe('permission codes and the role catalog (task 37, Decisions 17 and 22)',
       APPLY_PERMISSION,
       ...Object.values(PORTALS).flatMap((p) => p.nav.flatMap(needsOf)),
     ]);
+    expect(menuCodes.has('core.membership.manage')).toBe(true);
     const withoutScreens = new Set([
       // Roles whose screens come with later tasks: grading, curriculum, credentials, privacy,
       // audit, the CMS (its own admin), the platform and the HQ network screens of tasks 42 and 43.
@@ -92,14 +101,12 @@ describe('permission codes and the role catalog (task 37, Decisions 17 and 22)',
       'privacy_officer',
       'security_auditor',
       'platform_admin',
-      'hq_staff_admin',
       'hq_network_admin',
       'due_diligence_reviewer',
-      'admissions_officer',
       'cms_editor',
       'cms_publisher',
-      // Franchise finance screens (refunds, ledger) come with tasks 18 and 63.
-      'finance_officer',
+      // Franchise finance screens (refunds, ledger) come with tasks 18 and 63; the HQ finance
+      // officer opens the headquarters Finance screens of task 43.
       'finance_approver',
       // Go-live roles of task 65 whose screens come with tasks 45 (safeguarding cases), 55
       // (sensitive support cases) and 56 (credential equivalence decisions).

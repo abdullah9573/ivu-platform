@@ -100,13 +100,18 @@ export interface Detail {
   facts: { label: string; value: string }[];
   listTitle: string;
   /** A rate travels as basis points in `bp`; everything else is text in `value`. */
-  list: { label: string; value: string; bp?: number }[];
+  list: { label: string; value: string; bp?: number; detail?: string }[];
+  /** A franchise application's reference and the day it arrived (07-franchise-and-hq page 07). */
+  reference?: string;
+  appliedOn?: string;
 }
 
 /** Invented franchise applications. */
 export const applicationDetails: Record<string, Detail> = {
   fa1: {
     heading: 'Example Education Ltd',
+    reference: 'FA-2026-0011',
+    appliedOn: '2026-11-20',
     facts: [
       { label: 'Country', value: 'Kenya' },
       { label: 'Model', value: 'Master franchise' },
@@ -114,14 +119,21 @@ export const applicationDetails: Record<string, Detail> = {
     ],
     listTitle: 'Due diligence checks',
     list: [
-      { label: 'Legal registration', value: 'Passed' },
-      { label: 'Financial standing', value: 'Passed' },
-      { label: 'Quality and teaching capacity', value: 'Passed' },
-      { label: 'Ownership and conflicts of interest', value: 'Passed' },
+      {
+        label: 'Company and owners',
+        value: 'Passed',
+        detail: 'Registration and all owners over 10% verified',
+      },
+      { label: 'Money', value: 'Passed', detail: 'Proof of funds and business plan accepted' },
+      { label: 'Legal', value: 'Passed', detail: 'No issues found by legal counsel' },
+      { label: 'Academic readiness', value: 'Passed', detail: 'Video interview passed' },
+      { label: 'Territory', value: 'Passed', detail: 'No overlap with another territory' },
     ],
   },
   fa2: {
     heading: 'Example Learning Group',
+    reference: 'FA-2026-0031',
+    appliedOn: '2026-12-02',
     facts: [
       { label: 'Country', value: 'Malaysia' },
       { label: 'Model', value: 'Franchise' },
@@ -129,14 +141,29 @@ export const applicationDetails: Record<string, Detail> = {
     ],
     listTitle: 'Due diligence checks',
     list: [
-      { label: 'Legal registration', value: 'Passed' },
-      { label: 'Financial standing', value: 'Passed' },
-      { label: 'Quality and teaching capacity', value: 'Passed' },
-      { label: 'Ownership and conflicts of interest', value: 'Passed' },
+      {
+        label: 'Company and owners',
+        value: 'Passed',
+        detail: 'Registration and all owners over 10% verified',
+      },
+      { label: 'Money', value: 'Passed', detail: 'Proof of funds and business plan accepted' },
+      { label: 'Legal', value: 'Passed', detail: 'No issues found by legal counsel' },
+      {
+        label: 'Academic readiness',
+        value: 'In progress',
+        detail: 'Video interview booked for 16 Dec',
+      },
+      {
+        label: 'Territory',
+        value: 'In progress',
+        detail: 'Overlaps another centre area (not exclusive). Franchise director to confirm',
+      },
     ],
   },
   fa3: {
     heading: 'Example Academy',
+    reference: 'FA-2026-0034',
+    appliedOn: '2026-12-08',
     facts: [
       { label: 'Country', value: 'Egypt' },
       { label: 'Model', value: 'Franchise' },
@@ -144,10 +171,11 @@ export const applicationDetails: Record<string, Detail> = {
     ],
     listTitle: 'Due diligence checks',
     list: [
-      { label: 'Legal registration', value: 'Passed' },
-      { label: 'Financial standing', value: 'In progress' },
-      { label: 'Quality and teaching capacity', value: 'Not started' },
-      { label: 'Ownership and conflicts of interest', value: 'Not started' },
+      { label: 'Company and owners', value: 'Passed', detail: 'Registration verified' },
+      { label: 'Money', value: 'In progress', detail: 'Proof of funds under review' },
+      { label: 'Legal', value: 'Not started', detail: 'Waiting for documents' },
+      { label: 'Academic readiness', value: 'Not started', detail: 'Not started' },
+      { label: 'Territory', value: 'Not started', detail: 'Country not open yet' },
     ],
   },
 };

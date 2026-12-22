@@ -107,7 +107,7 @@ describe('franchise portal: what /v1/me permits (Decisions 22)', () => {
   it('every catalog role that holds a franchise page code gets one to seven menu items', () => {
     const pageCodes = new Set<string>([
       ...PORTALS.franchise.nav.flatMap(needsOf),
-      ...(PORTALS.franchise.pages ?? []).map((p) => p.needs),
+      ...(PORTALS.franchise.pages ?? []).flatMap(needsOf),
     ]);
     const roles = catalog.roles.filter((r) => r.permissions.some((c) => pageCodes.has(c)));
     expect(roles.length).toBeGreaterThan(0);
