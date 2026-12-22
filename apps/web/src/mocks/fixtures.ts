@@ -42,24 +42,6 @@ export interface UpNext {
   actionLabel: string;
   href: string;
 }
-/** Preview shape of a public programme. */
-export interface Programme {
-  id: string;
-  title: string;
-  level: string;
-  duration: string;
-  feeMinor: string;
-  currency: string;
-  deadline: string;
-  outcomes: string[];
-  mode: string;
-  /**
-   * The open intake an application goes to (data model 2.7 `intakes`). TODO(M1-39): take it from
-   * the catalog contract once task 39 builds the catalog pages.
-   */
-  intakeId?: string;
-}
-
 /** Invented student for the preview. */
 export const student: Student = {
   id: 'S-1042',
@@ -142,54 +124,6 @@ export const upNext: UpNext = {
   actionLabel: 'Join class',
   href: '/live/cs201',
 };
-
-/** Invented programmes for the preview. */
-export const programmes: Programme[] = [
-  {
-    id: 'bsc-cs',
-    intakeId: 'in-bsc-cs-2027',
-    title: 'BSc Computer Science',
-    level: 'Undergraduate',
-    duration: '4 years',
-    feeMinor: '34000000',
-    currency: 'PKR',
-    deadline: '2027-01-31T00:00:00Z',
-    mode: 'Online',
-    outcomes: [
-      'Design and analyse algorithms',
-      'Build and test software systems',
-      'Work with data and databases',
-    ],
-  },
-  {
-    id: 'msc-ds',
-    intakeId: 'in-msc-ds-2027',
-    title: 'MSc Data Science',
-    level: 'Postgraduate',
-    duration: '2 years',
-    feeMinor: '52000000',
-    currency: 'PKR',
-    deadline: '2027-02-15T00:00:00Z',
-    mode: 'Online',
-    outcomes: [
-      'Apply statistical learning',
-      'Manage data pipelines',
-      'Communicate findings clearly',
-    ],
-  },
-  {
-    id: 'cert-ai',
-    intakeId: 'in-cert-ai-2027',
-    title: 'Certificate in Applied AI',
-    level: 'Microcredential',
-    duration: '12 weeks',
-    feeMinor: '6000000',
-    currency: 'PKR',
-    deadline: '2027-01-10T00:00:00Z',
-    mode: 'Online',
-    outcomes: ['Use AI tools responsibly', 'Evaluate model output', 'Ship a small AI project'],
-  },
-];
 
 /** Preview shape of a lesson. */
 export interface Lesson {

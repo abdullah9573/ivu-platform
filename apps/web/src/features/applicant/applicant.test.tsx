@@ -7,6 +7,7 @@ import { APPLY_PERMISSION } from '@/features/auth/permissions';
 import { isUploadUrl, liveApi } from '@/lib/api';
 import { ApiError } from '@/lib/errors';
 import { resetApplicantStore, setApplicantClock, setScanDelay } from '@/mocks/applicant';
+import { CATALOG_IDS } from '@/mocks/catalog-data';
 import { mockApi } from '@/mocks/server';
 import { violations } from '@/test-utils/axe';
 import { screenPrimaryButtons } from '@/test-utils/designRules';
@@ -151,7 +152,7 @@ describe('your applications (CMS-ADM-04)', () => {
 // Whole journeys with several mock round trips: give a loaded CI machine time.
 describe('apply (CMS-ADM-02)', { timeout: 60_000 }, () => {
   it('says what to fix next to each field and in the summary, and stays on the step', async () => {
-    open('/apply/bsc-cs', 'p-student');
+    open(`/apply/${CATALOG_IDS.bscCs}`, 'p-student');
     await userEvent.click(await screen.findByRole('button', { name: 'Save and continue' }));
     const summary = await screen.findByRole('group', { name: 'Check these answers' });
     expect(within(summary).getAllByRole('link')).toHaveLength(3);
@@ -165,7 +166,7 @@ describe('apply (CMS-ADM-02)', { timeout: 60_000 }, () => {
   });
 
   it('runs the whole journey on the mock server and keeps no answers in browser storage', async () => {
-    open('/apply/bsc-cs', 'p-student');
+    open(`/apply/${CATALOG_IDS.bscCs}`, 'p-student');
     expect(screen.queryByLabelText(/email/i)).toBeNull();
     await fillDetails();
     await expectFocus(screen.getByRole('heading', { name: 'Documents and identity', level: 1 }));
@@ -195,17 +196,17 @@ describe('apply (CMS-ADM-02)', { timeout: 60_000 }, () => {
   });
 
   it('continues the saved draft after a reload instead of starting a second one', async () => {
-    const first = open('/apply/bsc-cs', 'p-student');
+    const first = open(`/apply/${CATALOG_IDS.bscCs}`, 'p-student');
     await fillDetails();
     first.unmount();
-    open('/apply/bsc-cs', 'p-student');
+    open(`/apply/${CATALOG_IDS.bscCs}`, 'p-student');
     expect(await screen.findByLabelText('Country you live in')).toHaveValue('PK');
     const mine = await mockApi.myApplications();
     expect(mine.filter((a) => a.status === 'draft')).toHaveLength(1);
   });
 
   it('SEC-05: shows a file that failed the virus check as not accepted and does not move on', async () => {
-    open('/apply/msc-ds', 'p-student');
+    open(`/apply/${CATALOG_IDS.mscDs}`, 'p-student');
     await fillDetails();
     await uploadDocument(pdf('eicar-test.pdf'));
     expect(await screen.findByText('Not accepted', {}, { timeout: 10_000 })).toBeInTheDocument();
@@ -220,7 +221,7 @@ describe('apply (CMS-ADM-02)', { timeout: 60_000 }, () => {
   });
 
   it('refuses a file type other than PDF, PNG or JPEG before sending it', async () => {
-    open('/apply/msc-ds', 'p-student');
+    open(`/apply/${CATALOG_IDS.mscDs}`, 'p-student');
     await fillDetails();
     await userEvent.selectOptions(screen.getByLabelText('What is this document?'), 'transcript');
     await userEvent.upload(
@@ -232,7 +233,7 @@ describe('apply (CMS-ADM-02)', { timeout: 60_000 }, () => {
   });
 
   it('CMS-ADM-02: offers an accessible alternative to uploading and asks how', async () => {
-    open('/apply/msc-ds', 'p-student');
+    open(`/apply/${CATALOG_IDS.mscDs}`, 'p-student');
     await fillDetails();
     await userEvent.click(await screen.findByLabelText(CONSENT));
     await screen.findByText('Read the privacy notice');
@@ -245,7 +246,7 @@ describe('apply (CMS-ADM-02)', { timeout: 60_000 }, () => {
   });
 
   it('REG-01: shows the server reason when the country is not approved for enrolment', async () => {
-    open('/apply/bsc-cs', 'p-student');
+    open(`/apply/${CATALOG_IDS.bscCs}`, 'p-student');
     await fillDetails('Qatar');
     await uploadDocument();
     await screen.findByText('Checked', {}, { timeout: 10_000 });
@@ -257,7 +258,7 @@ describe('apply (CMS-ADM-02)', { timeout: 60_000 }, () => {
   });
 
   it('REG-02: shows the server reason when the programme is not authorised', async () => {
-    open('/apply/cert-ai', 'p-student');
+    open(`/apply/${CATALOG_IDS.lapsed}`, 'p-student');
     await fillDetails();
     await uploadDocument();
     await screen.findByText('Checked', {}, { timeout: 10_000 });
@@ -269,7 +270,7 @@ describe('apply (CMS-ADM-02)', { timeout: 60_000 }, () => {
   });
 
   it('task 24: refuses an applicant under 18 with a clear message', async () => {
-    open('/apply/bsc-cs', 'p-student');
+    open(`/apply/${CATALOG_IDS.bscCs}`, 'p-student');
     await fillDetails('Pakistan', '2015-01-01');
     await uploadDocument();
     await screen.findByText('Checked', {}, { timeout: 10_000 });
@@ -279,7 +280,7 @@ describe('apply (CMS-ADM-02)', { timeout: 60_000 }, () => {
   });
 
   it('lets the server refuse a second application for the same intake', async () => {
-    open('/apply/bsc-cs');
+    open(`/apply/${CATALOG_IDS.bscCs}`);
     await userEvent.selectOptions(await screen.findByLabelText('Country you live in'), 'Pakistan');
     await userEvent.type(screen.getByLabelText('Date of birth'), '2000-01-02');
     await userEvent.type(
@@ -293,7 +294,7 @@ describe('apply (CMS-ADM-02)', { timeout: 60_000 }, () => {
   });
 
   it('HEF-01: shows the server reason when the handling franchise cannot enrol', async () => {
-    open('/apply/msc-ds', 'p-student');
+    open(`/apply/${CATALOG_IDS.mscDs}`, 'p-student');
     await fillDetails();
     await userEvent.click(screen.getByLabelText(/Send copies by post/));
     await toReview();
@@ -304,7 +305,7 @@ describe('apply (CMS-ADM-02)', { timeout: 60_000 }, () => {
   });
 
   it('reaches the server for a country not in the list, and shows its reason (REG-01)', async () => {
-    open('/apply/bsc-cs', 'p-student');
+    open(`/apply/${CATALOG_IDS.bscCs}`, 'p-student');
     await fillDetails('Another country');
     await uploadDocument();
     await screen.findByText('Checked', {}, { timeout: 10_000 });
@@ -322,7 +323,7 @@ describe('apply (CMS-ADM-02)', { timeout: 60_000 }, () => {
       throw new ApiError(422, 'Some answers need a change.', 'compliance.enrollment.denied');
     };
     try {
-      open('/apply/bsc-cs', 'p-student');
+      open(`/apply/${CATALOG_IDS.bscCs}`, 'p-student');
       await fillDetails();
       await uploadDocument();
       await screen.findByText('Checked', {}, { timeout: 10_000 });
@@ -341,7 +342,7 @@ describe('apply (CMS-ADM-02)', { timeout: 60_000 }, () => {
       throw new ApiError(413, 'This file is too large. Choose a smaller file and try again.');
     };
     try {
-      open('/apply/bsc-cs', 'p-student');
+      open(`/apply/${CATALOG_IDS.bscCs}`, 'p-student');
       await fillDetails();
       await uploadDocument();
       expect(await screen.findByText(/This file is too large/)).toBeInTheDocument();
@@ -352,7 +353,7 @@ describe('apply (CMS-ADM-02)', { timeout: 60_000 }, () => {
   });
 
   it('uploads the same file again as a new document after removing it', async () => {
-    open('/apply/bsc-cs', 'p-student');
+    open(`/apply/${CATALOG_IDS.bscCs}`, 'p-student');
     await fillDetails();
     await uploadDocument();
     await screen.findByText('Checked', {}, { timeout: 10_000 });
@@ -378,7 +379,7 @@ describe('apply (CMS-ADM-02)', { timeout: 60_000 }, () => {
 
   it('the server refuses an incomplete application with its missing fields (CMS-ADM-02)', async () => {
     signInAs('student', { personId: 'p-student', permissions: [APPLY_PERMISSION] });
-    const draft = await mockApi.startDraft('in-msc-ds-2027', 'k-start');
+    const draft = await mockApi.startDraft(CATALOG_IDS.mscDs, 'k-start');
     await expect(mockApi.submitApplication(draft.id, 'k-submit')).rejects.toMatchObject({
       status: 422,
       code: 'admissions.application_incomplete',
@@ -420,7 +421,7 @@ describe('offer reply (CMS-ADM-04, task 27)', () => {
     const app = await mockApi.myApplication('a-3f9a2c');
     expect(app.status).toBe('declined');
     expect(app.allowedActions).toEqual([]);
-    await expect(mockApi.startDraft('in-bsc-cs-2027', 'again')).rejects.toMatchObject({
+    await expect(mockApi.startDraft(CATALOG_IDS.bscCs, 'again')).rejects.toMatchObject({
       code: 'admissions.application_exists',
     });
   });
@@ -478,7 +479,7 @@ describe('the virus-check poll (security review)', () => {
       throw new ApiError(429, 'Too many requests.');
     };
     try {
-      open('/apply/bsc-cs', 'p-student');
+      open(`/apply/${CATALOG_IDS.bscCs}`, 'p-student');
       await fillDetails();
       await uploadDocument();
       expect(
@@ -500,7 +501,7 @@ describe('the virus-check poll (security review)', () => {
 
 describe('uploads outside mock mode (task 6)', () => {
   it('never offers an identity document upload: academic evidence only (task 6 (e))', async () => {
-    open('/apply/bsc-cs', 'p-student');
+    open(`/apply/${CATALOG_IDS.bscCs}`, 'p-student');
     await fillDetails();
     const kinds = within(screen.getByLabelText('What is this document?'))
       .getAllByRole('option')
@@ -553,7 +554,7 @@ describe('accessibility of the applicant journey (WCAG 2.2 AA, automated part)',
   it.each([
     ['register', '/register', 'Create your account'],
     ['your applications', '/application-status', 'Your applications'],
-    ['apply', '/apply/cert-ai', 'About you'],
+    ['apply', `/apply/${CATALOG_IDS.lapsed}`, 'About you'],
     ['offer', '/offer/a-3f9a2c', /We would like to offer you a place/],
     ['appeal', '/appeal/a-7k2m94', 'Appeal the decision'],
   ])('%s has no automated violations', async (_name, path, heading) => {
@@ -563,7 +564,7 @@ describe('accessibility of the applicant journey (WCAG 2.2 AA, automated part)',
   });
 
   it('apply with errors shown has no automated violations', async () => {
-    const { container } = open('/apply/bsc-cs', 'p-student');
+    const { container } = open(`/apply/${CATALOG_IDS.bscCs}`, 'p-student');
     await userEvent.click(await screen.findByRole('button', { name: 'Save and continue' }));
     await screen.findByRole('group', { name: 'Check these answers' });
     expect(await violations(container)).toEqual([]);

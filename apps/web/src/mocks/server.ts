@@ -6,6 +6,7 @@
 import type { Api, Viewer } from '@/lib/api';
 import { ApiError, FRIENDLY } from '@/lib/errors';
 import { applicantMock } from './applicant';
+import { catalogMockApi, resetCatalogMockStore } from './catalog-server';
 import * as fx from './fixtures';
 import { franchiseMockApi, resetFranchiseStore } from './franchise-server';
 import * as md from './more-data';
@@ -164,6 +165,7 @@ export const resetMockStore = () => {
   resetScreensMockStore();
   resetStudentStore();
   resetFranchiseStore();
+  resetCatalogMockStore();
 };
 
 /**
@@ -252,8 +254,7 @@ export const mockApi: Api = {
     return { receipt: 'RCPT-' + key.slice(0, 6).toUpperCase() };
   },
 
-  programmes: () => copy(fx.programmes),
-  programme: (id) => copy(fx.programmes.find((p) => p.id === id)),
+  ...catalogMockApi,
   centres: () => copy(sm.centres),
   checkCertificate: async (code) => {
     await delay(null);
