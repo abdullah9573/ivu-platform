@@ -1,7 +1,7 @@
 import { BadRequestException, UnsupportedMediaTypeException } from '@nestjs/common';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { ApiValidationPipe } from './api-contract.js';
-import { acceptsFormBody } from './body-limit.js';
+import { acceptsFormBody, acceptsRawBody } from './body-limit.js';
 import { corsOptions } from './cors.js';
 import { ProblemExceptionFilter } from './problem-filter.js';
 
@@ -15,7 +15,10 @@ import { ProblemExceptionFilter } from './problem-filter.js';
 // - Zod validation of every body, query and path (api-contract.ts, API-4);
 // - body parsers without a limit of their own, so each route's limit
 //   (body-limit.ts) is the one Fastify applies, and form bodies only on the
-//   routes that declare them (the Keycloak back-channel logout route).
+//   routes that declare them (the Keycloak back-channel logout route);
+// - JSON parsed with Fastify's own safe parser, except on routes that
+//   declare a raw body (signed payment webhooks, Milestone 1 task 31): they
+//   get the exact bytes, so the signature is checked before any parsing.
 
 /** The path prefix of every API route. */
 export const API_PREFIX = 'v1';
@@ -38,7 +41,17 @@ export function configureApiApp(
   app.useGlobalFilters(new ProblemExceptionFilter());
   app.useGlobalPipes(new ApiValidationPipe());
   // No bodyLimit here: a parser's own limit would override the route's.
-  app.useBodyParser('application/json');
+  const instance = app.getHttpAdapter().getInstance();
+  const jsonParser = instance.getDefaultJsonParser('error', 'error');
+  app.useBodyParser('application/json', {}, (request, body, done) => {
+    if (acceptsRawBody(request.routeOptions.config)) {
+      done(null, body);
+      return;
+    }
+    // The API serves HTTP/1.1 only (createFastifyAdapter), so the request is
+    // the same one the default parser is typed for.
+    jsonParser(request as Parameters<typeof jsonParser>[0], body.toString('utf8'), done);
+  });
   app.useBodyParser('application/x-www-form-urlencoded', {}, (request, body, done) => {
     if (!acceptsFormBody(request.routeOptions.config)) {
       done(new UnsupportedMediaTypeException({ code: 'unsupported_media_type' }), undefined);

@@ -224,6 +224,32 @@ export const AUDIT_DETAIL_SCHEMAS: readonly AuditDetailSchema[] = [
       },
     },
   },
+  // db/migrations/audit/20261222190300_webhook_refusal_details.pre.sql (Milestone 1 task 31)
+  {
+    action: 'finance.webhook.refused',
+    schemaVersion: 1,
+    allowedKeys: ['count', 'provider', 'reason', 'window_start'],
+    jsonSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['count', 'provider', 'reason', 'window_start'],
+      properties: {
+        count: { type: 'integer' },
+        provider: { type: 'string', format: 'code' },
+        reason: {
+          enum: [
+            'signature_missing',
+            'signature_invalid',
+            'timestamp_out_of_range',
+            'payload_invalid',
+            'account_unknown',
+            'rate_limited',
+          ],
+        },
+        window_start: { type: 'string', format: 'code' },
+      },
+    },
+  },
 ];
 
 /** Fixed error codes: messages never echo a key or a value (threat model AUD-5). */
