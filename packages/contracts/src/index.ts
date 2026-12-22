@@ -224,6 +224,16 @@ export {
   type ListLedgerAccountsQuery,
 } from './finance/ledger.js';
 export {
+  AffectedTenantPageSchema,
+  AffectedTenantSchema,
+  AffectedTenantsQuerySchema,
+  AuditActionPrefixSchema,
+  IncidentRefSchema,
+  type AffectedTenant,
+  type AffectedTenantPage,
+  type AffectedTenantsQuery,
+} from './security/incidents.js';
+export {
   EmailDeliveryStatusSchema,
   InAppNotificationPageSchema,
   InAppNotificationSchema,

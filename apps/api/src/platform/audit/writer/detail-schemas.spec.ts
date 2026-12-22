@@ -79,7 +79,7 @@ describe('plain audit details (D12, threat model AUD-5)', () => {
     expect(message).toBe('audit.details_key_not_registered');
   });
 
-  it('registers only the tenant-tree, policy-guard, franchise lifecycle and enrollment-gate actions, each with its migration row', () => {
+  it('registers only the tenant-tree, policy-guard, franchise lifecycle, enrollment-gate and incident query actions, each with its migration row', () => {
     expect(
       AUDIT_DETAIL_SCHEMAS.map((schema) => `${schema.action}@${schema.schemaVersion}`),
     ).toEqual([
@@ -92,6 +92,7 @@ describe('plain audit details (D12, threat model AUD-5)', () => {
       'core.tenant.status_change_rejected@1',
       'core.tenant.suspension_reviewed@1',
       'compliance.enrollment.denied@1',
+      'security.incident.affected_tenants_queried@1',
     ]);
   });
 
@@ -101,7 +102,13 @@ describe('plain audit details (D12, threat model AUD-5)', () => {
       const sample = Object.fromEntries(
         Object.entries(schema.jsonSchema.properties).map(([key, rule]) => [
           key,
-          'enum' in rule ? rule.enum[0]! : '01900000-0000-7000-8000-0000000000d1',
+          'enum' in rule
+            ? rule.enum[0]!
+            : rule.type === 'integer'
+              ? 1
+              : rule.type === 'boolean'
+                ? true
+                : '01900000-0000-7000-8000-0000000000d1',
         ]),
       );
 

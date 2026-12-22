@@ -13,6 +13,7 @@ export {
   apiAuthzSettings,
   apiCacheSettings,
   apiHqDatabaseSettings,
+  auditReaderDatabaseSettings,
   corsOriginProblem,
   parseAuthzDeployConfig,
   parseAuthzSyncConfig,
@@ -24,6 +25,7 @@ export {
 export type {
   AppConfig,
   ApiDatabaseSettings,
+  AuditReaderDatabaseSettings,
   IdentityJobConfig,
   WorkerConfig,
 } from './config/config.js';

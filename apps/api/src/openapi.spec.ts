@@ -73,6 +73,7 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/privileged-removals/{requestId}/confirm-suspension',
       '/v1/privileged-removals/{requestId}/reject',
       '/v1/registrations',
+      '/v1/security/incidents/affected-tenants',
       '/v1/tenants',
       '/v1/tenants/{id}',
       // Fees, awards, invoices and credit notes (Milestone 1 task 18).

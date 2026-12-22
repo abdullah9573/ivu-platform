@@ -115,6 +115,11 @@ const baseSchema = z.object({
   // requires_global_scope (task 14: POST /v1/tenants). Required to start
   // (apiHqDatabaseSettings).
   DATABASE_API_HQ_PASSWORD: z.string().min(1).optional(),
+  // The API's audit read login, app_audit_reader (D12, D17): only the
+  // affected-tenant query of the security auditor uses it (Milestone 1
+  // task 48, TEN-07). Optional: without it that one route answers 503 and
+  // everything else runs (fail closed, decision log 2026-12-22).
+  DATABASE_AUDIT_READER_PASSWORD: z.string().min(1).optional(),
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
   // How long a query waits for a pool connection, in milliseconds: a free
   // connection when the pool is full, or a new one being opened. The 5000
@@ -567,6 +572,28 @@ export function apiHqDatabaseSettings(config: AppConfig): ApiHqDatabaseSettings 
   return { ...base, user: 'app_api_hq', max: Math.min(base.max, 4) };
 }
 
+/** Connection settings of the API's `app_audit_reader` pool (audit reads, D12). */
+export interface AuditReaderDatabaseSettings extends Omit<ApiDatabaseSettings, 'user'> {
+  readonly user: 'app_audit_reader';
+}
+
+/**
+ * The `app_audit_reader` pool settings, or undefined when the password is
+ * not set: the one route that reads the audit log then answers 503
+ * (Milestone 1 task 48; decision log 2026-12-22). A small pool: the route
+ * is for incident response only (TEN-07).
+ */
+export function auditReaderDatabaseSettings(
+  config: AppConfig,
+): AuditReaderDatabaseSettings | undefined {
+  if (config.DATABASE_AUDIT_READER_PASSWORD === undefined) return undefined;
+  const base = apiDatabaseSettings({
+    ...config,
+    DATABASE_API_PASSWORD: config.DATABASE_AUDIT_READER_PASSWORD,
+  });
+  return { ...base, user: 'app_audit_reader', max: Math.min(base.max, 2) };
+}
+
 /** The policy guard's OpenFGA and cache-signing settings. */
 export interface ApiAuthzSettings {
   readonly apiUrl: string;
@@ -935,6 +962,8 @@ const WORKER_FOREIGN_KEYS = [
   // and must never act as app_api or, with all-tenant scope, app_api_hq.
   'DATABASE_API_PASSWORD',
   'DATABASE_API_HQ_PASSWORD',
+  // The API's audit read login (Milestone 1 task 48): the worker never reads the audit log.
+  'DATABASE_AUDIT_READER_PASSWORD',
 ] as const;
 
 /**

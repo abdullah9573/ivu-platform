@@ -173,6 +173,18 @@ describe('role catalog: separation of duties (task 65, SEC-02)', () => {
     expect(holders('privacy.legal_hold.manage')).toEqual(['privacy_officer']);
   });
 
+  it('lets only the HQ security auditor read the audit log across tenants (TEN-07, AUD-6)', () => {
+    // The affected-tenant query (Milestone 1 task 48) opens for an HQ grant
+    // of a role holding audit.event.read: a new holder needs an approval.
+    expect(holders('audit.event.read')).toEqual(['security_auditor']);
+    expect(role('security_auditor')).toMatchObject({
+      scopeLevel: 'hq',
+      inheritsDown: true,
+      isPrivileged: true,
+      requiresMfa: true,
+    });
+  });
+
   it('keeps the safeguarding officer a separate HQ role that only handles its cases (OPS-09, REG-04)', () => {
     expect(role('safeguarding_officer')).toMatchObject({
       scopeLevel: 'hq',

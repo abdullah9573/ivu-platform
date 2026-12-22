@@ -7,6 +7,7 @@ import { FranchiseModule } from './modules/franchise/index.js';
 import { HealthModule } from './modules/health/index.js';
 import { IdentityModule } from './modules/identity/index.js';
 import { NotificationsModule } from './modules/notifications/index.js';
+import { SecurityModule } from './modules/security/index.js';
 import { TenancyModule } from './modules/tenancy/index.js';
 import {
   AuthContextCache,
@@ -26,6 +27,7 @@ import {
   apiCacheSettings,
   apiDatabaseSettings,
   apiHqDatabaseSettings,
+  auditReaderDatabaseSettings,
   createDatabaseClients,
   createPersonalDataKeyStore,
   loadCallerAccess,
@@ -64,6 +66,14 @@ export class AppModule {
       role: 'app_api_hq',
       writer: apiHqDatabaseSettings(config),
     });
+    // The audit read pool (D12, D17; Milestone 1 task 48): only the
+    // security auditor's affected-tenant query uses it, on its read-only
+    // pool; without the login that route answers 503.
+    const auditReaderSettings = auditReaderDatabaseSettings(config);
+    const auditReader =
+      auditReaderSettings === undefined
+        ? undefined
+        : createDatabaseClients({ role: 'app_audit_reader', writer: auditReaderSettings });
     // The policy guard (task 13, SEC-02): OpenFGA with the API's own key and
     // the pinned model, and the caller context from the signed Valkey cache.
     const authz = apiAuthzSettings(config);
@@ -159,6 +169,8 @@ export class AppModule {
         }),
         // The person's own in-app notices and preferences (Milestone 1 task 59).
         NotificationsModule,
+        // Incident response (Milestone 1 task 48, TEN-07): the affected-tenant query.
+        SecurityModule.forRoot({ auditReader }),
       ],
       providers: [
         // Registered first, so it checks the body last, after the

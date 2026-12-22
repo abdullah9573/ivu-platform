@@ -15,6 +15,7 @@ import {
   parseAuthzSyncConfig,
   removeAuthzForeignKeys,
   removeWorkerForeignKeys,
+  auditReaderDatabaseSettings,
   apiCacheSettings,
   removeMigratorSecret,
   removeRefdataSyncSecret,
@@ -1077,6 +1078,32 @@ describe('worker never holds the API database passwords (task 14 review S2)', ()
     expect(() =>
       removeWorkerForeignKeys(
         { NODE_ENV: 'production', DATABASE_API_HQ_PASSWORD: 'test-only-hq-password' },
+        () => undefined,
+      ),
+    ).toThrow(ConfigError);
+  });
+});
+
+describe('the API audit reader pool (Milestone 1 task 48)', () => {
+  it('is off without a password and logs in as app_audit_reader with a small pool', () => {
+    expect(auditReaderDatabaseSettings(parseConfig({ NODE_ENV: 'test' }))).toBeUndefined();
+    expect(
+      auditReaderDatabaseSettings(
+        parseConfig({ NODE_ENV: 'test', DATABASE_AUDIT_READER_PASSWORD: 'test-only-reader' }),
+      ),
+    ).toMatchObject({ user: 'app_audit_reader', password: 'test-only-reader', max: 2 });
+  });
+
+  it('never reaches the worker', () => {
+    const env: Record<string, string | undefined> = {
+      NODE_ENV: 'development',
+      DATABASE_AUDIT_READER_PASSWORD: 'test-only-reader',
+    };
+    removeWorkerForeignKeys(env, () => undefined);
+    expect(env).toEqual({ NODE_ENV: 'development' });
+    expect(() =>
+      removeWorkerForeignKeys(
+        { NODE_ENV: 'production', DATABASE_AUDIT_READER_PASSWORD: 'test-only-reader' },
         () => undefined,
       ),
     ).toThrow(ConfigError);

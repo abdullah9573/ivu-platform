@@ -184,6 +184,46 @@ export const AUDIT_DETAIL_SCHEMAS: readonly AuditDetailSchema[] = [
       },
     },
   },
+  // db/migrations/audit/20261222104800_incident_query_details.pre.sql (Milestone 1 task 48)
+  {
+    action: 'security.incident.affected_tenants_queried',
+    schemaVersion: 1,
+    allowedKeys: [
+      'action_prefix',
+      'actor_id',
+      'actor_session_id',
+      'after_tenant_id',
+      'correlation_id',
+      'event_count',
+      'request_id',
+      'role_grant_id',
+      'subject_person_id',
+      'target_id',
+      'tenant_count',
+      'window_from',
+      'window_to',
+    ],
+    jsonSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['event_count', 'tenant_count', 'window_from', 'window_to'],
+      properties: {
+        action_prefix: { type: 'string', format: 'code' },
+        actor_id: { type: 'string', format: 'uuid' },
+        actor_session_id: { type: 'string', format: 'code' },
+        after_tenant_id: { type: 'string', format: 'uuid' },
+        correlation_id: { type: 'string', format: 'uuid' },
+        event_count: { type: 'integer' },
+        request_id: { type: 'string', format: 'uuid' },
+        role_grant_id: { type: 'string', format: 'uuid' },
+        subject_person_id: { type: 'string', format: 'uuid' },
+        target_id: { type: 'string', format: 'uuid' },
+        tenant_count: { type: 'integer' },
+        window_from: { type: 'string', format: 'code' },
+        window_to: { type: 'string', format: 'code' },
+      },
+    },
+  },
 ];
 
 /** Fixed error codes: messages never echo a key or a value (threat model AUD-5). */
