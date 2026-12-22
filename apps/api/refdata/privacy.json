@@ -31,5 +31,111 @@
       "requiresConsent": true
     }
   ],
-  "notices": []
+  "notices": [],
+  "retentionRules": [
+    {
+      "id": "019b2a00-0000-7000-8000-000000000460",
+      "dataCategory": "ai_tutor_memory",
+      "countryCode": null,
+      "versionNo": 1,
+      "legalBasis": "contract",
+      "keepForMonths": 6,
+      "triggerEvent": "course_end",
+      "action": "delete",
+      "legalReview": "pending",
+      "validFrom": "2026-12-22",
+      "status": "published"
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000461",
+      "dataCategory": "academic_record",
+      "countryCode": null,
+      "versionNo": 1,
+      "legalBasis": "legal_obligation",
+      "keepForMonths": null,
+      "triggerEvent": "created",
+      "action": "keep",
+      "legalReview": "pending",
+      "validFrom": "2026-12-22",
+      "status": "published"
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000462",
+      "dataCategory": "financial_records",
+      "countryCode": null,
+      "versionNo": 1,
+      "legalBasis": "legal_obligation",
+      "keepForMonths": 84,
+      "triggerEvent": "created",
+      "action": "delete",
+      "legalReview": "pending",
+      "validFrom": "2026-12-22",
+      "status": "published"
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000463",
+      "dataCategory": "application_not_enrolled",
+      "countryCode": null,
+      "versionNo": 1,
+      "legalBasis": "contract",
+      "keepForMonths": 12,
+      "triggerEvent": "closed",
+      "action": "delete",
+      "legalReview": "pending",
+      "validFrom": "2026-12-22",
+      "status": "published"
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000464",
+      "dataCategory": "live_class_recording",
+      "countryCode": null,
+      "versionNo": 1,
+      "legalBasis": "consent",
+      "keepForMonths": 12,
+      "triggerEvent": "created",
+      "action": "delete",
+      "legalReview": "pending",
+      "validFrom": "2026-12-22",
+      "status": "published"
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000465",
+      "dataCategory": "security_access_logs",
+      "countryCode": null,
+      "versionNo": 1,
+      "legalBasis": "legitimate_interest",
+      "keepForMonths": 12,
+      "triggerEvent": "created",
+      "action": "delete",
+      "legalReview": "pending",
+      "validFrom": "2026-12-22",
+      "status": "published"
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000466",
+      "dataCategory": "audit_log",
+      "countryCode": null,
+      "versionNo": 1,
+      "legalBasis": "legal_obligation",
+      "keepForMonths": 84,
+      "triggerEvent": "created",
+      "action": "delete",
+      "legalReview": "pending",
+      "validFrom": "2026-12-22",
+      "status": "published"
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000467",
+      "dataCategory": "dsr_export_package",
+      "countryCode": null,
+      "versionNo": 1,
+      "legalBasis": "legal_obligation",
+      "keepForMonths": 1,
+      "triggerEvent": "created",
+      "action": "delete",
+      "legalReview": "pending",
+      "validFrom": "2026-12-22",
+      "status": "published"
+    }
+  ]
 }

@@ -266,6 +266,20 @@ function columns(
 }
 
 /**
+ * Column grants of several privileges, merged per column (a column may be
+ * both read and updated, Milestone 1 task 46).
+ */
+function columnPrivileges(
+  grants: readonly (readonly [TablePrivilege, readonly string[]])[],
+): Readonly<Record<string, readonly TablePrivilege[]>> {
+  const merged: Record<string, TablePrivilege[]> = {};
+  for (const [privilege, names] of grants) {
+    for (const name of names) (merged[name] ??= []).push(privilege);
+  }
+  return merged;
+}
+
+/**
  * Persons, accounts, memberships, grants and the role catalog (Milestone 0
  * task 12; database design D2, D3, D14, D16). App roles read; only the
  * fn_core_* owners write, and the catalog (kind R) only app_refdata_sync.
@@ -276,6 +290,24 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
     kind: 'Pn',
     scopeColumns: ['id'],
     grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [MEMBERSHIPS_OWNER]: ['INSERT'] },
+    // The erasure step of a data-subject request (Milestone 1 task 46,
+    // core.erase_person_identity(), migration 20261222190200).
+    columnGrants: {
+      [IDENTITY_OWNER]: columnPrivileges([
+        ['SELECT', ['id', 'status', 'created_at', 'row_version']],
+        [
+          'UPDATE',
+          [
+            'status',
+            'erased_at',
+            'identity_hmac',
+            'identity_hmac_key_version',
+            'row_version',
+            'updated_at',
+          ],
+        ],
+      ]),
+    },
   },
   {
     table: 'core.person_pii',
@@ -293,13 +325,29 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
       // The email job decrypts the address at send time (Milestone 1 task 7).
       app_worker: columns('SELECT', ['person_id', 'dek_id', 'email_enc']),
       // Staff provisioning (Milestone 1 task 3, migration 20261220000300)
-      // reads only the ciphertext of the name and email it sends to Keycloak.
-      [IDENTITY_OWNER]: columns('SELECT', [
-        'person_id',
-        'dek_id',
-        'given_name_enc',
-        'family_name_enc',
-        'email_enc',
+      // reads only the ciphertext of the name and email it sends to Keycloak;
+      // a data-subject export reads the whole encrypted record, and erasure
+      // clears the keyed hashes (Milestone 1 task 46, migration
+      // 20261222190200).
+      [IDENTITY_OWNER]: columnPrivileges([
+        [
+          'SELECT',
+          [
+            'person_id',
+            'dek_id',
+            'given_name_enc',
+            'family_name_enc',
+            'email_enc',
+            'preferred_name_enc',
+            'date_of_birth_enc',
+            'phone_enc',
+            'address_enc',
+            'emergency_contact_enc',
+            'nationality_code',
+            'row_version',
+          ],
+        ],
+        ['UPDATE', ['email_hmac', 'phone_hmac', 'email_verified_at', 'row_version', 'updated_at']],
       ]),
     },
   },
@@ -605,6 +653,9 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
   'privacy.notices',
   'privacy.notice_versions',
   'privacy.notice_version_purposes',
+  // Retention rules (Milestone 1 task 46): the export purge reads them as
+  // its owner, fn_privacy_retention.
+  'privacy.retention_rules',
   'finance.tax_codes',
   'finance.tax_rate_versions',
   'franchise.territories',
@@ -621,6 +672,7 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
     ...(table.startsWith('franchise.territor')
       ? { fn_franchise_agreements: ['SELECT'] as const }
       : {}),
+    ...(table === 'privacy.retention_rules' ? { fn_privacy_retention: ['SELECT'] as const } : {}),
   },
 }));
 /** The NOLOGIN owner of notifications.purge_expired_delivery_keys() (Milestone 1 task 7). */
@@ -1666,6 +1718,159 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
   },
 ];
 
+/** The NOLOGIN owner of the privacy timeline trigger and privacy.request_allows() (task 46). */
+const PRIVACY_REQUESTS_OWNER = 'fn_privacy_requests';
+/** The NOLOGIN owner of the privacy purges (task 46). */
+const PRIVACY_RETENTION_OWNER = 'fn_privacy_retention';
+
+/**
+ * Data-subject requests, legal holds and export packages (Milestone 1 task
+ * 46; SEC-08; data model 2.3). app_api writes the declared columns under
+ * per-command policies (privacy officers in their HQ scope) and self
+ * policies (the subject's own requests, released exports and links); the
+ * guards hold every step. The module keeps its own idempotency keys and
+ * timeline (D9).
+ */
+const PRIVACY_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'privacy.dsr_requests',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'subject_person_id'],
+    grants: { app_api: ['SELECT'], [PRIVACY_REQUESTS_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: columnPrivileges([
+        ['INSERT', ['tenant_id', 'subject_person_id', 'kind', 'rectify_fields', 'received_via']],
+        [
+          'UPDATE',
+          [
+            'status',
+            'intake_approved_by',
+            'due_at',
+            'extended_at',
+            'extension_reason_code',
+            'verification_method',
+            'refusal_basis',
+          ],
+        ],
+      ]),
+    },
+  },
+  {
+    table: 'privacy.dsr_tasks',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'] },
+    columnGrants: {
+      app_api: columnPrivileges([
+        [
+          'INSERT',
+          [
+            'tenant_id',
+            'request_id',
+            'target',
+            'action',
+            'retention_rule_id',
+            'exemption_code',
+            'manual',
+          ],
+        ],
+        ['UPDATE', ['status']],
+      ]),
+    },
+  },
+  {
+    table: 'privacy.dsr_exports',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'subject_person_id'],
+    grants: { app_api: ['SELECT'], [PRIVACY_RETENTION_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: columnPrivileges([
+        [
+          'INSERT',
+          [
+            'tenant_id',
+            'request_id',
+            'subject_person_id',
+            'dek_id',
+            'package_enc',
+            'package_sha256',
+            'size_bytes',
+            'sections',
+            'redactions',
+          ],
+        ],
+        [
+          'UPDATE',
+          [
+            'dek_id',
+            'package_enc',
+            'package_sha256',
+            'size_bytes',
+            'sections',
+            'redactions',
+            'released_at',
+          ],
+        ],
+      ]),
+      [PRIVACY_RETENTION_OWNER]: columns('UPDATE', ['package_enc', 'purged_at']),
+    },
+  },
+  {
+    table: 'privacy.dsr_export_links',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'person_id'],
+    grants: { app_api: ['SELECT'] },
+    columnGrants: {
+      app_api: columnPrivileges([
+        ['INSERT', ['tenant_id', 'export_id', 'token_sha256']],
+        ['UPDATE', ['used_at']],
+      ]),
+    },
+  },
+  {
+    table: 'privacy.legal_holds',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: {
+      app_api: ['SELECT'],
+      [PRIVACY_REQUESTS_OWNER]: ['SELECT'],
+      [PRIVACY_RETENTION_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      app_api: columnPrivileges([
+        ['INSERT', ['tenant_id', 'scope_type', 'scope_id', 'reason_code', 'case_reference']],
+        ['UPDATE', ['release_requested_by', 'release_reason_code', 'released_by']],
+      ]),
+    },
+  },
+  {
+    table: 'privacy.status_history',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'] },
+    // Only the definer status trigger writes the timeline.
+    columnGrants: {
+      [PRIVACY_REQUESTS_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'entity_type',
+        'entity_id',
+        'from_status',
+        'to_status',
+        'reason_code',
+        'actor_type',
+        'actor_id',
+      ]),
+    },
+  },
+  {
+    table: 'privacy.idempotency_keys',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'principal_id'],
+    grants: { app_api: ['SELECT'], [PRIVACY_RETENTION_OWNER]: ['SELECT', 'DELETE'] },
+    columnGrants: insertColumnGrants(['app_api'], IDEMPOTENCY_WRITER_COLUMNS),
+  },
+];
+
 export const RLS_MANIFEST: readonly ManifestTable[] = [
   // Global reference data (D2 kind R): app roles read, app_refdata_sync writes.
   {
@@ -1956,6 +2161,7 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
   ...FEES_INVOICES_TABLES,
   ...SIS_TABLES,
   ...CATALOG_TABLES,
+  ...PRIVACY_TABLES,
 ];
 
 /**
@@ -2001,6 +2207,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     'fn_franchise_history',
     DEDUPE_OWNER,
     ADMISSIONS_HISTORY_OWNER,
+    PRIVACY_REQUESTS_OWNER,
   ],
   'app.tenant_ids()': [
     ...ALL_LOGIN_ROLES,
@@ -2017,6 +2224,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     'fn_franchise_history',
     DEDUPE_OWNER,
     ADMISSIONS_HISTORY_OWNER,
+    PRIVACY_REQUESTS_OWNER,
   ],
   'app.scope_all()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
   'app.hq_tenant_id()': [
@@ -2026,6 +2234,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     REFDATA_OWNER,
     FINANCE_CATALOG_OWNER,
     DEDUPE_OWNER,
+    PRIVACY_REQUESTS_OWNER,
   ],
   // The acting service principal (task 13): every login role, as policies need it.
   'app.service_principal_id()': [...ALL_LOGIN_ROLES, LEDGER_OWNER],
@@ -2342,6 +2551,24 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.published_catalog_entries(text, uuid, integer)': ['app_api'],
   'admissions.published_catalog_entry(uuid)': ['app_api'],
   'finance.catalog_fee_items(uuid, uuid, uuid, date)': ['app_api'],
+  // Data-subject requests, retention and legal holds (Milestone 1 task 46).
+  // The guards are trigger functions; the privacy permission check is a
+  // definer of fn_core_identity the guards run as app_api; the timeline
+  // trigger and privacy.request_allows() belong to fn_privacy_requests (core's
+  // privacy definers ask the latter); the purges belong to
+  // fn_privacy_retention and the worker runs them.
+  'core.caller_holds_hq_privacy_permission(text)': ['app_api'],
+  'privacy.guard_dsr_request_change()': [],
+  'privacy.guard_dsr_task_change()': [],
+  'privacy.guard_dsr_export_change()': [],
+  'privacy.guard_dsr_export_link_change()': [],
+  'privacy.guard_legal_hold_change()': [],
+  'privacy.record_privacy_status()': [],
+  'privacy.request_allows(text, uuid, uuid)': [IDENTITY_OWNER],
+  'privacy.purge_expired_idempotency_keys(integer)': ['app_worker'],
+  'privacy.purge_expired_export_packages(integer)': ['app_worker'],
+  'core.person_record_for_privacy(uuid, uuid)': ['app_api'],
+  'core.erase_person_identity(uuid, uuid)': ['app_api'],
 };
 
 /**

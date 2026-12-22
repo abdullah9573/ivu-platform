@@ -91,6 +91,23 @@ export const ADVISORY_LOCK_KEYS = {
    */
   territoryRights: 15,
   /**
+   * The privacy holds lock (Milestone 1 task 46; SEC-08): placing or
+   * releasing a legal hold, approving an erasure, the identity step of an
+   * erasure (core.erase_person_identity() through privacy.request_allows()),
+   * destroying a person's key and the retention purges run one at a time, so
+   * a hold placed meanwhile is either seen or waits. One key for all: holds
+   * and erasures are rare human actions and purges are short.
+   * Transaction-level.
+   */
+  privacyHolds: 24,
+  /**
+   * The download links of one export (Milestone 1 task 46): a keyed lock
+   * class, first key 73868525, second hashtext(export id), taken by
+   * privacy.guard_dsr_export_link_change() so parallel link requests cannot
+   * pass the daily limit together. Transaction-level.
+   */
+  exportLinks: 25,
+  /**
    * admissions.check_duplicate_lead() and the first-contact step of
    * admissions.guard_lead_change(): a keyed lock class, not a single lock.
    * The duplicate checks and contacted steps of one tenant run one at a
@@ -169,3 +186,10 @@ export const SESSION_DATES_LOCK_CLASS = 73_868_514;
  * trees sharing a hash only wait for each other, which is harmless.
  */
 export const TERRITORY_RIGHTS_LOCK_CLASS = 73_868_515;
+
+/**
+ * First key of the export-link lock class (key 25): the IVU namespace digits
+ * followed by 25. The second key is hashtext(export id); two exports sharing
+ * a hash only wait for each other, which is harmless.
+ */
+export const EXPORT_LINK_LOCK_CLASS = 73_868_525;

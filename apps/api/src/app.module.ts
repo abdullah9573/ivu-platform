@@ -8,6 +8,7 @@ import { FranchiseModule, createESignatureProvider } from './modules/franchise/i
 import { HealthModule } from './modules/health/index.js';
 import { IdentityModule } from './modules/identity/index.js';
 import { NotificationsModule } from './modules/notifications/index.js';
+import { PrivacyModule } from './modules/privacy/index.js';
 import { SecurityModule } from './modules/security/index.js';
 import { SisModule } from './modules/sis/index.js';
 import { TenancyModule } from './modules/tenancy/index.js';
@@ -193,6 +194,9 @@ export class AppModule {
         // Academic structure (Milestone 1 task 22); the catalog routes live in
         // AdmissionsModule above.
         SisModule.forRoot(),
+        // Data-subject requests, legal holds and retention (Milestone 1 task
+        // 46), with the same key store (exports decrypt, erasure destroys).
+        PrivacyModule.forRoot({ keyStore }),
       ],
       providers: [
         // Registered first, so it checks the body last, after the

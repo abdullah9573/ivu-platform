@@ -76,6 +76,7 @@ export const SCRATCH_DATABASES = [
   'scratch_leads',
   'scratch_leads_api',
   'scratch_academic_catalog',
+  'scratch_privacy',
 ] as const;
 export type ScratchDatabase = (typeof SCRATCH_DATABASES)[number];
 
