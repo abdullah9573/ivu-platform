@@ -13,6 +13,7 @@ import {
 } from './postgres-container.js';
 import { MANAGED_SCHEMAS } from '../schemas.js';
 import { startValkey } from '../../jobs/testing/valkey-container.js';
+import { startSharedOpenFga } from '../../authz/testing/openfga-container.js';
 import { loadRefdata } from '../../refdata/refdata-files.js';
 import { applyRefdata } from '../../refdata/refdata-sync.js';
 import {
@@ -35,7 +36,9 @@ import {
 // (Milestone 1 task 1: deploys run refdata:apply after db:migrate), and
 // creates scratch databases (copies of the migrated database, plus one
 // empty) for tests that need their own fixtures. It also starts one Valkey
-// container for the BullMQ tests.
+// container for the BullMQ tests, and OpenFGA under access control with a
+// fake client-credentials issuer (Milestone 1 task 5) for the authorization
+// tests; OpenFGA keeps its tables in this PostgreSQL's `openfga` database.
 
 /** Normalizes `pg_dump --schema-only` output so it is stable between runs. */
 export function normalizeSchemaDump(dump: string): string {
@@ -201,6 +204,14 @@ export default async function setup(project: TestProject): Promise<() => Promise
     );
   }
 
+  // OpenFGA last: its setup changes the `openfga` login's password, and a
+  // catalog write before the schema dump could change the order pg_dump
+  // lists policy roles in.
+  const openfga = await startSharedOpenFga(postgres).catch(async (error: unknown) => {
+    await Promise.allSettled([valkey.container.stop(), postgres.container.stop()]);
+    throw error;
+  });
+
   const info: DatabaseTestInfo = {
     host: postgres.host,
     port: postgres.port,
@@ -212,8 +223,10 @@ export default async function setup(project: TestProject): Promise<() => Promise
   project.provide('database', info);
   project.provide('valkey', valkey.worker);
   project.provide('valkeyApi', valkey.api);
+  project.provide('openfga', openfga.info);
 
   return async () => {
+    await openfga.stop();
     await valkey.container.stop();
     await postgres.container.stop();
   };

@@ -1,0 +1,365 @@
+{
+  "schema_version": "1.1",
+  "type_definitions": [
+    {
+      "type": "system",
+      "relations": {
+        "admin": {
+          "this": {}
+        },
+        "can_call_create_stores": {
+          "computedUserset": {
+            "relation": "admin"
+          }
+        },
+        "can_call_list_stores": {
+          "union": {
+            "child": [
+              {
+                "this": {}
+              },
+              {
+                "computedUserset": {
+                  "relation": "admin"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "relations": {
+          "admin": {
+            "directly_related_user_types": [
+              {
+                "type": "application"
+              }
+            ]
+          },
+          "can_call_create_stores": {
+            "directly_related_user_types": []
+          },
+          "can_call_list_stores": {
+            "directly_related_user_types": [
+              {
+                "type": "application"
+              },
+              {
+                "type": "application",
+                "wildcard": {}
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "application",
+      "relations": {},
+      "metadata": null
+    },
+    {
+      "type": "store",
+      "relations": {
+        "system": {
+          "this": {}
+        },
+        "admin": {
+          "union": {
+            "child": [
+              {
+                "this": {}
+              },
+              {
+                "tupleToUserset": {
+                  "computedUserset": {
+                    "relation": "admin"
+                  },
+                  "tupleset": {
+                    "relation": "system"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "model_writer": {
+          "union": {
+            "child": [
+              {
+                "this": {}
+              },
+              {
+                "computedUserset": {
+                  "relation": "admin"
+                }
+              }
+            ]
+          }
+        },
+        "reader": {
+          "union": {
+            "child": [
+              {
+                "this": {}
+              },
+              {
+                "computedUserset": {
+                  "relation": "admin"
+                }
+              }
+            ]
+          }
+        },
+        "writer": {
+          "union": {
+            "child": [
+              {
+                "this": {}
+              },
+              {
+                "computedUserset": {
+                  "relation": "admin"
+                }
+              }
+            ]
+          }
+        },
+        "can_call_delete_store": {
+          "computedUserset": {
+            "relation": "admin"
+          }
+        },
+        "can_call_get_store": {
+          "union": {
+            "child": [
+              {
+                "computedUserset": {
+                  "relation": "reader"
+                }
+              },
+              {
+                "computedUserset": {
+                  "relation": "writer"
+                }
+              },
+              {
+                "computedUserset": {
+                  "relation": "model_writer"
+                }
+              }
+            ]
+          }
+        },
+        "can_call_check": {
+          "computedUserset": {
+            "relation": "reader"
+          }
+        },
+        "can_call_expand": {
+          "computedUserset": {
+            "relation": "reader"
+          }
+        },
+        "can_call_list_objects": {
+          "computedUserset": {
+            "relation": "reader"
+          }
+        },
+        "can_call_list_users": {
+          "computedUserset": {
+            "relation": "reader"
+          }
+        },
+        "can_call_read": {
+          "computedUserset": {
+            "relation": "reader"
+          }
+        },
+        "can_call_read_assertions": {
+          "union": {
+            "child": [
+              {
+                "computedUserset": {
+                  "relation": "reader"
+                }
+              },
+              {
+                "computedUserset": {
+                  "relation": "model_writer"
+                }
+              }
+            ]
+          }
+        },
+        "can_call_read_authorization_models": {
+          "union": {
+            "child": [
+              {
+                "computedUserset": {
+                  "relation": "reader"
+                }
+              },
+              {
+                "computedUserset": {
+                  "relation": "model_writer"
+                }
+              }
+            ]
+          }
+        },
+        "can_call_read_changes": {
+          "computedUserset": {
+            "relation": "reader"
+          }
+        },
+        "can_call_write": {
+          "computedUserset": {
+            "relation": "writer"
+          }
+        },
+        "can_call_write_assertions": {
+          "computedUserset": {
+            "relation": "model_writer"
+          }
+        },
+        "can_call_write_authorization_models": {
+          "computedUserset": {
+            "relation": "model_writer"
+          }
+        }
+      },
+      "metadata": {
+        "relations": {
+          "system": {
+            "directly_related_user_types": [
+              {
+                "type": "system"
+              }
+            ]
+          },
+          "admin": {
+            "directly_related_user_types": [
+              {
+                "type": "application"
+              }
+            ]
+          },
+          "model_writer": {
+            "directly_related_user_types": [
+              {
+                "type": "application"
+              }
+            ]
+          },
+          "reader": {
+            "directly_related_user_types": [
+              {
+                "type": "application"
+              }
+            ]
+          },
+          "writer": {
+            "directly_related_user_types": [
+              {
+                "type": "application"
+              }
+            ]
+          },
+          "can_call_delete_store": {
+            "directly_related_user_types": []
+          },
+          "can_call_get_store": {
+            "directly_related_user_types": []
+          },
+          "can_call_check": {
+            "directly_related_user_types": []
+          },
+          "can_call_expand": {
+            "directly_related_user_types": []
+          },
+          "can_call_list_objects": {
+            "directly_related_user_types": []
+          },
+          "can_call_list_users": {
+            "directly_related_user_types": []
+          },
+          "can_call_read": {
+            "directly_related_user_types": []
+          },
+          "can_call_read_assertions": {
+            "directly_related_user_types": []
+          },
+          "can_call_read_authorization_models": {
+            "directly_related_user_types": []
+          },
+          "can_call_read_changes": {
+            "directly_related_user_types": []
+          },
+          "can_call_write": {
+            "directly_related_user_types": []
+          },
+          "can_call_write_assertions": {
+            "directly_related_user_types": []
+          },
+          "can_call_write_authorization_models": {
+            "directly_related_user_types": []
+          }
+        }
+      }
+    },
+    {
+      "type": "module",
+      "relations": {
+        "store": {
+          "this": {}
+        },
+        "writer": {
+          "this": {}
+        },
+        "can_call_write": {
+          "union": {
+            "child": [
+              {
+                "computedUserset": {
+                  "relation": "writer"
+                }
+              },
+              {
+                "tupleToUserset": {
+                  "computedUserset": {
+                    "relation": "writer"
+                  },
+                  "tupleset": {
+                    "relation": "store"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "relations": {
+          "store": {
+            "directly_related_user_types": [
+              {
+                "type": "store"
+              }
+            ]
+          },
+          "writer": {
+            "directly_related_user_types": [
+              {
+                "type": "application"
+              }
+            ]
+          },
+          "can_call_write": {
+            "directly_related_user_types": []
+          }
+        }
+      }
+    }
+  ]
+}

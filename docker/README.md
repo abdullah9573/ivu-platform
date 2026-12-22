@@ -8,6 +8,7 @@ Needs Docker with Compose v2 (`docker compose`) and `bash`. Run from the reposit
 
 ```bash
 cp .env.example .env   # once; local-only fake values, git-ignored, never commit it
+pnpm dev:openfga-bootstrap  # once (and after a reset): OpenFGA access control, see "OpenFGA" below
 pnpm dev:up            # build and start every service, wait until all are healthy
 pnpm dev:logs          # follow all logs; or name services: pnpm dev:logs keycloak openfga
 pnpm dev:down          # stop and remove the containers; data volumes are kept
@@ -15,7 +16,7 @@ pnpm dev:reset         # remove containers AND all data volumes (asks to type "y
 pnpm dev:reset --yes   # the same without the prompt (scripts, CI)
 ```
 
-`pnpm dev:up` fails if `.env` is missing. It waits up to 300 seconds; to change that, set the shell variable `DEV_STACK_WAIT_TIMEOUT` (seconds) when running it, for example `DEV_STACK_WAIT_TIMEOUT=600 pnpm dev:up` (it is not read from `.env`). The scripts live in `scripts/dev-stack.sh`.
+`pnpm dev:up` fails if `.env` is missing, or if `OPENFGA_ACCESS_CONTROL_STORE_ID` and `OPENFGA_ACCESS_CONTROL_MODEL_ID` are empty (run `pnpm dev:openfga-bootstrap` first). It waits up to 300 seconds; to change that, set the shell variable `DEV_STACK_WAIT_TIMEOUT` (seconds) when running it, for example `DEV_STACK_WAIT_TIMEOUT=600 pnpm dev:up` (it is not read from `.env`). The scripts live in `scripts/dev-stack.sh`.
 
 ## Services and ports
 
@@ -27,7 +28,8 @@ Every port is published on `127.0.0.1` only. Inside the Compose network, service
 | `valkey` | `valkey/valkey:9.1.5-trixie` | `127.0.0.1:6379` | Cache and BullMQ queues (ElastiCache for Valkey in AWS). Per-service ACL users, default user off (see "Valkey" below); `noeviction`; append-only file on |
 | `keycloak` | `quay.io/keycloak/keycloak:26.8.3` | `http://localhost:8180` | Identity (OIDC). Realm `ivu` imported from `keycloak/realm-ivu.json`; admin console at `/admin` with `KEYCLOAK_ADMIN_*` |
 | `openfga-migrate` | `openfga/openfga:v1.23.1` | — | One-shot: creates or upgrades OpenFGA's tables in the `openfga` database, then exits |
-| `openfga` | `openfga/openfga:v1.23.1` | HTTP `127.0.0.1:8090`, gRPC `127.0.0.1:8091` | Authorization. Every call needs `Authorization: Bearer <key>` with one of `$OPENFGA_API_KEY` (API), `$OPENFGA_SYNC_KEY` (tuple sync worker) or `$OPENFGA_DEPLOY_KEY` (model deployment); deploy the model with `pnpm --filter @ivu/api authz:deploy-model --create-store`; playground off |
+| `openfga` | `openfga/openfga:v1.23.1` | HTTP `127.0.0.1:8090`, gRPC `127.0.0.1:8091` | Authorization, with access control on (see "OpenFGA" below): every call needs a Keycloak client-credentials token of `ivu-openfga-api`, `ivu-openfga-sync` or `ivu-openfga-deploy`, and each may call only its own methods; playground off |
+| `openfga-bootstrap` | `openfga/openfga:v1.23.1` | HTTP `127.0.0.1:8092` | Profile `openfga-bootstrap` only: the same datastore with access control **off**, started and stopped again by `pnpm dev:openfga-bootstrap`; never left running |
 | `aws-emulator` | `floci/floci:2.7.0-compat` | `http://localhost:4566` | Emulated S3, SNS and SQS (see "AWS emulator" below) |
 | `mailpit` | `axllent/mailpit:v1.35.1` | `http://localhost:8025` (web page and API), SMTP `127.0.0.1:1025` | Local mail sink: the worker's email notifications land here instead of Amazon SES (`EMAIL_PROVIDER=local-sink`, Milestone 1 task 7); refused in production |
 
@@ -72,7 +74,7 @@ Connect: `REDISCLI_AUTH=<password> valkey-cli -h 127.0.0.1 --user api`.
 
   | Area | Setting |
   |---|---|
-  | Clients | `ivu-applicant` and `ivu-staff`: public, authorization code with PKCE S256, one exact redirect URI each (`${IVU_WEB_BASE_URL}/applicant/auth/callback`, `.../staff/auth/callback`), no implicit or password grant. Back-channel logout to `${IVU_API_BASE_URL}/v1/auth/backchannel-logout` with the session id required (the API on the host, reached through `host.docker.internal`; Compose maps it on Linux with `extra_hosts`). `ivu-worker`: confidential, client credentials only. `ivu-api-identity-admin`: confidential, client credentials only, realm-management `manage-users` (needed to end sessions on offboarding and send enrolment links; it can change any user of the realm, so its secret is never an API setting). Keycloak generates the two client secrets on import: read them in the admin console (Clients > Credentials) |
+  | Clients | `ivu-applicant` and `ivu-staff`: public, authorization code with PKCE S256, one exact redirect URI each (`${IVU_WEB_BASE_URL}/applicant/auth/callback`, `.../staff/auth/callback`), no implicit or password grant. Back-channel logout to `${IVU_API_BASE_URL}/v1/auth/backchannel-logout` with the session id required (the API on the host, reached through `host.docker.internal`; Compose maps it on Linux with `extra_hosts`). `ivu-worker`: confidential, client credentials only. `ivu-api-identity-admin`: confidential, client credentials only, realm-management `manage-users` (needed to end sessions on offboarding and send enrolment links; it can change any user of the realm, so its secret is never an API setting). Keycloak generates the two client secrets on import: read them in the admin console (Clients > Credentials). `ivu-openfga-api`, `ivu-openfga-sync`, `ivu-openfga-deploy` (Milestone 1 task 5): confidential, client credentials only, secrets from `.env` (`OPENFGA_*_CLIENT_SECRET`), 30-minute tokens (the OpenFGA SDK renews 5 to 10 minutes before expiry) with only the audience `openfga`, so the IVU API refuses them (see "OpenFGA" below) |
   | Tokens | 5-minute access tokens with header `typ: at+jwt` (RFC 9068); refresh tokens rotate. Person tokens get audience `ivu-api`, worker tokens `ivu-api-service` (audience mappers). Only the `basic` and `acr` scopes (plus `amr`): `sub`, `sid`, `auth_time`, `acr`, `amr`, no roles or names (tokens carry identity only, 03-data-model 4.2). The applicant client (`ivu-applicant`) also has the `email` scope, so its tokens carry `email` and `email_verified`: self-registration (`POST /v1/registrations`, Milestone 1 task 2) takes the email only from these verified claims (IDN-3). Staff tokens carry no email |
   | Sign-in levels | `acr` `pwd` (level 1: password) and `mfa` (level 2: second factor, asked again on every sign-in that requests it). `ivu-staff` requires `mfa` on every sign-in. Holders of realm role `ivu-mfa-phishing-resistant` (HQ privileged roles) must use a security key or passkey (WebAuthn, `amr` `hwk`); everyone else a one-time code (`amr` `otp`). The role is a login policy only and is never put in tokens |
   | MFA roles | Realm roles `ivu-mfa-required` and `ivu-mfa-phishing-resistant` (which includes the first) are login policy only, never in tokens. Their holders do a second factor on **every** sign-in, even when only `pwd` is requested: a security key or passkey for `ivu-mfa-phishing-resistant`, a one-time code otherwise |
@@ -93,6 +95,26 @@ Connect: `REDISCLI_AUTH=<password> valkey-cli -h 127.0.0.1 --user api`.
 
   The only imported user is the service account of `ivu-api-identity-admin`. To try a sign-in locally, create a fake user (for example `applicant.one@example.com`) in the admin console. There is no mail server yet, so set "Email verified" by hand.
 - An existing realm is never overwritten on start. To re-import after editing the file, run `pnpm dev:reset`.
+
+### OpenFGA
+
+Per-method limits (Milestone 1 task 5; threat model FGA-1). OpenFGA authenticates every call with an OIDC token from Keycloak (issuer read through `keycloak:8080`, tokens accepted with the host-side issuer `http://localhost:8180/realms/ivu`, audience `openfga`) and authorizes it with its experimental access control: an access-control store holds which client may call which methods on the IVU store (`apps/api/src/platform/authz/model/access-control-model.fga`).
+
+| Client (realm `ivu`) | Held by | OpenFGA role on the IVU store | Methods |
+|---|---|---|---|
+| `ivu-openfga-api` | API (`OPENFGA_API_CLIENT_SECRET`) | `reader` | Check, ListObjects, Read, read models |
+| `ivu-openfga-sync` | worker (`OPENFGA_SYNC_CLIENT_SECRET`) | `reader`, `writer` | the above plus Write of tuples |
+| `ivu-openfga-deploy` | model deployment, CI (`OPENFGA_DEPLOY_CLIENT_SECRET`) | `model_writer` | WriteAuthorizationModel, read models |
+
+No client is admin: with access control on, nobody can create or delete stores or change these grants. The API and the worker check at startup that OpenFGA refuses them what they must not do (the API: Write and model writes; the worker: model writes) and stop otherwise.
+
+First setup (and again after `pnpm dev:reset`, with the OpenFGA ids in `.env` emptied first):
+
+1. `pnpm dev:openfga-bootstrap`: starts PostgreSQL, Keycloak and the bootstrap server (access control off), builds the API, runs `pnpm --filter @ivu/api authz:bootstrap` (signed in as `ivu-openfga-deploy`) and stops the bootstrap server again. The command creates the access-control store and model and the IVU store when their ids are empty, and makes the access-control tuples exactly the grants above (it deletes every other one). It prints `OPENFGA_ACCESS_CONTROL_STORE_ID`, `OPENFGA_ACCESS_CONTROL_MODEL_ID` and `OPENFGA_STORE_ID`: copy them into `.env`.
+2. `pnpm dev:up`.
+3. `pnpm --filter @ivu/api authz:deploy-model` and copy the printed `OPENFGA_AUTHORIZATION_MODEL_ID` into `.env`.
+
+Running the bootstrap again with the ids set is safe: it only restores the grants. The client secrets come from `.env` into the realm on import; after changing one, run `pnpm dev:reset`.
 
 ### AWS emulator
 

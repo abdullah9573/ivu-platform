@@ -1,11 +1,34 @@
 # OpenFGA (authorization) on PostgreSQL. Local development only.
 # openfga-migrate creates or upgrades OpenFGA's own tables in the "openfga"
 # database, then exits; openfga starts only after it succeeds.
+#
+# Per-method limits (threat model FGA-1, Milestone 1 task 5): every call
+# needs a Keycloak client-credentials token (audience "openfga") of one of
+# three clients in realm-ivu.json, and OpenFGA's access control (an
+# experimental feature, enable-access-control) lets each client only its
+# methods: ivu-openfga-api reads (Check, ListObjects), ivu-openfga-sync also
+# writes tuples, ivu-openfga-deploy writes models. The grants live in the
+# access-control store, set up once by `pnpm dev:openfga-bootstrap`
+# (docker/README.md); until its ids are in .env, openfga refuses to start.
 x-openfga-datastore: &openfga-datastore
   OPENFGA_DATASTORE_ENGINE: postgres
   OPENFGA_DATASTORE_URI: postgres://postgres:5432/openfga?sslmode=disable
   OPENFGA_DATASTORE_USERNAME: openfga
   OPENFGA_DATASTORE_PASSWORD: ${OPENFGA_DB_PASSWORD:?set OPENFGA_DB_PASSWORD in .env}
+
+x-openfga-oidc: &openfga-oidc
+  # OpenFGA reads Keycloak's keys through the Compose network; the tokens
+  # name the host-side URL as issuer (KC_HOSTNAME), accepted as an alias.
+  OPENFGA_AUTHN_METHOD: oidc
+  OPENFGA_AUTHN_OIDC_ISSUER: http://keycloak:8080/realms/ivu
+  OPENFGA_AUTHN_OIDC_ISSUER_ALIASES: http://localhost:${KEYCLOAK_PORT:-8180}/realms/ivu
+  OPENFGA_AUTHN_OIDC_AUDIENCE: openfga
+  OPENFGA_PLAYGROUND_ENABLED: 'false'
+  OPENFGA_LOG_FORMAT: json
+  # ListObjects caps (threat model FGA-6): at most this many results and
+  # this much time per call; the API applies the same result cap.
+  OPENFGA_LIST_OBJECTS_MAX_RESULTS: '500'
+  OPENFGA_LIST_OBJECTS_DEADLINE: 2s
 
 services:
   openfga-migrate:
@@ -22,29 +45,48 @@ services:
     image: openfga/openfga:v1.23.1@sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54
     command: run
     environment:
-      <<: *openfga-datastore
-      # Every API call needs one of these keys (Authorization: Bearer <key>).
-      # One key per role (threat model FGA-1, Milestone 0 task 13): the API
-      # (Check, ListObjects), the tuple sync worker (Read, Write) and the
-      # model deployment (CI). OpenFGA does not limit a preshared key to
-      # methods; each process holds only its own key.
-      OPENFGA_AUTHN_METHOD: preshared
-      OPENFGA_AUTHN_PRESHARED_KEYS: ${OPENFGA_API_KEY:?set OPENFGA_API_KEY in .env},${OPENFGA_SYNC_KEY:?set OPENFGA_SYNC_KEY in .env},${OPENFGA_DEPLOY_KEY:?set OPENFGA_DEPLOY_KEY in .env}
-      OPENFGA_PLAYGROUND_ENABLED: 'false'
-      OPENFGA_LOG_FORMAT: json
-      # ListObjects caps (threat model FGA-6): at most this many results and
-      # this much time per call; the API applies the same result cap.
-      OPENFGA_LIST_OBJECTS_MAX_RESULTS: '500'
-      OPENFGA_LIST_OBJECTS_DEADLINE: 2s
+      <<: [*openfga-datastore, *openfga-oidc]
+      # Access control is always on here. Empty ids (no bootstrap yet) stop
+      # OpenFGA at startup: it never runs without the per-method limits.
+      OPENFGA_EXPERIMENTALS: enable-access-control
+      OPENFGA_ACCESS_CONTROL_ENABLED: 'true'
+      OPENFGA_ACCESS_CONTROL_STORE_ID: ${OPENFGA_ACCESS_CONTROL_STORE_ID:-}
+      OPENFGA_ACCESS_CONTROL_MODEL_ID: ${OPENFGA_ACCESS_CONTROL_MODEL_ID:-}
     ports:
       - '127.0.0.1:${OPENFGA_HTTP_PORT:-8090}:8080'
       - '127.0.0.1:${OPENFGA_GRPC_PORT:-8091}:8081'
     depends_on:
       openfga-migrate:
         condition: service_completed_successfully
+      keycloak:
+        condition: service_healthy
     healthcheck:
       test: ['CMD', '/usr/local/bin/grpc_health_probe', '-addr=127.0.0.1:8081']
       interval: 5s
       timeout: 3s
       retries: 20
     restart: unless-stopped
+
+  # The bootstrap server: the same datastore with access control OFF, for
+  # `pnpm --filter @ivu/api authz:bootstrap` only (any client token of the
+  # realm with audience "openfga" may do anything here). Started and stopped
+  # again by `pnpm dev:openfga-bootstrap`; never part of `pnpm dev:up`.
+  openfga-bootstrap:
+    profiles: ['openfga-bootstrap']
+    image: openfga/openfga:v1.23.1@sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54
+    command: run
+    environment:
+      <<: [*openfga-datastore, *openfga-oidc]
+    ports:
+      - '127.0.0.1:${OPENFGA_BOOTSTRAP_HTTP_PORT:-8092}:8080'
+    depends_on:
+      openfga-migrate:
+        condition: service_completed_successfully
+      keycloak:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', '/usr/local/bin/grpc_health_probe', '-addr=127.0.0.1:8081']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: 'no'

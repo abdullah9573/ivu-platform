@@ -237,7 +237,6 @@ describe('OpenFGA sync from outbox events (D13, D16, TOP-5)', () => {
     await relay?.end();
     await api?.close();
     await worker?.close();
-    await fga?.container.stop();
   });
 
   it('writes the membership and grant events in the same transaction, IDs and codes only', async () => {
