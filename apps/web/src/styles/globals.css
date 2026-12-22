@@ -6,6 +6,7 @@
 @import './applicant.css';
 @import './sign-in.css';
 @import './public-site.css';
+@import './public-pages.css';
 @import 'tailwindcss/theme.css' layer(theme);
 /* After Tailwind's theme, so its reset (--*: initial) removes Tailwind's defaults. */
 @import './theme.css';

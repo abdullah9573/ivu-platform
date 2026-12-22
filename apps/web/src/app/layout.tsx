@@ -28,8 +28,31 @@ const serif = Newsreader({
 // Caveat, the whiteboard's handwriting, is declared only where a whiteboard shows: the live class
 // layout (app/(focus)/live/layout.tsx) and the home page (app/(public)/page.tsx).
 
+/**
+ * The site's public address, so canonical links are absolute (task 39 SEO basics). Set
+ * `IVU_SITE_URL` (for example `https://www.example.edu`) on every deployment; the local
+ * development address is the fallback, also for a value that is not an http(s) address; a
+ * production server logs an error then.
+ */
+function siteUrl(): URL {
+  const fallback = new URL('http://localhost:3100');
+  const given = process.env.IVU_SITE_URL;
+  let url: URL | undefined;
+  try {
+    url = given ? new URL(given) : undefined;
+  } catch {
+    url = undefined;
+  }
+  // Only a web address; anything else (`javascript:`, `data:`) is ignored like a missing value.
+  if (url && (url.protocol === 'https:' || url.protocol === 'http:')) return url;
+  if (process.env.NODE_ENV === 'production')
+    console.error('IVU_SITE_URL is missing or not an http(s) address: canonical links are wrong.');
+  return fallback;
+}
+
 /** Title and description of every page. */
 export const metadata: Metadata = {
+  metadataBase: siteUrl(),
   title: { default: 'Imperial Virtual University', template: '%s | Imperial Virtual University' },
   description: 'Study with AI professors and human support, wherever you are.',
 };

@@ -31,7 +31,9 @@ export function PageHead({ title, meta, actions, aside, lead }: PageHeadProps) {
       {lead ? <div className="screen-head-lead">{lead}</div> : null}
       <div className="screen-head-text">
         <h1>{title}</h1>
-        {meta ? <p className="screen-meta">{meta}</p> : null}
+        {/* A div, not a p: the line may hold a loading skeleton or a banner, and a p cannot
+            contain block content (invalid HTML and a hydration error). */}
+        {meta ? <div className="screen-meta">{meta}</div> : null}
       </div>
       {actions ? <div className="screen-head-actions">{actions}</div> : null}
       {aside && !actions ? <div className="screen-head-aside">{aside}</div> : null}

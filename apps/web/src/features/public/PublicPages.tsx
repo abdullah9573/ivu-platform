@@ -1,111 +1,13 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
-import { useParams } from '@/lib/router';
-import {
-  Banner,
-  Button,
-  EmptyState,
-  SegmentedControl,
-  StatusChip,
-  TextField,
-} from '@/design-system';
-import type { Programme } from '@/mocks/fixtures';
+import { Banner, Button, EmptyState, StatusChip, TextField } from '@/design-system';
 import { api, type CertificateResult } from '@/lib/api';
-import { formatDate, formatMinor } from '@/lib/format';
+import { formatDate } from '@/lib/format';
 import { USE_MOCKS } from '@/lib/mode';
 import { QueryState } from '@/lib/QueryState';
-import { useCentres, useProgramme, useProgrammes } from '@/lib/useApi';
-
-function ProgrammeRows({ list }: { list: Programme[] }) {
-  return (
-    <div role="list">
-      {list.map((p) => (
-        <div className="prog-row" role="listitem" key={p.id}>
-          <div>
-            <h3>
-              <a href={`/programmes/${p.id}`}>{p.title}</a>
-            </h3>
-            <span className="muted">
-              {p.level} · {p.mode}
-            </span>
-          </div>
-          <span>{p.duration}</span>
-          <span>
-            <strong>{formatMinor(p.feeMinor, p.currency)}</strong>
-            <br />
-            <span className="muted">Apply by {formatDate(p.deadline)}</span>
-          </span>
-          <Button href={`/apply/${p.id}`}>Apply</Button>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/** The public programme list. */
-export function ProgrammesPage() {
-  const q = useProgrammes();
-  const [level, setLevel] = useState('All');
-  return (
-    <section className="app-group">
-      <h1>Programmes</h1>
-      <p className="hero-text">Every programme shows its fee, length and deadline up front.</p>
-      <SegmentedControl
-        label="Level"
-        options={['All', 'Undergraduate', 'Postgraduate', 'Microcredential']}
-        onChange={setLevel}
-      />
-      <QueryState q={q}>
-        {(list) => {
-          const shown = level === 'All' ? list : list.filter((p) => p.level === level);
-          return shown.length === 0 ? (
-            <EmptyState title="No programmes match" text="Try another level." />
-          ) : (
-            <ProgrammeRows list={shown} />
-          );
-        }}
-      </QueryState>
-    </section>
-  );
-}
-
-/** One programme with fees, deadline and outcomes. */
-export function ProgrammeDetailPage() {
-  const { id = '' } = useParams();
-  const q = useProgramme(id);
-  return (
-    <QueryState q={q}>
-      {(p) => (
-        <section className="app-group">
-          <h1>{p.title}</h1>
-          <div className="row">
-            <StatusChip tone="info">{p.level}</StatusChip>
-            <StatusChip>{p.duration}</StatusChip>
-          </div>
-          <p>
-            Fee: <strong>{formatMinor(p.feeMinor, p.currency)}</strong>. Apply by{' '}
-            {formatDate(p.deadline)}.
-          </p>
-          <h2>What you will learn</h2>
-          <ul>
-            {p.outcomes.map((o) => (
-              <li key={o}>{o}</li>
-            ))}
-          </ul>
-          <Banner tone="info" title="Before you pay.">
-            Ask us which body awards this programme and whether its recognition has limits.
-          </Banner>
-          <div>
-            <Button variant="primary" size="lg" href={`/apply/${p.id}`}>
-              Start my application
-            </Button>
-          </div>
-        </section>
-      )}
-    </QueryState>
-  );
-}
+import { useCentres } from '@/lib/useApi';
+import { PageHero } from './catalog/PageHero';
 
 /** Public certificate check (CMS-AWARD-04). */
 export function VerifyPage() {
@@ -201,41 +103,101 @@ export function CentresPage() {
   );
 }
 
-/** Franchise opportunities. */
+/**
+ * The franchise models of FMS-02, as the franchise application form of task 19 offers them. The
+ * country master partner is Phase 3 (SRS section 27): it is shown and marked "Coming later", not
+ * hidden (owner decision 2026-12-22).
+ */
+const FRANCHISE_MODELS = [
+  {
+    name: 'Online support only',
+    text: 'You recruit and support students. No building is needed.',
+    later: false,
+  },
+  {
+    name: 'Support centre',
+    text: 'A place where students study, get help and sit approved exams.',
+    later: false,
+  },
+  {
+    name: 'Hybrid centre',
+    text: 'Online support plus study rooms and an approved exam room.',
+    later: false,
+  },
+  {
+    name: 'Country master partner',
+    text: 'Run several centres in one country, with IVU approval for each.',
+    later: true,
+  },
+] as const;
+
+/** Franchise opportunities: the static page of task 33 and task 39 (Decisions 17). */
 export function FranchisePage() {
   return (
-    <section className="app-group" style={{ maxWidth: '40rem' }}>
-      <h1>Run IVU in your country</h1>
-      <p className="hero-text">
-        We work with education groups who share our standards. Applying starts a review. It does not
-        promise approval.
-      </p>
-      <h2>What happens next</h2>
-      <ol className="steps3">
-        <li>
-          <span className="step-no">1</span>
-          <h3>Tell us about your group</h3>
-          <span className="muted">Your organisation, country and experience.</span>
-        </li>
-        <li>
-          <span className="step-no">2</span>
-          <h3>We check the details</h3>
-          <span className="muted">
-            Legal, financial and quality checks. This can take several weeks.
-          </span>
-        </li>
-        <li>
-          <span className="step-no">3</span>
-          <h3>A decision</h3>
-          <span className="muted">Headquarters decides and tells you why.</span>
-        </li>
-      </ol>
-      <div>
-        <Button variant="primary" href="/login">
-          Start an application
-        </Button>
+    <div className="pp-page">
+      <PageHero
+        crumbs={[{ label: 'Home', href: '/' }, { label: 'Run IVU in your country' }]}
+        title="Run IVU in your country"
+        lead="We work with education groups who share our standards. Applying starts a review. It does not promise approval."
+      />
+      <div className="pp-wrap pp-narrow pp-flow">
+        <section aria-labelledby="models-title">
+          <h2 id="models-title">Ways to work with IVU</h2>
+          <ul className="pp-models">
+            {FRANCHISE_MODELS.map((m) => (
+              <li key={m.name} data-later={m.later ? 'true' : undefined}>
+                <h3>
+                  {m.name}
+                  {m.later ? (
+                    <>
+                      {' '}
+                      <StatusChip>Coming later</StatusChip>
+                    </>
+                  ) : null}
+                </h3>
+                <p>{m.text}</p>
+                {m.later ? (
+                  <p className="pp-note">
+                    Not open to applications yet. It opens in a later phase.
+                  </p>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </section>
+        <section aria-labelledby="next-title">
+          <h2 id="next-title">What happens next</h2>
+          <ol className="steps3">
+            <li>
+              <span className="step-no">1</span>
+              <h3>Tell us about your group</h3>
+              <span className="muted">Your organisation, country and experience.</span>
+            </li>
+            <li>
+              <span className="step-no">2</span>
+              <h3>We check the details</h3>
+              <span className="muted">
+                Legal, financial and quality checks. This can take several weeks.
+              </span>
+            </li>
+            <li>
+              <span className="step-no">3</span>
+              <h3>A decision</h3>
+              <span className="muted">Headquarters decides and tells you why.</span>
+            </li>
+          </ol>
+        </section>
+        <Banner tone="warning" title="Please note.">
+          We open new countries only after a full legal review. A centre may not advertise IVU
+          programmes before IVU confirms they may be offered there.
+        </Banner>
+        <div>
+          <Button variant="primary" href="/login">
+            Start an application
+          </Button>
+        </div>
       </div>
-    </section>
+    </div>
   );
 }
 
@@ -270,16 +232,26 @@ export function PublicHelpPage() {
   );
 }
 
-/** University news. */
+/**
+ * University news. The articles come from the public website of task 33 (Payload); until it is
+ * built there is nothing to show, and this page never shows invented news, not even in mock mode
+ * (Decisions 23). TODO(M1-33): list the published news from the website API.
+ */
 export function NewsPage() {
   return (
-    <section className="app-group" style={{ maxWidth: '40rem' }}>
-      <h1>News</h1>
-      <EmptyState
-        title="No news yet"
-        text="University announcements will appear here once they are published."
+    <div className="pp-page">
+      <PageHero
+        crumbs={[{ label: 'Home', href: '/' }, { label: 'News' }]}
+        title="News"
+        lead="Announcements from Imperial Virtual University."
       />
-    </section>
+      <div className="pp-wrap pp-narrow">
+        <EmptyState
+          title="No news yet"
+          text="University announcements will appear here once they are published."
+        />
+      </div>
+    </div>
   );
 }
 
@@ -293,23 +265,30 @@ const POLICIES = [
   'Safeguarding',
 ];
 
-/** University policies. */
+/**
+ * University policies. Their text is published through the public website of task 33 (Payload,
+ * with drafts and versions); until then each policy says it is not published yet, and no policy
+ * text is typed into this page. TODO(M1-33): link each policy to its published version.
+ */
 export function PoliciesPage() {
   return (
-    <section className="app-group" style={{ maxWidth: '40rem' }}>
-      <h1>Policies</h1>
-      <p className="hero-text">
-        The rules that apply to applicants and students. Read them before you pay.
-      </p>
-      <ul className="schedule">
-        {POLICIES.map((p) => (
-          <li key={p}>
-            <span>{p}</span>
-            <span className="muted">Not published yet</span>
-          </li>
-        ))}
-      </ul>
-    </section>
+    <div className="pp-page">
+      <PageHero
+        crumbs={[{ label: 'Home', href: '/' }, { label: 'Policies' }]}
+        title="Policies"
+        lead="The rules that apply to applicants and students. Read them before you pay."
+      />
+      <div className="pp-wrap pp-narrow">
+        <ul className="schedule pp-policies">
+          {POLICIES.map((p) => (
+            <li key={p}>
+              <span>{p}</span>
+              <span className="muted">Not published yet</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
   );
 }
 

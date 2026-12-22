@@ -22,6 +22,10 @@ asks the person to sign in again (Keycloak remembers its own session). A
 production build never contains mock data, and refuses to start with mocks switched on. All calls
 go through `src/lib/api.ts`, so a screen never builds a URL itself.
 
+Set `IVU_SITE_URL` (the site's public address, for example `https://www.example.edu`) on every
+deployment: the public pages' canonical links are built from it, and without it they point at
+`http://localhost:3100`.
+
 ## Layout
 
 - `src/app`: routes only (one tiny file per page).

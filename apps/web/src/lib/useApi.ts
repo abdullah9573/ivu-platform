@@ -103,12 +103,30 @@ export const useCheckoutSession = (sessionId: string, everyMs = 1000) =>
     refetchInterval: (data, reads) =>
       checkoutPending(data?.status) && reads < CHECKOUT_MAX_READS ? everyMs : false,
   });
-/** The public programme list. */
-export const useProgrammes = () =>
-  useQuery({ queryKey: ['programmes'], queryFn: () => api.programmes() });
-/** One public programme. */
-export const useProgramme = (id: string) =>
-  useQuery({ queryKey: ['programme', id], queryFn: () => api.programme(id) });
+/**
+ * The public catalog (task 22), one keyset page after another, for one country or all. Public
+ * data, the same for everyone, so the key holds no person or tenant.
+ */
+export function usePublicCatalog(country: string) {
+  return useInfiniteQuery({
+    queryKey: ['public-catalog', country],
+    queryFn: ({ pageParam }) =>
+      api.publicCatalog({
+        ...(country ? { country } : {}),
+        ...(pageParam ? { cursor: pageParam } : {}),
+      }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+  });
+}
+/** One public catalog entry with its programme page details. A 404 is final, so no retry. */
+export const usePublicCatalogEntry = (id: string) =>
+  useQuery({
+    queryKey: ['public-catalog-entry', id],
+    queryFn: () => api.publicCatalogEntry(id),
+    enabled: Boolean(id),
+    retry: false,
+  });
 /** One course with its lessons and assignments. */
 export const useCourse = (id: string) =>
   useTenantQuery(['course', id], () => api.course(id), { enabled: Boolean(id) });

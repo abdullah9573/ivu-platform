@@ -171,8 +171,8 @@ export function PublicLayout({ children }: { children: ReactNode }) {
           </div>
         </div>
         <p className="footer-small">
-          Ask about the awarding body and any limits on recognition before you pay. We do not claim
-          recognition that has not been confirmed.
+          Read who awards a programme, and any limits on its recognition, on its page before you
+          pay. We do not claim recognition that has not been confirmed.
         </p>
       </footer>
     </div>
