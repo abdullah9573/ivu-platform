@@ -1369,6 +1369,125 @@ describe('franchise onboarding and activation (M1-21)', () => {
     });
   });
 
+  describe('country launch gate of reinstatement (REG-01; push security review of PR #92)', () => {
+    const COUNTRY = 'XF';
+    let version = 0;
+
+    /** A new policy version for the test country, as the reference-data sync writes it. */
+    async function policy(status: 'approved' | 'blocked'): Promise<void> {
+      version += 1;
+      const sync = await connect('app_refdata_sync', DB);
+      try {
+        await sync.query(
+          `INSERT INTO ref.countries (code, name, default_currency, default_timezone)
+           VALUES ($1, 'Example Country XF', 'XTS', 'UTC') ON CONFLICT DO NOTHING`,
+          [COUNTRY],
+        );
+        await sync.query(
+          `INSERT INTO compliance.country_policies (id, country_code, version_no, launch_status,
+             residency_rule, effective_from, approved_by, approval_ref, legal_review, signoffs)
+           VALUES ($1, $2, $3, $4, 'none', '2020-01-01', 'test_fixture', 'fixture',
+                   $5::jsonb, $6::jsonb)`,
+          [
+            randomUUID(),
+            COUNTRY,
+            version,
+            status,
+            status === 'approved'
+              ? JSON.stringify(
+                  AREAS.map((area) => ({
+                    area,
+                    outcome: 'cleared',
+                    evidence_ref: `fixture/evidence/${area}`,
+                    reviewed_on: '2026-12-20',
+                  })),
+                )
+              : '[]',
+            status === 'approved'
+              ? JSON.stringify(
+                  ROLES.map((role, index) => ({
+                    role,
+                    signatory: `fixture_signatory_${index}`,
+                    signed_on: '2026-12-20',
+                  })),
+                )
+              : '[]',
+          ],
+        );
+      } finally {
+        await sync.end();
+      }
+    }
+
+    it('refuses reinstatement while the country may not launch, at request and at approval, and allows it once approved', async () => {
+      await policy('approved');
+      const tenantId = await onboardingFranchise(COUNTRY);
+      await checklist(tenantId);
+      const planId = await plan(tenantId);
+      await funded(tenantId, planId);
+      const activation = await activate(tenantId);
+      await approveActivation(tenantId, activation.change.id, directorC);
+      const body = { reasonCode: 'quality_concern' };
+      await suspendFranchise(
+        api.writer,
+        await write(directorA, tenantId, 'POST /v1/franchises/:tenantId/suspend', body),
+        body,
+      );
+      const reinstate = async () =>
+        requestReinstatement(
+          api.writer,
+          await write(directorC, tenantId, 'POST /v1/franchises/:tenantId/reinstate', body),
+          body,
+        );
+      const approve = async (changeId: string) =>
+        approveLifecycleChange(
+          api.writer,
+          await write(
+            directorB,
+            tenantId,
+            'POST /v1/franchises/:tenantId/reinstate/:changeId/approve',
+          ),
+          changeId,
+          'reinstate',
+        );
+
+      // The launch is withdrawn: the service and the database refuse.
+      await policy('blocked');
+      await expect(reinstate()).rejects.toMatchObject({
+        response: { code: 'compliance.country_not_approved' },
+      });
+      const wall = await failureOf(
+        withTransactionContext(api.writer, await contextOf(directorC), (tx) =>
+          tx.execute(
+            sql`SELECT core.set_tenant_status(${tenantId}::uuid, 'active', 'example_reason', NULL)`,
+          ),
+        ),
+      );
+      expect(wall.message).toContain('compliance.country_not_approved');
+
+      // Approved again: the request goes through; withdrawn before the
+      // approval, the second person cannot apply it, in the service or past it.
+      await policy('approved');
+      const requested = await reinstate();
+      await policy('blocked');
+      await expect(approve(requested.change.id)).rejects.toMatchObject({
+        response: { code: 'compliance.country_not_approved' },
+      });
+      const approvalWall = await failureOf(
+        withTransactionContext(api.writer, await contextOf(directorB), (tx) =>
+          tx.execute(sql`SELECT core.approve_tenant_status_change(${requested.change.id}::uuid)`),
+        ),
+      );
+      expect(approvalWall.message).toContain('compliance.country_not_approved');
+      expect(await statusOf(tenantId)).toBe('suspended');
+
+      await policy('approved');
+      const approved = await approve(requested.change.id);
+      expect(approved.change.state).toBe('applied');
+      expect(await statusOf(tenantId)).toBe('active');
+    });
+  });
+
   describe('tenant walls (TEN-01)', () => {
     it('keeps the tenant wall on every onboarding table', async () => {
       const own = await approvedFranchise();

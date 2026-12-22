@@ -8,8 +8,8 @@ import { connect, type TestDatabase } from './test-database.js';
 // lifecycle (Milestone 1 task 21; migration 20261223100400), written as the
 // table owner past the guard triggers, as a repair would be, for tests of
 // other tasks that move a franchise to `contracted` and `active` through
-// the real lifecycle functions: an approved application with its four
-// passed due-diligence checks, a current signed agreement (no programs; a
+// the real lifecycle functions: the country's launch approved, an approved
+// application with its four passed due-diligence checks, a current signed agreement (no programs; a
 // test that sells adds its own version with signedAgreementFor()), every
 // checklist item done, a current passed training check, a verified domain,
 // and an approved teach-out plan
@@ -45,8 +45,98 @@ const TASK_CODES = [
   'hef_15_regulatory_reporting',
 ] as const;
 
+/** The eight REG-01 areas of a country's legal review. */
+const LEGAL_REVIEW_AREAS = [
+  'franchise_disclosure',
+  'registration',
+  'education_licensing',
+  'consumer_protection',
+  'tax',
+  'privacy',
+  'employment',
+  'ai_delivery',
+] as const;
+/** The five signatory roles of SRS §30. */
+const SIGNATORY_ROLES = [
+  'academic_board',
+  'registrar',
+  'legal_counsel',
+  'security_officer',
+  'franchise_director',
+] as const;
+
+/**
+ * The franchise's country may launch (REG-01): when its latest policy is not
+ * approved, a new approved version with a cleared review and five fixture
+ * signatories is added, as the reference-data sync writes it. Activation
+ * and reinstatement check it in the database since the task 21 follow-up.
+ * A test that needs the country blocked afterwards adds a newer blocked
+ * version itself.
+ */
+export async function countryLaunchApprovedFor(
+  database: TestDatabase,
+  tenantId: string,
+): Promise<void> {
+  const country = await asOwnerRole(database, 'fn_core_tenancy', async (client) => {
+    const result = await client.query<{ country_code: string | null }>(
+      'SELECT t.country_code FROM core.tenants t WHERE t.id = $1',
+      [tenantId],
+    );
+    return result.rows[0]?.country_code ?? null;
+  });
+  if (country === null) return;
+  const owner = await connect(MIGRATOR_ROLE, database);
+  let refused: boolean;
+  let nextVersion: number;
+  try {
+    const result = await owner.query<{ refusal: string | null; next_version: number }>(
+      `SELECT compliance.country_launch_refusal($1) AS refusal,
+              (SELECT COALESCE(max(p.version_no), 0) + 1 FROM compliance.country_policies p
+                WHERE p.country_code = $1)::int AS next_version`,
+      [country],
+    );
+    refused = result.rows[0]!.refusal !== null;
+    nextVersion = result.rows[0]!.next_version;
+  } finally {
+    await owner.end();
+  }
+  if (!refused) return;
+  const sync = await connect('app_refdata_sync', database);
+  try {
+    await sync.query(
+      `INSERT INTO compliance.country_policies (id, country_code, version_no, launch_status,
+         residency_rule, effective_from, approved_by, approval_ref, legal_review, signoffs)
+       VALUES ($1, $2, $3, 'approved', 'none', '2020-01-01', 'test_fixture', 'fixture',
+               $4::jsonb, $5::jsonb)`,
+      [
+        randomUUID(),
+        country,
+        nextVersion,
+        JSON.stringify(
+          LEGAL_REVIEW_AREAS.map((area) => ({
+            area,
+            outcome: 'cleared',
+            evidence_ref: `fixture/evidence/${area}`,
+            reviewed_on: '2026-12-20',
+          })),
+        ),
+        JSON.stringify(
+          SIGNATORY_ROLES.map((role, index) => ({
+            role,
+            signatory: `fixture_signatory_${index}`,
+            signed_on: '2026-12-20',
+          })),
+        ),
+      ],
+    );
+  } finally {
+    await sync.end();
+  }
+}
+
 /** Writes what the franchise still lacks for contracting and activation. */
 export async function lifecycleReadyFor(database: TestDatabase, tenantId: string): Promise<void> {
+  await countryLaunchApprovedFor(database, tenantId);
   // A current staff member (a made-up person), when the franchise has none:
   // activation needs every current staff member trained, and at least one.
   const staff = await asOwnerRole(database, 'fn_core_memberships', async (memberships) => {

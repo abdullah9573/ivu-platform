@@ -450,6 +450,13 @@ describe('enrollment gate (task 16, REG-01, REG-02, HEF-01)', () => {
 
     franchiseXb = await newFranchise('active', 'XB');
     franchiseXe = await newFranchise('active', 'XE');
+    // XE went live while approved (lifecycleReadyFor() approves a country
+    // that may not launch, as activation requires since the task 21
+    // follow-up); its launch is withdrawn afterwards by a newer blocked
+    // version, the state the blocked-country tests need.
+    await asRefdataSync((client) =>
+      insertPolicy(client, { country: 'XE', status: 'blocked', versionNo: 3 }),
+    );
   });
 
   afterAll(async () => {
