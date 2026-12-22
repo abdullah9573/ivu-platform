@@ -9,6 +9,7 @@ import { Logger as NestLogger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Logger } from 'nestjs-pino';
 import { workerFileJobs } from './modules/files/index.js';
+import { franchiseJobSet } from './modules/franchise/index.js';
 import { workerNotificationJobs } from './modules/notifications/index.js';
 import { privacyJobSet } from './modules/privacy/index.js';
 import {
@@ -59,6 +60,8 @@ function moduleJobs(
       ...workerFileJobs(config),
       // The privacy retention purges (Milestone 1 task 46).
       privacyJobSet(),
+      // The teach-out funding re-check and the suspension review alert (task 21).
+      franchiseJobSet(),
     ];
   } catch (error) {
     return exitOnConfigError(error);

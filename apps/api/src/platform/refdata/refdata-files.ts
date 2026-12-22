@@ -228,7 +228,10 @@ function mergeFile<T extends object>(base: T, extra: T): T {
   const merged: Record<string, unknown> = { ...(base as Record<string, unknown>) };
   for (const [key, value] of Object.entries(extra)) {
     const current = merged[key];
-    merged[key] = Array.isArray(current) && Array.isArray(value) ? [...current, ...value] : current;
+    // A list the base file leaves out (an optional one, such as the
+    // curriculum subjects of task 22b) takes the extra file's rows.
+    const base = current === undefined && Array.isArray(value) ? [] : current;
+    merged[key] = Array.isArray(base) && Array.isArray(value) ? [...base, ...value] : base;
   }
   return merged as T;
 }
@@ -502,12 +505,21 @@ function checkReferences(set: RefdataSet, problems: string[]): void {
     }
   }
   const programVersions = new Map<string, { level: string; awardingBody: string }>();
+  const subjects = new Set((curriculum.subjects ?? []).map((subject) => subject.code));
+  unique(
+    'curriculum.json',
+    'subject',
+    (curriculum.subjects ?? []).map((subject) => subject.code),
+  );
   unique(
     'curriculum.json',
     'program',
     curriculum.programs.map((program) => program.code),
   );
   for (const program of curriculum.programs) {
+    if (program.subject !== undefined && !subjects.has(program.subject)) {
+      problem(`curriculum.json: program ${program.code} names unknown subject ${program.subject}`);
+    }
     unique(
       'curriculum.json',
       `${program.code} version`,

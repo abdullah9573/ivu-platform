@@ -19,3 +19,19 @@ export async function readTenantCountry(
   );
   return result.rows[0]?.country_code ?? null;
 }
+
+/**
+ * The tenant's lifecycle status, or null when it is not visible in the
+ * transaction's scope (Milestone 1 task 21: onboarding steps run only in
+ * the statuses that allow them). Reads only `core`: call it in a
+ * transaction that touches no other module (D9).
+ */
+export async function readTenantStatus(
+  tx: ContextTransaction,
+  tenantId: string,
+): Promise<string | null> {
+  const result = await tx.execute<{ status: string }>(
+    sql`SELECT t.status FROM core.tenants t WHERE t.id = ${tenantId}::uuid`,
+  );
+  return result.rows[0]?.status ?? null;
+}

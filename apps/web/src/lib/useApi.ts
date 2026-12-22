@@ -1,3 +1,4 @@
+import type { CatalogDeliveryMode, CatalogProgramLevel } from '@ivu/contracts';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useViewer } from '@/features/auth/useViewer';
 import { useLaterPhaseMode } from '@/features/later-phase/LaterPhaseMode';
@@ -104,22 +105,47 @@ export const useCheckoutSession = (sessionId: string, everyMs = 1000) =>
     refetchInterval: (data, reads) =>
       checkoutPending(data?.status) && reads < CHECKOUT_MAX_READS ? everyMs : false,
   });
+/** The filters of the public catalogue (task 22b); an empty list or text means "any". */
+export interface PublicCatalogFilterInput {
+  country: string;
+  levels: readonly CatalogProgramLevel[];
+  subjects: readonly string[];
+  modes: readonly CatalogDeliveryMode[];
+  q: string;
+}
+
 /**
- * The public catalog (task 22), one keyset page after another, for one country or all. Public
- * data, the same for everyone, so the key holds no person or tenant.
+ * The public catalog (tasks 22 and 22b), one keyset page after another, filtered on the server
+ * before paging, so a page never hides a match. Public data, the same for everyone, so the key
+ * holds no person or tenant, only the filters (in a fixed order).
  */
-export function usePublicCatalog(country: string) {
+export function usePublicCatalog(filters: PublicCatalogFilterInput) {
+  const levels = [...filters.levels].sort();
+  const subjects = [...filters.subjects].sort();
+  const modes = [...filters.modes].sort();
+  const q = filters.q.trim();
   return useInfiniteQuery({
-    queryKey: ['public-catalog', country],
+    queryKey: ['public-catalog', filters.country, levels, subjects, modes, q],
     queryFn: ({ pageParam }) =>
       api.publicCatalog({
-        ...(country ? { country } : {}),
+        ...(filters.country ? { country: filters.country } : {}),
+        ...(levels.length ? { levels } : {}),
+        ...(subjects.length ? { subjects } : {}),
+        ...(modes.length ? { modes } : {}),
+        ...(q ? { q } : {}),
         ...(pageParam ? { cursor: pageParam } : {}),
       }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
 }
+/** What the catalogue's filters offer: the open markets and the subjects (task 22b). */
+export const usePublicCatalogFilters = () =>
+  useQuery({
+    queryKey: ['public-catalog-filters'],
+    queryFn: () => api.publicCatalogFilters(),
+    staleTime: 5 * 60_000,
+  });
 /** One public catalog entry with its programme page details. A 404 is final, so no retry. */
 export const usePublicCatalogEntry = (id: string) =>
   useQuery({

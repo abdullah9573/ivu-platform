@@ -59,6 +59,10 @@ export const PERMISSION_REGISTRY = {
   // database's self policies name the caller as subject; anyone else's
   // request answers 404.
   'privacy.self.request': { self: true, requiresGlobalScope: false },
+  // A student's own hosted checkout (Milestone 1 task 31, CMS-FIN-02,
+  // /v1/students/me/...): the database's definers open and show checkouts
+  // only for invoices billed to the caller; anyone else's answers 404.
+  'finance.self.pay': { self: true, requiresGlobalScope: false },
   // The starter catalog (db/migrations/core/20261219001200_role_catalog.pre.sql).
   'classroom.session.join': role,
   'assessment.attempt.submit': role,
@@ -130,6 +134,14 @@ export const PERMISSION_REGISTRY = {
   // franchise_director, role-catalog data since Milestone 1 task 1, checked
   // on the franchise tenant in the path (inherited from the HQ grant).
   'franchise.agreement.approve': role,
+  // The franchise lifecycle and onboarding routes (Milestone 1 task 21,
+  // FMS-07, FMS-08): franchise_director, role-catalog data since Milestone 1
+  // task 1, checked on the franchise tenant in the path; the database
+  // checks the same code on HQ with the two-person rules.
+  'franchise.lifecycle.activate': role,
+  'franchise.lifecycle.suspend': role,
+  'franchise.lifecycle.reinstate': role,
+  'franchise.lifecycle.terminate': role,
   // Fees, awards, invoices and credit notes (Milestone 1 task 18; apps/api/
   // refdata/role-catalog.json, approval m1-18-fees-invoices, owner approval
   // on the pull request): checked on the book in the path. The database

@@ -36,8 +36,10 @@ import {
   publishCatalogEntry,
   readCatalogEntry,
   readPublicCatalogEntry,
+  readPublicCatalogFilters,
   withdrawCatalogEntry,
   type CatalogWriteRequest,
+  type PublicCatalogListQuery,
 } from './modules/admissions/index.js';
 import {
   createFeeSchedule,
@@ -58,6 +60,7 @@ import {
   type StructureWriteRequest,
 } from './modules/sis/index.js';
 import { transitionRule } from './modules/tenancy/index.js';
+import { lifecycleReadyFor } from './platform/db/testing/onboarding-fixtures.js';
 
 // Academic structure, intakes and the program catalog (Milestone 1 task 22
 // "Done when"; CMS-ADM-01, CMS-SIS-03, HEF-03, REG-01, REG-02; milestone
@@ -252,6 +255,8 @@ describe('academic structure, intakes and catalog (M1-22)', () => {
       programVersionIds: [PROGRAM_VERSION],
       countries: [countryCode],
     });
+    // Every franchise precondition of contracting and activation (task 21).
+    await lifecycleReadyFor(DB, tenantId);
     const steps: readonly TenantStatus[] =
       status === 'suspended'
         ? ['contracted', 'onboarding', 'active', 'suspended']
@@ -326,14 +331,19 @@ describe('academic structure, intakes and catalog (M1-22)', () => {
     return id;
   }
 
-  async function publicIds(country?: string): Promise<string[]> {
+  async function publicIds(
+    country?: string,
+    filters: Omit<PublicCatalogListQuery, 'limit' | 'afterId' | 'country'> = {},
+    limit = 20,
+  ): Promise<string[]> {
     const ids: string[] = [];
     let afterId: string | undefined;
     for (;;) {
       const page = await listPublicCatalog(
         api.reader,
         {
-          limit: 20,
+          limit,
+          ...filters,
           ...(afterId === undefined ? {} : { afterId }),
           ...(country === undefined ? {} : { country }),
         },
@@ -952,6 +962,130 @@ describe('academic structure, intakes and catalog (M1-22)', () => {
       });
       const ids = await publicIds();
       for (const id of [live.id, draft.entry.id, expired, future]) expect(ids).not.toContain(id);
+    });
+
+    it('shows the program subject HQ set (task 22b)', async () => {
+      const entry = await readPublicCatalogEntry(api.reader, openEntry, () => new Date(), uncached);
+      expect(entry.program).toMatchObject({
+        level: 'ce',
+        subject: { code: 'digital_skills', name: 'Example Subject Digital Skills' },
+      });
+    });
+
+    it('filters by level, subject, delivery mode and program-name words before paging (task 22b)', async () => {
+      // A second open entry of the same program in the same market, so a
+      // filtered list spans two pages of one entry each.
+      const staff = staffOf(franchiseXp);
+      const second = (
+        await publishCatalogEntry(
+          api.writer,
+          catalogWrite(staffOf(franchiseXp), franchiseXp),
+          (
+            await createCatalogEntry(api.writer, catalogWrite(staff, franchiseXp), {
+              intakeId: await newIntake(),
+              countryCode: 'XP',
+              deliveryMode: 'online',
+              publishedFrom: '2020-01-01T00:00:00Z',
+            })
+          ).entry.id,
+          { rowVersion: 1 },
+        )
+      ).entry.id;
+      const both = [openEntry, second];
+      const matches = async (
+        filters: Omit<PublicCatalogListQuery, 'limit' | 'afterId' | 'country'>,
+      ) => {
+        const ids = await publicIds('XP', filters, 1);
+        return both.filter((id) => ids.includes(id));
+      };
+      // Pages of one entry: the cursor follows the filtered rows, so both
+      // matches arrive, each once.
+      const paged = await publicIds('XP', { levels: ['ce'] }, 1);
+      expect(paged.filter((id) => both.includes(id))).toHaveLength(2);
+      expect(new Set(paged).size).toBe(paged.length);
+      expect(await matches({ levels: ['ce', 'pg'] })).toEqual(both);
+      expect(await matches({ levels: ['pg', 'ug'] })).toEqual([]);
+      expect(await matches({ subjects: ['digital_skills'] })).toEqual(both);
+      expect(await matches({ subjects: ['example_business', 'unknown_subject'] })).toEqual([]);
+      expect(await matches({ modes: ['online'] })).toEqual(both);
+      expect(await matches({ modes: ['hybrid', 'support_centre'] })).toEqual([]);
+      // Each word matches the start of a word of the name; every word must match.
+      expect(await matches({ words: ['digi'] })).toEqual(both);
+      expect(await matches({ words: ['skills', 'example'] })).toEqual(both);
+      expect(await matches({ words: ['digital', 'business'] })).toEqual([]);
+      expect(await matches({ words: ['igital'] })).toEqual([]);
+      expect(
+        await matches({
+          levels: ['ce'],
+          subjects: ['digital_skills'],
+          modes: ['online'],
+          words: ['cert'],
+        }),
+      ).toEqual(both);
+      // A word with tsquery syntax never reaches tsquery: it matches nothing.
+      expect(await matches({ words: ['digi:*|x'] })).toEqual([]);
+      expect(await matches({ words: [] })).toEqual([]);
+      const none = await listPublicCatalog(
+        api.reader,
+        { limit: 20, subjects: ['unknown_subject'] },
+        () => new Date(),
+        uncached,
+      );
+      expect(none).toEqual({ items: [], nextCursor: null });
+    });
+
+    it('lists only markets with an entry the public list shows, and subjects with a program (task 22b)', async () => {
+      await ownerPublishedEntry(franchiseXq, 'XQ');
+      await ownerPublishedEntry(franchiseXr, 'XR');
+      const filters = await readPublicCatalogFilters(api.reader, () => new Date(), uncached);
+      // XP is open, XR shown but not open; XQ's entries are never shown.
+      expect(filters.countries).toEqual(expect.arrayContaining(['XP', 'XR']));
+      expect(filters.countries).not.toContain('XQ');
+      expect(filters.countries).toEqual([...filters.countries].sort());
+      expect(filters.subjects).toContainEqual({
+        code: 'digital_skills',
+        name: 'Example Subject Digital Skills',
+      });
+      // A subject no shown entry belongs to is not offered.
+      expect(filters.subjects.map((subject) => subject.code)).not.toContain('example_business');
+    });
+
+    it('searches program names through the name-search index (task 22b, D3 EXPLAIN rule)', async () => {
+      const client = await connect(MIGRATOR_ROLE, DB);
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL enable_seqscan = off');
+        // The same expression as findProgramVersionIds() (program-facts.ts).
+        const { rows } = await client.query<{ 'QUERY PLAN': string }>(
+          `EXPLAIN SELECT p.id FROM curriculum.programs p
+            WHERE to_tsvector('simple'::regconfig, p.name)
+                  @@ to_tsquery('simple'::regconfig, 'digi:*')`,
+        );
+        expect(rows.map((row) => row['QUERY PLAN']).join('\n')).toContain(
+          'programs_name_search_idx',
+        );
+      } finally {
+        await client.query('ROLLBACK');
+        await client.end();
+      }
+    });
+
+    it('refuses filter values outside the allow-list in the database reader too (task 22b)', async () => {
+      const anonymous = { tenantIds: [], personId: null, scopeAll: false };
+      for (const call of [
+        sql`SELECT * FROM admissions.search_published_catalog_entries(NULL, NULL, ARRAY['campus'], NULL, 10)`,
+        sql`SELECT * FROM admissions.search_published_catalog_entries(NULL, NULL, ARRAY[]::text[], NULL, 10)`,
+        sql`SELECT * FROM admissions.search_published_catalog_entries(NULL, ARRAY[NULL]::uuid[], NULL, NULL, 10)`,
+        sql`SELECT * FROM admissions.search_published_catalog_entries('xp', NULL, NULL, NULL, 10)`,
+        sql`SELECT * FROM admissions.search_published_catalog_entries(NULL, NULL, NULL, NULL, 500)`,
+      ]) {
+        const failure = await withTransactionContext(api.reader, anonymous, (tx) =>
+          tx.execute(call),
+        ).catch((error: unknown) => error);
+        expect(String((failure as Error).cause ?? failure)).toMatch(
+          /admissions\.(filter_invalid|country_invalid|page_size)/,
+        );
+      }
     });
 
     it('refuses a page size above the cap in the database reader too', async () => {

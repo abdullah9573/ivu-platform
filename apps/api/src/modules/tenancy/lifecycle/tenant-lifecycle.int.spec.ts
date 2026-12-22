@@ -41,6 +41,7 @@ import {
   transitionRule,
   type LifecycleCaller,
 } from '../index.js';
+import { lifecycleReadyFor } from '../../../platform/db/testing/onboarding-fixtures.js';
 
 // The franchise lifecycle rules (Milestone 1 task 15; FMS-07, FMS-08,
 // REG-06, FINF-07; milestone Decisions 9 and 12; migration 20261221150000),
@@ -146,6 +147,8 @@ describe('franchise lifecycle (task 15, FMS-08)', () => {
       parentId,
       `Example Franchise ${tenantCounter}`,
     );
+    // Every franchise precondition of contracting and activation (task 21).
+    await lifecycleReadyFor(DB, tenantId);
     const path = SETUP_PATHS[status];
     if (path === undefined) throw new Error(`no setup path to ${status}`);
     let from: TenantStatus = 'approved';

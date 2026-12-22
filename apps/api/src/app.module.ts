@@ -3,7 +3,11 @@ import { APP_INTERCEPTOR } from '@nestjs/core';
 import type { DestinationStream } from 'pino';
 import { AdmissionsModule } from './modules/admissions/index.js';
 import { FilesModule, S3ObjectStorage, type ObjectStorage } from './modules/files/index.js';
-import { createAccountingExport, FinanceModule } from './modules/finance/index.js';
+import {
+  createAccountingExport,
+  createPaymentProvider,
+  FinanceModule,
+} from './modules/finance/index.js';
 import { FranchiseModule, createESignatureProvider } from './modules/franchise/index.js';
 import { HealthModule } from './modules/health/index.js';
 import { IdentityModule } from './modules/identity/index.js';
@@ -173,6 +177,11 @@ export class AppModule {
           accountingExport: createAccountingExport(config),
           keyStore,
           ...(options.financeClock === undefined ? {} : { now: options.financeClock }),
+          // Hosted checkout and signed webhooks (task 31): never the fake in
+          // production; the webhook limit and refusal counts in Valkey.
+          paymentProvider: createPaymentProvider(config),
+          counters: cache,
+          webhookRatePerMinute: config.PAYMENT_WEBHOOK_RATE_LIMIT_PER_MINUTE,
         }),
         // Franchise leads, their consent, the duplicate check and the HQ
         // dispute queue (Milestone 1 task 23), with the same key store.

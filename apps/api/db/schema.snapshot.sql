@@ -849,6 +849,34 @@ ALTER FUNCTION admissions.lead_dispute_decision_guard() OWNER TO app_migrator;
 COMMENT ON FUNCTION admissions.lead_dispute_decision_guard() IS 'Refuses a lead dispute decision unless the signed-in decider holds admissions.lead_dispute.decide on HQ (OPS-02, Milestone 1 task 23).';
 
 --
+-- Name: published_catalog_countries(); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_catalog
+--
+
+CREATE FUNCTION admissions.published_catalog_countries() RETURNS TABLE(country_code text)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+    SELECT DISTINCT e.country_code
+      FROM admissions.catalog_entries e
+     WHERE e.status = 'published'
+       AND e.published_from <= pg_catalog.now()
+       AND (e.published_to IS NULL OR e.published_to > pg_catalog.now())
+     ORDER BY e.country_code
+     LIMIT 300;
+END
+$$;
+
+ALTER FUNCTION admissions.published_catalog_countries() OWNER TO fn_admissions_catalog;
+
+--
+-- Name: FUNCTION published_catalog_countries(); Type: COMMENT; Schema: admissions; Owner: fn_admissions_catalog
+--
+
+COMMENT ON FUNCTION admissions.published_catalog_countries() IS 'Public catalog: the countries with an entry published now (CMS-ADM-01; task 22b).';
+
+--
 -- Name: published_catalog_entries(text, uuid, integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_catalog
 --
 
@@ -1012,6 +1040,60 @@ ALTER FUNCTION admissions.record_lead_status() OWNER TO fn_admissions_dedupe;
 --
 
 COMMENT ON FUNCTION admissions.record_lead_status() IS 'Writes the lead status history row of every status (D8, task 23 review).';
+
+--
+-- Name: search_published_catalog_entries(text, uuid[], text[], uuid, integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_catalog
+--
+
+CREATE FUNCTION admissions.search_published_catalog_entries(p_country text, p_program_versions uuid[], p_modes text[], p_after uuid, p_limit integer) RETURNS TABLE(id uuid, tenant_id uuid, program_version_id uuid, intake_id uuid, country_code text, delivery_mode text, program_authorization_id uuid, published_from timestamp with time zone, published_to timestamp with time zone)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 101 THEN
+    RAISE EXCEPTION 'admissions.page_size: a page holds 1 to 101 rows'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF p_country IS NOT NULL AND p_country !~ '^[A-Z]{2}$' THEN
+    RAISE EXCEPTION 'admissions.country_invalid: a country is an ISO 3166-1 alpha-2 code'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  -- At most every program version HQ could approve; NULL means any.
+  IF p_program_versions IS NOT NULL
+     AND (pg_catalog.cardinality(p_program_versions) > 5000
+          OR pg_catalog.array_position(p_program_versions, NULL) IS NOT NULL) THEN
+    RAISE EXCEPTION 'admissions.filter_invalid: at most 5000 program versions, none null'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF p_modes IS NOT NULL
+     AND (pg_catalog.cardinality(p_modes) NOT BETWEEN 1 AND 3
+          OR NOT p_modes <@ ARRAY['online', 'support_centre', 'hybrid']::text[]) THEN
+    RAISE EXCEPTION 'admissions.filter_invalid: delivery modes are online, support_centre or hybrid'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  RETURN QUERY
+    SELECT e.id, e.tenant_id, e.program_version_id, e.intake_id, e.country_code, e.delivery_mode,
+           e.program_authorization_id, e.published_from, e.published_to
+      FROM admissions.catalog_entries e
+     WHERE e.status = 'published'
+       AND e.published_from <= pg_catalog.now()
+       AND (e.published_to IS NULL OR e.published_to > pg_catalog.now())
+       AND (p_country IS NULL OR e.country_code = p_country)
+       AND (p_program_versions IS NULL OR e.program_version_id = ANY (p_program_versions))
+       AND (p_modes IS NULL OR e.delivery_mode = ANY (p_modes))
+       AND (p_after IS NULL OR e.id > p_after)
+     ORDER BY e.id
+     LIMIT p_limit;
+END
+$_$;
+
+ALTER FUNCTION admissions.search_published_catalog_entries(p_country text, p_program_versions uuid[], p_modes text[], p_after uuid, p_limit integer) OWNER TO fn_admissions_catalog;
+
+--
+-- Name: FUNCTION search_published_catalog_entries(p_country text, p_program_versions uuid[], p_modes text[], p_after uuid, p_limit integer); Type: COMMENT; Schema: admissions; Owner: fn_admissions_catalog
+--
+
+COMMENT ON FUNCTION admissions.search_published_catalog_entries(p_country text, p_program_versions uuid[], p_modes text[], p_after uuid, p_limit integer) IS 'Public catalog: a keyset page of the entries published now, filtered before paging (CMS-ADM-01; task 22b).';
 
 --
 -- Name: hq_tenant_id(); Type: FUNCTION; Schema: app; Owner: app_migrator
@@ -1471,6 +1553,50 @@ END
 $$;
 
 ALTER FUNCTION audit.refuse_change() OWNER TO app_migrator;
+
+--
+-- Name: country_launch_refusal(text); Type: FUNCTION; Schema: compliance; Owner: app_migrator
+--
+
+CREATE FUNCTION compliance.country_launch_refusal(p_country_code text) RETURNS text
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+  v_status text;
+  v_review jsonb;
+  v_signoffs jsonb;
+BEGIN
+  IF p_country_code IS NULL OR p_country_code !~ '^[A-Z]{2}$' THEN
+    RETURN 'compliance.country_not_approved';
+  END IF;
+  SELECT p.launch_status, p.legal_review, p.signoffs
+    INTO v_status, v_review, v_signoffs
+    FROM compliance.country_policies p
+   WHERE p.country_code = p_country_code
+     AND p.effective_from <= (pg_catalog.now() AT TIME ZONE 'UTC')::date
+   ORDER BY p.version_no DESC
+   LIMIT 1;
+  IF v_status IS DISTINCT FROM 'approved' THEN
+    RETURN 'compliance.country_not_approved';
+  END IF;
+  IF NOT compliance.legal_review_complete(v_review) THEN
+    RETURN 'compliance.country_review_incomplete';
+  END IF;
+  IF NOT compliance.signoffs_complete(v_signoffs) THEN
+    RETURN 'compliance.country_signoffs_incomplete';
+  END IF;
+  RETURN NULL;
+END
+$_$;
+
+ALTER FUNCTION compliance.country_launch_refusal(p_country_code text) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION country_launch_refusal(p_country_code text); Type: COMMENT; Schema: compliance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION compliance.country_launch_refusal(p_country_code text) IS 'NULL when the country may launch (approved policy, full legal review, five signatories), else a code (REG-01, task 21).';
 
 --
 -- Name: enrollment_refusal(uuid, text, text, text, text, text, text, text); Type: FUNCTION; Schema: compliance; Owner: app_migrator
@@ -3267,6 +3393,23 @@ ALTER FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permiss
 COMMENT ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) IS 'In-database permission check (review S1): a current grant holding the permission on the tenant or an ancestor.';
 
 --
+-- Name: caller_holds_franchise_permission(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_holds_franchise_permission(p_tenant_id uuid, p_permission_code text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_tenant_id IS NOT NULL) AND (p_permission_code = ANY (ARRAY['franchise.lifecycle.activate'::text, 'core.membership.manage'::text])) AND (app.person_id() IS NOT NULL) AND core.has_permission(app.person_id(), p_tenant_id, p_permission_code));
+
+ALTER FUNCTION core.caller_holds_franchise_permission(p_tenant_id uuid, p_permission_code text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_holds_franchise_permission(p_tenant_id uuid, p_permission_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_holds_franchise_permission(p_tenant_id uuid, p_permission_code text) IS 'The signed-in caller holds franchise.lifecycle.activate or core.membership.manage on the tenant (onboarding, Milestone 1 task 21).';
+
+--
 -- Name: holds_hq_permission(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -3507,6 +3650,57 @@ ALTER FUNCTION core.check_file_change() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION core.check_file_change() IS 'BEFORE INSERT OR UPDATE trigger: the file status steps (Milestone 1 task 6).';
+
+--
+-- Name: check_lifecycle_preconditions(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.check_lifecycle_preconditions() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_blockers text[];
+BEGIN
+  IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
+                       FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
+    RETURN NEW;
+  END IF;
+  -- The lifecycle functions always act for a signed-in person; a write
+  -- without one is the function owner's own (a reviewed runbook or repair),
+  -- like the table owner's.
+  IF app.person_id() IS NULL THEN
+    RETURN NEW;
+  END IF;
+  -- A request (pending or applied at once) and the approval that applies it.
+  IF NOT (NEW.state IN ('pending', 'applied')
+          AND (TG_OP = 'INSERT' OR OLD.state IS DISTINCT FROM NEW.state)) THEN
+    RETURN NEW;
+  END IF;
+  IF NOT ((NEW.from_status = 'approved' AND NEW.to_status = 'contracted')
+          OR (NEW.from_status IN ('onboarding', 'suspended') AND NEW.to_status = 'active')) THEN
+    RETURN NEW;
+  END IF;
+  v_blockers := franchise.lifecycle_blockers(NEW.tenant_id,
+                                             CASE WHEN NEW.from_status = 'suspended' THEN 'reinstate'
+                                                  ELSE NEW.to_status END,
+                                             NEW.requested_by,
+                                             CASE WHEN TG_OP = 'UPDATE' THEN NEW.decided_by END);
+  IF pg_catalog.cardinality(v_blockers) > 0 THEN
+    RAISE EXCEPTION '%: a precondition of the lifecycle step is missing', v_blockers[1]
+      USING ERRCODE = '55000';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.check_lifecycle_preconditions() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_lifecycle_preconditions(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.check_lifecycle_preconditions() IS 'Row trigger: contracting needs a signed agreement; activation needs every franchise precondition and four eyes (task 21).';
 
 --
 -- Name: confirm_privileged_removal_suspension(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -3879,6 +4073,23 @@ ALTER FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name text, p_
 --
 
 COMMENT ON FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name text, p_source_type text, p_source_id uuid, p_legal_name text, p_country_code text, p_timezone text) IS 'The only way to create a tenant (D13): scope, type and parent checks under the tree lock.';
+
+--
+-- Name: current_staff_membership_ids(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.current_staff_membership_ids(p_tenant_id uuid) RETURNS uuid[]
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (SELECT COALESCE(array_agg(m.id), ARRAY[]::uuid[]) AS "coalesce" FROM core.memberships m WHERE ((m.tenant_id = current_staff_membership_ids.p_tenant_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now()))));
+
+ALTER FUNCTION core.current_staff_membership_ids(p_tenant_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION current_staff_membership_ids(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.current_staff_membership_ids(p_tenant_id uuid) IS 'Ids of the tenant''s current staff memberships (activation readiness, Milestone 1 task 21).';
 
 --
 -- Name: drop_published_outbox_partitions(interval, integer); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -5136,6 +5347,23 @@ ALTER FUNCTION core.maintain_outbox(p_keep interval) OWNER TO app_migrator;
 COMMENT ON FUNCTION core.maintain_outbox(p_keep interval) IS 'Owner-run outbox maintenance (D10): make partitions ahead, guard them, drop at most one published partition.';
 
 --
+-- Name: membership_is_callers(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.membership_is_callers(p_tenant_id uuid, p_membership_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((app.person_id() IS NOT NULL) AND (EXISTS (SELECT 1 FROM core.memberships m WHERE ((m.tenant_id = membership_is_callers.p_tenant_id) AND (m.id = membership_is_callers.p_membership_id) AND (m.person_id = app.person_id())))));
+
+ALTER FUNCTION core.membership_is_callers(p_tenant_id uuid, p_membership_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION membership_is_callers(p_tenant_id uuid, p_membership_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.membership_is_callers(p_tenant_id uuid, p_membership_id uuid) IS 'The membership belongs to the signed-in caller (staff checks, Milestone 1 task 21).';
+
+--
 -- Name: offboard_person(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -5546,6 +5774,37 @@ ALTER FUNCTION core.outbox_tenant_tree_change() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION core.outbox_tenant_tree_change() IS 'Writes the outbox event of a tenant-tree change in the same transaction (D3 rule 5, D13).';
+
+--
+-- Name: overdue_suspension_reviews(interval); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.overdue_suspension_reviews(p_after interval) RETURNS TABLE(tenant_id uuid, change_id uuid)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF p_after IS NULL OR p_after < interval '1 hour' THEN
+    RAISE EXCEPTION 'core.interval_invalid: the review period is at least one hour'
+      USING ERRCODE = '22023';
+  END IF;
+  RETURN QUERY
+  SELECT c.tenant_id, c.id
+    FROM core.tenant_status_changes c
+   WHERE c.approval = 'single_reviewed' AND c.state = 'applied' AND c.review_state = 'pending'
+     AND c.applied_at <= pg_catalog.now() - p_after
+   ORDER BY c.applied_at
+   LIMIT 100;
+END
+$$;
+
+ALTER FUNCTION core.overdue_suspension_reviews(p_after interval) OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION overdue_suspension_reviews(p_after interval); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.overdue_suspension_reviews(p_after interval) IS 'Suspensions still waiting for their second-person review after the period (Decision 12, PR #47 (e)).';
 
 --
 -- Name: person_record_for_privacy(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -9469,6 +9728,67 @@ ALTER FUNCTION finance.guard_accounting_period_change() OWNER TO app_migrator;
 COMMENT ON FUNCTION finance.guard_accounting_period_change() IS 'BEFORE UPDATE OR DELETE trigger: fixed dates; open -> closing -> closed, closing -> open (D6).';
 
 --
+-- Name: guard_checkout_session_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_checkout_session_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'finance.immutable: checkout sessions are never deleted'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'creating' THEN
+      RAISE EXCEPTION 'finance.status_step_invalid: a checkout session starts as creating'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.created_at := pg_catalog.now();
+    NEW.updated_at := NEW.created_at;
+    RETURN NEW;
+  END IF;
+  IF (NEW.tenant_id, NEW.id, NEW.invoice_id, NEW.payer_person_id, NEW.provider_account_id,
+      NEW.amount_minor, NEW.currency, NEW.disclosure_id, NEW.created_at)
+     IS DISTINCT FROM
+     (OLD.tenant_id, OLD.id, OLD.invoice_id, OLD.payer_person_id, OLD.provider_account_id,
+      OLD.amount_minor, OLD.currency, OLD.disclosure_id, OLD.created_at)
+     OR (OLD.status <> 'creating'
+         AND (NEW.provider_session_ref, NEW.checkout_url, NEW.expires_at)
+             IS DISTINCT FROM (OLD.provider_session_ref, OLD.checkout_url, OLD.expires_at)) THEN
+    RAISE EXCEPTION 'finance.immutable: only the status of a checkout session changes'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- Only the payer's own functions (creating -> open) and the verified
+  -- webhook (closing) move a checkout, never other API code in the book's
+  -- scope (task 31 security review).
+  -- (Nested, so the payer's definer owner never evaluates the service
+  -- principal, which it may not read.)
+  IF CURRENT_USER <> 'fn_finance_payments' THEN
+    PERFORM finance.require_payment_webhook();
+  END IF;
+  IF NOT ((OLD.status = 'creating' AND NEW.status IN ('open', 'completed', 'expired', 'failed'))
+          OR (OLD.status = 'open' AND NEW.status IN ('completed', 'expired', 'failed'))) THEN
+    RAISE EXCEPTION 'finance.status_step_invalid: checkout % -> % is not allowed',
+      OLD.status, NEW.status USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.updated_at := pg_catalog.now();
+  NEW.closed_at := CASE WHEN NEW.status IN ('completed', 'expired', 'failed')
+                        THEN NEW.updated_at END;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_checkout_session_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_checkout_session_change(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_checkout_session_change() IS 'BEFORE trigger: checkout session status steps; every other column is fixed (D8).';
+
+--
 -- Name: guard_credit_note_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
 --
 
@@ -9993,6 +10313,157 @@ ALTER FUNCTION finance.guard_ledger_account_change() OWNER TO app_migrator;
 COMMENT ON FUNCTION finance.guard_ledger_account_change() IS 'BEFORE UPDATE OR DELETE trigger: accounts are never deleted; only active -> closed (D6).';
 
 --
+-- Name: guard_payment_allocation_insert(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_payment_allocation_insert() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_invoice record;
+  v_payment record;
+  v_allocated bigint;
+BEGIN
+  PERFORM finance.require_payment_webhook();
+  SELECT i.status, i.currency, i.bill_to_person_id INTO v_invoice
+    FROM finance.invoices i
+   WHERE i.tenant_id = NEW.tenant_id AND i.id = NEW.invoice_id
+   FOR UPDATE;
+  IF NOT FOUND OR v_invoice.status <> 'issued' OR v_invoice.currency <> NEW.currency THEN
+    RAISE EXCEPTION 'finance.allocation_invalid: the invoice is not an issued invoice in this currency'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  SELECT p.status, p.amount_minor, p.payer_person_id, p.provider_event_row_id INTO v_payment
+    FROM finance.payments p
+   WHERE p.tenant_id = NEW.tenant_id AND p.id = NEW.payment_id;
+  IF NOT FOUND OR v_payment.status <> 'succeeded' THEN
+    RAISE EXCEPTION 'finance.allocation_invalid: only a succeeded payment is allocated'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_invoice.bill_to_person_id IS DISTINCT FROM v_payment.payer_person_id THEN
+    RAISE EXCEPTION 'finance.allocation_invalid: a payment is allocated only to its payer''s invoices'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.amount_minor <= 0 THEN
+    -- Reversals come with the refund and reallocation work (tasks 32, 54).
+    RAISE EXCEPTION 'finance.allocation_invalid: only a positive allocation is recorded here'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NOT EXISTS (
+       SELECT 1 FROM finance.journal_entries e
+        WHERE e.tenant_id = NEW.tenant_id AND e.id = NEW.journal_entry_id
+          AND e.kind = 'allocation' AND e.source_module = 'finance'
+          AND e.source_type = 'provider_event' AND e.source_id = v_payment.provider_event_row_id)
+     OR NOT finance.two_line_entry_valid(NEW.tenant_id, NEW.journal_entry_id,
+                                         'credit.student:' || v_payment.payer_person_id::text,
+                                         'ar.student:' || v_payment.payer_person_id::text,
+                                         NEW.amount_minor) THEN
+    RAISE EXCEPTION 'finance.allocation_invalid: the ledger entry is not this allocation''s posting'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.amount_minor > finance.invoice_open_minor(NEW.tenant_id, NEW.invoice_id) THEN
+    RAISE EXCEPTION 'finance.allocation_exceeds_invoice: the allocation is more than the invoice''s open balance'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  SELECT coalesce(sum(a.amount_minor), 0) INTO v_allocated
+    FROM finance.payment_allocations a
+   WHERE a.tenant_id = NEW.tenant_id AND a.payment_id = NEW.payment_id;
+  IF v_allocated + NEW.amount_minor > v_payment.amount_minor THEN
+    RAISE EXCEPTION 'finance.allocation_exceeds_payment: the allocations are more than the payment'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.allocated_at := pg_catalog.now();
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_payment_allocation_insert() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_payment_allocation_insert(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_payment_allocation_insert() IS 'BEFORE INSERT trigger: a webhook allocation of the payer''s money to the payer''s invoice, within its open balance, with its own posting (D6).';
+
+--
+-- Name: guard_payment_insert(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_payment_insert() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_provider text;
+  v_effective_on date;
+BEGIN
+  PERFORM finance.require_payment_webhook();
+  IF NEW.status = 'succeeded' THEN
+    SELECT a.provider INTO v_provider
+      FROM finance.provider_accounts a
+     WHERE a.tenant_id = NEW.tenant_id AND a.id = NEW.provider_account_id;
+    SELECT e.effective_on INTO v_effective_on
+      FROM finance.journal_entries e
+     WHERE e.tenant_id = NEW.tenant_id AND e.id = NEW.journal_entry_id
+       AND e.kind = 'payment' AND e.source_module = 'finance'
+       AND e.source_type = 'provider_event' AND e.source_id = NEW.provider_event_row_id;
+    -- The posting is dated on the provider's capture date, or later when
+    -- that period has closed since (decision log 2026-12-23), never
+    -- earlier.
+    IF v_effective_on IS NULL OR v_effective_on < NEW.payment_date
+       OR NOT finance.two_line_entry_valid(NEW.tenant_id, NEW.journal_entry_id,
+                                           'provider_clearing.' || v_provider,
+                                           'credit.student:' || NEW.payer_person_id::text,
+                                           NEW.amount_minor) THEN
+      RAISE EXCEPTION 'finance.payment_posting_mismatch: the ledger entry is not this payment''s posting'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NOT finance.number_is_allocated(NEW.tenant_id, 'receipt', 'RCT', NEW.receipt_number,
+                                       v_effective_on) THEN
+      RAISE EXCEPTION 'finance.number_invalid: the receipt number is not the one just allocated'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  NEW.received_at := pg_catalog.now();
+  NEW.succeeded_at := CASE WHEN NEW.status = 'succeeded' THEN NEW.received_at END;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_payment_insert() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_payment_insert(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_payment_insert() IS 'BEFORE INSERT trigger: a webhook payment with its own posting and a just-allocated receipt number (D6, D13).';
+
+--
+-- Name: guard_provider_event_insert(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_provider_event_insert() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM finance.require_payment_webhook();
+  NEW.received_at := pg_catalog.now();
+  NEW.processed_at := NEW.received_at;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_provider_event_insert() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_provider_event_insert(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_provider_event_insert() IS 'BEFORE INSERT trigger: provider events only from the verified webhook; times from the clock (D8).';
+
+--
 -- Name: guard_student_award_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
 --
 
@@ -10081,6 +10552,39 @@ ALTER FUNCTION finance.guard_student_award_change() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION finance.guard_student_award_change() IS 'BEFORE INSERT OR UPDATE OR DELETE trigger: requested -> approved/rejected by a second person (CMS-FIN-01, D16).';
+
+--
+-- Name: invoice_min_payment_minor(uuid, uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.invoice_min_payment_minor(p_tenant_id uuid, p_invoice_id uuid) RETURNS bigint
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  WITH balance AS (
+    SELECT finance.invoice_open_minor(p_tenant_id, p_invoice_id) AS open_minor,
+           finance.invoice_total_minor(p_tenant_id, p_invoice_id)
+             - finance.invoice_open_minor(p_tenant_id, p_invoice_id) AS covered_minor
+  ), schedule AS (
+    SELECT sum(n.amount_minor) OVER (ORDER BY n.due_on, n.installment_no) AS cumulative_minor
+      FROM finance.invoice_installments n
+     WHERE n.tenant_id = p_tenant_id AND n.invoice_id = p_invoice_id
+  )
+  SELECT LEAST(
+           b.open_minor,
+           coalesce((SELECT min(c.cumulative_minor) FROM schedule c
+                      WHERE c.cumulative_minor > b.covered_minor) - b.covered_minor,
+                    b.open_minor))
+    FROM balance b
+$$;
+
+ALTER FUNCTION finance.invoice_min_payment_minor(p_tenant_id uuid, p_invoice_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION invoice_min_payment_minor(p_tenant_id uuid, p_invoice_id uuid); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.invoice_min_payment_minor(p_tenant_id uuid, p_invoice_id uuid) IS 'The least a payment may be: what is still owed on the next due installment, or the open balance (CMS-FIN-01).';
 
 --
 -- Name: invoice_line_taxes; Type: TABLE; Schema: finance; Owner: app_migrator
@@ -10306,6 +10810,228 @@ ALTER FUNCTION finance.invoice_total_minor(p_tenant_id uuid, p_invoice_id uuid) 
 COMMENT ON FUNCTION finance.invoice_total_minor(p_tenant_id uuid, p_invoice_id uuid) IS 'An invoice''s total: net lines plus taxes, in minor units (D5; no stored total, 03 §2.11).';
 
 --
+-- Name: credit_note_line_taxes; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.credit_note_line_taxes (
+    tenant_id uuid NOT NULL,
+    credit_note_id uuid NOT NULL,
+    line_no integer NOT NULL,
+    tax_rate_version_id uuid NOT NULL,
+    base_minor bigint NOT NULL,
+    tax_minor bigint NOT NULL,
+    CONSTRAINT credit_note_line_taxes_base_range CHECK ((base_minor >= 0)),
+    CONSTRAINT credit_note_line_taxes_tax_range CHECK ((tax_minor >= 0))
+);
+
+ALTER TABLE ONLY finance.credit_note_line_taxes FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.credit_note_line_taxes OWNER TO app_migrator;
+
+--
+-- Name: TABLE credit_note_line_taxes; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.credit_note_line_taxes IS 'Tax credited per credit note line and tax rate version (FINF-03).';
+
+--
+-- Name: COLUMN credit_note_line_taxes.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.credit_note_line_taxes.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN credit_note_line_taxes.credit_note_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.credit_note_line_taxes.credit_note_id IS 'class=internal';
+
+--
+-- Name: COLUMN credit_note_line_taxes.line_no; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.credit_note_line_taxes.line_no IS 'class=internal';
+
+--
+-- Name: COLUMN credit_note_line_taxes.tax_rate_version_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.credit_note_line_taxes.tax_rate_version_id IS 'class=internal';
+
+--
+-- Name: COLUMN credit_note_line_taxes.base_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.credit_note_line_taxes.base_minor IS 'class=confidential';
+
+--
+-- Name: COLUMN credit_note_line_taxes.tax_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.credit_note_line_taxes.tax_minor IS 'class=confidential';
+
+--
+-- Name: credit_note_lines; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.credit_note_lines (
+    tenant_id uuid NOT NULL,
+    credit_note_id uuid NOT NULL,
+    invoice_id uuid NOT NULL,
+    line_no integer NOT NULL,
+    invoice_line_no integer NOT NULL,
+    amount_minor bigint NOT NULL,
+    CONSTRAINT credit_note_lines_amount_range CHECK (((amount_minor > 0) AND (amount_minor < '1000000000000000'::bigint))),
+    CONSTRAINT credit_note_lines_no_range CHECK (((line_no >= 1) AND (line_no <= 100)))
+);
+
+ALTER TABLE ONLY finance.credit_note_lines FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.credit_note_lines OWNER TO app_migrator;
+
+--
+-- Name: TABLE credit_note_lines; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.credit_note_lines IS 'Credit note lines: the net amount credited on one invoice line.';
+
+--
+-- Name: COLUMN credit_note_lines.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.credit_note_lines.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN credit_note_lines.credit_note_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.credit_note_lines.credit_note_id IS 'class=internal';
+
+--
+-- Name: COLUMN credit_note_lines.invoice_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.credit_note_lines.invoice_id IS 'class=internal';
+
+--
+-- Name: COLUMN credit_note_lines.line_no; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.credit_note_lines.line_no IS 'class=internal';
+
+--
+-- Name: COLUMN credit_note_lines.invoice_line_no; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.credit_note_lines.invoice_line_no IS 'class=internal';
+
+--
+-- Name: COLUMN credit_note_lines.amount_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.credit_note_lines.amount_minor IS 'class=confidential';
+
+--
+-- Name: payment_allocations; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.payment_allocations (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    payment_id uuid NOT NULL,
+    invoice_id uuid NOT NULL,
+    currency text NOT NULL,
+    amount_minor bigint NOT NULL,
+    reverses_allocation_id uuid,
+    journal_entry_id uuid NOT NULL,
+    allocated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT payment_allocations_amount_range CHECK (((amount_minor <> 0) AND (abs(amount_minor) < '1000000000000000'::bigint))),
+    CONSTRAINT payment_allocations_currency_format CHECK ((currency ~ '^[A-Z]{3}$'::text)),
+    CONSTRAINT payment_allocations_reversal_sign CHECK (((reverses_allocation_id IS NULL) = (amount_minor > 0)))
+);
+
+ALTER TABLE ONLY finance.payment_allocations FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.payment_allocations OWNER TO app_migrator;
+
+--
+-- Name: TABLE payment_allocations; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.payment_allocations IS 'Append-only: a payment''s money applied to an invoice (Dr credit / Cr receivable); unallocated cash stays in the student credit account (03 §2.11).';
+
+--
+-- Name: COLUMN payment_allocations.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payment_allocations.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN payment_allocations.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payment_allocations.id IS 'class=internal';
+
+--
+-- Name: COLUMN payment_allocations.payment_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payment_allocations.payment_id IS 'class=internal';
+
+--
+-- Name: COLUMN payment_allocations.invoice_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payment_allocations.invoice_id IS 'class=internal';
+
+--
+-- Name: COLUMN payment_allocations.currency; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payment_allocations.currency IS 'class=internal';
+
+--
+-- Name: COLUMN payment_allocations.amount_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payment_allocations.amount_minor IS 'class=confidential';
+
+--
+-- Name: COLUMN payment_allocations.reverses_allocation_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payment_allocations.reverses_allocation_id IS 'class=internal';
+
+--
+-- Name: COLUMN payment_allocations.journal_entry_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payment_allocations.journal_entry_id IS 'class=internal';
+
+--
+-- Name: COLUMN payment_allocations.allocated_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payment_allocations.allocated_at IS 'class=internal';
+
+--
+-- Name: invoice_open_minor(uuid, uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.invoice_open_minor(p_tenant_id uuid, p_invoice_id uuid) RETURNS bigint
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((((finance.invoice_total_minor(p_tenant_id, p_invoice_id))::numeric - (SELECT COALESCE(sum(l.amount_minor), (0)::numeric) AS "coalesce" FROM (finance.credit_note_lines l JOIN finance.credit_notes c ON (((c.tenant_id = l.tenant_id) AND (c.id = l.credit_note_id)))) WHERE ((l.tenant_id = invoice_open_minor.p_tenant_id) AND (l.invoice_id = invoice_open_minor.p_invoice_id) AND (c.status = 'issued'::text)))) - (SELECT COALESCE(sum(t.tax_minor), (0)::numeric) AS "coalesce" FROM (finance.credit_note_line_taxes t JOIN finance.credit_notes c ON (((c.tenant_id = t.tenant_id) AND (c.id = t.credit_note_id)))) WHERE ((t.tenant_id = invoice_open_minor.p_tenant_id) AND (c.invoice_id = invoice_open_minor.p_invoice_id) AND (c.status = 'issued'::text)))) - (SELECT COALESCE(sum(a.amount_minor), (0)::numeric) AS "coalesce" FROM finance.payment_allocations a WHERE ((a.tenant_id = invoice_open_minor.p_tenant_id) AND (a.invoice_id = invoice_open_minor.p_invoice_id))));
+
+ALTER FUNCTION finance.invoice_open_minor(p_tenant_id uuid, p_invoice_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION invoice_open_minor(p_tenant_id uuid, p_invoice_id uuid); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.invoice_open_minor(p_tenant_id uuid, p_invoice_id uuid) IS 'What is still owed on an invoice: total less issued credit notes and allocations, in minor units (D5).';
+
+--
 -- Name: ledger_actor(); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
 --
 
@@ -10387,6 +11113,29 @@ ALTER FUNCTION finance.lock_book_periods(p_tenant_id uuid) OWNER TO fn_finance_l
 --
 
 COMMENT ON FUNCTION finance.lock_book_periods(p_tenant_id uuid) IS 'Takes the per-book period lock (advisory key 16, task 17 review B1); helper of the period functions.';
+
+--
+-- Name: lookup_provider_account(text, text); Type: FUNCTION; Schema: finance; Owner: fn_finance_webhooks
+--
+
+CREATE FUNCTION finance.lookup_provider_account(p_provider text, p_account_ref text) RETURNS TABLE(id uuid, tenant_id uuid, config_secret_ref text)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT a.id, a.tenant_id, a.config_secret_ref
+    FROM finance.provider_account_keys k
+    JOIN finance.provider_accounts a
+      ON a.tenant_id = k.tenant_id AND a.id = k.provider_account_id
+   WHERE k.provider = p_provider AND k.account_ref = p_account_ref AND a.status = 'active'
+$$;
+
+ALTER FUNCTION finance.lookup_provider_account(p_provider text, p_account_ref text) OWNER TO fn_finance_webhooks;
+
+--
+-- Name: FUNCTION lookup_provider_account(p_provider text, p_account_ref text); Type: COMMENT; Schema: finance; Owner: fn_finance_webhooks
+--
+
+COMMENT ON FUNCTION finance.lookup_provider_account(p_provider text, p_account_ref text) IS 'Maps a verified webhook''s (provider, account reference) to its account id, tenant and secret name (02 D6).';
 
 --
 -- Name: document_series; Type: TABLE; Schema: finance; Owner: app_migrator
@@ -10520,6 +11269,119 @@ ALTER FUNCTION finance.open_accounting_period(p_tenant_id uuid, p_period_start d
 COMMENT ON FUNCTION finance.open_accounting_period(p_tenant_id uuid, p_period_start date, p_period_end date, p_correlation_id uuid) IS 'Opens the next accounting period of the book, right after the latest one (D6, task 17 review B1).';
 
 --
+-- Name: open_checkout_session(uuid, bigint, uuid, uuid, text); Type: FUNCTION; Schema: finance; Owner: fn_finance_payments
+--
+
+CREATE FUNCTION finance.open_checkout_session(p_invoice_id uuid, p_amount_minor bigint, p_disclosure_id uuid, p_disclosure_program_id uuid, p_provider text) RETURNS TABLE(session_id uuid, tenant_id uuid, status text, provider_account_id uuid, account_ref text, config_secret_ref text, invoice_number text, amount_minor bigint, currency text, checkout_url text, created boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+  v_me uuid := app.person_id();
+  v_invoice record;
+  v_open bigint;
+  v_account record;
+  v_session record;
+  v_id uuid;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'finance.person_required: only the signed-in payer opens a checkout'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF p_invoice_id IS NULL OR p_amount_minor IS NULL OR p_disclosure_id IS NULL
+     OR p_disclosure_program_id IS NULL OR p_provider IS NULL THEN
+    RAISE EXCEPTION 'finance.request_invalid: invoice, amount, disclosure and provider are required'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868519, pg_catalog.hashtext(p_invoice_id::text));
+  SELECT i.tenant_id, i.id, i.invoice_number, i.currency, s.program_id INTO v_invoice
+    FROM finance.invoices i
+    JOIN finance.fee_schedule_versions v
+      ON v.tenant_id = i.fee_tenant_id AND v.id = i.fee_schedule_version_id
+    JOIN finance.fee_schedules s ON s.tenant_id = v.tenant_id AND s.id = v.fee_schedule_id
+   WHERE i.id = p_invoice_id AND i.bill_to_person_id = v_me AND i.status = 'issued';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'finance.invoice_not_found: no issued invoice of the caller has this id'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  -- The award text the student confirmed must belong to the invoice's
+  -- program (HEF-03; owner decision 2026-12-21). An invoice priced from a
+  -- schedule without a program (fees that lead to no award) has no award
+  -- text to match.
+  IF v_invoice.program_id IS NOT NULL
+     AND v_invoice.program_id IS DISTINCT FROM p_disclosure_program_id THEN
+    RAISE EXCEPTION 'finance.disclosure_mismatch: the award text confirmed is not the invoice''s program'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  v_open := finance.invoice_open_minor(v_invoice.tenant_id, v_invoice.id);
+  IF v_open <= 0 THEN
+    RAISE EXCEPTION 'finance.invoice_settled: nothing is left to pay on this invoice'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- The student chooses any amount from the next due installment up to
+  -- the whole open balance; both bounds come from the server's own data,
+  -- never from the request (CMS-FIN-01; decision log 2026-12-22).
+  IF p_amount_minor > v_open
+     OR p_amount_minor < finance.invoice_min_payment_minor(v_invoice.tenant_id, v_invoice.id) THEN
+    RAISE EXCEPTION 'finance.amount_out_of_range: the amount is below the next installment or above the open balance'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  SELECT a.id, a.account_ref, a.config_secret_ref INTO v_account
+    FROM finance.provider_accounts a
+   WHERE a.tenant_id = v_invoice.tenant_id AND a.provider = p_provider
+     AND a.currency = v_invoice.currency AND a.status = 'active';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'finance.payments_not_configured: the book has no active provider account'
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+  SELECT s.id, s.status, s.checkout_url INTO v_session
+    FROM finance.checkout_sessions s
+   WHERE s.tenant_id = v_invoice.tenant_id AND s.invoice_id = v_invoice.id
+     AND s.payer_person_id = v_me AND s.provider_account_id = v_account.id
+     AND s.amount_minor = p_amount_minor AND s.status IN ('creating', 'open')
+     AND (s.expires_at IS NULL OR s.expires_at > pg_catalog.now() + interval '2 minutes')
+   ORDER BY s.created_at DESC
+   LIMIT 1;
+  IF FOUND THEN
+    RETURN QUERY SELECT v_session.id, v_invoice.tenant_id, v_session.status, v_account.id,
+                        v_account.account_ref, v_account.config_secret_ref,
+                        v_invoice.invoice_number, p_amount_minor, v_invoice.currency,
+                        v_session.checkout_url, false;
+    RETURN;
+  END IF;
+  -- At most three live checkouts per payer and invoice: stepping the amount
+  -- must not open unlimited sessions on the provider account every student
+  -- shares (task 31 security review).
+  IF (SELECT count(*) FROM finance.checkout_sessions s
+       WHERE s.tenant_id = v_invoice.tenant_id AND s.invoice_id = v_invoice.id
+         AND s.payer_person_id = v_me AND s.status IN ('creating', 'open')
+         AND (s.expires_at IS NULL OR s.expires_at > pg_catalog.now())) >= 3 THEN
+    RAISE EXCEPTION 'finance.too_many_checkouts: finish or let an open checkout expire first'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  INSERT INTO finance.checkout_sessions (tenant_id, invoice_id, payer_person_id,
+                                         provider_account_id, amount_minor, currency,
+                                         disclosure_id)
+  VALUES (v_invoice.tenant_id, v_invoice.id, v_me, v_account.id, p_amount_minor,
+          v_invoice.currency, p_disclosure_id)
+  RETURNING id INTO v_id;
+  RETURN QUERY SELECT v_id, v_invoice.tenant_id, 'creating'::text, v_account.id,
+                      v_account.account_ref, v_account.config_secret_ref,
+                      v_invoice.invoice_number, p_amount_minor, v_invoice.currency, NULL::text,
+                      true;
+END
+$$;
+
+ALTER FUNCTION finance.open_checkout_session(p_invoice_id uuid, p_amount_minor bigint, p_disclosure_id uuid, p_disclosure_program_id uuid, p_provider text) OWNER TO fn_finance_payments;
+
+--
+-- Name: FUNCTION open_checkout_session(p_invoice_id uuid, p_amount_minor bigint, p_disclosure_id uuid, p_disclosure_program_id uuid, p_provider text); Type: COMMENT; Schema: finance; Owner: fn_finance_payments
+--
+
+COMMENT ON FUNCTION finance.open_checkout_session(p_invoice_id uuid, p_amount_minor bigint, p_disclosure_id uuid, p_disclosure_program_id uuid, p_provider text) IS 'Opens or returns the payer''s hosted checkout for their own issued invoice, for an amount from the next installment to the open balance (CMS-FIN-02).';
+
+--
 -- Name: open_ledger_account(uuid, text, text, text, text, text, text, uuid, boolean, uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
 --
 
@@ -10563,6 +11425,90 @@ ALTER FUNCTION finance.open_ledger_account(p_tenant_id uuid, p_code text, p_name
 --
 
 COMMENT ON FUNCTION finance.open_ledger_account(p_tenant_id uuid, p_code text, p_name text, p_type text, p_currency text, p_normal_side text, p_holder_type text, p_holder_id uuid, p_enforce_balance boolean, p_correlation_id uuid) IS 'Opens a ledger account in one fixed currency; enforce_balance accounts get a balance row (D6).';
+
+--
+-- Name: open_provider_account(uuid, text, text, text, text, text); Type: FUNCTION; Schema: finance; Owner: fn_finance_webhooks
+--
+
+CREATE FUNCTION finance.open_provider_account(p_tenant_id uuid, p_provider text, p_account_ref text, p_currency text, p_time_zone text, p_config_secret_ref text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_id uuid;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'finance.person_required: only a signed-in person opens a provider account'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF p_tenant_id IS NULL OR NOT (p_tenant_id = ANY (app.tenant_ids())) THEN
+    RAISE EXCEPTION 'finance.tenant_out_of_scope: the book is not in the caller''s scope'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- HQ configures payment collection (HQ collects in the pilot, Q-8;
+  -- FMS-07): only a caller whose scope holds HQ, which franchise staff
+  -- never do, so no franchise can claim an account reference (task 31
+  -- security review).
+  IF NOT (app.hq_tenant_id() = ANY (app.tenant_ids())) THEN
+    RAISE EXCEPTION 'finance.provider_account_hq_only: only HQ opens a provider account'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- An unknown zone is refused here, not at the first payment.
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_timezone_names z WHERE z.name = p_time_zone) THEN
+    RAISE EXCEPTION 'finance.time_zone_invalid: unknown time zone'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  INSERT INTO finance.provider_accounts (tenant_id, provider, account_ref, currency, time_zone,
+                                         config_secret_ref, created_by)
+  VALUES (p_tenant_id, p_provider, p_account_ref, p_currency, p_time_zone, p_config_secret_ref,
+          v_me)
+  RETURNING id INTO v_id;
+  INSERT INTO finance.provider_account_keys (provider, account_ref, tenant_id, provider_account_id)
+  VALUES (p_provider, p_account_ref, p_tenant_id, v_id);
+  RETURN v_id;
+END
+$$;
+
+ALTER FUNCTION finance.open_provider_account(p_tenant_id uuid, p_provider text, p_account_ref text, p_currency text, p_time_zone text, p_config_secret_ref text) OWNER TO fn_finance_webhooks;
+
+--
+-- Name: FUNCTION open_provider_account(p_tenant_id uuid, p_provider text, p_account_ref text, p_currency text, p_time_zone text, p_config_secret_ref text); Type: COMMENT; Schema: finance; Owner: fn_finance_webhooks
+--
+
+COMMENT ON FUNCTION finance.open_provider_account(p_tenant_id uuid, p_provider text, p_account_ref text, p_currency text, p_time_zone text, p_config_secret_ref text) IS 'Opens a book''s payment provider account and registers its reference globally (FMS-07, 02 D6).';
+
+--
+-- Name: payer_checkout_session(uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_payments
+--
+
+CREATE FUNCTION finance.payer_checkout_session(p_session_id uuid) RETURNS TABLE(session_id uuid, status text, invoice_id uuid, invoice_number text, amount_minor bigint, currency text, checkout_url text, receipt_number text, posted_at timestamp with time zone, open_minor bigint)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT s.id, s.status, s.invoice_id, i.invoice_number, s.amount_minor, s.currency,
+         s.checkout_url, p.receipt_number, p.succeeded_at,
+         CASE WHEN s.status = 'completed'
+              THEN finance.invoice_open_minor(s.tenant_id, s.invoice_id) END
+    FROM finance.checkout_sessions s
+    JOIN finance.invoices i ON i.tenant_id = s.tenant_id AND i.id = s.invoice_id
+    LEFT JOIN LATERAL (
+      SELECT q.receipt_number, q.succeeded_at
+        FROM finance.payments q
+       WHERE q.tenant_id = s.tenant_id AND q.checkout_session_id = s.id
+         AND q.status = 'succeeded'
+       ORDER BY q.succeeded_at
+       LIMIT 1) p ON true
+   WHERE s.id = p_session_id AND s.payer_person_id = app.person_id()
+$$;
+
+ALTER FUNCTION finance.payer_checkout_session(p_session_id uuid) OWNER TO fn_finance_payments;
+
+--
+-- Name: FUNCTION payer_checkout_session(p_session_id uuid); Type: COMMENT; Schema: finance; Owner: fn_finance_payments
+--
+
+COMMENT ON FUNCTION finance.payer_checkout_session(p_session_id uuid) IS 'The payer''s own checkout, with the receipt once the verified webhook posted it (CMS-FIN-02).';
 
 --
 -- Name: post_journal_entry(uuid, text, date, text, text, text, text, uuid, uuid[], text[], bigint[], text[], uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
@@ -10629,6 +11575,52 @@ ALTER FUNCTION finance.purge_expired_idempotency_keys(p_limit integer) OWNER TO 
 COMMENT ON FUNCTION finance.purge_expired_idempotency_keys(p_limit integer) IS 'Retention purge of finance.idempotency_keys (OBX-6): deletes up to p_limit expired rows.';
 
 --
+-- Name: record_checkout_opened(uuid, text, text, timestamp with time zone); Type: FUNCTION; Schema: finance; Owner: fn_finance_payments
+--
+
+CREATE FUNCTION finance.record_checkout_opened(p_session_id uuid, p_provider_session_ref text, p_checkout_url text, p_expires_at timestamp with time zone) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_row record;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'finance.person_required: only the signed-in payer records a checkout'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  UPDATE finance.checkout_sessions s
+     SET status = 'open', provider_session_ref = p_provider_session_ref,
+         checkout_url = p_checkout_url, expires_at = p_expires_at
+   WHERE s.id = p_session_id AND s.payer_person_id = v_me AND s.status = 'creating';
+  IF FOUND THEN
+    RETURN 'open';
+  END IF;
+  SELECT s.status, s.provider_session_ref INTO v_row
+    FROM finance.checkout_sessions s
+   WHERE s.id = p_session_id AND s.payer_person_id = v_me;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'finance.checkout_not_found: no checkout of the caller has this id'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  IF v_row.provider_session_ref IS DISTINCT FROM p_provider_session_ref THEN
+    RAISE EXCEPTION 'finance.checkout_state_changed: the checkout already has another provider session'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN v_row.status;
+END
+$$;
+
+ALTER FUNCTION finance.record_checkout_opened(p_session_id uuid, p_provider_session_ref text, p_checkout_url text, p_expires_at timestamp with time zone) OWNER TO fn_finance_payments;
+
+--
+-- Name: FUNCTION record_checkout_opened(p_session_id uuid, p_provider_session_ref text, p_checkout_url text, p_expires_at timestamp with time zone); Type: COMMENT; Schema: finance; Owner: fn_finance_payments
+--
+
+COMMENT ON FUNCTION finance.record_checkout_opened(p_session_id uuid, p_provider_session_ref text, p_checkout_url text, p_expires_at timestamp with time zone) IS 'Records the provider session of the payer''s own checkout (creating -> open); idempotent.';
+
+--
 -- Name: record_document_status(); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
 --
 
@@ -10680,6 +11672,30 @@ ALTER FUNCTION finance.require_book_in_scope(p_tenant_id uuid) OWNER TO fn_finan
 --
 
 COMMENT ON FUNCTION finance.require_book_in_scope(p_tenant_id uuid) IS 'Refuses a book outside the caller''s tenant scope (D3 rule 4); helper of the ledger functions.';
+
+--
+-- Name: require_payment_webhook(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.require_payment_webhook() RETURNS void
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF app.service_principal_id() IS DISTINCT FROM '019b2a00-0000-7000-8000-0000000000a2'::uuid THEN
+    RAISE EXCEPTION 'finance.webhook_only: provider money is recorded only by the verified webhook'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+END
+$$;
+
+ALTER FUNCTION finance.require_payment_webhook() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION require_payment_webhook(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.require_payment_webhook() IS 'Refuses a payment, event or allocation write by anyone but the payment-webhooks service (02 D6).';
 
 --
 -- Name: reverse_journal_entry(uuid, uuid, text, date, text, uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
@@ -10788,6 +11804,23 @@ ALTER FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_i
 --
 
 COMMENT ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) IS 'Moves an accounting period open -> closing -> closed; closing writes closing balances (D6).';
+
+--
+-- Name: two_line_entry_valid(uuid, uuid, text, text, bigint); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (((SELECT count(*) AS count FROM finance.journal_lines l WHERE ((l.tenant_id = two_line_entry_valid.p_tenant_id) AND (l.entry_id = two_line_entry_valid.p_entry_id))) = 2) AND ((SELECT count(*) AS count FROM (finance.journal_lines l JOIN finance.ledger_accounts a ON (((a.tenant_id = l.tenant_id) AND (a.id = l.account_id)))) WHERE ((l.tenant_id = two_line_entry_valid.p_tenant_id) AND (l.entry_id = two_line_entry_valid.p_entry_id) AND (((a.code = two_line_entry_valid.p_debit_code) AND (l.amount_minor = two_line_entry_valid.p_amount_minor)) OR ((a.code = two_line_entry_valid.p_credit_code) AND (l.amount_minor = (- two_line_entry_valid.p_amount_minor)))))) = 2));
+
+ALTER FUNCTION finance.two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint) IS 'True when an entry moves exactly the amount from one named account to another (D6).';
 
 --
 -- Name: write_journal_entry(uuid, text, date, text, text, text, text, text, uuid, uuid, uuid[], text[], bigint[], text[], uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
@@ -11852,6 +12885,40 @@ ALTER FUNCTION franchise.check_centre_request() OWNER TO app_migrator;
 COMMENT ON FUNCTION franchise.check_centre_request() IS 'Row trigger before inserts: a centre request needs a current agreement that permits a centre (FMS-02).';
 
 --
+-- Name: check_domain_unique(); Type: FUNCTION; Schema: franchise; Owner: fn_franchise_onboarding
+--
+
+CREATE FUNCTION franchise.check_domain_unique() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  -- The lock-then-read is sound only under read committed, where each
+  -- statement takes a new snapshot (as for the territory overlap, task 20).
+  IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'franchise.domain_check_isolation: domains are claimed under read committed only'
+      USING ERRCODE = '25001';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868521, pg_catalog.hashtext(NEW.domain));
+  IF EXISTS (SELECT 1 FROM franchise.tenant_domains d
+              WHERE d.domain = NEW.domain AND d.status <> 'revoked'
+                AND NOT (d.tenant_id = NEW.tenant_id AND d.id = NEW.id)) THEN
+    RAISE EXCEPTION 'franchise.domain_taken: the domain is already held'
+      USING ERRCODE = '23505';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION franchise.check_domain_unique() OWNER TO fn_franchise_onboarding;
+
+--
+-- Name: FUNCTION check_domain_unique(); Type: COMMENT; Schema: franchise; Owner: fn_franchise_onboarding
+--
+
+COMMENT ON FUNCTION franchise.check_domain_unique() IS 'Row trigger before writes: a domain not revoked is held by one franchise only, under advisory lock key 21 (FMS-07).';
+
+--
 -- Name: check_due_diligence_change(); Type: FUNCTION; Schema: franchise; Owner: app_migrator
 --
 
@@ -11926,6 +12993,300 @@ ALTER FUNCTION franchise.check_due_diligence_change() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION franchise.check_due_diligence_change() IS 'Row trigger before writes: due-diligence checks are opened and recorded once by HQ reviewers (FMS-05).';
+
+--
+-- Name: check_funding_check(); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.check_funding_check() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_plan_status text;
+BEGIN
+  IF NOT franchise.onboarding_writer(TG_RELID, NEW.tenant_id) THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'submitted' OR NEW.submitted_by IS DISTINCT FROM v_me
+       OR NEW.row_version <> 1 OR NEW.checked_by IS NOT NULL THEN
+      RAISE EXCEPTION 'franchise.funding_check_start: a funding check starts submitted by the caller'
+        USING ERRCODE = '23514';
+    END IF;
+    SELECT p.status INTO v_plan_status FROM franchise.teach_out_plans p
+     WHERE p.tenant_id = NEW.tenant_id AND p.id = NEW.plan_id;
+    IF v_plan_status IS NULL OR v_plan_status NOT IN ('draft', 'approved', 'active') THEN
+      RAISE EXCEPTION 'franchise.teach_out_plan_closed: funding is evidenced for an open plan'
+        USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF NEW.plan_id IS DISTINCT FROM OLD.plan_id OR NEW.reason IS DISTINCT FROM OLD.reason
+     OR NEW.recheck_id IS DISTINCT FROM OLD.recheck_id
+     OR NEW.instrument IS DISTINCT FROM OLD.instrument
+     OR NEW.currency IS DISTINCT FROM OLD.currency
+     OR NEW.amount_minor IS DISTINCT FROM OLD.amount_minor
+     OR NEW.term_cost_minor IS DISTINCT FROM OLD.term_cost_minor
+     OR NEW.delivery_cost_6m_minor IS DISTINCT FROM OLD.delivery_cost_6m_minor
+     OR NEW.evidence_file_id IS DISTINCT FROM OLD.evidence_file_id
+     OR NEW.enrolled_count IS DISTINCT FROM OLD.enrolled_count
+     OR NEW.submitted_by IS DISTINCT FROM OLD.submitted_by
+     OR NEW.submitted_at IS DISTINCT FROM OLD.submitted_at THEN
+    RAISE EXCEPTION 'franchise.funding_check_fixed: what was submitted never changes'
+      USING ERRCODE = '23514';
+  END IF;
+  IF OLD.status <> 'submitted' THEN
+    RAISE EXCEPTION 'franchise.funding_check_decided: a decided funding check never changes'
+      USING ERRCODE = '23514';
+  END IF;
+  IF NEW.status = 'submitted' THEN
+    RETURN NEW;
+  END IF;
+  -- A check decides the funding of its own plan only while that plan is
+  -- open (domain review): a closed plan's evidence funds nothing.
+  IF NOT EXISTS (SELECT 1 FROM franchise.teach_out_plans p
+                  WHERE p.tenant_id = NEW.tenant_id AND p.id = NEW.plan_id
+                    AND p.status IN ('draft', 'approved', 'active')) THEN
+    RAISE EXCEPTION 'franchise.teach_out_plan_closed: the plan of this funding check is closed'
+      USING ERRCODE = '23514';
+  END IF;
+  IF NEW.checked_by IS DISTINCT FROM v_me OR NEW.checked_at IS NULL THEN
+    RAISE EXCEPTION 'franchise.permission_denied: the caller checks'
+      USING ERRCODE = '42501';
+  END IF;
+  -- Four eyes (Decisions 37): the HQ checker is never the submitter.
+  IF v_me = OLD.submitted_by THEN
+    RAISE EXCEPTION 'franchise.approver_is_preparer: the submitter does not check the funding'
+      USING ERRCODE = '42501';
+  END IF;
+  -- The outcome follows from the amounts once the evidence is confirmed
+  -- (required_minor, a generated column, is not computed yet in a BEFORE
+  -- trigger, so the requirement is computed here).
+  IF NEW.status IN ('sufficient', 'shortfall')
+     AND NEW.status IS DISTINCT FROM (CASE WHEN NEW.amount_minor
+                                               >= GREATEST(NEW.term_cost_minor,
+                                                           NEW.delivery_cost_6m_minor)
+                                           THEN 'sufficient' ELSE 'shortfall' END) THEN
+    RAISE EXCEPTION 'franchise.funding_outcome_invalid: the outcome follows from the amounts'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION franchise.check_funding_check() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_funding_check(); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.check_funding_check() IS 'Row trigger before writes: HQ submits funding evidence; another HQ person checks it (HEF-12, Decisions 37).';
+
+--
+-- Name: check_onboarding_task(); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.check_onboarding_task() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT franchise.onboarding_writer(TG_RELID, NEW.tenant_id) THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.recorded_by IS DISTINCT FROM app.person_id() THEN
+    RAISE EXCEPTION 'franchise.permission_denied: the caller records the entry'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NEW.code = 'authorized_domains' AND NEW.status = 'done' AND NOT EXISTS (
+       SELECT 1 FROM franchise.tenant_domains d
+        WHERE d.tenant_id = NEW.tenant_id AND d.status = 'verified') THEN
+    RAISE EXCEPTION 'franchise.onboarding_domain_unverified: a verified domain is needed first'
+      USING ERRCODE = '23514';
+  END IF;
+  IF NEW.code = 'staff_training' AND NEW.status = 'done' AND NOT EXISTS (
+       SELECT 1 FROM franchise.current_staff_checks(NEW.tenant_id) s
+        WHERE s.kind = 'training' AND s.outcome = 'passed') THEN
+    RAISE EXCEPTION 'franchise.onboarding_training_missing: a current passed training check is needed first'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION franchise.check_onboarding_task() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_onboarding_task(); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.check_onboarding_task() IS 'Row trigger before inserts: HQ records checklist entries; domains and training are checked first (FMS-07).';
+
+--
+-- Name: check_staff_check(); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.check_staff_check() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
+                       FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
+    RETURN NEW;
+  END IF;
+  IF app.person_id() IS NULL OR NEW.recorded_by IS DISTINCT FROM app.person_id()
+     OR NOT (NEW.tenant_id = ANY (app.tenant_ids()))
+     OR NOT core.caller_holds_franchise_permission(NEW.tenant_id, 'core.membership.manage') THEN
+    RAISE EXCEPTION 'franchise.permission_denied: a staff administrator of the tenant records staff checks'
+      USING ERRCODE = '42501';
+  END IF;
+  -- Four eyes (commit security review): never a check of one's own
+  -- membership, whatever its status.
+  IF core.membership_is_callers(NEW.tenant_id, NEW.membership_id) THEN
+    RAISE EXCEPTION 'franchise.staff_check_own_membership: nobody records a check of their own membership'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION franchise.check_staff_check() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_staff_check(); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.check_staff_check() IS 'Row trigger before inserts: a staff administrator of the tenant records a staff check (OPS-05).';
+
+--
+-- Name: check_teach_out_plan(); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.check_teach_out_plan() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF NOT franchise.onboarding_writer(TG_RELID, NEW.tenant_id) THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    -- Decisions 18: the successor of the pilot's plans is HQ.
+    IF NEW.status <> 'draft' OR NEW.prepared_by IS DISTINCT FROM v_me OR NEW.row_version <> 1
+       OR NEW.approved_by IS NOT NULL
+       OR NEW.successor_tenant_id IS DISTINCT FROM app.hq_tenant_id() THEN
+      RAISE EXCEPTION 'franchise.teach_out_plan_start: a plan starts as a draft by the caller, with HQ as successor'
+        USING ERRCODE = '23514';
+    END IF;
+    IF NEW.version_no IS DISTINCT FROM (
+         SELECT COALESCE(pg_catalog.max(p.version_no), 0) + 1 FROM franchise.teach_out_plans p
+          WHERE p.tenant_id = NEW.tenant_id) THEN
+      RAISE EXCEPTION 'franchise.version_conflict: a plan takes the next version number'
+        USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF NEW.version_no IS DISTINCT FROM OLD.version_no
+     OR NEW.successor_tenant_id IS DISTINCT FROM OLD.successor_tenant_id
+     OR NEW.plan_file_id IS DISTINCT FROM OLD.plan_file_id
+     OR NEW.prepared_by IS DISTINCT FROM OLD.prepared_by
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'franchise.teach_out_plan_fixed: a plan''s content never changes; prepare a new version'
+      USING ERRCODE = '23514';
+  END IF;
+  IF NEW.status IS DISTINCT FROM OLD.status THEN
+    -- `active` comes with the exit workflow (task 51).
+    IF OLD.status = 'draft' AND NEW.status = 'approved' THEN
+      IF NEW.approved_by IS DISTINCT FROM v_me OR NEW.approved_at IS NULL THEN
+        RAISE EXCEPTION 'franchise.permission_denied: the caller approves'
+          USING ERRCODE = '42501';
+      END IF;
+      -- Four eyes (HEF-12, go-live gate (a)): the preparer never approves.
+      IF v_me = OLD.prepared_by THEN
+        RAISE EXCEPTION 'franchise.approver_is_preparer: the preparer does not approve the plan'
+          USING ERRCODE = '42501';
+      END IF;
+    ELSIF NOT (OLD.status IN ('draft', 'approved') AND NEW.status = 'closed') THEN
+      RAISE EXCEPTION 'franchise.teach_out_plan_transition_invalid: % -> % is not allowed',
+        OLD.status, NEW.status
+        USING ERRCODE = '22023';
+    END IF;
+  ELSIF NEW.approved_by IS DISTINCT FROM OLD.approved_by
+        OR NEW.approved_at IS DISTINCT FROM OLD.approved_at THEN
+    RAISE EXCEPTION 'franchise.teach_out_plan_fixed: the approval changes only with the status'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION franchise.check_teach_out_plan() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_teach_out_plan(); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.check_teach_out_plan() IS 'Row trigger before writes: HQ prepares a plan with HQ as successor; another person approves it (HEF-12).';
+
+--
+-- Name: check_tenant_domain(); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.check_tenant_domain() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF NOT franchise.onboarding_writer(TG_RELID, NEW.tenant_id) THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'pending' OR NEW.added_by IS DISTINCT FROM v_me OR NEW.row_version <> 1
+       OR NEW.verified_by IS NOT NULL OR NEW.revoked_by IS NOT NULL THEN
+      RAISE EXCEPTION 'franchise.domain_start: a domain starts pending, added by the caller'
+        USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF NEW.domain IS DISTINCT FROM OLD.domain
+     OR NEW.verification_token IS DISTINCT FROM OLD.verification_token
+     OR NEW.added_by IS DISTINCT FROM OLD.added_by
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'franchise.domain_fixed: a domain and its token never change'
+      USING ERRCODE = '23514';
+  END IF;
+  IF NEW.status IS DISTINCT FROM OLD.status THEN
+    IF NOT ((OLD.status = 'pending' AND NEW.status = 'verified'
+             AND NEW.verified_by IS NOT DISTINCT FROM v_me AND NEW.verified_at IS NOT NULL)
+            OR (OLD.status IN ('pending', 'verified') AND NEW.status = 'revoked'
+                AND NEW.revoked_by IS NOT DISTINCT FROM v_me AND NEW.revoked_at IS NOT NULL)) THEN
+      RAISE EXCEPTION 'franchise.domain_transition_invalid: % -> % is not allowed',
+        OLD.status, NEW.status
+        USING ERRCODE = '22023';
+    END IF;
+  ELSIF NEW.verified_by IS DISTINCT FROM OLD.verified_by
+        OR NEW.revoked_by IS DISTINCT FROM OLD.revoked_by THEN
+    RAISE EXCEPTION 'franchise.domain_fixed: the actors change only with the status'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION franchise.check_tenant_domain() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_tenant_domain(); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.check_tenant_domain() IS 'Row trigger before writes: HQ adds, verifies and revokes a franchise''s domains (FMS-07).';
 
 --
 -- Name: check_territory_overlap(); Type: FUNCTION; Schema: franchise; Owner: fn_franchise_agreements
@@ -12037,6 +13398,209 @@ ALTER FUNCTION franchise.current_agreement_version(p_tenant_id uuid) OWNER TO ap
 COMMENT ON FUNCTION franchise.current_agreement_version(p_tenant_id uuid) IS 'The signed version with the highest number that has started, and whether it expired (FMS-06, task 20).';
 
 --
+-- Name: current_onboarding_tasks(uuid); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.current_onboarding_tasks(p_tenant_id uuid) RETURNS TABLE(code text, status text, recorded_by uuid)
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+  SELECT DISTINCT ON (t.code) t.code, t.status, t.recorded_by
+    FROM franchise.onboarding_tasks t
+   WHERE t.tenant_id = p_tenant_id
+   ORDER BY t.code, t.recorded_at DESC, t.id DESC;
+END
+$$;
+
+ALTER FUNCTION franchise.current_onboarding_tasks(p_tenant_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION current_onboarding_tasks(p_tenant_id uuid); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.current_onboarding_tasks(p_tenant_id uuid) IS 'The latest entry of each checklist item of a franchise (task 21).';
+
+--
+-- Name: current_staff_checks(uuid); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.current_staff_checks(p_tenant_id uuid) RETURNS TABLE(membership_id uuid, kind text, outcome text)
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+  SELECT l.membership_id, l.kind, l.outcome
+    FROM (SELECT DISTINCT ON (s.membership_id, s.kind) s.membership_id, s.kind, s.outcome,
+                 s.expires_on
+            FROM franchise.staff_checks s
+           WHERE s.tenant_id = p_tenant_id
+           ORDER BY s.membership_id, s.kind, s.recorded_at DESC, s.id DESC) l
+   WHERE l.expires_on IS NULL OR l.expires_on >= (pg_catalog.now() AT TIME ZONE 'UTC')::date;
+END
+$$;
+
+ALTER FUNCTION franchise.current_staff_checks(p_tenant_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION current_staff_checks(p_tenant_id uuid); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.current_staff_checks(p_tenant_id uuid) IS 'The latest unexpired staff check of each membership and kind (OPS-05, task 21).';
+
+--
+-- Name: lifecycle_blockers(uuid, text, uuid, uuid); Type: FUNCTION; Schema: franchise; Owner: fn_franchise_onboarding
+--
+
+CREATE FUNCTION franchise.lifecycle_blockers(p_tenant_id uuid, p_to_status text, p_requester uuid, p_approver uuid) RETURNS text[]
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_blockers text[] := ARRAY[]::text[];
+  v_version uuid;
+  v_expired boolean;
+  v_application uuid;
+  v_missing integer;
+BEGIN
+  IF p_tenant_id IS NULL OR NOT (p_tenant_id = ANY (app.tenant_ids()) OR app.scope_all()) THEN
+    RAISE EXCEPTION 'franchise.permission_denied: the tenant is not in the caller''s scope'
+      USING ERRCODE = '42501';
+  END IF;
+  IF p_to_status IS NULL OR p_to_status NOT IN ('contracted', 'active', 'reinstate') THEN
+    RETURN v_blockers;
+  END IF;
+
+  SELECT c.version_id, c.expired INTO v_version, v_expired
+    FROM franchise.current_agreement_version(p_tenant_id) c;
+  IF v_version IS NULL OR v_expired THEN
+    v_blockers := v_blockers || 'franchise.activation_agreement_unsigned'::text;
+  END IF;
+  IF p_to_status = 'contracted' THEN
+    RETURN v_blockers;
+  END IF;
+  -- Reinstatement (`suspended -> active`) needs the same current agreement
+  -- and approved, funded teach-out plan as activation (owner answer on PR
+  -- #92, taken under standing authority); the onboarding itself is done.
+  IF p_to_status = 'reinstate' THEN
+    IF NOT EXISTS (SELECT 1 FROM franchise.teach_out_plans p
+                    WHERE p.tenant_id = p_tenant_id AND p.status IN ('approved', 'active')) THEN
+      v_blockers := v_blockers || 'franchise.activation_teach_out_unapproved'::text;
+    ELSIF NOT franchise.teach_out_funded(p_tenant_id) THEN
+      v_blockers := v_blockers || 'franchise.activation_teach_out_unfunded'::text;
+    END IF;
+    -- Separation of duties over the current plan only (commit security
+    -- review of PR #92): the requester neither approved it nor decided its
+    -- funding; the approver neither prepared it nor submitted its funding.
+    -- Earlier onboarding work does not block a reinstatement.
+    IF p_requester IS NOT NULL AND EXISTS (
+         SELECT 1 FROM franchise.teach_out_plans p
+          WHERE p.tenant_id = p_tenant_id AND p.status IN ('approved', 'active')
+            AND (p.approved_by = p_requester
+                 OR EXISTS (SELECT 1 FROM franchise.teach_out_funding_checks f
+                             WHERE f.tenant_id = p.tenant_id AND f.plan_id = p.id
+                               AND f.checked_by = p_requester))) THEN
+      v_blockers := v_blockers || 'franchise.activation_requester_is_checker'::text;
+    END IF;
+    IF p_approver IS NOT NULL AND EXISTS (
+         SELECT 1 FROM franchise.teach_out_plans p
+          WHERE p.tenant_id = p_tenant_id AND p.status IN ('approved', 'active')
+            AND (p.prepared_by = p_approver
+                 OR EXISTS (SELECT 1 FROM franchise.teach_out_funding_checks f
+                             WHERE f.tenant_id = p.tenant_id AND f.plan_id = p.id
+                               AND f.submitted_by = p_approver))) THEN
+      v_blockers := v_blockers || 'franchise.activation_approver_is_preparer'::text;
+    END IF;
+    RETURN v_blockers;
+  END IF;
+
+  -- FMS-05: the approved application the tenant came from, every check passed.
+  SELECT a.id INTO v_application FROM franchise.applications a
+   WHERE a.tenant_id = app.hq_tenant_id() AND a.created_tenant_id = p_tenant_id
+     AND a.status = 'approved';
+  IF v_application IS NULL
+     OR (SELECT pg_catalog.count(*) FROM franchise.due_diligence_checks d
+          WHERE d.tenant_id = app.hq_tenant_id() AND d.application_id = v_application
+            AND d.status = 'passed') < 4 THEN
+    v_blockers := v_blockers || 'franchise.activation_due_diligence_incomplete'::text;
+  END IF;
+
+  -- FMS-07 and the HEF items: every item done, or not applicable where allowed.
+  SELECT pg_catalog.count(*) INTO v_missing
+    FROM pg_catalog.unnest(franchise.onboarding_task_codes()) AS required(code)
+   WHERE NOT EXISTS (SELECT 1 FROM franchise.current_onboarding_tasks(p_tenant_id) t
+                      WHERE t.code = required.code AND t.status IN ('done', 'not_applicable'));
+  IF v_missing > 0 THEN
+    v_blockers := v_blockers || 'franchise.activation_checklist_incomplete'::text;
+  END IF;
+  -- Training lapses and staff join after the item is recorded: at
+  -- activation every current staff member still needs a current passed
+  -- training check, and there is at least one (OPS-05; domain and commit
+  -- security reviews). The memberships come from a core definer, ids only.
+  IF (pg_catalog.cardinality(core.current_staff_membership_ids(p_tenant_id)) = 0
+      OR EXISTS (SELECT 1
+                   FROM pg_catalog.unnest(core.current_staff_membership_ids(p_tenant_id)) AS m(id)
+                  WHERE NOT EXISTS (SELECT 1 FROM franchise.current_staff_checks(p_tenant_id) s
+                                     WHERE s.membership_id = m.id AND s.kind = 'training'
+                                       AND s.outcome = 'passed')))
+     AND NOT ('franchise.activation_checklist_incomplete' = ANY (v_blockers)) THEN
+    v_blockers := v_blockers || 'franchise.activation_checklist_incomplete'::text;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM franchise.tenant_domains d
+                  WHERE d.tenant_id = p_tenant_id AND d.status = 'verified') THEN
+    v_blockers := v_blockers || 'franchise.activation_domain_unverified'::text;
+  END IF;
+
+  -- HEF-12, go-live gate (a), Decisions 18 and 37.
+  IF NOT EXISTS (SELECT 1 FROM franchise.teach_out_plans p
+                  WHERE p.tenant_id = p_tenant_id AND p.status IN ('approved', 'active')) THEN
+    v_blockers := v_blockers || 'franchise.activation_teach_out_unapproved'::text;
+  ELSIF NOT franchise.teach_out_funded(p_tenant_id) THEN
+    v_blockers := v_blockers || 'franchise.activation_teach_out_unfunded'::text;
+  END IF;
+
+  -- The requester did not check the funding evidence or approve the plan
+  -- (task 21 "funding evidence checked by the requester").
+  IF p_requester IS NOT NULL AND (
+       EXISTS (SELECT 1 FROM franchise.teach_out_funding_checks f
+                WHERE f.tenant_id = p_tenant_id AND f.checked_by = p_requester)
+       OR EXISTS (SELECT 1 FROM franchise.teach_out_plans p
+                   WHERE p.tenant_id = p_tenant_id AND p.approved_by = p_requester)) THEN
+    v_blockers := v_blockers || 'franchise.activation_requester_is_checker'::text;
+  END IF;
+
+  -- Four eyes: the second person of the activation prepared none of it.
+  IF p_approver IS NOT NULL AND (
+       EXISTS (SELECT 1 FROM franchise.onboarding_tasks t
+                WHERE t.tenant_id = p_tenant_id AND t.recorded_by = p_approver)
+       OR EXISTS (SELECT 1 FROM franchise.staff_checks s
+                   WHERE s.tenant_id = p_tenant_id AND s.recorded_by = p_approver)
+       OR EXISTS (SELECT 1 FROM franchise.tenant_domains d
+                   WHERE d.tenant_id = p_tenant_id
+                     AND (d.added_by = p_approver OR d.verified_by = p_approver
+                          OR d.revoked_by = p_approver))
+       OR EXISTS (SELECT 1 FROM franchise.teach_out_plans p
+                   WHERE p.tenant_id = p_tenant_id AND p.status IN ('approved', 'active')
+                     AND p.prepared_by = p_approver)
+       OR EXISTS (SELECT 1 FROM franchise.teach_out_funding_checks f
+                   WHERE f.tenant_id = p_tenant_id AND f.submitted_by = p_approver)) THEN
+    v_blockers := v_blockers || 'franchise.activation_approver_is_preparer'::text;
+  END IF;
+  RETURN v_blockers;
+END
+$$;
+
+ALTER FUNCTION franchise.lifecycle_blockers(p_tenant_id uuid, p_to_status text, p_requester uuid, p_approver uuid) OWNER TO fn_franchise_onboarding;
+
+--
+-- Name: FUNCTION lifecycle_blockers(p_tenant_id uuid, p_to_status text, p_requester uuid, p_approver uuid); Type: COMMENT; Schema: franchise; Owner: fn_franchise_onboarding
+--
+
+COMMENT ON FUNCTION franchise.lifecycle_blockers(p_tenant_id uuid, p_to_status text, p_requester uuid, p_approver uuid) IS 'Missing franchise preconditions of contracting or activating a franchise, as codes (FMS-05..07, HEF-12, task 21).';
+
+--
 -- Name: lock_open_version(uuid, uuid); Type: FUNCTION; Schema: franchise; Owner: app_migrator
 --
 
@@ -12082,6 +13646,90 @@ ALTER FUNCTION franchise.lock_open_version(p_tenant_id uuid, p_version_id uuid) 
 --
 
 COMMENT ON FUNCTION franchise.lock_open_version(p_tenant_id uuid, p_version_id uuid) IS 'Locks a draft version without signed evidence or approvals, or refuses (FMS-06, task 20).';
+
+--
+-- Name: onboarding_task_codes(); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.onboarding_task_codes() RETURNS text[]
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    RETURN ARRAY['authorized_domains'::text, 'staff_identities'::text, 'staff_training'::text, 'payment_configuration'::text, 'compliance_checklist'::text, 'refund_rules'::text, 'complaints_appeals'::text, 'hef_01_degree_authority'::text, 'hef_02_academic_credits'::text, 'hef_03_transnational_publication'::text, 'hef_04_academic_governance'::text, 'hef_15_regulatory_reporting'::text];
+
+ALTER FUNCTION franchise.onboarding_task_codes() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION onboarding_task_codes(); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.onboarding_task_codes() IS 'The FMS-07 checklist items and the HEF items that gate the pilot (task 21, Decisions 30).';
+
+--
+-- Name: onboarding_writer(oid, uuid); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.onboarding_writer(p_relid oid, p_tenant_id uuid) RETURNS boolean
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT franchise.agreement_writer(p_relid, p_tenant_id) THEN
+    RETURN false;
+  END IF;
+  IF NOT core.caller_holds_franchise_permission(p_tenant_id, 'franchise.lifecycle.activate') THEN
+    RAISE EXCEPTION 'franchise.permission_denied: the caller may not work on this onboarding'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN true;
+END
+$$;
+
+ALTER FUNCTION franchise.onboarding_writer(p_relid oid, p_tenant_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION onboarding_writer(p_relid oid, p_tenant_id uuid); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.onboarding_writer(p_relid oid, p_tenant_id uuid) IS 'False for the table owner; true for an HQ holder of franchise.lifecycle.activate on the franchise; refuses anyone else (task 21).';
+
+--
+-- Name: open_teach_out_recheck(uuid, text, uuid, integer); Type: FUNCTION; Schema: franchise; Owner: fn_franchise_onboarding
+--
+
+CREATE FUNCTION franchise.open_teach_out_recheck(p_tenant_id uuid, p_trigger text, p_trigger_ref uuid, p_enrolled_count integer) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_id uuid;
+BEGIN
+  IF p_tenant_id IS NULL OR p_trigger_ref IS NULL
+     OR p_trigger IS NULL OR p_trigger NOT IN ('term_start', 'enrolment_rise')
+     OR (p_enrolled_count IS NOT NULL AND p_enrolled_count < 0) THEN
+    RAISE EXCEPTION 'franchise.recheck_invalid: a tenant, a known trigger and its reference are required'
+      USING ERRCODE = '22023';
+  END IF;
+  INSERT INTO franchise.teach_out_rechecks (tenant_id, trigger, trigger_ref, enrolled_count)
+  VALUES (p_tenant_id, p_trigger, p_trigger_ref, p_enrolled_count)
+  ON CONFLICT (tenant_id, trigger, trigger_ref) DO NOTHING
+  RETURNING id INTO v_id;
+  IF v_id IS NULL THEN
+    RETURN false;
+  END IF;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, target_type, target_id, target_tenant_id)
+  VALUES (p_tenant_id, pg_catalog.now(), 1, 'admin', 'franchise.teach_out_recheck.opened',
+          'success', p_trigger, 'system', 'franchise.teach_out_recheck', v_id, p_tenant_id);
+  RETURN true;
+END
+$$;
+
+ALTER FUNCTION franchise.open_teach_out_recheck(p_tenant_id uuid, p_trigger text, p_trigger_ref uuid, p_enrolled_count integer) OWNER TO fn_franchise_onboarding;
+
+--
+-- Name: FUNCTION open_teach_out_recheck(p_tenant_id uuid, p_trigger text, p_trigger_ref uuid, p_enrolled_count integer); Type: COMMENT; Schema: franchise; Owner: fn_franchise_onboarding
+--
+
+COMMENT ON FUNCTION franchise.open_teach_out_recheck(p_tenant_id uuid, p_trigger text, p_trigger_ref uuid, p_enrolled_count integer) IS 'Opens one funding re-check per trigger and franchise, audited (Decisions 44).';
 
 --
 -- Name: purge_expired_idempotency_keys(integer); Type: FUNCTION; Schema: franchise; Owner: fn_franchise_retention
@@ -12240,6 +13888,41 @@ ALTER FUNCTION franchise.record_application_status() OWNER TO fn_franchise_histo
 COMMENT ON FUNCTION franchise.record_application_status() IS 'AFTER trigger: an application status change joins franchise.status_history (D8).';
 
 --
+-- Name: record_onboarding_status(); Type: FUNCTION; Schema: franchise; Owner: fn_franchise_history
+--
+
+CREATE FUNCTION franchise.record_onboarding_status() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF TG_TABLE_SCHEMA <> 'franchise'
+     OR TG_TABLE_NAME NOT IN ('tenant_domains', 'teach_out_plans', 'teach_out_funding_checks')
+     OR v_me IS NULL THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO franchise.status_history (tenant_id, entity_type, entity_id, from_status, to_status,
+                                        actor_type, actor_id)
+  VALUES (NEW.tenant_id,
+          CASE TG_TABLE_NAME WHEN 'tenant_domains' THEN 'franchise.tenant_domain'
+                             WHEN 'teach_out_plans' THEN 'franchise.teach_out_plan'
+                             ELSE 'franchise.teach_out_funding_check' END,
+          NEW.id, CASE WHEN TG_OP = 'UPDATE' THEN OLD.status END, NEW.status, 'person', v_me);
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION franchise.record_onboarding_status() OWNER TO fn_franchise_history;
+
+--
+-- Name: FUNCTION record_onboarding_status(); Type: COMMENT; Schema: franchise; Owner: fn_franchise_history
+--
+
+COMMENT ON FUNCTION franchise.record_onboarding_status() IS 'AFTER trigger: a domain, teach-out plan or funding-check status joins franchise.status_history (D8).';
+
+--
 -- Name: refdata_new_parents; Type: TABLE; Schema: franchise; Owner: app_migrator
 --
 
@@ -12356,6 +14039,125 @@ ALTER FUNCTION franchise.refuse_late_child_row() OWNER TO fn_core_refdata;
 --
 
 COMMENT ON FUNCTION franchise.refuse_late_child_row() IS 'Child rows of approved reference rows arrive only with a new parent (task 1, B1).';
+
+--
+-- Name: teach_out_funded(uuid); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.teach_out_funded(p_tenant_id uuid) RETURNS boolean
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN COALESCE((SELECT f.status = 'sufficient'
+                     FROM franchise.teach_out_funding_checks f
+                     JOIN franchise.teach_out_plans p
+                       ON p.tenant_id = f.tenant_id AND p.id = f.plan_id
+                    WHERE f.tenant_id = p_tenant_id
+                      AND p.status IN ('approved', 'active')
+                      AND f.status IN ('sufficient', 'shortfall', 'evidence_rejected')
+                    ORDER BY f.submitted_at DESC, f.id DESC
+                    LIMIT 1), false);
+END
+$$;
+
+ALTER FUNCTION franchise.teach_out_funded(p_tenant_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION teach_out_funded(p_tenant_id uuid); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.teach_out_funded(p_tenant_id uuid) IS 'The latest decided funding check of the current plan is sufficient (HEF-12, Decisions 37, 44).';
+
+--
+-- Name: teach_out_recheck_candidates(); Type: FUNCTION; Schema: franchise; Owner: fn_franchise_onboarding
+--
+
+CREATE FUNCTION franchise.teach_out_recheck_candidates() RETURNS TABLE(tenant_id uuid, check_id uuid, submitted_at timestamp with time zone, enrolled_count integer)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+  SELECT l.tenant_id, l.id, l.submitted_at, l.enrolled_count
+    FROM (SELECT DISTINCT ON (f.tenant_id) f.tenant_id, f.id, f.submitted_at, f.enrolled_count,
+                 f.status
+            FROM franchise.teach_out_funding_checks f
+            JOIN franchise.teach_out_plans p ON p.tenant_id = f.tenant_id AND p.id = f.plan_id
+           WHERE p.status IN ('approved', 'active')
+             AND f.status IN ('sufficient', 'shortfall', 'evidence_rejected')
+           ORDER BY f.tenant_id, f.submitted_at DESC, f.id DESC) l
+   WHERE l.status = 'sufficient';
+END
+$$;
+
+ALTER FUNCTION franchise.teach_out_recheck_candidates() OWNER TO fn_franchise_onboarding;
+
+--
+-- Name: FUNCTION teach_out_recheck_candidates(); Type: COMMENT; Schema: franchise; Owner: fn_franchise_onboarding
+--
+
+COMMENT ON FUNCTION franchise.teach_out_recheck_candidates() IS 'Funded franchises and their last sufficient funding check, for the re-check job (Decisions 44).';
+
+--
+-- Name: teach_out_recheck_overdue(uuid); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.teach_out_recheck_overdue(p_tenant_id uuid) RETURNS boolean
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN EXISTS (
+    SELECT 1 FROM franchise.teach_out_rechecks r
+     WHERE r.tenant_id = p_tenant_id
+       AND r.opened_at <= pg_catalog.now() - interval '14 days'
+       AND NOT EXISTS (
+             SELECT 1 FROM franchise.teach_out_funding_checks f
+               JOIN franchise.teach_out_plans p ON p.tenant_id = f.tenant_id AND p.id = f.plan_id
+              WHERE f.tenant_id = r.tenant_id AND p.status IN ('approved', 'active')
+                AND f.status IN ('sufficient', 'shortfall', 'evidence_rejected')
+                AND f.submitted_at >= r.opened_at));
+END
+$$;
+
+ALTER FUNCTION franchise.teach_out_recheck_overdue(p_tenant_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION teach_out_recheck_overdue(p_tenant_id uuid); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.teach_out_recheck_overdue(p_tenant_id uuid) IS 'A funding re-check unanswered for more than 14 days (owner answer on PR #92).';
+
+--
+-- Name: teach_out_refusal(uuid); Type: FUNCTION; Schema: franchise; Owner: fn_franchise_onboarding
+--
+
+CREATE FUNCTION franchise.teach_out_refusal(p_tenant_id uuid) RETURNS text
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF p_tenant_id IS NULL THEN
+    RETURN 'franchise.teach_out_unfunded';
+  END IF;
+  IF NOT franchise.teach_out_funded(p_tenant_id) THEN
+    RETURN 'franchise.teach_out_unfunded';
+  END IF;
+  IF franchise.teach_out_recheck_overdue(p_tenant_id) THEN
+    RETURN 'franchise.teach_out_recheck_overdue';
+  END IF;
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION franchise.teach_out_refusal(p_tenant_id uuid) OWNER TO fn_franchise_onboarding;
+
+--
+-- Name: FUNCTION teach_out_refusal(p_tenant_id uuid); Type: COMMENT; Schema: franchise; Owner: fn_franchise_onboarding
+--
+
+COMMENT ON FUNCTION franchise.teach_out_refusal(p_tenant_id uuid) IS 'NULL when the franchise''s teach-out is funded, else franchise.teach_out_unfunded (HEF-12, Decisions 44).';
 
 --
 -- Name: check_delivery_change(); Type: FUNCTION; Schema: notifications; Owner: app_migrator
@@ -17898,6 +19700,7 @@ CREATE TABLE curriculum.programs (
     level text NOT NULL,
     awarding_body text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    subject_code text,
     CONSTRAINT programs_awarding_body_shape CHECK ((((char_length(awarding_body) >= 1) AND (char_length(awarding_body) <= 300)) AND (awarding_body !~ '[[:cntrl:]]'::text))),
     CONSTRAINT programs_code_format CHECK ((code ~ '^[A-Z0-9][A-Z0-9_-]{0,39}$'::text)),
     CONSTRAINT programs_level_known CHECK ((level = ANY (ARRAY['ug'::text, 'pg'::text, 'ce'::text, 'micro'::text]))),
@@ -17949,6 +19752,12 @@ COMMENT ON COLUMN curriculum.programs.awarding_body IS 'class=public';
 COMMENT ON COLUMN curriculum.programs.created_at IS 'class=internal';
 
 --
+-- Name: COLUMN programs.subject_code; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.programs.subject_code IS 'class=public';
+
+--
 -- Name: requirement_courses; Type: TABLE; Schema: curriculum; Owner: app_migrator
 --
 
@@ -17983,6 +19792,44 @@ COMMENT ON COLUMN curriculum.requirement_courses.course_id IS 'class=public';
 --
 
 COMMENT ON COLUMN curriculum.requirement_courses.created_at IS 'class=internal';
+
+--
+-- Name: subjects; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.subjects (
+    code text NOT NULL,
+    name text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT subjects_code_format CHECK ((code ~ '^[a-z][a-z0-9_]{0,39}$'::text)),
+    CONSTRAINT subjects_name_shape CHECK ((((char_length(name) >= 1) AND (char_length(name) <= 200)) AND (name !~ '[[:cntrl:]]'::text)))
+);
+
+ALTER TABLE curriculum.subjects OWNER TO app_migrator;
+
+--
+-- Name: TABLE subjects; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.subjects IS 'Subjects that group programs for catalog search (task 22b, CMS-ADM-01).';
+
+--
+-- Name: COLUMN subjects.code; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.subjects.code IS 'class=public';
+
+--
+-- Name: COLUMN subjects.name; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.subjects.name IS 'class=public';
+
+--
+-- Name: COLUMN subjects.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.subjects.created_at IS 'class=internal';
 
 --
 -- Name: account_balance_snapshots; Type: TABLE; Schema: finance; Owner: app_migrator
@@ -18234,126 +20081,133 @@ COMMENT ON COLUMN finance.book_keys.dek_id IS 'class=internal';
 COMMENT ON COLUMN finance.book_keys.created_at IS 'class=internal';
 
 --
--- Name: credit_note_line_taxes; Type: TABLE; Schema: finance; Owner: app_migrator
+-- Name: checkout_sessions; Type: TABLE; Schema: finance; Owner: app_migrator
 --
 
-CREATE TABLE finance.credit_note_line_taxes (
+CREATE TABLE finance.checkout_sessions (
     tenant_id uuid NOT NULL,
-    credit_note_id uuid NOT NULL,
-    line_no integer NOT NULL,
-    tax_rate_version_id uuid NOT NULL,
-    base_minor bigint NOT NULL,
-    tax_minor bigint NOT NULL,
-    CONSTRAINT credit_note_line_taxes_base_range CHECK ((base_minor >= 0)),
-    CONSTRAINT credit_note_line_taxes_tax_range CHECK ((tax_minor >= 0))
-);
-
-ALTER TABLE ONLY finance.credit_note_line_taxes FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE finance.credit_note_line_taxes OWNER TO app_migrator;
-
---
--- Name: TABLE credit_note_line_taxes; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON TABLE finance.credit_note_line_taxes IS 'Tax credited per credit note line and tax rate version (FINF-03).';
-
---
--- Name: COLUMN credit_note_line_taxes.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.credit_note_line_taxes.tenant_id IS 'class=internal';
-
---
--- Name: COLUMN credit_note_line_taxes.credit_note_id; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.credit_note_line_taxes.credit_note_id IS 'class=internal';
-
---
--- Name: COLUMN credit_note_line_taxes.line_no; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.credit_note_line_taxes.line_no IS 'class=internal';
-
---
--- Name: COLUMN credit_note_line_taxes.tax_rate_version_id; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.credit_note_line_taxes.tax_rate_version_id IS 'class=internal';
-
---
--- Name: COLUMN credit_note_line_taxes.base_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.credit_note_line_taxes.base_minor IS 'class=confidential';
-
---
--- Name: COLUMN credit_note_line_taxes.tax_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.credit_note_line_taxes.tax_minor IS 'class=confidential';
-
---
--- Name: credit_note_lines; Type: TABLE; Schema: finance; Owner: app_migrator
---
-
-CREATE TABLE finance.credit_note_lines (
-    tenant_id uuid NOT NULL,
-    credit_note_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
     invoice_id uuid NOT NULL,
-    line_no integer NOT NULL,
-    invoice_line_no integer NOT NULL,
+    payer_person_id uuid NOT NULL,
+    provider_account_id uuid NOT NULL,
     amount_minor bigint NOT NULL,
-    CONSTRAINT credit_note_lines_amount_range CHECK (((amount_minor > 0) AND (amount_minor < '1000000000000000'::bigint))),
-    CONSTRAINT credit_note_lines_no_range CHECK (((line_no >= 1) AND (line_no <= 100)))
+    currency text NOT NULL,
+    disclosure_id uuid NOT NULL,
+    status text DEFAULT 'creating'::text NOT NULL,
+    provider_session_ref text,
+    checkout_url text,
+    expires_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    closed_at timestamp with time zone,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT checkout_sessions_amount_range CHECK (((amount_minor > 0) AND (amount_minor < '1000000000000000'::bigint))),
+    CONSTRAINT checkout_sessions_closed_fields CHECK (((status = ANY (ARRAY['completed'::text, 'expired'::text, 'failed'::text])) = (closed_at IS NOT NULL))),
+    CONSTRAINT checkout_sessions_currency_format CHECK ((currency ~ '^[A-Z]{3}$'::text)),
+    CONSTRAINT checkout_sessions_opened_fields CHECK ((((status <> 'creating'::text) OR ((provider_session_ref IS NULL) AND (checkout_url IS NULL))) AND ((status <> 'open'::text) OR ((provider_session_ref IS NOT NULL) AND (checkout_url IS NOT NULL))))),
+    CONSTRAINT checkout_sessions_ref_format CHECK ((provider_session_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'::text)),
+    CONSTRAINT checkout_sessions_status_known CHECK ((status = ANY (ARRAY['creating'::text, 'open'::text, 'completed'::text, 'expired'::text, 'failed'::text]))),
+    CONSTRAINT checkout_sessions_url_format CHECK (((char_length(checkout_url) <= 2048) AND (checkout_url ~ '^(https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/|/[^/\\])[!-~]*$'::text)))
 );
 
-ALTER TABLE ONLY finance.credit_note_lines FORCE ROW LEVEL SECURITY;
+ALTER TABLE ONLY finance.checkout_sessions FORCE ROW LEVEL SECURITY;
 
-ALTER TABLE finance.credit_note_lines OWNER TO app_migrator;
-
---
--- Name: TABLE credit_note_lines; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON TABLE finance.credit_note_lines IS 'Credit note lines: the net amount credited on one invoice line.';
+ALTER TABLE finance.checkout_sessions OWNER TO app_migrator;
 
 --
--- Name: COLUMN credit_note_lines.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: TABLE checkout_sessions; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.credit_note_lines.tenant_id IS 'class=internal';
+COMMENT ON TABLE finance.checkout_sessions IS 'Hosted checkout sessions for issued invoices: amount and award text the payer confirmed; creating -> open -> completed, expired or failed (CMS-FIN-02).';
 
 --
--- Name: COLUMN credit_note_lines.credit_note_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN checkout_sessions.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.credit_note_lines.credit_note_id IS 'class=internal';
+COMMENT ON COLUMN finance.checkout_sessions.tenant_id IS 'class=internal';
 
 --
--- Name: COLUMN credit_note_lines.invoice_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN checkout_sessions.id; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.credit_note_lines.invoice_id IS 'class=internal';
+COMMENT ON COLUMN finance.checkout_sessions.id IS 'class=internal';
 
 --
--- Name: COLUMN credit_note_lines.line_no; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN checkout_sessions.invoice_id; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.credit_note_lines.line_no IS 'class=internal';
+COMMENT ON COLUMN finance.checkout_sessions.invoice_id IS 'class=internal';
 
 --
--- Name: COLUMN credit_note_lines.invoice_line_no; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN checkout_sessions.payer_person_id; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.credit_note_lines.invoice_line_no IS 'class=internal';
+COMMENT ON COLUMN finance.checkout_sessions.payer_person_id IS 'class=confidential';
 
 --
--- Name: COLUMN credit_note_lines.amount_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN checkout_sessions.provider_account_id; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.credit_note_lines.amount_minor IS 'class=confidential';
+COMMENT ON COLUMN finance.checkout_sessions.provider_account_id IS 'class=internal';
+
+--
+-- Name: COLUMN checkout_sessions.amount_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.checkout_sessions.amount_minor IS 'class=confidential';
+
+--
+-- Name: COLUMN checkout_sessions.currency; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.checkout_sessions.currency IS 'class=internal';
+
+--
+-- Name: COLUMN checkout_sessions.disclosure_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.checkout_sessions.disclosure_id IS 'class=internal';
+
+--
+-- Name: COLUMN checkout_sessions.status; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.checkout_sessions.status IS 'class=internal';
+
+--
+-- Name: COLUMN checkout_sessions.provider_session_ref; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.checkout_sessions.provider_session_ref IS 'class=internal';
+
+--
+-- Name: COLUMN checkout_sessions.checkout_url; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.checkout_sessions.checkout_url IS 'class=confidential';
+
+--
+-- Name: COLUMN checkout_sessions.expires_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.checkout_sessions.expires_at IS 'class=internal';
+
+--
+-- Name: COLUMN checkout_sessions.created_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.checkout_sessions.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN checkout_sessions.closed_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.checkout_sessions.closed_at IS 'class=internal';
+
+--
+-- Name: COLUMN checkout_sessions.updated_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.checkout_sessions.updated_at IS 'class=internal';
 
 --
 -- Name: fee_items; Type: TABLE; Schema: finance; Owner: app_migrator
@@ -19150,6 +21004,363 @@ COMMENT ON COLUMN finance.journal_entries.posted_by_type IS 'class=internal';
 --
 
 COMMENT ON COLUMN finance.journal_entries.posted_by IS 'class=internal';
+
+--
+-- Name: payments; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.payments (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    provider_account_id uuid NOT NULL,
+    provider_event_row_id uuid NOT NULL,
+    checkout_session_id uuid,
+    provider_payment_ref text NOT NULL,
+    payer_person_id uuid NOT NULL,
+    amount_minor bigint NOT NULL,
+    currency text NOT NULL,
+    status text NOT NULL,
+    receipt_number text,
+    captured_at timestamp with time zone NOT NULL,
+    payment_date date NOT NULL,
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
+    succeeded_at timestamp with time zone,
+    journal_entry_id uuid,
+    CONSTRAINT payments_amount_range CHECK (((amount_minor > 0) AND (amount_minor < '1000000000000000'::bigint))),
+    CONSTRAINT payments_captured_range CHECK (((captured_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (captured_at < '2200-01-01 00:00:00+00'::timestamp with time zone))),
+    CONSTRAINT payments_currency_format CHECK ((currency ~ '^[A-Z]{3}$'::text)),
+    CONSTRAINT payments_date_range CHECK (((payment_date >= '2000-01-01'::date) AND (payment_date < '2200-01-01'::date))),
+    CONSTRAINT payments_receipt_format CHECK ((receipt_number ~ '^RCT-[0-9]{4}-[0-9]{6,12}$'::text)),
+    CONSTRAINT payments_ref_format CHECK ((provider_payment_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'::text)),
+    CONSTRAINT payments_status_known CHECK ((status = ANY (ARRAY['pending'::text, 'succeeded'::text, 'failed'::text]))),
+    CONSTRAINT payments_succeeded_fields CHECK ((((status = 'succeeded'::text) = (journal_entry_id IS NOT NULL)) AND ((status = 'succeeded'::text) = (succeeded_at IS NOT NULL)) AND ((status = 'succeeded'::text) = (receipt_number IS NOT NULL))))
+);
+
+ALTER TABLE ONLY finance.payments FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.payments OWNER TO app_migrator;
+
+--
+-- Name: TABLE payments; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.payments IS 'Money received through a provider; a succeeded payment is posted in the same transaction (03 §2.11, FINF-04).';
+
+--
+-- Name: COLUMN payments.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN payments.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.id IS 'class=internal';
+
+--
+-- Name: COLUMN payments.provider_account_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.provider_account_id IS 'class=internal';
+
+--
+-- Name: COLUMN payments.provider_event_row_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.provider_event_row_id IS 'class=internal';
+
+--
+-- Name: COLUMN payments.checkout_session_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.checkout_session_id IS 'class=internal';
+
+--
+-- Name: COLUMN payments.provider_payment_ref; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.provider_payment_ref IS 'class=internal';
+
+--
+-- Name: COLUMN payments.payer_person_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.payer_person_id IS 'class=confidential';
+
+--
+-- Name: COLUMN payments.amount_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.amount_minor IS 'class=confidential';
+
+--
+-- Name: COLUMN payments.currency; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.currency IS 'class=internal';
+
+--
+-- Name: COLUMN payments.status; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.status IS 'class=internal';
+
+--
+-- Name: COLUMN payments.receipt_number; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.receipt_number IS 'class=internal';
+
+--
+-- Name: COLUMN payments.captured_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.captured_at IS 'class=internal';
+
+--
+-- Name: COLUMN payments.payment_date; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.payment_date IS 'class=internal';
+
+--
+-- Name: COLUMN payments.received_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.received_at IS 'class=internal';
+
+--
+-- Name: COLUMN payments.succeeded_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.succeeded_at IS 'class=internal';
+
+--
+-- Name: COLUMN payments.journal_entry_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.journal_entry_id IS 'class=internal';
+
+--
+-- Name: provider_account_keys; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.provider_account_keys (
+    provider text NOT NULL,
+    account_ref text NOT NULL,
+    tenant_id uuid NOT NULL,
+    provider_account_id uuid NOT NULL
+);
+
+ALTER TABLE finance.provider_account_keys OWNER TO app_migrator;
+
+--
+-- Name: TABLE provider_account_keys; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.provider_account_keys IS 'Global registry: one (provider, account reference) names one book''s account (02 D6); fn_finance_webhooks only.';
+
+--
+-- Name: COLUMN provider_account_keys.provider; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_account_keys.provider IS 'class=internal';
+
+--
+-- Name: COLUMN provider_account_keys.account_ref; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_account_keys.account_ref IS 'class=internal';
+
+--
+-- Name: COLUMN provider_account_keys.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_account_keys.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN provider_account_keys.provider_account_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_account_keys.provider_account_id IS 'class=internal';
+
+--
+-- Name: provider_accounts; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.provider_accounts (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    provider text NOT NULL,
+    account_ref text NOT NULL,
+    currency text NOT NULL,
+    time_zone text NOT NULL,
+    status text DEFAULT 'active'::text NOT NULL,
+    config_secret_ref text NOT NULL,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT provider_accounts_currency_format CHECK ((currency ~ '^[A-Z]{3}$'::text)),
+    CONSTRAINT provider_accounts_provider_format CHECK ((provider ~ '^[a-z][a-z0-9-]{1,31}$'::text)),
+    CONSTRAINT provider_accounts_ref_format CHECK ((account_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'::text)),
+    CONSTRAINT provider_accounts_secret_ref_format CHECK ((config_secret_ref ~ '^[a-z0-9][a-z0-9/_.-]{0,254}$'::text)),
+    CONSTRAINT provider_accounts_status_known CHECK ((status = ANY (ARRAY['active'::text, 'disabled'::text]))),
+    CONSTRAINT provider_accounts_zone_format CHECK ((time_zone ~ '^[A-Za-z][A-Za-z0-9_+/-]{0,63}$'::text))
+);
+
+ALTER TABLE ONLY finance.provider_accounts FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.provider_accounts OWNER TO app_migrator;
+
+--
+-- Name: TABLE provider_accounts; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.provider_accounts IS 'A book''s payment provider accounts (FMS-07): provider, account reference, currency, zone and the secret''s name, never the secret.';
+
+--
+-- Name: COLUMN provider_accounts.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_accounts.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN provider_accounts.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_accounts.id IS 'class=internal';
+
+--
+-- Name: COLUMN provider_accounts.provider; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_accounts.provider IS 'class=internal';
+
+--
+-- Name: COLUMN provider_accounts.account_ref; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_accounts.account_ref IS 'class=internal';
+
+--
+-- Name: COLUMN provider_accounts.currency; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_accounts.currency IS 'class=internal';
+
+--
+-- Name: COLUMN provider_accounts.time_zone; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_accounts.time_zone IS 'class=internal';
+
+--
+-- Name: COLUMN provider_accounts.status; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_accounts.status IS 'class=internal';
+
+--
+-- Name: COLUMN provider_accounts.config_secret_ref; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_accounts.config_secret_ref IS 'class=internal';
+
+--
+-- Name: COLUMN provider_accounts.created_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_accounts.created_by IS 'class=internal';
+
+--
+-- Name: COLUMN provider_accounts.created_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_accounts.created_at IS 'class=internal';
+
+--
+-- Name: provider_events; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.provider_events (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    provider_account_id uuid NOT NULL,
+    provider_event_id text NOT NULL,
+    event_type text NOT NULL,
+    payload_sha256 bytea NOT NULL,
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
+    processed_at timestamp with time zone DEFAULT now() NOT NULL,
+    result text NOT NULL,
+    CONSTRAINT provider_events_event_id_format CHECK ((provider_event_id ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'::text)),
+    CONSTRAINT provider_events_result_known CHECK ((result = ANY (ARRAY['posted'::text, 'session_closed'::text, 'ignored'::text, 'unmatched'::text, 'duplicate_payment'::text, 'currency_mismatch'::text]))),
+    CONSTRAINT provider_events_sha_length CHECK ((octet_length(payload_sha256) = 32)),
+    CONSTRAINT provider_events_type_format CHECK ((event_type ~ '^[a-z][a-z0-9_.]{0,63}$'::text))
+);
+
+ALTER TABLE ONLY finance.provider_events FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.provider_events OWNER TO app_migrator;
+
+--
+-- Name: TABLE provider_events; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.provider_events IS 'One row per verified provider webhook event; unverified requests are never stored (02 D6, FINF-04).';
+
+--
+-- Name: COLUMN provider_events.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_events.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN provider_events.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_events.id IS 'class=internal';
+
+--
+-- Name: COLUMN provider_events.provider_account_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_events.provider_account_id IS 'class=internal';
+
+--
+-- Name: COLUMN provider_events.provider_event_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_events.provider_event_id IS 'class=internal';
+
+--
+-- Name: COLUMN provider_events.event_type; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_events.event_type IS 'class=internal';
+
+--
+-- Name: COLUMN provider_events.payload_sha256; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_events.payload_sha256 IS 'class=internal';
+
+--
+-- Name: COLUMN provider_events.received_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_events.received_at IS 'class=internal';
+
+--
+-- Name: COLUMN provider_events.processed_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_events.processed_at IS 'class=internal';
+
+--
+-- Name: COLUMN provider_events.result; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_events.result IS 'class=internal';
 
 --
 -- Name: status_history; Type: TABLE; Schema: finance; Owner: app_migrator
@@ -20629,6 +22840,187 @@ COMMENT ON COLUMN franchise.idempotency_keys.created_at IS 'class=internal';
 COMMENT ON COLUMN franchise.idempotency_keys.expires_at IS 'class=internal';
 
 --
+-- Name: onboarding_tasks; Type: TABLE; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TABLE franchise.onboarding_tasks (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    code text NOT NULL,
+    status text NOT NULL,
+    evidence_file_id uuid,
+    reason_code text,
+    recorded_by uuid NOT NULL,
+    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT onboarding_tasks_code_known CHECK ((code = ANY (ARRAY['authorized_domains'::text, 'staff_identities'::text, 'staff_training'::text, 'payment_configuration'::text, 'compliance_checklist'::text, 'refund_rules'::text, 'complaints_appeals'::text, 'hef_01_degree_authority'::text, 'hef_02_academic_credits'::text, 'hef_03_transnational_publication'::text, 'hef_04_academic_governance'::text, 'hef_15_regulatory_reporting'::text]))),
+    CONSTRAINT onboarding_tasks_evidence_needed CHECK (((status = 'reopened'::text) OR (code <> ALL (ARRAY['compliance_checklist'::text, 'refund_rules'::text, 'complaints_appeals'::text, 'hef_01_degree_authority'::text, 'hef_02_academic_credits'::text, 'hef_03_transnational_publication'::text, 'hef_04_academic_governance'::text, 'hef_15_regulatory_reporting'::text])) OR (evidence_file_id IS NOT NULL))),
+    CONSTRAINT onboarding_tasks_not_applicable CHECK (((status <> 'not_applicable'::text) OR (code = ANY (ARRAY['payment_configuration'::text, 'hef_15_regulatory_reporting'::text])))),
+    CONSTRAINT onboarding_tasks_reason_format CHECK ((reason_code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT onboarding_tasks_reason_needed CHECK (((status = 'done'::text) OR (reason_code IS NOT NULL))),
+    CONSTRAINT onboarding_tasks_status_known CHECK ((status = ANY (ARRAY['done'::text, 'not_applicable'::text, 'reopened'::text])))
+);
+
+ALTER TABLE ONLY franchise.onboarding_tasks FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE franchise.onboarding_tasks OWNER TO app_migrator;
+
+--
+-- Name: TABLE onboarding_tasks; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON TABLE franchise.onboarding_tasks IS 'FMS-07 checklist entries of a franchise: append-only; the latest entry of a code is its state.';
+
+--
+-- Name: COLUMN onboarding_tasks.tenant_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.onboarding_tasks.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN onboarding_tasks.id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.onboarding_tasks.id IS 'class=internal';
+
+--
+-- Name: COLUMN onboarding_tasks.code; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.onboarding_tasks.code IS 'class=internal';
+
+--
+-- Name: COLUMN onboarding_tasks.status; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.onboarding_tasks.status IS 'class=internal';
+
+--
+-- Name: COLUMN onboarding_tasks.evidence_file_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.onboarding_tasks.evidence_file_id IS 'class=internal';
+
+--
+-- Name: COLUMN onboarding_tasks.reason_code; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.onboarding_tasks.reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN onboarding_tasks.recorded_by; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.onboarding_tasks.recorded_by IS 'class=internal';
+
+--
+-- Name: COLUMN onboarding_tasks.recorded_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.onboarding_tasks.recorded_at IS 'class=internal';
+
+--
+-- Name: staff_checks; Type: TABLE; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TABLE franchise.staff_checks (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    membership_id uuid NOT NULL,
+    kind text NOT NULL,
+    outcome text NOT NULL,
+    checked_on date NOT NULL,
+    expires_on date,
+    evidence_file_id uuid,
+    reason_code text,
+    recorded_by uuid NOT NULL,
+    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT staff_checks_checked_range CHECK (((checked_on >= '2000-01-01'::date) AND (checked_on < '2200-01-01'::date))),
+    CONSTRAINT staff_checks_evidence_needed CHECK (((kind = 'background_check'::text) OR (outcome <> 'passed'::text) OR (evidence_file_id IS NOT NULL))),
+    CONSTRAINT staff_checks_expiry CHECK (((expires_on IS NULL) OR (expires_on > checked_on))),
+    CONSTRAINT staff_checks_kind_known CHECK ((kind = ANY (ARRAY['training'::text, 'background_check'::text, 'certification'::text]))),
+    CONSTRAINT staff_checks_no_background_file CHECK (((kind <> 'background_check'::text) OR (evidence_file_id IS NULL))),
+    CONSTRAINT staff_checks_not_applicable CHECK (((outcome <> 'not_applicable'::text) OR ((kind = 'background_check'::text) AND (reason_code IS NOT NULL)))),
+    CONSTRAINT staff_checks_outcome_known CHECK ((outcome = ANY (ARRAY['passed'::text, 'failed'::text, 'not_applicable'::text]))),
+    CONSTRAINT staff_checks_reason_format CHECK ((reason_code ~ '^[a-z][a-z0-9_]{0,63}$'::text))
+);
+
+ALTER TABLE ONLY franchise.staff_checks FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE franchise.staff_checks OWNER TO app_migrator;
+
+--
+-- Name: TABLE staff_checks; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON TABLE franchise.staff_checks IS 'Staff training, background checks and certifications with expiry (OPS-05): append-only.';
+
+--
+-- Name: COLUMN staff_checks.tenant_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.staff_checks.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN staff_checks.id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.staff_checks.id IS 'class=internal';
+
+--
+-- Name: COLUMN staff_checks.membership_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.staff_checks.membership_id IS 'class=internal';
+
+--
+-- Name: COLUMN staff_checks.kind; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.staff_checks.kind IS 'class=internal';
+
+--
+-- Name: COLUMN staff_checks.outcome; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.staff_checks.outcome IS 'class=confidential; a staff member''s check result';
+
+--
+-- Name: COLUMN staff_checks.checked_on; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.staff_checks.checked_on IS 'class=internal';
+
+--
+-- Name: COLUMN staff_checks.expires_on; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.staff_checks.expires_on IS 'class=internal';
+
+--
+-- Name: COLUMN staff_checks.evidence_file_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.staff_checks.evidence_file_id IS 'class=internal';
+
+--
+-- Name: COLUMN staff_checks.reason_code; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.staff_checks.reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN staff_checks.recorded_by; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.staff_checks.recorded_by IS 'class=internal';
+
+--
+-- Name: COLUMN staff_checks.recorded_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.staff_checks.recorded_at IS 'class=internal';
+
+--
 -- Name: status_history; Type: TABLE; Schema: franchise; Owner: app_migrator
 --
 
@@ -20736,6 +23128,471 @@ COMMENT ON COLUMN franchise.status_history.correlation_id IS 'class=internal';
 --
 
 COMMENT ON COLUMN franchise.status_history.created_at IS 'class=internal';
+
+--
+-- Name: teach_out_funding_checks; Type: TABLE; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TABLE franchise.teach_out_funding_checks (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    plan_id uuid NOT NULL,
+    reason text NOT NULL,
+    recheck_id uuid,
+    instrument text NOT NULL,
+    currency text NOT NULL,
+    amount_minor bigint NOT NULL,
+    term_cost_minor bigint NOT NULL,
+    delivery_cost_6m_minor bigint NOT NULL,
+    required_minor bigint GENERATED ALWAYS AS (GREATEST(term_cost_minor, delivery_cost_6m_minor)) STORED,
+    evidence_file_id uuid NOT NULL,
+    enrolled_count integer NOT NULL,
+    submitted_by uuid NOT NULL,
+    submitted_at timestamp with time zone DEFAULT now() NOT NULL,
+    status text DEFAULT 'submitted'::text NOT NULL,
+    checked_by uuid,
+    checked_at timestamp with time zone,
+    checked_on date GENERATED ALWAYS AS (((checked_at AT TIME ZONE 'UTC'::text))::date) STORED,
+    check_reason_code text,
+    row_version integer DEFAULT 1 NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT teach_out_funding_checks_amount_positive CHECK ((amount_minor > 0)),
+    CONSTRAINT teach_out_funding_checks_check_reason_format CHECK ((check_reason_code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT teach_out_funding_checks_count_range CHECK ((enrolled_count >= 0)),
+    CONSTRAINT teach_out_funding_checks_currency_format CHECK ((currency ~ '^[A-Z]{3}$'::text)),
+    CONSTRAINT teach_out_funding_checks_decided CHECK (((status = 'submitted'::text) = ((checked_by IS NULL) AND (checked_at IS NULL) AND (check_reason_code IS NULL)))),
+    CONSTRAINT teach_out_funding_checks_delivery_cost_range CHECK ((delivery_cost_6m_minor >= 0)),
+    CONSTRAINT teach_out_funding_checks_instrument_known CHECK ((instrument = ANY (ARRAY['deposit'::text, 'bank_guarantee'::text]))),
+    CONSTRAINT teach_out_funding_checks_outcome CHECK (((status <> ALL (ARRAY['sufficient'::text, 'shortfall'::text])) OR ((status = 'sufficient'::text) = (amount_minor >= GREATEST(term_cost_minor, delivery_cost_6m_minor))))),
+    CONSTRAINT teach_out_funding_checks_reason_known CHECK ((reason = ANY (ARRAY['activation'::text, 'term_start'::text, 'enrolment_rise'::text, 'renewal'::text, 'top_up'::text]))),
+    CONSTRAINT teach_out_funding_checks_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT teach_out_funding_checks_status_known CHECK ((status = ANY (ARRAY['submitted'::text, 'sufficient'::text, 'shortfall'::text, 'evidence_rejected'::text]))),
+    CONSTRAINT teach_out_funding_checks_term_cost_range CHECK ((term_cost_minor >= 0)),
+    CONSTRAINT teach_out_funding_checks_two_people CHECK (((checked_by IS NULL) OR (checked_by <> submitted_by)))
+);
+
+ALTER TABLE ONLY franchise.teach_out_funding_checks FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE franchise.teach_out_funding_checks OWNER TO app_migrator;
+
+--
+-- Name: TABLE teach_out_funding_checks; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON TABLE franchise.teach_out_funding_checks IS 'The teach-out funding HQ holds and its check (HEF-12, Decisions 37, 44): funded only after a sufficient check.';
+
+--
+-- Name: COLUMN teach_out_funding_checks.tenant_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_funding_checks.id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.id IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_funding_checks.plan_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.plan_id IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_funding_checks.reason; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.reason IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_funding_checks.recheck_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.recheck_id IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_funding_checks.instrument; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.instrument IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_funding_checks.currency; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.currency IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_funding_checks.amount_minor; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.amount_minor IS 'class=confidential; commercial terms';
+
+--
+-- Name: COLUMN teach_out_funding_checks.term_cost_minor; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.term_cost_minor IS 'class=confidential; commercial terms';
+
+--
+-- Name: COLUMN teach_out_funding_checks.delivery_cost_6m_minor; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.delivery_cost_6m_minor IS 'class=confidential; commercial terms';
+
+--
+-- Name: COLUMN teach_out_funding_checks.required_minor; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.required_minor IS 'class=confidential; commercial terms';
+
+--
+-- Name: COLUMN teach_out_funding_checks.evidence_file_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.evidence_file_id IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_funding_checks.enrolled_count; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.enrolled_count IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_funding_checks.submitted_by; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.submitted_by IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_funding_checks.submitted_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.submitted_at IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_funding_checks.status; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.status IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_funding_checks.checked_by; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.checked_by IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_funding_checks.checked_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.checked_at IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_funding_checks.checked_on; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.checked_on IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_funding_checks.check_reason_code; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.check_reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_funding_checks.row_version; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_funding_checks.updated_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_funding_checks.updated_at IS 'class=internal';
+
+--
+-- Name: teach_out_plans; Type: TABLE; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TABLE franchise.teach_out_plans (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    version_no integer NOT NULL,
+    successor_tenant_id uuid NOT NULL,
+    plan_file_id uuid NOT NULL,
+    status text DEFAULT 'draft'::text NOT NULL,
+    prepared_by uuid NOT NULL,
+    approved_by uuid,
+    approved_at timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT teach_out_plans_approved CHECK ((((status = 'draft'::text) AND (approved_by IS NULL) AND (approved_at IS NULL)) OR ((status = ANY (ARRAY['approved'::text, 'active'::text])) AND (approved_by IS NOT NULL) AND (approved_at IS NOT NULL)) OR (status = 'closed'::text))),
+    CONSTRAINT teach_out_plans_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT teach_out_plans_status_known CHECK ((status = ANY (ARRAY['draft'::text, 'approved'::text, 'active'::text, 'closed'::text]))),
+    CONSTRAINT teach_out_plans_two_people CHECK (((approved_by IS NULL) OR (approved_by <> prepared_by))),
+    CONSTRAINT teach_out_plans_version_no_range CHECK (((version_no >= 1) AND (version_no <= 1000)))
+);
+
+ALTER TABLE ONLY franchise.teach_out_plans FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE franchise.teach_out_plans OWNER TO app_migrator;
+
+--
+-- Name: TABLE teach_out_plans; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON TABLE franchise.teach_out_plans IS 'Funded continuity plans of a franchise (REG-06, HEF-12): versioned; approved by a second person.';
+
+--
+-- Name: COLUMN teach_out_plans.tenant_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_plans.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_plans.id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_plans.id IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_plans.version_no; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_plans.version_no IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_plans.successor_tenant_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_plans.successor_tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_plans.plan_file_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_plans.plan_file_id IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_plans.status; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_plans.status IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_plans.prepared_by; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_plans.prepared_by IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_plans.approved_by; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_plans.approved_by IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_plans.approved_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_plans.approved_at IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_plans.row_version; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_plans.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_plans.created_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_plans.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_plans.updated_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_plans.updated_at IS 'class=internal';
+
+--
+-- Name: teach_out_rechecks; Type: TABLE; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TABLE franchise.teach_out_rechecks (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    trigger text NOT NULL,
+    trigger_ref uuid NOT NULL,
+    enrolled_count integer,
+    opened_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT teach_out_rechecks_count_range CHECK ((enrolled_count >= 0)),
+    CONSTRAINT teach_out_rechecks_trigger_known CHECK ((trigger = ANY (ARRAY['term_start'::text, 'enrolment_rise'::text])))
+);
+
+ALTER TABLE ONLY franchise.teach_out_rechecks FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE franchise.teach_out_rechecks OWNER TO app_migrator;
+
+--
+-- Name: TABLE teach_out_rechecks; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON TABLE franchise.teach_out_rechecks IS 'Funding re-checks opened at a term start or an enrolment rise above 20% (Decisions 44): written only by the job''s definer.';
+
+--
+-- Name: COLUMN teach_out_rechecks.tenant_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_rechecks.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_rechecks.id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_rechecks.id IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_rechecks.trigger; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_rechecks.trigger IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_rechecks.trigger_ref; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_rechecks.trigger_ref IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_rechecks.enrolled_count; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_rechecks.enrolled_count IS 'class=internal';
+
+--
+-- Name: COLUMN teach_out_rechecks.opened_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.teach_out_rechecks.opened_at IS 'class=internal';
+
+--
+-- Name: tenant_domains; Type: TABLE; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TABLE franchise.tenant_domains (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    domain text NOT NULL,
+    verification_token text NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    added_by uuid NOT NULL,
+    verified_by uuid,
+    verified_at timestamp with time zone,
+    revoked_by uuid,
+    revoked_at timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT tenant_domains_domain_format CHECK (((char_length(domain) <= 253) AND (domain ~ '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$'::text))),
+    CONSTRAINT tenant_domains_revoked CHECK (((status = 'revoked'::text) = ((revoked_by IS NOT NULL) AND (revoked_at IS NOT NULL)))),
+    CONSTRAINT tenant_domains_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT tenant_domains_status_known CHECK ((status = ANY (ARRAY['pending'::text, 'verified'::text, 'revoked'::text]))),
+    CONSTRAINT tenant_domains_token_format CHECK ((verification_token ~ '^[A-Za-z0-9_-]{43}$'::text)),
+    CONSTRAINT tenant_domains_verified CHECK ((((verified_by IS NULL) = (verified_at IS NULL)) AND ((status <> 'verified'::text) OR (verified_by IS NOT NULL))))
+);
+
+ALTER TABLE ONLY franchise.tenant_domains FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE franchise.tenant_domains OWNER TO app_migrator;
+
+--
+-- Name: TABLE tenant_domains; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON TABLE franchise.tenant_domains IS 'Authorized domains of a franchise (FMS-07), verified by a DNS TXT record; data model 2.2 tenant_domains, kept with onboarding.';
+
+--
+-- Name: COLUMN tenant_domains.tenant_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.tenant_domains.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_domains.id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.tenant_domains.id IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_domains.domain; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.tenant_domains.domain IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_domains.verification_token; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.tenant_domains.verification_token IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_domains.status; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.tenant_domains.status IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_domains.added_by; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.tenant_domains.added_by IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_domains.verified_by; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.tenant_domains.verified_by IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_domains.verified_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.tenant_domains.verified_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_domains.revoked_by; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.tenant_domains.revoked_by IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_domains.revoked_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.tenant_domains.revoked_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_domains.row_version; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.tenant_domains.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_domains.created_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.tenant_domains.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_domains.updated_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.tenant_domains.updated_at IS 'class=internal';
 
 --
 -- Name: territories; Type: TABLE; Schema: franchise; Owner: app_migrator
@@ -24427,6 +27284,13 @@ ALTER TABLE ONLY curriculum.requirement_courses
     ADD CONSTRAINT requirement_courses_pkey PRIMARY KEY (requirement_id, course_id);
 
 --
+-- Name: subjects subjects_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.subjects
+    ADD CONSTRAINT subjects_pkey PRIMARY KEY (code);
+
+--
 -- Name: account_balance_snapshots account_balance_snapshots_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
 --
 
@@ -24467,6 +27331,27 @@ ALTER TABLE ONLY finance.book_keys
 
 ALTER TABLE ONLY finance.book_keys
     ADD CONSTRAINT book_keys_pkey PRIMARY KEY (tenant_id);
+
+--
+-- Name: checkout_sessions checkout_sessions_account_key; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.checkout_sessions
+    ADD CONSTRAINT checkout_sessions_account_key UNIQUE (tenant_id, id, provider_account_id);
+
+--
+-- Name: checkout_sessions checkout_sessions_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.checkout_sessions
+    ADD CONSTRAINT checkout_sessions_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: checkout_sessions checkout_sessions_ref_unique; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.checkout_sessions
+    ADD CONSTRAINT checkout_sessions_ref_unique UNIQUE (tenant_id, provider_account_id, provider_session_ref);
 
 --
 -- Name: credit_note_line_taxes credit_note_line_taxes_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
@@ -24721,6 +27606,104 @@ ALTER TABLE ONLY finance.ledger_accounts
     ADD CONSTRAINT ledger_accounts_pkey PRIMARY KEY (tenant_id, id);
 
 --
+-- Name: payment_allocations payment_allocations_one_entry; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.payment_allocations
+    ADD CONSTRAINT payment_allocations_one_entry UNIQUE (tenant_id, journal_entry_id);
+
+--
+-- Name: payment_allocations payment_allocations_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.payment_allocations
+    ADD CONSTRAINT payment_allocations_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: payment_allocations payment_allocations_reversal_once; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.payment_allocations
+    ADD CONSTRAINT payment_allocations_reversal_once UNIQUE (tenant_id, reverses_allocation_id);
+
+--
+-- Name: payments payments_currency_key; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.payments
+    ADD CONSTRAINT payments_currency_key UNIQUE (tenant_id, id, currency);
+
+--
+-- Name: payments payments_one_entry; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.payments
+    ADD CONSTRAINT payments_one_entry UNIQUE (tenant_id, journal_entry_id);
+
+--
+-- Name: payments payments_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.payments
+    ADD CONSTRAINT payments_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: payments payments_receipt_unique; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.payments
+    ADD CONSTRAINT payments_receipt_unique UNIQUE (tenant_id, receipt_number);
+
+--
+-- Name: payments payments_ref_unique; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.payments
+    ADD CONSTRAINT payments_ref_unique UNIQUE (tenant_id, provider_account_id, provider_payment_ref);
+
+--
+-- Name: provider_account_keys provider_account_keys_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.provider_account_keys
+    ADD CONSTRAINT provider_account_keys_pkey PRIMARY KEY (provider, account_ref);
+
+--
+-- Name: provider_accounts provider_accounts_currency_key; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.provider_accounts
+    ADD CONSTRAINT provider_accounts_currency_key UNIQUE (tenant_id, id, currency);
+
+--
+-- Name: provider_accounts provider_accounts_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.provider_accounts
+    ADD CONSTRAINT provider_accounts_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: provider_accounts provider_accounts_ref_unique; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.provider_accounts
+    ADD CONSTRAINT provider_accounts_ref_unique UNIQUE (tenant_id, provider, account_ref);
+
+--
+-- Name: provider_events provider_events_once; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.provider_events
+    ADD CONSTRAINT provider_events_once UNIQUE (tenant_id, provider_account_id, provider_event_id);
+
+--
+-- Name: provider_events provider_events_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.provider_events
+    ADD CONSTRAINT provider_events_pkey PRIMARY KEY (tenant_id, id);
+
+--
 -- Name: status_history status_history_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
 --
 
@@ -24882,6 +27865,13 @@ ALTER TABLE ONLY franchise.idempotency_keys
     ADD CONSTRAINT idempotency_keys_pkey PRIMARY KEY (tenant_id, principal_id, key);
 
 --
+-- Name: onboarding_tasks onboarding_tasks_pkey; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.onboarding_tasks
+    ADD CONSTRAINT onboarding_tasks_pkey PRIMARY KEY (tenant_id, id);
+
+--
 -- Name: refdata_new_parents refdata_new_parents_pkey; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
 --
 
@@ -24889,11 +27879,60 @@ ALTER TABLE ONLY franchise.refdata_new_parents
     ADD CONSTRAINT refdata_new_parents_pkey PRIMARY KEY (txid, parent_table, parent_id);
 
 --
+-- Name: staff_checks staff_checks_pkey; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.staff_checks
+    ADD CONSTRAINT staff_checks_pkey PRIMARY KEY (tenant_id, id);
+
+--
 -- Name: status_history status_history_pkey; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
 --
 
 ALTER TABLE ONLY franchise.status_history
     ADD CONSTRAINT status_history_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: teach_out_funding_checks teach_out_funding_checks_pkey; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.teach_out_funding_checks
+    ADD CONSTRAINT teach_out_funding_checks_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: teach_out_plans teach_out_plans_number_once; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.teach_out_plans
+    ADD CONSTRAINT teach_out_plans_number_once UNIQUE (tenant_id, version_no);
+
+--
+-- Name: teach_out_plans teach_out_plans_pkey; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.teach_out_plans
+    ADD CONSTRAINT teach_out_plans_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: teach_out_rechecks teach_out_rechecks_once; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.teach_out_rechecks
+    ADD CONSTRAINT teach_out_rechecks_once UNIQUE (tenant_id, trigger, trigger_ref);
+
+--
+-- Name: teach_out_rechecks teach_out_rechecks_pkey; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.teach_out_rechecks
+    ADD CONSTRAINT teach_out_rechecks_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: tenant_domains tenant_domains_pkey; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.tenant_domains
+    ADD CONSTRAINT tenant_domains_pkey PRIMARY KEY (tenant_id, id);
 
 --
 -- Name: territories territories_area_unique; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
@@ -25584,6 +28623,24 @@ CREATE INDEX program_versions_grade_scheme_idx ON curriculum.program_versions US
 CREATE INDEX program_versions_rules_idx ON curriculum.program_versions USING btree (academic_rules_version_id);
 
 --
+-- Name: programs_level_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX programs_level_idx ON curriculum.programs USING btree (level);
+
+--
+-- Name: programs_name_search_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX programs_name_search_idx ON curriculum.programs USING gin (to_tsvector('simple'::regconfig, name));
+
+--
+-- Name: programs_subject_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX programs_subject_idx ON curriculum.programs USING btree (subject_code);
+
+--
 -- Name: requirement_courses_course_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
 --
 
@@ -25594,6 +28651,12 @@ CREATE INDEX requirement_courses_course_idx ON curriculum.requirement_courses US
 --
 
 CREATE INDEX account_balance_snapshots_period_idx ON finance.account_balance_snapshots USING btree (tenant_id, period_id);
+
+--
+-- Name: checkout_sessions_invoice_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX checkout_sessions_invoice_idx ON finance.checkout_sessions USING btree (tenant_id, invoice_id);
 
 --
 -- Name: credit_note_lines_invoice_line_idx; Type: INDEX; Schema: finance; Owner: app_migrator
@@ -25656,6 +28719,42 @@ CREATE INDEX journal_entries_period_idx ON finance.journal_entries USING btree (
 CREATE INDEX journal_lines_account_idx ON finance.journal_lines USING btree (tenant_id, account_id, entry_id);
 
 --
+-- Name: payment_allocations_invoice_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX payment_allocations_invoice_idx ON finance.payment_allocations USING btree (tenant_id, invoice_id);
+
+--
+-- Name: payment_allocations_payment_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX payment_allocations_payment_idx ON finance.payment_allocations USING btree (tenant_id, payment_id, currency);
+
+--
+-- Name: payments_event_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX payments_event_idx ON finance.payments USING btree (tenant_id, provider_event_row_id);
+
+--
+-- Name: payments_payer_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX payments_payer_idx ON finance.payments USING btree (tenant_id, payer_person_id);
+
+--
+-- Name: payments_session_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX payments_session_idx ON finance.payments USING btree (tenant_id, checkout_session_id, provider_account_id);
+
+--
+-- Name: provider_accounts_one_active; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX provider_accounts_one_active ON finance.provider_accounts USING btree (tenant_id, provider, currency) WHERE (status = 'active'::text);
+
+--
 -- Name: status_history_entity_idx; Type: INDEX; Schema: finance; Owner: app_migrator
 --
 
@@ -25710,10 +28809,64 @@ CREATE INDEX applications_queue_idx ON franchise.applications USING btree (tenan
 CREATE INDEX idempotency_keys_expiry_idx ON franchise.idempotency_keys USING btree (tenant_id, expires_at);
 
 --
+-- Name: onboarding_tasks_code_idx; Type: INDEX; Schema: franchise; Owner: app_migrator
+--
+
+CREATE INDEX onboarding_tasks_code_idx ON franchise.onboarding_tasks USING btree (tenant_id, code, recorded_at);
+
+--
+-- Name: staff_checks_membership_idx; Type: INDEX; Schema: franchise; Owner: app_migrator
+--
+
+CREATE INDEX staff_checks_membership_idx ON franchise.staff_checks USING btree (tenant_id, membership_id, kind, recorded_at);
+
+--
 -- Name: status_history_entity_idx; Type: INDEX; Schema: franchise; Owner: app_migrator
 --
 
 CREATE INDEX status_history_entity_idx ON franchise.status_history USING btree (tenant_id, entity_type, entity_id, effective_at);
+
+--
+-- Name: teach_out_funding_checks_decided_idx; Type: INDEX; Schema: franchise; Owner: app_migrator
+--
+
+CREATE INDEX teach_out_funding_checks_decided_idx ON franchise.teach_out_funding_checks USING btree (tenant_id, submitted_at);
+
+--
+-- Name: teach_out_funding_checks_one_submitted; Type: INDEX; Schema: franchise; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX teach_out_funding_checks_one_submitted ON franchise.teach_out_funding_checks USING btree (tenant_id, plan_id) WHERE (status = 'submitted'::text);
+
+--
+-- Name: teach_out_funding_checks_plan_idx; Type: INDEX; Schema: franchise; Owner: app_migrator
+--
+
+CREATE INDEX teach_out_funding_checks_plan_idx ON franchise.teach_out_funding_checks USING btree (tenant_id, plan_id);
+
+--
+-- Name: teach_out_funding_checks_recheck_idx; Type: INDEX; Schema: franchise; Owner: app_migrator
+--
+
+CREATE INDEX teach_out_funding_checks_recheck_idx ON franchise.teach_out_funding_checks USING btree (tenant_id, recheck_id);
+
+--
+-- Name: teach_out_plans_one_current; Type: INDEX; Schema: franchise; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX teach_out_plans_one_current ON franchise.teach_out_plans USING btree (tenant_id) WHERE (status = ANY (ARRAY['approved'::text, 'active'::text]));
+
+--
+-- Name: teach_out_plans_one_draft; Type: INDEX; Schema: franchise; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX teach_out_plans_one_draft ON franchise.teach_out_plans USING btree (tenant_id) WHERE (status = 'draft'::text);
+
+--
+-- Name: tenant_domains_domain_once; Type: INDEX; Schema: franchise; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX tenant_domains_domain_once ON franchise.tenant_domains USING btree (tenant_id, domain) WHERE (status <> 'revoked'::text);
 
 --
 -- Name: territories_parent_idx; Type: INDEX; Schema: franchise; Owner: app_migrator
@@ -26142,6 +29295,12 @@ CREATE TRIGGER audit_tree_change AFTER INSERT ON core.tenant_parents FOR EACH RO
 CREATE TRIGGER check_file_change BEFORE INSERT OR UPDATE ON core.files FOR EACH ROW EXECUTE FUNCTION core.check_file_change();
 
 --
+-- Name: tenant_status_changes check_lifecycle_preconditions; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER check_lifecycle_preconditions BEFORE INSERT OR UPDATE OF state ON core.tenant_status_changes FOR EACH ROW EXECUTE FUNCTION core.check_lifecycle_preconditions();
+
+--
 -- Name: accounts erased_account_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
 --
 
@@ -26445,13 +29604,19 @@ CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.program_v
 -- Name: programs refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
 --
 
-CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.programs FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('name');
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.programs FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('name', 'subject_code:once');
 
 --
 -- Name: requirement_courses refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
 --
 
 CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.requirement_courses FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: subjects refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.subjects FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('name');
 
 --
 -- Name: academic_rules_versions refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
@@ -26548,6 +29713,12 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.programs FOR EA
 --
 
 CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.requirement_courses FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: subjects refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.subjects FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
 
 --
 -- Name: course_versions refdata_register_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
@@ -26664,6 +29835,36 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.journal_entrie
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.journal_lines FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: payment_allocations append_only_row; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.payment_allocations FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: payments append_only_row; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.payments FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: provider_account_keys append_only_row; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.provider_account_keys FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: provider_accounts append_only_row; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.provider_accounts FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: provider_events append_only_row; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.provider_events FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: status_history append_only_row; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
@@ -26698,6 +29899,12 @@ CREATE TRIGGER guard_change BEFORE DELETE OR UPDATE ON finance.account_balances 
 --
 
 CREATE TRIGGER guard_change BEFORE DELETE OR UPDATE ON finance.accounting_periods FOR EACH ROW EXECUTE FUNCTION finance.guard_accounting_period_change();
+
+--
+-- Name: checkout_sessions guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON finance.checkout_sessions FOR EACH ROW EXECUTE FUNCTION finance.guard_checkout_session_change();
 
 --
 -- Name: credit_notes guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
@@ -26796,6 +30003,24 @@ CREATE TRIGGER guard_content BEFORE INSERT ON finance.invoice_lines FOR EACH ROW
 CREATE TRIGGER guard_insert BEFORE INSERT ON finance.fee_schedules FOR EACH ROW EXECUTE FUNCTION finance.guard_fee_schedule_insert();
 
 --
+-- Name: payment_allocations guard_insert; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_insert BEFORE INSERT ON finance.payment_allocations FOR EACH ROW EXECUTE FUNCTION finance.guard_payment_allocation_insert();
+
+--
+-- Name: payments guard_insert; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_insert BEFORE INSERT ON finance.payments FOR EACH ROW EXECUTE FUNCTION finance.guard_payment_insert();
+
+--
+-- Name: provider_events guard_insert; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_insert BEFORE INSERT ON finance.provider_events FOR EACH ROW EXECUTE FUNCTION finance.guard_provider_event_insert();
+
+--
 -- Name: journal_lines lines_same_tx; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
@@ -26824,6 +30049,12 @@ CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.accounting_periods FOR EAC
 --
 
 CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.book_keys FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: checkout_sessions no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.checkout_sessions FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
 -- Name: credit_note_line_taxes no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
@@ -26928,6 +30159,36 @@ CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.journal_lines FOR EACH STA
 CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.ledger_accounts FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: payment_allocations no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.payment_allocations FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: payments no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.payments FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: provider_account_keys no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.provider_account_keys FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: provider_accounts no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.provider_accounts FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: provider_events no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.provider_events FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: status_history no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
@@ -26988,6 +30249,12 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON finance.tax_codes FOR EACH
 CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON finance.tax_rate_versions FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
 
 --
+-- Name: checkout_sessions refuse_tenant_key_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON finance.checkout_sessions FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
 -- Name: agreement_approvals append_only_row; Type: TRIGGER; Schema: franchise; Owner: app_migrator
 --
 
@@ -27000,10 +30267,28 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON franchise.agreement_ap
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON franchise.agreement_contributors FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: onboarding_tasks append_only_row; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON franchise.onboarding_tasks FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: staff_checks append_only_row; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON franchise.staff_checks FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: status_history append_only_row; Type: TRIGGER; Schema: franchise; Owner: app_migrator
 --
 
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON franchise.status_history FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: teach_out_rechecks append_only_row; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON franchise.teach_out_rechecks FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
 -- Name: agreement_approvals append_only_truncate; Type: TRIGGER; Schema: franchise; Owner: app_migrator
@@ -27018,10 +30303,28 @@ CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON franchise.agreement_appro
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON franchise.agreement_contributors FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: onboarding_tasks append_only_truncate; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON franchise.onboarding_tasks FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: staff_checks append_only_truncate; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON franchise.staff_checks FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: status_history append_only_truncate; Type: TRIGGER; Schema: franchise; Owner: app_migrator
 --
 
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON franchise.status_history FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: teach_out_rechecks append_only_truncate; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON franchise.teach_out_rechecks FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
 -- Name: agreement_approvals check_agreement_approval; Type: TRIGGER; Schema: franchise; Owner: app_migrator
@@ -27084,10 +30387,46 @@ CREATE TRIGGER check_document_change BEFORE INSERT OR DELETE ON franchise.applic
 CREATE TRIGGER check_due_diligence_change BEFORE INSERT OR UPDATE ON franchise.due_diligence_checks FOR EACH ROW EXECUTE FUNCTION franchise.check_due_diligence_change();
 
 --
+-- Name: teach_out_funding_checks check_funding_check; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER check_funding_check BEFORE INSERT OR UPDATE ON franchise.teach_out_funding_checks FOR EACH ROW EXECUTE FUNCTION franchise.check_funding_check();
+
+--
+-- Name: onboarding_tasks check_onboarding_task; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER check_onboarding_task BEFORE INSERT ON franchise.onboarding_tasks FOR EACH ROW EXECUTE FUNCTION franchise.check_onboarding_task();
+
+--
 -- Name: application_owners check_owner_change; Type: TRIGGER; Schema: franchise; Owner: app_migrator
 --
 
 CREATE TRIGGER check_owner_change BEFORE INSERT OR DELETE ON franchise.application_owners FOR EACH ROW EXECUTE FUNCTION franchise.check_application_part_change();
+
+--
+-- Name: staff_checks check_staff_check; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER check_staff_check BEFORE INSERT ON franchise.staff_checks FOR EACH ROW EXECUTE FUNCTION franchise.check_staff_check();
+
+--
+-- Name: teach_out_plans check_teach_out_plan; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER check_teach_out_plan BEFORE INSERT OR UPDATE ON franchise.teach_out_plans FOR EACH ROW EXECUTE FUNCTION franchise.check_teach_out_plan();
+
+--
+-- Name: tenant_domains check_tenant_domain; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER check_tenant_domain BEFORE INSERT OR UPDATE ON franchise.tenant_domains FOR EACH ROW EXECUTE FUNCTION franchise.check_tenant_domain();
+
+--
+-- Name: tenant_domains check_tenant_domain_unique; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER check_tenant_domain_unique BEFORE INSERT OR UPDATE OF status ON franchise.tenant_domains FOR EACH ROW WHEN ((new.status <> 'revoked'::text)) EXECUTE FUNCTION franchise.check_domain_unique();
 
 --
 -- Name: territory_rights check_territory_overlap; Type: TRIGGER; Schema: franchise; Owner: app_migrator
@@ -27118,6 +30457,24 @@ CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON franchise.applications FOR EACH 
 --
 
 CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON franchise.due_diligence_checks FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: teach_out_funding_checks keep_tenant_key; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON franchise.teach_out_funding_checks FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: teach_out_plans keep_tenant_key; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON franchise.teach_out_plans FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: tenant_domains keep_tenant_key; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON franchise.tenant_domains FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
 
 --
 -- Name: agreements record_agreement_created; Type: TRIGGER; Schema: franchise; Owner: app_migrator
@@ -27166,6 +30523,42 @@ CREATE TRIGGER record_contributor AFTER INSERT OR UPDATE ON franchise.agreement_
 --
 
 CREATE TRIGGER record_contributor AFTER INSERT OR DELETE ON franchise.territory_rights FOR EACH ROW EXECUTE FUNCTION franchise.record_agreement_contributor();
+
+--
+-- Name: tenant_domains record_domain_created; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER record_domain_created AFTER INSERT ON franchise.tenant_domains FOR EACH ROW EXECUTE FUNCTION franchise.record_onboarding_status();
+
+--
+-- Name: tenant_domains record_domain_status; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER record_domain_status AFTER UPDATE OF status ON franchise.tenant_domains FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION franchise.record_onboarding_status();
+
+--
+-- Name: teach_out_funding_checks record_funding_created; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER record_funding_created AFTER INSERT ON franchise.teach_out_funding_checks FOR EACH ROW EXECUTE FUNCTION franchise.record_onboarding_status();
+
+--
+-- Name: teach_out_funding_checks record_funding_status; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER record_funding_status AFTER UPDATE OF status ON franchise.teach_out_funding_checks FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION franchise.record_onboarding_status();
+
+--
+-- Name: teach_out_plans record_plan_created; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER record_plan_created AFTER INSERT ON franchise.teach_out_plans FOR EACH ROW EXECUTE FUNCTION franchise.record_onboarding_status();
+
+--
+-- Name: teach_out_plans record_plan_status; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER record_plan_status AFTER UPDATE OF status ON franchise.teach_out_plans FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION franchise.record_onboarding_status();
 
 --
 -- Name: agreement_versions record_version_created; Type: TRIGGER; Schema: franchise; Owner: app_migrator
@@ -27969,6 +31362,13 @@ ALTER TABLE ONLY curriculum.program_versions
     ADD CONSTRAINT program_versions_program_id_fkey FOREIGN KEY (program_id) REFERENCES curriculum.programs(id);
 
 --
+-- Name: programs programs_subject_fk; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.programs
+    ADD CONSTRAINT programs_subject_fk FOREIGN KEY (subject_code) REFERENCES curriculum.subjects(code);
+
+--
 -- Name: requirement_courses requirement_courses_course_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
 --
 
@@ -28002,6 +31402,20 @@ ALTER TABLE ONLY finance.account_balance_snapshots
 
 ALTER TABLE ONLY finance.account_balances
     ADD CONSTRAINT account_balances_tenant_id_account_id_currency_fkey FOREIGN KEY (tenant_id, account_id, currency) REFERENCES finance.ledger_accounts(tenant_id, id, currency);
+
+--
+-- Name: checkout_sessions checkout_sessions_tenant_id_invoice_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.checkout_sessions
+    ADD CONSTRAINT checkout_sessions_tenant_id_invoice_id_fkey FOREIGN KEY (tenant_id, invoice_id) REFERENCES finance.invoices(tenant_id, id);
+
+--
+-- Name: checkout_sessions checkout_sessions_tenant_id_provider_account_id_currency_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.checkout_sessions
+    ADD CONSTRAINT checkout_sessions_tenant_id_provider_account_id_currency_fkey FOREIGN KEY (tenant_id, provider_account_id, currency) REFERENCES finance.provider_accounts(tenant_id, id, currency);
 
 --
 -- Name: credit_note_line_taxes credit_note_line_taxes_tax_rate_version_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
@@ -28193,6 +31607,76 @@ ALTER TABLE ONLY finance.journal_lines
     ADD CONSTRAINT journal_lines_tenant_id_entry_id_fkey FOREIGN KEY (tenant_id, entry_id) REFERENCES finance.journal_entries(tenant_id, id);
 
 --
+-- Name: payment_allocations payment_allocations_tenant_id_invoice_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.payment_allocations
+    ADD CONSTRAINT payment_allocations_tenant_id_invoice_id_fkey FOREIGN KEY (tenant_id, invoice_id) REFERENCES finance.invoices(tenant_id, id);
+
+--
+-- Name: payment_allocations payment_allocations_tenant_id_journal_entry_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.payment_allocations
+    ADD CONSTRAINT payment_allocations_tenant_id_journal_entry_id_fkey FOREIGN KEY (tenant_id, journal_entry_id) REFERENCES finance.journal_entries(tenant_id, id);
+
+--
+-- Name: payment_allocations payment_allocations_tenant_id_payment_id_currency_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.payment_allocations
+    ADD CONSTRAINT payment_allocations_tenant_id_payment_id_currency_fkey FOREIGN KEY (tenant_id, payment_id, currency) REFERENCES finance.payments(tenant_id, id, currency);
+
+--
+-- Name: payment_allocations payment_allocations_tenant_id_reverses_allocation_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.payment_allocations
+    ADD CONSTRAINT payment_allocations_tenant_id_reverses_allocation_id_fkey FOREIGN KEY (tenant_id, reverses_allocation_id) REFERENCES finance.payment_allocations(tenant_id, id);
+
+--
+-- Name: payments payments_tenant_id_checkout_session_id_provider_account_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.payments
+    ADD CONSTRAINT payments_tenant_id_checkout_session_id_provider_account_id_fkey FOREIGN KEY (tenant_id, checkout_session_id, provider_account_id) REFERENCES finance.checkout_sessions(tenant_id, id, provider_account_id);
+
+--
+-- Name: payments payments_tenant_id_journal_entry_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.payments
+    ADD CONSTRAINT payments_tenant_id_journal_entry_id_fkey FOREIGN KEY (tenant_id, journal_entry_id) REFERENCES finance.journal_entries(tenant_id, id);
+
+--
+-- Name: payments payments_tenant_id_provider_account_id_currency_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.payments
+    ADD CONSTRAINT payments_tenant_id_provider_account_id_currency_fkey FOREIGN KEY (tenant_id, provider_account_id, currency) REFERENCES finance.provider_accounts(tenant_id, id, currency);
+
+--
+-- Name: payments payments_tenant_id_provider_event_row_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.payments
+    ADD CONSTRAINT payments_tenant_id_provider_event_row_id_fkey FOREIGN KEY (tenant_id, provider_event_row_id) REFERENCES finance.provider_events(tenant_id, id);
+
+--
+-- Name: provider_account_keys provider_account_keys_tenant_id_provider_account_ref_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.provider_account_keys
+    ADD CONSTRAINT provider_account_keys_tenant_id_provider_account_ref_fkey FOREIGN KEY (tenant_id, provider, account_ref) REFERENCES finance.provider_accounts(tenant_id, provider, account_ref);
+
+--
+-- Name: provider_events provider_events_tenant_id_provider_account_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.provider_events
+    ADD CONSTRAINT provider_events_tenant_id_provider_account_id_fkey FOREIGN KEY (tenant_id, provider_account_id) REFERENCES finance.provider_accounts(tenant_id, id);
+
+--
 -- Name: student_awards student_awards_fee_tenant_id_fee_schedule_version_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
 --
 
@@ -28261,6 +31745,20 @@ ALTER TABLE ONLY franchise.application_owners
 
 ALTER TABLE ONLY franchise.due_diligence_checks
     ADD CONSTRAINT due_diligence_checks_tenant_id_application_id_fkey FOREIGN KEY (tenant_id, application_id) REFERENCES franchise.applications(tenant_id, id);
+
+--
+-- Name: teach_out_funding_checks teach_out_funding_checks_tenant_id_plan_id_fkey; Type: FK CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.teach_out_funding_checks
+    ADD CONSTRAINT teach_out_funding_checks_tenant_id_plan_id_fkey FOREIGN KEY (tenant_id, plan_id) REFERENCES franchise.teach_out_plans(tenant_id, id);
+
+--
+-- Name: teach_out_funding_checks teach_out_funding_checks_tenant_id_recheck_id_fkey; Type: FK CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.teach_out_funding_checks
+    ADD CONSTRAINT teach_out_funding_checks_tenant_id_recheck_id_fkey FOREIGN KEY (tenant_id, recheck_id) REFERENCES franchise.teach_out_rechecks(tenant_id, id);
 
 --
 -- Name: territories territories_parent_id_fkey; Type: FK CONSTRAINT; Schema: franchise; Owner: app_migrator
@@ -28821,6 +32319,12 @@ CREATE POLICY events_insert_self ON audit.events FOR INSERT TO app_api WITH CHEC
 --
 
 CREATE POLICY events_insert_setup_link ON audit.events FOR INSERT TO fn_core_identity WITH CHECK (((category = 'admin'::text) AND (action = 'core.staff.setup_link_requested'::text)));
+
+--
+-- Name: events events_insert_teach_out_recheck; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_teach_out_recheck ON audit.events FOR INSERT TO fn_franchise_onboarding WITH CHECK (((action = 'franchise.teach_out_recheck.opened'::text) AND (category = 'admin'::text) AND (actor_type = 'system'::text) AND (target_tenant_id = tenant_id)));
 
 --
 -- Name: events events_insert_tenancy; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -29726,6 +33230,42 @@ CREATE POLICY book_keys_insert ON finance.book_keys FOR INSERT TO app_api WITH C
 CREATE POLICY book_keys_select ON finance.book_keys FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: checkout_sessions; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.checkout_sessions ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: checkout_sessions checkout_sessions_payer_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY checkout_sessions_payer_insert ON finance.checkout_sessions FOR INSERT TO fn_finance_payments WITH CHECK ((payer_person_id = ( SELECT app.person_id() AS person_id)));
+
+--
+-- Name: checkout_sessions checkout_sessions_payer_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY checkout_sessions_payer_select ON finance.checkout_sessions FOR SELECT TO fn_finance_payments USING ((payer_person_id = ( SELECT app.person_id() AS person_id)));
+
+--
+-- Name: checkout_sessions checkout_sessions_payer_update; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY checkout_sessions_payer_update ON finance.checkout_sessions FOR UPDATE TO fn_finance_payments USING ((payer_person_id = ( SELECT app.person_id() AS person_id))) WITH CHECK ((payer_person_id = ( SELECT app.person_id() AS person_id)));
+
+--
+-- Name: checkout_sessions checkout_sessions_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY checkout_sessions_select ON finance.checkout_sessions FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: checkout_sessions checkout_sessions_update; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY checkout_sessions_update ON finance.checkout_sessions FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
 -- Name: credit_note_line_taxes; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
 --
 
@@ -29736,6 +33276,12 @@ ALTER TABLE finance.credit_note_line_taxes ENABLE ROW LEVEL SECURITY;
 --
 
 CREATE POLICY credit_note_line_taxes_insert ON finance.credit_note_line_taxes FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: credit_note_line_taxes credit_note_line_taxes_payer_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY credit_note_line_taxes_payer_select ON finance.credit_note_line_taxes FOR SELECT TO fn_finance_payments USING (true);
 
 --
 -- Name: credit_note_line_taxes credit_note_line_taxes_select; Type: POLICY; Schema: finance; Owner: app_migrator
@@ -29756,6 +33302,12 @@ ALTER TABLE finance.credit_note_lines ENABLE ROW LEVEL SECURITY;
 CREATE POLICY credit_note_lines_insert ON finance.credit_note_lines FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: credit_note_lines credit_note_lines_payer_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY credit_note_lines_payer_select ON finance.credit_note_lines FOR SELECT TO fn_finance_payments USING (true);
+
+--
 -- Name: credit_note_lines credit_note_lines_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
@@ -29772,6 +33324,12 @@ ALTER TABLE finance.credit_notes ENABLE ROW LEVEL SECURITY;
 --
 
 CREATE POLICY credit_notes_insert ON finance.credit_notes FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: credit_notes credit_notes_payer_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY credit_notes_payer_select ON finance.credit_notes FOR SELECT TO fn_finance_payments USING (true);
 
 --
 -- Name: credit_notes credit_notes_select; Type: POLICY; Schema: finance; Owner: app_migrator
@@ -29852,6 +33410,12 @@ CREATE POLICY fee_schedule_versions_catalog_select ON finance.fee_schedule_versi
 CREATE POLICY fee_schedule_versions_insert ON finance.fee_schedule_versions FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: fee_schedule_versions fee_schedule_versions_payer_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY fee_schedule_versions_payer_select ON finance.fee_schedule_versions FOR SELECT TO fn_finance_payments USING (true);
+
+--
 -- Name: fee_schedule_versions fee_schedule_versions_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
@@ -29882,6 +33446,12 @@ CREATE POLICY fee_schedules_catalog_select ON finance.fee_schedules FOR SELECT T
 CREATE POLICY fee_schedules_insert ON finance.fee_schedules FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: fee_schedules fee_schedules_payer_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY fee_schedules_payer_select ON finance.fee_schedules FOR SELECT TO fn_finance_payments USING (true);
+
+--
 -- Name: fee_schedules fee_schedules_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
@@ -29900,6 +33470,12 @@ ALTER TABLE finance.idempotency_keys ENABLE ROW LEVEL SECURITY;
 CREATE POLICY idempotency_keys_insert ON finance.idempotency_keys FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (principal_id = ( SELECT app.person_id() AS person_id))));
 
 --
+-- Name: idempotency_keys idempotency_keys_insert_self; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_insert_self ON finance.idempotency_keys FOR INSERT TO app_api WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
 -- Name: idempotency_keys idempotency_keys_purge_delete; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
@@ -29916,6 +33492,12 @@ CREATE POLICY idempotency_keys_purge_select ON finance.idempotency_keys FOR SELE
 --
 
 CREATE POLICY idempotency_keys_select ON finance.idempotency_keys FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: idempotency_keys idempotency_keys_select_self; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_select_self ON finance.idempotency_keys FOR SELECT TO app_api USING (((tenant_id = app.hq_tenant_id()) AND (principal_id = ( SELECT app.person_id() AS person_id))));
 
 --
 -- Name: installment_plan_lines; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -29978,6 +33560,12 @@ ALTER TABLE finance.invoice_installments ENABLE ROW LEVEL SECURITY;
 CREATE POLICY invoice_installments_insert ON finance.invoice_installments FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: invoice_installments invoice_installments_payer_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY invoice_installments_payer_select ON finance.invoice_installments FOR SELECT TO fn_finance_payments USING (true);
+
+--
 -- Name: invoice_installments invoice_installments_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
@@ -29994,6 +33582,12 @@ ALTER TABLE finance.invoice_line_taxes ENABLE ROW LEVEL SECURITY;
 --
 
 CREATE POLICY invoice_line_taxes_insert ON finance.invoice_line_taxes FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: invoice_line_taxes invoice_line_taxes_payer_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY invoice_line_taxes_payer_select ON finance.invoice_line_taxes FOR SELECT TO fn_finance_payments USING (true);
 
 --
 -- Name: invoice_line_taxes invoice_line_taxes_select; Type: POLICY; Schema: finance; Owner: app_migrator
@@ -30014,6 +33608,12 @@ ALTER TABLE finance.invoice_lines ENABLE ROW LEVEL SECURITY;
 CREATE POLICY invoice_lines_insert ON finance.invoice_lines FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: invoice_lines invoice_lines_payer_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY invoice_lines_payer_select ON finance.invoice_lines FOR SELECT TO fn_finance_payments USING (true);
+
+--
 -- Name: invoice_lines invoice_lines_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
@@ -30030,6 +33630,12 @@ ALTER TABLE finance.invoices ENABLE ROW LEVEL SECURITY;
 --
 
 CREATE POLICY invoices_insert ON finance.invoices FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: invoices invoices_payer_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY invoices_payer_select ON finance.invoices FOR SELECT TO fn_finance_payments USING ((bill_to_person_id = ( SELECT app.person_id() AS person_id)));
 
 --
 -- Name: invoices invoices_select; Type: POLICY; Schema: finance; Owner: app_migrator
@@ -30114,6 +33720,102 @@ CREATE POLICY ledger_accounts_owner_select ON finance.ledger_accounts FOR SELECT
 --
 
 CREATE POLICY ledger_accounts_select ON finance.ledger_accounts FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: payment_allocations; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.payment_allocations ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: payment_allocations payment_allocations_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY payment_allocations_insert ON finance.payment_allocations FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: payment_allocations payment_allocations_payer_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY payment_allocations_payer_select ON finance.payment_allocations FOR SELECT TO fn_finance_payments USING (true);
+
+--
+-- Name: payment_allocations payment_allocations_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY payment_allocations_select ON finance.payment_allocations FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: payments; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.payments ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: payments payments_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY payments_insert ON finance.payments FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: payments payments_payer_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY payments_payer_select ON finance.payments FOR SELECT TO fn_finance_payments USING ((payer_person_id = ( SELECT app.person_id() AS person_id)));
+
+--
+-- Name: payments payments_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY payments_select ON finance.payments FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: provider_accounts; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.provider_accounts ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: provider_accounts provider_accounts_payer_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY provider_accounts_payer_select ON finance.provider_accounts FOR SELECT TO fn_finance_payments USING ((status = 'active'::text));
+
+--
+-- Name: provider_accounts provider_accounts_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY provider_accounts_select ON finance.provider_accounts FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: provider_accounts provider_accounts_webhooks_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY provider_accounts_webhooks_insert ON finance.provider_accounts FOR INSERT TO fn_finance_webhooks WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: provider_accounts provider_accounts_webhooks_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY provider_accounts_webhooks_select ON finance.provider_accounts FOR SELECT TO fn_finance_webhooks USING (true);
+
+--
+-- Name: provider_events; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.provider_events ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: provider_events provider_events_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY provider_events_insert ON finance.provider_events FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: provider_events provider_events_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY provider_events_select ON finance.provider_events FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: status_history; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -30308,6 +34010,30 @@ CREATE POLICY hq_insert ON franchise.agreement_versions FOR INSERT TO app_api WI
 CREATE POLICY hq_insert ON franchise.agreements FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
 
 --
+-- Name: onboarding_tasks hq_insert; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY hq_insert ON franchise.onboarding_tasks FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
+-- Name: teach_out_funding_checks hq_insert; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY hq_insert ON franchise.teach_out_funding_checks FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
+-- Name: teach_out_plans hq_insert; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY hq_insert ON franchise.teach_out_plans FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
+-- Name: tenant_domains hq_insert; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY hq_insert ON franchise.tenant_domains FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
 -- Name: territory_rights hq_insert; Type: POLICY; Schema: franchise; Owner: app_migrator
 --
 
@@ -30342,6 +34068,18 @@ CREATE POLICY hq_select ON franchise.applications FOR SELECT TO app_api_hq USING
 CREATE POLICY hq_select ON franchise.due_diligence_checks FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
 
 --
+-- Name: teach_out_funding_checks hq_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON franchise.teach_out_funding_checks FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
+-- Name: teach_out_rechecks hq_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON franchise.teach_out_rechecks FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
 -- Name: agreement_versions hq_update; Type: POLICY; Schema: franchise; Owner: app_migrator
 --
 
@@ -30352,6 +34090,24 @@ CREATE POLICY hq_update ON franchise.agreement_versions FOR UPDATE TO app_api US
 --
 
 CREATE POLICY hq_update ON franchise.agreements FOR UPDATE TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: teach_out_funding_checks hq_update; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY hq_update ON franchise.teach_out_funding_checks FOR UPDATE TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: teach_out_plans hq_update; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY hq_update ON franchise.teach_out_plans FOR UPDATE TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: tenant_domains hq_update; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY hq_update ON franchise.tenant_domains FOR UPDATE TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: idempotency_keys; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
@@ -30394,6 +34150,78 @@ CREATE POLICY idempotency_keys_select ON franchise.idempotency_keys FOR SELECT T
 --
 
 CREATE POLICY idempotency_keys_select_self ON franchise.idempotency_keys FOR SELECT TO app_api USING (((tenant_id = app.hq_tenant_id()) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: teach_out_rechecks onboarding_insert; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY onboarding_insert ON franchise.teach_out_rechecks FOR INSERT TO fn_franchise_onboarding WITH CHECK (true);
+
+--
+-- Name: agreement_versions onboarding_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY onboarding_select ON franchise.agreement_versions FOR SELECT TO fn_franchise_onboarding USING (true);
+
+--
+-- Name: agreements onboarding_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY onboarding_select ON franchise.agreements FOR SELECT TO fn_franchise_onboarding USING (true);
+
+--
+-- Name: applications onboarding_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY onboarding_select ON franchise.applications FOR SELECT TO fn_franchise_onboarding USING (true);
+
+--
+-- Name: due_diligence_checks onboarding_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY onboarding_select ON franchise.due_diligence_checks FOR SELECT TO fn_franchise_onboarding USING (true);
+
+--
+-- Name: onboarding_tasks onboarding_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY onboarding_select ON franchise.onboarding_tasks FOR SELECT TO fn_franchise_onboarding USING (true);
+
+--
+-- Name: staff_checks onboarding_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY onboarding_select ON franchise.staff_checks FOR SELECT TO fn_franchise_onboarding USING (true);
+
+--
+-- Name: teach_out_funding_checks onboarding_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY onboarding_select ON franchise.teach_out_funding_checks FOR SELECT TO fn_franchise_onboarding USING (true);
+
+--
+-- Name: teach_out_plans onboarding_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY onboarding_select ON franchise.teach_out_plans FOR SELECT TO fn_franchise_onboarding USING (true);
+
+--
+-- Name: teach_out_rechecks onboarding_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY onboarding_select ON franchise.teach_out_rechecks FOR SELECT TO fn_franchise_onboarding USING (true);
+
+--
+-- Name: tenant_domains onboarding_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY onboarding_select ON franchise.tenant_domains FOR SELECT TO fn_franchise_onboarding USING (true);
+
+--
+-- Name: onboarding_tasks; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE franchise.onboarding_tasks ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: application_documents self_delete; Type: POLICY; Schema: franchise; Owner: app_migrator
@@ -30462,6 +34290,12 @@ CREATE POLICY self_select ON franchise.applications FOR SELECT TO app_api USING 
 CREATE POLICY self_update ON franchise.applications FOR UPDATE TO app_api USING (((tenant_id = app.hq_tenant_id()) AND (applicant_person_id = ( SELECT app.person_id() AS person_id)))) WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (applicant_person_id = ( SELECT app.person_id() AS person_id))));
 
 --
+-- Name: staff_checks; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE franchise.staff_checks ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: status_history; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
 --
 
@@ -30480,6 +34314,12 @@ CREATE POLICY status_history_insert_agreements ON franchise.status_history FOR I
 CREATE POLICY status_history_insert_history ON franchise.status_history FOR INSERT TO fn_franchise_history WITH CHECK (((entity_type = 'franchise.application'::text) AND (actor_type = 'person'::text) AND (actor_id = ( SELECT app.person_id() AS person_id))));
 
 --
+-- Name: status_history status_history_insert_onboarding; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY status_history_insert_onboarding ON franchise.status_history FOR INSERT TO fn_franchise_history WITH CHECK (((entity_type = ANY (ARRAY['franchise.tenant_domain'::text, 'franchise.teach_out_plan'::text, 'franchise.teach_out_funding_check'::text])) AND (actor_type = 'person'::text) AND (actor_id = ( SELECT app.person_id() AS person_id))));
+
+--
 -- Name: status_history status_history_select; Type: POLICY; Schema: franchise; Owner: app_migrator
 --
 
@@ -30496,6 +34336,12 @@ CREATE POLICY t_insert ON franchise.centre_requests FOR INSERT TO app_api WITH C
 --
 
 CREATE POLICY t_insert ON franchise.due_diligence_checks FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: staff_checks t_insert; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY t_insert ON franchise.staff_checks FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND core.caller_holds_franchise_permission(tenant_id, 'core.membership.manage'::text)));
 
 --
 -- Name: agreement_approvals t_select; Type: POLICY; Schema: franchise; Owner: app_migrator
@@ -30568,6 +34414,32 @@ CREATE POLICY t_select ON franchise.centre_requests FOR SELECT TO app_api USING 
 CREATE POLICY t_select ON franchise.due_diligence_checks FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: onboarding_tasks t_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON franchise.onboarding_tasks FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: staff_checks t_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON franchise.staff_checks FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT array_agg(s.t) AS array_agg
+   FROM unnest(app.tenant_ids()) s(t)
+  WHERE (core.caller_holds_franchise_permission(s.t, 'core.membership.manage'::text) OR core.caller_holds_franchise_permission(s.t, 'franchise.lifecycle.activate'::text)))::uuid[])));
+
+--
+-- Name: teach_out_plans t_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON franchise.teach_out_plans FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: tenant_domains t_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON franchise.tenant_domains FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
 -- Name: territory_rights t_select; Type: POLICY; Schema: franchise; Owner: app_migrator
 --
 
@@ -30586,10 +34458,34 @@ CREATE POLICY t_update ON franchise.applications FOR UPDATE TO app_api USING (((
 CREATE POLICY t_update ON franchise.due_diligence_checks FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: teach_out_funding_checks; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE franchise.teach_out_funding_checks ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: teach_out_plans; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE franchise.teach_out_plans ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: teach_out_rechecks; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE franchise.teach_out_rechecks ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: applications tenancy_select; Type: POLICY; Schema: franchise; Owner: app_migrator
 --
 
 CREATE POLICY tenancy_select ON franchise.applications FOR SELECT TO fn_core_tenancy USING ((status = 'approved'::text));
+
+--
+-- Name: tenant_domains; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE franchise.tenant_domains ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: territory_rights; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
@@ -31072,6 +34968,9 @@ GRANT USAGE ON SCHEMA app TO fn_franchise_history;
 GRANT USAGE ON SCHEMA app TO fn_admissions_dedupe;
 GRANT USAGE ON SCHEMA app TO fn_admissions_history;
 GRANT USAGE ON SCHEMA app TO fn_finance_catalog;
+GRANT USAGE ON SCHEMA app TO fn_finance_webhooks;
+GRANT USAGE ON SCHEMA app TO fn_finance_payments;
+GRANT USAGE ON SCHEMA app TO fn_franchise_onboarding;
 GRANT USAGE ON SCHEMA app TO fn_privacy_requests;
 GRANT USAGE ON SCHEMA app TO fn_privacy_retention;
 
@@ -31092,6 +34991,7 @@ GRANT USAGE ON SCHEMA audit TO fn_core_identity;
 GRANT USAGE ON SCHEMA audit TO fn_core_refdata;
 GRANT USAGE ON SCHEMA audit TO fn_finance_ledger;
 GRANT USAGE ON SCHEMA audit TO fn_admissions_dedupe;
+GRANT USAGE ON SCHEMA audit TO fn_franchise_onboarding;
 
 --
 -- Name: SCHEMA compliance; Type: ACL; Schema: -; Owner: app_migrator
@@ -31120,6 +35020,7 @@ GRANT USAGE ON SCHEMA core TO fn_core_identity;
 GRANT USAGE ON SCHEMA core TO app_refdata_sync;
 GRANT USAGE ON SCHEMA core TO fn_core_refdata;
 GRANT USAGE ON SCHEMA core TO fn_admissions_dedupe;
+GRANT USAGE ON SCHEMA core TO fn_franchise_onboarding;
 
 --
 -- Name: SCHEMA curriculum; Type: ACL; Schema: -; Owner: app_migrator
@@ -31142,6 +35043,8 @@ GRANT USAGE ON SCHEMA finance TO app_refdata_sync;
 GRANT USAGE ON SCHEMA finance TO fn_finance_ledger;
 GRANT USAGE ON SCHEMA finance TO fn_finance_retention;
 GRANT USAGE ON SCHEMA finance TO fn_finance_catalog;
+GRANT USAGE ON SCHEMA finance TO fn_finance_webhooks;
+GRANT USAGE ON SCHEMA finance TO fn_finance_payments;
 
 --
 -- Name: SCHEMA franchise; Type: ACL; Schema: -; Owner: app_migrator
@@ -31156,6 +35059,7 @@ GRANT USAGE ON SCHEMA franchise TO fn_franchise_retention;
 GRANT USAGE ON SCHEMA franchise TO fn_franchise_history;
 GRANT USAGE ON SCHEMA franchise TO fn_core_tenancy;
 GRANT USAGE ON SCHEMA franchise TO fn_franchise_agreements;
+GRANT USAGE ON SCHEMA franchise TO fn_franchise_onboarding;
 
 --
 -- Name: SCHEMA notifications; Type: ACL; Schema: -; Owner: app_migrator
@@ -31230,6 +35134,13 @@ REVOKE ALL ON FUNCTION admissions.guard_lead_change() FROM PUBLIC;
 REVOKE ALL ON FUNCTION admissions.lead_dispute_decision_guard() FROM PUBLIC;
 
 --
+-- Name: FUNCTION published_catalog_countries(); Type: ACL; Schema: admissions; Owner: fn_admissions_catalog
+--
+
+REVOKE ALL ON FUNCTION admissions.published_catalog_countries() FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.published_catalog_countries() TO app_api;
+
+--
 -- Name: FUNCTION published_catalog_entries(p_country text, p_after uuid, p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_catalog
 --
 
@@ -31263,6 +35174,13 @@ REVOKE ALL ON FUNCTION admissions.record_catalog_entry_status() FROM PUBLIC;
 REVOKE ALL ON FUNCTION admissions.record_lead_status() FROM PUBLIC;
 
 --
+-- Name: FUNCTION search_published_catalog_entries(p_country text, p_program_versions uuid[], p_modes text[], p_after uuid, p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_catalog
+--
+
+REVOKE ALL ON FUNCTION admissions.search_published_catalog_entries(p_country text, p_program_versions uuid[], p_modes text[], p_after uuid, p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.search_published_catalog_entries(p_country text, p_program_versions uuid[], p_modes text[], p_after uuid, p_limit integer) TO app_api;
+
+--
 -- Name: FUNCTION hq_tenant_id(); Type: ACL; Schema: app; Owner: app_migrator
 --
 
@@ -31289,6 +35207,8 @@ GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_identity;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_refdata;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_dedupe;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_finance_catalog;
+GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_finance_webhooks;
+GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_franchise_onboarding;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_privacy_requests;
 
 --
@@ -31325,6 +35245,8 @@ GRANT ALL ON FUNCTION app.person_id() TO fn_finance_ledger;
 GRANT ALL ON FUNCTION app.person_id() TO fn_franchise_history;
 GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_dedupe;
 GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_history;
+GRANT ALL ON FUNCTION app.person_id() TO fn_finance_webhooks;
+GRANT ALL ON FUNCTION app.person_id() TO fn_finance_payments;
 GRANT ALL ON FUNCTION app.person_id() TO fn_privacy_requests;
 
 --
@@ -31369,6 +35291,7 @@ GRANT ALL ON FUNCTION app.scope_all() TO fn_core_memberships;
 GRANT ALL ON FUNCTION app.scope_all() TO fn_core_person_links;
 GRANT ALL ON FUNCTION app.scope_all() TO fn_core_grants;
 GRANT ALL ON FUNCTION app.scope_all() TO fn_core_identity;
+GRANT ALL ON FUNCTION app.scope_all() TO fn_franchise_onboarding;
 
 --
 -- Name: FUNCTION service_principal_id(); Type: ACL; Schema: app; Owner: app_migrator
@@ -31417,6 +35340,8 @@ GRANT ALL ON FUNCTION app.tenant_ids() TO fn_core_grants;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_core_identity;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_finance_ledger;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_dedupe;
+GRANT ALL ON FUNCTION app.tenant_ids() TO fn_finance_webhooks;
+GRANT ALL ON FUNCTION app.tenant_ids() TO fn_franchise_onboarding;
 
 --
 -- Name: FUNCTION uuidv7(); Type: ACL; Schema: app; Owner: app_migrator
@@ -31447,6 +35372,9 @@ GRANT ALL ON FUNCTION app.uuidv7() TO fn_finance_ledger;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_franchise_history;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_dedupe;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_history;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_finance_webhooks;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_finance_payments;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_franchise_onboarding;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_privacy_requests;
 
 --
@@ -31472,6 +35400,15 @@ REVOKE ALL ON FUNCTION audit.maintain_partitions() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION audit.refuse_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION country_launch_refusal(p_country_code text); Type: ACL; Schema: compliance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION compliance.country_launch_refusal(p_country_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION compliance.country_launch_refusal(p_country_code text) TO app_api;
+GRANT ALL ON FUNCTION compliance.country_launch_refusal(p_country_code text) TO app_api_hq;
+GRANT ALL ON FUNCTION compliance.country_launch_refusal(p_country_code text) TO app_worker;
 
 --
 -- Name: FUNCTION enrollment_refusal(p_program_version_id uuid, p_program_level text, p_awarding_body text, p_tenant_country text, p_delivery_country text, p_delivery_mode text, p_location_type text, p_location_ref text); Type: ACL; Schema: compliance; Owner: app_migrator
@@ -31974,6 +35911,13 @@ GRANT ALL ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_
 GRANT ALL ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) TO fn_core_identity;
 
 --
+-- Name: FUNCTION caller_holds_franchise_permission(p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_holds_franchise_permission(p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_holds_franchise_permission(p_tenant_id uuid, p_permission_code text) TO app_api;
+
+--
 -- Name: FUNCTION holds_hq_permission(p_person_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -32048,6 +35992,12 @@ GRANT ALL ON FUNCTION core.centre_country_code(p_tenant_id uuid, p_centre_id uui
 REVOKE ALL ON FUNCTION core.check_file_change() FROM PUBLIC;
 
 --
+-- Name: FUNCTION check_lifecycle_preconditions(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.check_lifecycle_preconditions() FROM PUBLIC;
+
+--
 -- Name: FUNCTION confirm_privileged_removal_suspension(p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -32083,6 +36033,13 @@ GRANT ALL ON FUNCTION core.create_staff_person(p_tenant_id uuid, p_kind text, p_
 
 REVOKE ALL ON FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name text, p_source_type text, p_source_id uuid, p_legal_name text, p_country_code text, p_timezone text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name text, p_source_type text, p_source_id uuid, p_legal_name text, p_country_code text, p_timezone text) TO app_api_hq;
+
+--
+-- Name: FUNCTION current_staff_membership_ids(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.current_staff_membership_ids(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.current_staff_membership_ids(p_tenant_id uuid) TO fn_franchise_onboarding;
 
 --
 -- Name: FUNCTION drop_published_outbox_partitions(p_keep interval, p_limit integer); Type: ACL; Schema: core; Owner: app_migrator
@@ -32451,6 +36408,13 @@ REVOKE ALL ON FUNCTION core.lock_lifecycle_tenant(p_tenant_id uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION core.maintain_outbox(p_keep interval) FROM PUBLIC;
 
 --
+-- Name: FUNCTION membership_is_callers(p_tenant_id uuid, p_membership_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.membership_is_callers(p_tenant_id uuid, p_membership_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.membership_is_callers(p_tenant_id uuid, p_membership_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION offboard_person(p_person_id uuid, p_reason_code text); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -32494,6 +36458,13 @@ REVOKE ALL ON FUNCTION core.outbox_role_catalog_change() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION core.outbox_tenant_tree_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION overdue_suspension_reviews(p_after interval); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.overdue_suspension_reviews(p_after interval) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.overdue_suspension_reviews(p_after interval) TO app_worker;
 
 --
 -- Name: FUNCTION person_record_for_privacy(p_person_id uuid, p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -33170,6 +37141,7 @@ GRANT ALL ON FUNCTION finance.catalog_fee_items(p_tenant_id uuid, p_program_id u
 --
 
 GRANT SELECT ON TABLE finance.credit_notes TO app_api;
+GRANT SELECT ON TABLE finance.credit_notes TO fn_finance_payments;
 
 --
 -- Name: COLUMN credit_notes.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -33225,6 +37197,7 @@ GRANT ALL ON FUNCTION finance.check_credit_note_issue(p_new finance.credit_notes
 --
 
 GRANT SELECT ON TABLE finance.invoices TO app_api;
+GRANT SELECT ON TABLE finance.invoices TO fn_finance_payments;
 
 --
 -- Name: COLUMN invoices.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -33356,6 +37329,12 @@ REVOKE ALL ON FUNCTION finance.guard_account_balance_change() FROM PUBLIC;
 REVOKE ALL ON FUNCTION finance.guard_accounting_period_change() FROM PUBLIC;
 
 --
+-- Name: FUNCTION guard_checkout_session_change(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_checkout_session_change() FROM PUBLIC;
+
+--
 -- Name: FUNCTION guard_credit_note_change(); Type: ACL; Schema: finance; Owner: app_migrator
 --
 
@@ -33410,16 +37389,42 @@ REVOKE ALL ON FUNCTION finance.guard_invoice_content() FROM PUBLIC;
 REVOKE ALL ON FUNCTION finance.guard_ledger_account_change() FROM PUBLIC;
 
 --
+-- Name: FUNCTION guard_payment_allocation_insert(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_payment_allocation_insert() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_payment_insert(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_payment_insert() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_provider_event_insert(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_provider_event_insert() FROM PUBLIC;
+
+--
 -- Name: FUNCTION guard_student_award_change(); Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 REVOKE ALL ON FUNCTION finance.guard_student_award_change() FROM PUBLIC;
 
 --
+-- Name: FUNCTION invoice_min_payment_minor(p_tenant_id uuid, p_invoice_id uuid); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.invoice_min_payment_minor(p_tenant_id uuid, p_invoice_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.invoice_min_payment_minor(p_tenant_id uuid, p_invoice_id uuid) TO fn_finance_payments;
+
+--
 -- Name: TABLE invoice_line_taxes; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 GRANT SELECT ON TABLE finance.invoice_line_taxes TO app_api;
+GRANT SELECT ON TABLE finance.invoice_line_taxes TO fn_finance_payments;
 
 --
 -- Name: COLUMN invoice_line_taxes.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -33480,6 +37485,7 @@ GRANT INSERT(tax_minor) ON TABLE finance.invoice_line_taxes TO app_api;
 --
 
 GRANT SELECT ON TABLE finance.invoice_lines TO app_api;
+GRANT SELECT ON TABLE finance.invoice_lines TO fn_finance_payments;
 
 --
 -- Name: COLUMN invoice_lines.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -33571,6 +37577,150 @@ GRANT INSERT(tax_code_id) ON TABLE finance.invoice_lines TO app_api;
 
 REVOKE ALL ON FUNCTION finance.invoice_total_minor(p_tenant_id uuid, p_invoice_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.invoice_total_minor(p_tenant_id uuid, p_invoice_id uuid) TO app_api;
+GRANT ALL ON FUNCTION finance.invoice_total_minor(p_tenant_id uuid, p_invoice_id uuid) TO fn_finance_payments;
+
+--
+-- Name: TABLE credit_note_line_taxes; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.credit_note_line_taxes TO app_api;
+GRANT SELECT ON TABLE finance.credit_note_line_taxes TO fn_finance_payments;
+
+--
+-- Name: COLUMN credit_note_line_taxes.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.credit_note_line_taxes TO app_api;
+
+--
+-- Name: COLUMN credit_note_line_taxes.credit_note_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(credit_note_id) ON TABLE finance.credit_note_line_taxes TO app_api;
+
+--
+-- Name: COLUMN credit_note_line_taxes.line_no; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(line_no) ON TABLE finance.credit_note_line_taxes TO app_api;
+
+--
+-- Name: COLUMN credit_note_line_taxes.tax_rate_version_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tax_rate_version_id) ON TABLE finance.credit_note_line_taxes TO app_api;
+
+--
+-- Name: COLUMN credit_note_line_taxes.base_minor; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(base_minor) ON TABLE finance.credit_note_line_taxes TO app_api;
+
+--
+-- Name: COLUMN credit_note_line_taxes.tax_minor; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tax_minor) ON TABLE finance.credit_note_line_taxes TO app_api;
+
+--
+-- Name: TABLE credit_note_lines; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.credit_note_lines TO app_api;
+GRANT SELECT ON TABLE finance.credit_note_lines TO fn_finance_payments;
+
+--
+-- Name: COLUMN credit_note_lines.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.credit_note_lines TO app_api;
+
+--
+-- Name: COLUMN credit_note_lines.credit_note_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(credit_note_id) ON TABLE finance.credit_note_lines TO app_api;
+
+--
+-- Name: COLUMN credit_note_lines.invoice_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(invoice_id) ON TABLE finance.credit_note_lines TO app_api;
+
+--
+-- Name: COLUMN credit_note_lines.line_no; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(line_no) ON TABLE finance.credit_note_lines TO app_api;
+
+--
+-- Name: COLUMN credit_note_lines.invoice_line_no; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(invoice_line_no) ON TABLE finance.credit_note_lines TO app_api;
+
+--
+-- Name: COLUMN credit_note_lines.amount_minor; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(amount_minor) ON TABLE finance.credit_note_lines TO app_api;
+
+--
+-- Name: TABLE payment_allocations; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.payment_allocations TO app_api;
+GRANT SELECT ON TABLE finance.payment_allocations TO fn_finance_payments;
+
+--
+-- Name: COLUMN payment_allocations.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.payment_allocations TO app_api;
+
+--
+-- Name: COLUMN payment_allocations.payment_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(payment_id) ON TABLE finance.payment_allocations TO app_api;
+
+--
+-- Name: COLUMN payment_allocations.invoice_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(invoice_id) ON TABLE finance.payment_allocations TO app_api;
+
+--
+-- Name: COLUMN payment_allocations.currency; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(currency) ON TABLE finance.payment_allocations TO app_api;
+
+--
+-- Name: COLUMN payment_allocations.amount_minor; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(amount_minor) ON TABLE finance.payment_allocations TO app_api;
+
+--
+-- Name: COLUMN payment_allocations.reverses_allocation_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(reverses_allocation_id) ON TABLE finance.payment_allocations TO app_api;
+
+--
+-- Name: COLUMN payment_allocations.journal_entry_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(journal_entry_id) ON TABLE finance.payment_allocations TO app_api;
+
+--
+-- Name: FUNCTION invoice_open_minor(p_tenant_id uuid, p_invoice_id uuid); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.invoice_open_minor(p_tenant_id uuid, p_invoice_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.invoice_open_minor(p_tenant_id uuid, p_invoice_id uuid) TO app_api;
+GRANT ALL ON FUNCTION finance.invoice_open_minor(p_tenant_id uuid, p_invoice_id uuid) TO fn_finance_payments;
 
 --
 -- Name: FUNCTION ledger_actor(OUT actor_type text, OUT actor_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
@@ -33589,6 +37739,13 @@ REVOKE ALL ON FUNCTION finance.lines_same_tx() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION finance.lock_book_periods(p_tenant_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION lookup_provider_account(p_provider text, p_account_ref text); Type: ACL; Schema: finance; Owner: fn_finance_webhooks
+--
+
+REVOKE ALL ON FUNCTION finance.lookup_provider_account(p_provider text, p_account_ref text) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.lookup_provider_account(p_provider text, p_account_ref text) TO app_api;
 
 --
 -- Name: TABLE document_series; Type: ACL; Schema: finance; Owner: app_migrator
@@ -33648,12 +37805,33 @@ GRANT ALL ON FUNCTION finance.open_accounting_period(p_tenant_id uuid, p_period_
 GRANT ALL ON FUNCTION finance.open_accounting_period(p_tenant_id uuid, p_period_start date, p_period_end date, p_correlation_id uuid) TO app_worker;
 
 --
+-- Name: FUNCTION open_checkout_session(p_invoice_id uuid, p_amount_minor bigint, p_disclosure_id uuid, p_disclosure_program_id uuid, p_provider text); Type: ACL; Schema: finance; Owner: fn_finance_payments
+--
+
+REVOKE ALL ON FUNCTION finance.open_checkout_session(p_invoice_id uuid, p_amount_minor bigint, p_disclosure_id uuid, p_disclosure_program_id uuid, p_provider text) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.open_checkout_session(p_invoice_id uuid, p_amount_minor bigint, p_disclosure_id uuid, p_disclosure_program_id uuid, p_provider text) TO app_api;
+
+--
 -- Name: FUNCTION open_ledger_account(p_tenant_id uuid, p_code text, p_name text, p_type text, p_currency text, p_normal_side text, p_holder_type text, p_holder_id uuid, p_enforce_balance boolean, p_correlation_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
 --
 
 REVOKE ALL ON FUNCTION finance.open_ledger_account(p_tenant_id uuid, p_code text, p_name text, p_type text, p_currency text, p_normal_side text, p_holder_type text, p_holder_id uuid, p_enforce_balance boolean, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.open_ledger_account(p_tenant_id uuid, p_code text, p_name text, p_type text, p_currency text, p_normal_side text, p_holder_type text, p_holder_id uuid, p_enforce_balance boolean, p_correlation_id uuid) TO app_api;
 GRANT ALL ON FUNCTION finance.open_ledger_account(p_tenant_id uuid, p_code text, p_name text, p_type text, p_currency text, p_normal_side text, p_holder_type text, p_holder_id uuid, p_enforce_balance boolean, p_correlation_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION open_provider_account(p_tenant_id uuid, p_provider text, p_account_ref text, p_currency text, p_time_zone text, p_config_secret_ref text); Type: ACL; Schema: finance; Owner: fn_finance_webhooks
+--
+
+REVOKE ALL ON FUNCTION finance.open_provider_account(p_tenant_id uuid, p_provider text, p_account_ref text, p_currency text, p_time_zone text, p_config_secret_ref text) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.open_provider_account(p_tenant_id uuid, p_provider text, p_account_ref text, p_currency text, p_time_zone text, p_config_secret_ref text) TO app_api;
+
+--
+-- Name: FUNCTION payer_checkout_session(p_session_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_payments
+--
+
+REVOKE ALL ON FUNCTION finance.payer_checkout_session(p_session_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.payer_checkout_session(p_session_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION post_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_source_module text, p_source_type text, p_source_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
@@ -33671,6 +37849,13 @@ REVOKE ALL ON FUNCTION finance.purge_expired_idempotency_keys(p_limit integer) F
 GRANT ALL ON FUNCTION finance.purge_expired_idempotency_keys(p_limit integer) TO app_worker;
 
 --
+-- Name: FUNCTION record_checkout_opened(p_session_id uuid, p_provider_session_ref text, p_checkout_url text, p_expires_at timestamp with time zone); Type: ACL; Schema: finance; Owner: fn_finance_payments
+--
+
+REVOKE ALL ON FUNCTION finance.record_checkout_opened(p_session_id uuid, p_provider_session_ref text, p_checkout_url text, p_expires_at timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.record_checkout_opened(p_session_id uuid, p_provider_session_ref text, p_checkout_url text, p_expires_at timestamp with time zone) TO app_api;
+
+--
 -- Name: FUNCTION record_document_status(); Type: ACL; Schema: finance; Owner: fn_finance_ledger
 --
 
@@ -33681,6 +37866,13 @@ REVOKE ALL ON FUNCTION finance.record_document_status() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION finance.require_book_in_scope(p_tenant_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION require_payment_webhook(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.require_payment_webhook() FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.require_payment_webhook() TO app_api;
 
 --
 -- Name: FUNCTION reverse_journal_entry(p_tenant_id uuid, p_entry_id uuid, p_idempotency_key text, p_effective_on date, p_reason_code text, p_correlation_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
@@ -33697,6 +37889,13 @@ GRANT ALL ON FUNCTION finance.reverse_journal_entry(p_tenant_id uuid, p_entry_id
 REVOKE ALL ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) TO app_api;
 GRANT ALL ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint) TO app_api;
 
 --
 -- Name: FUNCTION write_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_reason_code text, p_source_module text, p_source_type text, p_source_id uuid, p_reverses_entry_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
@@ -33769,10 +37968,46 @@ REVOKE ALL ON FUNCTION franchise.check_application_part_change() FROM PUBLIC;
 REVOKE ALL ON FUNCTION franchise.check_centre_request() FROM PUBLIC;
 
 --
+-- Name: FUNCTION check_domain_unique(); Type: ACL; Schema: franchise; Owner: fn_franchise_onboarding
+--
+
+REVOKE ALL ON FUNCTION franchise.check_domain_unique() FROM PUBLIC;
+
+--
 -- Name: FUNCTION check_due_diligence_change(); Type: ACL; Schema: franchise; Owner: app_migrator
 --
 
 REVOKE ALL ON FUNCTION franchise.check_due_diligence_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION check_funding_check(); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.check_funding_check() FROM PUBLIC;
+
+--
+-- Name: FUNCTION check_onboarding_task(); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.check_onboarding_task() FROM PUBLIC;
+
+--
+-- Name: FUNCTION check_staff_check(); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.check_staff_check() FROM PUBLIC;
+
+--
+-- Name: FUNCTION check_teach_out_plan(); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.check_teach_out_plan() FROM PUBLIC;
+
+--
+-- Name: FUNCTION check_tenant_domain(); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.check_tenant_domain() FROM PUBLIC;
 
 --
 -- Name: FUNCTION check_territory_overlap(); Type: ACL; Schema: franchise; Owner: fn_franchise_agreements
@@ -33787,6 +38022,31 @@ REVOKE ALL ON FUNCTION franchise.check_territory_overlap() FROM PUBLIC;
 REVOKE ALL ON FUNCTION franchise.current_agreement_version(p_tenant_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION franchise.current_agreement_version(p_tenant_id uuid) TO app_api;
 GRANT ALL ON FUNCTION franchise.current_agreement_version(p_tenant_id uuid) TO fn_franchise_agreements;
+GRANT ALL ON FUNCTION franchise.current_agreement_version(p_tenant_id uuid) TO fn_franchise_onboarding;
+
+--
+-- Name: FUNCTION current_onboarding_tasks(p_tenant_id uuid); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.current_onboarding_tasks(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION franchise.current_onboarding_tasks(p_tenant_id uuid) TO app_api;
+GRANT ALL ON FUNCTION franchise.current_onboarding_tasks(p_tenant_id uuid) TO fn_franchise_onboarding;
+
+--
+-- Name: FUNCTION current_staff_checks(p_tenant_id uuid); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.current_staff_checks(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION franchise.current_staff_checks(p_tenant_id uuid) TO app_api;
+GRANT ALL ON FUNCTION franchise.current_staff_checks(p_tenant_id uuid) TO fn_franchise_onboarding;
+
+--
+-- Name: FUNCTION lifecycle_blockers(p_tenant_id uuid, p_to_status text, p_requester uuid, p_approver uuid); Type: ACL; Schema: franchise; Owner: fn_franchise_onboarding
+--
+
+REVOKE ALL ON FUNCTION franchise.lifecycle_blockers(p_tenant_id uuid, p_to_status text, p_requester uuid, p_approver uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION franchise.lifecycle_blockers(p_tenant_id uuid, p_to_status text, p_requester uuid, p_approver uuid) TO app_api;
+GRANT ALL ON FUNCTION franchise.lifecycle_blockers(p_tenant_id uuid, p_to_status text, p_requester uuid, p_approver uuid) TO fn_core_tenancy;
 
 --
 -- Name: FUNCTION lock_open_version(p_tenant_id uuid, p_version_id uuid); Type: ACL; Schema: franchise; Owner: app_migrator
@@ -33794,6 +38054,28 @@ GRANT ALL ON FUNCTION franchise.current_agreement_version(p_tenant_id uuid) TO f
 
 REVOKE ALL ON FUNCTION franchise.lock_open_version(p_tenant_id uuid, p_version_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION franchise.lock_open_version(p_tenant_id uuid, p_version_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION onboarding_task_codes(); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.onboarding_task_codes() FROM PUBLIC;
+GRANT ALL ON FUNCTION franchise.onboarding_task_codes() TO app_api;
+GRANT ALL ON FUNCTION franchise.onboarding_task_codes() TO fn_franchise_onboarding;
+
+--
+-- Name: FUNCTION onboarding_writer(p_relid oid, p_tenant_id uuid); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.onboarding_writer(p_relid oid, p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION franchise.onboarding_writer(p_relid oid, p_tenant_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION open_teach_out_recheck(p_tenant_id uuid, p_trigger text, p_trigger_ref uuid, p_enrolled_count integer); Type: ACL; Schema: franchise; Owner: fn_franchise_onboarding
+--
+
+REVOKE ALL ON FUNCTION franchise.open_teach_out_recheck(p_tenant_id uuid, p_trigger text, p_trigger_ref uuid, p_enrolled_count integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION franchise.open_teach_out_recheck(p_tenant_id uuid, p_trigger text, p_trigger_ref uuid, p_enrolled_count integer) TO app_worker;
 
 --
 -- Name: FUNCTION purge_expired_idempotency_keys(p_limit integer); Type: ACL; Schema: franchise; Owner: fn_franchise_retention
@@ -33821,6 +38103,12 @@ REVOKE ALL ON FUNCTION franchise.record_agreement_status() FROM PUBLIC;
 REVOKE ALL ON FUNCTION franchise.record_application_status() FROM PUBLIC;
 
 --
+-- Name: FUNCTION record_onboarding_status(); Type: ACL; Schema: franchise; Owner: fn_franchise_history
+--
+
+REVOKE ALL ON FUNCTION franchise.record_onboarding_status() FROM PUBLIC;
+
+--
 -- Name: TABLE refdata_new_parents; Type: ACL; Schema: franchise; Owner: app_migrator
 --
 
@@ -33843,6 +38131,38 @@ REVOKE ALL ON FUNCTION franchise.refdata_register_parent() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION franchise.refuse_late_child_row() FROM PUBLIC;
+
+--
+-- Name: FUNCTION teach_out_funded(p_tenant_id uuid); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.teach_out_funded(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION franchise.teach_out_funded(p_tenant_id uuid) TO app_api;
+GRANT ALL ON FUNCTION franchise.teach_out_funded(p_tenant_id uuid) TO fn_franchise_onboarding;
+
+--
+-- Name: FUNCTION teach_out_recheck_candidates(); Type: ACL; Schema: franchise; Owner: fn_franchise_onboarding
+--
+
+REVOKE ALL ON FUNCTION franchise.teach_out_recheck_candidates() FROM PUBLIC;
+GRANT ALL ON FUNCTION franchise.teach_out_recheck_candidates() TO app_worker;
+
+--
+-- Name: FUNCTION teach_out_recheck_overdue(p_tenant_id uuid); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.teach_out_recheck_overdue(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION franchise.teach_out_recheck_overdue(p_tenant_id uuid) TO app_api;
+GRANT ALL ON FUNCTION franchise.teach_out_recheck_overdue(p_tenant_id uuid) TO fn_franchise_onboarding;
+
+--
+-- Name: FUNCTION teach_out_refusal(p_tenant_id uuid); Type: ACL; Schema: franchise; Owner: fn_franchise_onboarding
+--
+
+REVOKE ALL ON FUNCTION franchise.teach_out_refusal(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION franchise.teach_out_refusal(p_tenant_id uuid) TO app_api;
+GRANT ALL ON FUNCTION franchise.teach_out_refusal(p_tenant_id uuid) TO app_api_hq;
+GRANT ALL ON FUNCTION franchise.teach_out_refusal(p_tenant_id uuid) TO app_worker;
 
 --
 -- Name: FUNCTION check_delivery_change(); Type: ACL; Schema: notifications; Owner: app_migrator
@@ -34461,6 +38781,7 @@ GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.occurred_at; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34477,6 +38798,7 @@ GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.schema_version; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34493,6 +38815,7 @@ GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(schema_version) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.category; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34509,6 +38832,7 @@ GRANT INSERT(category) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(category) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(category) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(category) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(category) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.action; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34525,6 +38849,7 @@ GRANT INSERT(action) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(action) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(action) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(action) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(action) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.outcome; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34541,6 +38866,7 @@ GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(outcome) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.reason_code; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34557,6 +38883,7 @@ GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(reason_code) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.severity; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34573,6 +38900,7 @@ GRANT INSERT(severity) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(severity) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.actor_type; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34589,6 +38917,7 @@ GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(actor_type) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.actor_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34605,6 +38934,7 @@ GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(actor_id) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.actor_session_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34621,6 +38951,7 @@ GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.auth_method; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34637,6 +38968,7 @@ GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(auth_method) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.mfa_level; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34653,6 +38985,7 @@ GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.role_grant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34669,6 +39002,7 @@ GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.on_behalf_of_actor_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34685,6 +39019,7 @@ GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.agent_config_version_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34701,6 +39036,7 @@ GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.agent_run_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34717,6 +39053,7 @@ GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.target_type; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34733,6 +39070,7 @@ GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(target_type) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.target_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34749,6 +39087,7 @@ GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(target_id) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.target_tenant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34765,6 +39104,7 @@ GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.acting_scope_tenant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34781,6 +39121,7 @@ GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.request_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34797,6 +39138,7 @@ GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(request_id) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.correlation_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34813,6 +39155,7 @@ GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.route; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34829,6 +39172,7 @@ GRANT INSERT(route) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(route) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(route) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(route) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(route) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.context_key_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34845,6 +39189,7 @@ GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.src_ip_enc; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34861,6 +39206,7 @@ GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.user_agent_enc; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34877,6 +39223,7 @@ GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.subject_person_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34893,6 +39240,7 @@ GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.details_dek_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34909,6 +39257,7 @@ GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN events.details; Type: ACL; Schema: audit; Owner: app_migrator
@@ -34925,6 +39274,7 @@ GRANT INSERT(details) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(details) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(details) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(details) ON TABLE audit.events TO fn_admissions_dedupe;
+GRANT INSERT(details) ON TABLE audit.events TO fn_franchise_onboarding;
 
 --
 -- Name: TABLE sealer_state; Type: ACL; Schema: audit; Owner: app_migrator
@@ -35743,6 +40093,15 @@ GRANT SELECT ON TABLE curriculum.requirement_courses TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.requirement_courses TO app_refdata_sync;
 
 --
+-- Name: TABLE subjects; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.subjects TO app_api;
+GRANT SELECT ON TABLE curriculum.subjects TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.subjects TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.subjects TO app_refdata_sync;
+
+--
 -- Name: TABLE account_balance_snapshots; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
@@ -35898,88 +40257,78 @@ GRANT INSERT(tenant_id) ON TABLE finance.book_keys TO app_api;
 GRANT INSERT(dek_id) ON TABLE finance.book_keys TO app_api;
 
 --
--- Name: TABLE credit_note_line_taxes; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: TABLE checkout_sessions; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT SELECT ON TABLE finance.credit_note_line_taxes TO app_api;
+GRANT SELECT ON TABLE finance.checkout_sessions TO app_api;
+GRANT SELECT ON TABLE finance.checkout_sessions TO fn_finance_payments;
 
 --
--- Name: COLUMN credit_note_line_taxes.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN checkout_sessions.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(tenant_id) ON TABLE finance.credit_note_line_taxes TO app_api;
+GRANT INSERT(tenant_id) ON TABLE finance.checkout_sessions TO fn_finance_payments;
 
 --
--- Name: COLUMN credit_note_line_taxes.credit_note_id; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN checkout_sessions.invoice_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(credit_note_id) ON TABLE finance.credit_note_line_taxes TO app_api;
+GRANT INSERT(invoice_id) ON TABLE finance.checkout_sessions TO fn_finance_payments;
 
 --
--- Name: COLUMN credit_note_line_taxes.line_no; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN checkout_sessions.payer_person_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(line_no) ON TABLE finance.credit_note_line_taxes TO app_api;
+GRANT INSERT(payer_person_id) ON TABLE finance.checkout_sessions TO fn_finance_payments;
 
 --
--- Name: COLUMN credit_note_line_taxes.tax_rate_version_id; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN checkout_sessions.provider_account_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(tax_rate_version_id) ON TABLE finance.credit_note_line_taxes TO app_api;
+GRANT INSERT(provider_account_id) ON TABLE finance.checkout_sessions TO fn_finance_payments;
 
 --
--- Name: COLUMN credit_note_line_taxes.base_minor; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN checkout_sessions.amount_minor; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(base_minor) ON TABLE finance.credit_note_line_taxes TO app_api;
+GRANT INSERT(amount_minor) ON TABLE finance.checkout_sessions TO fn_finance_payments;
 
 --
--- Name: COLUMN credit_note_line_taxes.tax_minor; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN checkout_sessions.currency; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(tax_minor) ON TABLE finance.credit_note_line_taxes TO app_api;
+GRANT INSERT(currency) ON TABLE finance.checkout_sessions TO fn_finance_payments;
 
 --
--- Name: TABLE credit_note_lines; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN checkout_sessions.disclosure_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT SELECT ON TABLE finance.credit_note_lines TO app_api;
+GRANT INSERT(disclosure_id) ON TABLE finance.checkout_sessions TO fn_finance_payments;
 
 --
--- Name: COLUMN credit_note_lines.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN checkout_sessions.status; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(tenant_id) ON TABLE finance.credit_note_lines TO app_api;
+GRANT UPDATE(status) ON TABLE finance.checkout_sessions TO app_api;
+GRANT UPDATE(status) ON TABLE finance.checkout_sessions TO fn_finance_payments;
 
 --
--- Name: COLUMN credit_note_lines.credit_note_id; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN checkout_sessions.provider_session_ref; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(credit_note_id) ON TABLE finance.credit_note_lines TO app_api;
+GRANT UPDATE(provider_session_ref) ON TABLE finance.checkout_sessions TO fn_finance_payments;
 
 --
--- Name: COLUMN credit_note_lines.invoice_id; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN checkout_sessions.checkout_url; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(invoice_id) ON TABLE finance.credit_note_lines TO app_api;
+GRANT UPDATE(checkout_url) ON TABLE finance.checkout_sessions TO fn_finance_payments;
 
 --
--- Name: COLUMN credit_note_lines.line_no; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN checkout_sessions.expires_at; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(line_no) ON TABLE finance.credit_note_lines TO app_api;
-
---
--- Name: COLUMN credit_note_lines.invoice_line_no; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(invoice_line_no) ON TABLE finance.credit_note_lines TO app_api;
-
---
--- Name: COLUMN credit_note_lines.amount_minor; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(amount_minor) ON TABLE finance.credit_note_lines TO app_api;
+GRANT UPDATE(expires_at) ON TABLE finance.checkout_sessions TO fn_finance_payments;
 
 --
 -- Name: TABLE fee_items; Type: ACL; Schema: finance; Owner: app_migrator
@@ -36042,6 +40391,7 @@ GRANT INSERT(intake_id) ON TABLE finance.fee_items TO app_api;
 
 GRANT SELECT ON TABLE finance.fee_schedule_versions TO app_api;
 GRANT SELECT ON TABLE finance.fee_schedule_versions TO fn_finance_catalog;
+GRANT SELECT ON TABLE finance.fee_schedule_versions TO fn_finance_payments;
 
 --
 -- Name: COLUMN fee_schedule_versions.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -36091,6 +40441,7 @@ GRANT UPDATE(decision_reason_code) ON TABLE finance.fee_schedule_versions TO app
 
 GRANT SELECT ON TABLE finance.fee_schedules TO app_api;
 GRANT SELECT ON TABLE finance.fee_schedules TO fn_finance_catalog;
+GRANT SELECT ON TABLE finance.fee_schedules TO fn_finance_payments;
 
 --
 -- Name: COLUMN fee_schedules.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -36284,6 +40635,7 @@ GRANT INSERT(tax_id_enc) ON TABLE finance.invoice_bill_to TO app_api;
 --
 
 GRANT SELECT ON TABLE finance.invoice_installments TO app_api;
+GRANT SELECT ON TABLE finance.invoice_installments TO fn_finance_payments;
 
 --
 -- Name: COLUMN invoice_installments.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -36406,6 +40758,189 @@ GRANT INSERT(posted_by_type) ON TABLE finance.journal_entries TO fn_finance_ledg
 --
 
 GRANT INSERT(posted_by) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: TABLE payments; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.payments TO app_api;
+GRANT SELECT ON TABLE finance.payments TO fn_finance_payments;
+
+--
+-- Name: COLUMN payments.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.provider_account_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(provider_account_id) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.provider_event_row_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(provider_event_row_id) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.checkout_session_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(checkout_session_id) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.provider_payment_ref; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(provider_payment_ref) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.payer_person_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(payer_person_id) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.amount_minor; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(amount_minor) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.currency; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(currency) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.status; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(status) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.receipt_number; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(receipt_number) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.captured_at; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(captured_at) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.payment_date; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(payment_date) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.journal_entry_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(journal_entry_id) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: TABLE provider_account_keys; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE finance.provider_account_keys TO fn_finance_webhooks;
+
+--
+-- Name: TABLE provider_accounts; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.provider_accounts TO app_api;
+GRANT SELECT ON TABLE finance.provider_accounts TO fn_finance_webhooks;
+GRANT SELECT ON TABLE finance.provider_accounts TO fn_finance_payments;
+
+--
+-- Name: COLUMN provider_accounts.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.provider_accounts TO fn_finance_webhooks;
+
+--
+-- Name: COLUMN provider_accounts.provider; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(provider) ON TABLE finance.provider_accounts TO fn_finance_webhooks;
+
+--
+-- Name: COLUMN provider_accounts.account_ref; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(account_ref) ON TABLE finance.provider_accounts TO fn_finance_webhooks;
+
+--
+-- Name: COLUMN provider_accounts.currency; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(currency) ON TABLE finance.provider_accounts TO fn_finance_webhooks;
+
+--
+-- Name: COLUMN provider_accounts.time_zone; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(time_zone) ON TABLE finance.provider_accounts TO fn_finance_webhooks;
+
+--
+-- Name: COLUMN provider_accounts.config_secret_ref; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(config_secret_ref) ON TABLE finance.provider_accounts TO fn_finance_webhooks;
+
+--
+-- Name: COLUMN provider_accounts.created_by; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(created_by) ON TABLE finance.provider_accounts TO fn_finance_webhooks;
+
+--
+-- Name: TABLE provider_events; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.provider_events TO app_api;
+
+--
+-- Name: COLUMN provider_events.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.provider_events TO app_api;
+
+--
+-- Name: COLUMN provider_events.provider_account_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(provider_account_id) ON TABLE finance.provider_events TO app_api;
+
+--
+-- Name: COLUMN provider_events.provider_event_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(provider_event_id) ON TABLE finance.provider_events TO app_api;
+
+--
+-- Name: COLUMN provider_events.event_type; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(event_type) ON TABLE finance.provider_events TO app_api;
+
+--
+-- Name: COLUMN provider_events.payload_sha256; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(payload_sha256) ON TABLE finance.provider_events TO app_api;
+
+--
+-- Name: COLUMN provider_events.result; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(result) ON TABLE finance.provider_events TO app_api;
 
 --
 -- Name: TABLE status_history; Type: ACL; Schema: finance; Owner: app_migrator
@@ -36698,6 +41233,7 @@ GRANT INSERT(service_code) ON TABLE franchise.agreement_services TO app_api;
 
 GRANT SELECT ON TABLE franchise.agreement_versions TO app_api;
 GRANT SELECT ON TABLE franchise.agreement_versions TO fn_franchise_agreements;
+GRANT SELECT ON TABLE franchise.agreement_versions TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN agreement_versions.tenant_id; Type: ACL; Schema: franchise; Owner: app_migrator
@@ -36813,6 +41349,7 @@ GRANT UPDATE(updated_at) ON TABLE franchise.agreement_versions TO app_api;
 
 GRANT SELECT ON TABLE franchise.agreements TO app_api;
 GRANT SELECT ON TABLE franchise.agreements TO fn_franchise_agreements;
+GRANT SELECT ON TABLE franchise.agreements TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN agreements.tenant_id; Type: ACL; Schema: franchise; Owner: app_migrator
@@ -36931,6 +41468,7 @@ GRANT INSERT(is_applicant) ON TABLE franchise.application_owners TO app_api;
 GRANT SELECT ON TABLE franchise.applications TO app_api;
 GRANT SELECT ON TABLE franchise.applications TO app_api_hq;
 GRANT SELECT ON TABLE franchise.applications TO fn_core_tenancy;
+GRANT SELECT ON TABLE franchise.applications TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN applications.tenant_id; Type: ACL; Schema: franchise; Owner: app_migrator
@@ -37076,6 +41614,7 @@ GRANT INSERT(requested_by) ON TABLE franchise.centre_requests TO app_api;
 
 GRANT SELECT ON TABLE franchise.due_diligence_checks TO app_api;
 GRANT SELECT ON TABLE franchise.due_diligence_checks TO app_api_hq;
+GRANT SELECT ON TABLE franchise.due_diligence_checks TO fn_franchise_onboarding;
 
 --
 -- Name: COLUMN due_diligence_checks.tenant_id; Type: ACL; Schema: franchise; Owner: app_migrator
@@ -37199,6 +41738,110 @@ GRANT INSERT(resource_type) ON TABLE franchise.idempotency_keys TO app_api;
 GRANT INSERT(resource_id) ON TABLE franchise.idempotency_keys TO app_api;
 
 --
+-- Name: TABLE onboarding_tasks; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE franchise.onboarding_tasks TO app_api;
+GRANT SELECT ON TABLE franchise.onboarding_tasks TO fn_franchise_onboarding;
+
+--
+-- Name: COLUMN onboarding_tasks.tenant_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE franchise.onboarding_tasks TO app_api;
+
+--
+-- Name: COLUMN onboarding_tasks.code; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(code) ON TABLE franchise.onboarding_tasks TO app_api;
+
+--
+-- Name: COLUMN onboarding_tasks.status; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(status) ON TABLE franchise.onboarding_tasks TO app_api;
+
+--
+-- Name: COLUMN onboarding_tasks.evidence_file_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(evidence_file_id) ON TABLE franchise.onboarding_tasks TO app_api;
+
+--
+-- Name: COLUMN onboarding_tasks.reason_code; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(reason_code) ON TABLE franchise.onboarding_tasks TO app_api;
+
+--
+-- Name: COLUMN onboarding_tasks.recorded_by; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(recorded_by) ON TABLE franchise.onboarding_tasks TO app_api;
+
+--
+-- Name: TABLE staff_checks; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE franchise.staff_checks TO app_api;
+GRANT SELECT ON TABLE franchise.staff_checks TO fn_franchise_onboarding;
+
+--
+-- Name: COLUMN staff_checks.tenant_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE franchise.staff_checks TO app_api;
+
+--
+-- Name: COLUMN staff_checks.membership_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(membership_id) ON TABLE franchise.staff_checks TO app_api;
+
+--
+-- Name: COLUMN staff_checks.kind; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(kind) ON TABLE franchise.staff_checks TO app_api;
+
+--
+-- Name: COLUMN staff_checks.outcome; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(outcome) ON TABLE franchise.staff_checks TO app_api;
+
+--
+-- Name: COLUMN staff_checks.checked_on; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(checked_on) ON TABLE franchise.staff_checks TO app_api;
+
+--
+-- Name: COLUMN staff_checks.expires_on; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(expires_on) ON TABLE franchise.staff_checks TO app_api;
+
+--
+-- Name: COLUMN staff_checks.evidence_file_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(evidence_file_id) ON TABLE franchise.staff_checks TO app_api;
+
+--
+-- Name: COLUMN staff_checks.reason_code; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(reason_code) ON TABLE franchise.staff_checks TO app_api;
+
+--
+-- Name: COLUMN staff_checks.recorded_by; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(recorded_by) ON TABLE franchise.staff_checks TO app_api;
+
+--
 -- Name: TABLE status_history; Type: ACL; Schema: franchise; Owner: app_migrator
 --
 
@@ -37257,6 +41900,292 @@ GRANT INSERT(actor_id) ON TABLE franchise.status_history TO fn_franchise_history
 --
 
 GRANT INSERT(correlation_id) ON TABLE franchise.status_history TO fn_franchise_history;
+
+--
+-- Name: TABLE teach_out_funding_checks; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE franchise.teach_out_funding_checks TO app_api;
+GRANT SELECT ON TABLE franchise.teach_out_funding_checks TO fn_franchise_onboarding;
+
+--
+-- Name: COLUMN teach_out_funding_checks.tenant_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE franchise.teach_out_funding_checks TO app_api;
+
+--
+-- Name: COLUMN teach_out_funding_checks.plan_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(plan_id) ON TABLE franchise.teach_out_funding_checks TO app_api;
+
+--
+-- Name: COLUMN teach_out_funding_checks.reason; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(reason) ON TABLE franchise.teach_out_funding_checks TO app_api;
+
+--
+-- Name: COLUMN teach_out_funding_checks.recheck_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(recheck_id) ON TABLE franchise.teach_out_funding_checks TO app_api;
+
+--
+-- Name: COLUMN teach_out_funding_checks.instrument; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(instrument) ON TABLE franchise.teach_out_funding_checks TO app_api;
+
+--
+-- Name: COLUMN teach_out_funding_checks.currency; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(currency) ON TABLE franchise.teach_out_funding_checks TO app_api;
+
+--
+-- Name: COLUMN teach_out_funding_checks.amount_minor; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(amount_minor) ON TABLE franchise.teach_out_funding_checks TO app_api;
+
+--
+-- Name: COLUMN teach_out_funding_checks.term_cost_minor; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(term_cost_minor) ON TABLE franchise.teach_out_funding_checks TO app_api;
+
+--
+-- Name: COLUMN teach_out_funding_checks.delivery_cost_6m_minor; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(delivery_cost_6m_minor) ON TABLE franchise.teach_out_funding_checks TO app_api;
+
+--
+-- Name: COLUMN teach_out_funding_checks.evidence_file_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(evidence_file_id) ON TABLE franchise.teach_out_funding_checks TO app_api;
+
+--
+-- Name: COLUMN teach_out_funding_checks.enrolled_count; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(enrolled_count) ON TABLE franchise.teach_out_funding_checks TO app_api;
+
+--
+-- Name: COLUMN teach_out_funding_checks.submitted_by; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(submitted_by) ON TABLE franchise.teach_out_funding_checks TO app_api;
+
+--
+-- Name: COLUMN teach_out_funding_checks.status; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE franchise.teach_out_funding_checks TO app_api;
+
+--
+-- Name: COLUMN teach_out_funding_checks.checked_by; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(checked_by) ON TABLE franchise.teach_out_funding_checks TO app_api;
+
+--
+-- Name: COLUMN teach_out_funding_checks.checked_at; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(checked_at) ON TABLE franchise.teach_out_funding_checks TO app_api;
+
+--
+-- Name: COLUMN teach_out_funding_checks.check_reason_code; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(check_reason_code) ON TABLE franchise.teach_out_funding_checks TO app_api;
+
+--
+-- Name: COLUMN teach_out_funding_checks.row_version; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(row_version) ON TABLE franchise.teach_out_funding_checks TO app_api;
+
+--
+-- Name: COLUMN teach_out_funding_checks.updated_at; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE franchise.teach_out_funding_checks TO app_api;
+
+--
+-- Name: TABLE teach_out_plans; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE franchise.teach_out_plans TO app_api;
+GRANT SELECT ON TABLE franchise.teach_out_plans TO fn_franchise_onboarding;
+
+--
+-- Name: COLUMN teach_out_plans.tenant_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE franchise.teach_out_plans TO app_api;
+
+--
+-- Name: COLUMN teach_out_plans.version_no; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(version_no) ON TABLE franchise.teach_out_plans TO app_api;
+
+--
+-- Name: COLUMN teach_out_plans.successor_tenant_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(successor_tenant_id) ON TABLE franchise.teach_out_plans TO app_api;
+
+--
+-- Name: COLUMN teach_out_plans.plan_file_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(plan_file_id) ON TABLE franchise.teach_out_plans TO app_api;
+
+--
+-- Name: COLUMN teach_out_plans.status; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE franchise.teach_out_plans TO app_api;
+
+--
+-- Name: COLUMN teach_out_plans.prepared_by; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(prepared_by) ON TABLE franchise.teach_out_plans TO app_api;
+
+--
+-- Name: COLUMN teach_out_plans.approved_by; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(approved_by) ON TABLE franchise.teach_out_plans TO app_api;
+
+--
+-- Name: COLUMN teach_out_plans.approved_at; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(approved_at) ON TABLE franchise.teach_out_plans TO app_api;
+
+--
+-- Name: COLUMN teach_out_plans.row_version; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(row_version) ON TABLE franchise.teach_out_plans TO app_api;
+
+--
+-- Name: COLUMN teach_out_plans.updated_at; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE franchise.teach_out_plans TO app_api;
+
+--
+-- Name: TABLE teach_out_rechecks; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE franchise.teach_out_rechecks TO app_api;
+GRANT SELECT ON TABLE franchise.teach_out_rechecks TO fn_franchise_onboarding;
+
+--
+-- Name: COLUMN teach_out_rechecks.tenant_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE franchise.teach_out_rechecks TO fn_franchise_onboarding;
+
+--
+-- Name: COLUMN teach_out_rechecks.trigger; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(trigger) ON TABLE franchise.teach_out_rechecks TO fn_franchise_onboarding;
+
+--
+-- Name: COLUMN teach_out_rechecks.trigger_ref; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(trigger_ref) ON TABLE franchise.teach_out_rechecks TO fn_franchise_onboarding;
+
+--
+-- Name: COLUMN teach_out_rechecks.enrolled_count; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(enrolled_count) ON TABLE franchise.teach_out_rechecks TO fn_franchise_onboarding;
+
+--
+-- Name: TABLE tenant_domains; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE franchise.tenant_domains TO app_api;
+GRANT SELECT ON TABLE franchise.tenant_domains TO fn_franchise_onboarding;
+
+--
+-- Name: COLUMN tenant_domains.tenant_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE franchise.tenant_domains TO app_api;
+
+--
+-- Name: COLUMN tenant_domains.domain; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(domain) ON TABLE franchise.tenant_domains TO app_api;
+
+--
+-- Name: COLUMN tenant_domains.verification_token; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(verification_token) ON TABLE franchise.tenant_domains TO app_api;
+
+--
+-- Name: COLUMN tenant_domains.status; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE franchise.tenant_domains TO app_api;
+
+--
+-- Name: COLUMN tenant_domains.added_by; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(added_by) ON TABLE franchise.tenant_domains TO app_api;
+
+--
+-- Name: COLUMN tenant_domains.verified_by; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(verified_by) ON TABLE franchise.tenant_domains TO app_api;
+
+--
+-- Name: COLUMN tenant_domains.verified_at; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(verified_at) ON TABLE franchise.tenant_domains TO app_api;
+
+--
+-- Name: COLUMN tenant_domains.revoked_by; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(revoked_by) ON TABLE franchise.tenant_domains TO app_api;
+
+--
+-- Name: COLUMN tenant_domains.revoked_at; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(revoked_at) ON TABLE franchise.tenant_domains TO app_api;
+
+--
+-- Name: COLUMN tenant_domains.row_version; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(row_version) ON TABLE franchise.tenant_domains TO app_api;
+
+--
+-- Name: COLUMN tenant_domains.updated_at; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE franchise.tenant_domains TO app_api;
 
 --
 -- Name: TABLE territories; Type: ACL; Schema: franchise; Owner: app_migrator
@@ -38217,6 +43146,7 @@ GRANT INSERT(level) ON TABLE sis.academic_calendars TO app_api;
 --
 
 GRANT SELECT ON TABLE sis.academic_sessions TO app_api;
+GRANT SELECT ON TABLE sis.academic_sessions TO app_worker;
 
 --
 -- Name: COLUMN academic_sessions.calendar_id; Type: ACL; Schema: sis; Owner: app_migrator
@@ -38464,7 +43394,7 @@ GRANT SELECT ON TABLE sis.session_types TO app_api;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_retention [admin], fn_finance_retention [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_sis_retention [admin], fn_sis_retention [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_sis_retention [admin], fn_sis_retention [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
@@ -38483,9 +43413,12 @@ GRANT SELECT ON TABLE sis.session_types TO app_api;
 -- fn_core_tenancy NOLOGIN NOINHERIT
 -- fn_finance_catalog NOLOGIN NOINHERIT
 -- fn_finance_ledger NOLOGIN NOINHERIT
+-- fn_finance_payments NOLOGIN NOINHERIT
 -- fn_finance_retention NOLOGIN NOINHERIT
+-- fn_finance_webhooks NOLOGIN NOINHERIT
 -- fn_franchise_agreements NOLOGIN NOINHERIT
 -- fn_franchise_history NOLOGIN NOINHERIT
+-- fn_franchise_onboarding NOLOGIN NOINHERIT
 -- fn_franchise_retention NOLOGIN NOINHERIT
 -- fn_notifications_retention NOLOGIN NOINHERIT
 -- fn_privacy_requests NOLOGIN NOINHERIT

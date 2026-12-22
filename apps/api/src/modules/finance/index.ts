@@ -4,9 +4,12 @@
 // (ADR-009).
 //
 // Task 18 added finance.idempotency_keys with its purge (the finance write
-// routes). TODO(M1-31): add finance.outbox with its relay and partition
-// maintenance with the first finance event that has a consumer (decision
-// log 2026-12-21, task 18).
+// routes). Task 31 (payments) still emits no finance event with a consumer:
+// the payment is posted in the webhook's own transaction and the portal
+// reads it back. TODO(M1-28): add finance.outbox with its relay and
+// partition maintenance with the first finance event that has a consumer
+// (the deposit condition of the student record, Q-8; decision log
+// 2026-12-22, task 31).
 export { ACCOUNTING_EXPORT, FinanceModule } from './finance.module.js';
 export type { FinanceModuleOptions } from './finance.module.js';
 export { createAccountingExport } from './accounting-export/infrastructure/accounting-export-factory.js';
@@ -51,3 +54,14 @@ export type { FinanceWriteRequest } from './shared/application/finance-access.js
 // The public catalog's prices (Milestone 1 task 22), for modules/admissions.
 export { readCatalogFees } from './fees/application/catalog-fees.js';
 export type { CatalogFeeQuery } from './fees/application/catalog-fees.js';
+// Hosted checkout and signed payment webhooks (Milestone 1 task 31).
+export { createPaymentProvider } from './payments/infrastructure/payment-provider-factory.js';
+export type { PaymentProviderConfig } from './payments/infrastructure/payment-provider-factory.js';
+export type {
+  CheckoutRequest,
+  OpenedCheckout,
+  PaymentProvider,
+  VerifiedWebhookEvent,
+} from './payments/domain/payment-provider.js';
+export { openProviderAccount } from './payments/application/provider-accounts.js';
+export type { OpenProviderAccountInput } from './payments/application/provider-accounts.js';

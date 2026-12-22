@@ -21,6 +21,10 @@ export const FilePurposeSchema = z.enum([
   'franchise.agreement',
   'admissions.evidence',
   'franchise.application',
+  'franchise.onboarding_evidence',
+  'franchise.staff_check',
+  'franchise.teach_out_plan',
+  'franchise.teach_out_funding',
 ]);
 
 /**

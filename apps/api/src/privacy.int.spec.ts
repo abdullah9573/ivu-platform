@@ -56,8 +56,8 @@ import {
 } from './modules/privacy/index.js';
 
 // The privacy module against the migrated database (Milestone 1 task 46
-// "Done when"; SRS SEC-08, TEN-06; migrations 20261222190000 to
-// 20261222190200), through the module's application functions:
+// "Done when"; SRS SEC-08, TEN-06; migrations 20261223110000 to
+// 20261223110200), through the module's application functions:
 //
 // - a deletion request with a lawful retention exception deletes the rest
 //   and keeps the exception (SEC-08 acceptance);

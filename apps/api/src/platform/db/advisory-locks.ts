@@ -123,6 +123,21 @@ export const ADVISORY_LOCK_KEYS = {
    * review of PR #75; Milestone 1 task 23). Transaction-level.
    */
   leadDisputePairs: 13,
+  /**
+   * finance.open_checkout_session(): a keyed lock class, one lock per
+   * invoice. The checkouts of one invoice open one at a time, so two
+   * retries with different keys cannot both start a live checkout for the
+   * same balance (CMS-FIN-02, FINF-04; Milestone 1 task 31).
+   * Transaction-level.
+   */
+  invoiceCheckouts: 19,
+  /**
+   * franchise.check_domain_unique(): a keyed lock class, not a single lock.
+   * Claims of one domain name run one at a time, so two franchises cannot
+   * both add or keep the same name (FMS-07; Milestone 1 task 21).
+   * Transaction-level.
+   */
+  tenantDomains: 21,
 } as const;
 
 /**
@@ -187,6 +202,18 @@ export const SESSION_DATES_LOCK_CLASS = 73_868_514;
  */
 export const TERRITORY_RIGHTS_LOCK_CLASS = 73_868_515;
 
+/**
+ * First key of the invoice-checkout lock class (key 19): the IVU namespace
+ * digits followed by 19. The second key is hashtext(invoice id); two
+ * invoices sharing a hash only wait for each other, which is harmless.
+ */
+export const INVOICE_CHECKOUT_LOCK_CLASS = 73_868_519;
+/**
+ * First key of the domain-claim lock class (key 21): the IVU namespace
+ * digits followed by 21. The second key is hashtext(domain); two names
+ * sharing a hash only wait for each other, which is harmless.
+ */
+export const TENANT_DOMAIN_LOCK_CLASS = 73_868_521;
 /**
  * First key of the export-link lock class (key 25): the IVU namespace digits
  * followed by 25. The second key is hashtext(export id); two exports sharing
