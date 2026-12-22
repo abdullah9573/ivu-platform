@@ -1,9 +1,13 @@
-import type {
-  CreateInvitationRequest,
-  CreatedInvitation,
-  Membership as StaffMembership,
-  PublicCatalogEntryDetail,
-  PublicCatalogPage,
+import {
+  PublicCatalogQuerySchema,
+  type CatalogDeliveryMode,
+  type CatalogProgramLevel,
+  type CreateInvitationRequest,
+  type CreatedInvitation,
+  type Membership as StaffMembership,
+  type PublicCatalogEntryDetail,
+  type PublicCatalogFilters,
+  type PublicCatalogPage,
 } from '@ivu/contracts';
 import type { InquiryReceipt, InquiryRequest } from '@/features/public/inquiry';
 import type * as fr from '@/features/franchise/model';
@@ -170,29 +174,50 @@ async function publicCall<T>(path: string, init?: RequestInit): Promise<T> {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** The query of the public catalog the screens send (task 22 `PublicCatalogQuerySchema`). */
+/** The query of the public catalog the screens send (task 22 and 22b `PublicCatalogQuerySchema`). */
 export interface PublicCatalogQueryInput {
   limit?: number;
   cursor?: string;
   /** ISO 3166-1 alpha-2, for example `PK`. */
   country?: string;
+  /** Programme levels; any of them matches (task 22b). */
+  levels?: readonly CatalogProgramLevel[];
+  /** Subject codes from the filters route; any of them matches. */
+  subjects?: readonly string[];
+  /** Delivery modes ("How you study"); any of them matches. */
+  modes?: readonly CatalogDeliveryMode[];
+  /** Words of the programme name; every word must start a word of the name. */
+  q?: string;
 }
 
-/** The query string of the public catalog; only the contract's fields, each checked. */
+/**
+ * The query string of the public catalog. Only the contract's fields, and the whole query is
+ * checked with the contract schema before it is sent, so a value the API would refuse never
+ * leaves the browser (task 22b).
+ */
 export function publicCatalogSearch(query: PublicCatalogQueryInput = {}): string {
-  const params = new URLSearchParams();
-  if (query.limit !== undefined) params.set('limit', String(query.limit));
-  if (query.cursor !== undefined) {
-    if (!/^[A-Za-z0-9_-]{1,200}$/.test(query.cursor))
-      throw new ApiError(400, 'We could not load more programmes. Refresh the page.');
-    params.set('cursor', query.cursor);
+  const fields: Record<string, string> = {};
+  if (query.limit !== undefined) fields.limit = String(query.limit);
+  if (query.cursor !== undefined) fields.cursor = query.cursor;
+  if (query.country) fields.country = query.country;
+  if (query.levels?.length) fields.level = [...new Set(query.levels)].join(',');
+  if (query.subjects?.length) fields.subject = [...new Set(query.subjects)].join(',');
+  if (query.modes?.length) fields.mode = [...new Set(query.modes)].join(',');
+  const q = query.q?.trim();
+  if (q) fields.q = q;
+  const checked = PublicCatalogQuerySchema.safeParse(fields);
+  if (!checked.success) {
+    const path = checked.error.issues[0]?.path[0];
+    throw new ApiError(
+      400,
+      path === 'q'
+        ? 'Search with letters and numbers only, up to 100 characters.'
+        : path === 'cursor'
+          ? 'We could not load more programmes. Refresh the page.'
+          : 'Choose from the lists shown.',
+    );
   }
-  if (query.country) {
-    if (!/^[A-Z]{2}$/.test(query.country))
-      throw new ApiError(400, 'Choose a country from the list.');
-    params.set('country', query.country);
-  }
-  const text = params.toString();
+  const text = new URLSearchParams(fields).toString();
   return text ? `?${text}` : '';
 }
 
@@ -403,6 +428,8 @@ export const liveApi = {
   /** One page of the public catalog (task 22; keyset pages of at most 20, no sign-in). */
   publicCatalog: (query: PublicCatalogQueryInput = {}) =>
     publicCall<PublicCatalogPage>(`/public/catalog${publicCatalogSearch(query)}`),
+  /** What the catalogue's filters offer: the open markets and the subjects (task 22b). */
+  publicCatalogFilters: () => publicCall<PublicCatalogFilters>('/public/catalog/filters'),
   /** One public catalog entry with its programme page details (task 22). */
   publicCatalogEntry: async (id: string) => {
     // The route takes a UUID only; any other address is a page that does not exist.

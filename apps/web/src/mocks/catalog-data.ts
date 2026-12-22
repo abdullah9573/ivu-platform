@@ -33,6 +33,29 @@ export const INTAKE_IDS = {
   certAi: '00000000-0000-4000-8000-00000000d003',
 } as const;
 
+/** The preview subjects (task 22b), as HQ's curriculum names them. */
+export const PREVIEW_SUBJECTS = {
+  computing: { code: 'computing', name: 'Computer Science' },
+  data_ai: { code: 'data_ai', name: 'Data Science and AI' },
+  business: { code: 'business', name: 'Business and Management' },
+  education: { code: 'education', name: 'Education' },
+} as const;
+
+/** The subject of each preview programme, by programme code. */
+const SUBJECT_OF: Record<string, (typeof PREVIEW_SUBJECTS)[keyof typeof PREVIEW_SUBJECTS]> = {
+  'BSC-CS': PREVIEW_SUBJECTS.computing,
+  'BSC-SE': PREVIEW_SUBJECTS.computing,
+  'BSC-CYB': PREVIEW_SUBJECTS.computing,
+  'FY-COMP': PREVIEW_SUBJECTS.computing,
+  'MSC-DS': PREVIEW_SUBJECTS.data_ai,
+  'BSC-DSAI': PREVIEW_SUBJECTS.data_ai,
+  'CERT-AAI': PREVIEW_SUBJECTS.data_ai,
+  'SC-PYDA': PREVIEW_SUBJECTS.data_ai,
+  BBA: PREVIEW_SUBJECTS.business,
+  MBA: PREVIEW_SUBJECTS.business,
+  'PGCERT-ED': PREVIEW_SUBJECTS.education,
+};
+
 /** Clearly preview text, so nobody reads it as a real recognition claim. */
 const RECOGNITION = {
   awardingBody: 'Imperial Virtual University (preview awarding body)',
@@ -199,6 +222,7 @@ function entry(
       code,
       name,
       level,
+      subject: SUBJECT_OF[code] ? { ...SUBJECT_OF[code] } : null,
     },
     intake: {
       intakeId: intake.intakeId,

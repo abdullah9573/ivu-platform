@@ -156,6 +156,14 @@ export const REFDATA_TABLES: readonly RefdataTable[] = [
     removal: 'never',
   },
   {
+    table: 'curriculum.subjects',
+    schema: 'curriculum',
+    columns: { code: 'text', name: 'text' },
+    key: ['code'],
+    mutable: { name: 'free' },
+    removal: 'never',
+  },
+  {
     table: 'curriculum.grade_schemes',
     schema: 'curriculum',
     columns: { id: 'uuid', code: 'text', name: 'text' },
@@ -263,9 +271,17 @@ export const REFDATA_TABLES: readonly RefdataTable[] = [
   {
     table: 'curriculum.programs',
     schema: 'curriculum',
-    columns: { id: 'uuid', code: 'text', name: 'text', level: 'text', awarding_body: 'text' },
+    columns: {
+      id: 'uuid',
+      code: 'text',
+      name: 'text',
+      level: 'text',
+      subject_code: 'text',
+      awarding_body: 'text',
+    },
     key: ['id'],
-    mutable: { name: 'free' },
+    // The subject is set once (task 22b, migration 20261222160040).
+    mutable: { name: 'free', subject_code: 'once' },
     removal: 'never',
   },
   {

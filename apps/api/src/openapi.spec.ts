@@ -88,6 +88,7 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/privileged-removals/{requestId}/reject',
       // The public program catalog (Milestone 1 task 22).
       '/v1/public/catalog',
+      '/v1/public/catalog/filters',
       '/v1/public/catalog/{entryId}',
       '/v1/registrations',
       '/v1/sections/{sectionId}',
