@@ -23,6 +23,8 @@ export const ROLE_GRANTED_TRIGGER: NotificationTrigger<RoleGrantedSource> = {
   eventTypes: ['core.role_grant.approved'],
   sourceId: (event: OutboxEnvelope) => event.aggregateId,
   templateCode: 'identity.role_granted',
+  // Also in the grantee's in-app list (Milestone 1 task 59).
+  inApp: true,
   async load(tx: ContextTransaction, grantId: string): Promise<RoleGrantedSource | null> {
     const grant = await readRoleGrantNotice(tx, grantId);
     if (grant === undefined) return null;

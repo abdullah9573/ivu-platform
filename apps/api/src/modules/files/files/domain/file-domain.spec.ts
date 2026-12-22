@@ -1,4 +1,4 @@
-import { FileContentTypeSchema, FilePurposeSchema } from '@ivu/contracts';
+import { FileContentTypeSchema, FilePurposeSchema, SelfFilePurposeSchema } from '@ivu/contracts';
 import { readFileSync } from 'node:fs';
 import { matchesDeclaredType, sniffContentType } from './content-sniffing.js';
 import { FILE_PURPOSES } from './file-purposes.js';
@@ -74,8 +74,9 @@ describe('purpose registry (M1-6)', () => {
       expect(definition.maxBytes).toBeLessThanOrEqual(100 * 1024 * 1024);
       expect(definition.retentionCategory).toMatch(/^[a-z][a-z0-9_]{0,63}$/);
       expect(definition.module).toMatch(/^[a-z][a-z0-9_]{0,31}$/);
-      // Who may upload: known role permissions, never the generic file ones.
-      expect(definition.uploadPermissions.length).toBeGreaterThan(0);
+      // Who may upload: known role permissions, never the generic file ones;
+      // a self purpose has none, so no tenant route accepts it (task 19).
+      expect(definition.uploadPermissions.length > 0).toBe(definition.selfUpload !== true);
       for (const code of definition.uploadPermissions) {
         expect(CATALOG_PERMISSIONS).toContain(code);
         expect(code.startsWith('core.file.')).toBe(false);
@@ -83,5 +84,14 @@ describe('purpose registry (M1-6)', () => {
       // No sensitive purpose until assignment-based access exists (02 D15).
       expect(definition.classification).not.toBe('sensitive');
     }
+  });
+
+  it('marks exactly the contract self purposes as self uploads (M1-19)', () => {
+    const selfPurposes = FilePurposeSchema.options.filter(
+      (purpose) => FILE_PURPOSES[purpose].selfUpload === true,
+    );
+    expect(selfPurposes).toEqual([...SelfFilePurposeSchema.options]);
+    // The database's self policies name exactly this purpose (20261222110400).
+    expect(selfPurposes).toEqual(['franchise.application']);
   });
 });

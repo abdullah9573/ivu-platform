@@ -24,7 +24,15 @@ export function DataTable<R extends Record<string, unknown>>({
   caption,
 }: DataTableProps<R>) {
   return (
-    <div className="ivu-table-wrap">
+    // The box scrolls sideways on a narrow screen, so a keyboard user must be able to reach it
+    // (WCAG 2.1.1; axe scrollable-region-focusable, found by the task 38 phone run). It becomes a
+    // tab stop only with a caption to name it: a stop a screen reader announces as nothing is worse.
+    <div
+      className="ivu-table-wrap"
+      tabIndex={caption ? 0 : undefined}
+      role={caption ? 'region' : undefined}
+      aria-label={caption}
+    >
       <table className="ivu-table">
         {caption ? (
           <caption style={{ position: 'absolute', insetInlineStart: -9999 }}>{caption}</caption>

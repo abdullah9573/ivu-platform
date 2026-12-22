@@ -5,6 +5,8 @@
 // through this file (ADR-009).
 export { TenancyModule } from './tenancy.module.js';
 export type { TenancyModuleOptions } from './tenancy.module.js';
+// The tenant's country, for country-specific reference data (Milestone 1 task 23).
+export { readTenantCountry } from './tenants/application/tenant-country.js';
 export {
   LIFECYCLE_TENANT_TYPES,
   TENANT_STATUSES,
@@ -21,12 +23,14 @@ export {
   TenantLifecycleRefusedError,
   approveTenantStatusChange,
   assertTenantMayEnrol,
+  centreCountryCode,
   assertTenantMayRecruit,
   lifecycleProblem,
   readTenantStatusChange,
   rejectTenantStatusChange,
   requestTenantStatusChange,
   reviewTenantSuspension,
+  tenantCountryCode,
   tenantLifecycleDecision,
 } from './lifecycle/application/tenant-lifecycle.js';
 export type {
@@ -35,3 +39,9 @@ export type {
   LifecycleOutcome,
   LifecycleWrite,
 } from './lifecycle/application/tenant-lifecycle.js';
+// Franchise tenants from approved applications (Milestone 1 task 19).
+export {
+  FranchiseTenantRefusedError,
+  createFranchiseTenant,
+  isKnownTimezone,
+} from './tenants/application/franchise-tenants.js';

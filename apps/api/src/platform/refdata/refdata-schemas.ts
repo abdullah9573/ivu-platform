@@ -279,6 +279,64 @@ export const curriculumFileSchema = z.strictObject({
 // compliance.json (sensitive; REG-01, REG-02, HEF-01)
 // ---------------------------------------------------------------------------
 
+/**
+ * The five roles of the authorization matrix (SRS §30, milestone Decisions
+ * 20): five different named people sign each country policy and program
+ * authorization row, one per role.
+ */
+export const SIGNATORY_ROLES = [
+  'academic_board',
+  'registrar',
+  'legal_counsel',
+  'security_officer',
+  'franchise_director',
+] as const;
+
+/** A role of the authorization matrix. */
+export type SignatoryRole = (typeof SIGNATORY_ROLES)[number];
+
+/**
+ * The REG-01 legal-review areas: franchise disclosure, registration,
+ * education licensing, consumer protection, tax, privacy, employment and
+ * AI delivery restrictions (decision log 2026-12-20).
+ */
+export const LEGAL_REVIEW_AREAS = [
+  'franchise_disclosure',
+  'registration',
+  'education_licensing',
+  'consumer_protection',
+  'tax',
+  'privacy',
+  'employment',
+  'ai_delivery',
+] as const;
+
+/** A REG-01 legal-review area. */
+export type LegalReviewArea = (typeof LEGAL_REVIEW_AREAS)[number];
+
+/**
+ * The prefix every fixture signatory carries, and no production signatory
+ * may: fake sign-offs can never pass as real ones (Decisions 25, Q-29).
+ */
+export const FIXTURE_SIGNATORY_PREFIX = 'fixture_';
+
+/**
+ * Sign-offs of one row: at most one per role. A signatory is a stable
+ * handle, never a name (no personal data in the repository); the owner
+ * keeps the register of who holds each handle (Q-29). Completeness and
+ * distinct people are checked in refdata-files.ts and by the database
+ * (migration 20261222100000).
+ */
+const signoffs = z
+  .array(
+    z.strictObject({
+      role: z.enum(SIGNATORY_ROLES),
+      signatory: code,
+      signedOn: date,
+    }),
+  )
+  .max(SIGNATORY_ROLES.length);
+
 /** apps/api/refdata/compliance.json */
 export const complianceFileSchema = z.strictObject({
   approvals,
@@ -293,6 +351,19 @@ export const complianceFileSchema = z.strictObject({
       guardianConsentAge: z.int().min(1).max(25).nullable(),
       effectiveFrom: date,
       approval: approvalRef,
+      /** REG-01: one entry per area; an approved country needs all, cleared. */
+      legalReview: z
+        .array(
+          z.strictObject({
+            area: z.enum(LEGAL_REVIEW_AREAS),
+            outcome: z.enum(['cleared', 'not_cleared']),
+            /** Where the evidence is kept (a document reference, never its text). */
+            evidenceRef: z.string().regex(/^[a-z0-9][a-z0-9_.:/#-]{0,127}$/, 'evidence reference'),
+            reviewedOn: date,
+          }),
+        )
+        .max(LEGAL_REVIEW_AREAS.length),
+      signoffs,
     }),
   ),
   programAuthorizations: z.array(
@@ -309,6 +380,8 @@ export const complianceFileSchema = z.strictObject({
       validFrom: instant,
       validTo: instant.nullable(),
       approval: approvalRef,
+      /** Every authorization needs all five (Decisions 20). */
+      signoffs,
       locations: z
         .array(
           z.strictObject({

@@ -139,8 +139,9 @@ export async function asOwnerRole<T>(
 
 /**
  * A franchise-network tenant under `parentId`, inserted as fn_core_tenancy
- * because core.create_tenant() needs an approved franchise source, which
- * the franchise module adds later (D13).
+ * with a made-up source, for tests that do not need the franchise
+ * application path (core.create_franchise_tenant(), Milestone 1 task 19;
+ * centres wait for centre requests, D13).
  */
 export async function createNetworkTenant(
   database: TestDatabase,
@@ -153,6 +154,8 @@ export async function createNetworkTenant(
    * functions move it on.
    */
   status: string = type === 'centre' ? 'active' : 'approved',
+  /** The tenant's country; the test country XA unless a test needs another. */
+  countryCode = 'XA',
 ): Promise<string> {
   const id = randomUUID();
   const sourceType = type === 'centre' ? 'centre_request' : 'franchise_application';
@@ -160,8 +163,8 @@ export async function createNetworkTenant(
     await client.query(
       `INSERT INTO core.tenants (id, type, name, country_code, home_cell, timezone, status,
                                  source_type, source_id)
-       VALUES ($1, $2, $3, 'XA', 'cell-1', 'UTC', $6, $4, $5)`,
-      [id, type, name, sourceType, randomUUID(), status],
+       VALUES ($1, $2, $3, $7, 'cell-1', 'UTC', $6, $4, $5)`,
+      [id, type, name, sourceType, randomUUID(), status, countryCode],
     );
     await client.query(
       `INSERT INTO core.tenant_parents (tenant_id, valid_from, parent_id) VALUES ($1, now(), $2)`,

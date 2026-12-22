@@ -20,7 +20,15 @@ export const FilePurposeSchema = z.enum([
   'franchise.due_diligence',
   'franchise.agreement',
   'admissions.evidence',
+  'franchise.application',
 ]);
+
+/**
+ * Purposes a person uploads for themself, without any tenant role, through
+ * `POST /v1/me/files` (Milestone 1 task 19): a franchise applicant's
+ * documents (FMS-05).
+ */
+export const SelfFilePurposeSchema = z.enum(['franchise.application']);
 
 /** The types an upload may declare; the server checks the real bytes against it. */
 export const FileContentTypeSchema = z.enum(['application/pdf', 'image/png', 'image/jpeg']);
@@ -37,6 +45,17 @@ export const CreateFileUploadRequestSchema = z.strictObject({
   /** SHA-256 of the bytes, lower-case hex; the server checks the stored object against it. */
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
 });
+
+/** Body of POST /v1/me/files (with an `Idempotency-Key` header): the caller's own document. */
+export const CreateSelfFileUploadRequestSchema = z.strictObject({
+  purpose: SelfFilePurposeSchema,
+  contentType: FileContentTypeSchema,
+  sizeBytes: z.number().int().min(1).max(MAX_FILE_SIZE_BYTES),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
+/** Path of one of the caller's own files. */
+export const SelfFileParamsSchema = z.strictObject({ fileId: UUID });
 
 /** Path of the tenant's file collection. */
 export const FileTenantParamsSchema = z.strictObject({ tenantId: UUID });
@@ -111,6 +130,10 @@ export const FileDownloadSchema = z.strictObject({
 
 /** Body of POST /v1/tenants/{tenantId}/files. */
 export type CreateFileUploadRequest = z.infer<typeof CreateFileUploadRequestSchema>;
+/** Body of POST /v1/me/files. */
+export type CreateSelfFileUploadRequest = z.infer<typeof CreateSelfFileUploadRequestSchema>;
+/** A purpose a person uploads for themself. */
+export type SelfFilePurpose = z.infer<typeof SelfFilePurposeSchema>;
 /** A file record. */
 export type FileRecord = z.infer<typeof FileSchema>;
 /** A presigned S3 POST. */

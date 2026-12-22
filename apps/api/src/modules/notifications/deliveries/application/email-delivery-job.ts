@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { UnrecoverableError } from 'bullmq';
+import { sql } from 'drizzle-orm';
 import {
   withTransactionContext,
   type AlertSink,
@@ -24,7 +25,20 @@ import {
   type EmailTemplateContent,
 } from '../../templates/domain/email-templates.js';
 import { renderEmail, TemplateRenderError } from '../../templates/domain/render.js';
-import type { NotificationSource, NotificationTrigger } from '../domain/notification-trigger.js';
+import {
+  recipientPersonId,
+  type NotificationSource,
+  type NotificationTrigger,
+} from '../domain/notification-trigger.js';
+import {
+  InAppTemplateError,
+  IN_APP_TEMPLATES,
+  type InAppTemplateContent,
+} from '../../templates/domain/in-app-templates.js';
+import {
+  InAppTemplateNotFoundError,
+  planInAppNotice,
+} from '../../in-app/infrastructure/notice-planning.js';
 import {
   claimDelivery,
   DeliveryStateError,
@@ -48,7 +62,8 @@ import {
 //    module schema, D9):
 //    a. plan: claim the delivery key and insert the delivery, once per key,
 //       so a redelivered event, a second job or a retry never adds a second
-//       message (CMS-AWARD-05);
+//       message (CMS-AWARD-05); for an in-app trigger, in the same
+//       transaction, the in-app notice under its own key (task 59);
 //    b. claim: count the attempt and take a short lease; the attempt number
 //       fences every later write of this attempt (review S1/D2); a sent,
 //       rejected or skipped delivery ends the job here;
@@ -85,6 +100,8 @@ export interface EmailDeliveryDependencies {
   readonly alert: AlertSink;
   /** The template registry; tests pass fixture templates. */
   readonly templates?: Readonly<Record<string, EmailTemplateContent>>;
+  /** The in-app template registry (Milestone 1 task 59); tests pass fixture templates. */
+  readonly inAppTemplates?: Readonly<Record<string, InAppTemplateContent>>;
   /** Tests only: replace a delivery write to inject a failure. */
   readonly store?: Partial<DeliveryStore>;
 }
@@ -129,10 +146,12 @@ export class EmailDeliveryRetryError extends Error {
 export class EmailDeliveryJob {
   private readonly logger = new Logger('EmailDeliveryJob');
   private readonly templates: Readonly<Record<string, EmailTemplateContent>>;
+  private readonly inAppTemplates: Readonly<Record<string, InAppTemplateContent>>;
   private readonly store: DeliveryStore;
 
   constructor(private readonly deps: EmailDeliveryDependencies) {
     this.templates = deps.templates ?? EMAIL_TEMPLATES;
+    this.inAppTemplates = deps.inAppTemplates ?? IN_APP_TEMPLATES;
     this.store = { claimDelivery, leaseStillHeld, markSent, markFailed, ...deps.store };
   }
 
@@ -172,18 +191,26 @@ export class EmailDeliveryJob {
     const tenantId = job.tenantId;
     if (!source.active) return 'inactive';
     let delivery: DeliveryRow;
+    const personId = recipientPersonId(source);
     try {
-      delivery = await this.inTenant(tenantId, (tx) =>
-        planDelivery(tx, {
+      // The email and the in-app notice are planned in one transaction
+      // (both in the notifications schema, D9), each once per key
+      // (CMS-AWARD-05, Milestone 1 task 59).
+      delivery = await this.inTenant(tenantId, async (tx) => {
+        const planned = await planDelivery(tx, {
           tenantId,
           key: deliveryKey(trigger.templateCode, source),
           templateCode: trigger.templateCode,
           locale: DEFAULT_LOCALE,
           subjectType: source.subjectType,
           subjectId: source.subjectId,
-          personId: source.recipient.kind === 'person' ? source.recipient.personId : null,
-        }),
-      );
+          personId,
+        });
+        if (trigger.inApp === true) {
+          await this.planNoticeBesideEmail(tx, trigger, source, tenantId, personId, planned.id);
+        }
+        return planned;
+      });
     } catch (error) {
       if (error instanceof TemplateNotFoundError || error instanceof DeliveryStateError) {
         return this.refuse(trigger.jobName, source.subjectId, error.message);
@@ -228,6 +255,68 @@ export class EmailDeliveryJob {
     // marked failed, so a database hiccup can never cause a second email
     // (review D1/N1).
     return this.recordSent(tenantId, delivery.id, attempt, providerRef);
+  }
+
+  /**
+   * Plans the in-app notice next to the email, in a savepoint of the planning
+   * transaction (Milestone 1 task 59, review finding 1): a notice that cannot
+   * be planned (no person, no reviewed in-app text, a value its kind refuses)
+   * is skipped with an alert, and never takes the email, often a mandatory
+   * security notice, down with it. Any other error still fails the whole
+   * planning, so the job retries both.
+   */
+  private async planNoticeBesideEmail<Source extends NotificationSource>(
+    tx: ContextTransaction,
+    trigger: NotificationTrigger<Source>,
+    source: Source,
+    tenantId: string,
+    personId: string | null,
+    emailDeliveryId: string,
+  ): Promise<void> {
+    if (personId === null) {
+      this.alertNoticeRefused(
+        trigger.jobName,
+        source.subjectId,
+        'notifications.in_app_needs_person',
+      );
+      return;
+    }
+    await tx.execute(sql`SAVEPOINT in_app_notice`);
+    try {
+      await planInAppNotice(
+        tx,
+        {
+          tenantId,
+          personId,
+          templateCode: trigger.templateCode,
+          locale: DEFAULT_LOCALE,
+          subjectType: source.subjectType,
+          subjectId: source.subjectId,
+          variables: source.variables,
+          emailDeliveryId,
+        },
+        this.inAppTemplates,
+      );
+      await tx.execute(sql`RELEASE SAVEPOINT in_app_notice`);
+    } catch (error) {
+      if (error instanceof InAppTemplateNotFoundError || error instanceof InAppTemplateError) {
+        // Undoes the notice's key too, so a fixed release can plan it later.
+        await tx.execute(sql`ROLLBACK TO SAVEPOINT in_app_notice`);
+        this.alertNoticeRefused(trigger.jobName, source.subjectId, error.message);
+        return;
+      }
+      throw error;
+    }
+  }
+
+  private alertNoticeRefused(jobName: string, subjectId: string, code: string): void {
+    this.logger.warn(`${jobName}/${subjectId}: ${code}`);
+    this.deps.alert({
+      source: 'notifications',
+      code: 'notifications-in-app-refused',
+      subject: `${jobName}/${subjectId}`,
+      message: `no in-app notice could be planned; the email goes on (${code})`,
+    });
   }
 
   /** Records the accepted message, trying a few times before giving up. */

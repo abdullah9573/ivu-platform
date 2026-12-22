@@ -153,6 +153,13 @@ export default tseslint.config(
     },
   },
   {
+    // Playwright tests (task 38) run in Node and pass some callbacks to the browser page.
+    files: ['apps/web/e2e/**/*.ts'],
+    languageOptions: {
+      globals: { ...globals.node, ...globals.browser },
+    },
+  },
+  {
     // The web app never imports the API (CONTRIBUTING.md section 4, ADR-009):
     // shared shapes belong in packages/.
     files: ['apps/web/**/*.{ts,tsx}'],

@@ -41,16 +41,59 @@ const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
  * every declared column in an INSERT, and the API has no INSERT right on
  * created_at or expires_at, whose defaults set the retention).
  */
-export const coreIdempotencyKeys = core.table('idempotency_keys', {
-  tenantId: uuid('tenant_id').notNull(),
-  principalId: uuid('principal_id').notNull(),
-  key: text('key').notNull(),
-  route: text('route').notNull(),
-  requestHash: bytea('request_hash').notNull(),
-  statusCode: smallint('status_code').notNull(),
-  resourceType: text('resource_type'),
-  resourceId: uuid('resource_id'),
-});
+export const coreIdempotencyKeys = core.table('idempotency_keys', idempotencyKeyColumns());
+
+/** The columns every `<module>.idempotency_keys` table shares (data model 2.18). */
+function idempotencyKeyColumns() {
+  return {
+    tenantId: uuid('tenant_id').notNull(),
+    principalId: uuid('principal_id').notNull(),
+    key: text('key').notNull(),
+    route: text('route').notNull(),
+    requestHash: bytea('request_hash').notNull(),
+    statusCode: smallint('status_code').notNull(),
+    resourceType: text('resource_type'),
+    resourceId: uuid('resource_id'),
+  };
+}
+
+/** A module's idempotency-key table, as Drizzle declares it. */
+export type IdempotencyKeyTable = typeof coreIdempotencyKeys;
+
+/** Module schemas that have their own idempotency-key table (data model 2.18, D9). */
+export const IDEMPOTENCY_KEY_SCHEMAS = [
+  'core',
+  'admissions',
+  'finance',
+  'franchise',
+  'notifications',
+] as const;
+/** A schema with an idempotency-key table. */
+export type IdempotencyKeySchema = (typeof IDEMPOTENCY_KEY_SCHEMAS)[number];
+
+const KEY_TABLES: Readonly<Record<IdempotencyKeySchema, IdempotencyKeyTable>> = {
+  core: coreIdempotencyKeys,
+  // Same columns; only the schema name in the type differs, which the
+  // queries below never read.
+  admissions: pgSchema('admissions').table(
+    'idempotency_keys',
+    idempotencyKeyColumns(),
+  ) as unknown as IdempotencyKeyTable,
+  finance: pgSchema('finance').table(
+    'idempotency_keys',
+    idempotencyKeyColumns(),
+  ) as unknown as IdempotencyKeyTable,
+  franchise: pgSchema('franchise').table(
+    'idempotency_keys',
+    idempotencyKeyColumns(),
+  ) as unknown as IdempotencyKeyTable,
+  // Milestone 1 task 59: the person's own notification routes, self scope
+  // only.
+  notifications: pgSchema('notifications').table(
+    'idempotency_keys',
+    idempotencyKeyColumns(),
+  ) as unknown as IdempotencyKeyTable,
+};
 
 /** Client keys are opaque tokens (a UUID is typical): no spaces, no '@'. */
 export const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_.:-]{8,128}$/;
@@ -176,22 +219,23 @@ function checkResult(result: IdempotentResult): void {
 
 async function findStored(
   tx: ContextTransaction,
+  table: IdempotencyKeyTable,
   request: IdempotencyRequest & IdempotencyScope,
 ): Promise<IdempotentOutcome<never> | null> {
   const rows = await tx
     .select({
-      route: coreIdempotencyKeys.route,
-      requestHash: coreIdempotencyKeys.requestHash,
-      statusCode: coreIdempotencyKeys.statusCode,
-      resourceType: coreIdempotencyKeys.resourceType,
-      resourceId: coreIdempotencyKeys.resourceId,
+      route: table.route,
+      requestHash: table.requestHash,
+      statusCode: table.statusCode,
+      resourceType: table.resourceType,
+      resourceId: table.resourceId,
     })
-    .from(coreIdempotencyKeys)
+    .from(table)
     .where(
       and(
-        eq(coreIdempotencyKeys.tenantId, request.tenantId),
-        eq(coreIdempotencyKeys.principalId, request.principalId),
-        eq(coreIdempotencyKeys.key, request.key),
+        eq(table.tenantId, request.tenantId),
+        eq(table.principalId, request.principalId),
+        eq(table.key, request.key),
       ),
     );
   const row = rows[0];
@@ -211,6 +255,16 @@ async function findStored(
   };
 }
 
+/** Options of executeIdempotent(): the transaction options and the module's key table. */
+export interface IdempotencyOptions extends TransactionContextOptions {
+  /**
+   * The schema whose `idempotency_keys` table holds the key (default `core`).
+   * A module whose work writes its own schema uses its own table, because one
+   * transaction may not touch two module schemas (D9; data model 2.18).
+   */
+  readonly keySchema?: IdempotencyKeySchema;
+}
+
 /**
  * Runs `work` at most once per (tenant, principal, key): the first call runs
  * it and stores its result in the same transaction; a repeat with the same
@@ -228,9 +282,14 @@ export async function executeIdempotent<T>(
   work: (
     tx: ContextTransaction,
   ) => Promise<{ readonly result: IdempotentResult; readonly value: T }>,
-  options: TransactionContextOptions = {},
+  options: IdempotencyOptions = {},
 ): Promise<IdempotentOutcome<T>> {
   checkRequest(request);
+  const schema = options.keySchema ?? 'core';
+  const table = KEY_TABLES[schema];
+  // Core keys keep their lock text; another module's keys add the schema, so
+  // the same key in two modules never shares a lock (advisory key 5).
+  const lockText = `${schema === 'core' ? '' : `${schema}:`}${request.tenantId}/${request.principalId}/${request.key}`;
   // Keys belong to the acting person or service principal (RLS binds
   // principal_id to app.person_id() or, with no person, to
   // app.service_principal_id(); task 13); say so before any work instead
@@ -246,15 +305,15 @@ export async function executeIdempotent<T>(
       async (tx): Promise<IdempotentOutcome<T>> => {
         const lock = await tx.execute<{ locked: boolean }>(
           sql`SELECT pg_catalog.pg_try_advisory_xact_lock(${IDEMPOTENCY_LOCK_CLASS}::int,
-                pg_catalog.hashtext(${`${request.tenantId}/${request.principalId}/${request.key}`}))
+                pg_catalog.hashtext(${lockText}))
                 AS locked`,
         );
         if (lock.rows[0]?.locked !== true) throw new IdempotencyError('idempotency.in_progress');
-        const stored = await findStored(tx, request);
+        const stored = await findStored(tx, table, request);
         if (stored !== null) return stored;
         const { result, value } = await work(tx);
         checkResult(result);
-        await tx.insert(coreIdempotencyKeys).values({
+        await tx.insert(table).values({
           tenantId: request.tenantId,
           principalId: request.principalId,
           key: request.key,
@@ -277,7 +336,7 @@ export async function executeIdempotent<T>(
     const stored = await withTransactionContext(
       db,
       context,
-      (tx) => findStored(tx, request),
+      (tx) => findStored(tx, table, request),
       options,
     );
     if (stored === null) throw error;

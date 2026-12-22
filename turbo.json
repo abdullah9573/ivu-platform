@@ -21,6 +21,11 @@
       "dependsOn": ["^build"],
       "passThroughEnv": ["DOCKER_HOST", "TESTCONTAINERS_*"]
     },
+    "test:e2e": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "passThroughEnv": ["CI", "E2E_PORT", "PLAYWRIGHT_BROWSERS_PATH"]
+    },
     "test:integration": {
       "dependsOn": ["^build"],
       "cache": false,
@@ -69,6 +74,7 @@
         "DATABASE_SSL",
         "DATABASE_API_PASSWORD",
         "DATABASE_API_HQ_PASSWORD",
+        "DATABASE_AUDIT_READER_PASSWORD",
         "DATABASE_POOL_MAX",
         "DATABASE_CONNECTION_TIMEOUT_MS",
         "CORS_ALLOWED_ORIGINS",

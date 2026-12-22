@@ -17,6 +17,7 @@ Each job is a separate status check. Its check name is the job name.
 | `sast` | Semgrep Community Edition (static analysis, SAST) with the `p/default`, `p/typescript` and `p/nodejs` rule sets, in the `semgrep/semgrep` container pinned by digest. Metrics off. Inline `nosemgrep` comments are ignored (`--disable-nosem`). | Any finding. An accepted finding is excluded by rule ID in `ci.yml` (CODEOWNERS-reviewed), with the reason in a comment and the decision log. |
 | `secrets` | gitleaks over the full git history. Inline `gitleaks:allow` comments are ignored. | Any secret is found in any commit. |
 | `dependencies` | `pnpm audit --audit-level high` against `pnpm-lock.yaml` (SCA). | Any high or critical advisory, or the registry cannot be reached. |
+| `accessibility` | Playwright with axe (milestone 1 task 38; approved in milestone 1 Decisions 10, Q-27): installs the Chromium headless shell that matches the locked Playwright version (`playwright install --with-deps --only-shell chromium`), then `pnpm test:e2e`, which starts the web development server with mock data on port 3199 and checks the critical journeys in `apps/web/e2e` against WCAG 2.2 AA on a desktop screen, a phone screen and with reduced motion. One worker, no retries. No backend and no secrets. Outside calls: the package registry, the Playwright browser download, the runner's system packages (`--with-deps`) and Google Fonts (`next/font/google` in the development server). | Any axe violation on a checked screen, a journey that cannot be completed, or the seeded-fault test no longer catching a known fault. |
 | `sbom` | Syft writes an SPDX JSON software bill of materials from `pnpm-lock.yaml`. | Syft fails. The SBOM is kept as the workflow artifact `ivu-sbom.spdx.json`. |
 
 Supporting rules:
@@ -37,10 +38,40 @@ Supporting rules:
 - **Scanners first.** Semgrep, gitleaks and Syft run before any code from the ref, on the untouched clone mounted read-only; each fails if `git status --porcelain --ignored` is not empty. gitleaks scans the ref's history in a bare clone, so a `.gitleaks.toml` or `.gitleaksignore` from the ref is never read; a scan of zero commits fails. `scanner-config` fails when the ref adds or changes any scanner control file (`.gitleaksignore`, `.gitleaks.toml`, `.semgrepignore`, `.semgrep.yml`, `.semgrep/`, `.syft.yaml`) compared with `--base` (default `origin/main`); the owner reviews such a change by hand.
 - **Pinned images, by digest:** Node.js 24 (`node:24-bookworm`; every Node step fails if its major version differs from `.nvmrc`), Semgrep 1.189.0 (the `sast` image), gitleaks 8.30.1, Syft 1.57.2 (the version `anchore/sbom-action` v0.24.4 bundles) and Debian bookworm-slim (to fetch Squawk, checked against `SQUAWK_SHA256`; the run fails if `SQUAWK_VERSION` or `SQUAWK_SHA256` is missing). Keep them in step with `ci.yml`.
 - **No Docker socket by default.** Every Node step runs as the current user without the Docker socket. Only the integration test step mounts it (Testcontainers needs it), and only with `--allow-docker-socket`; the script prints a warning before that step. **Never use `--allow-docker-socket` on a branch you have not read:** the branch's code gets root power over the host.
+- **Accessibility job:** runs after the `check` job (skipped if a check step failed), with the same commands as the `accessibility` job in `ci.yml`, in `NODE_IMG` without the Docker socket. Chromium's system libraries come from the fixed `CHROMIUM_LIBS` list, installed as root from Debian's archive before anything from the ref runs; the tests then run as the current user. `ci-drift` does not cover this job: keep it in step with `ci.yml` by hand.
 - **A skipped step is never green.** Without `--allow-docker-socket` the integration tests show as `SKIPPED` and the script exits 3 (incomplete). With `--allow-skip-integration` the result reads "PASS WITH SKIPPED STEPS" and the script exits 4: still not a pass and not a merge gate.
 - Exit code 0 only when every job passed and nothing was skipped; 1 means a job failed, 2 a setup error. Logs and the SBOM stay in the printed folder; the clones are removed unless `--keep` is given.
 
 **Merge gate while GitHub Actions is blocked:** the owner or the lead agent reads the change, then reruns the script with `main`'s copy (for example `git show origin/main:scripts/ci/local-ci.sh > <file outside the repository>`, then `bash <that file> --allow-docker-socket <head-sha>` from the repository root) on the exact head commit of the pull request, and merges only on `RESULT: PASS`. The summary prints the full 40-character commit, which must match the pull request head. A summary pasted on the pull request is not evidence.
+
+## Private CI mirror
+
+While Actions is blocked here, the same `ci.yml` and `pr-title.yml` run for free on a private mirror, `abdullah9573/ivu-platform` (decision log, 2026-12-22). The mirror is a copy for running CI only: nothing is merged there, and its results do not replace the merge gate above until the owner decides so.
+
+`.github/workflows/mirror-sync.yml` copies `main` and one branch from this repository into the mirror, then opens or updates a mirror pull request from that branch to `main`, so the normal `pull_request` CI runs. Its job has `if: github.repository == 'abdullah9573/ivu-platform'`, so it is skipped here. It never force-pushes: if the mirror's `main` or branch has commits this repository lacks, the push is refused and the run fails.
+
+Trigger it and read the result (needs a token with access to the mirror):
+
+```bash
+GH_TOKEN=<mirror token> gh workflow run mirror-sync.yml -R abdullah9573/ivu-platform -f branch=<branch>
+GH_TOKEN=<mirror token> gh run list -R abdullah9573/ivu-platform -L 5
+GH_TOKEN=<mirror token> gh run view <run id> -R abdullah9573/ivu-platform --log-failed
+```
+
+The branch name must match `^[A-Za-z0-9._/-]+$`, must not be `main` and must not start with `-`. The mirror pull request's title is the branch head's commit subject.
+
+**Workflow changes need the owner's read first.** Any workflow on any mirror branch can read the mirror's secrets, and a same-repository pull request runs without approval. So the sync refuses a branch whose own changes touch `.github/`. The owner reads that `.github/` diff at the branch head, then reruns with `-f allow_workflow_changes=true -f sha=<full commit the owner read>`; the sync refuses the run if the branch head has moved since. `sha` may also be given alone to pin any sync to one commit. Changes outside `.github/` cannot reach the secrets, because `ci.yml` and `pr-title.yml` reference none.
+
+**Mirror results are not a merge gate.** The mirror runs the branch's own `ci.yml`, so a pull request could weaken the checks it is judged by; the local-CI rule above stays the gate until the owner decides otherwise.
+
+**Secrets in the mirror** (Settings → Secrets and variables → Actions):
+
+- `MAIN_REPO_TOKEN`: a fine-grained token created by the account that owns this repository (`MuhammadAbdullah95`; a fine-grained token reaches only its own account's repositories), for this repository only, with Contents: read and Metadata: read. It fetches `main` and the branch. If the mirror is ever compromised, revoke it at Settings → Developer settings → Fine-grained tokens of that account.
+- `MIRROR_PUSH_TOKEN`: a fine-grained token created by `abdullah9573`, for the mirror only (Contents, Pull requests and Workflows: read and write; Metadata: read). It pushes and opens the pull request. The workflow's own `GITHUB_TOKEN` cannot do this: it may not push commits that change `.github/workflows/`, and a push or pull request it makes starts no `push` run and only approval-gated `pull_request` runs. The workflow's `GITHUB_TOKEN` itself is read-only.
+
+Give both tokens a short expiry (for example 30 days) and renew them on purpose. If the mirror's plan ever offers environments for private repositories, move both secrets into an environment that only `main` may use.
+
+**One-time setup:** `workflow_dispatch` works only once the workflow is on the mirror's default branch. After this workflow is merged here, the owner pushes this repository's `main` to the mirror's `main` once (a fast-forward, no force). From then on each sync keeps the mirror's `main` equal to this one.
 
 ## Reproduce locally
 
@@ -56,6 +87,8 @@ pnpm test:unit && pnpm test:scripts
 pnpm test:integration                    # needs Docker (Testcontainers)
 SQUAWK=/path/to/squawk pnpm lint:sql    # needs squawk 2.75.0
 pnpm build
+pnpm --filter @ivu/web exec playwright install --only-shell chromium   # once per Playwright version
+pnpm test:e2e                            # accessibility journeys (web dev server, mock data)
 pnpm audit --audit-level high            # dependency audit
 gitleaks git --redact --ignore-gitleaks-allow .   # needs gitleaks 8.30.1
 semgrep scan --config p/default --config p/typescript --config p/nodejs \
@@ -71,7 +104,7 @@ Run `actionlint` locally on workflow changes if you have it (it is not run in CI
 **Not enforced yet** (owner decision, 2026-12-17): branch protection on a private repository needs GitHub Pro or a paid organization. Until then, the agent merges only after every check is green. When enforcement is turned on, set in the repository settings (Settings → Rules → Rulesets, or Branches → branch protection) for `main`:
 
 1. Require a pull request before merging.
-2. Require status checks to pass, and require branches to be up to date. Add the checks `check`, `pr-title`, `sast`, `secrets`, `dependencies` and `sbom` (they appear in the list after the workflow has run once).
+2. Require status checks to pass, and require branches to be up to date. Add the checks `check`, `pr-title`, `sast`, `secrets`, `dependencies`, `sbom` and `accessibility` (they appear in the list after the workflow has run once).
 3. Require review from Code Owners (so `.github/CODEOWNERS` takes effect).
 4. Block force pushes and deletion of `main`.
 

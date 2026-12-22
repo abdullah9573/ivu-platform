@@ -2,7 +2,11 @@ import pg from 'pg';
 import { inject } from 'vitest';
 import { createDatabaseClients, type DatabaseClients } from '../clients.js';
 import { API_DATABASE, API_HQ_DATABASE } from '../database.module.js';
-import { CrossModuleGuard, installCrossModuleGuard } from '../guard/cross-module-guard.js';
+import {
+  CROSS_MODULE_ALLOWLIST,
+  CrossModuleGuard,
+  installCrossModuleGuard,
+} from '../guard/cross-module-guard.js';
 import { MIGRATOR_ROLE, type LoginRole } from '../roles.js';
 import {
   connectClient,
@@ -64,6 +68,12 @@ export const SCRATCH_DATABASES = [
   'scratch_files',
   'scratch_ledger',
   'scratch_finance_api',
+  'scratch_enrollment_gate',
+  'scratch_franchise_applications',
+  'scratch_billing',
+  'scratch_security_incidents',
+  'scratch_leads',
+  'scratch_leads_api',
 ] as const;
 export type ScratchDatabase = (typeof SCRATCH_DATABASES)[number];
 
@@ -126,7 +136,7 @@ export async function connect(
 export function createTestClients(
   role: LoginRole,
   database: TestDatabase = APP_DATABASE,
-  guard: CrossModuleGuard = new CrossModuleGuard(),
+  guard: CrossModuleGuard = new CrossModuleGuard({ allow: CROSS_MODULE_ALLOWLIST }),
 ): DatabaseClients {
   const info = databaseInfo();
   const settings = {

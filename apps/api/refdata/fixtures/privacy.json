@@ -17,6 +17,23 @@
           "purposes": ["application_processing", "marketing"]
         }
       ]
+    },
+    {
+      "id": "019b2a03-0000-7000-8000-000000000201",
+      "code": "lead_contact",
+      "title": "Lead contact notice (placeholder, not legal text)",
+      "versions": [
+        {
+          "id": "019b2a03-0000-7000-8000-000000000202",
+          "versionNo": 1,
+          "locale": "en",
+          "countryCode": null,
+          "fileId": "019b2a03-0000-7000-8000-000000000203",
+          "effectiveFrom": "2026-12-01",
+          "status": "published",
+          "purposes": ["recruitment_contact"]
+        }
+      ]
     }
   ]
 }

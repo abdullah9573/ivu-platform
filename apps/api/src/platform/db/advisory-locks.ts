@@ -48,6 +48,20 @@ export const ADVISORY_LOCK_KEYS = {
    */
   refdataSync: 8,
   /**
+   * createSelfUpload() (modules/files, Milestone 1 task 19): a keyed lock
+   * class, not a single lock. The self uploads of one person are counted and
+   * inserted one at a time, so parallel requests cannot pass the daily cap
+   * together (commit security review of task 19). Transaction-level.
+   */
+  selfUploads: 9,
+  /**
+   * createApplication() (modules/franchise, Milestone 1 task 19): a keyed
+   * lock class. One person's new franchise applications are counted and
+   * inserted one at a time, so the open-application rule and the 30-day cap
+   * cannot be raced (security review of task 19). Transaction-level.
+   */
+  franchiseApplications: 10,
+  /**
    * Requests and decisions of the two-person removal of HQ privileged
    * holders (Milestone 1 task 4, PR #41 review N1, N2): transaction-level,
    * one at a time, so crossed requests and the per-requester limits cannot
@@ -59,10 +73,26 @@ export const ADVISORY_LOCK_KEYS = {
    * finance.lock_book_periods(): a keyed lock class, not a single lock. The
    * period opens and status changes of one book run one at a time, so an
    * open never slips a period in front of a concurrent close (Milestone 1
-   * task 17 review B1). Keys 9 to 11 and 13 to 15 are left for other
-   * Milestone 1 tasks.
+   * task 17 review B1). Keys 14 and 15 are left for other Milestone 1
+   * tasks.
    */
   ledgerBookPeriods: 16,
+  /**
+   * admissions.check_duplicate_lead() and the first-contact step of
+   * admissions.guard_lead_change(): a keyed lock class, not a single lock.
+   * The duplicate checks and contacted steps of one tenant run one at a
+   * time, so their per-minute and daily limits count every earlier one (threat
+   * model PG-12; Milestone 1 task 23). Transaction-level.
+   */
+  duplicateLeadChecks: 11,
+  /**
+   * admissions.check_duplicate_lead(): a keyed lock class, one lock per
+   * lead. A check locks its own lead and every matching lead in sorted
+   * order before it counts the dispute caps, so two checks from two
+   * franchises cannot both open past a cap and never deadlock (security
+   * review of PR #75; Milestone 1 task 23). Transaction-level.
+   */
+  leadDisputePairs: 13,
 } as const;
 
 /**
@@ -86,3 +116,29 @@ export const IDENTITY_JOB_LOCK_CLASS = 7_386_857;
  * sharing a hash only wait for each other, which is harmless.
  */
 export const LEDGER_PERIOD_LOCK_CLASS = 73_868_516;
+
+/**
+ * First key of the self-upload lock class (key 9): the IVU namespace digits
+ * followed by 9. The second key is hashtext(person id); two people sharing a
+ * hash only wait for each other, which is harmless.
+ */
+export const SELF_UPLOAD_LOCK_CLASS = 7_386_859;
+
+/**
+ * First key of the franchise-application lock class (key 10): the IVU
+ * namespace digits followed by 10. The second key is hashtext(person id).
+ */
+export const FRANCHISE_APPLICATION_LOCK_CLASS = 73_868_510;
+
+/**
+ * First key of the duplicate-lead check lock class (key 11): the IVU
+ * namespace digits followed by 11. The second key is hashtext(tenant id); two
+ * tenants sharing a hash only wait for each other, which is harmless.
+ */
+export const DUPLICATE_LEAD_CHECK_LOCK_CLASS = 73_868_511;
+
+/**
+ * First key of the lead dispute lock class (key 13): the IVU namespace
+ * digits followed by 13. The second key is hashtext(lead id).
+ */
+export const LEAD_DISPUTE_LOCK_CLASS = 73_868_513;

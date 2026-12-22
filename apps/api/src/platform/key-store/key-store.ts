@@ -25,8 +25,13 @@ export interface DecryptPrincipal {
   readonly id: string;
 }
 
-/** What a blind index is for; each purpose has its own HMAC input domain. */
-export type BlindIndexPurpose = 'email' | 'phone' | 'identity';
+/**
+ * What a blind index is for; each purpose has its own HMAC input domain.
+ * Franchise leads use their own purposes (`lead_email`, `lead_phone`;
+ * Milestone 1 task 23), so a lead's blind index never equals the person's
+ * and leads cannot be joined with core.person_pii (D14, OPS-02).
+ */
+export type BlindIndexPurpose = 'email' | 'phone' | 'identity' | 'lead_email' | 'lead_phone';
 
 /** A keyed HMAC-SHA-256 of a normalized value, with the HMAC key version. */
 export interface BlindIndex {

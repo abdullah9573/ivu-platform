@@ -19,6 +19,12 @@
       "requiresConsent": true
     },
     {
+      "code": "recruitment_contact",
+      "description": "Contacting a prospective student about the programs they asked about (franchise leads).",
+      "legalBasis": "consent",
+      "requiresConsent": true
+    },
+    {
       "code": "class_recording",
       "description": "Recording live classes for later viewing.",
       "legalBasis": "consent",

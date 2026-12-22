@@ -40,7 +40,8 @@ export function MonthView({ events }: { events: CalEvent[] }) {
         <Button onClick={() => move(1)}>Next month</Button>
       </div>
       {any ? null : <p className="muted">Nothing is planned this month.</p>}
-      <div className="ivu-table-wrap">
+      {/* Focusable because it scrolls sideways on a phone (WCAG 2.1.1, task 38). */}
+      <div className="ivu-table-wrap" tabIndex={0} role="region" aria-label={title}>
         <table className="month" aria-label={title}>
           <thead>
             <tr>

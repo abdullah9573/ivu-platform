@@ -101,6 +101,8 @@ export interface NewFile {
   readonly sizeBytes: number;
   readonly sha256Hex: string;
   readonly uploadedBy: string;
+  /** Whose document it is, for a person's own upload (self purposes, task 19). */
+  readonly ownerPersonId?: string;
   /** How long the presigned upload works (the database caps it at 15 minutes). */
   readonly uploadWindowSeconds: number;
 }
@@ -109,12 +111,13 @@ export interface NewFile {
 export async function insertFile(tx: ContextTransaction, file: NewFile): Promise<FileRow> {
   const result = await tx.execute<RawFileRow>(
     sql`WITH f AS (
-          INSERT INTO core.files (tenant_id, purpose, module, sha256, size_bytes, content_type,
-                                  classification, retention_category, uploaded_by,
+          INSERT INTO core.files (tenant_id, purpose, module, owner_person_id, sha256, size_bytes,
+                                  content_type, classification, retention_category, uploaded_by,
                                   upload_expires_at)
           VALUES (${file.tenantId}::uuid, ${file.purpose}, ${file.module},
-                  decode(${file.sha256Hex}, 'hex'), ${file.sizeBytes}, ${file.contentType},
-                  ${file.classification}, ${file.retentionCategory}, ${file.uploadedBy}::uuid,
+                  ${file.ownerPersonId ?? null}::uuid, decode(${file.sha256Hex}, 'hex'),
+                  ${file.sizeBytes}, ${file.contentType}, ${file.classification},
+                  ${file.retentionCategory}, ${file.uploadedBy}::uuid,
                   now() + make_interval(secs => ${file.uploadWindowSeconds}))
           RETURNING *)
         SELECT ${FILE_COLUMNS} FROM f`,

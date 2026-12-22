@@ -6,9 +6,12 @@ import { Test } from '@nestjs/testing';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { AppModule } from './app.module.js';
 import {
+  createFeeSchedule,
+  createFeeVersion,
   openAccountingPeriod,
   openLedgerAccount,
   postJournalEntry,
+  stepFeeVersion,
 } from './modules/finance/index.js';
 import { TEST_ISSUER, TokenFactory } from './platform/auth/testing/token-factory.js';
 import {
@@ -39,6 +42,7 @@ import {
   createFastifyAdapter,
   loadCallerAccess,
   parseConfig,
+  idempotencyRequestHash,
   withTransactionContext,
   type DatabaseClients,
 } from './platform/index.js';
@@ -52,7 +56,11 @@ import {
 // - every ledger route of another tenant answers 404, and another tenant's
 //   ids under the caller's own path answer 404 too (the cross-tenant
 //   negative test of each new endpoint);
-// - a role without `finance.ledger.read` is refused.
+// - a role without `finance.ledger.read` is refused;
+// - the fee, award and invoice routes of task 18: a finance officer drafts
+//   and issues an invoice from an approved fee version, other books answer
+//   404, a franchise approver cannot approve fees (DM-2), and an award is
+//   approved only with a fresh step-up sign-in.
 
 const DB = 'scratch_finance_api';
 const WEB = 'http://localhost:3100';
@@ -80,10 +88,20 @@ describe('ledger read routes (Milestone 1 task 17)', () => {
   let officerA: Member;
   let officerB: Member;
   let adminA: Member;
+  let approverA: Member;
+  /** HQ finance staff (task 65 roles; option A: they reach franchise books). */
+  let hqOfficer: Member;
+  let hqApprover: Member;
+  /** An approved fee version of book A (task 18). */
+  let feeVersion: { id: string; tuition: string; plan: string };
+  /** A fee version of book B, for the cross-tenant probes. */
+  let feeVersionB: string;
   let bookA: SeededBook;
   let bookB: SeededBook;
 
-  function staffToken(person: Member) {
+  function staffToken(person: Member, options: { readonly stale?: boolean } = {}) {
+    // HQ privileged holders need a phishing-resistant factor (hwk).
+    const strong = person === hqApprover;
     const now = Math.floor(Date.now() / 1000);
     return tokens.person({
       claims: {
@@ -91,9 +109,10 @@ describe('ledger read routes (Milestone 1 task 17)', () => {
         azp: 'ivu-staff',
         sid: randomUUID(),
         acr: 'mfa',
-        amr: ['pwd', 'otp'],
+        amr: strong ? ['pwd', 'hwk'] : ['pwd', 'otp'],
         iat: now - 5,
-        auth_time: now - 10,
+        // A stale sign-in (an hour ago) has no fresh step-up.
+        auth_time: options.stale === true ? now - 3_600 : now - 10,
         exp: now + 240,
       },
     });
@@ -101,6 +120,68 @@ describe('ledger read routes (Milestone 1 task 17)', () => {
 
   async function get(url: string, token: string) {
     return app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${token}` } });
+  }
+
+  async function post(url: string, token: string, body: unknown = {}) {
+    return app.inject({
+      method: 'POST',
+      url,
+      headers: { authorization: `Bearer ${token}`, 'idempotency-key': `test-${randomUUID()}` },
+      payload: body as Record<string, unknown>,
+    });
+  }
+
+  /** A schedule of `tenantId` with one approved version, written through the application. */
+  async function approvedFeeVersion(tenantId: string, creator: string) {
+    const write = (personId: string) => {
+      const key = `seed-${randomUUID()}`;
+      return {
+        caller: { personId, tenantIds: [tenantId] },
+        tenantId,
+        idempotency: {
+          key,
+          route: 'POST /v1/tenants/{tenantId}/seed',
+          requestHash: idempotencyRequestHash({ method: 'POST', route: '/seed', body: key }),
+        },
+      };
+    };
+    const schedule = await createFeeSchedule(api.writer, write(creator), {
+      code: `fees-${randomUUID().slice(0, 8)}`,
+      name: 'Example certificate fees',
+    });
+    const draft = await createFeeVersion(api.writer, write(creator), schedule.schedule.id, {
+      effectiveFrom: '2027-01-01',
+      currency: 'XTS',
+      items: [
+        {
+          code: 'tuition',
+          description: 'Example tuition, one term',
+          kind: 'tuition',
+          amountMinor: '100000',
+          taxCodeId: '019b2a04-0000-7000-8000-000000000101',
+        },
+      ],
+      installmentPlans: [
+        {
+          code: 'two',
+          name: 'Two installments',
+          installments: [
+            { dueOffsetDays: 0, shareBp: 5_000 },
+            { dueOffsetDays: 30, shareBp: 5_000 },
+          ],
+        },
+      ],
+    });
+    await stepFeeVersion(api.writer, write(creator), draft.version.id, { action: 'submit' });
+    // The approver here is a fake second person: the route needs HQ's role.
+    const approved = await stepFeeVersion(api.writer, write(randomUUID()), draft.version.id, {
+      action: 'approve',
+    });
+    return {
+      id: approved.version.id,
+      tuition: approved.version.items[0]!.id,
+      plan: approved.version.installmentPlans[0]!.id,
+    };
   }
 
   async function member(tenantId: string, roleCode: string, label: string): Promise<Member> {
@@ -185,8 +266,32 @@ describe('ledger read routes (Milestone 1 task 17)', () => {
     officerA = await member(franchiseA, 'finance_officer', 'finance-a');
     officerB = await member(franchiseB, 'finance_officer', 'finance-b');
     adminA = await member(franchiseA, 'franchise_admin', 'admin-a');
+    approverA = await member(franchiseA, 'finance_approver', 'approver-a');
+    hqOfficer = await member(HQ_TENANT_ID, 'hq_finance_officer', 'hq-officer');
+    hqApprover = await member(HQ_TENANT_ID, 'hq_finance_approver', 'hq-approver');
     bookA = await seedBook(franchiseA, officerA.personId);
     bookB = await seedBook(franchiseB, officerB.personId);
+    // Task 18: the next period (2027, where the injected clock is) and fees.
+    await withTransactionContext(api.writer, staffContext(officerA.personId, [franchiseA]), (tx) =>
+      openAccountingPeriod(tx, {
+        tenantId: franchiseA,
+        periodStart: '2027-01-01',
+        periodEnd: '2027-12-31',
+      }),
+    );
+    // The HQ book's period, for HQ invoices of local tuition (Q-8).
+    await withTransactionContext(
+      api.writer,
+      staffContext(hqOfficer.personId, [HQ_TENANT_ID]),
+      (tx) =>
+        openAccountingPeriod(tx, {
+          tenantId: HQ_TENANT_ID,
+          periodStart: '2027-01-01',
+          periodEnd: '2027-12-31',
+        }),
+    );
+    feeVersion = await approvedFeeVersion(franchiseA, officerA.personId);
+    feeVersionB = (await approvedFeeVersion(franchiseB, officerB.personId)).id;
 
     await new AuthzTupleSync({
       db: worker.writer,
@@ -223,7 +328,13 @@ describe('ledger read routes (Milestone 1 task 17)', () => {
       ACCOUNTING_EXPORT_PROVIDER: 'csv-fake',
     });
     const moduleRef = await Test.createTestingModule({
-      imports: [AppModule.forRoot(config, { keyStore })],
+      imports: [
+        AppModule.forRoot(config, {
+          keyStore,
+          // Invoice dates are checked against this clock (task 18).
+          financeClock: () => new Date('2027-01-10T09:00:00Z'),
+        }),
+      ],
     }).compile();
     app = moduleRef.createNestApplication<NestFastifyApplication>(createFastifyAdapter(), {
       logger: false,
@@ -289,6 +400,14 @@ describe('ledger read routes (Milestone 1 task 17)', () => {
           status: 'open',
           closedAt: null,
         },
+        // The next period, opened for the task 18 invoices.
+        {
+          id: expect.any(String),
+          periodStart: '2027-01-01',
+          periodEnd: '2027-12-31',
+          status: 'open',
+          closedAt: null,
+        },
       ],
       nextCursor: null,
     });
@@ -351,5 +470,221 @@ describe('ledger read routes (Milestone 1 task 17)', () => {
       await staffToken(officerA),
     );
     expect(response.statusCode).toBe(400);
+  });
+
+  describe('fees, awards and invoices (Milestone 1 task 18)', () => {
+    it('drafts and issues an invoice from an approved fee version (CMS-FIN-01)', async () => {
+      const token = await staffToken(officerA);
+      const base = `/v1/tenants/${franchiseA}`;
+      const drafted = await post(`${base}/invoices`, token, {
+        studentPersonId: officerB.personId,
+        feeTenantId: franchiseA,
+        feeScheduleVersionId: feeVersion.id,
+        installmentPlanId: feeVersion.plan,
+        lines: [{ feeItemId: feeVersion.tuition }],
+        billTo: { legalName: 'Example Student' },
+      });
+      expect(drafted.statusCode).toBe(201);
+      const invoiceId = drafted.json<{ id: string }>().id;
+      expect(JSON.stringify(drafted.json())).not.toContain('Example Student');
+      const issued = await post(`${base}/invoices/${invoiceId}/issue`, token, {
+        issuedOn: '2027-01-10',
+      });
+      expect(issued.statusCode).toBe(200);
+      expect(issued.json()).toMatchObject({
+        status: 'issued',
+        subtotalMinor: '100000',
+        taxMinor: '10000',
+        totalMinor: '110000',
+        installments: [
+          { installmentNo: 1, dueOn: '2027-01-10', amountMinor: '55000' },
+          { installmentNo: 2, dueOn: '2027-02-09', amountMinor: '55000' },
+        ],
+      });
+      const read = await get(`${base}/invoices/${invoiceId}`, token);
+      expect(read.statusCode).toBe(200);
+      expect(read.headers['cache-control']).toBe('no-store');
+      // Another book's officer gets 404 for it under their own path.
+      const other = await get(
+        `/v1/tenants/${franchiseB}/invoices/${invoiceId}`,
+        await staffToken(officerB),
+      );
+      expect(other.statusCode).toBe(404);
+    });
+
+    it('answers 404 on every fee and invoice route of another book (TEN-01, API-2)', async () => {
+      const token = await staffToken(officerA);
+      const base = `/v1/tenants/${franchiseB}`;
+      for (const url of [
+        `${base}/fee-schedules`,
+        `${base}/fee-schedule-versions/${feeVersionB}`,
+        `${base}/invoices`,
+      ]) {
+        const response = await get(url, token);
+        expect({ url, status: response.statusCode }).toEqual({ url, status: 404 });
+      }
+      const created = await post(`${base}/fee-schedules`, token, {
+        code: 'intruder',
+        name: 'Example',
+      });
+      expect(created.statusCode).toBe(404);
+      // The other book's version under the caller's own path is not found either.
+      const mine = await get(
+        `/v1/tenants/${franchiseA}/fee-schedule-versions/${feeVersionB}`,
+        token,
+      );
+      expect(mine.statusCode).toBe(404);
+    });
+
+    it('refuses fee routes to a role without the finance permissions (SEC-02)', async () => {
+      const response = await get(
+        `/v1/tenants/${franchiseA}/fee-schedules`,
+        await staffToken(adminA),
+      );
+      expect(response.statusCode).toBe(403);
+    });
+
+    it('never lets a franchise approver approve fees: HQ approves local tuition (DM-2)', async () => {
+      const token = await staffToken(officerA);
+      const schedule = await post(`/v1/tenants/${franchiseA}/fee-schedules`, token, {
+        code: 'local-tuition',
+        name: 'Example local tuition',
+      });
+      expect(schedule.statusCode).toBe(201);
+      expect(schedule.json()).toMatchObject({ scope: 'local' });
+      const response = await post(
+        `/v1/tenants/${franchiseA}/fee-schedule-versions/${feeVersion.id}/approve`,
+        await staffToken(approverA),
+      );
+      expect(response.statusCode).toBe(403);
+    });
+
+    it('lets HQ approve a franchise`s local tuition, only with a fresh step-up (DM-2)', async () => {
+      const officer = await staffToken(officerA);
+      const base = `/v1/tenants/${franchiseA}`;
+      const schedule = await post(`${base}/fee-schedules`, officer, {
+        code: 'local-dm2',
+        name: 'Example local tuition',
+      });
+      expect(schedule.json()).toMatchObject({ scope: 'local' });
+      const version = await post(
+        `${base}/fee-schedules/${schedule.json<{ id: string }>().id}/versions`,
+        officer,
+        {
+          effectiveFrom: '2027-01-01',
+          currency: 'XTS',
+          items: [
+            {
+              code: 'tuition',
+              description: 'Example local tuition, one term',
+              kind: 'tuition',
+              amountMinor: '90000',
+            },
+          ],
+        },
+      );
+      expect(version.statusCode).toBe(201);
+      const versionId = version.json<{ id: string }>().id;
+      expect(
+        (await post(`${base}/fee-schedule-versions/${versionId}/submit`, officer)).statusCode,
+      ).toBe(200);
+      const stale = await post(
+        `${base}/fee-schedule-versions/${versionId}/approve`,
+        await staffToken(hqApprover, { stale: true }),
+      );
+      expect([401, 403]).toContain(stale.statusCode);
+      const approved = await post(
+        `${base}/fee-schedule-versions/${versionId}/approve`,
+        await staffToken(hqApprover),
+      );
+      expect(approved.statusCode).toBe(200);
+      expect(approved.json()).toMatchObject({
+        status: 'approved',
+        submittedBy: officerA.personId,
+        decidedBy: hqApprover.personId,
+      });
+    });
+
+    it('lets the HQ book invoice a franchise`s local tuition (Q-8, DM-2)', async () => {
+      const token = await staffToken(hqOfficer);
+      const base = `/v1/tenants/${HQ_TENANT_ID}`;
+      const drafted = await post(`${base}/invoices`, token, {
+        studentPersonId: officerB.personId,
+        feeTenantId: franchiseA,
+        feeScheduleVersionId: feeVersion.id,
+        installmentPlanId: feeVersion.plan,
+        lines: [{ feeItemId: feeVersion.tuition }],
+        billTo: { legalName: 'Example Student' },
+      });
+      expect(drafted.statusCode).toBe(201);
+      const issued = await post(
+        `${base}/invoices/${drafted.json<{ id: string }>().id}/issue`,
+        token,
+        { issuedOn: '2027-01-10' },
+      );
+      expect(issued.statusCode).toBe(200);
+      expect(issued.json()).toMatchObject({
+        tenantId: HQ_TENANT_ID,
+        feeTenantId: franchiseA,
+        status: 'issued',
+        totalMinor: '110000',
+      });
+    });
+
+    it('keeps franchise roles out of HQ and each HQ role to its own finance codes', async () => {
+      const officer = await staffToken(officerA);
+      for (const url of [
+        `/v1/tenants/${HQ_TENANT_ID}/fee-schedules`,
+        `/v1/tenants/${HQ_TENANT_ID}/invoices`,
+      ]) {
+        const response = await get(url, officer);
+        expect({ url, status: response.statusCode }).toEqual({ url, status: 404 });
+      }
+      expect(
+        (
+          await post(`/v1/tenants/${HQ_TENANT_ID}/fee-schedules`, officer, {
+            code: 'x-hq',
+            name: 'X',
+          })
+        ).statusCode,
+      ).toBe(404);
+      // The HQ approver issues nothing; the HQ officer approves nothing.
+      const issue = await post(`/v1/tenants/${franchiseA}/invoices`, await staffToken(hqApprover), {
+        studentPersonId: officerB.personId,
+        feeTenantId: franchiseA,
+        feeScheduleVersionId: feeVersion.id,
+        dueOn: '2027-02-01',
+        lines: [{ feeItemId: feeVersion.tuition }],
+        billTo: { legalName: 'Example Student' },
+      });
+      expect(issue.statusCode).toBe(403);
+      const approve = await post(
+        `/v1/tenants/${franchiseA}/fee-schedule-versions/${feeVersion.id}/approve`,
+        await staffToken(hqOfficer),
+      );
+      expect(approve.statusCode).toBe(403);
+    });
+
+    it('approves an award only with a fresh step-up sign-in, never the requester', async () => {
+      const base = `/v1/tenants/${franchiseA}/student-awards`;
+      const requested = await post(base, await staffToken(officerA), {
+        studentPersonId: officerB.personId,
+        feeTenantId: franchiseA,
+        feeScheduleVersionId: feeVersion.id,
+        kind: 'scholarship',
+        percentBp: 1_000,
+        reasonCode: 'merit',
+      });
+      expect(requested.statusCode).toBe(201);
+      const awardId = requested.json<{ id: string }>().id;
+      const stale = await post(
+        `${base}/${awardId}/approve`,
+        await staffToken(approverA, { stale: true }),
+      );
+      expect([401, 403]).toContain(stale.statusCode);
+      const approved = await post(`${base}/${awardId}/approve`, await staffToken(approverA));
+      expect(approved.statusCode).toBe(200);
+      expect(approved.json()).toMatchObject({ status: 'approved', decidedBy: approverA.personId });
+    });
   });
 });

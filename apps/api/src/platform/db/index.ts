@@ -36,3 +36,6 @@ export {
   findPartitionShortfall,
 } from './checks/database-checks.js';
 export type { CheckFinding } from './checks/database-checks.js';
+// The self-upload and franchise-application lock classes (Milestone 1
+// task 19), for modules/files and modules/franchise.
+export { FRANCHISE_APPLICATION_LOCK_CLASS, SELF_UPLOAD_LOCK_CLASS } from './advisory-locks.js';

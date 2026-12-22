@@ -197,6 +197,69 @@ describe('reference-data files (task 1, Q-13)', () => {
     ).toEqual([]);
   });
 
+  it('keeps issuing and approving money apart in the HQ finance roles (M1-18, D16)', async () => {
+    const { set } = await loadRefdata();
+    const role = (code: string) => set.roleCatalog.roles.find((entry) => entry.code === code)!;
+    const conflictsOf = (code: string) =>
+      set.roleCatalog.conflicts
+        .filter((conflict) => conflict.roles.includes(code))
+        .map((conflict) => conflict.roles.find((other) => other !== code))
+        .sort();
+    const approvals = [
+      'finance.fee.approve',
+      'finance.award.approve',
+      'finance.credit_note.approve',
+    ];
+    // The officer holds no approval code; the approver issues nothing.
+    for (const code of approvals) {
+      expect(role('hq_finance_officer').permissions).not.toContain(code);
+      expect(role('hq_finance_approver').permissions).toContain(code);
+    }
+    expect(role('hq_finance_approver').permissions).not.toContain('finance.invoice.issue');
+    // Only HQ approves fee versions, so local tuition always needs HQ (DM-2).
+    expect(
+      set.roleCatalog.roles
+        .filter((entry) => entry.permissions.includes('finance.fee.approve'))
+        .map((entry) => entry.code),
+    ).toEqual(['hq_finance_approver']);
+    // Whoever issues money never approves it, at either level (the roles,
+    // their flags and full conflict lists are task 65's).
+    expect(conflictsOf('hq_finance_officer')).toEqual(
+      expect.arrayContaining(['finance_approver', 'hq_finance_approver']),
+    );
+    expect(conflictsOf('finance_officer')).toEqual(
+      expect.arrayContaining(['finance_approver', 'hq_finance_approver']),
+    );
+    const holders = (code: string) =>
+      set.roleCatalog.roles
+        .filter((entry) => entry.permissions.includes(code))
+        .map((entry) => entry.code)
+        .sort();
+    expect(holders('finance.award.approve')).toEqual(['finance_approver', 'hq_finance_approver']);
+    expect(holders('finance.credit_note.approve')).toEqual([
+      'finance_approver',
+      'hq_finance_approver',
+    ]);
+    expect(holders('finance.fee.manage')).toEqual(['finance_officer', 'hq_finance_officer']);
+    // Option A (owner decision on PR #62, DM-2): both HQ finance roles reach
+    // the franchise books below HQ, and only with finance codes, so their
+    // reach below HQ is finance only.
+    for (const code of ['hq_finance_officer', 'hq_finance_approver']) {
+      expect(role(code)).toMatchObject({ scopeLevel: 'hq', inheritsDown: true, requiresMfa: true });
+      expect(
+        role(code).permissions.filter((permission) => !permission.startsWith('finance.')),
+      ).toEqual([]);
+    }
+    // Franchise finance roles stay in their own franchise.
+    for (const code of ['finance_officer', 'finance_approver']) {
+      expect(role(code)).toMatchObject({ scopeLevel: 'franchise', inheritsDown: false });
+    }
+    // The privileged approver has no grantor (bootstrap runbook, DM-5).
+    expect(
+      set.roleCatalog.roles.filter((entry) => entry.grants.includes('hq_finance_approver')),
+    ).toEqual([]);
+  });
+
   it('fails a file that breaks its schema', async () => {
     const { prod } = await committed();
     roleNamed(prod, 'counsellor')['scopeLevel'] = 'galaxy';
@@ -262,12 +325,14 @@ describe('reference-data files (task 1, Q-13)', () => {
             id: '019b2a02-0000-7000-8000-000000000999',
             countryCode: 'XA',
             versionNo: 1,
-            launchStatus: 'approved',
+            launchStatus: 'blocked',
             residencyRule: 'none',
             aiRules: {},
             guardianConsentAge: null,
             effectiveFrom: '2027-01-01',
             approval: 'm1-1-pilot-reference-data',
+            legalReview: [],
+            signoffs: [],
           },
         ];
       },
@@ -294,9 +359,9 @@ describe('reference-data files (task 1, Q-13)', () => {
 
   it.each([
     [
-      'a country approval',
+      'a country policy',
       (files: Files) => {
-        (files['compliance.json']['countryPolicies'] as Json[])[0]!['launchStatus'] = 'approved';
+        (files['compliance.json']['countryPolicies'] as Json[])[0]!['residencyRule'] = 'in_region';
       },
       'compliance.json',
     ],
@@ -395,6 +460,144 @@ describe('reference-data files (task 1, Q-13)', () => {
     change(prod);
 
     expect(problemsOf(prod)).toContainEqual(expect.stringContaining(message));
+  });
+
+  describe('authorization matrix (task 16, SRS §30, Decisions 20)', () => {
+    const ROLES = [
+      'academic_board',
+      'registrar',
+      'legal_counsel',
+      'security_officer',
+      'franchise_director',
+    ];
+    const AREAS = [
+      'franchise_disclosure',
+      'registration',
+      'education_licensing',
+      'consumer_protection',
+      'tax',
+      'privacy',
+      'employment',
+      'ai_delivery',
+    ];
+    const signoffs = (people: readonly string[] = ['a', 'b', 'c', 'd', 'e']) =>
+      ROLES.map((role, index) => ({
+        role,
+        signatory: `fixture_signatory_${people[index]}`,
+        signedOn: '2026-12-22',
+      }));
+    const review = (areas: readonly string[] = AREAS) =>
+      areas.map((area) => ({
+        area,
+        outcome: 'cleared',
+        evidenceRef: `evidence/${area}`,
+        reviewedOn: '2026-12-22',
+      }));
+
+    /** The fixture XA policy as an approved new version, changed by `change`. */
+    function approvedPolicy(fix: Files, change: (policy: Json) => void): void {
+      const policy: Json = {
+        ...(fix['compliance.json']['countryPolicies'] as Json[])[0]!,
+        id: '019b2a02-0000-7000-8000-000000000998',
+        versionNo: 2,
+        launchStatus: 'approved',
+        legalReview: review(),
+        signoffs: signoffs(),
+      };
+      change(policy);
+      (fix['compliance.json']['countryPolicies'] as Json[]).push(policy);
+      approve(fix['compliance.json'], 'example-change', 'test_fixture');
+    }
+
+    it('accepts an approved country with a full cleared review and five distinct signatories', async () => {
+      const { prod, fix } = await committed();
+      approvedPolicy(fix, () => undefined);
+
+      expect(problemsOf(prod, fix)).toEqual([]);
+    });
+
+    it.each([
+      [
+        'a legal-review area missing',
+        (policy: Json) => {
+          policy['legalReview'] = review(AREAS.filter((area) => area !== 'ai_delivery'));
+        },
+        'without a cleared legal review of ai_delivery',
+      ],
+      [
+        'an area not cleared',
+        (policy: Json) => {
+          (policy['legalReview'] as Json[])[0]!['outcome'] = 'not_cleared';
+        },
+        'without a cleared legal review of franchise_disclosure',
+      ],
+      [
+        'four signatories',
+        (policy: Json) => {
+          policy['signoffs'] = signoffs().slice(0, 4);
+        },
+        'approved without five distinct signatories',
+      ],
+      [
+        'one person signing two roles',
+        (policy: Json) => {
+          policy['signoffs'] = signoffs(['a', 'b', 'c', 'd', 'a']);
+        },
+        'signatory fixture_signatory_a repeats',
+      ],
+    ])('fails an approved country with %s', async (_label, change, message) => {
+      const { prod, fix } = await committed();
+      approvedPolicy(fix, change);
+
+      expect(problemsOf(prod, fix)).toContainEqual(expect.stringContaining(message));
+    });
+
+    it('fails a program authorization without five distinct signatories', async () => {
+      const { prod, fix } = await committed();
+      const authorization = (fix['compliance.json']['programAuthorizations'] as Json[])[0]!;
+      authorization['signoffs'] = signoffs().slice(1);
+      approve(fix['compliance.json'], 'example-change', 'test_fixture');
+
+      expect(problemsOf(prod, fix)).toContainEqual(
+        expect.stringContaining('needs five distinct signatories, one per role'),
+      );
+    });
+
+    it('fails a role signed twice', async () => {
+      const { prod, fix } = await committed();
+      const authorization = (fix['compliance.json']['programAuthorizations'] as Json[])[0]!;
+      const list = signoffs();
+      list[4] = { ...list[4]!, role: 'registrar' };
+      authorization['signoffs'] = list;
+      approve(fix['compliance.json'], 'example-change', 'test_fixture');
+
+      expect(problemsOf(prod, fix)).toContainEqual(
+        expect.stringContaining('sign-off role registrar repeats'),
+      );
+    });
+
+    it('keeps fixture and production signatories apart (Decisions 25, Q-29)', async () => {
+      const { prod, fix } = await committed();
+      const fixture = (fix['compliance.json']['programAuthorizations'] as Json[])[0]!;
+      (fixture['signoffs'] as Json[])[0]!['signatory'] = 'real_person_handle';
+      approve(fix['compliance.json'], 'example-change', 'test_fixture');
+      prod['compliance.json']['programAuthorizations'] = [
+        { ...fixture, id: '019b2a02-0000-7000-8000-000000000997', signoffs: signoffs() },
+      ];
+      approve(prod['compliance.json'], 'example-change');
+
+      const problems = problemsOf(prod, fix);
+      expect(problems).toContainEqual(
+        expect.stringContaining(
+          'fixtures/compliance.json: fixture signatory real_person_handle must start with fixture_',
+        ),
+      );
+      expect(problems).toContainEqual(
+        expect.stringContaining(
+          'compliance.json: signatory fixture_signatory_a uses the fixture prefix',
+        ),
+      );
+    });
   });
 
   it('fails a fixture territory in an unknown country', async () => {

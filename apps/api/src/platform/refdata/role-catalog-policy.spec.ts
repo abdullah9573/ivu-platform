@@ -173,6 +173,18 @@ describe('role catalog: separation of duties (task 65, SEC-02)', () => {
     expect(holders('privacy.legal_hold.manage')).toEqual(['privacy_officer']);
   });
 
+  it('lets only the HQ security auditor read the audit log across tenants (TEN-07, AUD-6)', () => {
+    // The affected-tenant query (Milestone 1 task 48) opens for an HQ grant
+    // of a role holding audit.event.read: a new holder needs an approval.
+    expect(holders('audit.event.read')).toEqual(['security_auditor']);
+    expect(role('security_auditor')).toMatchObject({
+      scopeLevel: 'hq',
+      inheritsDown: true,
+      isPrivileged: true,
+      requiresMfa: true,
+    });
+  });
+
   it('keeps the safeguarding officer a separate HQ role that only handles its cases (OPS-09, REG-04)', () => {
     expect(role('safeguarding_officer')).toMatchObject({
       scopeLevel: 'hq',
@@ -255,13 +267,20 @@ describe('role catalog: separation of duties (task 65, SEC-02)', () => {
 
 describe('role catalog: go-live roles and codes (task 65)', () => {
   it('gives the HQ finance officer the HQ book without any approval code (Q-8, Decisions 33)', () => {
+    // Option A (owner decision on PR #62, DM-2): reaches the franchise books
+    // below HQ, with finance codes only.
     expect(role('hq_finance_officer')).toMatchObject({
       scopeLevel: 'hq',
-      inheritsDown: false,
+      inheritsDown: true,
       isPrivileged: false,
     });
     expect(role('hq_finance_officer').permissions.sort()).toEqual([
+      // Task 18: fees, awards and invoices of the HQ book.
+      'finance.award.request',
+      'finance.fee.manage',
+      'finance.fee.read',
       'finance.invoice.issue',
+      'finance.invoice.read',
       'finance.ledger.read',
       'finance.refund.request',
       'finance.report.export',
@@ -278,10 +297,12 @@ describe('role catalog: go-live roles and codes (task 65)', () => {
     ]);
   });
 
-  it('gives the HQ finance approver refunds and refund rules of the HQ book only (CMS-FIN-03, REG-06, Decisions 43)', () => {
+  it('gives the HQ finance approver refunds and refund rules, approved by two people (CMS-FIN-03, REG-06, Decisions 43)', () => {
+    // Option A (owner decision on PR #62, DM-2): approves franchise local
+    // tuition below HQ.
     expect(role('hq_finance_approver')).toMatchObject({
       scopeLevel: 'hq',
-      inheritsDown: false,
+      inheritsDown: true,
       isPrivileged: true,
       requiresApproval: true,
     });

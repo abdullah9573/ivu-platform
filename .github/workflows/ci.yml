@@ -223,3 +223,41 @@ jobs:
           upload-artifact: true
           upload-release-assets: false
           dependency-snapshot: false
+
+  # Playwright with axe (milestone 1 task 38; owner approval of this job:
+  # milestone 1 Decisions 10, Q-27): WCAG 2.2 AA checks on the critical web
+  # journeys, in a real browser, against the development server with mock
+  # data (no backend, no secrets). apps/web/e2e; docs/ci.md.
+  accessibility:
+    name: accessibility
+    if: github.event_name != 'schedule' || github.repository == 'MuhammadAbdullah95/ivu-platform'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify supply-chain settings
+        run: node scripts/ci/verify-supply-chain.js
+
+      - name: Set up pnpm (version from package.json packageManager)
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js (version from .nvmrc)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The browser build that matches the locked Playwright version, from
+      # Playwright's own download host, and the system libraries it needs.
+      - name: Install the test browser (Chromium headless shell)
+        run: pnpm --filter @ivu/web exec playwright install --with-deps --only-shell chromium
+
+      - name: Accessibility tests (Playwright with axe)
+        run: pnpm test:e2e

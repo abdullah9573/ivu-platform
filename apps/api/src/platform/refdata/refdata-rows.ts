@@ -8,7 +8,13 @@ import type { Approval, RefdataSet } from './refdata-schemas.js';
 // closure rows are derived from the parent links.
 
 /** A column value as the sync writes it. */
-export type RefdataValue = string | number | boolean | null | Readonly<Record<string, unknown>>;
+export type RefdataValue =
+  | string
+  | number
+  | boolean
+  | null
+  | Readonly<Record<string, unknown>>
+  | readonly Readonly<Record<string, unknown>>[];
 
 /** One row: column name to value. */
 export type RefdataRow = Readonly<Record<string, RefdataValue>>;
@@ -20,6 +26,17 @@ export type RefdataRows = ReadonlyMap<string, readonly RefdataRow[]>;
 export function approvalReference(approval: Approval): string {
   // Fixture rows are marked as such, so they never look like approved data.
   return approval.approver === 'test_fixture' ? 'fixture' : `pr/${approval.pullRequest}`;
+}
+
+/** Sign-offs in the database's snake_case shape (migration 20261222100000). */
+function signoffRows(
+  signoffs: RefdataSet['compliance']['programAuthorizations'][number]['signoffs'],
+): RefdataValue {
+  return signoffs.map((entry) => ({
+    role: entry.role,
+    signatory: entry.signatory,
+    signed_on: entry.signedOn,
+  }));
 }
 
 /** Every table's rows from a validated file set. */
@@ -268,6 +285,14 @@ export function refdataRows(set: RefdataSet): RefdataRows {
       guardian_consent_age: policy.guardianConsentAge,
       effective_from: policy.effectiveFrom,
       ...approvedCompliance(policy.approval),
+      // Stored in the database's snake_case shape (migration 20261222100000).
+      legal_review: policy.legalReview.map((entry) => ({
+        area: entry.area,
+        outcome: entry.outcome,
+        evidence_ref: entry.evidenceRef,
+        reviewed_on: entry.reviewedOn,
+      })),
+      signoffs: signoffRows(policy.signoffs),
     });
   }
   for (const authorization of compliance.programAuthorizations) {
@@ -286,6 +311,7 @@ export function refdataRows(set: RefdataSet): RefdataRows {
       valid_from: authorization.validFrom,
       valid_to: authorization.validTo,
       ...approvedCompliance(authorization.approval),
+      signoffs: signoffRows(authorization.signoffs),
     });
     for (const location of authorization.locations) {
       add('compliance.program_authorization_locations', {

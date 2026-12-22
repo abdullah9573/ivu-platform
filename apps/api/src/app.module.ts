@@ -1,10 +1,14 @@
 import { Module, type DynamicModule } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import type { DestinationStream } from 'pino';
+import { AdmissionsModule } from './modules/admissions/index.js';
 import { FilesModule, S3ObjectStorage, type ObjectStorage } from './modules/files/index.js';
 import { createAccountingExport, FinanceModule } from './modules/finance/index.js';
+import { FranchiseModule } from './modules/franchise/index.js';
 import { HealthModule } from './modules/health/index.js';
 import { IdentityModule } from './modules/identity/index.js';
+import { NotificationsModule } from './modules/notifications/index.js';
+import { SecurityModule } from './modules/security/index.js';
 import { TenancyModule } from './modules/tenancy/index.js';
 import {
   AuthContextCache,
@@ -24,9 +28,11 @@ import {
   apiCacheSettings,
   apiDatabaseSettings,
   apiHqDatabaseSettings,
+  auditReaderDatabaseSettings,
   createDatabaseClients,
   createPersonalDataKeyStore,
   loadCallerAccess,
+  type AlertSink,
   type AppConfig,
   type PersonalDataKeyStore,
 } from './platform/index.js';
@@ -42,6 +48,10 @@ export interface AppModuleOptions {
   readonly logDestination?: DestinationStream;
   /** Where file objects live; defaults to S3 (or the emulator) from the config (task 6). */
   readonly fileStorage?: ObjectStorage;
+  /** Where operational alerts of request work go (create-then-check, task 23); defaults to logs. */
+  readonly alert?: AlertSink;
+  /** The clock that checks invoice and credit-note dates; tests inject one (task 18). */
+  readonly financeClock?: () => Date;
 }
 
 @Module({})
@@ -60,6 +70,14 @@ export class AppModule {
       role: 'app_api_hq',
       writer: apiHqDatabaseSettings(config),
     });
+    // The audit read pool (D12, D17; Milestone 1 task 48): only the
+    // security auditor's affected-tenant query uses it, on its read-only
+    // pool; without the login that route answers 503.
+    const auditReaderSettings = auditReaderDatabaseSettings(config);
+    const auditReader =
+      auditReaderSettings === undefined
+        ? undefined
+        : createDatabaseClients({ role: 'app_audit_reader', writer: auditReaderSettings });
     // The policy guard (task 13, SEC-02): OpenFGA with the API's own client
     // (role `reader`, Milestone 1 task 5) and the pinned model, and the
     // caller context from the signed Valkey cache.
@@ -74,6 +92,10 @@ export class AppModule {
       },
       authz.listObjectsMaxResults,
     );
+    // One key store for the process: identity's personal data, finance's
+    // bill-to copies, franchise applications and leads (D14; never the local
+    // fake in production).
+    const keyStore = options.keyStore ?? createPersonalDataKeyStore(config.NODE_ENV);
     const cache = new ValkeyCacheStore(apiCacheSettings(config));
     const contexts = new AuthContextCache({
       cache,
@@ -120,7 +142,7 @@ export class AppModule {
         // The key store of this environment: never the local fake in
         // production (Milestone 1 rule; task 14 brings the KMS store).
         IdentityModule.forRoot({
-          keyStore: options.keyStore ?? createPersonalDataKeyStore(config.NODE_ENV),
+          keyStore,
           selfRegistrationEnabled: config.SELF_REGISTRATION_ENABLED,
           // An accepted invitation shows in the person's scope at once.
           forgetCallerContext: (principal) => contexts.forget(principal),
@@ -130,6 +152,8 @@ export class AppModule {
         // Uploads and checked downloads (Milestone 1 task 6): presigning only,
         // the API never handles file bytes.
         FilesModule.forRoot({
+          // Only applicants upload their own documents (Decisions 13; task 19).
+          applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
           storage:
             options.fileStorage ??
             new S3ObjectStorage({
@@ -141,8 +165,28 @@ export class AppModule {
             }),
         }),
         // The ledger read routes and the accounting export of this
-        // environment: never the CSV fake in production (task 17).
-        FinanceModule.forRoot({ accountingExport: createAccountingExport(config) }),
+        // environment: never the CSV fake in production (task 17); fees,
+        // awards, invoices and credit notes (task 18).
+        FinanceModule.forRoot({
+          accountingExport: createAccountingExport(config),
+          keyStore,
+          ...(options.financeClock === undefined ? {} : { now: options.financeClock }),
+        }),
+        // Franchise leads, their consent, the duplicate check and the HQ
+        // dispute queue (Milestone 1 task 23), with the same key store.
+        AdmissionsModule.forRoot({
+          keyStore,
+          ...(options.alert === undefined ? {} : { alert: options.alert }),
+        }),
+        // Franchise applications and due diligence (Milestone 1 task 19).
+        FranchiseModule.forRoot({
+          keyStore,
+          applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
+        }),
+        // The person's own in-app notices and preferences (Milestone 1 task 59).
+        NotificationsModule,
+        // Incident response (Milestone 1 task 48, TEN-07): the affected-tenant query.
+        SecurityModule.forRoot({ auditReader }),
       ],
       providers: [
         // Registered first, so it checks the body last, after the

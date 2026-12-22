@@ -98,6 +98,13 @@ const GRANTS_OWNER = 'fn_core_grants';
 const IDENTITY_OWNER = 'fn_core_identity';
 /** Owner of the ledger write functions, the only writer of the ledger (Milestone 1 task 17). */
 const LEDGER_OWNER = 'fn_finance_ledger';
+/**
+ * Owner of the duplicate-lead check and the lead-dispute decision, the only
+ * writer of duplicate checks and disputes (Milestone 1 task 23).
+ */
+const DEDUPE_OWNER = 'fn_admissions_dedupe';
+/** Owner of the admissions idempotency purge (Milestone 1 task 23). */
+const ADMISSIONS_RETENTION_OWNER = 'fn_admissions_retention';
 /** Every function owner of the identity write paths (task 12). */
 const IDENTITY_FUNCTION_OWNERS = [
   MEMBERSHIPS_OWNER,
@@ -151,13 +158,15 @@ const auditWriterColumnGrants = Object.fromEntries(
   // fn_core_tenancy writes the tenant-tree events (D3 rule 5, task 9); the
   // identity function owners write their own events (task 12); fn_core_refdata
   // the reference-data runs (Milestone 1 task 1); fn_finance_ledger the
-  // ledger writes (Milestone 1 task 17).
+  // ledger writes (Milestone 1 task 17); fn_admissions_dedupe the duplicate
+  // checks and lead disputes (Milestone 1 task 23).
   [
     ...AUDIT_EVENT_WRITERS,
     'fn_core_tenancy',
     ...IDENTITY_FUNCTION_OWNERS,
     'fn_core_refdata',
     LEDGER_OWNER,
+    DEDUPE_OWNER,
   ].map((role) => [
     role,
     Object.fromEntries(AUDIT_EVENT_WRITER_COLUMNS.map((column) => [column, ['INSERT'] as const])),
@@ -616,7 +625,8 @@ const NOTIFICATIONS_TABLES: readonly ManifestTable[] = [
     table: 'notifications.templates',
     kind: 'G',
     scopeColumns: [],
-    grants: { app_worker: ['SELECT'] },
+    // app_api renders in-app notices with their code, topic and flag (task 59).
+    grants: { app_api: ['SELECT'], app_worker: ['SELECT'] },
   },
   {
     table: 'notifications.template_versions',
@@ -666,6 +676,8 @@ const NOTIFICATIONS_TABLES: readonly ManifestTable[] = [
         status: ['INSERT', 'UPDATE'],
         last_error_code: ['INSERT', 'UPDATE'],
       },
+      // The person's own delivery status (Milestone 1 task 59).
+      app_api: columns('SELECT', ['tenant_id', 'id', 'person_id', 'status']),
     },
   },
   {
@@ -678,10 +690,170 @@ const NOTIFICATIONS_TABLES: readonly ManifestTable[] = [
       ['tenant_id', 'idempotency_key', 'delivery_id'],
     ),
   },
+  // In-app notifications (Milestone 1 task 59, migration 20261222059100).
+  {
+    table: 'notifications.in_app_template_versions',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { app_api: ['SELECT'], app_worker: ['SELECT'] },
+  },
+  {
+    // The worker writes in the job's tenant; the person reads and marks
+    // read only their own notices (self scope).
+    table: 'notifications.in_app_notices',
+    kind: 'Pn',
+    scopeColumns: ['person_id', 'tenant_id'],
+    grants: { app_api: ['SELECT'], app_worker: ['SELECT'] },
+    columnGrants: {
+      app_worker: columns('INSERT', [
+        'tenant_id',
+        'id',
+        'person_id',
+        'template_version_id',
+        'subject_type',
+        'subject_id',
+        'variables',
+        'email_delivery_id',
+      ]),
+      app_api: columns('UPDATE', ['read_at', 'row_version', 'updated_at']),
+    },
+  },
+  {
+    // The person's own notification routes: self scope only (data model 2.18).
+    table: 'notifications.idempotency_keys',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'principal_id'],
+    grants: { app_api: ['SELECT'], [NOTIFICATIONS_RETENTION_OWNER]: ['SELECT', 'DELETE'] },
+    columnGrants: insertColumnGrants(['app_api'], IDEMPOTENCY_WRITER_COLUMNS),
+  },
 ];
 
 /** The app roles that read the ledger in their tenant scope (Milestone 1 task 17). */
 const LEDGER_READERS = { app_api: ['SELECT'], app_worker: ['SELECT'] } as const;
+
+/** The NOLOGIN owner of franchise.purge_expired_idempotency_keys() (Milestone 1 task 19). */
+const FRANCHISE_RETENTION_OWNER = 'fn_franchise_retention';
+/** The NOLOGIN owner of franchise.record_application_status(), the timeline writer (task 19). */
+const FRANCHISE_HISTORY_OWNER = 'fn_franchise_history';
+
+/**
+ * Franchise applications and due diligence (Milestone 1 task 19; data model
+ * 2.4, 2.18; FMS-05). app_api writes the declared columns under per-command
+ * policies (HQ reviewers in their tenant scope, applicants in self scope on
+ * the HQ tenant) and triggers that hold the status steps; fn_core_tenancy
+ * reads approved applications for core.create_franchise_tenant() (02 D3
+ * source reads). The module keeps its own idempotency keys and status
+ * timeline (D9).
+ */
+const FRANCHISE_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'franchise.idempotency_keys',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'principal_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_RETENTION_OWNER]: ['SELECT', 'DELETE'] },
+    columnGrants: insertColumnGrants(['app_api'], IDEMPOTENCY_WRITER_COLUMNS),
+  },
+  {
+    table: 'franchise.status_history',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'] },
+    // Only the definer status trigger writes the timeline (review of task 19).
+    columnGrants: {
+      [FRANCHISE_HISTORY_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'entity_type',
+        'entity_id',
+        'from_status',
+        'to_status',
+        'reason_code',
+        'actor_type',
+        'actor_id',
+        'correlation_id',
+      ]),
+    },
+  },
+  {
+    table: 'franchise.applications',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'applicant_person_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [TENANCY_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', [
+          'tenant_id',
+          'applicant_person_id',
+          'proposed_parent_tenant_id',
+          'dek_id',
+        ]),
+        ...Object.fromEntries(
+          [
+            'proposed_type',
+            'franchise_model',
+            'legal_entity_name',
+            'registration_number',
+            'country_code',
+            'city',
+          ].map((name) => [name, ['INSERT', 'UPDATE'] as const]),
+        ),
+        ...columns('UPDATE', [
+          'status',
+          'submitted_at',
+          'decided_by',
+          'decided_at',
+          'decision_reason_code',
+          'created_tenant_id',
+          'row_version',
+          'updated_at',
+        ]),
+      },
+    },
+  },
+  {
+    table: 'franchise.application_owners',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT', 'DELETE'], app_api_hq: ['SELECT'] },
+    columnGrants: {
+      app_api: columns('INSERT', [
+        'tenant_id',
+        'application_id',
+        'full_name_enc',
+        'ownership_bp',
+        'is_applicant',
+      ]),
+    },
+  },
+  {
+    table: 'franchise.application_documents',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT', 'DELETE'], app_api_hq: ['SELECT'] },
+    columnGrants: {
+      app_api: columns('INSERT', ['tenant_id', 'application_id', 'kind', 'file_id', 'attached_by']),
+    },
+  },
+  {
+    table: 'franchise.due_diligence_checks',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', ['tenant_id', 'application_id', 'check_type', 'opened_by']),
+        ...columns('UPDATE', [
+          'status',
+          'reviewer_person_id',
+          'outcome_reason_code',
+          'evidence_file_id',
+          'decided_at',
+          'row_version',
+          'updated_at',
+        ]),
+      },
+    },
+  },
+];
 
 /**
  * The ledger core (Milestone 1 task 17; database design D6, D13; data
@@ -827,6 +999,380 @@ const LEDGER_TABLES: readonly ManifestTable[] = [
         'correlation_id',
       ]),
     },
+  },
+];
+
+/**
+ * Leads, duplicate checks, lead disputes and the module's idempotency keys
+ * (Milestone 1 task 23; OPS-02; D3, D9, D14; data model 2.6). App roles
+ * write a lead's declared columns and its own status steps; only
+ * fn_admissions_dedupe writes checks, disputes and the dispute steps of a
+ * lead. Consent events (privacy, kind T, append-only) are written with the
+ * lead.
+ */
+const ADMISSIONS_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'admissions.leads',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [DEDUPE_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', [
+          'tenant_id',
+          'catalog_entry_id',
+          'campaign_source',
+          'dek_id',
+          'given_name_enc',
+          'family_name_enc',
+          'email_enc',
+          'email_hmac',
+          'phone_enc',
+          'phone_hmac',
+          'hmac_key_version',
+        ]),
+        status: ['UPDATE'],
+        assigned_membership_id: ['INSERT', 'UPDATE'],
+        first_contact_at: ['UPDATE'],
+        first_contact_method: ['UPDATE'],
+      },
+      [DEDUPE_OWNER]: columns('UPDATE', ['status']),
+    },
+  },
+  {
+    table: 'admissions.duplicate_checks',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [DEDUPE_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [DEDUPE_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'lead_id',
+        'checked_by',
+        'result',
+        'dispute_id',
+      ]),
+    },
+  },
+  {
+    table: 'admissions.lead_disputes',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [DEDUPE_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [DEDUPE_OWNER]: {
+        ...columns('INSERT', [
+          'tenant_id',
+          'lead_tenant_id',
+          'lead_id',
+          'other_tenant_id',
+          'other_lead_id',
+        ]),
+        // Inserted (an open or a queued dispute) and updated (promotion, decision).
+        status: ['INSERT', 'UPDATE'],
+        opened_at: ['INSERT', 'UPDATE'],
+        opened_by_tenant_id: ['INSERT', 'UPDATE'],
+        ...columns('UPDATE', ['decision', 'decided_by', 'decided_at', 'row_version', 'updated_at']),
+      },
+    },
+  },
+  {
+    table: 'admissions.lead_dispute_links',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [DEDUPE_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [DEDUPE_OWNER]: columns('INSERT', ['tenant_id', 'lead_id', 'dispute_id']),
+    },
+  },
+  {
+    table: 'admissions.status_history',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'] },
+    columnGrants: {
+      [DEDUPE_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'entity_type',
+        'entity_id',
+        'from_status',
+        'to_status',
+        'actor_type',
+        'actor_id',
+      ]),
+    },
+  },
+  {
+    table: 'admissions.idempotency_keys',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'principal_id'],
+    grants: { app_api: ['SELECT'], [ADMISSIONS_RETENTION_OWNER]: ['SELECT', 'DELETE'] },
+    columnGrants: insertColumnGrants(['app_api'], IDEMPOTENCY_WRITER_COLUMNS),
+  },
+  {
+    table: 'privacy.consent_events',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'] },
+    columnGrants: {
+      app_api: columns('INSERT', [
+        'tenant_id',
+        'subject_type',
+        'subject_id',
+        'purpose_code',
+        'notice_version_id',
+        'action',
+        'method',
+      ]),
+    },
+  },
+];
+
+/** The NOLOGIN owner of finance.purge_expired_idempotency_keys() (Milestone 1 task 18). */
+const FINANCE_RETENTION_OWNER = 'fn_finance_retention';
+
+/** The API reads finance documents in its tenant scope (Milestone 1 task 18). */
+const FINANCE_DOCUMENT_READERS = { app_api: ['SELECT'] } as const;
+
+/** app_api inserts these columns of a finance document table; defaults and guards set the rest. */
+function apiInserts(
+  names: readonly string[],
+  updates: readonly string[] = [],
+): Readonly<Record<string, Readonly<Record<string, readonly TablePrivilege[]>>>> {
+  const grants: Record<string, TablePrivilege[]> = {};
+  for (const name of names) grants[name] = ['INSERT'];
+  for (const name of updates) grants[name] = [...(grants[name] ?? []), 'UPDATE'];
+  return { app_api: grants };
+}
+
+/**
+ * Fee schedules, awards, invoices and credit notes (Milestone 1 task 18;
+ * database design D5, D6, D8, D13, D16; data model 2.11). app_api reads and
+ * writes in its tenant scope; actors, times and the schedule scope come from
+ * defaults and the guard triggers, never from an insert column, and the
+ * status columns are the only ones it may update. The idempotency keys of
+ * the finance routes are finance's own (data model 2.18, D9).
+ */
+const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'finance.idempotency_keys',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'principal_id'],
+    grants: { app_api: ['SELECT'], [FINANCE_RETENTION_OWNER]: ['SELECT', 'DELETE'] },
+    columnGrants: insertColumnGrants(['app_api'], IDEMPOTENCY_WRITER_COLUMNS),
+  },
+  {
+    table: 'finance.fee_schedules',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(['tenant_id', 'code', 'name', 'program_id']),
+  },
+  {
+    table: 'finance.fee_schedule_versions',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(
+      ['tenant_id', 'fee_schedule_id', 'version_no', 'effective_from', 'currency'],
+      ['status', 'decision_reason_code'],
+    ),
+  },
+  {
+    table: 'finance.fee_items',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts([
+      'tenant_id',
+      'fee_schedule_version_id',
+      'code',
+      'description',
+      'kind',
+      'amount_minor',
+      'tax_code_id',
+      'intake_id',
+    ]),
+  },
+  {
+    table: 'finance.installment_plans',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(['tenant_id', 'fee_schedule_version_id', 'code', 'name']),
+  },
+  {
+    table: 'finance.installment_plan_lines',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts([
+      'tenant_id',
+      'plan_id',
+      'line_no',
+      'due_offset_days',
+      'due_on',
+      'share_bp',
+    ]),
+  },
+  {
+    table: 'finance.student_awards',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(
+      [
+        'tenant_id',
+        'student_person_id',
+        'fee_tenant_id',
+        'fee_schedule_version_id',
+        'kind',
+        'applies_to_kind',
+        'amount_minor',
+        'currency',
+        'percent_bp',
+        'reason_code',
+      ],
+      ['status', 'decision_reason_code'],
+    ),
+  },
+  {
+    table: 'finance.book_keys',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(['tenant_id', 'dek_id']),
+  },
+  {
+    table: 'finance.invoices',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(
+      [
+        'tenant_id',
+        'bill_to_person_id',
+        'fee_tenant_id',
+        'fee_schedule_version_id',
+        'currency',
+        'installment_plan_id',
+        'due_on',
+      ],
+      [
+        'status',
+        'invoice_number',
+        'due_on',
+        'tax_rounding_scope',
+        'tax_rounding_mode',
+        'issued_on',
+        'journal_entry_id',
+      ],
+    ),
+  },
+  {
+    table: 'finance.invoice_bill_to',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    // Written, never read back by the API (task 18 security review).
+    grants: {},
+    columnGrants: apiInserts([
+      'tenant_id',
+      'invoice_id',
+      'dek_id',
+      'legal_name_enc',
+      'address_enc',
+      'tax_id_enc',
+    ]),
+  },
+  {
+    table: 'finance.invoice_lines',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts([
+      'tenant_id',
+      'invoice_id',
+      'line_no',
+      'fee_tenant_id',
+      'fee_schedule_version_id',
+      'fee_item_id',
+      'fee_kind',
+      'description',
+      'quantity',
+      'unit_amount_minor',
+      'discount_minor',
+      'student_award_id',
+      'amount_minor',
+      'tax_code_id',
+    ]),
+  },
+  {
+    table: 'finance.invoice_line_taxes',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts([
+      'tenant_id',
+      'invoice_id',
+      'line_no',
+      'tax_rate_version_id',
+      'rate_bp',
+      'rounding_scope',
+      'rounding_mode',
+      'base_minor',
+      'tax_minor',
+    ]),
+  },
+  {
+    table: 'finance.invoice_installments',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts([
+      'tenant_id',
+      'invoice_id',
+      'installment_no',
+      'due_on',
+      'amount_minor',
+    ]),
+  },
+  {
+    table: 'finance.credit_notes',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(
+      ['tenant_id', 'invoice_id', 'reason_code'],
+      ['status', 'credit_note_number', 'issued_on', 'journal_entry_id'],
+    ),
+  },
+  {
+    table: 'finance.credit_note_lines',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts([
+      'tenant_id',
+      'credit_note_id',
+      'invoice_id',
+      'line_no',
+      'invoice_line_no',
+      'amount_minor',
+    ]),
+  },
+  {
+    table: 'finance.credit_note_line_taxes',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts([
+      'tenant_id',
+      'credit_note_id',
+      'line_no',
+      'tax_rate_version_id',
+      'base_minor',
+      'tax_minor',
+    ]),
   },
 ];
 
@@ -1115,6 +1661,9 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
   },
   ...NOTIFICATIONS_TABLES,
   ...LEDGER_TABLES,
+  ...ADMISSIONS_TABLES,
+  ...FRANCHISE_TABLES,
+  ...FEES_INVOICES_TABLES,
 ];
 
 /**
@@ -1157,20 +1706,31 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     ...IDENTITY_FUNCTION_OWNERS,
     REFDATA_OWNER,
     LEDGER_OWNER,
+    'fn_franchise_history',
+    DEDUPE_OWNER,
   ],
   'app.tenant_ids()': [
     ...ALL_LOGIN_ROLES,
     TENANCY_OWNER,
     ...IDENTITY_FUNCTION_OWNERS,
     LEDGER_OWNER,
+    DEDUPE_OWNER,
   ],
-  'app.person_id()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS, LEDGER_OWNER],
+  'app.person_id()': [
+    ...ALL_LOGIN_ROLES,
+    TENANCY_OWNER,
+    ...IDENTITY_FUNCTION_OWNERS,
+    LEDGER_OWNER,
+    'fn_franchise_history',
+    DEDUPE_OWNER,
+  ],
   'app.scope_all()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
   'app.hq_tenant_id()': [
     ...ALL_LOGIN_ROLES,
     TENANCY_OWNER,
     ...IDENTITY_FUNCTION_OWNERS,
     REFDATA_OWNER,
+    DEDUPE_OWNER,
   ],
   // The acting service principal (task 13): every login role, as policies need it.
   'app.service_principal_id()': [...ALL_LOGIN_ROLES, LEDGER_OWNER],
@@ -1283,6 +1843,10 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'notifications.check_delivery_change()': [],
   'notifications.maintain_partitions()': [],
   'notifications.purge_expired_delivery_keys(integer)': ['app_worker'],
+  // In-app notifications (Milestone 1 task 59): the notice trigger and the
+  // idempotency-key purge owned by fn_notifications_retention.
+  'notifications.check_in_app_notice_change()': [],
+  'notifications.purge_expired_idempotency_keys(integer)': ['app_worker'],
   // Staff provisioning and the sign-out job (Milestone 1 task 3, migration
   // 20261220000300): the worker's identity jobs only.
   'core.staff_provisioning_target(uuid, uuid, text)': ['app_worker'],
@@ -1314,6 +1878,37 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.reject_tenant_status_change(uuid, text)': ['app_api', 'app_api_hq'],
   'core.review_tenant_suspension(uuid, text, text)': ['app_api', 'app_api_hq'],
   'core.tenant_lifecycle_refusal(uuid, text)': ['app_api', 'app_api_hq', 'app_worker'],
+  // The enrollment gate's tenant facts (Milestone 1 task 16, migration
+  // 20261222095000): code-only definers owned by fn_core_tenancy.
+  'core.tenant_country_code(uuid)': ['app_api', 'app_api_hq', 'app_worker'],
+  'core.centre_country_code(uuid, uuid)': ['app_api', 'app_api_hq', 'app_worker'],
+  // The enrollment gate (Milestone 1 task 16, migration 20261222100000):
+  // the matrix checks run inside the constraints as the writer
+  // (app_refdata_sync) and inside the gate as the calling app role.
+  'compliance.signoffs_valid(jsonb)': ['app_api', 'app_api_hq', 'app_worker', 'app_refdata_sync'],
+  'compliance.signoffs_complete(jsonb)': [
+    'app_api',
+    'app_api_hq',
+    'app_worker',
+    'app_refdata_sync',
+  ],
+  'compliance.legal_review_valid(jsonb)': [
+    'app_api',
+    'app_api_hq',
+    'app_worker',
+    'app_refdata_sync',
+  ],
+  'compliance.legal_review_complete(jsonb)': [
+    'app_api',
+    'app_api_hq',
+    'app_worker',
+    'app_refdata_sync',
+  ],
+  'compliance.enrollment_refusal(uuid, text, text, text, text, text, text, text)': [
+    'app_api',
+    'app_api_hq',
+    'app_worker',
+  ],
   // Two-person removal of HQ privileged holders (Milestone 1 task 4,
   // migration 20261221040000): the requests and decisions on app_api; the
   // checks and the grant and membership helpers only inside the
@@ -1370,6 +1965,46 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'finance.post_journal_entry(uuid, text, date, text, text, text, text, uuid, uuid[], text[], bigint[], text[], uuid)':
     ['app_api', 'app_worker'],
   'finance.reverse_journal_entry(uuid, uuid, text, date, text, uuid)': ['app_api', 'app_worker'],
+  // Franchise applications (Milestone 1 task 19). Trigger functions run
+  // without an EXECUTE check; the idempotency purge is owned by
+  // fn_franchise_retention; core.create_franchise_tenant() is the only
+  // franchise-tenant write path, owned by fn_core_tenancy.
+  'franchise.check_application_change()': [],
+  'franchise.record_application_status()': [],
+  'franchise.check_application_part_change()': [],
+  'franchise.check_due_diligence_change()': [],
+  'franchise.purge_expired_idempotency_keys(integer)': ['app_worker'],
+  'core.create_franchise_tenant(uuid, text)': ['app_api', 'app_api_hq'],
+  // Fees, awards, invoices and credit notes (Milestone 1 task 18). Trigger
+  // functions run without an EXECUTE check; the helpers they call run as the
+  // caller (app_api); the status-history trigger is a definer owned by
+  // fn_finance_ledger; the idempotency purge is owned by fn_finance_retention.
+  'finance.divide_rounded(numeric, numeric, text)': ['app_api'],
+  'finance.document_actor()': ['app_api'],
+  'finance.invoice_total_minor(uuid, uuid)': ['app_api'],
+  'finance.check_invoice_issue(finance.invoices)': ['app_api'],
+  'finance.check_credit_note_issue(finance.credit_notes)': ['app_api'],
+  'finance.number_is_allocated(uuid, text, text, text, date)': ['app_api'],
+  'finance.billing_entry_accounts_valid(uuid, uuid, uuid, integer)': ['app_api'],
+  'finance.guard_fee_schedule_insert()': [],
+  'finance.guard_fee_version_change()': [],
+  'finance.guard_fee_version_content()': [],
+  'finance.guard_student_award_change()': [],
+  'finance.guard_invoice_change()': [],
+  'finance.guard_invoice_content()': [],
+  'finance.guard_credit_note_change()': [],
+  'finance.guard_credit_note_content()': [],
+  'finance.record_document_status()': [],
+  'finance.purge_expired_idempotency_keys(integer)': ['app_worker'],
+  // Leads and consent (Milestone 1 task 23). Trigger functions run without
+  // an EXECUTE check; the API calls the check and the decision; the worker
+  // runs the purge.
+  'admissions.guard_lead_change()': [],
+  'admissions.record_lead_status()': [],
+  'privacy.check_consent_event_insert()': [],
+  'admissions.check_duplicate_lead(uuid, uuid)': ['app_api'],
+  'admissions.decide_lead_dispute(uuid, text, uuid)': ['app_api'],
+  'admissions.purge_expired_idempotency_keys(integer)': ['app_worker'],
 };
 
 /**

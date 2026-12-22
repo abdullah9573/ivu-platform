@@ -64,6 +64,21 @@ export interface CrossModuleAllowRule {
   readonly reason: string;
 }
 
+/**
+ * The reviewed exceptions to D9 that the test harness allows (database
+ * design D9: "existing exceptions must be allowlisted with a reason").
+ * Each entry has a decision-log row.
+ */
+export const CROSS_MODULE_ALLOWLIST: readonly CrossModuleAllowRule[] = [
+  {
+    modules: ['admissions', 'privacy'],
+    reason:
+      'a lead and its consent event commit together, and lead reads show the current consent ' +
+      '(Milestone 1 task 23, OPS-02; decision log 2026-12-22). If admissions moves to its own ' +
+      'cluster, the consent write becomes an outbox event first.',
+  },
+];
+
 export interface CrossModuleGuardOptions {
   readonly allow?: readonly CrossModuleAllowRule[];
 }

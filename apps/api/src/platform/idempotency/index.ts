@@ -7,9 +7,12 @@ export {
   parseIdempotencyKey,
   IdempotencyError,
   IDEMPOTENCY_KEY_PATTERN,
+  IDEMPOTENCY_KEY_SCHEMAS,
 } from './idempotency.js';
 export type {
   IdempotencyErrorCode,
+  IdempotencyKeySchema,
+  IdempotencyOptions,
   IdempotencyRequest,
   IdempotencyScope,
   IdempotentOutcome,
