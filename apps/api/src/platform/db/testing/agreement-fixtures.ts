@@ -56,27 +56,41 @@ export async function signedAgreementFor(
     for (const table of AGREEMENT_TABLES) {
       await client.query(`ALTER TABLE ${table} NO FORCE ROW LEVEL SECURITY`);
     }
-    await client.query(
-      `INSERT INTO franchise.agreements (tenant_id, id, application_id, status, created_by)
-       VALUES ($1, $2, $3, 'signed', $4)`,
-      [tenantId, agreementId, randomUUID(), randomUUID()],
+    // One agreement per franchise: a franchise made ready for the lifecycle
+    // (lifecycleReadyFor(), task 21) already has one; this version then
+    // replaces its version as the current one (the highest number).
+    const existing = await client.query<{ id: string; next_no: number }>(
+      `SELECT a.id::text,
+              (SELECT COALESCE(max(v.version_no), 0) + 1 FROM franchise.agreement_versions v
+                WHERE v.tenant_id = a.tenant_id AND v.agreement_id = a.id)::int AS next_no
+         FROM franchise.agreements a WHERE a.tenant_id = $1`,
+      [tenantId],
     );
+    const current = existing.rows[0];
+    if (current === undefined) {
+      await client.query(
+        `INSERT INTO franchise.agreements (tenant_id, id, application_id, status, created_by)
+         VALUES ($1, $2, $3, 'signed', $4)`,
+        [tenantId, agreementId, randomUUID(), randomUUID()],
+      );
+    }
     await client.query(
       `INSERT INTO franchise.agreement_versions (tenant_id, id, agreement_id, version_no,
          franchise_type, effective_from, expires_on, renewal_notice_days, status, prepared_by,
          signed_file_id, signature_provider, signature_reference, evidence_recorded_by,
          evidence_recorded_at, signed_at)
-       VALUES ($1, $2, $3, 1, $4, $5, $6, 30, 'signed', $7, $8, 'local-fake', 'fixture', $7,
+       VALUES ($1, $2, $3, $9, $4, $5, $6, 30, 'signed', $7, $8, 'local-fake', 'fixture', $7,
                now(), now())`,
       [
         tenantId,
         versionId,
-        agreementId,
+        current?.id ?? agreementId,
         fixture.franchiseType ?? 'hybrid',
         effectiveFrom,
         expiresOn,
         randomUUID(),
         randomUUID(),
+        current?.next_no ?? 1,
       ],
     );
     await client.query(

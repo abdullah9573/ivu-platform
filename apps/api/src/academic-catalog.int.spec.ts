@@ -60,6 +60,7 @@ import {
   type StructureWriteRequest,
 } from './modules/sis/index.js';
 import { transitionRule } from './modules/tenancy/index.js';
+import { lifecycleReadyFor } from './platform/db/testing/onboarding-fixtures.js';
 
 // Academic structure, intakes and the program catalog (Milestone 1 task 22
 // "Done when"; CMS-ADM-01, CMS-SIS-03, HEF-03, REG-01, REG-02; milestone
@@ -254,6 +255,8 @@ describe('academic structure, intakes and catalog (M1-22)', () => {
       programVersionIds: [PROGRAM_VERSION],
       countries: [countryCode],
     });
+    // Every franchise precondition of contracting and activation (task 21).
+    await lifecycleReadyFor(DB, tenantId);
     const steps: readonly TenantStatus[] =
       status === 'suspended'
         ? ['contracted', 'onboarding', 'active', 'suspended']

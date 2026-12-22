@@ -40,6 +40,7 @@ import {
   withTransactionContext,
   type DatabaseClients,
 } from './platform/index.js';
+import { lifecycleReadyFor } from './platform/db/testing/onboarding-fixtures.js';
 
 // The lead and lead-dispute routes end to end (Milestone 1 task 23; OPS-02;
 // SEC-02, TEN-01; threat model API-1, API-2). The real application against
@@ -156,6 +157,8 @@ describe('lead routes (Milestone 1 task 23)', () => {
   /** An active franchise, moved there through the lifecycle functions. */
   async function activeFranchise(name: string): Promise<string> {
     const tenantId = await createNetworkTenant(DB, 'franchise', HQ_TENANT_ID, name);
+    // Every franchise precondition of contracting and activation (task 21).
+    await lifecycleReadyFor(DB, tenantId);
     for (const step of ['contracted', 'onboarding', 'active']) {
       const access = await loadCallerAccess(api.writer, directorC.personId);
       const result = await withTransactionContext(

@@ -114,6 +114,13 @@ export const ADVISORY_LOCK_KEYS = {
    * Transaction-level.
    */
   invoiceCheckouts: 19,
+  /**
+   * franchise.check_domain_unique(): a keyed lock class, not a single lock.
+   * Claims of one domain name run one at a time, so two franchises cannot
+   * both add or keep the same name (FMS-07; Milestone 1 task 21).
+   * Transaction-level.
+   */
+  tenantDomains: 21,
 } as const;
 
 /**
@@ -184,3 +191,9 @@ export const TERRITORY_RIGHTS_LOCK_CLASS = 73_868_515;
  * invoices sharing a hash only wait for each other, which is harmless.
  */
 export const INVOICE_CHECKOUT_LOCK_CLASS = 73_868_519;
+/**
+ * First key of the domain-claim lock class (key 21): the IVU namespace
+ * digits followed by 21. The second key is hashtext(domain); two names
+ * sharing a hash only wait for each other, which is harmless.
+ */
+export const TENANT_DOMAIN_LOCK_CLASS = 73_868_521;
