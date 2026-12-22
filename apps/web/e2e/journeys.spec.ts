@@ -34,6 +34,26 @@ test.describe('public site', () => {
     await page.getByLabel('Studying from').selectOption('AE');
     await expect(page.getByText(/for students in United Arab Emirates\./)).toBeVisible();
     await expectAccessible(page, 'programme catalogue, one country');
+    // Task 22b: level, subject, study mode and search words, applied by the API before paging.
+    await page.getByLabel('Studying from').selectOption('');
+    await page.getByRole('checkbox', { name: 'Undergraduate' }).check();
+    await page
+      .getByRole('group', { name: 'Subject' })
+      .getByRole('checkbox', { name: 'Computer Science' })
+      .check();
+    await page.getByRole('searchbox', { name: 'Search programmes' }).fill('comp');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect(page.getByText(/Showing \d+ programmes?\./)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Clear all' })).toBeVisible();
+    await expectAccessible(page, 'programme catalogue, filtered');
+    await page.getByRole('searchbox', { name: 'Search programmes' }).fill('zzz');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect(page.getByText('No programmes match')).toBeVisible();
+    await expectAccessible(page, 'programme catalogue, nothing matches');
+    await page.getByRole('searchbox', { name: 'Search programmes' }).fill('comp:*');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect(page.getByText(/letters and numbers only/)).toBeVisible();
+    await expectAccessible(page, 'programme catalogue, search refused');
 
     await page.goto(`/programmes/${OPEN_ENTRY}`);
     await expect(page.getByRole('link', { name: 'Start my application' })).toBeVisible();

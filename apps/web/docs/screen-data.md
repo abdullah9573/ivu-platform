@@ -35,7 +35,7 @@ otherwise shows "Your organisation" and places the tenant by its codes alone (se
 
 | Screen             | Endpoint (proposed)                                | Fields                                                                                                                        |
 | ------------------ | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Programmes         | `GET /v1/public/catalog?limit&cursor&country` (task 22, no sign-in) | `PublicCatalogPage` of `@ivu/contracts`: keyset pages of at most 20, `nextCursor`; only `country` filters |
+| Programmes         | `GET /v1/public/catalog?limit&cursor&country&level&subject&mode&q` (tasks 22 and 22b, no sign-in); `GET /v1/public/catalog/filters` | `PublicCatalogPage` of `@ivu/contracts`: keyset pages of at most 20, `nextCursor`; filters applied by the API before paging (comma lists, any value matches; every `q` word starts a word of the name); `PublicCatalogFilters`: the markets and subjects with a shown programme |
 | Programme detail   | `GET /v1/public/catalog/{entryId}` (task 22, no sign-in) | `PublicCatalogEntryDetail`: the entry plus `entryCriteria[], outcomes[], courses[], deadlines[]`; `recognition` word for word or null |
 | Enquiry            | `POST /v1/inquiries` (task 33, public; proposed shape in `src/features/public/inquiry.ts`) | sends `catalogEntryId, givenName, familyName, email, phone?, message, consentGiven`; answers `reference` |
 | Register           | `POST /v1/registrations` (task 2 contract)          | sends `givenName, familyName` only; the email comes from the verified token; no Idempotency-Key                               |

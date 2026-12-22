@@ -1604,7 +1604,8 @@ All tables are kind R. Versions are immutable once approved; each `*_versions` t
 
 | Table | Columns | Notes |
 |---|---|---|
-| `programs` | `code UNIQUE`, `name`, `level` (ug / pg / ce / micro), `awarding_body` | |
+| `programs` | `code UNIQUE`, `name`, `level` (ug / pg / ce / micro), `subject_code` → subjects (nullable, set once; task 22b), `awarding_body`; indexes on `level`, `subject_code` and a GIN index on `to_tsvector('simple', name)` for catalog search | |
+| `subjects` | `code` PK (lower-case), `name` | Groups programs for catalog search (task 22b); HQ curriculum, renamed but never deleted |
 | `program_versions` | `program_id`, `version_no`, `status` (draft / in_review / approved / retired), `total_credits_x100`, `credit_type` → credit_types, `duration_months`, `grade_scheme_version_id` → grade_scheme_versions, `academic_rules_version_id` → academic_rules_versions, `effective_from date`, `approved_by`, `approved_at` | CMS-SIS-02: a cohort keeps its version and its grading regulations |
 | `program_options` | `program_version_id`, `kind` (major / minor / specialisation), `code`, `name` | |
 | `courses` | `code UNIQUE`, `title` | |

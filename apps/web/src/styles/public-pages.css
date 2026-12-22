@@ -155,6 +155,66 @@
   color: var(--pub-ink);
 }
 
+/* Search box of the catalogue hero (page 04, task 22b). */
+.pub .pp-search {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  max-width: 44rem;
+  margin-top: var(--space-6);
+}
+
+.pub .pp-search .ivu-input {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.pub .pp-search-error {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.pub .pp-filters-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.pub .pp-clear {
+  min-height: 2.75rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--pub-link);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.pub .pp-clear:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.pub .pp-filter-group {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0 0 var(--space-4);
+  border: 0;
+  border-bottom: 1px solid var(--pub-line);
+}
+
+.pub .pp-filter-group legend {
+  margin-bottom: var(--space-2);
+  padding: 0;
+  font-weight: 600;
+  color: var(--pub-ink);
+}
+
 .pub .pp-filter-note {
   margin: 0;
   padding-top: var(--space-4);

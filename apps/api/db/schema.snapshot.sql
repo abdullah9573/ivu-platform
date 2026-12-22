@@ -849,6 +849,34 @@ ALTER FUNCTION admissions.lead_dispute_decision_guard() OWNER TO app_migrator;
 COMMENT ON FUNCTION admissions.lead_dispute_decision_guard() IS 'Refuses a lead dispute decision unless the signed-in decider holds admissions.lead_dispute.decide on HQ (OPS-02, Milestone 1 task 23).';
 
 --
+-- Name: published_catalog_countries(); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_catalog
+--
+
+CREATE FUNCTION admissions.published_catalog_countries() RETURNS TABLE(country_code text)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+    SELECT DISTINCT e.country_code
+      FROM admissions.catalog_entries e
+     WHERE e.status = 'published'
+       AND e.published_from <= pg_catalog.now()
+       AND (e.published_to IS NULL OR e.published_to > pg_catalog.now())
+     ORDER BY e.country_code
+     LIMIT 300;
+END
+$$;
+
+ALTER FUNCTION admissions.published_catalog_countries() OWNER TO fn_admissions_catalog;
+
+--
+-- Name: FUNCTION published_catalog_countries(); Type: COMMENT; Schema: admissions; Owner: fn_admissions_catalog
+--
+
+COMMENT ON FUNCTION admissions.published_catalog_countries() IS 'Public catalog: the countries with an entry published now (CMS-ADM-01; task 22b).';
+
+--
 -- Name: published_catalog_entries(text, uuid, integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_catalog
 --
 
@@ -1012,6 +1040,60 @@ ALTER FUNCTION admissions.record_lead_status() OWNER TO fn_admissions_dedupe;
 --
 
 COMMENT ON FUNCTION admissions.record_lead_status() IS 'Writes the lead status history row of every status (D8, task 23 review).';
+
+--
+-- Name: search_published_catalog_entries(text, uuid[], text[], uuid, integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_catalog
+--
+
+CREATE FUNCTION admissions.search_published_catalog_entries(p_country text, p_program_versions uuid[], p_modes text[], p_after uuid, p_limit integer) RETURNS TABLE(id uuid, tenant_id uuid, program_version_id uuid, intake_id uuid, country_code text, delivery_mode text, program_authorization_id uuid, published_from timestamp with time zone, published_to timestamp with time zone)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 101 THEN
+    RAISE EXCEPTION 'admissions.page_size: a page holds 1 to 101 rows'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF p_country IS NOT NULL AND p_country !~ '^[A-Z]{2}$' THEN
+    RAISE EXCEPTION 'admissions.country_invalid: a country is an ISO 3166-1 alpha-2 code'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  -- At most every program version HQ could approve; NULL means any.
+  IF p_program_versions IS NOT NULL
+     AND (pg_catalog.cardinality(p_program_versions) > 5000
+          OR pg_catalog.array_position(p_program_versions, NULL) IS NOT NULL) THEN
+    RAISE EXCEPTION 'admissions.filter_invalid: at most 5000 program versions, none null'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF p_modes IS NOT NULL
+     AND (pg_catalog.cardinality(p_modes) NOT BETWEEN 1 AND 3
+          OR NOT p_modes <@ ARRAY['online', 'support_centre', 'hybrid']::text[]) THEN
+    RAISE EXCEPTION 'admissions.filter_invalid: delivery modes are online, support_centre or hybrid'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  RETURN QUERY
+    SELECT e.id, e.tenant_id, e.program_version_id, e.intake_id, e.country_code, e.delivery_mode,
+           e.program_authorization_id, e.published_from, e.published_to
+      FROM admissions.catalog_entries e
+     WHERE e.status = 'published'
+       AND e.published_from <= pg_catalog.now()
+       AND (e.published_to IS NULL OR e.published_to > pg_catalog.now())
+       AND (p_country IS NULL OR e.country_code = p_country)
+       AND (p_program_versions IS NULL OR e.program_version_id = ANY (p_program_versions))
+       AND (p_modes IS NULL OR e.delivery_mode = ANY (p_modes))
+       AND (p_after IS NULL OR e.id > p_after)
+     ORDER BY e.id
+     LIMIT p_limit;
+END
+$_$;
+
+ALTER FUNCTION admissions.search_published_catalog_entries(p_country text, p_program_versions uuid[], p_modes text[], p_after uuid, p_limit integer) OWNER TO fn_admissions_catalog;
+
+--
+-- Name: FUNCTION search_published_catalog_entries(p_country text, p_program_versions uuid[], p_modes text[], p_after uuid, p_limit integer); Type: COMMENT; Schema: admissions; Owner: fn_admissions_catalog
+--
+
+COMMENT ON FUNCTION admissions.search_published_catalog_entries(p_country text, p_program_versions uuid[], p_modes text[], p_after uuid, p_limit integer) IS 'Public catalog: a keyset page of the entries published now, filtered before paging (CMS-ADM-01; task 22b).';
 
 --
 -- Name: hq_tenant_id(); Type: FUNCTION; Schema: app; Owner: app_migrator
@@ -15828,6 +15910,7 @@ CREATE TABLE curriculum.programs (
     level text NOT NULL,
     awarding_body text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    subject_code text,
     CONSTRAINT programs_awarding_body_shape CHECK ((((char_length(awarding_body) >= 1) AND (char_length(awarding_body) <= 300)) AND (awarding_body !~ '[[:cntrl:]]'::text))),
     CONSTRAINT programs_code_format CHECK ((code ~ '^[A-Z0-9][A-Z0-9_-]{0,39}$'::text)),
     CONSTRAINT programs_level_known CHECK ((level = ANY (ARRAY['ug'::text, 'pg'::text, 'ce'::text, 'micro'::text]))),
@@ -15879,6 +15962,12 @@ COMMENT ON COLUMN curriculum.programs.awarding_body IS 'class=public';
 COMMENT ON COLUMN curriculum.programs.created_at IS 'class=internal';
 
 --
+-- Name: COLUMN programs.subject_code; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.programs.subject_code IS 'class=public';
+
+--
 -- Name: requirement_courses; Type: TABLE; Schema: curriculum; Owner: app_migrator
 --
 
@@ -15913,6 +16002,44 @@ COMMENT ON COLUMN curriculum.requirement_courses.course_id IS 'class=public';
 --
 
 COMMENT ON COLUMN curriculum.requirement_courses.created_at IS 'class=internal';
+
+--
+-- Name: subjects; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.subjects (
+    code text NOT NULL,
+    name text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT subjects_code_format CHECK ((code ~ '^[a-z][a-z0-9_]{0,39}$'::text)),
+    CONSTRAINT subjects_name_shape CHECK ((((char_length(name) >= 1) AND (char_length(name) <= 200)) AND (name !~ '[[:cntrl:]]'::text)))
+);
+
+ALTER TABLE curriculum.subjects OWNER TO app_migrator;
+
+--
+-- Name: TABLE subjects; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.subjects IS 'Subjects that group programs for catalog search (task 22b, CMS-ADM-01).';
+
+--
+-- Name: COLUMN subjects.code; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.subjects.code IS 'class=public';
+
+--
+-- Name: COLUMN subjects.name; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.subjects.name IS 'class=public';
+
+--
+-- Name: COLUMN subjects.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.subjects.created_at IS 'class=internal';
 
 --
 -- Name: account_balance_snapshots; Type: TABLE; Schema: finance; Owner: app_migrator
@@ -20744,6 +20871,13 @@ ALTER TABLE ONLY curriculum.requirement_courses
     ADD CONSTRAINT requirement_courses_pkey PRIMARY KEY (requirement_id, course_id);
 
 --
+-- Name: subjects subjects_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.subjects
+    ADD CONSTRAINT subjects_pkey PRIMARY KEY (code);
+
+--
 -- Name: account_balance_snapshots account_balance_snapshots_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
 --
 
@@ -21741,6 +21875,24 @@ CREATE INDEX program_versions_grade_scheme_idx ON curriculum.program_versions US
 CREATE INDEX program_versions_rules_idx ON curriculum.program_versions USING btree (academic_rules_version_id);
 
 --
+-- Name: programs_level_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX programs_level_idx ON curriculum.programs USING btree (level);
+
+--
+-- Name: programs_name_search_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX programs_name_search_idx ON curriculum.programs USING gin (to_tsvector('simple'::regconfig, name));
+
+--
+-- Name: programs_subject_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX programs_subject_idx ON curriculum.programs USING btree (subject_code);
+
+--
 -- Name: requirement_courses_course_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
 --
 
@@ -22500,13 +22652,19 @@ CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.program_v
 -- Name: programs refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
 --
 
-CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.programs FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('name');
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.programs FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('name', 'subject_code:once');
 
 --
 -- Name: requirement_courses refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
 --
 
 CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.requirement_courses FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: subjects refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.subjects FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('name');
 
 --
 -- Name: academic_rules_versions refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
@@ -22603,6 +22761,12 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.programs FOR EA
 --
 
 CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.requirement_courses FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: subjects refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.subjects FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
 
 --
 -- Name: course_versions refdata_register_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
@@ -23763,6 +23927,13 @@ ALTER TABLE ONLY curriculum.program_versions
 
 ALTER TABLE ONLY curriculum.program_versions
     ADD CONSTRAINT program_versions_program_id_fkey FOREIGN KEY (program_id) REFERENCES curriculum.programs(id);
+
+--
+-- Name: programs programs_subject_fk; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.programs
+    ADD CONSTRAINT programs_subject_fk FOREIGN KEY (subject_code) REFERENCES curriculum.subjects(code);
 
 --
 -- Name: requirement_courses requirement_courses_course_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
@@ -26427,6 +26598,13 @@ REVOKE ALL ON FUNCTION admissions.guard_lead_change() FROM PUBLIC;
 REVOKE ALL ON FUNCTION admissions.lead_dispute_decision_guard() FROM PUBLIC;
 
 --
+-- Name: FUNCTION published_catalog_countries(); Type: ACL; Schema: admissions; Owner: fn_admissions_catalog
+--
+
+REVOKE ALL ON FUNCTION admissions.published_catalog_countries() FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.published_catalog_countries() TO app_api;
+
+--
 -- Name: FUNCTION published_catalog_entries(p_country text, p_after uuid, p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_catalog
 --
 
@@ -26458,6 +26636,13 @@ REVOKE ALL ON FUNCTION admissions.record_catalog_entry_status() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION admissions.record_lead_status() FROM PUBLIC;
+
+--
+-- Name: FUNCTION search_published_catalog_entries(p_country text, p_program_versions uuid[], p_modes text[], p_after uuid, p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_catalog
+--
+
+REVOKE ALL ON FUNCTION admissions.search_published_catalog_entries(p_country text, p_program_versions uuid[], p_modes text[], p_after uuid, p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.search_published_catalog_entries(p_country text, p_program_versions uuid[], p_modes text[], p_after uuid, p_limit integer) TO app_api;
 
 --
 -- Name: FUNCTION hq_tenant_id(); Type: ACL; Schema: app; Owner: app_migrator
@@ -30578,6 +30763,15 @@ GRANT SELECT ON TABLE curriculum.requirement_courses TO app_api;
 GRANT SELECT ON TABLE curriculum.requirement_courses TO app_api_hq;
 GRANT SELECT ON TABLE curriculum.requirement_courses TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.requirement_courses TO app_refdata_sync;
+
+--
+-- Name: TABLE subjects; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.subjects TO app_api;
+GRANT SELECT ON TABLE curriculum.subjects TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.subjects TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.subjects TO app_refdata_sync;
 
 --
 -- Name: TABLE account_balance_snapshots; Type: ACL; Schema: finance; Owner: app_migrator
