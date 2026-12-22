@@ -2,7 +2,12 @@ import 'reflect-metadata';
 import { Body, Controller, Get, Module, Post } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
-import { PublicRoute, RegistrationRoute, ServiceRoute } from '../../auth/auth.decorators.js';
+import {
+  FirstSignInRoute,
+  PublicRoute,
+  RegistrationRoute,
+  ServiceRoute,
+} from '../../auth/auth.decorators.js';
 import { AuthModule } from '../../auth/auth.module.js';
 import type { PersonPrincipal } from '../../auth/principal.js';
 import { InMemoryIdentityStore } from '../../auth/testing/in-memory-identity-store.js';
@@ -69,6 +74,22 @@ class ProbeController {
   @Post('register')
   register(@CurrentAuthorization() authorization: RequestAuthorization): object {
     return { permission: authorization.permission, hasAccess: authorization.access !== undefined };
+  }
+
+  // Milestone 1 task 37b (f): the first sign-in on GET /v1/me.
+  @FirstSignInRoute()
+  @SelfPermission('core.self.read')
+  @Get('first-sign-in')
+  firstSignIn(@CurrentAuthorization() authorization: RequestAuthorization): object {
+    return { permission: authorization.permission, hasAccess: authorization.access !== undefined };
+  }
+
+  // Misconfigured on purpose: the registration rule on a first-sign-in route.
+  @FirstSignInRoute()
+  @SelfPermission('core.self.register')
+  @Get('first-sign-in-registration-rule')
+  firstSignInRegistrationRule(): object {
+    return { reached: true };
   }
 
   // Misconfigured on purpose: a registration route with an ordinary self rule.
@@ -404,6 +425,42 @@ describe('policy guard (SEC-02, deny by default)', () => {
       expect(audit.denials).toMatchObject([
         { reason: 'wrong_principal', permission: 'core.self.register' },
       ]);
+    });
+  });
+
+  describe('the first sign-in (Milestone 1 task 37b (f))', () => {
+    const newcomer = () =>
+      tokens.person({ claims: { sub: '00000000-0000-4000-8000-00000000a0fe' } });
+
+    it('passes a registrant on a first-sign-in self route without any caller context', async () => {
+      contextDown = true;
+
+      const response = await call('/probe/first-sign-in', { token: await newcomer() });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ permission: 'core.self.read', hasAccess: false });
+      expect(checker.queries).toHaveLength(0);
+    });
+
+    it('loads the caller context as usual for a person with an account', async () => {
+      const response = await call('/probe/first-sign-in');
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ permission: 'core.self.read', hasAccess: true });
+    });
+
+    it('refuses the registration rule on a first-sign-in route (fail closed)', async () => {
+      const response = await call('/probe/first-sign-in-registration-rule', {
+        token: await newcomer(),
+      });
+
+      expect(response.statusCode).toBe(403);
+    });
+
+    it('still refuses an identity without an account on every other self route', async () => {
+      const response = await call('/probe/me', { token: await newcomer() });
+
+      expect(response.statusCode).toBe(401);
     });
   });
 
