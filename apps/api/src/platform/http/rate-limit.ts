@@ -128,8 +128,9 @@ export class PrincipalRateLimitGuard implements CanActivate {
     const request = http.getRequest<HttpRequest>();
     // A registrant (no person yet) is counted by its verified identity, so
     // one Keycloak user cannot flood the registration route (Milestone 1
-    // task 2). TODO(M1-12): the edge limit per source comes on top.
-    if (audience === 'registration') {
+    // task 2) or the first sign-in on GET /v1/me (task 37b (f)).
+    // TODO(M1-12): the edge limit per source comes on top.
+    if (audience === 'registration' || request.registrant !== undefined) {
       if (request.registrant === undefined) return true;
       await this.limiter.consume(
         {

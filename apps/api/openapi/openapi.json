@@ -10947,7 +10947,7 @@
     "/v1/me": {
       "get": {
         "operationId": "Me.me",
-        "summary": "The signed-in person: memberships and permissions per tenant",
+        "summary": "The signed-in person: memberships, permissions per tenant and self-scope codes",
         "security": [
           {
             "bearerAuth": []
@@ -11032,6 +11032,22 @@
                             "format": "uuid",
                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                           },
+                          "tenantName": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 200
+                          },
+                          "tenantType": {
+                            "type": "string",
+                            "enum": [
+                              "hq",
+                              "region",
+                              "country",
+                              "master_franchise",
+                              "franchise",
+                              "centre"
+                            ]
+                          },
                           "appliesTo": {
                             "type": "string",
                             "enum": [
@@ -11081,11 +11097,20 @@
                         },
                         "required": [
                           "tenantId",
+                          "tenantName",
+                          "tenantType",
                           "appliesTo",
                           "object",
                           "permissions"
                         ],
                         "additionalProperties": false
+                      }
+                    },
+                    "selfPermissions": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)+$"
                       }
                     }
                   },
@@ -11093,7 +11118,8 @@
                     "personId",
                     "displayName",
                     "memberships",
-                    "access"
+                    "access",
+                    "selfPermissions"
                   ],
                   "additionalProperties": false
                 }
@@ -11107,6 +11133,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "429": {
