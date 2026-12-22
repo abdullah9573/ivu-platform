@@ -1,0 +1,1196 @@
+import { randomUUID } from 'node:crypto';
+import type { FormAnswers, TenantStatus } from '@ivu/contracts';
+import { HttpException } from '@nestjs/common';
+import { sql, type SQL } from 'drizzle-orm';
+import type pg from 'pg';
+import {
+  HQ_TENANT_ID,
+  MIGRATOR_ROLE,
+  idempotencyRequestHash,
+  loadCallerAccess,
+  withTransactionContext,
+  type DatabaseClients,
+  type IdempotencyRequest,
+  type TransactionContext,
+} from '../../../platform/index.js';
+import { signedAgreementFor } from '../../../platform/db/testing/agreement-fixtures.js';
+import {
+  asOwnerRole,
+  bootstrapGrant,
+  createNetworkTenant,
+  failureOf,
+  fakeEmail,
+  joinTenant,
+  registerFakePerson,
+  seedOperator,
+  selfContext,
+  staffContext,
+  type FakePerson,
+  type SeededOperator,
+} from '../../../platform/db/testing/identity-fixtures.js';
+import { lifecycleReadyFor } from '../../../platform/db/testing/onboarding-fixtures.js';
+import { connect, createTestClients } from '../../../platform/db/testing/test-database.js';
+import { LocalKeyStore } from '../../../platform/key-store/testing/local-key-store.js';
+import { createIntake, createCalendar, createSession } from '../../sis/index.js';
+import { transitionRule } from '../../tenancy/index.js';
+import {
+  acceptPrivacyNotice,
+  attachDocument,
+  createApplication,
+  createLead,
+  listTenantApplications,
+  readOwnApplication,
+  readPrivacyNotice,
+  readTenantApplication,
+  reassignApplication,
+  reconcileApplicantLinks,
+  saveDraft,
+  stepLead,
+  submitApplication,
+  withdrawApplication,
+  withdrawLeadConsent,
+  type ApplicantWrite,
+} from '../index.js';
+
+// Applications and documents against the migrated database (Milestone 1
+// task 24 "Done when"; CMS-ADM-02, OPS-01, OPS-02, REG-01; migrations
+// 20261223130000 to 20261223130400): an incomplete application is refused
+// at submit with its missing fields and a complete one is accepted; another
+// applicant's application answers 404; a reference number alone reads
+// nothing; an identity document sent as `admissions.evidence` is refused;
+// the handling tenant comes from the catalog entry; the person link, the
+// lead conversion, HQ's reassignment and the database walls.
+//
+// Countries are ISO user-assigned codes (XP, XQ), every person, signatory
+// and value fake. The intake closes in 2099, so no answer depends on the
+// date the tests run; the clock of the age rule is injected.
+
+const DB = 'scratch_applications';
+const PROGRAM_VERSION = '019b2a01-0000-7000-8000-000000000412';
+const AWARDING_BODY = 'Imperial Virtual University';
+/** The fixture notice for application processing (refdata/fixtures/privacy.json). */
+const APPLICANT_NOTICE = '019b2a03-0000-7000-8000-000000000302';
+/** The fixture notice for contacting leads. */
+const LEAD_NOTICE = '019b2a03-0000-7000-8000-000000000202';
+const AREAS = [
+  'franchise_disclosure',
+  'registration',
+  'education_licensing',
+  'consumer_protection',
+  'tax',
+  'privacy',
+  'employment',
+  'ai_delivery',
+];
+const ROLES = [
+  'academic_board',
+  'registrar',
+  'legal_counsel',
+  'security_officer',
+  'franchise_director',
+];
+/** The injected clock: a day in 2026. */
+const NOW = () => new Date('2026-12-23T12:00:00Z');
+
+function signoffs(): string {
+  return JSON.stringify(
+    ROLES.map((role, index) => ({
+      role,
+      signatory: `fixture_signatory_${'abcde'[index]}`,
+      signed_on: '2026-12-20',
+    })),
+  );
+}
+
+function review(): string {
+  return JSON.stringify(
+    AREAS.map((area) => ({
+      area,
+      outcome: 'cleared',
+      evidence_ref: `fixture/evidence/${area}`,
+      reviewed_on: '2026-12-20',
+    })),
+  );
+}
+
+function idem(route: string, body: unknown = {}): IdempotencyRequest {
+  return {
+    key: `test-${randomUUID()}`,
+    route,
+    requestHash: idempotencyRequestHash({ method: route.split(' ')[0]!, route, body }),
+  };
+}
+
+/** Runs `work` as the owner of a table, past its guards (FORCE lifted for this transaction). */
+async function asTableOwner<T>(
+  tables: readonly string[],
+  work: (client: pg.Client) => Promise<T>,
+): Promise<T> {
+  const client = await connect(MIGRATOR_ROLE, DB);
+  try {
+    await client.query('BEGIN');
+    for (const table of tables) {
+      await client.query(`ALTER TABLE ${table} NO FORCE ROW LEVEL SECURITY`);
+    }
+    const result = await work(client);
+    for (const table of tables) await client.query(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    await client.end();
+  }
+}
+
+async function problemOf(call: Promise<unknown>): Promise<{
+  status: number;
+  code: unknown;
+  errors: unknown;
+}> {
+  try {
+    await call;
+  } catch (error) {
+    if (error instanceof HttpException) {
+      const body = error.getResponse() as { code?: unknown; errors?: unknown };
+      return { status: error.getStatus(), code: body.code, errors: body.errors };
+    }
+    throw error;
+  }
+  throw new Error('expected the call to fail');
+}
+
+const COMPLETE: FormAnswers = {
+  countryOfResidence: 'XP',
+  birthDate: '2000-05-20',
+  highestQualification: 'Example secondary diploma',
+  alternativeVerification: null,
+};
+
+describe('applications and documents (M1-24, CMS-ADM-02)', () => {
+  const keyStore = new LocalKeyStore({ nodeEnv: 'test' });
+  let api: DatabaseClients;
+  let sealer: DatabaseClients;
+  let worker: DatabaseClients;
+  let seeded: SeededOperator;
+  let privacyOfficer: FakePerson;
+  let directorB: FakePerson;
+  let directorC: FakePerson;
+  let officer: FakePerson;
+  let franchiseA: string;
+  let franchiseB: string;
+  let counsellorA: FakePerson;
+  let counsellorB: FakePerson;
+  let intakeId: string;
+  let tenantCounter = 0;
+
+  async function hqHolder(roleCode: string): Promise<FakePerson> {
+    const person = await registerFakePerson(api, keyStore, fakeEmail('hq-holder'));
+    const membershipId = randomUUID();
+    await asOwnerRole(DB, 'fn_core_memberships', (client) =>
+      client.query(
+        `INSERT INTO core.memberships (tenant_id, id, person_id, kind, origin, valid_from)
+         VALUES ($1, $2, $3, 'staff', 'seed', now())`,
+        [HQ_TENANT_ID, membershipId, person.personId],
+      ),
+    );
+    await bootstrapGrant(DB, {
+      tenantId: HQ_TENANT_ID,
+      membershipId,
+      roleCode,
+      requestedBy: seeded.runbookA.personId,
+      approvedBy: seeded.runbookB.personId,
+      ...(roleCode === 'franchise_director' ? { secondApprovedBy: privacyOfficer.personId } : {}),
+    });
+    return person;
+  }
+
+  async function contextOf(person: FakePerson): Promise<TransactionContext> {
+    const access = await loadCallerAccess(api.writer, person.personId);
+    return staffContext(person.personId, access.tenantIds);
+  }
+
+  async function callerOf(person: FakePerson) {
+    const access = await loadCallerAccess(api.writer, person.personId);
+    return { personId: person.personId, tenantIds: access.tenantIds };
+  }
+
+  async function as(person: FakePerson, query: SQL): Promise<Record<string, unknown>[]> {
+    const result = await withTransactionContext(api.writer, await contextOf(person), (tx) =>
+      tx.execute<Record<string, unknown>>(query),
+    );
+    return result.rows;
+  }
+
+  async function asSelf(person: FakePerson, query: SQL): Promise<Record<string, unknown>[]> {
+    const result = await withTransactionContext(api.writer, selfContext(person.personId), (tx) =>
+      tx.execute<Record<string, unknown>>(query),
+    );
+    return result.rows;
+  }
+
+  /** An active franchise in `country`, allowed by the gate for the fixture program. */
+  async function newFranchise(countryCode: string): Promise<string> {
+    tenantCounter += 1;
+    const tenantId = await createNetworkTenant(
+      DB,
+      'franchise',
+      HQ_TENANT_ID,
+      `Example Franchise ${tenantCounter}`,
+      'approved',
+      countryCode,
+    );
+    await signedAgreementFor(DB, tenantId, {
+      programVersionIds: [PROGRAM_VERSION],
+      countries: [countryCode],
+      // Two franchises recruit in the same country (a reassignment target).
+      exclusivity: 'non_exclusive',
+    });
+    await lifecycleReadyFor(DB, tenantId);
+    let from: TenantStatus = 'approved';
+    for (const step of ['contracted', 'onboarding', 'active'] as const) {
+      const { rows } = await withTransactionContext(api.writer, await contextOf(directorC), (tx) =>
+        tx.execute<{ id: string }>(
+          sql`SELECT core.set_tenant_status(${tenantId}::uuid, ${step}, 'setup_step',
+                                            'Example reason text')::text AS id`,
+        ),
+      );
+      if (transitionRule(from, step)?.approval === 'two_person') {
+        await withTransactionContext(api.writer, await contextOf(directorB), (tx) =>
+          tx.execute(sql`SELECT core.approve_tenant_status_change(${rows[0]!.id}::uuid)`),
+        );
+      }
+      from = step;
+    }
+    return tenantId;
+  }
+
+  async function counsellor(tenantId: string, label: string): Promise<FakePerson> {
+    const person = await registerFakePerson(api, keyStore, fakeEmail(label));
+    const access = await loadCallerAccess(api.writer, seeded.operator.personId);
+    const membershipId = await joinTenant(
+      api,
+      staffContext(seeded.operator.personId, access.tenantIds),
+      api,
+      keyStore,
+      person,
+      tenantId,
+    );
+    await bootstrapGrant(DB, {
+      tenantId,
+      membershipId,
+      roleCode: 'counsellor',
+      requestedBy: seeded.runbookA.personId,
+      approvedBy: seeded.runbookB.personId,
+    });
+    return person;
+  }
+
+  /** One live entry per tenant, intake and market: each franchise's is made once. */
+  const entries = new Map<string, Promise<string>>();
+  function publishedEntry(tenantId: string): Promise<string> {
+    let entry = entries.get(tenantId);
+    if (entry === undefined) {
+      entry = newPublishedEntry(tenantId);
+      entries.set(tenantId, entry);
+    }
+    return entry;
+  }
+
+  /** A catalog entry published now for the tenant, written as its owner with the real intake. */
+  async function newPublishedEntry(tenantId: string, country = 'XP'): Promise<string> {
+    const id = randomUUID();
+    await asTableOwner(['admissions.catalog_entries'], (client) =>
+      client.query(
+        `INSERT INTO admissions.catalog_entries (tenant_id, id, program_version_id, intake_id,
+           country_code, delivery_mode, published_from, status, program_authorization_id,
+           created_by, published_by, published_at)
+         VALUES ($1, $2, $3, $4, $5, 'online', '2020-01-01T00:00:00Z', 'published', $6, $7, $7,
+                 now())`,
+        [tenantId, id, PROGRAM_VERSION, intakeId, country, randomUUID(), randomUUID()],
+      ),
+    );
+    return id;
+  }
+
+  /** An upload of the applicant's own, already checked by the worker (written as core's owner). */
+  async function checkedFile(
+    person: FakePerson,
+    purpose: 'admissions.evidence' | 'admissions.identity_document',
+    status: 'available' | 'uploaded' = 'available',
+  ): Promise<string> {
+    const id = randomUUID();
+    await asTableOwner(['core.files'], async (client) => {
+      // The status steps of task 6, as the worker takes them.
+      await client.query(
+        `INSERT INTO core.files (tenant_id, id, purpose, module, owner_person_id, sha256,
+           size_bytes, content_type, classification, retention_category, uploaded_by,
+           upload_expires_at)
+         VALUES ($1, $2, $3, 'admissions', $4, $5, 1024, 'application/pdf', $6, $7, $4,
+                 now() + interval '5 minutes')`,
+        [
+          HQ_TENANT_ID,
+          id,
+          purpose,
+          person.personId,
+          Buffer.alloc(32, 7),
+          purpose === 'admissions.identity_document' ? 'sensitive' : 'confidential',
+          purpose === 'admissions.identity_document'
+            ? 'admissions_identity_document'
+            : 'admissions_evidence',
+        ],
+      );
+      await client.query(
+        `UPDATE core.files SET status = 'uploaded', uploaded_at = now() WHERE id = $1`,
+        [id],
+      );
+      if (status === 'available') {
+        await client.query(
+          `UPDATE core.files SET status = 'available', scan_status = 'clean', scanned_at = now(),
+                  s3_version_id = 'example-version' WHERE id = $1`,
+          [id],
+        );
+      }
+    });
+    return id;
+  }
+
+  function write(person: FakePerson, route: string, body: unknown = {}): ApplicantWrite {
+    return { caller: { personId: person.personId }, idempotency: idem(route, body) };
+  }
+
+  async function draftFor(person: FakePerson, entryId: string) {
+    const body = { catalogEntryId: entryId };
+    return createApplication(
+      api.writer,
+      keyStore,
+      write(person, 'POST /v1/me/applications', body),
+      body,
+      NOW,
+    );
+  }
+
+  /** A draft with every piece the submission needs. */
+  async function completeDraft(person: FakePerson, entryId: string, answers = COMPLETE) {
+    const created = await draftFor(person, entryId);
+    const id = created.application.id;
+    const saved = await saveDraft(
+      api.writer,
+      keyStore,
+      write(person, 'PATCH /v1/me/applications/{applicationId}'),
+      id,
+      { formAnswers: answers, rowVersion: created.application.rowVersion },
+      NOW,
+    );
+    const accepted = await acceptPrivacyNotice(
+      api.writer,
+      keyStore,
+      write(person, 'POST /v1/me/applications/{applicationId}/privacy-notice'),
+      id,
+      { noticeVersionId: APPLICANT_NOTICE, rowVersion: saved.application.rowVersion },
+    );
+    await attachDocument(
+      api.writer,
+      keyStore,
+      write(person, 'POST /v1/me/applications/{applicationId}/documents'),
+      id,
+      { kind: 'transcript', fileId: await checkedFile(person, 'admissions.evidence') },
+    );
+    return { id, rowVersion: accepted.application.rowVersion };
+  }
+
+  function submit(person: FakePerson, id: string) {
+    return submitApplication(
+      api.writer,
+      keyStore,
+      write(person, 'POST /v1/me/applications/{applicationId}/submit'),
+      id,
+      NOW,
+    );
+  }
+
+  beforeAll(async () => {
+    api = createTestClients('app_api', DB);
+    sealer = createTestClients('app_audit_sealer', DB);
+    worker = createTestClients('app_worker', DB);
+    seeded = await seedOperator(DB, api, keyStore);
+    privacyOfficer = await hqHolder('privacy_officer');
+    directorB = await hqHolder('franchise_director');
+    directorC = await hqHolder('franchise_director');
+    officer = await hqHolder('admissions_officer');
+
+    const sync = await connect('app_refdata_sync', DB);
+    try {
+      await sync.query('BEGIN');
+      for (const code of ['XP', 'XQ']) {
+        await sync.query(
+          `INSERT INTO ref.countries (code, name, default_currency, default_timezone)
+           VALUES ($1, $2, 'XTS', 'UTC') ON CONFLICT DO NOTHING`,
+          [code, `Example Country ${code}`],
+        );
+        await sync.query(
+          `INSERT INTO compliance.country_policies (id, country_code, version_no, launch_status,
+             residency_rule, effective_from, approved_by, approval_ref, legal_review, signoffs)
+           VALUES ($1, $2, 1, 'approved', 'none', '2020-01-01', 'test_fixture', 'fixture',
+                   $3::jsonb, $4::jsonb)`,
+          [randomUUID(), code, review(), signoffs()],
+        );
+        const authorization = randomUUID();
+        await sync.query(
+          `INSERT INTO compliance.program_authorizations (id, program_version_id, country_code,
+             delivery_mode, awarding_body, qualification_level, recognition_notes, valid_from,
+             approved_by, approval_ref, signoffs)
+           VALUES ($1, $2, $3, 'online', $4, 'ce', 'Example note', '2020-01-01T00:00:00Z',
+                   'test_fixture', 'fixture', $5::jsonb)`,
+          [authorization, PROGRAM_VERSION, code, AWARDING_BODY, signoffs()],
+        );
+        await sync.query(
+          `INSERT INTO compliance.program_authorization_locations
+             (program_authorization_id, location_type, location_ref) VALUES ($1, 'online', '*')`,
+          [authorization],
+        );
+      }
+      await sync.query('COMMIT');
+    } catch (error) {
+      await sync.query('ROLLBACK');
+      throw error;
+    } finally {
+      await sync.end();
+    }
+
+    franchiseA = await newFranchise('XP');
+    franchiseB = await newFranchise('XP');
+    counsellorA = await counsellor(franchiseA, 'counsellor-a');
+    counsellorB = await counsellor(franchiseB, 'counsellor-b');
+
+    const registrar = { personId: randomUUID(), tenantIds: [HQ_TENANT_ID] };
+    const structure = () => ({ caller: registrar, idempotency: idem('POST /v1/test') });
+    const calendar = await createCalendar(api.writer, structure(), {
+      code: `CAL-${randomUUID().slice(0, 8).toUpperCase()}`,
+      name: 'Example calendar',
+    });
+    const session = await createSession(api.writer, structure(), calendar.value.id, {
+      sessionType: 'term',
+      code: 'T2099A',
+      name: 'Example term 2099',
+      startsOn: '2099-09-01',
+      endsOn: '2099-12-31',
+      timezone: 'UTC',
+    });
+    const intake = await createIntake(api.writer, structure(), {
+      programVersionId: PROGRAM_VERSION,
+      sessionId: session.value.id,
+      applicationDeadline: '2099-08-01T00:00:00Z',
+    });
+    intakeId = intake.value.id;
+  }, 240_000);
+
+  afterAll(async () => {
+    await Promise.all([api?.close(), sealer?.close(), worker?.close()]);
+  });
+
+  describe('drafts', () => {
+    it('starts a draft from a published entry, with the intake and program of the entry', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('draft'));
+      const entry = await publishedEntry(franchiseA);
+      const created = await draftFor(applicant, entry);
+      expect(created.application).toMatchObject({
+        status: 'draft',
+        applicationNumber: null,
+        catalogEntryId: entry,
+        intakeId,
+        programVersionId: PROGRAM_VERSION,
+        formAnswers: null,
+        allowedActions: ['edit', 'accept_privacy_notice', 'withdraw'],
+      });
+      expect(created.application.history.map((event) => event.status)).toEqual(['draft']);
+      // The handling franchise sees no draft (data minimisation).
+      expect(
+        await listTenantApplications(api.reader, await callerOf(counsellorA), franchiseA, {
+          limit: 100,
+        }),
+      ).toEqual([]);
+    });
+
+    it('refuses an entry that is not published (no draft is kept)', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('unpublished'));
+      const problem = await problemOf(draftFor(applicant, randomUUID()));
+      expect(problem).toMatchObject({ status: 422, code: 'admissions.catalog_entry_not_open' });
+    });
+
+    it('keeps the answers encrypted under the person key and refuses an old row version', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('answers'));
+      const created = await draftFor(applicant, await publishedEntry(franchiseA));
+      const saved = await saveDraft(
+        api.writer,
+        keyStore,
+        write(applicant, 'PATCH /v1/me/applications/{applicationId}'),
+        created.application.id,
+        { formAnswers: COMPLETE, rowVersion: created.application.rowVersion },
+        NOW,
+      );
+      expect(saved.application.formAnswers).toEqual(COMPLETE);
+      const rows = await asSelf(
+        applicant,
+        sql`SELECT encode(substr(a.form_answers_enc, 1, 4), 'hex') AS head
+              FROM admissions.applications a WHERE a.id = ${created.application.id}::uuid`,
+      );
+      expect(rows[0]!.head).toBe('49564501');
+      const stale = await problemOf(
+        saveDraft(
+          api.writer,
+          keyStore,
+          write(applicant, 'PATCH /v1/me/applications/{applicationId}'),
+          created.application.id,
+          { formAnswers: COMPLETE, rowVersion: created.application.rowVersion },
+          NOW,
+        ),
+      );
+      expect(stale).toMatchObject({ status: 409, code: 'admissions.version_conflict' });
+    });
+
+    it('answers 404 for another applicant’s application, and a number alone reads nothing', async () => {
+      const owner = await registerFakePerson(api, keyStore, fakeEmail('owner'));
+      const other = await registerFakePerson(api, keyStore, fakeEmail('other'));
+      const draft = await completeDraft(owner, await publishedEntry(franchiseA));
+      const submitted = await submit(owner, draft.id);
+      const number = submitted.application.applicationNumber;
+      expect(number).toMatch(/^A[0-9]{4}-[0-9]{7}$/);
+      expect(
+        await problemOf(
+          readOwnApplication(api.reader, keyStore, { personId: other.personId }, draft.id),
+        ),
+      ).toMatchObject({ status: 404 });
+      expect(
+        await problemOf(
+          withdrawApplication(
+            api.writer,
+            keyStore,
+            write(other, 'POST /v1/me/applications/{applicationId}/withdraw'),
+            draft.id,
+          ),
+        ),
+      ).toMatchObject({ status: 404 });
+      // The reference alone: the other person's scope finds no row by it.
+      expect(
+        await asSelf(
+          other,
+          sql`SELECT a.id FROM admissions.applications a WHERE a.application_number = ${number}`,
+        ),
+      ).toEqual([]);
+    });
+  });
+
+  describe('submission (CMS-ADM-02)', () => {
+    it('refuses an incomplete draft and names every missing piece', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('incomplete'));
+      const created = await draftFor(applicant, await publishedEntry(franchiseA));
+      const problem = await problemOf(submit(applicant, created.application.id));
+      expect(problem).toEqual({
+        status: 422,
+        code: 'admissions.application_incomplete',
+        errors: [
+          { path: 'formAnswers.countryOfResidence', code: 'missing' },
+          { path: 'formAnswers.birthDate', code: 'missing' },
+          { path: 'formAnswers.highestQualification', code: 'missing' },
+          { path: 'privacyNotice', code: 'missing' },
+          { path: 'documents.transcript', code: 'missing' },
+        ],
+      });
+      const after = await readOwnApplication(
+        api.reader,
+        keyStore,
+        { personId: applicant.personId },
+        created.application.id,
+      );
+      expect(after.status).toBe('draft');
+    });
+
+    it('accepts a complete draft: handling tenant from the entry, number, timeline, person link', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('complete'));
+      const entry = await publishedEntry(franchiseA);
+      const draft = await completeDraft(applicant, entry);
+      const submitted = await submit(applicant, draft.id);
+      expect(submitted.application).toMatchObject({
+        status: 'submitted',
+        allowedActions: ['withdraw'],
+      });
+      expect(submitted.application.history.map((event) => event.status)).toEqual([
+        'draft',
+        'submitted',
+      ]);
+      // The handling franchise reads it, with the answers; another does not.
+      const staffView = await readTenantApplication(
+        api.writer,
+        keyStore,
+        await callerOf(counsellorA),
+        franchiseA,
+        draft.id,
+      );
+      expect(staffView).toMatchObject({
+        handlingTenantId: franchiseA,
+        personId: applicant.personId,
+        formAnswers: COMPLETE,
+      });
+      expect(
+        await problemOf(
+          readTenantApplication(
+            api.writer,
+            keyStore,
+            await callerOf(counsellorB),
+            franchiseB,
+            draft.id,
+          ),
+        ),
+      ).toMatchObject({ status: 404 });
+      expect(
+        await as(
+          counsellorB,
+          sql`SELECT a.id FROM admissions.applications a WHERE a.id = ${draft.id}::uuid`,
+        ),
+      ).toEqual([]);
+      // The applicant link lets the handling franchise read the person's record.
+      expect(
+        await as(
+          counsellorA,
+          sql`SELECT p.person_id FROM core.person_pii p WHERE p.person_id = ${applicant.personId}::uuid`,
+        ),
+      ).toHaveLength(1);
+      expect(
+        await as(
+          counsellorB,
+          sql`SELECT p.person_id FROM core.person_pii p WHERE p.person_id = ${applicant.personId}::uuid`,
+        ),
+      ).toEqual([]);
+      // The staff read of the answers is audited on the tenant's stream (SEC-07).
+      const audit = await sealer.writerPool.query<{ action: string }>(
+        `SELECT action FROM audit.events
+          WHERE tenant_id = $1 AND target_id = $2 AND action = 'admissions.application.read'`,
+        [franchiseA, draft.id],
+      );
+      expect(audit.rows.length).toBeGreaterThan(0);
+      // Withdrawing ends the franchise's access to the person.
+      await withdrawApplication(
+        api.writer,
+        keyStore,
+        write(applicant, 'POST /v1/me/applications/{applicationId}/withdraw'),
+        draft.id,
+      );
+      expect(
+        await as(
+          counsellorA,
+          sql`SELECT p.person_id FROM core.person_pii p WHERE p.person_id = ${applicant.personId}::uuid`,
+        ),
+      ).toEqual([]);
+    });
+
+    it('refuses an applicant under 18 with a clear code (Q-18)', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('minor'));
+      const draft = await completeDraft(applicant, await publishedEntry(franchiseA), {
+        ...COMPLETE,
+        birthDate: '2009-01-01',
+      });
+      expect(await problemOf(submit(applicant, draft.id))).toMatchObject({
+        status: 422,
+        code: 'admissions.applicant_under_18',
+      });
+    });
+
+    it('refuses a country of residence outside the entry’s market (REG-01)', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('abroad'));
+      const draft = await completeDraft(applicant, await publishedEntry(franchiseA), {
+        ...COMPLETE,
+        countryOfResidence: 'XQ',
+      });
+      expect(await problemOf(submit(applicant, draft.id))).toMatchObject({
+        status: 422,
+        code: 'admissions.residence_outside_market',
+      });
+    });
+
+    it('refuses a submission whose answers changed after its checks (no unchecked answers slip through)', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('race-answers'));
+      const draft = await completeDraft(applicant, await publishedEntry(franchiseA));
+      const problem = await problemOf(
+        submitApplication(
+          api.writer,
+          keyStore,
+          write(applicant, 'POST /v1/me/applications/{applicationId}/submit'),
+          draft.id,
+          NOW,
+          {
+            // A parallel save of an under-18 birth date lands between the
+            // checks and the locked submission.
+            afterChecks: async () => {
+              await saveDraft(
+                api.writer,
+                keyStore,
+                write(applicant, 'PATCH /v1/me/applications/{applicationId}'),
+                draft.id,
+                {
+                  formAnswers: { ...COMPLETE, birthDate: '2012-01-01' },
+                  rowVersion: draft.rowVersion,
+                },
+                NOW,
+              );
+            },
+          },
+        ),
+      );
+      expect(problem).toMatchObject({ status: 409, code: 'admissions.version_conflict' });
+      const after = await readOwnApplication(
+        api.reader,
+        keyStore,
+        { personId: applicant.personId },
+        draft.id,
+      );
+      expect(after.status).toBe('draft');
+    });
+
+    it('refuses a submission whose documents changed after its checks', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('race-documents'));
+      const draft = await completeDraft(applicant, await publishedEntry(franchiseA));
+      const problem = await problemOf(
+        submitApplication(
+          api.writer,
+          keyStore,
+          write(applicant, 'POST /v1/me/applications/{applicationId}/submit'),
+          draft.id,
+          NOW,
+          {
+            afterChecks: async () => {
+              await attachDocument(
+                api.writer,
+                keyStore,
+                write(applicant, 'POST /v1/me/applications/{applicationId}/documents'),
+                draft.id,
+                {
+                  kind: 'other',
+                  fileId: await checkedFile(applicant, 'admissions.evidence', 'uploaded'),
+                },
+              );
+            },
+          },
+        ),
+      );
+      expect(problem).toMatchObject({ status: 409, code: 'admissions.documents_changed' });
+    });
+
+    it('waits for every attached file to pass its checks', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('unchecked'));
+      const draft = await completeDraft(applicant, await publishedEntry(franchiseA));
+      await attachDocument(
+        api.writer,
+        keyStore,
+        write(applicant, 'POST /v1/me/applications/{applicationId}/documents'),
+        draft.id,
+        { kind: 'other', fileId: await checkedFile(applicant, 'admissions.evidence', 'uploaded') },
+      );
+      expect(await problemOf(submit(applicant, draft.id))).toMatchObject({
+        status: 409,
+        code: 'admissions.documents_not_checked',
+      });
+    });
+
+    it('converts the person’s contacted lead in the handling franchise (OPS-02)', async () => {
+      const email = fakeEmail('lead-to-applicant');
+      const applicant = await registerFakePerson(api, keyStore, email);
+      const entry = await publishedEntry(franchiseA);
+      const leadBody = {
+        givenName: 'Example',
+        familyName: 'Lead',
+        email,
+        catalogEntryId: entry,
+        campaignSource: 'spring_fair_2027',
+        consent: { noticeVersionId: LEAD_NOTICE, method: 'paper' as const },
+      };
+      const lead = await createLead(api.writer, keyStore, {
+        caller: await callerOf(counsellorA),
+        tenantId: franchiseA,
+        idempotency: idem('POST /v1/tenants/{tenantId}/leads', leadBody),
+        body: leadBody,
+      });
+      // The franchise contacted the person (first-contact evidence).
+      await stepLead(api.writer, keyStore, () => undefined, {
+        caller: await callerOf(counsellorA),
+        tenantId: franchiseA,
+        leadId: lead.lead.id,
+        step: 'contacted',
+        contact: {
+          method: 'phone',
+          contactedAt: new Date(new Date(lead.lead.createdAt).getTime() + 1).toISOString(),
+        },
+        idempotency: idem('POST /v1/tenants/{tenantId}/leads/{leadId}/contacted'),
+      });
+      const draft = await completeDraft(applicant, entry);
+      await submit(applicant, draft.id);
+      const view = await readTenantApplication(
+        api.writer,
+        keyStore,
+        await callerOf(counsellorA),
+        franchiseA,
+        draft.id,
+      );
+      expect(view.leadId).toBe(lead.lead.id);
+      const rows = await as(
+        counsellorA,
+        sql`SELECT l.status, l.converted_application_id::text AS app FROM admissions.leads l
+             WHERE l.tenant_id = ${franchiseA}::uuid AND l.id = ${lead.lead.id}::uuid`,
+      );
+      expect(rows[0]).toEqual({ status: 'converted', app: draft.id });
+
+      // The person withdraws their consent: the converted lead keeps its
+      // status and loses its blind indexes, so no duplicate check matches it
+      // again (task 46 follow-up).
+      await withdrawLeadConsent(api.writer, keyStore, {
+        caller: await callerOf(counsellorA),
+        tenantId: franchiseA,
+        leadId: lead.lead.id,
+        idempotency: idem('POST /v1/tenants/{tenantId}/leads/{leadId}/consent-withdrawal'),
+        body: { method: 'paper' },
+      });
+      const shredded = await as(
+        counsellorA,
+        sql`SELECT l.status, l.email_hmac IS NULL AS cleared, l.pii_shredded_at IS NOT NULL AS shredded
+              FROM admissions.leads l
+             WHERE l.tenant_id = ${franchiseA}::uuid AND l.id = ${lead.lead.id}::uuid`,
+      );
+      expect(shredded[0]).toEqual({ status: 'converted', cleared: true, shredded: true });
+    });
+  });
+
+  describe('documents (Decisions 51)', () => {
+    it('refuses an identity document sent as admissions.evidence, and takes it under its own purpose', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('identity'));
+      const created = await draftFor(applicant, await publishedEntry(franchiseA));
+      const asEvidence = await checkedFile(applicant, 'admissions.evidence');
+      expect(
+        await problemOf(
+          attachDocument(
+            api.writer,
+            keyStore,
+            write(applicant, 'POST /v1/me/applications/{applicationId}/documents'),
+            created.application.id,
+            { kind: 'id', fileId: asEvidence },
+          ),
+        ),
+      ).toMatchObject({ status: 422, code: 'admissions.document_purpose_invalid' });
+      // The database refuses it too, whatever the caller.
+      const failure = await failureOf(
+        asSelf(
+          applicant,
+          sql`INSERT INTO admissions.application_documents (application_id, kind, file_id, file_purpose)
+              VALUES (${created.application.id}::uuid, 'id', ${asEvidence}::uuid, 'admissions.evidence')`,
+        ),
+      );
+      expect(failure.code).toBe('23514');
+      const attached = await attachDocument(
+        api.writer,
+        keyStore,
+        write(applicant, 'POST /v1/me/applications/{applicationId}/documents'),
+        created.application.id,
+        { kind: 'id', fileId: await checkedFile(applicant, 'admissions.identity_document') },
+      );
+      expect(attached.application.documents.map((document) => document.kind)).toEqual(['id']);
+    });
+
+    it('refuses another person’s upload', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('docs-own'));
+      const stranger = await registerFakePerson(api, keyStore, fakeEmail('docs-stranger'));
+      const created = await draftFor(applicant, await publishedEntry(franchiseA));
+      expect(
+        await problemOf(
+          attachDocument(
+            api.writer,
+            keyStore,
+            write(applicant, 'POST /v1/me/applications/{applicationId}/documents'),
+            created.application.id,
+            { kind: 'transcript', fileId: await checkedFile(stranger, 'admissions.evidence') },
+          ),
+        ),
+      ).toMatchObject({ status: 422, code: 'admissions.document_file_invalid' });
+    });
+  });
+
+  describe('privacy notice', () => {
+    it('serves the notice in effect and refuses one that does not cover applications', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('notice'));
+      const created = await draftFor(applicant, await publishedEntry(franchiseA));
+      const notice = await readPrivacyNotice(
+        api.reader,
+        { personId: applicant.personId },
+        created.application.id,
+        NOW,
+      );
+      expect(notice.noticeVersionId).toBe(APPLICANT_NOTICE);
+      expect(
+        await problemOf(
+          acceptPrivacyNotice(
+            api.writer,
+            keyStore,
+            write(applicant, 'POST /v1/me/applications/{applicationId}/privacy-notice'),
+            created.application.id,
+            { noticeVersionId: LEAD_NOTICE, rowVersion: created.application.rowVersion },
+          ),
+        ),
+      ).toMatchObject({ status: 422, code: 'admissions.notice_not_valid' });
+    });
+  });
+
+  describe('database walls', () => {
+    it('lets the applicant change only the draft answers, the notice and a withdrawal', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('walls'));
+      const created = await draftFor(applicant, await publishedEntry(franchiseA));
+      const id = created.application.id;
+      // Submitting directly, or naming a handling tenant, is refused.
+      expect(
+        (
+          await failureOf(
+            asSelf(
+              applicant,
+              sql`UPDATE admissions.applications SET status = 'submitted' WHERE id = ${id}::uuid`,
+            ),
+          )
+        ).code,
+      ).toBe('23514');
+      expect(
+        (
+          await failureOf(
+            asSelf(
+              applicant,
+              sql`UPDATE admissions.applications SET handling_tenant_id = ${franchiseA}::uuid
+                   WHERE id = ${id}::uuid`,
+            ),
+          )
+        ).code,
+      ).toBe('42501');
+      // A bare insert naming a tenant or a number is refused.
+      expect(
+        (
+          await failureOf(
+            asSelf(
+              applicant,
+              sql`INSERT INTO admissions.applications (person_id, catalog_entry_id, handling_tenant_id)
+                  VALUES (${applicant.personId}::uuid, ${randomUUID()}::uuid, ${franchiseA}::uuid)`,
+            ),
+          )
+        ).code,
+      ).toBe('42501');
+      // Nobody inserts a draft for someone else.
+      const other = await registerFakePerson(api, keyStore, fakeEmail('walls-other'));
+      expect(
+        (
+          await failureOf(
+            asSelf(
+              other,
+              sql`INSERT INTO admissions.applications (person_id, catalog_entry_id)
+                  VALUES (${applicant.personId}::uuid, ${randomUUID()}::uuid)`,
+            ),
+          )
+        ).code,
+      ).toBe('42501');
+    });
+
+    it('shows an identity document to its uploader only, never to HQ staff (D15)', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('identity-wall'));
+      const fileId = await checkedFile(applicant, 'admissions.identity_document');
+      expect(
+        await asSelf(applicant, sql`SELECT f.id FROM core.files f WHERE f.id = ${fileId}::uuid`),
+      ).toHaveLength(1);
+      // The privacy officer's scope holds HQ, where the file lives.
+      expect(
+        await as(privacyOfficer, sql`SELECT f.id FROM core.files f WHERE f.id = ${fileId}::uuid`),
+      ).toEqual([]);
+    });
+
+    it('keeps one live application per person and intake', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('one-live'));
+      const entry = await publishedEntry(franchiseA);
+      await draftFor(applicant, entry);
+      expect(await problemOf(draftFor(applicant, entry))).toMatchObject({
+        status: 409,
+        code: 'admissions.application_exists',
+      });
+    });
+
+    it('refuses the converted-lead erasure step without an approved erasure (D14)', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('no-erasure'));
+      const failure = await failureOf(
+        as(
+          privacyOfficer,
+          sql`SELECT * FROM admissions.shred_converted_leads(${applicant.personId}::uuid,
+                                                             ${randomUUID()}::uuid)`,
+        ),
+      );
+      expect(failure.code).toBe('42501');
+    });
+  });
+
+  describe('person links and withdrawal (commit security review)', () => {
+    async function personVisibleTo(staff: FakePerson, personId: string): Promise<boolean> {
+      const rows = await as(
+        staff,
+        sql`SELECT p.person_id FROM core.person_pii p WHERE p.person_id = ${personId}::uuid`,
+      );
+      return rows.length === 1;
+    }
+
+    it('hides a withdrawn application from the handling franchise, answers included', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('withdrawn-hidden'));
+      const draft = await completeDraft(applicant, await publishedEntry(franchiseA));
+      await submit(applicant, draft.id);
+      await withdrawApplication(
+        api.writer,
+        keyStore,
+        write(applicant, 'POST /v1/me/applications/{applicationId}/withdraw'),
+        draft.id,
+      );
+      expect(
+        await problemOf(
+          readTenantApplication(
+            api.writer,
+            keyStore,
+            await callerOf(counsellorA),
+            franchiseA,
+            draft.id,
+          ),
+        ),
+      ).toMatchObject({ status: 404 });
+      const listed = await listTenantApplications(
+        api.reader,
+        await callerOf(counsellorA),
+        franchiseA,
+        {
+          limit: 100,
+        },
+      );
+      expect(listed.map((row) => row.id)).not.toContain(draft.id);
+      // The database hides it too, whatever the query.
+      expect(
+        await as(
+          counsellorA,
+          sql`SELECT a.id FROM admissions.applications a WHERE a.id = ${draft.id}::uuid`,
+        ),
+      ).toEqual([]);
+      expect(await personVisibleTo(counsellorA, applicant.personId)).toBe(false);
+    });
+
+    it('leaves exactly one open link when link calls run at the same time', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('concurrent-links'));
+      const draft = await completeDraft(applicant, await publishedEntry(franchiseA));
+      await submit(applicant, draft.id);
+      await Promise.all(
+        Array.from({ length: 6 }, () =>
+          withTransactionContext(api.writer, selfContext(applicant.personId), (tx) =>
+            tx.execute(sql`SELECT core.link_applicant(${draft.id}::uuid)`),
+          ),
+        ),
+      );
+      const open = await asSelf(
+        applicant,
+        sql`SELECT l.tenant_id::text FROM core.person_tenant_links l
+             WHERE l.person_id = ${applicant.personId}::uuid AND l.reason = 'applicant'
+               AND l.source_ref_id = ${draft.id}::uuid AND l.valid_to IS NULL`,
+      );
+      expect(open).toEqual([{ tenant_id: franchiseA }]);
+    });
+
+    it('closes a link the withdrawal left open in the periodic repair', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('stale-link'));
+      const draft = await completeDraft(applicant, await publishedEntry(franchiseA));
+      await submit(applicant, draft.id);
+      expect(await personVisibleTo(counsellorA, applicant.personId)).toBe(true);
+      // A withdrawal whose link step never ran (a failure after the commit).
+      await asSelf(
+        applicant,
+        sql`UPDATE admissions.applications SET status = 'withdrawn' WHERE id = ${draft.id}::uuid`,
+      );
+      expect(await personVisibleTo(counsellorA, applicant.personId)).toBe(true);
+      expect(await reconcileApplicantLinks(worker.writerPool)).toBeGreaterThan(0);
+      expect(await personVisibleTo(counsellorA, applicant.personId)).toBe(false);
+      // Nothing left to repair for it.
+      const again = await asSelf(
+        applicant,
+        sql`SELECT count(*)::int AS open FROM core.person_tenant_links l
+             WHERE l.person_id = ${applicant.personId}::uuid AND l.reason = 'applicant'
+               AND l.valid_to IS NULL`,
+      );
+      expect(again).toEqual([{ open: 0 }]);
+    });
+  });
+
+  describe('HQ reassignment', () => {
+    it('moves an open application, records it in the timeline and moves the person link', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('reassign'));
+      const draft = await completeDraft(applicant, await publishedEntry(franchiseA));
+      await submit(applicant, draft.id);
+      const body = { toTenantId: franchiseB, reasonCode: 'capacity' as const };
+      const moved = await reassignApplication(
+        api.writer,
+        {
+          caller: await callerOf(officer),
+          idempotency: idem('POST /v1/applications/{applicationId}/reassign', body),
+        },
+        draft.id,
+        body,
+      );
+      expect(moved.application.handlingTenantId).toBe(franchiseB);
+      // Both handlers are on record (history that matters), IDs only.
+      const events = await sealer.writerPool.query<{ action: string; target_tenant_id: string }>(
+        `SELECT action, target_tenant_id::text FROM audit.events
+          WHERE tenant_id = $1 AND target_id = $2 AND action LIKE 'admissions.application.reassigned%'
+          ORDER BY action`,
+        [HQ_TENANT_ID, draft.id],
+      );
+      expect(events.rows).toEqual([
+        { action: 'admissions.application.reassigned', target_tenant_id: franchiseB },
+        { action: 'admissions.application.reassigned_from', target_tenant_id: franchiseA },
+      ]);
+      const view = await readOwnApplication(
+        api.reader,
+        keyStore,
+        { personId: applicant.personId },
+        draft.id,
+      );
+      expect(view.history.map((event) => event.kind)).toEqual(['status', 'status', 'reassigned']);
+      expect(
+        await as(
+          counsellorB,
+          sql`SELECT p.person_id FROM core.person_pii p WHERE p.person_id = ${applicant.personId}::uuid`,
+        ),
+      ).toHaveLength(1);
+      expect(
+        await as(
+          counsellorA,
+          sql`SELECT p.person_id FROM core.person_pii p WHERE p.person_id = ${applicant.personId}::uuid`,
+        ),
+      ).toEqual([]);
+      expect(
+        await problemOf(
+          readTenantApplication(
+            api.writer,
+            keyStore,
+            await callerOf(counsellorA),
+            franchiseA,
+            draft.id,
+          ),
+        ),
+      ).toMatchObject({ status: 404 });
+    });
+
+    it('refuses a reassignment by anyone without the HQ permission, in the database too', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('reassign-denied'));
+      const draft = await completeDraft(applicant, await publishedEntry(franchiseA));
+      await submit(applicant, draft.id);
+      const failure = await failureOf(
+        as(
+          counsellorA,
+          sql`SELECT admissions.reassign_application(${draft.id}::uuid, ${franchiseB}::uuid,
+                                                     'capacity', NULL)`,
+        ),
+      );
+      expect(failure.code).toBe('42501');
+    });
+  });
+});

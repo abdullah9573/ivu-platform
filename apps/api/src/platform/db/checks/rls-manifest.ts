@@ -105,6 +105,12 @@ const LEDGER_OWNER = 'fn_finance_ledger';
 const DEDUPE_OWNER = 'fn_admissions_dedupe';
 /** Owner of the admissions idempotency purge (Milestone 1 task 23). */
 const ADMISSIONS_RETENTION_OWNER = 'fn_admissions_retention';
+/**
+ * Owner of admissions.submit_application() and the converted-lead erasure
+ * step, the only writer of submissions and lead conversions (Milestone 1
+ * task 24).
+ */
+const ADMISSIONS_SUBMIT_OWNER = 'fn_admissions_submit';
 /** Every function owner of the identity write paths (task 12). */
 const IDENTITY_FUNCTION_OWNERS = [
   MEMBERSHIPS_OWNER,
@@ -1356,7 +1362,12 @@ const CATALOG_TABLES: readonly ManifestTable[] = [
     table: 'admissions.catalog_entries',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { app_api: ['SELECT'], [ADMISSIONS_CATALOG_OWNER]: ['SELECT'] },
+    grants: {
+      app_api: ['SELECT'],
+      [ADMISSIONS_CATALOG_OWNER]: ['SELECT'],
+      // The submission reads the published entry a draft names (task 24).
+      [ADMISSIONS_SUBMIT_OWNER]: ['SELECT'],
+    },
     columnGrants: {
       app_api: {
         ...columns('INSERT', [
@@ -1534,7 +1545,12 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
     table: 'admissions.leads',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [DEDUPE_OWNER]: ['SELECT'] },
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [DEDUPE_OWNER]: ['SELECT'],
+      [ADMISSIONS_SUBMIT_OWNER]: ['SELECT'],
+    },
     columnGrants: {
       app_api: {
         ...columns('INSERT', [
@@ -1545,17 +1561,28 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
           'given_name_enc',
           'family_name_enc',
           'email_enc',
-          'email_hmac',
           'phone_enc',
-          'phone_hmac',
           'hmac_key_version',
         ]),
+        // Cleared by staff only to shred a converted lead whose consent was
+        // withdrawn (the lead guard, task 24).
+        email_hmac: ['INSERT', 'UPDATE'],
+        phone_hmac: ['INSERT', 'UPDATE'],
+        pii_shredded_at: ['UPDATE'],
         status: ['UPDATE'],
         assigned_membership_id: ['INSERT', 'UPDATE'],
         first_contact_at: ['UPDATE'],
         first_contact_method: ['UPDATE'],
       },
       [DEDUPE_OWNER]: columns('UPDATE', ['status']),
+      // Conversion at submission and shredding at erasure (task 24).
+      [ADMISSIONS_SUBMIT_OWNER]: columns('UPDATE', [
+        'status',
+        'converted_application_id',
+        'email_hmac',
+        'phone_hmac',
+        'pii_shredded_at',
+      ]),
     },
   },
   {
@@ -1608,16 +1635,24 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
     table: 'admissions.status_history',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'] },
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      // The applicant link's source read (core.link_applicant(), task 24).
+      [PERSON_LINKS_OWNER]: ['SELECT'],
+    },
     columnGrants: {
+      // Lead rows (task 23) and reassignment rows with their reason (task 24).
       [DEDUPE_OWNER]: columns('INSERT', [
         'tenant_id',
         'entity_type',
         'entity_id',
         'from_status',
         'to_status',
+        'reason_code',
         'actor_type',
         'actor_id',
+        'correlation_id',
       ]),
       // The catalog entry timeline (task 22; one shared table, widened by
       // migrations 20261222130310 and 20261222130320).
@@ -1640,6 +1675,47 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
     scopeColumns: ['tenant_id', 'principal_id'],
     grants: { app_api: ['SELECT'], [ADMISSIONS_RETENTION_OWNER]: ['SELECT', 'DELETE'] },
     columnGrants: insertColumnGrants(['app_api'], IDEMPOTENCY_WRITER_COLUMNS),
+  },
+  // Applications and their documents (Milestone 1 task 24; data model 2.6;
+  // kind H): the applicant in self scope, the handling tenant, HQ; the
+  // definers' owners submit, reassign and link.
+  {
+    table: 'admissions.applications',
+    kind: 'H',
+    scopeColumns: ['person_id', 'handling_tenant_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [ADMISSIONS_SUBMIT_OWNER]: ['SELECT'],
+      [DEDUPE_OWNER]: ['SELECT'],
+      [PERSON_LINKS_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', ['person_id', 'catalog_entry_id']),
+        answers_dek_id: ['INSERT', 'UPDATE'],
+        form_answers_enc: ['INSERT', 'UPDATE'],
+        ...columns('UPDATE', ['policy_version_id', 'status']),
+      },
+      [ADMISSIONS_SUBMIT_OWNER]: columns('UPDATE', [
+        'status',
+        'submitted_at',
+        'handling_tenant_id',
+        'lead_tenant_id',
+        'lead_id',
+        'application_number',
+      ]),
+      [DEDUPE_OWNER]: columns('UPDATE', ['handling_tenant_id']),
+    },
+  },
+  {
+    table: 'admissions.application_documents',
+    kind: 'H',
+    scopeColumns: ['application_id'],
+    grants: { app_api: ['SELECT', 'DELETE'], app_api_hq: ['SELECT'] },
+    columnGrants: {
+      app_api: columns('INSERT', ['application_id', 'kind', 'file_id', 'file_purpose']),
+    },
   },
   {
     table: 'privacy.consent_events',
@@ -2529,7 +2605,10 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
  */
 export const SEQUENCE_GRANTS: Readonly<
   Record<string, Readonly<Record<string, readonly string[]>>>
-> = {};
+> = {
+  // Application numbers, made only by admissions.submit_application() (task 24).
+  'admissions.application_number_seq': { [ADMISSIONS_SUBMIT_OWNER]: ['USAGE'] },
+};
 
 /** Every D17 login role, for functions that policies call. */
 const ALL_LOGIN_ROLES = [
@@ -2588,6 +2667,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     'fn_franchise_history',
     DEDUPE_OWNER,
     ADMISSIONS_HISTORY_OWNER,
+    ADMISSIONS_SUBMIT_OWNER,
     FINANCE_WEBHOOKS_OWNER,
     FINANCE_PAYMENTS_OWNER,
     PRIVACY_REQUESTS_OWNER,
@@ -2605,6 +2685,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     REFDATA_OWNER,
     FINANCE_CATALOG_OWNER,
     DEDUPE_OWNER,
+    ADMISSIONS_HISTORY_OWNER,
     FINANCE_WEBHOOKS_OWNER,
     FRANCHISE_ONBOARDING_OWNER,
     PRIVACY_REQUESTS_OWNER,
@@ -3018,6 +3099,19 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.guard_privacy_erasure_candidate()': [],
   'core.privacy_erasure_candidate_list(uuid)': ['app_api'],
   'core.resolve_privacy_erasure_candidate(uuid, uuid, uuid, text)': ['app_api'],
+  // Applications (Milestone 1 task 24). Trigger functions run without an
+  // EXECUTE check (the lead guard is task 23's, replaced); the API calls the
+  // submission, the HQ reassignment, the converted-lead erasure step and the
+  // applicant links; privacy answers the erasure step's owner only.
+  'admissions.guard_application_change()': [],
+  'admissions.guard_application_document_change()': [],
+  'admissions.record_application_status()': [],
+  'admissions.submit_application(uuid, bytea, integer)': ['app_api'],
+  'admissions.reassign_application(uuid, uuid, text, uuid)': ['app_api'],
+  'admissions.shred_converted_leads(uuid, uuid)': ['app_api'],
+  'privacy.erasure_allows_admissions(uuid, uuid)': [ADMISSIONS_SUBMIT_OWNER],
+  'core.link_applicant(uuid)': ['app_api'],
+  'core.reconcile_applicant_links(integer)': ['app_worker'],
 };
 
 /**

@@ -34,6 +34,23 @@
           "purposes": ["recruitment_contact"]
         }
       ]
+    },
+    {
+      "id": "019b2a03-0000-7000-8000-000000000301",
+      "code": "applicant_processing",
+      "title": "Applicant processing notice (placeholder, not legal text)",
+      "versions": [
+        {
+          "id": "019b2a03-0000-7000-8000-000000000302",
+          "versionNo": 1,
+          "locale": "en",
+          "countryCode": null,
+          "fileId": "019b2a03-0000-7000-8000-000000000303",
+          "effectiveFrom": "2026-12-01",
+          "status": "published",
+          "purposes": ["application_processing"]
+        }
+      ]
     }
   ],
   "retentionRules": []

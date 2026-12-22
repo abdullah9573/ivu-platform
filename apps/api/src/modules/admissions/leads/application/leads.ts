@@ -159,6 +159,7 @@ interface LeadRow extends Record<string, unknown> {
   updated_at: Date | string;
   check_result: 'none' | 'duplicate' | null;
   dispute_id: string | null;
+  shredded: boolean;
 }
 
 const LEAD_SELECT = sql`
@@ -166,7 +167,8 @@ const LEAD_SELECT = sql`
          l.assigned_membership_id::text AS assigned_membership_id, l.status,
          l.dek_id::text AS dek_id, l.given_name_enc, l.family_name_enc, l.phone_enc,
          l.first_contact_at, l.first_contact_method, l.created_at, l.updated_at,
-         c.result AS check_result, k.dispute_id::text AS dispute_id
+         c.result AS check_result, k.dispute_id::text AS dispute_id,
+         l.pii_shredded_at IS NOT NULL AS shredded
     FROM admissions.leads l
     LEFT JOIN LATERAL (
       SELECT d.result FROM admissions.duplicate_checks d
@@ -216,9 +218,16 @@ async function toLead(
   row: LeadRow,
   consent: Lead['consent'],
 ): Promise<Lead> {
-  const given = await decryptText(keyStore, reader, row.dek_id, row.given_name_enc);
-  const family = await decryptText(keyStore, reader, row.dek_id, row.family_name_enc);
-  const phone = await decryptText(keyStore, reader, row.dek_id, row.phone_enc);
+  // A shredded lead's key is destroyed (task 24): nothing is decrypted.
+  const given = row.shredded
+    ? null
+    : await decryptText(keyStore, reader, row.dek_id, row.given_name_enc);
+  const family = row.shredded
+    ? null
+    : await decryptText(keyStore, reader, row.dek_id, row.family_name_enc);
+  const phone = row.shredded
+    ? null
+    : await decryptText(keyStore, reader, row.dek_id, row.phone_enc);
   // A lead in a dispute is a duplicate for both franchises, whoever checked.
   const duplicateCheck: DuplicateCheckResult =
     row.dispute_id !== null ? 'duplicate' : (row.check_result ?? 'not_checked');
@@ -704,8 +713,9 @@ async function withdrawalNotice(
  * (never an edit), and an open lead is closed as lost in the same
  * transaction. A lost lead takes no contact step (the lead guard) and is
  * neither checked nor matched by the duplicate check, so nobody contacts or
- * compares it again. A converted lead keeps its status; the withdrawal is
- * recorded.
+ * compares it again. A converted lead keeps its status and is shredded
+ * (blind indexes cleared, its key destroyed), so the duplicate check never
+ * matches it again (Milestone 1 task 24).
  */
 export async function withdrawLeadConsent(
   db: Database,
@@ -728,8 +738,9 @@ export async function withdrawLeadConsent(
       context,
       { ...request.idempotency, tenantId, principalId: caller.personId },
       async (tx) => {
-        const found = await tx.execute<{ status: LeadStatus }>(
-          sql`SELECT l.status FROM admissions.leads l
+        const found = await tx.execute<{ status: LeadStatus; shredded: boolean }>(
+          sql`SELECT l.status, l.pii_shredded_at IS NOT NULL AS shredded
+                FROM admissions.leads l
                WHERE l.tenant_id = ${tenantId}::uuid AND l.id = ${leadId}::uuid
                  FOR NO KEY UPDATE`,
         );
@@ -754,6 +765,19 @@ export async function withdrawLeadConsent(
             sql`UPDATE admissions.leads SET status = 'lost'
                  WHERE tenant_id = ${tenantId}::uuid AND id = ${leadId}::uuid`,
           );
+        } else if (current.status === 'converted' && !current.shredded) {
+          // A converted lead keeps its status, but its blind indexes are
+          // cleared and its key destroyed, so the duplicate check never
+          // matches it again (task 46 follow-up, Milestone 1 task 24; D14).
+          // The person's data now lives in their own record; the guard
+          // allows this only after the withdrawal written just above. The
+          // key goes after the commit (below), so a rollback never leaves
+          // an unshredded lead without its key.
+          await tx.execute(
+            sql`UPDATE admissions.leads
+                   SET email_hmac = NULL, phone_hmac = NULL, pii_shredded_at = now()
+                 WHERE tenant_id = ${tenantId}::uuid AND id = ${leadId}::uuid`,
+          );
         }
         await auditLead(tx, {
           tenantId,
@@ -773,6 +797,18 @@ export async function withdrawLeadConsent(
   } catch (error) {
     throw leadProblem(error);
   }
+  // A shredded converted lead's key is destroyed after the commit, and again
+  // on a replay (destroying a destroyed key succeeds), so a failure between
+  // the two is repaired by the client's retry (D14; task 24 review).
+  const shredded = await withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{ dek_id: string }>(
+      sql`SELECT l.dek_id::text FROM admissions.leads l
+           WHERE l.tenant_id = ${tenantId}::uuid AND l.id = ${leadId}::uuid
+             AND l.status = 'converted' AND l.pii_shredded_at IS NOT NULL`,
+    );
+    return result.rows[0]?.dek_id;
+  });
+  if (shredded !== undefined) await keyStore.destroyDataKey(shredded);
   return { outcome, lead: await readLeadAfter(db, keyStore, caller, tenantId, outcome) };
 }
 

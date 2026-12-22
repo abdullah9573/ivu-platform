@@ -169,6 +169,9 @@ export class AppModule {
                 ? {}
                 : { endpoint: config.AWS_ENDPOINT_URL }),
             }),
+          // Identity documents (task 24) need the sensitive KMS key in the
+          // upload policy, which comes with the AWS key setup (TODO(M1-14)).
+          sensitiveUploads: config.NODE_ENV === 'development' || config.NODE_ENV === 'test',
         }),
         // The ledger read routes and the accounting export of this
         // environment: never the CSV fake in production (task 17); fees,
@@ -187,6 +190,8 @@ export class AppModule {
         // dispute queue (Milestone 1 task 23), with the same key store.
         AdmissionsModule.forRoot({
           keyStore,
+          // Only applicants use their own application routes (Decisions 13; task 24).
+          applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
           ...(options.alert === undefined ? {} : { alert: options.alert }),
         }),
         // Franchise applications and due diligence (Milestone 1 task 19).

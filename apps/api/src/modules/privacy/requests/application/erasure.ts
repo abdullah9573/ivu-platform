@@ -22,6 +22,7 @@ import {
   planErasure,
   type RetentionRuleFacts,
 } from '../domain/request-rules.js';
+import { shredConvertedLeads } from '../../../admissions/index.js';
 import { requestRow } from '../infrastructure/request-store.js';
 import { openInvitationCandidates } from './invitation-candidates.js';
 import { readAfter, type PrivacyWrite, type RequestOutcome } from './requests.js';
@@ -37,7 +38,8 @@ import { readAfter, type PrivacyWrite, type RequestOutcome } from './requests.js
 // 3. Execute, right after the approval and again on resume (each step is
 //    safe to repeat): the identity record in a core-only transaction
 //    (core.erase_person_identity(), allowed only by privacy for this
-//    approved request without a hold), then the person's data key is
+//    approved request without a hold), the blind indexes and keys of leads
+//    converted from the person (admissions, task 24), then the person's data key is
 //    destroyed in the key store while the privacy holds lock is held, and
 //    each task is marked done with who and when. The identity-provider
 //    account is a manual step an officer confirms. The request completes
@@ -400,6 +402,16 @@ export async function executeErasure(
       return result.rows[0];
     });
     const dekId = erased?.dek_id ?? null;
+    // The blind indexes of leads converted from the person go with the
+    // identity record's keyed hashes (D14), and each lead's own key with
+    // them (Milestone 1 task 24), in an admissions-only transaction (D9)
+    // that asks privacy again whether this approved erasure allows it.
+    if (state.pending.has('core_identity')) {
+      await shredConvertedLeads(db, keyStore, context, {
+        personId: state.subject,
+        requestId,
+      });
+    }
     await withTransactionContext(db, context, async (tx) => {
       if (state.pending.has('core_identity')) {
         await markTaskDone(tx, caller, requestId, state.subject, 'core_identity', ROUTE_EXECUTE);
