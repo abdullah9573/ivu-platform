@@ -16061,7 +16061,7 @@
     "/v1/privacy-requests/{requestId}/export-review": {
       "get": {
         "operationId": "PrivacyRequests.exportReview",
-        "summary": "The request and export summary (counts and redactions, no data) for its approver",
+        "summary": "An access request whose export waits for approval, with its summary (counts and redactions, no data); anything else answers 404",
         "security": [
           {
             "bearerAuth": []

@@ -100,16 +100,56 @@ BEGIN
   END IF;
   SELECT i.dek_id INTO v_dek FROM core.person_pii i WHERE i.person_id = p_person_id FOR UPDATE;
   IF v_status <> 'erased' THEN
+    -- A person who still holds a staff membership (active or suspended,
+    -- not ended) is offboarded first (owner decision 2026-12-23). Checked
+    -- only before the first erasure, so a resumed erasure always reaches
+    -- the key step; core.erased_membership_guard() refuses any membership
+    -- for an erased person, waiting on the person row lock held here.
+    IF EXISTS (SELECT 1 FROM core.memberships m
+                WHERE m.person_id = p_person_id AND m.status <> 'ended'
+                  AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now())) THEN
+      RAISE EXCEPTION 'core.person_has_memberships: offboard the person before erasure'
+        USING ERRCODE = 'check_violation';
+    END IF;
     UPDATE core.persons
        SET status = 'erased', erased_at = pg_catalog.now(), identity_hmac = NULL,
            identity_hmac_key_version = NULL, row_version = row_version + 1,
            updated_at = pg_catalog.now()
      WHERE id = p_person_id;
     UPDATE core.person_pii
-       SET email_hmac = NULL, phone_hmac = NULL, email_verified_at = NULL,
+       -- No personal value survives (push review of PR #91): the plaintext
+       -- nationality, the keyed hashes and the verified-email mark, and
+       -- the ciphertexts too, although the key destruction already makes
+       -- them unreadable.
+       SET given_name_enc = NULL, family_name_enc = NULL, preferred_name_enc = NULL,
+           date_of_birth_enc = NULL, email_enc = NULL, email_hmac = NULL,
+           email_verified_at = NULL, phone_enc = NULL, phone_hmac = NULL, address_enc = NULL,
+           emergency_contact_enc = NULL, nationality_code = NULL,
            row_version = row_version + 1,
            updated_at = pg_catalog.now()
      WHERE person_id = p_person_id;
+    -- Every account of the person closes and its sessions end at once
+    -- (security review of PR #91): status `closed` makes the sign-in guard
+    -- refuse it (core.find_account() reports the status; the guard admits
+    -- only `active`), and the token cut-off moves to now; the outbox events
+    -- end the identity-provider sessions. core.erased_account_guard() keeps
+    -- an erased person's account from ever becoming active again.
+    UPDATE core.accounts
+       SET status = 'closed',
+           tokens_revoked_before = GREATEST(COALESCE(tokens_revoked_before, pg_catalog.now()),
+                                            pg_catalog.now()),
+           row_version = row_version + 1, updated_at = pg_catalog.now()
+     WHERE person_id = p_person_id;
+    -- The email blind index on the person's accepted invitations is a
+    -- keyed hash the key destruction does not reach (D14; security review
+    -- of PR #91): replaced by random bytes (the column is NOT NULL), so it
+    -- can never be matched to an address again.
+    UPDATE core.invitations
+       SET email_hmac = pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.gen_random_uuid()::text
+                                                                || pg_catalog.clock_timestamp()::text,
+                                                                'UTF8')),
+           row_version = row_version + 1, updated_at = pg_catalog.now()
+     WHERE accepted_person_id = p_person_id AND status = 'accepted';
     PERFORM core.write_identity_audit(app.hq_tenant_id(), 'admin', 'core.person.erased',
                                       'privacy.dsr_request', p_request_id, p_person_id,
                                       'privacy_erasure');
@@ -119,6 +159,66 @@ END
 $fn$;
 COMMENT ON FUNCTION core.erase_person_identity(uuid, uuid) IS
   'Erases a person''s identity record for an approved erasure request (status erased, keyed hashes cleared); returns the key id to destroy (task 46).';
+
+-- An erased person never signs in again (security review of PR #91).
+-- core.find_account() is an existing definer of fn_core_identity and is
+-- not replaced (decision log 2026-12-18 rule on fn_* functions): it returns
+-- the account status, and the sign-in guard admits only `active`. Erasure
+-- closes the accounts (above); this trigger refuses, for every writer, an
+-- account that is active (inserted or set active again) for an erased
+-- person. A definer owned by fn_core_identity, which reads core.persons.
+CREATE FUNCTION core.erased_account_guard() RETURNS trigger
+  LANGUAGE plpgsql
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  IF NEW.status = 'active' AND EXISTS (
+       SELECT 1 FROM core.persons p WHERE p.id = NEW.person_id AND p.status = 'erased') THEN
+    RAISE EXCEPTION 'core.person_erased: an erased person has no active account'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+COMMENT ON FUNCTION core.erased_account_guard() IS
+  'Refuses an active account for an erased person (task 46, security review of PR #91).';
+REVOKE ALL ON FUNCTION core.erased_account_guard() FROM PUBLIC;
+CREATE TRIGGER erased_account_guard BEFORE INSERT OR UPDATE ON core.accounts
+  FOR EACH ROW EXECUTE FUNCTION core.erased_account_guard();
+
+-- No membership for an erased person (security review of PR #91): a
+-- membership written while an erasure runs waits on the erasure's person
+-- row lock (FOR SHARE) and is then refused, so an erased person never gets
+-- access back and a resumed erasure is never blocked. A definer owned by
+-- fn_core_identity, which reads and locks core.persons.
+CREATE FUNCTION core.erased_membership_guard() RETURNS trigger
+  LANGUAGE plpgsql
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_status text;
+BEGIN
+  IF NEW.status = 'ended' THEN
+    RETURN NEW;
+  END IF;
+  -- Lock the person row whatever its status, so a running erasure is waited
+  -- for and its committed status is read (a filter on the status would skip
+  -- the lock).
+  SELECT p.status INTO v_status FROM core.persons p WHERE p.id = NEW.person_id FOR SHARE;
+  IF v_status = 'erased' THEN
+    RAISE EXCEPTION 'core.person_erased: an erased person has no membership'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+COMMENT ON FUNCTION core.erased_membership_guard() IS
+  'Refuses a membership for an erased person (task 46, security review of PR #91).';
+REVOKE ALL ON FUNCTION core.erased_membership_guard() FROM PUBLIC;
+CREATE TRIGGER erased_membership_guard BEFORE INSERT OR UPDATE ON core.memberships
+  FOR EACH ROW EXECUTE FUNCTION core.erased_membership_guard();
 
 -- Their audit events, as the owner, on the HQ stream (codes and IDs only,
 -- D12), like the other fn_core_identity events.
@@ -133,8 +233,18 @@ GRANT SELECT (id, status, created_at, row_version), UPDATE (status, erased_at, i
   ON core.persons TO fn_core_identity;
 GRANT SELECT (preferred_name_enc, date_of_birth_enc, phone_enc, address_enc,
               emergency_contact_enc, nationality_code, row_version),
-      UPDATE (email_hmac, phone_hmac, email_verified_at, row_version, updated_at)
+      UPDATE (given_name_enc, family_name_enc, preferred_name_enc, date_of_birth_enc, email_enc,
+              email_hmac, email_verified_at, phone_enc, phone_hmac, address_enc,
+              emergency_contact_enc, nationality_code, row_version, updated_at)
   ON core.person_pii TO fn_core_identity;
+GRANT SELECT (accepted_person_id, status, row_version),
+      UPDATE (email_hmac, row_version, updated_at)
+  ON core.invitations TO fn_core_identity;
+CREATE POLICY invitations_fn_identity_select ON core.invitations FOR SELECT TO fn_core_identity
+  USING (status = 'accepted');
+CREATE POLICY invitations_fn_identity_erase ON core.invitations FOR UPDATE TO fn_core_identity
+  USING (status = 'accepted')
+  WITH CHECK (status = 'accepted');
 CREATE POLICY persons_fn_identity_select ON core.persons FOR SELECT TO fn_core_identity
   USING (true);
 CREATE POLICY persons_fn_identity_erase ON core.persons FOR UPDATE TO fn_core_identity
@@ -142,7 +252,11 @@ CREATE POLICY persons_fn_identity_erase ON core.persons FOR UPDATE TO fn_core_id
   WITH CHECK (status = 'erased' AND identity_hmac IS NULL);
 CREATE POLICY person_pii_fn_identity_erase ON core.person_pii FOR UPDATE TO fn_core_identity
   USING (true)
-  WITH CHECK (email_hmac IS NULL AND phone_hmac IS NULL);
+  WITH CHECK (email_hmac IS NULL AND phone_hmac IS NULL AND nationality_code IS NULL
+              AND given_name_enc IS NULL AND family_name_enc IS NULL
+              AND preferred_name_enc IS NULL AND date_of_birth_enc IS NULL AND email_enc IS NULL
+              AND phone_enc IS NULL AND address_enc IS NULL AND emergency_contact_enc IS NULL
+              AND email_verified_at IS NULL);
 
 -- Privileges first: the ACL moves with the ownership.
 REVOKE ALL ON FUNCTION core.person_record_for_privacy(uuid, uuid) FROM PUBLIC;
@@ -153,4 +267,6 @@ GRANT EXECUTE ON FUNCTION core.erase_person_identity(uuid, uuid) TO app_api;
 GRANT CREATE ON SCHEMA core TO fn_core_identity;
 ALTER FUNCTION core.person_record_for_privacy(uuid, uuid) OWNER TO fn_core_identity;
 ALTER FUNCTION core.erase_person_identity(uuid, uuid) OWNER TO fn_core_identity;
+ALTER FUNCTION core.erased_account_guard() OWNER TO fn_core_identity;
+ALTER FUNCTION core.erased_membership_guard() OWNER TO fn_core_identity;
 REVOKE CREATE ON SCHEMA core FROM fn_core_identity;

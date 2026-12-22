@@ -347,7 +347,25 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
             'row_version',
           ],
         ],
-        ['UPDATE', ['email_hmac', 'phone_hmac', 'email_verified_at', 'row_version', 'updated_at']],
+        [
+          'UPDATE',
+          [
+            'given_name_enc',
+            'family_name_enc',
+            'preferred_name_enc',
+            'date_of_birth_enc',
+            'email_enc',
+            'email_hmac',
+            'email_verified_at',
+            'phone_enc',
+            'phone_hmac',
+            'address_enc',
+            'emergency_contact_enc',
+            'nationality_code',
+            'row_version',
+            'updated_at',
+          ],
+        ],
       ]),
     },
   },
@@ -546,6 +564,12 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
         'updated_at',
       ]),
       [PERSON_LINKS_OWNER]: columns('SELECT', ['tenant_id', 'id', 'accepted_person_id']),
+      // Erasure replaces the email blind index of the person's accepted
+      // invitations (Milestone 1 task 46, migration 20261222190200).
+      [IDENTITY_OWNER]: columnPrivileges([
+        ['SELECT', ['accepted_person_id', 'status', 'row_version']],
+        ['UPDATE', ['email_hmac', 'row_version', 'updated_at']],
+      ]),
     },
   },
   {
@@ -2569,6 +2593,10 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'privacy.purge_expired_export_packages(integer)': ['app_worker'],
   'core.person_record_for_privacy(uuid, uuid)': ['app_api'],
   'core.erase_person_identity(uuid, uuid)': ['app_api'],
+  // A trigger function: no active account for an erased person.
+  'core.erased_account_guard()': [],
+  // A trigger function: no membership for an erased person.
+  'core.erased_membership_guard()': [],
 };
 
 /**

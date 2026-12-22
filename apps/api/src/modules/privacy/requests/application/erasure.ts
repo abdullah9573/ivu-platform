@@ -82,12 +82,49 @@ async function personOnHold(tx: ContextTransaction, personId: string): Promise<b
   return result.rows[0]?.held === true;
 }
 
+/**
+ * Whether the person still holds a staff membership that is not ended
+ * (owner decision 2026-12-23: offboard first; open invoices do not block,
+ * financial records are kept under their retention rule). Read in a
+ * core-only transaction (D9) in the officer's scope, which holds every
+ * tenant below HQ; core.erase_person_identity() checks it again as the wall.
+ */
+async function subjectHasMemberships(
+  db: Database,
+  caller: PrivacyCaller,
+  requestId: string,
+): Promise<boolean> {
+  const context = staffContext(caller);
+  const subject = await withTransactionContext(db, context, async (tx) => {
+    return (await requestRow(tx, requestId)).subject_person_id;
+  });
+  return withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{ held: boolean }>(
+      sql`SELECT EXISTS (SELECT 1 FROM core.memberships m
+                          WHERE m.person_id = ${subject}::uuid AND m.status <> 'ended'
+                            AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now())) AS held`,
+    );
+    return result.rows[0]?.held === true;
+  });
+}
+
+async function refuseWhileMember(
+  db: Database,
+  caller: PrivacyCaller,
+  requestId: string,
+): Promise<void> {
+  if (await subjectHasMemberships(db, caller, requestId)) {
+    throw new ConflictException({ code: 'privacy.subject_has_memberships' });
+  }
+}
+
 /** The privacy officer plans the erasure: what is erased and what a retention rule keeps. */
 export async function planRequestErasure(
   db: Database,
   request: PrivacyWrite & { readonly requestId: string },
 ): Promise<RequestOutcome> {
   const { caller, requestId } = request;
+  await refuseWhileMember(db, caller, requestId);
   const outcome = await privacyWrite(
     db,
     {
@@ -153,6 +190,7 @@ export async function approveRequestErasure(
   request: PrivacyWrite & { readonly requestId: string },
 ): Promise<RequestOutcome> {
   const { caller, requestId } = request;
+  await refuseWhileMember(db, caller, requestId);
   const outcome = await privacyWrite(
     db,
     {
@@ -419,6 +457,12 @@ export async function confirmErasureTask(
       if (found === undefined) throw new NotFoundException();
       if (!found.manual || found.status !== 'pending' || row.status !== 'approved') {
         throw new ConflictException({ code: 'privacy.task_change_invalid' });
+      }
+      // No erasure step under a legal hold, manual ones included (security
+      // review of PR #91); the task guard checks it again under the lock.
+      await tx.execute(sql`SELECT pg_catalog.pg_advisory_xact_lock(738685, 24)`);
+      if (await personOnHold(tx, row.subject_person_id)) {
+        throw new ConflictException({ code: 'privacy.legal_hold_active' });
       }
       const route = auditRoute(request.idempotency);
       await markTaskDone(tx, caller, requestId, row.subject_person_id, target, route);

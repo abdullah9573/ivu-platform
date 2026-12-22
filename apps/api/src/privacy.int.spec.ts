@@ -40,6 +40,8 @@ import {
   placeLegalHold,
   planRequestErasure,
   prepareExport,
+  readExportReview,
+  readPrivacyRequest,
   readSelfRequest,
   rejectRequest,
   releaseLegalHold,
@@ -213,18 +215,23 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
   }
 
   /** Decrypts the person's encrypted name as the database holds it. */
-  async function canDecryptName(person: FakePerson): Promise<boolean> {
+  /** The person's encrypted given name as stored now (taken before an erasure clears it). */
+  async function nameCiphertext(person: FakePerson) {
     const record = await withTransactionContext(api.writer, selfContext(person.personId), (tx) =>
       tx.execute<{ dek_id: string; given_name_enc: Buffer }>(
         sql`SELECT dek_id::text AS dek_id, given_name_enc FROM core.person_pii
              WHERE person_id = ${person.personId}::uuid`,
       ),
     );
-    const row = record.rows[0]!;
+    return { person, ...record.rows[0]! };
+  }
+
+  /** Whether that ciphertext still decrypts, that is, whether the person's key exists. */
+  async function canDecrypt(captured: Awaited<ReturnType<typeof nameCiphertext>>) {
     try {
       await keyStore.decrypt(
-        { kind: 'person', id: person.personId },
-        storedCiphertext(row.dek_id, row.given_name_enc),
+        { kind: 'person', id: captured.person.personId },
+        storedCiphertext(captured.dek_id, captured.given_name_enc),
       );
       return true;
     } catch {
@@ -367,14 +374,15 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
       const subject = await registerFakePerson(api, keyStore, fakeEmail('subject-decide'));
       const requestId = await subjectRequest(subject, 'rectify');
       // Without a privacy permission the request is not even visible (the
-      // read policies are a second wall); the auditor sees it for export
-      // approvals but may not decide.
+      // read policies are a second wall); the export approver sees access
+      // requests only, and may not decide them.
       expect(await problemOf(verify(registrar, requestId))).toMatchObject({ status: 404 });
-      expect(await problemOf(verify(auditor, requestId))).toEqual({
+      expect(await problemOf(verify(auditor, requestId))).toMatchObject({ status: 404 });
+      const officerOwn = await subjectRequest(officerC, 'access');
+      expect(await problemOf(verify(auditor, officerOwn))).toEqual({
         status: 403,
         code: 'privacy.permission_denied',
       });
-      const officerOwn = await subjectRequest(officerC, 'access');
       expect(await problemOf(verify(officerC, officerOwn))).toEqual({
         status: 403,
         code: 'privacy.subject_cannot_decide',
@@ -405,7 +413,27 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
   describe('erasure (SEC-08)', () => {
     it('deletes the rest and keeps the lawful retention exception, with two officers', async () => {
       const subject = await registerFakePerson(api, keyStore, fakeEmail('subject-erase'));
-      expect(await canDecryptName(subject)).toBe(true);
+      const name = await nameCiphertext(subject);
+      // An invitation the person accepted once (staff who were offboarded):
+      // its email blind index must not survive the erasure.
+      const invitationHmac = Buffer.alloc(32, 7);
+      const invitationId = randomUUID();
+      await asOwnerRole(DB, 'fn_core_memberships', (client) =>
+        client.query(
+          `INSERT INTO core.invitations (tenant_id, id, kind, email_hmac, email_hmac_key_version,
+             token_sha256, invited_by, expires_at, status, accepted_at, accepted_person_id)
+           VALUES ($1, $2, 'staff', $3, 1, $4, $5, now() + interval '1 day', 'accepted', now(), $6)`,
+          [
+            HQ_TENANT_ID,
+            invitationId,
+            invitationHmac,
+            Buffer.alloc(32, 9),
+            runbookA.personId,
+            subject.personId,
+          ],
+        ),
+      );
+      expect(await canDecrypt(name)).toBe(true);
       const requestId = await subjectRequest(subject, 'erase');
       await verify(officerA, requestId);
       const planned = await plan(officerA, requestId);
@@ -445,7 +473,76 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
       ).toEqual(['files', 'franchise_application', 'keycloak']);
       const facts = await identityFacts(subject);
       expect(facts).toMatchObject({ status: 'erased', identity_hmac: null, email_hmac: null });
-      expect(await canDecryptName(subject)).toBe(false);
+      expect(await canDecrypt(name)).toBe(false);
+      // No personal value survives in core.persons or core.person_pii: every
+      // column but the keys, counters and times is empty (push review of PR #91).
+      const rows = await asTableOwner(['core.persons', 'core.person_pii'], async (client) => {
+        const { rows: found } = await client.query<{ person: object; pii: object }>(
+          `SELECT to_jsonb(p) AS person, to_jsonb(i) AS pii FROM core.persons p
+             JOIN core.person_pii i ON i.person_id = p.id WHERE p.id = $1`,
+          [subject.personId],
+        );
+        return found[0]!;
+      });
+      const kept = new Set([
+        'id',
+        'person_id',
+        'dek_id',
+        'status',
+        'erased_at',
+        'hmac_key_version',
+        'row_version',
+        'created_at',
+        'updated_at',
+      ]);
+      for (const record of [rows.person, rows.pii]) {
+        const left = Object.entries(record).filter(
+          ([column, value]) => !kept.has(column) && value !== null,
+        );
+        expect(left).toEqual([]);
+      }
+      const invitation = await asTableOwner(['core.invitations'], async (client) => {
+        const { rows: found } = await client.query<{ email_hmac: Buffer }>(
+          'SELECT email_hmac FROM core.invitations WHERE id = $1',
+          [invitationId],
+        );
+        return found[0]!;
+      });
+      expect(invitation.email_hmac.equals(invitationHmac)).toBe(false);
+      // No membership can be given to an erased person.
+      const rejoin = await failureOf(
+        asOwnerRole(DB, 'fn_core_memberships', (client) =>
+          client.query(
+            `INSERT INTO core.memberships (tenant_id, id, person_id, kind, origin, valid_from)
+             VALUES ($1, $2, $3, 'staff', 'seed', now())`,
+            [HQ_TENANT_ID, randomUUID(), subject.personId],
+          ),
+        ),
+      );
+      expect(rejoin.message).toContain('core.person_erased');
+      // Every account is closed with its sessions cut off, and never active again.
+      const accounts = await asTableOwner(['core.accounts'], async (client) => {
+        const { rows: found } = await client.query<{
+          status: string;
+          tokens_revoked_before: Date | null;
+        }>('SELECT status, tokens_revoked_before FROM core.accounts WHERE person_id = $1', [
+          subject.personId,
+        ]);
+        return found;
+      });
+      expect(accounts.length).toBeGreaterThan(0);
+      for (const account of accounts) {
+        expect(account.status).toBe('closed');
+        expect(account.tokens_revoked_before).not.toBeNull();
+      }
+      const reopen = await failureOf(
+        asOwnerRole(DB, 'fn_core_identity', (client) =>
+          client.query(`UPDATE core.accounts SET status = 'active' WHERE person_id = $1`, [
+            subject.personId,
+          ]),
+        ),
+      );
+      expect(reopen.message).toContain('core.person_erased');
       // The manual steps (identity-provider account, franchise application,
       // files) are confirmed; the last one closes the request.
       let last;
@@ -533,6 +630,7 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
       const requestId = await subjectRequest(subject, 'erase');
       await verify(officerA, requestId);
       await plan(officerA, requestId);
+      const name = await nameCiphertext(subject);
       // Approve while the key store fails once, then place a hold.
       const failing = Object.create(keyStore) as LocalKeyStore;
       failing.destroyDataKey = () => Promise.reject(new Error('example outage'));
@@ -543,7 +641,7 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
           requestId,
         }),
       ).rejects.toThrow('example outage');
-      expect(await canDecryptName(subject)).toBe(true);
+      expect(await canDecrypt(name)).toBe(true);
       const late = await hold(officerC, 'person', subject.personId);
       const caller = await staff(officerA);
       const resumed = () =>
@@ -556,12 +654,95 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
         status: 409,
         code: 'privacy.legal_hold_active',
       });
-      expect(await canDecryptName(subject)).toBe(true);
+      expect(await canDecrypt(name)).toBe(true);
       await askRelease(officerA, late.hold.id);
       await release(officerB, late.hold.id);
       const after = await resumed();
       expect(after.request.tasks.find((task) => task.target === 'key_store')?.status).toBe('done');
-      expect(await canDecryptName(subject)).toBe(false);
+      expect(await canDecrypt(name)).toBe(false);
+    });
+
+    it('refuses to erase a person who still holds a staff membership (offboard first)', async () => {
+      // Refused when planned (the service) ...
+      const staffSubject = await hqHolder('registrar');
+      const staffRequest = await subjectRequest(staffSubject, 'erase');
+      await verify(officerA, staffRequest);
+      expect(await problemOf(plan(officerA, staffRequest))).toEqual({
+        status: 409,
+        code: 'privacy.subject_has_memberships',
+      });
+      // ... when approved after a membership appeared (the service) ...
+      const subject = await registerFakePerson(api, keyStore, fakeEmail('subject-member-later'));
+      const requestId = await subjectRequest(subject, 'erase');
+      await verify(officerA, requestId);
+      await plan(officerA, requestId);
+      await asOwnerRole(DB, 'fn_core_memberships', (client) =>
+        client.query(
+          `INSERT INTO core.memberships (tenant_id, id, person_id, kind, origin, valid_from)
+           VALUES ($1, $2, $3, 'staff', 'seed', now())`,
+          [HQ_TENANT_ID, randomUUID(), subject.personId],
+        ),
+      );
+      expect(await problemOf(approveErasure(officerB, requestId))).toEqual({
+        status: 409,
+        code: 'privacy.subject_has_memberships',
+      });
+      // ... and by core itself, even after an approval written directly.
+      const officerContext = staffContext(officerB.personId, (await staff(officerB)).tenantIds);
+      await withTransactionContext(api.writer, officerContext, (tx) =>
+        tx.execute(
+          sql`UPDATE privacy.dsr_requests SET status = 'approved'
+               WHERE tenant_id = ${HQ_TENANT_ID}::uuid AND id = ${requestId}::uuid`,
+        ),
+      );
+      const failure = await failureOf(
+        withTransactionContext(api.writer, officerContext, (tx) =>
+          tx.execute(
+            sql`SELECT core.erase_person_identity(${subject.personId}::uuid, ${requestId}::uuid)`,
+          ),
+        ),
+      );
+      expect(failure.message).toContain('core.person_has_memberships');
+      expect((await identityFacts(subject)).status).toBe('active');
+    });
+
+    it('confirms no manual step and completes nothing while a legal hold stands', async () => {
+      const subject = await registerFakePerson(api, keyStore, fakeEmail('subject-manual-hold'));
+      const requestId = await subjectRequest(subject, 'erase');
+      await verify(officerA, requestId);
+      await plan(officerA, requestId);
+      await approveErasure(officerB, requestId);
+      const placed = await hold(officerC, 'person', subject.personId);
+      const confirm = async (target: 'keycloak' | 'franchise_application' | 'files') =>
+        confirmErasureTask(api.writer, {
+          caller: await staff(officerC),
+          idempotency: idem('POST /v1/privacy-requests/:requestId/tasks/:target/confirm'),
+          requestId,
+          target,
+        });
+      expect(await problemOf(confirm('keycloak'))).toEqual({
+        status: 409,
+        code: 'privacy.legal_hold_active',
+      });
+      // The database refuses it too, for a writer that skips the service.
+      const direct = await failureOf(
+        withTransactionContext(
+          api.writer,
+          staffContext(officerC.personId, (await staff(officerC)).tenantIds),
+          (tx) =>
+            tx.execute(
+              sql`UPDATE privacy.dsr_tasks SET status = 'done'
+                   WHERE tenant_id = ${HQ_TENANT_ID}::uuid AND request_id = ${requestId}::uuid
+                     AND target = 'keycloak'`,
+            ),
+        ),
+      );
+      expect(direct.message).toContain('privacy.legal_hold_active');
+      await askRelease(officerA, placed.hold.id);
+      await release(officerB, placed.hold.id);
+      await confirm('keycloak');
+      await confirm('franchise_application');
+      expect((await confirm('files')).request.status).toBe('completed');
     });
 
     it('refuses a direct call of core erasure without an approved request', async () => {
@@ -622,6 +803,16 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
           }),
         ),
       ).toMatchObject({ status: 404 });
+      // The approver's review shows only access requests waiting for approval.
+      const review = await readExportReview(api.reader, await staff(auditor), requestId);
+      expect(review.export?.releasedAt).toBeNull();
+      const eraseSubject = await registerFakePerson(api, keyStore, fakeEmail('subject-review'));
+      const eraseRequest = await subjectRequest(eraseSubject, 'erase');
+      for (const read of [readExportReview, readPrivacyRequest]) {
+        expect(await problemOf(read(api.reader, await staff(auditor), eraseRequest))).toMatchObject(
+          { status: 404 },
+        );
+      }
       // The security auditor approves (core.data_export.approve).
       const approved = await approveExport(api.writer, {
         caller: await staff(auditor),
@@ -633,6 +824,9 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
         outcome: 'exported',
         approvedBy: auditor.personId,
       });
+      expect(
+        await problemOf(readExportReview(api.reader, await staff(auditor), requestId)),
+      ).toMatchObject({ status: 404 });
 
       // Another account gets no link and cannot use the subject's.
       const other = await registerFakePerson(api, keyStore, fakeEmail('other-account'));

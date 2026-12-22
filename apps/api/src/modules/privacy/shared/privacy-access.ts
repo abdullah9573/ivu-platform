@@ -153,6 +153,8 @@ const REFUSALS: Readonly<
   'core.permission_denied': { status: 403, code: 'privacy.permission_denied' },
   'core.privacy_request_not_allowing': { status: 409, code: 'privacy.request_status_invalid' },
   'core.person_not_found': { status: 404, code: 'not_found' },
+  // Owner decision 2026-12-23: offboard a staff member before erasure.
+  'core.person_has_memberships': { status: 409, code: 'privacy.subject_has_memberships' },
 };
 
 /** The database refusal behind an error: its SQLSTATE, message prefix and constraint. */

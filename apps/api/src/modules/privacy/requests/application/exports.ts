@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { ConflictException, NotFoundException, PayloadTooLargeException } from '@nestjs/common';
-import type { ExportLink, PrivacyExportPackage } from '@ivu/contracts';
+import type { ExportLink, PrivacyExportPackage, PrivacyRequest } from '@ivu/contracts';
 import { sql } from 'drizzle-orm';
 import {
   HQ_TENANT_ID,
@@ -26,7 +26,12 @@ import {
   buildExportPackage,
   type CollectedSection,
 } from '../domain/export-package.js';
-import { requestRow } from '../infrastructure/request-store.js';
+import {
+  findRequestRow,
+  readExportSummaries,
+  requestRow,
+  toPrivacyRequest,
+} from '../infrastructure/request-store.js';
 import { readAfter, readSelfRequest, type PrivacyWrite, type RequestOutcome } from './requests.js';
 
 // The access export (Milestone 1 task 46; SRS SEC-08, TEN-05; GDPR Art. 15).
@@ -276,6 +281,30 @@ export async function prepareExport(
     },
   );
   return readAfter(db, caller, outcome);
+}
+
+/**
+ * The request and export summary for the export approver (holder of
+ * core.data_export.approve): only an access request whose export waits for
+ * approval; anything else answers 404 (security review of PR #91). The read
+ * policies also show such a caller access requests only.
+ */
+export async function readExportReview(
+  db: Database,
+  caller: PrivacyCaller,
+  requestId: string,
+): Promise<PrivacyRequest> {
+  return withTransactionContext(db, staffContext(caller), async (tx) => {
+    const row = await findRequestRow(tx, requestId);
+    if (row?.kind !== 'access' || row.status !== 'awaiting_approval') {
+      throw new NotFoundException();
+    }
+    const exported = (await readExportSummaries(tx, [row.id])).get(row.id);
+    if (exported === undefined || exported.releasedAt !== null || exported.purgedAt !== null) {
+      throw new NotFoundException();
+    }
+    return toPrivacyRequest(row, [], exported);
+  });
 }
 
 /**

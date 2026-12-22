@@ -648,6 +648,13 @@ BEGIN
     NEW.approved_by := v_me;
     NEW.approved_at := pg_catalog.now();
   ELSIF OLD.status = 'approved' AND v_in.status = 'completed' AND OLD.kind = 'erase' THEN
+    PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+    IF EXISTS (SELECT 1 FROM privacy.legal_holds h
+                WHERE h.tenant_id = OLD.tenant_id AND h.scope_type = 'person'
+                  AND h.scope_id = OLD.subject_person_id AND h.released_at IS NULL) THEN
+      RAISE EXCEPTION 'privacy.legal_hold_active: a legal hold stops this erasure'
+        USING ERRCODE = 'check_violation';
+    END IF;
     IF EXISTS (SELECT 1 FROM privacy.dsr_tasks t
                 WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.id
                   AND t.status = 'pending') THEN
@@ -747,20 +754,21 @@ BEGIN
     RAISE EXCEPTION 'privacy.task_change_invalid: a pending task of an approved erasure becomes done'
       USING ERRCODE = 'check_violation';
   END IF;
-  IF OLD.target = 'key_store' THEN
-    IF EXISTS (SELECT 1 FROM privacy.dsr_tasks t
-                WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.request_id
-                  AND t.target = 'core_identity' AND t.status = 'pending') THEN
-      RAISE EXCEPTION 'privacy.erasure_order: the identity record is erased before its key'
-        USING ERRCODE = 'check_violation';
-    END IF;
-    PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
-    IF EXISTS (SELECT 1 FROM privacy.legal_holds h
-                WHERE h.tenant_id = OLD.tenant_id AND h.scope_type = 'person'
-                  AND h.scope_id = v_subject AND h.released_at IS NULL) THEN
-      RAISE EXCEPTION 'privacy.legal_hold_active: a legal hold stops this erasure'
-        USING ERRCODE = 'check_violation';
-    END IF;
+  IF OLD.target = 'key_store'
+     AND EXISTS (SELECT 1 FROM privacy.dsr_tasks t
+                  WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.request_id
+                    AND t.target = 'core_identity' AND t.status = 'pending') THEN
+    RAISE EXCEPTION 'privacy.erasure_order: the identity record is erased before its key'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- No erasure step under a legal hold, manual ones included (security
+  -- review of PR #91), checked under the privacy holds lock (key 24).
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  IF EXISTS (SELECT 1 FROM privacy.legal_holds h
+              WHERE h.tenant_id = OLD.tenant_id AND h.scope_type = 'person'
+                AND h.scope_id = v_subject AND h.released_at IS NULL) THEN
+    RAISE EXCEPTION 'privacy.legal_hold_active: a legal hold stops this erasure'
+      USING ERRCODE = 'check_violation';
   END IF;
   NEW.completed_by := v_me;
   NEW.completed_at := pg_catalog.now();
@@ -1233,7 +1241,9 @@ ALTER TABLE privacy.idempotency_keys FORCE ROW LEVEL SECURITY;
 -- own rows by self policy (HQ is never in a subject's scope).
 CREATE POLICY t_select ON privacy.dsr_requests FOR SELECT TO app_api
   USING (tenant_id = ANY ((SELECT app.tenant_ids())::uuid[])
-         AND ((SELECT core.caller_holds_hq_privacy_permission('privacy.dsr.manage')) OR (SELECT core.caller_holds_hq_privacy_permission('core.data_export.approve'))));
+         AND ((SELECT core.caller_holds_hq_privacy_permission('privacy.dsr.manage'))
+              OR (kind = 'access'
+                  AND (SELECT core.caller_holds_hq_privacy_permission('core.data_export.approve')))));
 CREATE POLICY self_select ON privacy.dsr_requests FOR SELECT TO app_api
   USING (tenant_id = app.hq_tenant_id() AND subject_person_id = (SELECT app.person_id()));
 CREATE POLICY t_insert ON privacy.dsr_requests FOR INSERT TO app_api

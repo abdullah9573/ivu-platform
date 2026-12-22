@@ -4080,16 +4080,56 @@ BEGIN
   END IF;
   SELECT i.dek_id INTO v_dek FROM core.person_pii i WHERE i.person_id = p_person_id FOR UPDATE;
   IF v_status <> 'erased' THEN
+    -- A person who still holds a staff membership (active or suspended,
+    -- not ended) is offboarded first (owner decision 2026-12-23). Checked
+    -- only before the first erasure, so a resumed erasure always reaches
+    -- the key step; core.erased_membership_guard() refuses any membership
+    -- for an erased person, waiting on the person row lock held here.
+    IF EXISTS (SELECT 1 FROM core.memberships m
+                WHERE m.person_id = p_person_id AND m.status <> 'ended'
+                  AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now())) THEN
+      RAISE EXCEPTION 'core.person_has_memberships: offboard the person before erasure'
+        USING ERRCODE = 'check_violation';
+    END IF;
     UPDATE core.persons
        SET status = 'erased', erased_at = pg_catalog.now(), identity_hmac = NULL,
            identity_hmac_key_version = NULL, row_version = row_version + 1,
            updated_at = pg_catalog.now()
      WHERE id = p_person_id;
     UPDATE core.person_pii
-       SET email_hmac = NULL, phone_hmac = NULL, email_verified_at = NULL,
+       -- No personal value survives (push review of PR #91): the plaintext
+       -- nationality, the keyed hashes and the verified-email mark, and
+       -- the ciphertexts too, although the key destruction already makes
+       -- them unreadable.
+       SET given_name_enc = NULL, family_name_enc = NULL, preferred_name_enc = NULL,
+           date_of_birth_enc = NULL, email_enc = NULL, email_hmac = NULL,
+           email_verified_at = NULL, phone_enc = NULL, phone_hmac = NULL, address_enc = NULL,
+           emergency_contact_enc = NULL, nationality_code = NULL,
            row_version = row_version + 1,
            updated_at = pg_catalog.now()
      WHERE person_id = p_person_id;
+    -- Every account of the person closes and its sessions end at once
+    -- (security review of PR #91): status `closed` makes the sign-in guard
+    -- refuse it (core.find_account() reports the status; the guard admits
+    -- only `active`), and the token cut-off moves to now; the outbox events
+    -- end the identity-provider sessions. core.erased_account_guard() keeps
+    -- an erased person's account from ever becoming active again.
+    UPDATE core.accounts
+       SET status = 'closed',
+           tokens_revoked_before = GREATEST(COALESCE(tokens_revoked_before, pg_catalog.now()),
+                                            pg_catalog.now()),
+           row_version = row_version + 1, updated_at = pg_catalog.now()
+     WHERE person_id = p_person_id;
+    -- The email blind index on the person's accepted invitations is a
+    -- keyed hash the key destruction does not reach (D14; security review
+    -- of PR #91): replaced by random bytes (the column is NOT NULL), so it
+    -- can never be matched to an address again.
+    UPDATE core.invitations
+       SET email_hmac = pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.gen_random_uuid()::text
+                                                                || pg_catalog.clock_timestamp()::text,
+                                                                'UTF8')),
+           row_version = row_version + 1, updated_at = pg_catalog.now()
+     WHERE accepted_person_id = p_person_id AND status = 'accepted';
     PERFORM core.write_identity_audit(app.hq_tenant_id(), 'admin', 'core.person.erased',
                                       'privacy.dsr_request', p_request_id, p_person_id,
                                       'privacy_erasure');
@@ -4105,6 +4145,66 @@ ALTER FUNCTION core.erase_person_identity(p_person_id uuid, p_request_id uuid) O
 --
 
 COMMENT ON FUNCTION core.erase_person_identity(p_person_id uuid, p_request_id uuid) IS 'Erases a person''s identity record for an approved erasure request (status erased, keyed hashes cleared); returns the key id to destroy (task 46).';
+
+--
+-- Name: erased_account_guard(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.erased_account_guard() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NEW.status = 'active' AND EXISTS (
+       SELECT 1 FROM core.persons p WHERE p.id = NEW.person_id AND p.status = 'erased') THEN
+    RAISE EXCEPTION 'core.person_erased: an erased person has no active account'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.erased_account_guard() OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION erased_account_guard(); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.erased_account_guard() IS 'Refuses an active account for an erased person (task 46, security review of PR #91).';
+
+--
+-- Name: erased_membership_guard(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.erased_membership_guard() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_status text;
+BEGIN
+  IF NEW.status = 'ended' THEN
+    RETURN NEW;
+  END IF;
+  -- Lock the person row whatever its status, so a running erasure is waited
+  -- for and its committed status is read (a filter on the status would skip
+  -- the lock).
+  SELECT p.status INTO v_status FROM core.persons p WHERE p.id = NEW.person_id FOR SHARE;
+  IF v_status = 'erased' THEN
+    RAISE EXCEPTION 'core.person_erased: an erased person has no membership'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.erased_membership_guard() OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION erased_membership_guard(); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.erased_membership_guard() IS 'Refuses a membership for an erased person (task 46, security review of PR #91).';
 
 --
 -- Name: expire_privileged_removals(integer); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -12138,9 +12238,10 @@ BEGIN
       RAISE EXCEPTION 'privacy.export_not_available: no export of the caller to download'
         USING ERRCODE = 'no_data_found';
     END IF;
-    -- Counted under the privacy lock (advisory key 24), so parallel
-    -- requests cannot pass the daily limit together.
-    PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+    -- Counted under the export's own lock (advisory key 25, keyed class
+    -- 73868525), so parallel requests cannot pass the daily limit together
+    -- and never wait on the holds lock (security review of task 46).
+    PERFORM pg_catalog.pg_advisory_xact_lock(73868525, pg_catalog.hashtext(NEW.export_id::text));
     SELECT pg_catalog.count(*) INTO v_count FROM privacy.dsr_export_links l
      WHERE l.tenant_id = NEW.tenant_id AND l.export_id = NEW.export_id
        AND l.created_at > pg_catalog.clock_timestamp() - interval '1 day';
@@ -12274,14 +12375,11 @@ BEGIN
     NEW.verification_method := v_in.verification_method;
     NEW.handled_by := v_me;
   ELSIF OLD.status = 'in_progress' AND v_in.status = 'awaiting_approval' AND OLD.kind <> 'rectify' THEN
-    -- An erasure goes for approval only with its plan (review of task 46).
+    -- An erasure goes for approval only with its whole plan: one task for
+    -- every target (review of task 46).
     IF OLD.kind = 'erase' AND (
-         NOT EXISTS (SELECT 1 FROM privacy.dsr_tasks t
-                      WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.id
-                        AND t.target = 'core_identity')
-         OR NOT EXISTS (SELECT 1 FROM privacy.dsr_tasks t
-                         WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.id
-                           AND t.target = 'key_store')) THEN
+         SELECT pg_catalog.count(*) FROM privacy.dsr_tasks t
+          WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.id) <> 8 THEN
       RAISE EXCEPTION 'privacy.erasure_plan_missing: an erasure is approved only with its plan'
         USING ERRCODE = 'check_violation';
     END IF;
@@ -12328,6 +12426,13 @@ BEGIN
     NEW.approved_by := v_me;
     NEW.approved_at := pg_catalog.now();
   ELSIF OLD.status = 'approved' AND v_in.status = 'completed' AND OLD.kind = 'erase' THEN
+    PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+    IF EXISTS (SELECT 1 FROM privacy.legal_holds h
+                WHERE h.tenant_id = OLD.tenant_id AND h.scope_type = 'person'
+                  AND h.scope_id = OLD.subject_person_id AND h.released_at IS NULL) THEN
+      RAISE EXCEPTION 'privacy.legal_hold_active: a legal hold stops this erasure'
+        USING ERRCODE = 'check_violation';
+    END IF;
     IF EXISTS (SELECT 1 FROM privacy.dsr_tasks t
                 WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.id
                   AND t.status = 'pending') THEN
@@ -12432,20 +12537,21 @@ BEGIN
     RAISE EXCEPTION 'privacy.task_change_invalid: a pending task of an approved erasure becomes done'
       USING ERRCODE = 'check_violation';
   END IF;
-  IF OLD.target = 'key_store' THEN
-    IF EXISTS (SELECT 1 FROM privacy.dsr_tasks t
-                WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.request_id
-                  AND t.target = 'core_identity' AND t.status = 'pending') THEN
-      RAISE EXCEPTION 'privacy.erasure_order: the identity record is erased before its key'
-        USING ERRCODE = 'check_violation';
-    END IF;
-    PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
-    IF EXISTS (SELECT 1 FROM privacy.legal_holds h
-                WHERE h.tenant_id = OLD.tenant_id AND h.scope_type = 'person'
-                  AND h.scope_id = v_subject AND h.released_at IS NULL) THEN
-      RAISE EXCEPTION 'privacy.legal_hold_active: a legal hold stops this erasure'
-        USING ERRCODE = 'check_violation';
-    END IF;
+  IF OLD.target = 'key_store'
+     AND EXISTS (SELECT 1 FROM privacy.dsr_tasks t
+                  WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.request_id
+                    AND t.target = 'core_identity' AND t.status = 'pending') THEN
+    RAISE EXCEPTION 'privacy.erasure_order: the identity record is erased before its key'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- No erasure step under a legal hold, manual ones included (security
+  -- review of PR #91), checked under the privacy holds lock (key 24).
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  IF EXISTS (SELECT 1 FROM privacy.legal_holds h
+              WHERE h.tenant_id = OLD.tenant_id AND h.scope_type = 'person'
+                AND h.scope_id = v_subject AND h.released_at IS NULL) THEN
+    RAISE EXCEPTION 'privacy.legal_hold_active: a legal hold stops this erasure'
+      USING ERRCODE = 'check_violation';
   END IF;
   NEW.completed_by := v_me;
   NEW.completed_at := pg_catalog.now();
@@ -25640,6 +25746,18 @@ CREATE TRIGGER audit_tree_change AFTER INSERT ON core.tenant_parents FOR EACH RO
 CREATE TRIGGER check_file_change BEFORE INSERT OR UPDATE ON core.files FOR EACH ROW EXECUTE FUNCTION core.check_file_change();
 
 --
+-- Name: accounts erased_account_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER erased_account_guard BEFORE INSERT OR UPDATE ON core.accounts FOR EACH ROW EXECUTE FUNCTION core.erased_account_guard();
+
+--
+-- Name: memberships erased_membership_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER erased_membership_guard BEFORE INSERT OR UPDATE ON core.memberships FOR EACH ROW EXECUTE FUNCTION core.erased_membership_guard();
+
+--
 -- Name: files keep_tenant_key; Type: TRIGGER; Schema: core; Owner: app_migrator
 --
 
@@ -28674,6 +28792,18 @@ CREATE POLICY idempotency_keys_select_service ON core.idempotency_keys FOR SELEC
 ALTER TABLE core.invitations ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: invitations invitations_fn_identity_erase; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY invitations_fn_identity_erase ON core.invitations FOR UPDATE TO fn_core_identity USING ((status = 'accepted'::text)) WITH CHECK ((status = 'accepted'::text));
+
+--
+-- Name: invitations invitations_fn_identity_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY invitations_fn_identity_select ON core.invitations FOR SELECT TO fn_core_identity USING ((status = 'accepted'::text));
+
+--
 -- Name: memberships; Type: ROW SECURITY; Schema: core; Owner: app_migrator
 --
 
@@ -28791,7 +28921,7 @@ ALTER TABLE core.person_pii ENABLE ROW LEVEL SECURITY;
 -- Name: person_pii person_pii_fn_identity_erase; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
-CREATE POLICY person_pii_fn_identity_erase ON core.person_pii FOR UPDATE TO fn_core_identity USING (true) WITH CHECK (((email_hmac IS NULL) AND (phone_hmac IS NULL)));
+CREATE POLICY person_pii_fn_identity_erase ON core.person_pii FOR UPDATE TO fn_core_identity USING (true) WITH CHECK (((email_hmac IS NULL) AND (phone_hmac IS NULL) AND (nationality_code IS NULL) AND (given_name_enc IS NULL) AND (family_name_enc IS NULL) AND (preferred_name_enc IS NULL) AND (date_of_birth_enc IS NULL) AND (email_enc IS NULL) AND (phone_enc IS NULL) AND (address_enc IS NULL) AND (emergency_contact_enc IS NULL) AND (email_verified_at IS NULL)));
 
 --
 -- Name: person_pii person_pii_fn_identity_select; Type: POLICY; Schema: core; Owner: app_migrator
@@ -30376,7 +30506,7 @@ CREATE POLICY t_select ON privacy.dsr_exports FOR SELECT TO app_api USING (((ten
 -- Name: dsr_requests t_select; Type: POLICY; Schema: privacy; Owner: app_migrator
 --
 
-CREATE POLICY t_select ON privacy.dsr_requests FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (( SELECT core.caller_holds_hq_privacy_permission('privacy.dsr.manage'::text) AS caller_holds_hq_privacy_permission) OR ( SELECT core.caller_holds_hq_privacy_permission('core.data_export.approve'::text) AS caller_holds_hq_privacy_permission))));
+CREATE POLICY t_select ON privacy.dsr_requests FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (( SELECT core.caller_holds_hq_privacy_permission('privacy.dsr.manage'::text) AS caller_holds_hq_privacy_permission) OR ((kind = 'access'::text) AND ( SELECT core.caller_holds_hq_privacy_permission('core.data_export.approve'::text) AS caller_holds_hq_privacy_permission)))));
 
 --
 -- Name: dsr_tasks t_select; Type: POLICY; Schema: privacy; Owner: app_migrator
@@ -31524,6 +31654,18 @@ GRANT ALL ON FUNCTION core.end_membership(p_tenant_id uuid, p_membership_id uuid
 
 REVOKE ALL ON FUNCTION core.erase_person_identity(p_person_id uuid, p_request_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.erase_person_identity(p_person_id uuid, p_request_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION erased_account_guard(); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.erased_account_guard() FROM PUBLIC;
+
+--
+-- Name: FUNCTION erased_membership_guard(); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.erased_membership_guard() FROM PUBLIC;
 
 --
 -- Name: FUNCTION expire_privileged_removals(p_limit integer); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -34429,10 +34571,17 @@ GRANT SELECT(tenant_id) ON TABLE core.invitations TO fn_core_person_links;
 GRANT SELECT(id) ON TABLE core.invitations TO fn_core_person_links;
 
 --
+-- Name: COLUMN invitations.email_hmac; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(email_hmac) ON TABLE core.invitations TO fn_core_identity;
+
+--
 -- Name: COLUMN invitations.status; Type: ACL; Schema: core; Owner: app_migrator
 --
 
 GRANT UPDATE(status) ON TABLE core.invitations TO fn_core_memberships;
+GRANT SELECT(status) ON TABLE core.invitations TO fn_core_identity;
 
 --
 -- Name: COLUMN invitations.accepted_at; Type: ACL; Schema: core; Owner: app_migrator
@@ -34446,18 +34595,21 @@ GRANT UPDATE(accepted_at) ON TABLE core.invitations TO fn_core_memberships;
 
 GRANT UPDATE(accepted_person_id) ON TABLE core.invitations TO fn_core_memberships;
 GRANT SELECT(accepted_person_id) ON TABLE core.invitations TO fn_core_person_links;
+GRANT SELECT(accepted_person_id) ON TABLE core.invitations TO fn_core_identity;
 
 --
 -- Name: COLUMN invitations.row_version; Type: ACL; Schema: core; Owner: app_migrator
 --
 
 GRANT UPDATE(row_version) ON TABLE core.invitations TO fn_core_memberships;
+GRANT SELECT(row_version),UPDATE(row_version) ON TABLE core.invitations TO fn_core_identity;
 
 --
 -- Name: COLUMN invitations.updated_at; Type: ACL; Schema: core; Owner: app_migrator
 --
 
 GRANT UPDATE(updated_at) ON TABLE core.invitations TO fn_core_memberships;
+GRANT UPDATE(updated_at) ON TABLE core.invitations TO fn_core_identity;
 
 --
 -- Name: TABLE offboarding_requests; Type: ACL; Schema: core; Owner: app_migrator
@@ -34645,31 +34797,31 @@ GRANT SELECT(dek_id) ON TABLE core.person_pii TO app_worker;
 -- Name: COLUMN person_pii.given_name_enc; Type: ACL; Schema: core; Owner: app_migrator
 --
 
-GRANT SELECT(given_name_enc) ON TABLE core.person_pii TO fn_core_identity;
+GRANT SELECT(given_name_enc),UPDATE(given_name_enc) ON TABLE core.person_pii TO fn_core_identity;
 
 --
 -- Name: COLUMN person_pii.family_name_enc; Type: ACL; Schema: core; Owner: app_migrator
 --
 
-GRANT SELECT(family_name_enc) ON TABLE core.person_pii TO fn_core_identity;
+GRANT SELECT(family_name_enc),UPDATE(family_name_enc) ON TABLE core.person_pii TO fn_core_identity;
 
 --
 -- Name: COLUMN person_pii.preferred_name_enc; Type: ACL; Schema: core; Owner: app_migrator
 --
 
-GRANT SELECT(preferred_name_enc) ON TABLE core.person_pii TO fn_core_identity;
+GRANT SELECT(preferred_name_enc),UPDATE(preferred_name_enc) ON TABLE core.person_pii TO fn_core_identity;
 
 --
 -- Name: COLUMN person_pii.date_of_birth_enc; Type: ACL; Schema: core; Owner: app_migrator
 --
 
-GRANT SELECT(date_of_birth_enc) ON TABLE core.person_pii TO fn_core_identity;
+GRANT SELECT(date_of_birth_enc),UPDATE(date_of_birth_enc) ON TABLE core.person_pii TO fn_core_identity;
 
 --
 -- Name: COLUMN person_pii.email_enc; Type: ACL; Schema: core; Owner: app_migrator
 --
 
-GRANT SELECT(email_enc) ON TABLE core.person_pii TO fn_core_identity;
+GRANT SELECT(email_enc),UPDATE(email_enc) ON TABLE core.person_pii TO fn_core_identity;
 GRANT SELECT(email_enc) ON TABLE core.person_pii TO app_worker;
 
 --
@@ -34690,7 +34842,7 @@ GRANT UPDATE(email_verified_at) ON TABLE core.person_pii TO fn_core_identity;
 -- Name: COLUMN person_pii.phone_enc; Type: ACL; Schema: core; Owner: app_migrator
 --
 
-GRANT SELECT(phone_enc) ON TABLE core.person_pii TO fn_core_identity;
+GRANT SELECT(phone_enc),UPDATE(phone_enc) ON TABLE core.person_pii TO fn_core_identity;
 
 --
 -- Name: COLUMN person_pii.phone_hmac; Type: ACL; Schema: core; Owner: app_migrator
@@ -34702,19 +34854,19 @@ GRANT UPDATE(phone_hmac) ON TABLE core.person_pii TO fn_core_identity;
 -- Name: COLUMN person_pii.address_enc; Type: ACL; Schema: core; Owner: app_migrator
 --
 
-GRANT SELECT(address_enc) ON TABLE core.person_pii TO fn_core_identity;
+GRANT SELECT(address_enc),UPDATE(address_enc) ON TABLE core.person_pii TO fn_core_identity;
 
 --
 -- Name: COLUMN person_pii.emergency_contact_enc; Type: ACL; Schema: core; Owner: app_migrator
 --
 
-GRANT SELECT(emergency_contact_enc) ON TABLE core.person_pii TO fn_core_identity;
+GRANT SELECT(emergency_contact_enc),UPDATE(emergency_contact_enc) ON TABLE core.person_pii TO fn_core_identity;
 
 --
 -- Name: COLUMN person_pii.nationality_code; Type: ACL; Schema: core; Owner: app_migrator
 --
 
-GRANT SELECT(nationality_code) ON TABLE core.person_pii TO fn_core_identity;
+GRANT SELECT(nationality_code),UPDATE(nationality_code) ON TABLE core.person_pii TO fn_core_identity;
 
 --
 -- Name: COLUMN person_pii.hmac_key_version; Type: ACL; Schema: core; Owner: app_migrator

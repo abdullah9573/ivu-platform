@@ -40,7 +40,12 @@ import {
   planRequestErasure,
   resumeErasure,
 } from '../application/erasure.js';
-import { approveExport, prepareExport, reopenExport } from '../application/exports.js';
+import {
+  approveExport,
+  prepareExport,
+  readExportReview,
+  reopenExport,
+} from '../application/exports.js';
 import {
   acceptIntake,
   completeRectification,
@@ -160,7 +165,8 @@ export class PrivacyRequestsController {
   @RequirePermission('core.data_export.approve', HQ_TENANT_OBJECT)
   @Header('Cache-Control', 'no-store')
   @ApiRoute({
-    summary: 'The request and export summary (counts and redactions, no data) for its approver',
+    summary:
+      'An access request whose export waits for approval, with its summary (counts and redactions, no data); anything else answers 404',
     status: 200,
     response: PrivacyRequestSchema,
     errors: [403, 404, 503],
@@ -170,7 +176,7 @@ export class PrivacyRequestsController {
     @CurrentPrincipal() principal: Principal | undefined,
     @CurrentAuthorization() authorization: RequestAuthorization | undefined,
   ): Promise<PrivacyRequest> {
-    return readPrivacyRequest(
+    return readExportReview(
       this.api.reader,
       privacyCaller(principal, authorization),
       params.requestId,
