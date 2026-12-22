@@ -107,7 +107,8 @@ export interface Portal {
   /**
    * Deny by default: a path that matches no menu item and no page rule opens only when it is one
    * of these, the portal's own search, help and notifications (ASVS V4.1.3). Portals without the
-   * list keep the earlier rule (portal access is enough). TODO(M1-37): deny by default everywhere.
+   * list keep the earlier rule (portal access is enough): only the student portal now, whose pages
+   * all need the same code. TODO(M1-37): deny by default in the student portal too.
    */
   openPaths?: string[];
 }
@@ -327,6 +328,9 @@ export const PORTALS: Record<PortalId, Portal> = {
         groups: ['teacher', 'registry', 'office'],
       },
     ],
+    // Deny by default (ASVS V4.1.3; security review of the shell design pass): a staff page with no
+    // menu item or page rule stays closed, except the portal's own search, help and notifications.
+    openPaths: ['/staff/search', '/staff/help', '/staff/notifications'],
   },
   franchise: {
     id: 'franchise',
@@ -532,6 +536,8 @@ export const PORTALS: Record<PortalId, Portal> = {
       },
       { href: '/hq/finance/reconciliation', needs: 'finance.reconciliation.manage' },
     ],
+    // Deny by default, as in the staff and centre portals.
+    openPaths: ['/hq/search', '/hq/help', '/hq/notifications'],
   },
 };
 
