@@ -56,20 +56,32 @@ describe('approval (milestone Q-19: two HQ approvals)', () => {
     expect(REQUIRED_APPROVALS).toBe(2);
   });
 
+  const C = '019b2a01-0000-7000-8000-00000000000c';
+  const D = '019b2a01-0000-7000-8000-00000000000d';
+  const STEPS = { preparedBy: C, evidenceRecordedBy: D } as const;
+
   it('refuses an approval without signed evidence', () => {
-    expect(approvalBlocker({ hasEvidence: false, approvers: [], caller: A })).toBe(
+    expect(approvalBlocker({ ...STEPS, hasEvidence: false, approvers: [], caller: A })).toBe(
       'franchise.agreement_evidence_missing',
     );
   });
 
   it('refuses a second approval by the same person', () => {
-    expect(approvalBlocker({ hasEvidence: true, approvers: [A], caller: A })).toBe(
+    expect(approvalBlocker({ ...STEPS, hasEvidence: true, approvers: [A], caller: A })).toBe(
       'franchise.agreement_already_approved',
     );
   });
 
   it('lets a second, different person approve', () => {
-    expect(approvalBlocker({ hasEvidence: true, approvers: [A], caller: B })).toBeNull();
+    expect(approvalBlocker({ ...STEPS, hasEvidence: true, approvers: [A], caller: B })).toBeNull();
+  });
+
+  it('never lets the preparer or the evidence recorder approve (four eyes)', () => {
+    for (const caller of [C, D]) {
+      expect(approvalBlocker({ ...STEPS, hasEvidence: true, approvers: [], caller })).toBe(
+        'franchise.approver_is_preparer',
+      );
+    }
   });
 });
 

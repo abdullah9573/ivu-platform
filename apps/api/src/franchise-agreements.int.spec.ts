@@ -71,6 +71,7 @@ describe('franchise agreements and territory rights (M1-20)', () => {
   let privacyOfficer: FakePerson;
   let directorA: FakePerson;
   let directorB: FakePerson;
+  let directorC: FakePerson;
   let tenantCounter = 0;
 
   async function hqHolder(roleCode: string): Promise<FakePerson> {
@@ -347,8 +348,8 @@ describe('franchise agreements and territory rights (M1-20)', () => {
     const version = await draft(tenantId, terms);
     await grant(tenantId, version.id, territoryId, 'non_exclusive');
     await evidence(tenantId, version.id);
-    await approve(tenantId, version.id, directorA);
-    return (await approve(tenantId, version.id, directorB)).version;
+    await approve(tenantId, version.id, directorB);
+    return (await approve(tenantId, version.id, directorC)).version;
   }
 
   beforeAll(async () => {
@@ -358,6 +359,7 @@ describe('franchise agreements and territory rights (M1-20)', () => {
     privacyOfficer = await hqHolder('privacy_officer');
     directorA = await hqHolder('franchise_director');
     directorB = await hqHolder('franchise_director');
+    directorC = await hqHolder('franchise_director');
   });
 
   afterAll(async () => {
@@ -379,7 +381,7 @@ describe('franchise agreements and territory rights (M1-20)', () => {
       await grant(tenantId, version.id, region, 'exclusive');
 
       // No approval before the signed document is recorded.
-      await expect(approve(tenantId, version.id, directorA)).rejects.toMatchObject({
+      await expect(approve(tenantId, version.id, directorB)).rejects.toMatchObject({
         response: { code: 'franchise.agreement_evidence_missing' },
       });
       const withEvidence = await evidence(tenantId, version.id);
@@ -388,16 +390,16 @@ describe('franchise agreements and territory rights (M1-20)', () => {
         recordedBy: directorA.personId,
       });
 
-      const first = await approve(tenantId, version.id, directorA);
+      const first = await approve(tenantId, version.id, directorB);
       expect(first.version.status).toBe('draft');
       // The same person never counts twice.
-      await expect(approve(tenantId, version.id, directorA)).rejects.toMatchObject({
+      await expect(approve(tenantId, version.id, directorB)).rejects.toMatchObject({
         response: { code: 'franchise.agreement_already_approved' },
       });
-      const second = await approve(tenantId, version.id, directorB);
+      const second = await approve(tenantId, version.id, directorC);
       expect(second.version.status).toBe('signed');
       expect(second.version.approvals.map((a) => a.approverPersonId).sort()).toEqual(
-        [directorA.personId, directorB.personId].sort(),
+        [directorB.personId, directorC.personId].sort(),
       );
       const agreement = await readFranchiseAgreement(
         api.writer,
@@ -408,13 +410,99 @@ describe('franchise agreements and territory rights (M1-20)', () => {
       expect(agreement.versions.map((v) => v.status)).toEqual(['signed']);
     });
 
+    it('never lets the preparer or the evidence recorder approve; two other HQ people sign (four eyes)', async () => {
+      const tenantId = await approvedFranchise();
+      const { region } = await areas();
+      // Director A prepares the draft; director B records the signed document.
+      const version = await draft(tenantId);
+      await grant(tenantId, version.id, region, 'non_exclusive');
+      await evidence(tenantId, version.id, directorB);
+      for (const person of [directorA, directorB]) {
+        await expect(approve(tenantId, version.id, person)).rejects.toMatchObject({
+          status: 403,
+          response: { code: 'franchise.approver_is_preparer' },
+        });
+      }
+      // The database refuses it for any writer past the API.
+      const current = await readAgreementVersion(
+        api.writer,
+        await callerOf(directorA),
+        tenantId,
+        version.id,
+      );
+      for (const person of [directorA, directorB]) {
+        const failure = await failureOf(
+          withTransactionContext(
+            api.writer,
+            staffContext(person.personId, (await callerOf(person)).tenantIds),
+            (tx) =>
+              tx.execute(
+                sql`INSERT INTO franchise.agreement_approvals (tenant_id, agreement_version_id,
+                      approver_person_id, signed_file_id, reason_code)
+                    VALUES (${tenantId}::uuid, ${version.id}::uuid, ${person.personId}::uuid,
+                            ${current.signedEvidence!.fileId}::uuid, 'terms_checked')`,
+              ),
+          ),
+        );
+        expect(failure.message).toContain('franchise.approver_is_preparer');
+      }
+      // Two other HQ people approve, and the version is signed.
+      const directorD = await hqHolder('franchise_director');
+      await approve(tenantId, version.id, directorC);
+      const signed = await approve(tenantId, version.id, directorD);
+      expect(signed.version.status).toBe('signed');
+    });
+
+    it('never signs a version that its preparer approved, whatever path wrote the approval', async () => {
+      const tenantId = await approvedFranchise();
+      const version = await draft(tenantId);
+      await grant(tenantId, version.id, (await areas()).region, 'non_exclusive');
+      const recorded = await evidence(tenantId, version.id);
+      await approve(tenantId, version.id, directorB);
+      // The preparer's approval, written as the table owner past the
+      // approval trigger (a repair gone wrong).
+      const client = await connect(MIGRATOR_ROLE, DB);
+      try {
+        await client.query('BEGIN');
+        await client.query('ALTER TABLE franchise.agreement_approvals NO FORCE ROW LEVEL SECURITY');
+        await client.query(
+          'ALTER TABLE franchise.agreement_approvals DISABLE TRIGGER check_agreement_approval',
+        );
+        await client.query(
+          `INSERT INTO franchise.agreement_approvals (tenant_id, agreement_version_id,
+             approver_person_id, signed_file_id, reason_code)
+           VALUES ($1, $2, $3, $4, 'terms_checked')`,
+          [tenantId, version.id, directorA.personId, recorded.version.signedEvidence!.fileId],
+        );
+        await client.query(
+          'ALTER TABLE franchise.agreement_approvals ENABLE TRIGGER check_agreement_approval',
+        );
+        await client.query('ALTER TABLE franchise.agreement_approvals FORCE ROW LEVEL SECURITY');
+        await client.query('COMMIT');
+      } finally {
+        await client.end();
+      }
+      const failure = await failureOf(
+        withTransactionContext(
+          api.writer,
+          staffContext(directorC.personId, (await callerOf(directorC)).tenantIds),
+          (tx) =>
+            tx.execute(
+              sql`UPDATE franchise.agreement_versions SET status = 'signed', signed_at = now()
+                   WHERE tenant_id = ${tenantId}::uuid AND id = ${version.id}::uuid`,
+            ),
+        ),
+      );
+      expect(failure.message).toContain('franchise.approver_is_preparer');
+    });
+
     it('refuses to sign with one approval even for a writer past the API', async () => {
       const tenantId = await approvedFranchise();
       const { region } = await areas();
       const version = await draft(tenantId);
       await grant(tenantId, version.id, region, 'non_exclusive');
       await evidence(tenantId, version.id);
-      await approve(tenantId, version.id, directorA);
+      await approve(tenantId, version.id, directorB);
       const failure = await failureOf(
         withTransactionContext(
           api.writer,
@@ -436,25 +524,25 @@ describe('franchise agreements and territory rights (M1-20)', () => {
       await grant(tenantId, version.id, region, 'non_exclusive');
       const recorded = await evidence(tenantId, version.id);
       await expect(
-        approve(tenantId, version.id, directorA, { rowVersion: recorded.version.rowVersion - 1 }),
+        approve(tenantId, version.id, directorB, { rowVersion: recorded.version.rowVersion - 1 }),
       ).rejects.toMatchObject({ response: { code: 'franchise.version_conflict' } });
       await expect(
-        approve(tenantId, version.id, directorA, { signedFileId: randomUUID() }),
+        approve(tenantId, version.id, directorB, { signedFileId: randomUUID() }),
       ).rejects.toMatchObject({ response: { code: 'franchise.version_conflict' } });
-      const approved = await approve(tenantId, version.id, directorA);
+      const approved = await approve(tenantId, version.id, directorB);
       expect(approved.version.approvals[0]!.signedFileId).toBe(
         recorded.version.signedEvidence!.fileId,
       );
 
       // The database refuses an approval naming another document, and signing
       // when an approval names another document than the version's.
-      const context = staffContext(directorB.personId, (await callerOf(directorB)).tenantIds);
+      const context = staffContext(directorC.personId, (await callerOf(directorC)).tenantIds);
       const wrongFile = await failureOf(
         withTransactionContext(api.writer, context, (tx) =>
           tx.execute(
             sql`INSERT INTO franchise.agreement_approvals (tenant_id, agreement_version_id,
                   approver_person_id, signed_file_id, reason_code)
-                VALUES (${tenantId}::uuid, ${version.id}::uuid, ${directorB.personId}::uuid,
+                VALUES (${tenantId}::uuid, ${version.id}::uuid, ${directorC.personId}::uuid,
                         ${randomUUID()}::uuid, 'terms_checked')`,
           ),
         ),
@@ -469,7 +557,7 @@ describe('franchise agreements and territory rights (M1-20)', () => {
       const swapped = await draft(other);
       await grant(other, swapped.id, (await areas()).region, 'non_exclusive');
       await evidence(other, swapped.id);
-      await approve(other, swapped.id, directorA);
+      await approve(other, swapped.id, directorB);
       const client = await connect(MIGRATOR_ROLE, DB);
       try {
         await client.query('BEGIN');
@@ -481,7 +569,7 @@ describe('franchise agreements and territory rights (M1-20)', () => {
           `INSERT INTO franchise.agreement_approvals (tenant_id, agreement_version_id,
              approver_person_id, signed_file_id, reason_code)
            VALUES ($1, $2, $3, $4, 'terms_checked')`,
-          [other, swapped.id, directorB.personId, randomUUID()],
+          [other, swapped.id, directorC.personId, randomUUID()],
         );
         await client.query(
           'ALTER TABLE franchise.agreement_approvals ENABLE TRIGGER check_agreement_approval',
@@ -509,7 +597,7 @@ describe('franchise agreements and territory rights (M1-20)', () => {
       const tenantId = await approvedFranchise();
       const version = await draft(tenantId);
       await evidence(tenantId, version.id);
-      await expect(approve(tenantId, version.id, directorA)).rejects.toMatchObject({
+      await expect(approve(tenantId, version.id, directorB)).rejects.toMatchObject({
         response: { code: 'franchise.agreement_incomplete' },
       });
     });
@@ -584,7 +672,7 @@ describe('franchise agreements and territory rights (M1-20)', () => {
       });
       await grant(tenantId, version.id, region, 'non_exclusive');
       await evidence(tenantId, version.id);
-      const approved = await approve(tenantId, version.id, directorA);
+      const approved = await approve(tenantId, version.id, directorB);
       const body = { rowVersion: approved.version.rowVersion, renewalNoticeDays: 90 };
       await expect(
         updateAgreementVersion(
@@ -614,7 +702,7 @@ describe('franchise agreements and territory rights (M1-20)', () => {
         body,
       );
       const first = await recordSignedEvidence(api.writer, signatures, retried, version.id, body);
-      await approve(tenantId, version.id, directorB);
+      await approve(tenantId, version.id, directorC);
       const again = await recordSignedEvidence(api.writer, signatures, retried, version.id, body);
       expect(again.outcome.replayed).toBe(true);
       expect(again.version.signedEvidence).toEqual(first.version.signedEvidence);
@@ -815,7 +903,7 @@ describe('franchise agreements and territory rights (M1-20)', () => {
       const firstDraft = await draft(first);
       await grant(first, firstDraft.id, region, 'exclusive');
       await evidence(first, firstDraft.id);
-      await approve(first, firstDraft.id, directorA);
+      await approve(first, firstDraft.id, directorB);
       const secondDraft = await draft(second);
       await expect(grant(second, secondDraft.id, region, 'exclusive')).rejects.toMatchObject({
         response: { code: 'franchise.territory_conflict' },
@@ -837,7 +925,7 @@ describe('franchise agreements and territory rights (M1-20)', () => {
       await expect(grant(second, secondDraft.id, region, 'exclusive')).resolves.toBeDefined();
       // The agreement takes a new draft; the withdrawn one never changes.
       await expect(draft(first)).resolves.toMatchObject({ versionNo: 2, status: 'draft' });
-      await expect(approve(first, firstDraft.id, directorB)).rejects.toMatchObject({
+      await expect(approve(first, firstDraft.id, directorC)).rejects.toMatchObject({
         response: { code: 'franchise.agreement_version_signed' },
       });
     });
@@ -850,14 +938,14 @@ describe('franchise agreements and territory rights (M1-20)', () => {
       const v1 = await draft(first, term);
       await grant(first, v1.id, region, 'exclusive');
       await evidence(first, v1.id);
-      await approve(first, v1.id, directorA);
       await approve(first, v1.id, directorB);
+      await approve(first, v1.id, directorC);
       // Version 2 starts in 2030 without the region.
       const v2 = await draft(first, { effectiveFrom: '2030-01-01', expiresOn: '2035-12-31' });
       await grant(first, v2.id, otherRegion, 'non_exclusive');
       await evidence(first, v2.id);
-      await approve(first, v2.id, directorA);
       await approve(first, v2.id, directorB);
+      await approve(first, v2.id, directorC);
 
       const later = await draft(second, { effectiveFrom: '2029-01-01', expiresOn: '2035-12-31' });
       await expect(
@@ -1012,8 +1100,8 @@ describe('franchise agreements and territory rights (M1-20)', () => {
       const v1 = await draft(tenantId, { effectiveFrom: '2020-01-01', expiresOn: '2099-12-31' });
       await grant(tenantId, v1.id, root, 'non_exclusive');
       await evidence(tenantId, v1.id);
-      await approve(tenantId, v1.id, directorA);
       await approve(tenantId, v1.id, directorB);
+      await approve(tenantId, v1.id, directorC);
       expect(await gate(tenantId, { deliveryCountryCode: countryCode })).not.toMatchObject({
         reasonCode: expect.stringMatching(/^franchise\./),
       });
@@ -1022,8 +1110,8 @@ describe('franchise agreements and territory rights (M1-20)', () => {
       const v2 = await draft(tenantId, { effectiveFrom: '2021-01-01', expiresOn: '2022-12-31' });
       await grant(tenantId, v2.id, root, 'non_exclusive');
       await evidence(tenantId, v2.id);
-      await approve(tenantId, v2.id, directorA);
       await approve(tenantId, v2.id, directorB);
+      await approve(tenantId, v2.id, directorC);
       expect(await gate(tenantId, { deliveryCountryCode: countryCode })).toEqual({
         allowed: false,
         reasonCode: 'franchise.agreement_expired',

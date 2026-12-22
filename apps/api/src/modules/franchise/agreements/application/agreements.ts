@@ -98,6 +98,7 @@ export interface VersionOutcome {
 /** Database refusals with their HTTP status; the code is the message's own `franchise.<code>`. */
 const REFUSALS: Readonly<Record<string, 403 | 409 | 422>> = {
   'franchise.permission_denied': 403,
+  'franchise.approver_is_preparer': 403,
   'franchise.agreement_version_signed': 409,
   'franchise.agreement_version_locked': 409,
   'franchise.agreement_version_withdrawn': 409,
@@ -724,9 +725,14 @@ export async function approveAgreementVersion(
           );
           const blocker = approvalBlocker({
             hasEvidence: version.signedFileId !== null,
+            preparedBy: version.preparedBy,
+            evidenceRecordedBy: version.evidenceRecordedBy,
             approvers,
             caller: caller.personId,
           });
+          if (blocker === 'franchise.approver_is_preparer') {
+            throw new ForbiddenException({ code: blocker });
+          }
           if (blocker !== null) throw new ConflictException({ code: blocker });
           // The approval binds the content the approver reviewed: the row
           // version and the signed document (commit security review).

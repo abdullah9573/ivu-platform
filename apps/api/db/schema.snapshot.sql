@@ -10508,11 +10508,15 @@ CREATE FUNCTION franchise.check_agreement_approval() RETURNS trigger
 DECLARE
   v_status text;
   v_file uuid;
+  v_preparer uuid;
+  v_recorder uuid;
 BEGIN
   IF NOT franchise.agreement_writer(TG_RELID, NEW.tenant_id) THEN
     RETURN NEW;
   END IF;
-  SELECT v.status, v.signed_file_id INTO v_status, v_file FROM franchise.agreement_versions v
+  SELECT v.status, v.signed_file_id, v.prepared_by, v.evidence_recorded_by
+    INTO v_status, v_file, v_preparer, v_recorder
+    FROM franchise.agreement_versions v
    WHERE v.tenant_id = NEW.tenant_id AND v.id = NEW.agreement_version_id
      FOR UPDATE;
   IF NOT FOUND THEN
@@ -10525,6 +10529,13 @@ BEGIN
   END IF;
   IF NEW.approver_person_id IS DISTINCT FROM app.person_id() THEN
     RAISE EXCEPTION 'franchise.permission_denied: the caller approves'
+      USING ERRCODE = '42501';
+  END IF;
+  -- Four eyes (owner rule "follow industry standards and the SRS", as for
+  -- catalog publication): whoever prepared the draft or recorded its signed
+  -- document never approves it, so two other people always approve.
+  IF NEW.approver_person_id = v_preparer OR NEW.approver_person_id = v_recorder THEN
+    RAISE EXCEPTION 'franchise.approver_is_preparer: the preparer or evidence recorder does not approve'
       USING ERRCODE = '42501';
   END IF;
   IF v_file IS NULL THEN
@@ -10817,6 +10828,14 @@ BEGIN
                   AND a.signed_file_id IS DISTINCT FROM NEW.signed_file_id) THEN
       RAISE EXCEPTION 'franchise.version_conflict: an approval names another signed document'
         USING ERRCODE = '23514';
+    END IF;
+    -- Four eyes at signing too, whatever path wrote the approvals (security
+    -- review): neither the preparer nor the evidence recorder approved.
+    IF EXISTS (SELECT 1 FROM franchise.agreement_approvals a
+                WHERE a.tenant_id = NEW.tenant_id AND a.agreement_version_id = NEW.id
+                  AND a.approver_person_id IN (NEW.prepared_by, NEW.evidence_recorded_by)) THEN
+      RAISE EXCEPTION 'franchise.approver_is_preparer: the preparer or evidence recorder approved'
+        USING ERRCODE = '42501';
     END IF;
     -- Two HQ approvals by two different people (milestone Q-19, FMS-06).
     IF (SELECT pg_catalog.count(DISTINCT a.approver_person_id) FROM franchise.agreement_approvals a
