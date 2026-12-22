@@ -26,6 +26,7 @@ import {
   type FakePerson,
   type SeededOperator,
 } from '../../../platform/db/testing/identity-fixtures.js';
+import { publishedCatalogEntry } from '../../../platform/db/testing/catalog-fixtures.js';
 import { connect, createTestClients } from '../../../platform/db/testing/test-database.js';
 import { forgetCheckAlerts } from './application/check-alerts.js';
 import { LocalKeyStore } from '../../../platform/key-store/testing/local-key-store.js';
@@ -172,12 +173,27 @@ describe('franchise leads (task 23, OPS-02)', () => {
     };
   }
 
-  function leadBody(email: string, change: Partial<CreateLeadRequest> = {}): CreateLeadRequest {
+  /** One published catalog entry per franchise, which its leads name (task 22). */
+  const entries = new Map<string, Promise<string>>();
+  function entryOf(tenantId: string): Promise<string> {
+    let entry = entries.get(tenantId);
+    if (entry === undefined) {
+      entry = publishedCatalogEntry(DB, tenantId);
+      entries.set(tenantId, entry);
+    }
+    return entry;
+  }
+
+  function leadBody(
+    email: string,
+    catalogEntryId: string,
+    change: Partial<CreateLeadRequest> = {},
+  ): CreateLeadRequest {
     return {
       givenName: 'Example',
       familyName: 'Lead',
       email,
-      catalogEntryId: randomUUID(),
+      catalogEntryId,
       campaignSource: 'spring_fair_2027',
       consent: { noticeVersionId: LEAD_NOTICE, method: 'paper' },
       ...change,
@@ -185,7 +201,7 @@ describe('franchise leads (task 23, OPS-02)', () => {
   }
 
   async function addLead(person: FakePerson, tenantId: string, email: string, change = {}) {
-    const body = leadBody(email, change);
+    const body = leadBody(email, await entryOf(tenantId), change);
     return createLead(api.writer, keyStore, {
       caller: await callerOf(person),
       tenantId,
@@ -348,7 +364,7 @@ describe('franchise leads (task 23, OPS-02)', () => {
     });
 
     it('answers a retry with the same key from the stored lead, without a second lead (SRS §19)', async () => {
-      const body = leadBody(fakeEmail('lead-retry'));
+      const body = leadBody(fakeEmail('lead-retry'), await entryOf(franchiseA));
       const request = {
         caller: await callerOf(counsellorA),
         tenantId: franchiseA,
@@ -450,8 +466,24 @@ describe('franchise leads (task 23, OPS-02)', () => {
       expect(rest.nextCursor).toBeNull();
     });
 
-    it('offers the published lead notice on the form', async () => {
+    it('refuses a lead that names no published entry of the franchise (task 22, D9)', async () => {
+      const otherFranchise = await entryOf(franchiseB);
+      for (const catalogEntryId of [randomUUID(), otherFranchise]) {
+        expect(
+          await httpStatusOf(
+            addLead(counsellorA, franchiseA, fakeEmail('lead-entry'), { catalogEntryId }),
+          ),
+        ).toEqual({ status: 422, code: 'admissions.catalog_entry_unknown' });
+      }
+    });
+
+    it('offers the published lead notice and the published catalog entries on the form', async () => {
+      const entry = await entryOf(franchiseA);
       const form = await leadForm(api.reader, await callerOf(counsellorA), franchiseA);
+      expect(form.catalogEntries).toContainEqual({
+        id: entry,
+        title: 'Example Certificate in Digital Skills (pilot placeholder)',
+      });
       expect(form.notice).toMatchObject({
         noticeVersionId: LEAD_NOTICE,
         purposeCode: 'recruitment_contact',

@@ -70,11 +70,17 @@ export const ADVISORY_LOCK_KEYS = {
    */
   privilegedRemoval: 12,
   /**
+   * setSessionDate() (modules/sis, Milestone 1 task 22): a keyed lock
+   * class. The key dates of one session change one at a time, so two
+   * parallel changes cannot each pass the order check against the other's
+   * old value (CMS-SIS-03). Transaction-level.
+   */
+  sessionDates: 14,
+  /**
    * finance.lock_book_periods(): a keyed lock class, not a single lock. The
    * period opens and status changes of one book run one at a time, so an
    * open never slips a period in front of a concurrent close (Milestone 1
-   * task 17 review B1). Keys 14 and 15 are left for other Milestone 1
-   * tasks.
+   * task 17 review B1). Key 15 is left for other Milestone 1 tasks.
    */
   ledgerBookPeriods: 16,
   /**
@@ -142,3 +148,10 @@ export const DUPLICATE_LEAD_CHECK_LOCK_CLASS = 73_868_511;
  * digits followed by 13. The second key is hashtext(lead id).
  */
 export const LEAD_DISPUTE_LOCK_CLASS = 73_868_513;
+
+/**
+ * First key of the session-date lock class (key 14): the IVU namespace
+ * digits followed by 14. The second key is hashtext(session id); two
+ * sessions sharing a hash only wait for each other, which is harmless.
+ */
+export const SESSION_DATES_LOCK_CLASS = 73_868_514;

@@ -41,7 +41,15 @@ describe('OpenAPI document (task 14)', () => {
     );
     expect(Object.keys(document.paths as object)).toEqual([
       '/health',
+      // Academic structure (Milestone 1 task 22).
+      '/v1/academic-calendars',
+      '/v1/academic-calendars/{calendarId}/sessions',
+      '/v1/academic-sessions/{sessionId}',
+      '/v1/academic-sessions/{sessionId}/course-offerings',
+      '/v1/academic-sessions/{sessionId}/dates/{kind}',
       '/v1/auth/backchannel-logout',
+      '/v1/course-offerings/{offeringId}',
+      '/v1/course-offerings/{offeringId}/sections',
       // Self-service identity routes (Milestone 1 task 2).
       '/v1/franchise-applications',
       '/v1/franchise-applications/{applicationId}',
@@ -49,6 +57,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/franchise-applications/{applicationId}/checks/{checkType}',
       '/v1/franchise-applications/{applicationId}/due-diligence',
       '/v1/franchise-applications/{applicationId}/reject',
+      '/v1/intakes',
+      '/v1/intakes/{intakeId}',
       '/v1/invitations/accept',
       // The HQ queue of lead disputes (Milestone 1 task 23).
       '/v1/lead-disputes',
@@ -75,10 +85,21 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/privileged-removals/{requestId}/approve',
       '/v1/privileged-removals/{requestId}/confirm-suspension',
       '/v1/privileged-removals/{requestId}/reject',
+      // The public program catalog (Milestone 1 task 22).
+      '/v1/public/catalog',
+      '/v1/public/catalog/{entryId}',
       '/v1/registrations',
+      '/v1/sections/{sectionId}',
       '/v1/security/incidents/affected-tenants',
       '/v1/tenants',
       '/v1/tenants/{id}',
+      // Catalog entries (Milestone 1 task 22).
+      '/v1/tenants/{tenantId}/catalog-entries',
+      '/v1/tenants/{tenantId}/catalog-entries/{entryId}',
+      '/v1/tenants/{tenantId}/catalog-entries/{entryId}/publish',
+      '/v1/tenants/{tenantId}/catalog-entries/{entryId}/withdraw',
+      '/v1/tenants/{tenantId}/catalog-intakes',
+      '/v1/tenants/{tenantId}/catalog-review',
       // Fees, awards, invoices and credit notes (Milestone 1 task 18).
       '/v1/tenants/{tenantId}/credit-notes/{creditNoteId}',
       '/v1/tenants/{tenantId}/credit-notes/{creditNoteId}/approve',

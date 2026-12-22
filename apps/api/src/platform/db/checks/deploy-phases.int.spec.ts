@@ -90,15 +90,15 @@ describe('database checks across an expand and contract deploy (D20)', () => {
   });
 
   it('fails right after pre when a new table has no manifest entry', async () => {
-    await migrator.query('CREATE SCHEMA sis');
-    await migrator.query('CREATE TABLE sis.unlisted (id uuid PRIMARY KEY)');
-    await migrator.query("COMMENT ON COLUMN sis.unlisted.id IS 'class=internal'");
+    await migrator.query('CREATE SCHEMA credentials');
+    await migrator.query('CREATE TABLE credentials.unlisted (id uuid PRIMARY KEY)');
+    await migrator.query("COMMENT ON COLUMN credentials.unlisted.id IS 'class=internal'");
     try {
       expect(await runDatabaseChecks(migrator, { manifest: [] })).toContainEqual(
-        expect.objectContaining({ check: 'manifest-missing', subject: 'sis.unlisted' }),
+        expect.objectContaining({ check: 'manifest-missing', subject: 'credentials.unlisted' }),
       );
     } finally {
-      await migrator.query('DROP SCHEMA sis CASCADE');
+      await migrator.query('DROP SCHEMA credentials CASCADE');
     }
   });
 
@@ -134,14 +134,14 @@ describe('database checks across an expand and contract deploy (D20)', () => {
   });
 
   it('runs the role, grant and PUBLIC checks too', async () => {
-    await migrator.query('CREATE SCHEMA sis');
-    await migrator.query('GRANT USAGE ON SCHEMA sis TO PUBLIC');
+    await migrator.query('CREATE SCHEMA credentials');
+    await migrator.query('GRANT USAGE ON SCHEMA credentials TO PUBLIC');
     try {
       expect(await runDatabaseChecks(migrator, { manifest: [] })).toContainEqual(
-        expect.objectContaining({ check: 'public-access', subject: 'sis' }),
+        expect.objectContaining({ check: 'public-access', subject: 'credentials' }),
       );
     } finally {
-      await migrator.query('DROP SCHEMA sis');
+      await migrator.query('DROP SCHEMA credentials');
     }
   });
 });

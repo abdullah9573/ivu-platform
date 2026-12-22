@@ -183,6 +183,20 @@ ALTER SCHEMA schema_migrations OWNER TO app_migrator;
 COMMENT ON SCHEMA schema_migrations IS 'Migration history (D20). No grants to application roles.';
 
 --
+-- Name: sis; Type: SCHEMA; Schema: -; Owner: app_migrator
+--
+
+CREATE SCHEMA sis;
+
+ALTER SCHEMA sis OWNER TO app_migrator;
+
+--
+-- Name: SCHEMA sis; Type: COMMENT; Schema: -; Owner: app_migrator
+--
+
+COMMENT ON SCHEMA sis IS 'Student information: academic structure (kind G) and, later, student records (S), HQ-owned.';
+
+--
 -- Name: btree_gist; Type: EXTENSION; Schema: -; Owner: -
 --
 
@@ -217,6 +231,129 @@ CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
 --
 
 COMMENT ON EXTENSION vector IS 'vector data type and ivfflat and hnsw access methods';
+
+--
+-- Name: check_catalog_entry_change(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
+--
+
+CREATE FUNCTION admissions.check_catalog_entry_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
+                         FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
+    RETURN NEW;
+  END IF;
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'admissions.permission_denied: a signed-in person is required'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'draft' OR NEW.program_authorization_id IS NOT NULL
+       OR NEW.published_by IS NOT NULL OR NEW.published_at IS NOT NULL
+       OR NEW.withdrawn_by IS NOT NULL OR NEW.withdrawn_at IS NOT NULL
+       OR NEW.withdrawal_reason_code IS NOT NULL THEN
+      RAISE EXCEPTION 'admissions.catalog_entry_start: an entry starts as a draft'
+        USING ERRCODE = '23514';
+    END IF;
+    NEW.created_by := v_me;
+    NEW.created_at := pg_catalog.now();
+    NEW.updated_at := pg_catalog.now();
+    NEW.row_version := 1;
+    RETURN NEW;
+  END IF;
+
+  IF NEW.program_version_id IS DISTINCT FROM OLD.program_version_id
+     OR NEW.intake_id IS DISTINCT FROM OLD.intake_id
+     OR NEW.country_code IS DISTINCT FROM OLD.country_code
+     OR NEW.delivery_mode IS DISTINCT FROM OLD.delivery_mode
+     OR NEW.created_by IS DISTINCT FROM OLD.created_by
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'admissions.catalog_entry_fixed: the program, intake, market and creator never change'
+      USING ERRCODE = '23514';
+  END IF;
+  IF OLD.status = 'withdrawn' THEN
+    RAISE EXCEPTION 'admissions.catalog_entry_final: a withdrawn entry never changes'
+      USING ERRCODE = '23514';
+  END IF;
+  IF (NEW.published_from IS DISTINCT FROM OLD.published_from
+      OR NEW.published_to IS DISTINCT FROM OLD.published_to)
+     AND (OLD.status <> 'draft' OR NEW.status <> 'draft') THEN
+    RAISE EXCEPTION 'admissions.catalog_entry_not_editable: only a draft changes; withdraw it and publish a new entry'
+      USING ERRCODE = '23514';
+  END IF;
+
+  IF NEW.status = OLD.status THEN
+    IF NEW.program_authorization_id IS DISTINCT FROM OLD.program_authorization_id
+       OR NEW.withdrawal_reason_code IS DISTINCT FROM OLD.withdrawal_reason_code
+       OR NEW.published_by IS DISTINCT FROM OLD.published_by
+       OR NEW.published_at IS DISTINCT FROM OLD.published_at
+       OR NEW.withdrawn_by IS DISTINCT FROM OLD.withdrawn_by
+       OR NEW.withdrawn_at IS DISTINCT FROM OLD.withdrawn_at THEN
+      RAISE EXCEPTION 'admissions.catalog_entry_transition_invalid: publication fields change only with the status'
+        USING ERRCODE = '23514';
+    END IF;
+  ELSIF OLD.status = 'draft' AND NEW.status = 'published' THEN
+    -- Maker-checker (four eyes, OPS-10): what the public sees is approved by
+    -- someone other than the person who drafted it.
+    IF v_me = OLD.created_by THEN
+      RAISE EXCEPTION 'admissions.catalog_entry_self_publish: the drafter of an entry never publishes it'
+        USING ERRCODE = '42501';
+    END IF;
+    -- The API publishes only after the enrollment gate allowed the sale and
+    -- names the authorization it returned (REG-02, HEF-01). The database
+    -- cannot read compliance (D9), so it checks only that one is named; the
+    -- public catalog asks the gate again and shows recognition text only
+    -- while the gate's authorization is this one.
+    IF NEW.program_authorization_id IS NULL THEN
+      RAISE EXCEPTION 'admissions.catalog_entry_not_allowed: publishing needs the authorization the gate allowed'
+        USING ERRCODE = '23514';
+    END IF;
+    IF NEW.published_to IS NOT NULL AND NEW.published_to <= pg_catalog.now() THEN
+      RAISE EXCEPTION 'admissions.catalog_entry_expired: the publication window has ended'
+        USING ERRCODE = '23514';
+    END IF;
+    IF NEW.withdrawal_reason_code IS NOT NULL OR NEW.withdrawn_by IS NOT NULL
+       OR NEW.withdrawn_at IS NOT NULL THEN
+      RAISE EXCEPTION 'admissions.catalog_entry_transition_invalid: a published entry is not withdrawn'
+        USING ERRCODE = '23514';
+    END IF;
+    NEW.published_by := v_me;
+    NEW.published_at := pg_catalog.now();
+  ELSIF OLD.status IN ('draft', 'published') AND NEW.status = 'withdrawn' THEN
+    IF NEW.withdrawal_reason_code IS NULL THEN
+      RAISE EXCEPTION 'admissions.catalog_entry_reason_required: a withdrawal names its reason'
+        USING ERRCODE = '23514';
+    END IF;
+    IF NEW.program_authorization_id IS DISTINCT FROM OLD.program_authorization_id
+       OR NEW.published_by IS DISTINCT FROM OLD.published_by
+       OR NEW.published_at IS DISTINCT FROM OLD.published_at THEN
+      RAISE EXCEPTION 'admissions.catalog_entry_transition_invalid: a withdrawal keeps the publication record'
+        USING ERRCODE = '23514';
+    END IF;
+    NEW.withdrawn_by := v_me;
+    NEW.withdrawn_at := pg_catalog.now();
+  ELSE
+    RAISE EXCEPTION 'admissions.catalog_entry_transition_invalid: % to % is not a step', OLD.status, NEW.status
+      USING ERRCODE = '23514';
+  END IF;
+  NEW.updated_at := pg_catalog.now();
+  NEW.row_version := OLD.row_version + 1;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION admissions.check_catalog_entry_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_catalog_entry_change(); Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION admissions.check_catalog_entry_change() IS 'BEFORE trigger: catalog entry status steps, immutability after publication and actor columns (task 22).';
 
 --
 -- Name: check_duplicate_lead(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
@@ -674,6 +811,73 @@ ALTER FUNCTION admissions.guard_lead_change() OWNER TO app_migrator;
 COMMENT ON FUNCTION admissions.guard_lead_change() IS 'Lead guard: actors and times from the context, allowed steps only, first contact with evidence and a per-tenant limit (task 23).';
 
 --
+-- Name: published_catalog_entries(text, uuid, integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_catalog
+--
+
+CREATE FUNCTION admissions.published_catalog_entries(p_country text, p_after uuid, p_limit integer) RETURNS TABLE(id uuid, tenant_id uuid, program_version_id uuid, intake_id uuid, country_code text, delivery_mode text, program_authorization_id uuid, published_from timestamp with time zone, published_to timestamp with time zone)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 101 THEN
+    RAISE EXCEPTION 'admissions.page_size: a page holds 1 to 101 rows'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF p_country IS NOT NULL AND p_country !~ '^[A-Z]{2}$' THEN
+    RAISE EXCEPTION 'admissions.country_invalid: a country is an ISO 3166-1 alpha-2 code'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  RETURN QUERY
+    SELECT e.id, e.tenant_id, e.program_version_id, e.intake_id, e.country_code, e.delivery_mode,
+           e.program_authorization_id, e.published_from, e.published_to
+      FROM admissions.catalog_entries e
+     WHERE e.status = 'published'
+       AND e.published_from <= pg_catalog.now()
+       AND (e.published_to IS NULL OR e.published_to > pg_catalog.now())
+       AND (p_country IS NULL OR e.country_code = p_country)
+       AND (p_after IS NULL OR e.id > p_after)
+     ORDER BY e.id
+     LIMIT p_limit;
+END
+$_$;
+
+ALTER FUNCTION admissions.published_catalog_entries(p_country text, p_after uuid, p_limit integer) OWNER TO fn_admissions_catalog;
+
+--
+-- Name: FUNCTION published_catalog_entries(p_country text, p_after uuid, p_limit integer); Type: COMMENT; Schema: admissions; Owner: fn_admissions_catalog
+--
+
+COMMENT ON FUNCTION admissions.published_catalog_entries(p_country text, p_after uuid, p_limit integer) IS 'Public catalog: a keyset page of the entries published now (CMS-ADM-01; task 22).';
+
+--
+-- Name: published_catalog_entry(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_catalog
+--
+
+CREATE FUNCTION admissions.published_catalog_entry(p_id uuid) RETURNS TABLE(id uuid, tenant_id uuid, program_version_id uuid, intake_id uuid, country_code text, delivery_mode text, program_authorization_id uuid, published_from timestamp with time zone, published_to timestamp with time zone)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+    SELECT e.id, e.tenant_id, e.program_version_id, e.intake_id, e.country_code, e.delivery_mode,
+           e.program_authorization_id, e.published_from, e.published_to
+      FROM admissions.catalog_entries e
+     WHERE e.id = p_id
+       AND e.status = 'published'
+       AND e.published_from <= pg_catalog.now()
+       AND (e.published_to IS NULL OR e.published_to > pg_catalog.now());
+END
+$$;
+
+ALTER FUNCTION admissions.published_catalog_entry(p_id uuid) OWNER TO fn_admissions_catalog;
+
+--
+-- Name: FUNCTION published_catalog_entry(p_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_catalog
+--
+
+COMMENT ON FUNCTION admissions.published_catalog_entry(p_id uuid) IS 'Public catalog: one entry while it is published now (CMS-ADM-01; task 22).';
+
+--
 -- Name: purge_expired_idempotency_keys(integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_retention
 --
 
@@ -707,6 +911,38 @@ ALTER FUNCTION admissions.purge_expired_idempotency_keys(p_limit integer) OWNER 
 --
 
 COMMENT ON FUNCTION admissions.purge_expired_idempotency_keys(p_limit integer) IS 'Retention purge of admissions.idempotency_keys (OBX-6): deletes up to p_limit expired rows.';
+
+--
+-- Name: record_catalog_entry_status(); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_history
+--
+
+CREATE FUNCTION admissions.record_catalog_entry_status() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF TG_TABLE_SCHEMA <> 'admissions' OR TG_TABLE_NAME <> 'catalog_entries' OR v_me IS NULL THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO admissions.status_history (tenant_id, entity_type, entity_id, from_status,
+                                         to_status, reason_code, actor_type, actor_id)
+  VALUES (NEW.tenant_id, 'admissions.catalog_entry', NEW.id,
+          CASE WHEN TG_OP = 'UPDATE' THEN OLD.status END, NEW.status,
+          CASE WHEN NEW.status = 'withdrawn' THEN NEW.withdrawal_reason_code END,
+          'person', v_me);
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION admissions.record_catalog_entry_status() OWNER TO fn_admissions_history;
+
+--
+-- Name: FUNCTION record_catalog_entry_status(); Type: COMMENT; Schema: admissions; Owner: fn_admissions_history
+--
+
+COMMENT ON FUNCTION admissions.record_catalog_entry_status() IS 'AFTER trigger: a catalog entry status change joins admissions.status_history (D8).';
 
 --
 -- Name: record_lead_status(); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
@@ -7298,6 +7534,32 @@ ALTER FUNCTION curriculum.refdata_register_parent() OWNER TO fn_core_refdata;
 COMMENT ON FUNCTION curriculum.refdata_register_parent() IS 'Records a reference parent inserted in this transaction (task 1, P-xmin).';
 
 --
+-- Name: refuse_late_catalog_child_row(); Type: FUNCTION; Schema: curriculum; Owner: fn_core_refdata
+--
+
+CREATE FUNCTION curriculum.refuse_late_catalog_child_row() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF curriculum.refdata_parent_is_new('curriculum.program_versions', NEW.program_version_id)
+     IS NOT TRUE THEN
+    RAISE EXCEPTION 'refdata.child_of_existing_row: a curriculum.% row is added only with a new parent; add a new version', TG_TABLE_NAME
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION curriculum.refuse_late_catalog_child_row() OWNER TO fn_core_refdata;
+
+--
+-- Name: FUNCTION refuse_late_catalog_child_row(); Type: COMMENT; Schema: curriculum; Owner: fn_core_refdata
+--
+
+COMMENT ON FUNCTION curriculum.refuse_late_catalog_child_row() IS 'Entry criteria and outcomes arrive only with a new program version (task 22; task 1, B1).';
+
+--
 -- Name: refuse_late_child_row(); Type: FUNCTION; Schema: curriculum; Owner: fn_core_refdata
 --
 
@@ -7539,6 +7801,56 @@ ALTER FUNCTION finance.billing_entry_accounts_valid(p_tenant_id uuid, p_entry_id
 --
 
 COMMENT ON FUNCTION finance.billing_entry_accounts_valid(p_tenant_id uuid, p_entry_id uuid, p_student uuid, p_receivable_sign integer) IS 'True when a billing entry posts only to the student receivable and the revenue and tax accounts (D6).';
+
+--
+-- Name: catalog_fee_items(uuid, uuid, uuid, date); Type: FUNCTION; Schema: finance; Owner: fn_finance_catalog
+--
+
+CREATE FUNCTION finance.catalog_fee_items(p_tenant_id uuid, p_program_id uuid, p_intake_id uuid, p_on date) RETURNS TABLE(fee_tenant_id uuid, fee_schedule_version_id uuid, currency text, kind text, code text, description text, amount_minor bigint)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_hq uuid := app.hq_tenant_id();
+BEGIN
+  IF p_tenant_id IS NULL OR p_program_id IS NULL OR p_on IS NULL THEN
+    RAISE EXCEPTION 'finance.request_invalid: tenant, program and day are required'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  RETURN QUERY
+    WITH in_force AS (
+      SELECT DISTINCT ON (s.tenant_id, s.id)
+             s.tenant_id AS t_id, v.id AS v_id, v.currency AS v_currency
+        FROM finance.fee_schedules s
+        JOIN finance.fee_schedule_versions v
+          ON v.tenant_id = s.tenant_id AND v.fee_schedule_id = s.id
+       WHERE s.program_id = p_program_id
+         AND (s.tenant_id = p_tenant_id OR (s.tenant_id = v_hq AND s.scope = 'hq_default'))
+         AND v.status = 'approved'
+         AND v.effective_from <= p_on
+       ORDER BY s.tenant_id, s.id, v.effective_from DESC
+    ), chosen AS (
+      SELECT f.t_id, f.v_id, f.v_currency
+        FROM in_force f
+       WHERE f.t_id = CASE WHEN EXISTS (SELECT 1 FROM in_force o WHERE o.t_id = p_tenant_id)
+                           THEN p_tenant_id ELSE v_hq END
+    )
+    SELECT c.t_id, c.v_id, c.v_currency, i.kind, i.code, i.description, i.amount_minor
+      FROM chosen c
+      JOIN finance.fee_items i
+        ON i.tenant_id = c.t_id AND i.fee_schedule_version_id = c.v_id
+     WHERE i.intake_id IS NULL OR i.intake_id = p_intake_id
+     ORDER BY i.kind, i.code, c.v_id;
+END
+$$;
+
+ALTER FUNCTION finance.catalog_fee_items(p_tenant_id uuid, p_program_id uuid, p_intake_id uuid, p_on date) OWNER TO fn_finance_catalog;
+
+--
+-- Name: FUNCTION catalog_fee_items(p_tenant_id uuid, p_program_id uuid, p_intake_id uuid, p_on date); Type: COMMENT; Schema: finance; Owner: fn_finance_catalog
+--
+
+COMMENT ON FUNCTION finance.catalog_fee_items(p_tenant_id uuid, p_program_id uuid, p_intake_id uuid, p_on date) IS 'Public catalog: student-facing prices of the approved fee version in force (CMS-ADM-01; task 22).';
 
 --
 -- Name: credit_notes; Type: TABLE; Schema: finance; Owner: app_migrator
@@ -10869,6 +11181,314 @@ ALTER FUNCTION privacy.refuse_late_child_row() OWNER TO fn_core_refdata;
 COMMENT ON FUNCTION privacy.refuse_late_child_row() IS 'Child rows of approved reference rows arrive only with a new parent (task 1, B1).';
 
 --
+-- Name: check_structure_row(); Type: FUNCTION; Schema: sis; Owner: app_migrator
+--
+
+CREATE FUNCTION sis.check_structure_row() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_parent record;
+  v_session record;
+BEGIN
+  IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
+                         FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
+    RETURN NEW;
+  END IF;
+  CASE TG_TABLE_NAME
+    WHEN 'academic_sessions' THEN
+      IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_timezone_names z WHERE z.name = NEW.timezone) THEN
+        RAISE EXCEPTION 'sis.timezone_unknown: unknown time zone' USING ERRCODE = '22023';
+      END IF;
+      IF NEW.parent_id IS NOT NULL THEN
+        SELECT p.starts_on, p.ends_on INTO v_parent
+          FROM sis.academic_sessions p
+         WHERE p.calendar_id = NEW.calendar_id AND p.id = NEW.parent_id;
+        IF NOT FOUND OR NEW.starts_on < v_parent.starts_on OR NEW.ends_on > v_parent.ends_on THEN
+          RAISE EXCEPTION 'sis.session_outside_parent: a session lies inside its parent session'
+            USING ERRCODE = '23514';
+        END IF;
+      END IF;
+    WHEN 'intakes' THEN
+      SELECT s.ends_on, s.timezone INTO v_session
+        FROM sis.academic_sessions s WHERE s.id = NEW.session_id;
+      -- The deadline is an instant (D7); the session ends at the end of its
+      -- last civil day in its own time zone.
+      IF NOT FOUND
+         OR NEW.application_deadline
+            >= ((v_session.ends_on + 1)::timestamp AT TIME ZONE v_session.timezone) THEN
+        RAISE EXCEPTION 'sis.deadline_after_session: applications close before the session ends'
+          USING ERRCODE = '23514';
+      END IF;
+    WHEN 'sections' THEN
+      IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_timezone_names z WHERE z.name = NEW.timezone) THEN
+        RAISE EXCEPTION 'sis.timezone_unknown: unknown time zone' USING ERRCODE = '22023';
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM ref.languages l WHERE l.code = NEW.language) THEN
+        RAISE EXCEPTION 'sis.language_unknown: unknown language' USING ERRCODE = '22023';
+      END IF;
+    ELSE
+      NULL;
+  END CASE;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION sis.check_structure_row() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_structure_row(); Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION sis.check_structure_row() IS 'BEFORE trigger: time zones, session nesting, intake deadlines and section languages (task 22).';
+
+--
+-- Name: guard_structure_write(); Type: FUNCTION; Schema: sis; Owner: app_migrator
+--
+
+CREATE FUNCTION sis.guard_structure_write() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
+                         FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
+    RETURN NEW;
+  END IF;
+  -- HQ owns the academic structure (FMS-09, OPS-06): a franchise scope never
+  -- holds the HQ tenant, so no franchise caller reaches past this line.
+  IF v_me IS NULL OR NOT (app.hq_tenant_id() = ANY (app.tenant_ids())) THEN
+    RAISE EXCEPTION 'sis.permission_denied: HQ staff write the academic structure'
+      USING ERRCODE = '42501';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    NEW.created_by := v_me;
+    NEW.created_at := pg_catalog.now();
+    NEW.updated_by := v_me;
+    NEW.updated_at := pg_catalog.now();
+    NEW.row_version := 1;
+    RETURN NEW;
+  END IF;
+  IF NEW.created_by IS DISTINCT FROM OLD.created_by
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'sis.row_fixed: who created a row and when never changes'
+      USING ERRCODE = '23514';
+  END IF;
+  NEW.updated_by := v_me;
+  NEW.updated_at := pg_catalog.now();
+  NEW.row_version := OLD.row_version + 1;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION sis.guard_structure_write() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_structure_write(); Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION sis.guard_structure_write() IS 'BEFORE trigger: only HQ staff write the academic structure; actor columns from the context (task 22).';
+
+--
+-- Name: purge_expired_idempotency_keys(integer); Type: FUNCTION; Schema: sis; Owner: fn_sis_retention
+--
+
+CREATE FUNCTION sis.purge_expired_idempotency_keys(p_limit integer) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  purged integer;
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 10000 THEN
+    RAISE EXCEPTION 'idempotency.purge_limit: the batch size is 1 to 10000'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  DELETE FROM sis.idempotency_keys k
+   WHERE (k.tenant_id, k.principal_id, k.key) IN (
+           SELECT e.tenant_id, e.principal_id, e.key
+             FROM sis.idempotency_keys e
+            WHERE e.expires_at < pg_catalog.now()
+            ORDER BY e.expires_at
+            LIMIT p_limit);
+  GET DIAGNOSTICS purged = ROW_COUNT;
+  RETURN purged;
+END
+$$;
+
+ALTER FUNCTION sis.purge_expired_idempotency_keys(p_limit integer) OWNER TO fn_sis_retention;
+
+--
+-- Name: FUNCTION purge_expired_idempotency_keys(p_limit integer); Type: COMMENT; Schema: sis; Owner: fn_sis_retention
+--
+
+COMMENT ON FUNCTION sis.purge_expired_idempotency_keys(p_limit integer) IS 'Retention purge of sis.idempotency_keys (OBX-6): deletes up to p_limit expired rows.';
+
+--
+-- Name: catalog_entries; Type: TABLE; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TABLE admissions.catalog_entries (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    program_version_id uuid NOT NULL,
+    intake_id uuid NOT NULL,
+    country_code text NOT NULL,
+    delivery_mode text NOT NULL,
+    published_from timestamp with time zone NOT NULL,
+    published_to timestamp with time zone,
+    status text DEFAULT 'draft'::text NOT NULL,
+    program_authorization_id uuid,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    published_by uuid,
+    published_at timestamp with time zone,
+    withdrawn_by uuid,
+    withdrawn_at timestamp with time zone,
+    withdrawal_reason_code text,
+    row_version integer DEFAULT 1 NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT catalog_entries_country_format CHECK ((country_code ~ '^[A-Z]{2}$'::text)),
+    CONSTRAINT catalog_entries_from_range CHECK ((isfinite(published_from) AND ((published_from >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (published_from <= '2200-01-01 00:00:00+00'::timestamp with time zone)))),
+    CONSTRAINT catalog_entries_mode_known CHECK ((delivery_mode = ANY (ARRAY['online'::text, 'support_centre'::text, 'hybrid'::text]))),
+    CONSTRAINT catalog_entries_publication_record CHECK ((((published_by IS NULL) = (published_at IS NULL)) AND ((published_at IS NULL) = (program_authorization_id IS NULL)))),
+    CONSTRAINT catalog_entries_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT catalog_entries_status_fields CHECK ((((status = 'draft'::text) AND (published_at IS NULL) AND (withdrawn_at IS NULL)) OR ((status = 'published'::text) AND (published_at IS NOT NULL) AND (withdrawn_at IS NULL)) OR ((status = 'withdrawn'::text) AND (withdrawn_at IS NOT NULL)))),
+    CONSTRAINT catalog_entries_status_known CHECK ((status = ANY (ARRAY['draft'::text, 'published'::text, 'withdrawn'::text]))),
+    CONSTRAINT catalog_entries_to_range CHECK ((isfinite(published_to) AND ((published_to >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (published_to <= '2200-01-01 00:00:00+00'::timestamp with time zone)))),
+    CONSTRAINT catalog_entries_window_order CHECK (((published_to IS NULL) OR (published_to > published_from))),
+    CONSTRAINT catalog_entries_withdrawal_reason_known CHECK ((withdrawal_reason_code = ANY (ARRAY['replaced'::text, 'intake_closed'::text, 'no_longer_offered'::text, 'error'::text, 'other'::text]))),
+    CONSTRAINT catalog_entries_withdrawal_record CHECK ((((withdrawn_by IS NULL) = (withdrawn_at IS NULL)) AND ((withdrawn_at IS NULL) = (withdrawal_reason_code IS NULL))))
+);
+
+ALTER TABLE ONLY admissions.catalog_entries FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE admissions.catalog_entries OWNER TO app_migrator;
+
+--
+-- Name: TABLE catalog_entries; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON TABLE admissions.catalog_entries IS 'What a tenant markets: an intake of a program version for a market, with its publication window (CMS-ADM-01).';
+
+--
+-- Name: COLUMN catalog_entries.tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.tenant_id IS 'class=public';
+
+--
+-- Name: COLUMN catalog_entries.id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.id IS 'class=public';
+
+--
+-- Name: COLUMN catalog_entries.program_version_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.program_version_id IS 'class=public';
+
+--
+-- Name: COLUMN catalog_entries.intake_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.intake_id IS 'class=public';
+
+--
+-- Name: COLUMN catalog_entries.country_code; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.country_code IS 'class=public';
+
+--
+-- Name: COLUMN catalog_entries.delivery_mode; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.delivery_mode IS 'class=public';
+
+--
+-- Name: COLUMN catalog_entries.published_from; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.published_from IS 'class=public';
+
+--
+-- Name: COLUMN catalog_entries.published_to; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.published_to IS 'class=public';
+
+--
+-- Name: COLUMN catalog_entries.status; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.status IS 'class=internal';
+
+--
+-- Name: COLUMN catalog_entries.program_authorization_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.program_authorization_id IS 'class=internal';
+
+--
+-- Name: COLUMN catalog_entries.created_by; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.created_by IS 'class=internal';
+
+--
+-- Name: COLUMN catalog_entries.created_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN catalog_entries.published_by; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.published_by IS 'class=internal';
+
+--
+-- Name: COLUMN catalog_entries.published_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.published_at IS 'class=internal';
+
+--
+-- Name: COLUMN catalog_entries.withdrawn_by; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.withdrawn_by IS 'class=internal';
+
+--
+-- Name: COLUMN catalog_entries.withdrawn_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.withdrawn_at IS 'class=internal';
+
+--
+-- Name: COLUMN catalog_entries.withdrawal_reason_code; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.withdrawal_reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN catalog_entries.row_version; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN catalog_entries.updated_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.updated_at IS 'class=internal';
+
+--
 -- Name: duplicate_checks; Type: TABLE; Schema: admissions; Owner: app_migrator
 --
 
@@ -11428,10 +12048,13 @@ CREATE TABLE admissions.status_history (
     actor_type text NOT NULL,
     actor_id uuid,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    reason_code text,
+    correlation_id uuid,
     CONSTRAINT status_history_actor_id_present CHECK (((actor_type = 'system'::text) OR (actor_id IS NOT NULL))),
-    CONSTRAINT status_history_actor_type_known CHECK ((actor_type = ANY (ARRAY['person'::text, 'system'::text]))),
-    CONSTRAINT status_history_entity_type_known CHECK ((entity_type = 'admissions.lead'::text)),
+    CONSTRAINT status_history_actor_type_allowed CHECK ((actor_type = ANY (ARRAY['person'::text, 'service'::text, 'agent'::text, 'system'::text]))),
+    CONSTRAINT status_history_entity_type_allowed CHECK ((entity_type = ANY (ARRAY['admissions.lead'::text, 'admissions.catalog_entry'::text]))),
     CONSTRAINT status_history_from_status_format CHECK ((from_status ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT status_history_reason_code_format CHECK ((reason_code ~ '^[a-z0-9][a-z0-9_.:-]{0,63}$'::text)),
     CONSTRAINT status_history_status_changes CHECK ((from_status IS DISTINCT FROM to_status)),
     CONSTRAINT status_history_to_status_format CHECK ((to_status ~ '^[a-z][a-z0-9_]{0,63}$'::text))
 );
@@ -11444,7 +12067,7 @@ ALTER TABLE admissions.status_history OWNER TO app_migrator;
 -- Name: TABLE status_history; Type: COMMENT; Schema: admissions; Owner: app_migrator
 --
 
-COMMENT ON TABLE admissions.status_history IS 'Append-only status timeline of admissions entities (D8, D9); written only by the lead status trigger.';
+COMMENT ON TABLE admissions.status_history IS 'Append-only status timeline of admissions entities (D8, D9): lead rows by the lead status trigger, catalog entry rows by the catalog status trigger.';
 
 --
 -- Name: COLUMN status_history.tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
@@ -11505,6 +12128,18 @@ COMMENT ON COLUMN admissions.status_history.actor_id IS 'class=internal';
 --
 
 COMMENT ON COLUMN admissions.status_history.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.reason_code; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.status_history.reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.correlation_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.status_history.correlation_id IS 'class=internal';
 
 --
 -- Name: chain_entries; Type: TABLE; Schema: audit; Owner: app_migrator
@@ -14771,6 +15406,112 @@ COMMENT ON COLUMN curriculum.prerequisite_groups.kind IS 'class=public';
 --
 
 COMMENT ON COLUMN curriculum.prerequisite_groups.created_at IS 'class=internal';
+
+--
+-- Name: program_entry_criteria; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.program_entry_criteria (
+    program_version_id uuid NOT NULL,
+    "position" integer NOT NULL,
+    kind text NOT NULL,
+    description text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT program_entry_criteria_description_shape CHECK ((((char_length(description) >= 1) AND (char_length(description) <= 1000)) AND (description !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT program_entry_criteria_kind_known CHECK ((kind = ANY (ARRAY['academic'::text, 'language'::text, 'age'::text, 'experience'::text, 'other'::text]))),
+    CONSTRAINT program_entry_criteria_position_range CHECK ((("position" >= 1) AND ("position" <= 50)))
+);
+
+ALTER TABLE curriculum.program_entry_criteria OWNER TO app_migrator;
+
+--
+-- Name: TABLE program_entry_criteria; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.program_entry_criteria IS 'Entry criteria of a program version, published in the catalog (CMS-ADM-01).';
+
+--
+-- Name: COLUMN program_entry_criteria.program_version_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_entry_criteria.program_version_id IS 'class=public';
+
+--
+-- Name: COLUMN program_entry_criteria."position"; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_entry_criteria."position" IS 'class=public';
+
+--
+-- Name: COLUMN program_entry_criteria.kind; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_entry_criteria.kind IS 'class=public';
+
+--
+-- Name: COLUMN program_entry_criteria.description; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_entry_criteria.description IS 'class=public';
+
+--
+-- Name: COLUMN program_entry_criteria.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_entry_criteria.created_at IS 'class=internal';
+
+--
+-- Name: program_outcomes; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.program_outcomes (
+    program_version_id uuid NOT NULL,
+    code text NOT NULL,
+    description text NOT NULL,
+    "position" integer NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT program_outcomes_code_format CHECK ((code ~ '^[A-Z0-9][A-Z0-9_.-]{0,19}$'::text)),
+    CONSTRAINT program_outcomes_description_shape CHECK ((((char_length(description) >= 1) AND (char_length(description) <= 1000)) AND (description !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT program_outcomes_position_range CHECK ((("position" >= 1) AND ("position" <= 50)))
+);
+
+ALTER TABLE curriculum.program_outcomes OWNER TO app_migrator;
+
+--
+-- Name: TABLE program_outcomes; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.program_outcomes IS 'Learning outcomes of a program version, published in the catalog (CMS-ADM-01, LMS-COURSE-01).';
+
+--
+-- Name: COLUMN program_outcomes.program_version_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_outcomes.program_version_id IS 'class=public';
+
+--
+-- Name: COLUMN program_outcomes.code; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_outcomes.code IS 'class=public';
+
+--
+-- Name: COLUMN program_outcomes.description; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_outcomes.description IS 'class=public';
+
+--
+-- Name: COLUMN program_outcomes."position"; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_outcomes."position" IS 'class=public';
+
+--
+-- Name: COLUMN program_outcomes.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.program_outcomes.created_at IS 'class=internal';
 
 --
 -- Name: program_requirements; Type: TABLE; Schema: curriculum; Owner: app_migrator
@@ -18635,6 +19376,710 @@ CREATE TABLE schema_migrations.applied (
 ALTER TABLE schema_migrations.applied OWNER TO app_migrator;
 
 --
+-- Name: academic_calendars; Type: TABLE; Schema: sis; Owner: app_migrator
+--
+
+CREATE TABLE sis.academic_calendars (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    code text NOT NULL,
+    name text NOT NULL,
+    level text,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    row_version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT academic_calendars_code_format CHECK ((code ~ '^[A-Z0-9][A-Z0-9_-]{0,39}$'::text)),
+    CONSTRAINT academic_calendars_level_known CHECK ((level = ANY (ARRAY['ug'::text, 'pg'::text, 'ce'::text, 'micro'::text]))),
+    CONSTRAINT academic_calendars_name_shape CHECK ((((char_length(name) >= 1) AND (char_length(name) <= 200)) AND (name !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT academic_calendars_row_version_positive CHECK ((row_version > 0))
+);
+
+ALTER TABLE sis.academic_calendars OWNER TO app_migrator;
+
+--
+-- Name: TABLE academic_calendars; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON TABLE sis.academic_calendars IS 'Academic calendars, one per program level or country (data model 2.7).';
+
+--
+-- Name: COLUMN academic_calendars.id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_calendars.id IS 'class=public';
+
+--
+-- Name: COLUMN academic_calendars.code; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_calendars.code IS 'class=public';
+
+--
+-- Name: COLUMN academic_calendars.name; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_calendars.name IS 'class=public';
+
+--
+-- Name: COLUMN academic_calendars.level; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_calendars.level IS 'class=public';
+
+--
+-- Name: COLUMN academic_calendars.created_by; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_calendars.created_by IS 'class=internal';
+
+--
+-- Name: COLUMN academic_calendars.created_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_calendars.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN academic_calendars.updated_by; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_calendars.updated_by IS 'class=internal';
+
+--
+-- Name: COLUMN academic_calendars.updated_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_calendars.updated_at IS 'class=internal';
+
+--
+-- Name: COLUMN academic_calendars.row_version; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_calendars.row_version IS 'class=internal';
+
+--
+-- Name: academic_sessions; Type: TABLE; Schema: sis; Owner: app_migrator
+--
+
+CREATE TABLE sis.academic_sessions (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    calendar_id uuid NOT NULL,
+    parent_id uuid,
+    session_type text NOT NULL,
+    code text NOT NULL,
+    name text NOT NULL,
+    starts_on date NOT NULL,
+    ends_on date NOT NULL,
+    timezone text NOT NULL,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    row_version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT academic_sessions_code_format CHECK ((code ~ '^[A-Z0-9][A-Z0-9_-]{0,39}$'::text)),
+    CONSTRAINT academic_sessions_dates_order CHECK ((ends_on >= starts_on)),
+    CONSTRAINT academic_sessions_name_shape CHECK ((((char_length(name) >= 1) AND (char_length(name) <= 200)) AND (name !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT academic_sessions_not_own_parent CHECK ((parent_id IS DISTINCT FROM id)),
+    CONSTRAINT academic_sessions_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT academic_sessions_starts_range CHECK (((starts_on >= '2000-01-01'::date) AND (starts_on < '2200-01-01'::date))),
+    CONSTRAINT academic_sessions_timezone_shape CHECK ((timezone ~ '^[A-Za-z][A-Za-z0-9_+/-]{0,63}$'::text))
+);
+
+ALTER TABLE sis.academic_sessions OWNER TO app_migrator;
+
+--
+-- Name: TABLE academic_sessions; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON TABLE sis.academic_sessions IS 'Typed, nested academic sessions keyed by UUID, never by name (OneRoster academicSession, data model 2.7).';
+
+--
+-- Name: COLUMN academic_sessions.id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_sessions.id IS 'class=public';
+
+--
+-- Name: COLUMN academic_sessions.calendar_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_sessions.calendar_id IS 'class=public';
+
+--
+-- Name: COLUMN academic_sessions.parent_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_sessions.parent_id IS 'class=public';
+
+--
+-- Name: COLUMN academic_sessions.session_type; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_sessions.session_type IS 'class=public';
+
+--
+-- Name: COLUMN academic_sessions.code; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_sessions.code IS 'class=public';
+
+--
+-- Name: COLUMN academic_sessions.name; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_sessions.name IS 'class=public';
+
+--
+-- Name: COLUMN academic_sessions.starts_on; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_sessions.starts_on IS 'class=public';
+
+--
+-- Name: COLUMN academic_sessions.ends_on; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_sessions.ends_on IS 'class=public';
+
+--
+-- Name: COLUMN academic_sessions.timezone; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_sessions.timezone IS 'class=public';
+
+--
+-- Name: COLUMN academic_sessions.created_by; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_sessions.created_by IS 'class=internal';
+
+--
+-- Name: COLUMN academic_sessions.created_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_sessions.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN academic_sessions.updated_by; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_sessions.updated_by IS 'class=internal';
+
+--
+-- Name: COLUMN academic_sessions.updated_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_sessions.updated_at IS 'class=internal';
+
+--
+-- Name: COLUMN academic_sessions.row_version; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.academic_sessions.row_version IS 'class=internal';
+
+--
+-- Name: course_offerings; Type: TABLE; Schema: sis; Owner: app_migrator
+--
+
+CREATE TABLE sis.course_offerings (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    course_version_id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    cell_code text DEFAULT 'primary'::text NOT NULL,
+    delivery_mode text NOT NULL,
+    capacity integer,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    row_version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT course_offerings_capacity_range CHECK (((capacity >= 1) AND (capacity <= 100000))),
+    CONSTRAINT course_offerings_cell_format CHECK ((cell_code ~ '^[a-z][a-z0-9-]{1,31}$'::text)),
+    CONSTRAINT course_offerings_mode_known CHECK ((delivery_mode = ANY (ARRAY['ai_live'::text, 'async'::text, 'hybrid'::text]))),
+    CONSTRAINT course_offerings_row_version_positive CHECK ((row_version > 0))
+);
+
+ALTER TABLE sis.course_offerings OWNER TO app_migrator;
+
+--
+-- Name: TABLE course_offerings; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON TABLE sis.course_offerings IS 'A course version offered in a session, per cell (D23; data model 2.7).';
+
+--
+-- Name: COLUMN course_offerings.id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.course_offerings.id IS 'class=public';
+
+--
+-- Name: COLUMN course_offerings.course_version_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.course_offerings.course_version_id IS 'class=public';
+
+--
+-- Name: COLUMN course_offerings.session_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.course_offerings.session_id IS 'class=public';
+
+--
+-- Name: COLUMN course_offerings.cell_code; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.course_offerings.cell_code IS 'class=internal';
+
+--
+-- Name: COLUMN course_offerings.delivery_mode; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.course_offerings.delivery_mode IS 'class=public';
+
+--
+-- Name: COLUMN course_offerings.capacity; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.course_offerings.capacity IS 'class=internal';
+
+--
+-- Name: COLUMN course_offerings.created_by; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.course_offerings.created_by IS 'class=internal';
+
+--
+-- Name: COLUMN course_offerings.created_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.course_offerings.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN course_offerings.updated_by; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.course_offerings.updated_by IS 'class=internal';
+
+--
+-- Name: COLUMN course_offerings.updated_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.course_offerings.updated_at IS 'class=internal';
+
+--
+-- Name: COLUMN course_offerings.row_version; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.course_offerings.row_version IS 'class=internal';
+
+--
+-- Name: idempotency_keys; Type: TABLE; Schema: sis; Owner: app_migrator
+--
+
+CREATE TABLE sis.idempotency_keys (
+    tenant_id uuid NOT NULL,
+    principal_id uuid NOT NULL,
+    key text NOT NULL,
+    route text NOT NULL,
+    request_hash bytea NOT NULL,
+    status_code smallint NOT NULL,
+    resource_type text,
+    resource_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '24:00:00'::interval) NOT NULL,
+    CONSTRAINT idempotency_keys_hash_size CHECK ((length(request_hash) = 32)),
+    CONSTRAINT idempotency_keys_key_format CHECK ((key ~ '^[A-Za-z0-9_.:-]{8,128}$'::text)),
+    CONSTRAINT idempotency_keys_resource_pair CHECK (((resource_type IS NULL) = (resource_id IS NULL))),
+    CONSTRAINT idempotency_keys_resource_type_format CHECK ((resource_type ~ '^[a-z][a-z0-9_.]{0,63}$'::text)),
+    CONSTRAINT idempotency_keys_retention CHECK (((expires_at > created_at) AND (expires_at <= (created_at + '7 days'::interval)))),
+    CONSTRAINT idempotency_keys_route_format CHECK ((route ~ '^(POST|PUT|PATCH|DELETE) /[A-Za-z0-9_/:{}.-]{0,199}$'::text)),
+    CONSTRAINT idempotency_keys_status_success CHECK (((status_code >= 200) AND (status_code <= 299)))
+);
+
+ALTER TABLE ONLY sis.idempotency_keys FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE sis.idempotency_keys OWNER TO app_migrator;
+
+--
+-- Name: TABLE idempotency_keys; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON TABLE sis.idempotency_keys IS 'Idempotency keys of sis routes, scoped by (tenant, principal, key), with the request hash and result; no response body (D13, SRS §19).';
+
+--
+-- Name: COLUMN idempotency_keys.tenant_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.idempotency_keys.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.principal_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.idempotency_keys.principal_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.key; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.idempotency_keys.key IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.route; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.idempotency_keys.route IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.request_hash; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.idempotency_keys.request_hash IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.status_code; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.idempotency_keys.status_code IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.resource_type; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.idempotency_keys.resource_type IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.resource_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.idempotency_keys.resource_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.created_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.idempotency_keys.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.expires_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.idempotency_keys.expires_at IS 'class=internal';
+
+--
+-- Name: intakes; Type: TABLE; Schema: sis; Owner: app_migrator
+--
+
+CREATE TABLE sis.intakes (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    program_version_id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    application_deadline timestamp with time zone NOT NULL,
+    capacity integer,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    row_version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT intakes_capacity_range CHECK (((capacity >= 1) AND (capacity <= 100000))),
+    CONSTRAINT intakes_deadline_range CHECK ((isfinite(application_deadline) AND ((application_deadline >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (application_deadline <= '2200-01-01 00:00:00+00'::timestamp with time zone)))),
+    CONSTRAINT intakes_row_version_positive CHECK ((row_version > 0))
+);
+
+ALTER TABLE sis.intakes OWNER TO app_migrator;
+
+--
+-- Name: TABLE intakes; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON TABLE sis.intakes IS 'Intakes: a program version starting in a session, with its application deadline (data model 2.7).';
+
+--
+-- Name: COLUMN intakes.id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.intakes.id IS 'class=public';
+
+--
+-- Name: COLUMN intakes.program_version_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.intakes.program_version_id IS 'class=public';
+
+--
+-- Name: COLUMN intakes.session_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.intakes.session_id IS 'class=public';
+
+--
+-- Name: COLUMN intakes.application_deadline; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.intakes.application_deadline IS 'class=public';
+
+--
+-- Name: COLUMN intakes.capacity; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.intakes.capacity IS 'class=internal';
+
+--
+-- Name: COLUMN intakes.created_by; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.intakes.created_by IS 'class=internal';
+
+--
+-- Name: COLUMN intakes.created_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.intakes.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN intakes.updated_by; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.intakes.updated_by IS 'class=internal';
+
+--
+-- Name: COLUMN intakes.updated_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.intakes.updated_at IS 'class=internal';
+
+--
+-- Name: COLUMN intakes.row_version; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.intakes.row_version IS 'class=internal';
+
+--
+-- Name: sections; Type: TABLE; Schema: sis; Owner: app_migrator
+--
+
+CREATE TABLE sis.sections (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    course_offering_id uuid NOT NULL,
+    code text NOT NULL,
+    language text NOT NULL,
+    timezone text NOT NULL,
+    capacity integer,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    row_version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT sections_capacity_range CHECK (((capacity >= 1) AND (capacity <= 100000))),
+    CONSTRAINT sections_code_format CHECK ((code ~ '^[A-Z0-9][A-Z0-9_-]{0,19}$'::text)),
+    CONSTRAINT sections_language_format CHECK ((language ~ '^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$'::text)),
+    CONSTRAINT sections_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT sections_timezone_shape CHECK ((timezone ~ '^[A-Za-z][A-Za-z0-9_+/-]{0,63}$'::text))
+);
+
+ALTER TABLE sis.sections OWNER TO app_migrator;
+
+--
+-- Name: TABLE sections; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON TABLE sis.sections IS 'Sections of an offering (OneRoster class, LTI context, Ed-Fi Section; data model 2.7).';
+
+--
+-- Name: COLUMN sections.id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.sections.id IS 'class=public';
+
+--
+-- Name: COLUMN sections.course_offering_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.sections.course_offering_id IS 'class=public';
+
+--
+-- Name: COLUMN sections.code; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.sections.code IS 'class=public';
+
+--
+-- Name: COLUMN sections.language; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.sections.language IS 'class=public';
+
+--
+-- Name: COLUMN sections.timezone; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.sections.timezone IS 'class=public';
+
+--
+-- Name: COLUMN sections.capacity; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.sections.capacity IS 'class=internal';
+
+--
+-- Name: COLUMN sections.created_by; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.sections.created_by IS 'class=internal';
+
+--
+-- Name: COLUMN sections.created_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.sections.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN sections.updated_by; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.sections.updated_by IS 'class=internal';
+
+--
+-- Name: COLUMN sections.updated_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.sections.updated_at IS 'class=internal';
+
+--
+-- Name: COLUMN sections.row_version; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.sections.row_version IS 'class=internal';
+
+--
+-- Name: session_dates; Type: TABLE; Schema: sis; Owner: app_migrator
+--
+
+CREATE TABLE sis.session_dates (
+    session_id uuid NOT NULL,
+    kind text NOT NULL,
+    at timestamp with time zone NOT NULL,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    row_version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT session_dates_at_range CHECK ((isfinite(at) AND ((at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (at <= '2200-01-01 00:00:00+00'::timestamp with time zone)))),
+    CONSTRAINT session_dates_kind_known CHECK ((kind = ANY (ARRAY['registration_open'::text, 'registration_close'::text, 'add_deadline'::text, 'drop_deadline'::text, 'census'::text, 'withdraw_with_w'::text, 'last_withdrawal'::text, 'grades_due'::text, 'grade_release'::text, 'conferral'::text]))),
+    CONSTRAINT session_dates_row_version_positive CHECK ((row_version > 0))
+);
+
+ALTER TABLE sis.session_dates OWNER TO app_migrator;
+
+--
+-- Name: TABLE session_dates; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON TABLE sis.session_dates IS 'Key dates of a session (CMS-SIS-03): registration, course changes, census, withdrawal, grades and conferral.';
+
+--
+-- Name: COLUMN session_dates.session_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.session_dates.session_id IS 'class=public';
+
+--
+-- Name: COLUMN session_dates.kind; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.session_dates.kind IS 'class=public';
+
+--
+-- Name: COLUMN session_dates.at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.session_dates.at IS 'class=public';
+
+--
+-- Name: COLUMN session_dates.created_by; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.session_dates.created_by IS 'class=internal';
+
+--
+-- Name: COLUMN session_dates.created_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.session_dates.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN session_dates.updated_by; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.session_dates.updated_by IS 'class=internal';
+
+--
+-- Name: COLUMN session_dates.updated_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.session_dates.updated_at IS 'class=internal';
+
+--
+-- Name: COLUMN session_dates.row_version; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.session_dates.row_version IS 'class=internal';
+
+--
+-- Name: session_types; Type: TABLE; Schema: sis; Owner: app_migrator
+--
+
+CREATE TABLE sis.session_types (
+    code text NOT NULL,
+    label text NOT NULL,
+    source_standard text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT session_types_code_format CHECK ((code ~ '^([a-z][a-z_]{0,31}|ext:[a-z0-9][a-z0-9_.-]{0,31})$'::text)),
+    CONSTRAINT session_types_label_shape CHECK ((((char_length(label) >= 1) AND (char_length(label) <= 100)) AND (label !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT session_types_standard_shape CHECK ((char_length(source_standard) <= 100))
+);
+
+ALTER TABLE sis.session_types OWNER TO app_migrator;
+
+--
+-- Name: TABLE session_types; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON TABLE sis.session_types IS 'Academic session types (OneRoster academicSession type, D18).';
+
+--
+-- Name: COLUMN session_types.code; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.session_types.code IS 'class=public';
+
+--
+-- Name: COLUMN session_types.label; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.session_types.label IS 'class=public';
+
+--
+-- Name: COLUMN session_types.source_standard; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.session_types.source_standard IS 'class=public';
+
+--
+-- Name: COLUMN session_types.created_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.session_types.created_at IS 'class=internal';
+
+--
+-- Name: catalog_entries catalog_entries_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.catalog_entries
+    ADD CONSTRAINT catalog_entries_pkey PRIMARY KEY (tenant_id, id);
+
+--
 -- Name: duplicate_checks duplicate_checks_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
 --
 
@@ -19165,6 +20610,27 @@ ALTER TABLE ONLY curriculum.prerequisite_groups
 
 ALTER TABLE ONLY curriculum.prerequisite_groups
     ADD CONSTRAINT prerequisite_groups_pkey PRIMARY KEY (id);
+
+--
+-- Name: program_entry_criteria program_entry_criteria_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.program_entry_criteria
+    ADD CONSTRAINT program_entry_criteria_pkey PRIMARY KEY (program_version_id, "position");
+
+--
+-- Name: program_outcomes program_outcomes_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.program_outcomes
+    ADD CONSTRAINT program_outcomes_pkey PRIMARY KEY (program_version_id, code);
+
+--
+-- Name: program_outcomes program_outcomes_position_unique; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.program_outcomes
+    ADD CONSTRAINT program_outcomes_position_unique UNIQUE (program_version_id, "position");
 
 --
 -- Name: program_requirements program_requirements_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
@@ -19804,6 +21270,110 @@ ALTER TABLE ONLY schema_migrations.applied
     ADD CONSTRAINT applied_pkey PRIMARY KEY (version);
 
 --
+-- Name: academic_calendars academic_calendars_code_unique; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.academic_calendars
+    ADD CONSTRAINT academic_calendars_code_unique UNIQUE (code);
+
+--
+-- Name: academic_calendars academic_calendars_pkey; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.academic_calendars
+    ADD CONSTRAINT academic_calendars_pkey PRIMARY KEY (id);
+
+--
+-- Name: academic_sessions academic_sessions_calendar_key; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.academic_sessions
+    ADD CONSTRAINT academic_sessions_calendar_key UNIQUE (calendar_id, id);
+
+--
+-- Name: academic_sessions academic_sessions_code_unique; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.academic_sessions
+    ADD CONSTRAINT academic_sessions_code_unique UNIQUE (calendar_id, code);
+
+--
+-- Name: academic_sessions academic_sessions_pkey; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.academic_sessions
+    ADD CONSTRAINT academic_sessions_pkey PRIMARY KEY (id);
+
+--
+-- Name: course_offerings course_offerings_pkey; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.course_offerings
+    ADD CONSTRAINT course_offerings_pkey PRIMARY KEY (id);
+
+--
+-- Name: course_offerings course_offerings_unique; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.course_offerings
+    ADD CONSTRAINT course_offerings_unique UNIQUE (course_version_id, session_id, cell_code);
+
+--
+-- Name: idempotency_keys idempotency_keys_pkey; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.idempotency_keys
+    ADD CONSTRAINT idempotency_keys_pkey PRIMARY KEY (tenant_id, principal_id, key);
+
+--
+-- Name: intakes intakes_pkey; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.intakes
+    ADD CONSTRAINT intakes_pkey PRIMARY KEY (id);
+
+--
+-- Name: intakes intakes_program_session_unique; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.intakes
+    ADD CONSTRAINT intakes_program_session_unique UNIQUE (program_version_id, session_id);
+
+--
+-- Name: sections sections_code_unique; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.sections
+    ADD CONSTRAINT sections_code_unique UNIQUE (course_offering_id, code);
+
+--
+-- Name: sections sections_pkey; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.sections
+    ADD CONSTRAINT sections_pkey PRIMARY KEY (id);
+
+--
+-- Name: session_dates session_dates_pkey; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.session_dates
+    ADD CONSTRAINT session_dates_pkey PRIMARY KEY (session_id, kind);
+
+--
+-- Name: session_types session_types_pkey; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.session_types
+    ADD CONSTRAINT session_types_pkey PRIMARY KEY (code);
+
+--
+-- Name: catalog_entries_one_live; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX catalog_entries_one_live ON admissions.catalog_entries USING btree (tenant_id, intake_id, country_code, delivery_mode) WHERE (status = ANY (ARRAY['draft'::text, 'published'::text]));
+
+--
 -- Name: duplicate_checks_lead_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
 --
 
@@ -20302,6 +21872,36 @@ CREATE INDEX notice_version_purposes_purpose_idx ON privacy.notice_version_purpo
 CREATE INDEX countries_default_currency_idx ON ref.countries USING btree (default_currency);
 
 --
+-- Name: academic_sessions_parent_idx; Type: INDEX; Schema: sis; Owner: app_migrator
+--
+
+CREATE INDEX academic_sessions_parent_idx ON sis.academic_sessions USING btree (calendar_id, parent_id);
+
+--
+-- Name: academic_sessions_starts_idx; Type: INDEX; Schema: sis; Owner: app_migrator
+--
+
+CREATE INDEX academic_sessions_starts_idx ON sis.academic_sessions USING btree (starts_on);
+
+--
+-- Name: course_offerings_session_idx; Type: INDEX; Schema: sis; Owner: app_migrator
+--
+
+CREATE INDEX course_offerings_session_idx ON sis.course_offerings USING btree (session_id);
+
+--
+-- Name: idempotency_keys_expiry_idx; Type: INDEX; Schema: sis; Owner: app_migrator
+--
+
+CREATE INDEX idempotency_keys_expiry_idx ON sis.idempotency_keys USING btree (tenant_id, expires_at);
+
+--
+-- Name: intakes_session_idx; Type: INDEX; Schema: sis; Owner: app_migrator
+--
+
+CREATE INDEX intakes_session_idx ON sis.intakes USING btree (session_id);
+
+--
 -- Name: duplicate_checks append_only_row; Type: TRIGGER; Schema: admissions; Owner: app_migrator
 --
 
@@ -20338,10 +21938,22 @@ CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON admissions.lead_dispute_l
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON admissions.status_history FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: catalog_entries check_catalog_entry_change; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER check_catalog_entry_change BEFORE INSERT OR UPDATE ON admissions.catalog_entries FOR EACH ROW EXECUTE FUNCTION admissions.check_catalog_entry_change();
+
+--
 -- Name: leads guard_change; Type: TRIGGER; Schema: admissions; Owner: app_migrator
 --
 
 CREATE TRIGGER guard_change BEFORE INSERT OR UPDATE ON admissions.leads FOR EACH ROW EXECUTE FUNCTION admissions.guard_lead_change();
+
+--
+-- Name: catalog_entries keep_tenant_key; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON admissions.catalog_entries FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
 
 --
 -- Name: lead_disputes keep_tenant_key; Type: TRIGGER; Schema: admissions; Owner: app_migrator
@@ -20354,6 +21966,18 @@ CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON admissions.lead_disputes FOR EAC
 --
 
 CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON admissions.leads FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: catalog_entries record_catalog_entry_status; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER record_catalog_entry_status AFTER INSERT ON admissions.catalog_entries FOR EACH ROW EXECUTE FUNCTION admissions.record_catalog_entry_status();
+
+--
+-- Name: catalog_entries record_catalog_entry_status_change; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER record_catalog_entry_status_change AFTER UPDATE OF status ON admissions.catalog_entries FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION admissions.record_catalog_entry_status();
 
 --
 -- Name: leads record_status; Type: TRIGGER; Schema: admissions; Owner: app_migrator
@@ -20698,6 +22322,18 @@ CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON curriculum.prerequisit
 CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON curriculum.prerequisite_groups FOR EACH ROW EXECUTE FUNCTION curriculum.refuse_late_child_row();
 
 --
+-- Name: program_entry_criteria refdata_child_with_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON curriculum.program_entry_criteria FOR EACH ROW EXECUTE FUNCTION curriculum.refuse_late_catalog_child_row();
+
+--
+-- Name: program_outcomes refdata_child_with_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON curriculum.program_outcomes FOR EACH ROW EXECUTE FUNCTION curriculum.refuse_late_catalog_child_row();
+
+--
 -- Name: program_requirements refdata_child_with_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
 --
 
@@ -20768,6 +22404,18 @@ CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.prerequis
 --
 
 CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.prerequisite_groups FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: program_entry_criteria refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.program_entry_criteria FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: program_outcomes refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.program_outcomes FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change();
 
 --
 -- Name: program_requirements refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
@@ -20852,6 +22500,18 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.prerequisite_co
 --
 
 CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.prerequisite_groups FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: program_entry_criteria refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.program_entry_criteria FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: program_outcomes refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.program_outcomes FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
 
 --
 -- Name: program_requirements refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
@@ -21556,6 +23216,60 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON ref.currencies FOR EACH ST
 CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON ref.languages FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
 
 --
+-- Name: academic_sessions check_structure_row; Type: TRIGGER; Schema: sis; Owner: app_migrator
+--
+
+CREATE TRIGGER check_structure_row BEFORE INSERT OR UPDATE ON sis.academic_sessions FOR EACH ROW EXECUTE FUNCTION sis.check_structure_row();
+
+--
+-- Name: intakes check_structure_row; Type: TRIGGER; Schema: sis; Owner: app_migrator
+--
+
+CREATE TRIGGER check_structure_row BEFORE INSERT OR UPDATE ON sis.intakes FOR EACH ROW EXECUTE FUNCTION sis.check_structure_row();
+
+--
+-- Name: sections check_structure_row; Type: TRIGGER; Schema: sis; Owner: app_migrator
+--
+
+CREATE TRIGGER check_structure_row BEFORE INSERT OR UPDATE ON sis.sections FOR EACH ROW EXECUTE FUNCTION sis.check_structure_row();
+
+--
+-- Name: academic_calendars guard_structure_write; Type: TRIGGER; Schema: sis; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_structure_write BEFORE INSERT OR UPDATE ON sis.academic_calendars FOR EACH ROW EXECUTE FUNCTION sis.guard_structure_write();
+
+--
+-- Name: academic_sessions guard_structure_write; Type: TRIGGER; Schema: sis; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_structure_write BEFORE INSERT OR UPDATE ON sis.academic_sessions FOR EACH ROW EXECUTE FUNCTION sis.guard_structure_write();
+
+--
+-- Name: course_offerings guard_structure_write; Type: TRIGGER; Schema: sis; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_structure_write BEFORE INSERT OR UPDATE ON sis.course_offerings FOR EACH ROW EXECUTE FUNCTION sis.guard_structure_write();
+
+--
+-- Name: intakes guard_structure_write; Type: TRIGGER; Schema: sis; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_structure_write BEFORE INSERT OR UPDATE ON sis.intakes FOR EACH ROW EXECUTE FUNCTION sis.guard_structure_write();
+
+--
+-- Name: sections guard_structure_write; Type: TRIGGER; Schema: sis; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_structure_write BEFORE INSERT OR UPDATE ON sis.sections FOR EACH ROW EXECUTE FUNCTION sis.guard_structure_write();
+
+--
+-- Name: session_dates guard_structure_write; Type: TRIGGER; Schema: sis; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_structure_write BEFORE INSERT OR UPDATE ON sis.session_dates FOR EACH ROW EXECUTE FUNCTION sis.guard_structure_write();
+
+--
 -- Name: duplicate_checks duplicate_checks_tenant_id_lead_id_fkey; Type: FK CONSTRAINT; Schema: admissions; Owner: app_migrator
 --
 
@@ -21918,6 +23632,20 @@ ALTER TABLE ONLY curriculum.prerequisite_courses
 
 ALTER TABLE ONLY curriculum.prerequisite_groups
     ADD CONSTRAINT prerequisite_groups_course_version_id_fkey FOREIGN KEY (course_version_id) REFERENCES curriculum.course_versions(id);
+
+--
+-- Name: program_entry_criteria program_entry_criteria_program_version_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.program_entry_criteria
+    ADD CONSTRAINT program_entry_criteria_program_version_id_fkey FOREIGN KEY (program_version_id) REFERENCES curriculum.program_versions(id);
+
+--
+-- Name: program_outcomes program_outcomes_program_version_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.program_outcomes
+    ADD CONSTRAINT program_outcomes_program_version_id_fkey FOREIGN KEY (program_version_id) REFERENCES curriculum.program_versions(id);
 
 --
 -- Name: program_requirements program_requirements_parent_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
@@ -22326,6 +24054,91 @@ ALTER TABLE ONLY ref.countries
     ADD CONSTRAINT countries_default_currency_fkey FOREIGN KEY (default_currency) REFERENCES ref.currencies(code);
 
 --
+-- Name: academic_sessions academic_sessions_calendar_id_fkey; Type: FK CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.academic_sessions
+    ADD CONSTRAINT academic_sessions_calendar_id_fkey FOREIGN KEY (calendar_id) REFERENCES sis.academic_calendars(id);
+
+--
+-- Name: academic_sessions academic_sessions_parent_fk; Type: FK CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.academic_sessions
+    ADD CONSTRAINT academic_sessions_parent_fk FOREIGN KEY (calendar_id, parent_id) REFERENCES sis.academic_sessions(calendar_id, id);
+
+--
+-- Name: academic_sessions academic_sessions_session_type_fkey; Type: FK CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.academic_sessions
+    ADD CONSTRAINT academic_sessions_session_type_fkey FOREIGN KEY (session_type) REFERENCES sis.session_types(code);
+
+--
+-- Name: course_offerings course_offerings_session_id_fkey; Type: FK CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.course_offerings
+    ADD CONSTRAINT course_offerings_session_id_fkey FOREIGN KEY (session_id) REFERENCES sis.academic_sessions(id);
+
+--
+-- Name: intakes intakes_session_id_fkey; Type: FK CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.intakes
+    ADD CONSTRAINT intakes_session_id_fkey FOREIGN KEY (session_id) REFERENCES sis.academic_sessions(id);
+
+--
+-- Name: sections sections_course_offering_id_fkey; Type: FK CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.sections
+    ADD CONSTRAINT sections_course_offering_id_fkey FOREIGN KEY (course_offering_id) REFERENCES sis.course_offerings(id);
+
+--
+-- Name: session_dates session_dates_session_id_fkey; Type: FK CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.session_dates
+    ADD CONSTRAINT session_dates_session_id_fkey FOREIGN KEY (session_id) REFERENCES sis.academic_sessions(id);
+
+--
+-- Name: catalog_entries; Type: ROW SECURITY; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE admissions.catalog_entries ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: catalog_entries catalog_entries_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY catalog_entries_insert ON admissions.catalog_entries FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: catalog_entries catalog_entries_public_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY catalog_entries_public_select ON admissions.catalog_entries FOR SELECT TO fn_admissions_catalog USING ((status = 'published'::text));
+
+--
+-- Name: catalog_entries catalog_entries_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY catalog_entries_select ON admissions.catalog_entries FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: catalog_entries catalog_entries_update; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY catalog_entries_update ON admissions.catalog_entries FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: status_history catalog_history_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY catalog_history_insert ON admissions.status_history FOR INSERT TO fn_admissions_history WITH CHECK (((entity_type = 'admissions.catalog_entry'::text) AND (actor_type = 'person'::text) AND (actor_id = ( SELECT app.person_id() AS person_id))));
+
+--
 -- Name: duplicate_checks dedupe_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
@@ -22347,7 +24160,7 @@ CREATE POLICY dedupe_insert ON admissions.lead_disputes FOR INSERT TO fn_admissi
 -- Name: status_history dedupe_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
-CREATE POLICY dedupe_insert ON admissions.status_history FOR INSERT TO fn_admissions_dedupe WITH CHECK (true);
+CREATE POLICY dedupe_insert ON admissions.status_history FOR INSERT TO fn_admissions_dedupe WITH CHECK (((entity_type = 'admissions.lead'::text) AND (actor_type = ANY (ARRAY['person'::text, 'system'::text]))));
 
 --
 -- Name: duplicate_checks dedupe_select; Type: POLICY; Schema: admissions; Owner: app_migrator
@@ -22557,7 +24370,7 @@ CREATE POLICY detail_schemas_insert_owner ON audit.detail_schemas FOR INSERT TO 
 -- Name: detail_schemas detail_schemas_select; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
-CREATE POLICY detail_schemas_select ON audit.detail_schemas FOR SELECT TO app_api, app_api_hq, app_worker, app_audit_sealer, app_audit_reader USING (true);
+CREATE POLICY detail_schemas_select ON audit.detail_schemas FOR SELECT TO app_api, app_api_hq, app_worker, app_audit_reader, app_audit_sealer USING (true);
 
 --
 -- Name: detail_schemas detail_schemas_select_owner; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -23583,6 +25396,12 @@ CREATE POLICY document_series_update ON finance.document_series FOR UPDATE TO ap
 ALTER TABLE finance.fee_items ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: fee_items fee_items_catalog_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY fee_items_catalog_select ON finance.fee_items FOR SELECT TO fn_finance_catalog USING ((kind = ANY (ARRAY['tuition'::text, 'application'::text, 'service'::text])));
+
+--
 -- Name: fee_items fee_items_insert; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
@@ -23599,6 +25418,12 @@ CREATE POLICY fee_items_select ON finance.fee_items FOR SELECT TO app_api USING 
 --
 
 ALTER TABLE finance.fee_schedule_versions ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: fee_schedule_versions fee_schedule_versions_catalog_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY fee_schedule_versions_catalog_select ON finance.fee_schedule_versions FOR SELECT TO fn_finance_catalog USING ((status = 'approved'::text));
 
 --
 -- Name: fee_schedule_versions fee_schedule_versions_insert; Type: POLICY; Schema: finance; Owner: app_migrator
@@ -23623,6 +25448,12 @@ CREATE POLICY fee_schedule_versions_update ON finance.fee_schedule_versions FOR 
 --
 
 ALTER TABLE finance.fee_schedules ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: fee_schedules fee_schedules_catalog_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY fee_schedules_catalog_select ON finance.fee_schedules FOR SELECT TO fn_finance_catalog USING ((program_id IS NOT NULL));
 
 --
 -- Name: fee_schedules fee_schedules_insert; Type: POLICY; Schema: finance; Owner: app_migrator
@@ -24313,6 +26144,36 @@ CREATE POLICY t_insert ON privacy.consent_events FOR INSERT TO app_api WITH CHEC
 CREATE POLICY t_select ON privacy.consent_events FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: idempotency_keys; Type: ROW SECURITY; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE sis.idempotency_keys ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: idempotency_keys idempotency_keys_insert; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_insert ON sis.idempotency_keys FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: idempotency_keys idempotency_keys_purge_delete; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_purge_delete ON sis.idempotency_keys FOR DELETE TO fn_sis_retention USING ((expires_at < now()));
+
+--
+-- Name: idempotency_keys idempotency_keys_purge_select; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_purge_select ON sis.idempotency_keys FOR SELECT TO fn_sis_retention USING ((expires_at < now()));
+
+--
+-- Name: idempotency_keys idempotency_keys_select; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_select ON sis.idempotency_keys FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
 -- Name: SCHEMA admissions; Type: ACL; Schema: -; Owner: app_migrator
 --
 
@@ -24321,6 +26182,8 @@ GRANT USAGE ON SCHEMA admissions TO app_api_hq;
 GRANT USAGE ON SCHEMA admissions TO fn_admissions_dedupe;
 GRANT USAGE ON SCHEMA admissions TO fn_admissions_retention;
 GRANT USAGE ON SCHEMA admissions TO app_worker;
+GRANT USAGE ON SCHEMA admissions TO fn_admissions_history;
+GRANT USAGE ON SCHEMA admissions TO fn_admissions_catalog;
 
 --
 -- Name: SCHEMA app; Type: ACL; Schema: -; Owner: app_migrator
@@ -24349,6 +26212,8 @@ GRANT USAGE ON SCHEMA app TO fn_core_refdata;
 GRANT USAGE ON SCHEMA app TO fn_finance_ledger;
 GRANT USAGE ON SCHEMA app TO fn_franchise_history;
 GRANT USAGE ON SCHEMA app TO fn_admissions_dedupe;
+GRANT USAGE ON SCHEMA app TO fn_admissions_history;
+GRANT USAGE ON SCHEMA app TO fn_finance_catalog;
 
 --
 -- Name: SCHEMA audit; Type: ACL; Schema: -; Owner: app_migrator
@@ -24415,6 +26280,7 @@ GRANT USAGE ON SCHEMA finance TO app_worker;
 GRANT USAGE ON SCHEMA finance TO app_refdata_sync;
 GRANT USAGE ON SCHEMA finance TO fn_finance_ledger;
 GRANT USAGE ON SCHEMA finance TO fn_finance_retention;
+GRANT USAGE ON SCHEMA finance TO fn_finance_catalog;
 
 --
 -- Name: SCHEMA franchise; Type: ACL; Schema: -; Owner: app_migrator
@@ -24459,6 +26325,20 @@ GRANT USAGE ON SCHEMA ref TO fn_core_tenancy;
 GRANT USAGE ON SCHEMA ref TO fn_finance_ledger;
 
 --
+-- Name: SCHEMA sis; Type: ACL; Schema: -; Owner: app_migrator
+--
+
+GRANT USAGE ON SCHEMA sis TO app_api;
+GRANT USAGE ON SCHEMA sis TO app_worker;
+GRANT USAGE ON SCHEMA sis TO fn_sis_retention;
+
+--
+-- Name: FUNCTION check_catalog_entry_change(); Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION admissions.check_catalog_entry_change() FROM PUBLIC;
+
+--
 -- Name: FUNCTION check_duplicate_lead(p_lead_id uuid, p_correlation_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_dedupe
 --
 
@@ -24479,11 +26359,31 @@ GRANT ALL ON FUNCTION admissions.decide_lead_dispute(p_dispute_id uuid, p_decisi
 REVOKE ALL ON FUNCTION admissions.guard_lead_change() FROM PUBLIC;
 
 --
+-- Name: FUNCTION published_catalog_entries(p_country text, p_after uuid, p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_catalog
+--
+
+REVOKE ALL ON FUNCTION admissions.published_catalog_entries(p_country text, p_after uuid, p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.published_catalog_entries(p_country text, p_after uuid, p_limit integer) TO app_api;
+
+--
+-- Name: FUNCTION published_catalog_entry(p_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_catalog
+--
+
+REVOKE ALL ON FUNCTION admissions.published_catalog_entry(p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.published_catalog_entry(p_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION purge_expired_idempotency_keys(p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_retention
 --
 
 REVOKE ALL ON FUNCTION admissions.purge_expired_idempotency_keys(p_limit integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION admissions.purge_expired_idempotency_keys(p_limit integer) TO app_worker;
+
+--
+-- Name: FUNCTION record_catalog_entry_status(); Type: ACL; Schema: admissions; Owner: fn_admissions_history
+--
+
+REVOKE ALL ON FUNCTION admissions.record_catalog_entry_status() FROM PUBLIC;
 
 --
 -- Name: FUNCTION record_lead_status(); Type: ACL; Schema: admissions; Owner: fn_admissions_dedupe
@@ -24517,6 +26417,7 @@ GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_grants;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_identity;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_refdata;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_dedupe;
+GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_finance_catalog;
 
 --
 -- Name: FUNCTION outbox_insert_guard(); Type: ACL; Schema: app; Owner: app_migrator
@@ -24551,6 +26452,7 @@ GRANT ALL ON FUNCTION app.person_id() TO fn_core_identity;
 GRANT ALL ON FUNCTION app.person_id() TO fn_finance_ledger;
 GRANT ALL ON FUNCTION app.person_id() TO fn_franchise_history;
 GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_dedupe;
+GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_history;
 
 --
 -- Name: FUNCTION refuse_append_only_change(); Type: ACL; Schema: app; Owner: app_migrator
@@ -24671,6 +26573,7 @@ GRANT ALL ON FUNCTION app.uuidv7() TO fn_core_refdata;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_finance_ledger;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_franchise_history;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_dedupe;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_history;
 
 --
 -- Name: FUNCTION add_truncate_guards(); Type: ACL; Schema: audit; Owner: app_migrator
@@ -25997,6 +27900,12 @@ REVOKE ALL ON FUNCTION curriculum.refdata_parent_is_new(p_table text, p_id uuid)
 REVOKE ALL ON FUNCTION curriculum.refdata_register_parent() FROM PUBLIC;
 
 --
+-- Name: FUNCTION refuse_late_catalog_child_row(); Type: ACL; Schema: curriculum; Owner: fn_core_refdata
+--
+
+REVOKE ALL ON FUNCTION curriculum.refuse_late_catalog_child_row() FROM PUBLIC;
+
+--
 -- Name: FUNCTION refuse_late_child_row(); Type: ACL; Schema: curriculum; Owner: fn_core_refdata
 --
 
@@ -26126,6 +28035,13 @@ GRANT INSERT(enforce_balance) ON TABLE finance.ledger_accounts TO fn_finance_led
 
 REVOKE ALL ON FUNCTION finance.billing_entry_accounts_valid(p_tenant_id uuid, p_entry_id uuid, p_student uuid, p_receivable_sign integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.billing_entry_accounts_valid(p_tenant_id uuid, p_entry_id uuid, p_student uuid, p_receivable_sign integer) TO app_api;
+
+--
+-- Name: FUNCTION catalog_fee_items(p_tenant_id uuid, p_program_id uuid, p_intake_id uuid, p_on date); Type: ACL; Schema: finance; Owner: fn_finance_catalog
+--
+
+REVOKE ALL ON FUNCTION finance.catalog_fee_items(p_tenant_id uuid, p_program_id uuid, p_intake_id uuid, p_on date) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.catalog_fee_items(p_tenant_id uuid, p_program_id uuid, p_intake_id uuid, p_on date) TO app_api;
 
 --
 -- Name: TABLE credit_notes; Type: ACL; Schema: finance; Owner: app_migrator
@@ -26790,6 +28706,92 @@ REVOKE ALL ON FUNCTION privacy.refdata_register_parent() FROM PUBLIC;
 REVOKE ALL ON FUNCTION privacy.refuse_late_child_row() FROM PUBLIC;
 
 --
+-- Name: FUNCTION check_structure_row(); Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION sis.check_structure_row() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_structure_write(); Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION sis.guard_structure_write() FROM PUBLIC;
+
+--
+-- Name: FUNCTION purge_expired_idempotency_keys(p_limit integer); Type: ACL; Schema: sis; Owner: fn_sis_retention
+--
+
+REVOKE ALL ON FUNCTION sis.purge_expired_idempotency_keys(p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.purge_expired_idempotency_keys(p_limit integer) TO app_worker;
+
+--
+-- Name: TABLE catalog_entries; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE admissions.catalog_entries TO app_api;
+GRANT SELECT ON TABLE admissions.catalog_entries TO fn_admissions_catalog;
+
+--
+-- Name: COLUMN catalog_entries.tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE admissions.catalog_entries TO app_api;
+
+--
+-- Name: COLUMN catalog_entries.program_version_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(program_version_id) ON TABLE admissions.catalog_entries TO app_api;
+
+--
+-- Name: COLUMN catalog_entries.intake_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(intake_id) ON TABLE admissions.catalog_entries TO app_api;
+
+--
+-- Name: COLUMN catalog_entries.country_code; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(country_code) ON TABLE admissions.catalog_entries TO app_api;
+
+--
+-- Name: COLUMN catalog_entries.delivery_mode; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(delivery_mode) ON TABLE admissions.catalog_entries TO app_api;
+
+--
+-- Name: COLUMN catalog_entries.published_from; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(published_from),UPDATE(published_from) ON TABLE admissions.catalog_entries TO app_api;
+
+--
+-- Name: COLUMN catalog_entries.published_to; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(published_to),UPDATE(published_to) ON TABLE admissions.catalog_entries TO app_api;
+
+--
+-- Name: COLUMN catalog_entries.status; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE admissions.catalog_entries TO app_api;
+
+--
+-- Name: COLUMN catalog_entries.program_authorization_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(program_authorization_id) ON TABLE admissions.catalog_entries TO app_api;
+
+--
+-- Name: COLUMN catalog_entries.withdrawal_reason_code; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(withdrawal_reason_code) ON TABLE admissions.catalog_entries TO app_api;
+
+--
 -- Name: TABLE duplicate_checks; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
@@ -27105,42 +29107,61 @@ GRANT SELECT ON TABLE admissions.status_history TO app_api_hq;
 --
 
 GRANT INSERT(tenant_id) ON TABLE admissions.status_history TO fn_admissions_dedupe;
+GRANT INSERT(tenant_id) ON TABLE admissions.status_history TO fn_admissions_history;
 
 --
 -- Name: COLUMN status_history.entity_type; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(entity_type) ON TABLE admissions.status_history TO fn_admissions_dedupe;
+GRANT INSERT(entity_type) ON TABLE admissions.status_history TO fn_admissions_history;
 
 --
 -- Name: COLUMN status_history.entity_id; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(entity_id) ON TABLE admissions.status_history TO fn_admissions_dedupe;
+GRANT INSERT(entity_id) ON TABLE admissions.status_history TO fn_admissions_history;
 
 --
 -- Name: COLUMN status_history.from_status; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(from_status) ON TABLE admissions.status_history TO fn_admissions_dedupe;
+GRANT INSERT(from_status) ON TABLE admissions.status_history TO fn_admissions_history;
 
 --
 -- Name: COLUMN status_history.to_status; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(to_status) ON TABLE admissions.status_history TO fn_admissions_dedupe;
+GRANT INSERT(to_status) ON TABLE admissions.status_history TO fn_admissions_history;
 
 --
 -- Name: COLUMN status_history.actor_type; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(actor_type) ON TABLE admissions.status_history TO fn_admissions_dedupe;
+GRANT INSERT(actor_type) ON TABLE admissions.status_history TO fn_admissions_history;
 
 --
 -- Name: COLUMN status_history.actor_id; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(actor_id) ON TABLE admissions.status_history TO fn_admissions_dedupe;
+GRANT INSERT(actor_id) ON TABLE admissions.status_history TO fn_admissions_history;
+
+--
+-- Name: COLUMN status_history.reason_code; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(reason_code) ON TABLE admissions.status_history TO fn_admissions_history;
+
+--
+-- Name: COLUMN status_history.correlation_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(correlation_id) ON TABLE admissions.status_history TO fn_admissions_history;
 
 --
 -- Name: TABLE chain_entries; Type: ACL; Schema: audit; Owner: app_migrator
@@ -28421,6 +30442,24 @@ GRANT SELECT ON TABLE curriculum.prerequisite_groups TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.prerequisite_groups TO app_refdata_sync;
 
 --
+-- Name: TABLE program_entry_criteria; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.program_entry_criteria TO app_api;
+GRANT SELECT ON TABLE curriculum.program_entry_criteria TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.program_entry_criteria TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.program_entry_criteria TO app_refdata_sync;
+
+--
+-- Name: TABLE program_outcomes; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.program_outcomes TO app_api;
+GRANT SELECT ON TABLE curriculum.program_outcomes TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.program_outcomes TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.program_outcomes TO app_refdata_sync;
+
+--
 -- Name: TABLE program_requirements; Type: ACL; Schema: curriculum; Owner: app_migrator
 --
 
@@ -28709,6 +30748,7 @@ GRANT INSERT(amount_minor) ON TABLE finance.credit_note_lines TO app_api;
 --
 
 GRANT SELECT ON TABLE finance.fee_items TO app_api;
+GRANT SELECT ON TABLE finance.fee_items TO fn_finance_catalog;
 
 --
 -- Name: COLUMN fee_items.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -28763,6 +30803,7 @@ GRANT INSERT(intake_id) ON TABLE finance.fee_items TO app_api;
 --
 
 GRANT SELECT ON TABLE finance.fee_schedule_versions TO app_api;
+GRANT SELECT ON TABLE finance.fee_schedule_versions TO fn_finance_catalog;
 
 --
 -- Name: COLUMN fee_schedule_versions.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -28811,6 +30852,7 @@ GRANT UPDATE(decision_reason_code) ON TABLE finance.fee_schedule_versions TO app
 --
 
 GRANT SELECT ON TABLE finance.fee_schedules TO app_api;
+GRANT SELECT ON TABLE finance.fee_schedules TO fn_finance_catalog;
 
 --
 -- Name: COLUMN fee_schedules.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -30136,6 +32178,265 @@ GRANT SELECT ON TABLE ref.languages TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE ref.languages TO app_refdata_sync;
 
 --
+-- Name: TABLE academic_calendars; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE sis.academic_calendars TO app_api;
+
+--
+-- Name: COLUMN academic_calendars.code; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(code) ON TABLE sis.academic_calendars TO app_api;
+
+--
+-- Name: COLUMN academic_calendars.name; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(name) ON TABLE sis.academic_calendars TO app_api;
+
+--
+-- Name: COLUMN academic_calendars.level; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(level) ON TABLE sis.academic_calendars TO app_api;
+
+--
+-- Name: TABLE academic_sessions; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE sis.academic_sessions TO app_api;
+
+--
+-- Name: COLUMN academic_sessions.calendar_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(calendar_id) ON TABLE sis.academic_sessions TO app_api;
+
+--
+-- Name: COLUMN academic_sessions.parent_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(parent_id) ON TABLE sis.academic_sessions TO app_api;
+
+--
+-- Name: COLUMN academic_sessions.session_type; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(session_type) ON TABLE sis.academic_sessions TO app_api;
+
+--
+-- Name: COLUMN academic_sessions.code; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(code) ON TABLE sis.academic_sessions TO app_api;
+
+--
+-- Name: COLUMN academic_sessions.name; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(name) ON TABLE sis.academic_sessions TO app_api;
+
+--
+-- Name: COLUMN academic_sessions.starts_on; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(starts_on) ON TABLE sis.academic_sessions TO app_api;
+
+--
+-- Name: COLUMN academic_sessions.ends_on; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(ends_on) ON TABLE sis.academic_sessions TO app_api;
+
+--
+-- Name: COLUMN academic_sessions.timezone; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(timezone) ON TABLE sis.academic_sessions TO app_api;
+
+--
+-- Name: TABLE course_offerings; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE sis.course_offerings TO app_api;
+
+--
+-- Name: COLUMN course_offerings.course_version_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(course_version_id) ON TABLE sis.course_offerings TO app_api;
+
+--
+-- Name: COLUMN course_offerings.session_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(session_id) ON TABLE sis.course_offerings TO app_api;
+
+--
+-- Name: COLUMN course_offerings.delivery_mode; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(delivery_mode) ON TABLE sis.course_offerings TO app_api;
+
+--
+-- Name: COLUMN course_offerings.capacity; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(capacity),UPDATE(capacity) ON TABLE sis.course_offerings TO app_api;
+
+--
+-- Name: TABLE idempotency_keys; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE sis.idempotency_keys TO app_api;
+GRANT SELECT,DELETE ON TABLE sis.idempotency_keys TO fn_sis_retention;
+
+--
+-- Name: COLUMN idempotency_keys.tenant_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE sis.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.principal_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(principal_id) ON TABLE sis.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.key; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(key) ON TABLE sis.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.route; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(route) ON TABLE sis.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.request_hash; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(request_hash) ON TABLE sis.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.status_code; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(status_code) ON TABLE sis.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.resource_type; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(resource_type) ON TABLE sis.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.resource_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(resource_id) ON TABLE sis.idempotency_keys TO app_api;
+
+--
+-- Name: TABLE intakes; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE sis.intakes TO app_api;
+
+--
+-- Name: COLUMN intakes.program_version_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(program_version_id) ON TABLE sis.intakes TO app_api;
+
+--
+-- Name: COLUMN intakes.session_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(session_id) ON TABLE sis.intakes TO app_api;
+
+--
+-- Name: COLUMN intakes.application_deadline; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(application_deadline),UPDATE(application_deadline) ON TABLE sis.intakes TO app_api;
+
+--
+-- Name: COLUMN intakes.capacity; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(capacity),UPDATE(capacity) ON TABLE sis.intakes TO app_api;
+
+--
+-- Name: TABLE sections; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE sis.sections TO app_api;
+
+--
+-- Name: COLUMN sections.course_offering_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(course_offering_id) ON TABLE sis.sections TO app_api;
+
+--
+-- Name: COLUMN sections.code; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(code) ON TABLE sis.sections TO app_api;
+
+--
+-- Name: COLUMN sections.language; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(language) ON TABLE sis.sections TO app_api;
+
+--
+-- Name: COLUMN sections.timezone; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(timezone) ON TABLE sis.sections TO app_api;
+
+--
+-- Name: COLUMN sections.capacity; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(capacity),UPDATE(capacity) ON TABLE sis.sections TO app_api;
+
+--
+-- Name: TABLE session_dates; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE sis.session_dates TO app_api;
+
+--
+-- Name: COLUMN session_dates.session_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(session_id) ON TABLE sis.session_dates TO app_api;
+
+--
+-- Name: COLUMN session_dates.kind; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(kind) ON TABLE sis.session_dates TO app_api;
+
+--
+-- Name: COLUMN session_dates.at; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT INSERT(at),UPDATE(at) ON TABLE sis.session_dates TO app_api;
+
+--
+-- Name: TABLE session_types; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE sis.session_types TO app_api;
+
+--
 -- PostgreSQL database dump complete
 --
 
@@ -30152,13 +32453,15 @@ GRANT SELECT,INSERT,UPDATE ON TABLE ref.languages TO app_refdata_sync;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_retention [admin], fn_finance_retention [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_retention [admin], fn_finance_retention [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_sis_retention [admin], fn_sis_retention [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_scoring LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_worker LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
+-- fn_admissions_catalog NOLOGIN NOINHERIT
 -- fn_admissions_dedupe NOLOGIN NOINHERIT
+-- fn_admissions_history NOLOGIN NOINHERIT
 -- fn_admissions_retention NOLOGIN NOINHERIT
 -- fn_core_grants NOLOGIN NOINHERIT
 -- fn_core_idempotency NOLOGIN NOINHERIT
@@ -30167,8 +32470,10 @@ GRANT SELECT,INSERT,UPDATE ON TABLE ref.languages TO app_refdata_sync;
 -- fn_core_person_links NOLOGIN NOINHERIT
 -- fn_core_refdata NOLOGIN NOINHERIT
 -- fn_core_tenancy NOLOGIN NOINHERIT
+-- fn_finance_catalog NOLOGIN NOINHERIT
 -- fn_finance_ledger NOLOGIN NOINHERIT
 -- fn_finance_retention NOLOGIN NOINHERIT
 -- fn_franchise_history NOLOGIN NOINHERIT
 -- fn_franchise_retention NOLOGIN NOINHERIT
 -- fn_notifications_retention NOLOGIN NOINHERIT
+-- fn_sis_retention NOLOGIN NOINHERIT

@@ -148,6 +148,21 @@ describe('tuple generation (D16, FGA-1)', () => {
     expect(expectedTuples([FACT], []).narrowed).toEqual([]);
   });
 
+  it('never syncs an offering or section tenant tuple, so the drift check deletes one (task 22)', () => {
+    // No route checks the course_offering or section object types yet
+    // (milestone rule "Object scopes need their tuples first"): a tuple that
+    // binds another tenant's offering or section to a tenant is foreign.
+    for (const type of ['course_offering', 'section']) {
+      const tuple = {
+        user: `tenant:${TENANT}`,
+        relation: 'tenant',
+        object: `${type}:${SECTION}`,
+      };
+      expect(isModuleOwnedTuple(tuple)).toBe(false);
+      expect(isOwnedTuple(tuple)).toBe(false);
+    }
+  });
+
   it('lists no module-owned tuple type in Milestone 0 (review P2)', () => {
     expect(MODULE_OWNED_TUPLE_TYPES).toEqual([]);
     expect(

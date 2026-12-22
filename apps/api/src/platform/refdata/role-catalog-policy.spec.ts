@@ -365,6 +365,11 @@ describe('role catalog: go-live roles and codes (task 65)', () => {
     expect(conflictsOf('equivalence_approver')).toEqual(['counsellor', 'hq_staff_admin']);
   });
 
+  it('lets only the franchise admin publish catalog entries; counsellors draft (task 22, OPS-02, OPS-10)', () => {
+    expect(holders('admissions.catalog_entry.publish')).toEqual(['franchise_admin']);
+    expect(holders('admissions.lead.manage')).toEqual(['counsellor']);
+  });
+
   it('gives renewal and exit to the franchise director, offboarding to the network admin and its review to the auditor (FMS-10, TEN-09)', () => {
     expect(holders('franchise.renewal.manage')).toEqual(['franchise_director']);
     expect(holders('franchise.exit.approve')).toEqual(['franchise_director']);

@@ -40,6 +40,7 @@ import {
   runDuplicateCheck,
   type CheckFacts,
 } from './check-alerts.js';
+import { readProgramVersionFacts } from '../../catalog/infrastructure/program-facts.js';
 import { databaseRefusal, leadProblem } from './lead-errors.js';
 
 // The franchise lead paths (Milestone 1 task 23; SRS OPS-02; database design
@@ -355,11 +356,28 @@ export async function leadForm(
   const countryCode = await withTransactionContext(db, context, (tx) =>
     readTenantCountry(tx, tenantId),
   );
+  // The franchise's entries published now (task 22), then their program
+  // names from curriculum in a transaction of its own (D9).
+  const entries = await withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{ id: string; program_version_id: string }>(
+      sql`SELECT e.id::text, e.program_version_id::text FROM admissions.catalog_entries e
+           WHERE e.tenant_id = ${tenantId}::uuid AND e.status = 'published'
+             AND e.published_from <= pg_catalog.now()
+             AND (e.published_to IS NULL OR e.published_to > pg_catalog.now())
+           ORDER BY e.id LIMIT 500`,
+    );
+    return result.rows;
+  });
+  const programs = await readProgramVersionFacts(db, context, [
+    ...new Set(entries.map((entry) => entry.program_version_id)),
+  ]);
   return withTransactionContext(db, context, async (tx) => {
     const notice = await currentLeadNotice(tx, countryCode);
     return {
-      // TODO(M1-22): list the franchise's published admissions.catalog_entries.
-      catalogEntries: [],
+      catalogEntries: entries.flatMap((entry) => {
+        const program = programs.get(entry.program_version_id);
+        return program === undefined ? [] : [{ id: entry.id, title: program.name }];
+      }),
       notice:
         notice === undefined
           ? null
@@ -452,8 +470,21 @@ export async function createLead(
       context,
       { ...request.idempotency, tenantId, principalId: caller.personId },
       async (tx) => {
-        // TODO(M1-22): refuse a catalogEntryId that is not one of this
-        // franchise's published admissions.catalog_entries (D9 loose reference).
+        // A lead names one of this franchise's entries published now (task
+        // 22): the loose reference is checked in the lead's own transaction,
+        // under RLS, in the same module (D9).
+        const entry = await tx.execute<{ found: boolean }>(
+          sql`SELECT EXISTS (SELECT 1 FROM admissions.catalog_entries e
+                              WHERE e.tenant_id = ${tenantId}::uuid
+                                AND e.id = ${body.catalogEntryId}::uuid
+                                AND e.status = 'published'
+                                AND e.published_from <= pg_catalog.now()
+                                AND (e.published_to IS NULL OR e.published_to > pg_catalog.now()))
+                    AS found`,
+        );
+        if (entry.rows[0]?.found !== true) {
+          throw new UnprocessableEntityException({ code: 'admissions.catalog_entry_unknown' });
+        }
         const inserted = await tx.execute<{ id: string }>(
           sql`INSERT INTO admissions.leads (tenant_id, catalog_entry_id, campaign_source,
                                             assigned_membership_id, dek_id, given_name_enc,

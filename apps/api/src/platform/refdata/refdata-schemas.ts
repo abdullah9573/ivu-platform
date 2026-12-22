@@ -269,6 +269,31 @@ export const curriculumFileSchema = z.strictObject({
               courses: z.array(catalogCode),
             }),
           ),
+          /**
+           * Entry criteria published in the catalog (CMS-ADM-01; task 22).
+           * Optional, so files written before task 22 keep their data hash.
+           */
+          entryCriteria: z
+            .array(
+              z.strictObject({
+                position: z.int().min(1).max(50),
+                kind: z.enum(['academic', 'language', 'age', 'experience', 'other']),
+                description: label(1000),
+              }),
+            )
+            .max(50)
+            .default([]),
+          /** Learning outcomes published in the catalog (CMS-ADM-01; task 22). */
+          outcomes: z
+            .array(
+              z.strictObject({
+                code: z.string().regex(/^[A-Z0-9][A-Z0-9_.-]{0,19}$/, 'outcome code'),
+                position: z.int().min(1).max(50),
+                description: label(1000),
+              }),
+            )
+            .max(50)
+            .default([]),
         }),
       ),
     }),

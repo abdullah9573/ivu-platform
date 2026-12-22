@@ -9,6 +9,7 @@ import { HealthModule } from './modules/health/index.js';
 import { IdentityModule } from './modules/identity/index.js';
 import { NotificationsModule } from './modules/notifications/index.js';
 import { SecurityModule } from './modules/security/index.js';
+import { SisModule } from './modules/sis/index.js';
 import { TenancyModule } from './modules/tenancy/index.js';
 import {
   AuthContextCache,
@@ -187,6 +188,9 @@ export class AppModule {
         NotificationsModule,
         // Incident response (Milestone 1 task 48, TEN-07): the affected-tenant query.
         SecurityModule.forRoot({ auditReader }),
+        // Academic structure (Milestone 1 task 22); the catalog routes live in
+        // AdmissionsModule above.
+        SisModule.forRoot(),
       ],
       providers: [
         // Registered first, so it checks the body last, after the

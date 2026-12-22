@@ -20,12 +20,13 @@ export function fixtureStudentId(n: number): string {
 /**
  * The link table, its own RLS (franchise or self), and the D4 scope view,
  * as the sis module will create them. Run as app_migrator in a scratch
- * database that has no `sis` schema yet. FORCE binds the owner too, so a
+ * database; the `sis` schema exists since Milestone 1 task 22 (academic
+ * structure), so the fixture only adds to it. FORCE binds the owner too, so a
  * test loads its rows between `NO FORCE` and `FORCE` (app roles have no
  * write grant here, 02 D4).
  */
 export const STUDENT_SCOPE_FIXTURE_SQL = `
-  CREATE SCHEMA sis;
+  CREATE SCHEMA IF NOT EXISTS sis;
   CREATE TABLE sis.student_tenant_links (
     student_id uuid NOT NULL, tenant_id uuid NOT NULL,
     valid_from timestamptz NOT NULL, valid_to timestamptz,
