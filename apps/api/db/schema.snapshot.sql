@@ -4127,6 +4127,30 @@ ALTER FUNCTION core.find_service_principal(p_idp_issuer text, p_client_id text) 
 COMMENT ON FUNCTION core.find_service_principal(p_idp_issuer text, p_client_id text) IS 'The service principal of a Keycloak client, for the sign-in guard (4.1, IDN-9).';
 
 --
+-- Name: governing_franchise_id(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.governing_franchise_id(p_tenant_id uuid) RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT t.id
+    FROM core.tenant_closure c
+    JOIN core.tenants t ON t.id = c.ancestor_id
+   WHERE c.descendant_id = p_tenant_id AND t.type IN ('franchise', 'master_franchise')
+   ORDER BY c.depth
+   LIMIT 1
+$$;
+
+ALTER FUNCTION core.governing_franchise_id(p_tenant_id uuid) OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION governing_franchise_id(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.governing_franchise_id(p_tenant_id uuid) IS 'The nearest franchise or master franchise at or above a tenant, whose agreement governs its sales (task 20).';
+
+--
 -- Name: grant_job_target(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -10370,6 +10394,479 @@ ALTER FUNCTION finance.write_ledger_audit(p_tenant_id uuid, p_action text, p_rea
 COMMENT ON FUNCTION finance.write_ledger_audit(p_tenant_id uuid, p_action text, p_reason_code text, p_target_type text, p_target_id uuid, p_correlation_id uuid) IS 'Writes the audit event of a ledger write in the same transaction (D3 rule 5, D12).';
 
 --
+-- Name: agreement_refusal(uuid, uuid, text, text, text, text); Type: FUNCTION; Schema: franchise; Owner: fn_franchise_agreements
+--
+
+CREATE FUNCTION franchise.agreement_refusal(p_franchise_id uuid, p_program_id uuid, p_delivery_country text, p_delivery_mode text, p_location_type text, p_location_ref text) RETURNS text
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_now timestamptz := pg_catalog.now();
+  v_version_id uuid;
+  v_type text;
+  v_expired boolean;
+  v_place uuid;
+  v_rule text;
+BEGIN
+  IF p_franchise_id IS NULL OR p_program_id IS NULL OR p_delivery_country IS NULL
+     OR p_delivery_mode IS NULL OR p_location_type IS NULL OR p_location_ref IS NULL THEN
+    RETURN 'franchise.agreement_missing';
+  END IF;
+  SELECT c.version_id, c.franchise_type, c.expired INTO v_version_id, v_type, v_expired
+    FROM franchise.current_agreement_version(p_franchise_id) c;
+  IF v_version_id IS NULL THEN
+    RETURN 'franchise.agreement_missing';
+  END IF;
+  IF v_expired THEN
+    RETURN 'franchise.agreement_expired';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM franchise.agreement_programs p
+                  WHERE p.tenant_id = p_franchise_id AND p.agreement_version_id = v_version_id
+                    AND p.program_id = p_program_id) THEN
+    RETURN 'franchise.program_not_in_agreement';
+  END IF;
+  IF v_type = 'online' AND p_delivery_mode <> 'online' THEN
+    RETURN 'franchise.delivery_mode_not_permitted';
+  END IF;
+  -- The place: the named area, or the country's root area.
+  IF p_location_type = 'territory' THEN
+    SELECT t.id INTO v_place FROM franchise.territories t
+     WHERE t.country_code = p_delivery_country AND t.area_code = p_location_ref;
+  ELSE
+    SELECT t.id INTO v_place FROM franchise.territories t
+     WHERE t.country_code = p_delivery_country AND t.parent_id IS NULL
+       AND t.area_code = p_delivery_country;
+  END IF;
+  -- The nearest current right on the place or an ancestor; of two rights
+  -- on one area, a 'not_allowed' rule wins (fail closed).
+  SELECT r.online_recruitment_rule INTO v_rule
+    FROM franchise.territory_closure c
+    JOIN franchise.territory_rights r ON r.territory_id = c.ancestor_id
+   WHERE c.descendant_id = v_place
+     AND r.tenant_id = p_franchise_id AND r.agreement_version_id = v_version_id
+     AND r.valid_from <= v_now AND r.valid_to > v_now
+   ORDER BY c.depth, r.online_recruitment_rule DESC
+   LIMIT 1;
+  IF v_rule IS NULL THEN
+    RETURN 'franchise.territory_not_granted';
+  END IF;
+  IF (p_location_type = 'online' OR p_delivery_mode = 'online') AND v_rule <> 'allowed' THEN
+    RETURN 'franchise.online_recruitment_not_permitted';
+  END IF;
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION franchise.agreement_refusal(p_franchise_id uuid, p_program_id uuid, p_delivery_country text, p_delivery_mode text, p_location_type text, p_location_ref text) OWNER TO fn_franchise_agreements;
+
+--
+-- Name: FUNCTION agreement_refusal(p_franchise_id uuid, p_program_id uuid, p_delivery_country text, p_delivery_mode text, p_location_type text, p_location_ref text); Type: COMMENT; Schema: franchise; Owner: fn_franchise_agreements
+--
+
+COMMENT ON FUNCTION franchise.agreement_refusal(p_franchise_id uuid, p_program_id uuid, p_delivery_country text, p_delivery_mode text, p_location_type text, p_location_ref text) IS 'Why a franchise may not sell or enrol a program here now under its agreement, or NULL (FMS-02, FMS-03, FMS-06, task 20).';
+
+--
+-- Name: agreement_writer(oid, uuid); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.agreement_writer(p_relid oid, p_tenant_id uuid) RETURNS boolean
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
+                       FROM pg_catalog.pg_class c WHERE c.oid = p_relid) THEN
+    RETURN false;
+  END IF;
+  IF app.person_id() IS NULL
+     OR NOT (app.hq_tenant_id() = ANY (app.tenant_ids()))
+     OR NOT (p_tenant_id = ANY (app.tenant_ids())) THEN
+    RAISE EXCEPTION 'franchise.permission_denied: HQ staff write franchise agreements'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN true;
+END
+$$;
+
+ALTER FUNCTION franchise.agreement_writer(p_relid oid, p_tenant_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION agreement_writer(p_relid oid, p_tenant_id uuid); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.agreement_writer(p_relid oid, p_tenant_id uuid) IS 'False for the table owner; true for an HQ person with the tenant in scope; refuses anyone else (task 20).';
+
+--
+-- Name: check_agreement_approval(); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.check_agreement_approval() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_status text;
+  v_file uuid;
+  v_preparer uuid;
+  v_recorder uuid;
+BEGIN
+  IF NOT franchise.agreement_writer(TG_RELID, NEW.tenant_id) THEN
+    RETURN NEW;
+  END IF;
+  SELECT v.status, v.signed_file_id, v.prepared_by, v.evidence_recorded_by
+    INTO v_status, v_file, v_preparer, v_recorder
+    FROM franchise.agreement_versions v
+   WHERE v.tenant_id = NEW.tenant_id AND v.id = NEW.agreement_version_id
+     FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'franchise.permission_denied: the version is not in the caller''s scope'
+      USING ERRCODE = '42501';
+  END IF;
+  IF v_status <> 'draft' THEN
+    RAISE EXCEPTION 'franchise.agreement_version_signed: only a draft takes an approval'
+      USING ERRCODE = '23514';
+  END IF;
+  IF NEW.approver_person_id IS DISTINCT FROM app.person_id() THEN
+    RAISE EXCEPTION 'franchise.permission_denied: the caller approves'
+      USING ERRCODE = '42501';
+  END IF;
+  -- Four eyes (owner rule "follow industry standards and the SRS", as for
+  -- catalog publication): whoever prepared the draft, changed its terms,
+  -- programs, services or territory rights, or recorded its signed document
+  -- never approves it, so two other people always approve (commit security
+  -- review: every contributor is a preparer).
+  IF NEW.approver_person_id = v_preparer OR NEW.approver_person_id = v_recorder
+     OR EXISTS (SELECT 1 FROM franchise.agreement_contributors c
+                 WHERE c.tenant_id = NEW.tenant_id
+                   AND c.agreement_version_id = NEW.agreement_version_id
+                   AND c.person_id = NEW.approver_person_id) THEN
+    RAISE EXCEPTION 'franchise.approver_is_preparer: the preparer or evidence recorder does not approve'
+      USING ERRCODE = '42501';
+  END IF;
+  IF v_file IS NULL THEN
+    RAISE EXCEPTION 'franchise.agreement_evidence_missing: a version is approved with its signed document'
+      USING ERRCODE = '23514';
+  END IF;
+  -- The approval names the document the approver reviewed (commit security
+  -- review of task 20).
+  IF NEW.signed_file_id IS DISTINCT FROM v_file THEN
+    RAISE EXCEPTION 'franchise.version_conflict: the approval names another signed document'
+      USING ERRCODE = '23514';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM franchise.agreement_programs p
+                  WHERE p.tenant_id = NEW.tenant_id AND p.agreement_version_id = NEW.agreement_version_id)
+     OR NOT EXISTS (SELECT 1 FROM franchise.territory_rights r
+                     WHERE r.tenant_id = NEW.tenant_id
+                       AND r.agreement_version_id = NEW.agreement_version_id) THEN
+    RAISE EXCEPTION 'franchise.agreement_incomplete: a version names at least one program and one territory right'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION franchise.check_agreement_approval() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_agreement_approval(); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.check_agreement_approval() IS 'Row trigger before inserts: an HQ person approves a complete draft with signed evidence, once (FMS-06).';
+
+--
+-- Name: check_agreement_change(); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.check_agreement_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT franchise.agreement_writer(TG_RELID, NEW.tenant_id) THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'draft' OR NEW.created_by IS DISTINCT FROM app.person_id()
+       OR NEW.row_version <> 1 THEN
+      RAISE EXCEPTION 'franchise.agreement_start: an agreement starts as a draft by the caller'
+        USING ERRCODE = '23514';
+    END IF;
+    -- The approved application this franchise tenant was created from
+    -- (FMS-05: no contract without passed due diligence). Read under the
+    -- caller's row-level security: an application HQ cannot see is refused.
+    IF NOT EXISTS (SELECT 1 FROM franchise.applications a
+                    WHERE a.tenant_id = app.hq_tenant_id() AND a.id = NEW.application_id
+                      AND a.status = 'approved' AND a.created_tenant_id = NEW.tenant_id) THEN
+      RAISE EXCEPTION 'franchise.agreement_application_invalid: the franchise has no approved application'
+        USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF NEW.application_id IS DISTINCT FROM OLD.application_id
+     OR NEW.created_by IS DISTINCT FROM OLD.created_by
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'franchise.agreement_fixed: what an agreement is never changes'
+      USING ERRCODE = '23514';
+  END IF;
+  IF NEW.status IS DISTINCT FROM OLD.status THEN
+    -- Task 20 signs; activation (task 21), expiry and termination (tasks
+    -- 50 to 52) add their steps here.
+    IF NOT (OLD.status = 'draft' AND NEW.status = 'signed' AND EXISTS (
+              SELECT 1 FROM franchise.agreement_versions v
+               WHERE v.tenant_id = NEW.tenant_id AND v.agreement_id = NEW.id
+                 AND v.status = 'signed')) THEN
+      RAISE EXCEPTION 'franchise.agreement_transition_invalid: % -> % is not allowed',
+        OLD.status, NEW.status
+        USING ERRCODE = '22023';
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION franchise.check_agreement_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_agreement_change(); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.check_agreement_change() IS 'Row trigger before writes: HQ writes agreements; draft -> signed only with a signed version (FMS-06).';
+
+--
+-- Name: check_agreement_part_change(); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.check_agreement_part_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_row record;
+  v_type text;
+  v_from date;
+  v_to date;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    v_row := OLD;
+  ELSE
+    v_row := NEW;
+  END IF;
+  IF NOT franchise.agreement_writer(TG_RELID, v_row.tenant_id) THEN
+    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+  END IF;
+  SELECT o.franchise_type, o.effective_from, o.expires_on INTO v_type, v_from, v_to
+    FROM franchise.lock_open_version(v_row.tenant_id, v_row.agreement_version_id) o;
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  CASE TG_TABLE_NAME
+    WHEN 'agreement_programs' THEN
+      IF (SELECT pg_catalog.count(*) FROM franchise.agreement_programs p
+           WHERE p.tenant_id = NEW.tenant_id AND p.agreement_version_id = NEW.agreement_version_id) >= 100 THEN
+        RAISE EXCEPTION 'franchise.agreement_too_many_parts: at most 100 programs'
+          USING ERRCODE = '23514';
+      END IF;
+    WHEN 'agreement_services' THEN
+      IF NEW.service_code = 'centre_operations' AND v_type = 'online' THEN
+        RAISE EXCEPTION 'franchise.service_not_permitted: an online-only franchise runs no centre (FMS-02)'
+          USING ERRCODE = '23514';
+      END IF;
+    WHEN 'territory_rights' THEN
+      IF NEW.created_by IS DISTINCT FROM app.person_id() THEN
+        RAISE EXCEPTION 'franchise.permission_denied: the caller grants the right'
+          USING ERRCODE = '42501';
+      END IF;
+      -- A right lies inside the version's term (UTC days, end exclusive).
+      IF NEW.valid_from < (v_from::timestamp AT TIME ZONE 'UTC')
+         OR NEW.valid_to > ((v_to + 1)::timestamp AT TIME ZONE 'UTC') THEN
+        RAISE EXCEPTION 'franchise.territory_right_outside_term: a right lies inside the agreement term'
+          USING ERRCODE = '23514';
+      END IF;
+      IF (SELECT pg_catalog.count(*) FROM franchise.territory_rights r
+           WHERE r.tenant_id = NEW.tenant_id AND r.agreement_version_id = NEW.agreement_version_id) >= 100 THEN
+        RAISE EXCEPTION 'franchise.agreement_too_many_parts: at most 100 territory rights'
+          USING ERRCODE = '23514';
+      END IF;
+  END CASE;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION franchise.check_agreement_part_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_agreement_part_change(); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.check_agreement_part_change() IS 'Row trigger before inserts and deletes: programs, services and rights change only on a draft without signed evidence or approvals (FMS-02, FMS-06).';
+
+--
+-- Name: check_agreement_version_change(); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.check_agreement_version_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_agreement_status text;
+  v_next integer;
+  v_terms_changed boolean;
+  v_evidence_changed boolean;
+BEGIN
+  IF NOT franchise.agreement_writer(TG_RELID, NEW.tenant_id) THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    SELECT a.status INTO v_agreement_status FROM franchise.agreements a
+     WHERE a.tenant_id = NEW.tenant_id AND a.id = NEW.agreement_id
+       FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'franchise.permission_denied: the agreement is not in the caller''s scope'
+        USING ERRCODE = '42501';
+    END IF;
+    IF v_agreement_status IN ('expired', 'terminated') THEN
+      RAISE EXCEPTION 'franchise.agreement_ended: an ended agreement takes no new version'
+        USING ERRCODE = '23514';
+    END IF;
+    SELECT COALESCE(pg_catalog.max(v.version_no), 0) + 1 INTO v_next
+      FROM franchise.agreement_versions v
+     WHERE v.tenant_id = NEW.tenant_id AND v.agreement_id = NEW.agreement_id;
+    IF NEW.version_no IS DISTINCT FROM v_next OR NEW.status <> 'draft'
+       OR NEW.prepared_by IS DISTINCT FROM v_me OR NEW.row_version <> 1
+       OR NEW.signed_file_id IS NOT NULL OR NEW.signed_at IS NOT NULL THEN
+      RAISE EXCEPTION 'franchise.agreement_version_start: a version starts as the next unsigned draft by the caller'
+        USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF OLD.status = 'signed' THEN
+    RAISE EXCEPTION 'franchise.agreement_version_signed: a signed version never changes (FMS-06)'
+      USING ERRCODE = '23514';
+  END IF;
+  IF OLD.status = 'withdrawn' THEN
+    RAISE EXCEPTION 'franchise.agreement_version_withdrawn: a withdrawn draft never changes'
+      USING ERRCODE = '23514';
+  END IF;
+  IF NEW.agreement_id IS DISTINCT FROM OLD.agreement_id
+     OR NEW.version_no IS DISTINCT FROM OLD.version_no
+     OR NEW.prepared_by IS DISTINCT FROM OLD.prepared_by
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'franchise.agreement_fixed: what a version is never changes'
+      USING ERRCODE = '23514';
+  END IF;
+  v_terms_changed := NEW.franchise_type IS DISTINCT FROM OLD.franchise_type
+    OR NEW.effective_from IS DISTINCT FROM OLD.effective_from
+    OR NEW.expires_on IS DISTINCT FROM OLD.expires_on
+    OR NEW.renewal_notice_days IS DISTINCT FROM OLD.renewal_notice_days
+    OR NEW.sub_franchising_allowed IS DISTINCT FROM OLD.sub_franchising_allowed;
+  v_evidence_changed := NEW.signed_file_id IS DISTINCT FROM OLD.signed_file_id
+    OR NEW.signature_provider IS DISTINCT FROM OLD.signature_provider
+    OR NEW.signature_reference IS DISTINCT FROM OLD.signature_reference
+    OR NEW.evidence_recorded_by IS DISTINCT FROM OLD.evidence_recorded_by
+    OR NEW.evidence_recorded_at IS DISTINCT FROM OLD.evidence_recorded_at;
+
+  IF v_terms_changed OR v_evidence_changed THEN
+    IF NEW.status <> 'draft' THEN
+      RAISE EXCEPTION 'franchise.agreement_version_locked: terms and evidence change only on a draft'
+        USING ERRCODE = '23514';
+    END IF;
+    IF EXISTS (SELECT 1 FROM franchise.agreement_approvals a
+                WHERE a.tenant_id = NEW.tenant_id AND a.agreement_version_id = NEW.id) THEN
+      RAISE EXCEPTION 'franchise.agreement_version_locked: an approved draft does not change'
+        USING ERRCODE = '23514';
+    END IF;
+    -- New terms need new evidence: the signed document shows the terms.
+    IF v_terms_changed AND NEW.signed_file_id IS NOT NULL THEN
+      RAISE EXCEPTION 'franchise.agreement_version_locked: the terms of a draft with signed evidence do not change'
+        USING ERRCODE = '23514';
+    END IF;
+    IF v_evidence_changed AND NEW.signed_file_id IS NOT NULL
+       AND NEW.evidence_recorded_by IS DISTINCT FROM v_me THEN
+      RAISE EXCEPTION 'franchise.permission_denied: the caller records the evidence'
+        USING ERRCODE = '42501';
+    END IF;
+    -- Every right stays inside the term (domain review of task 20).
+    IF EXISTS (SELECT 1 FROM franchise.territory_rights r
+                WHERE r.tenant_id = NEW.tenant_id AND r.agreement_version_id = NEW.id
+                  AND (r.valid_from < (NEW.effective_from::timestamp AT TIME ZONE 'UTC')
+                       OR r.valid_to > ((NEW.expires_on + 1)::timestamp AT TIME ZONE 'UTC'))) THEN
+      RAISE EXCEPTION 'franchise.territory_right_outside_term: a right lies inside the agreement term'
+        USING ERRCODE = '23514';
+    END IF;
+    -- FMS-02: an online-only franchise runs no centre.
+    IF NEW.franchise_type = 'online' AND EXISTS (
+         SELECT 1 FROM franchise.agreement_services s
+          WHERE s.tenant_id = NEW.tenant_id AND s.agreement_version_id = NEW.id
+            AND s.service_code = 'centre_operations') THEN
+      RAISE EXCEPTION 'franchise.service_not_permitted: an online-only franchise runs no centre (FMS-02)'
+        USING ERRCODE = '23514';
+    END IF;
+  END IF;
+
+  -- A draft that will not be signed is withdrawn (domain review of task
+  -- 20): it keeps its parts and approvals as history, stops reserving its
+  -- territory rights and frees the agreement for a new draft.
+  IF OLD.status = 'draft' AND NEW.status = 'withdrawn' THEN
+    IF v_terms_changed OR v_evidence_changed OR NEW.signed_at IS NOT NULL THEN
+      RAISE EXCEPTION 'franchise.agreement_transition_invalid: a withdrawal changes nothing else'
+        USING ERRCODE = '22023';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF NEW.status IS DISTINCT FROM OLD.status THEN
+    IF NOT (OLD.status = 'draft' AND NEW.status = 'signed') THEN
+      RAISE EXCEPTION 'franchise.agreement_transition_invalid: % -> % is not allowed',
+        OLD.status, NEW.status
+        USING ERRCODE = '22023';
+    END IF;
+    IF NEW.signed_file_id IS NULL THEN
+      RAISE EXCEPTION 'franchise.agreement_evidence_missing: a version is signed only with its signed document'
+        USING ERRCODE = '23514';
+    END IF;
+    -- Every approval names the signed document being signed: a document
+    -- swapped after an approval is never signed (commit security review).
+    IF EXISTS (SELECT 1 FROM franchise.agreement_approvals a
+                WHERE a.tenant_id = NEW.tenant_id AND a.agreement_version_id = NEW.id
+                  AND a.signed_file_id IS DISTINCT FROM NEW.signed_file_id) THEN
+      RAISE EXCEPTION 'franchise.version_conflict: an approval names another signed document'
+        USING ERRCODE = '23514';
+    END IF;
+    -- Four eyes at signing too, whatever path wrote the approvals (security
+    -- review): neither the preparer nor the evidence recorder approved.
+    IF EXISTS (SELECT 1 FROM franchise.agreement_approvals a
+                WHERE a.tenant_id = NEW.tenant_id AND a.agreement_version_id = NEW.id
+                  AND (a.approver_person_id IN (NEW.prepared_by, NEW.evidence_recorded_by)
+                       OR EXISTS (SELECT 1 FROM franchise.agreement_contributors c
+                                   WHERE c.tenant_id = a.tenant_id
+                                     AND c.agreement_version_id = a.agreement_version_id
+                                     AND c.person_id = a.approver_person_id))) THEN
+      RAISE EXCEPTION 'franchise.approver_is_preparer: the preparer or evidence recorder approved'
+        USING ERRCODE = '42501';
+    END IF;
+    -- Two HQ approvals by two different people (milestone Q-19, FMS-06).
+    IF (SELECT pg_catalog.count(DISTINCT a.approver_person_id) FROM franchise.agreement_approvals a
+         WHERE a.tenant_id = NEW.tenant_id AND a.agreement_version_id = NEW.id) < 2 THEN
+      RAISE EXCEPTION 'franchise.agreement_approvals_missing: two different HQ people approve a version'
+        USING ERRCODE = '23514';
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION franchise.check_agreement_version_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_agreement_version_change(); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.check_agreement_version_change() IS 'Row trigger before writes: versions start as drafts, change only before approval, and are signed with evidence and two approvals (FMS-06).';
+
+--
 -- Name: check_application_change(); Type: FUNCTION; Schema: franchise; Owner: app_migrator
 --
 
@@ -10630,6 +11127,49 @@ ALTER FUNCTION franchise.check_application_part_change() OWNER TO app_migrator;
 COMMENT ON FUNCTION franchise.check_application_part_change() IS 'Row trigger before inserts and deletes: owners and documents change only on the applicant''s own draft (FMS-05).';
 
 --
+-- Name: check_centre_request(); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.check_centre_request() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_version_id uuid;
+  v_type text;
+  v_expired boolean;
+BEGIN
+  IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
+                       FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
+    RETURN NEW;
+  END IF;
+  IF app.person_id() IS NULL OR NEW.requested_by IS DISTINCT FROM app.person_id()
+     OR NEW.status <> 'submitted' THEN
+    RAISE EXCEPTION 'franchise.centre_request_start: a request starts submitted by the caller'
+      USING ERRCODE = '23514';
+  END IF;
+  SELECT c.version_id, c.franchise_type, c.expired INTO v_version_id, v_type, v_expired
+    FROM franchise.current_agreement_version(NEW.tenant_id) c;
+  IF v_version_id IS NULL OR v_expired OR v_type = 'online' OR NOT EXISTS (
+       SELECT 1 FROM franchise.agreement_services s
+        WHERE s.tenant_id = NEW.tenant_id AND s.agreement_version_id = v_version_id
+          AND s.service_code = 'centre_operations') THEN
+    RAISE EXCEPTION 'franchise.centre_not_permitted: the agreement permits no centre (FMS-02)'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION franchise.check_centre_request() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_centre_request(); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.check_centre_request() IS 'Row trigger before inserts: a centre request needs a current agreement that permits a centre (FMS-02).';
+
+--
 -- Name: check_due_diligence_change(); Type: FUNCTION; Schema: franchise; Owner: app_migrator
 --
 
@@ -10706,6 +11246,162 @@ ALTER FUNCTION franchise.check_due_diligence_change() OWNER TO app_migrator;
 COMMENT ON FUNCTION franchise.check_due_diligence_change() IS 'Row trigger before writes: due-diligence checks are opened and recorded once by HQ reviewers (FMS-05).';
 
 --
+-- Name: check_territory_overlap(); Type: FUNCTION; Schema: franchise; Owner: fn_franchise_agreements
+--
+
+CREATE FUNCTION franchise.check_territory_overlap() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_root uuid;
+BEGIN
+  IF TG_TABLE_SCHEMA <> 'franchise' OR TG_TABLE_NAME <> 'territory_rights' THEN
+    RETURN NULL;
+  END IF;
+  -- The lock-then-read below is sound only under read committed, where each
+  -- statement takes a new snapshot; a repeatable-read or serializable
+  -- transaction would read from before the lock and miss a conflicting
+  -- right (domain review of task 20: this trigger is the only wall).
+  IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'franchise.territory_check_isolation: territory rights are granted under read committed only'
+      USING ERRCODE = '25001';
+  END IF;
+  -- The root of the area's tree: every ancestor and descendant shares it,
+  -- whatever country codes the reference data gives them (security review
+  -- of task 20).
+  SELECT c.ancestor_id INTO v_root FROM franchise.territory_closure c
+   WHERE c.descendant_id = NEW.territory_id
+   ORDER BY c.depth DESC
+   LIMIT 1;
+  IF v_root IS NULL THEN
+    RAISE EXCEPTION 'franchise.territory_unknown: unknown territory' USING ERRCODE = '23503';
+  END IF;
+  -- Key 15 (apps/api/AGENTS.md): the rights of one area tree are checked
+  -- one at a time, so two parallel grants cannot both pass. Every
+  -- statement below takes a new snapshot (read committed), so it sees the
+  -- rights committed by the transaction it waited for.
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868515, pg_catalog.hashtext(v_root::text));
+  -- A right reserves its area while its version is a draft, or is signed
+  -- and not yet replaced: a later signed version of the same agreement
+  -- ends it at that version's start. Withdrawn drafts reserve nothing
+  -- (domain review of task 20).
+  IF EXISTS (
+    SELECT 1
+      FROM franchise.territory_rights r
+      JOIN franchise.agreement_versions v
+        ON v.tenant_id = r.tenant_id AND v.id = r.agreement_version_id
+      JOIN franchise.territory_closure c
+        ON (c.ancestor_id = r.territory_id AND c.descendant_id = NEW.territory_id)
+        OR (c.ancestor_id = NEW.territory_id AND c.descendant_id = r.territory_id)
+      CROSS JOIN LATERAL (
+        SELECT LEAST(r.valid_to, (
+                 SELECT pg_catalog.min(n.effective_from)::timestamp AT TIME ZONE 'UTC'
+                   FROM franchise.agreement_versions n
+                  WHERE n.tenant_id = v.tenant_id AND n.agreement_id = v.agreement_id
+                    AND n.status = 'signed' AND n.version_no > v.version_no)) AS reserved_to
+      ) e
+     WHERE r.tenant_id <> NEW.tenant_id
+       AND v.status IN ('draft', 'signed')
+       AND (r.exclusivity = 'exclusive' OR NEW.exclusivity = 'exclusive')
+       AND e.reserved_to > r.valid_from
+       AND pg_catalog.tstzrange(r.valid_from, e.reserved_to)
+           OPERATOR(pg_catalog.&&) pg_catalog.tstzrange(NEW.valid_from, NEW.valid_to)) THEN
+    RAISE EXCEPTION 'franchise.territory_conflict: an exclusive right overlaps another franchise''s right (FMS-03)'
+      USING ERRCODE = '23P01';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION franchise.check_territory_overlap() OWNER TO fn_franchise_agreements;
+
+--
+-- Name: FUNCTION check_territory_overlap(); Type: COMMENT; Schema: franchise; Owner: fn_franchise_agreements
+--
+
+COMMENT ON FUNCTION franchise.check_territory_overlap() IS 'Row trigger before inserts: refuses an exclusive right that overlaps another franchise''s right on the area, an ancestor or a descendant (FMS-03).';
+
+--
+-- Name: current_agreement_version(uuid); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.current_agreement_version(p_tenant_id uuid) RETURNS TABLE(version_id uuid, franchise_type text, expired boolean)
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  -- PL/pgSQL, so the body is checked when it first runs (the tables come in
+  -- 20261222150200).
+  RETURN QUERY
+  SELECT v.id, v.franchise_type,
+         v.expires_on < (pg_catalog.now() AT TIME ZONE 'UTC')::date
+    FROM franchise.agreement_versions v
+    JOIN franchise.agreements a ON a.tenant_id = v.tenant_id AND a.id = v.agreement_id
+   WHERE v.tenant_id = p_tenant_id AND v.status = 'signed'
+     AND a.status IN ('signed', 'active')
+     AND v.effective_from <= (pg_catalog.now() AT TIME ZONE 'UTC')::date
+   ORDER BY v.version_no DESC
+   LIMIT 1;
+END
+$$;
+
+ALTER FUNCTION franchise.current_agreement_version(p_tenant_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION current_agreement_version(p_tenant_id uuid); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.current_agreement_version(p_tenant_id uuid) IS 'The signed version with the highest number that has started, and whether it expired (FMS-06, task 20).';
+
+--
+-- Name: lock_open_version(uuid, uuid); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.lock_open_version(p_tenant_id uuid, p_version_id uuid) RETURNS TABLE(franchise_type text, effective_from date, expires_on date)
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_status text;
+  v_file uuid;
+BEGIN
+  SELECT v.status, v.signed_file_id, v.franchise_type, v.effective_from, v.expires_on
+    INTO v_status, v_file, franchise_type, effective_from, expires_on
+    FROM franchise.agreement_versions v
+   WHERE v.tenant_id = p_tenant_id AND v.id = p_version_id
+     FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'franchise.permission_denied: the version is not in the caller''s scope'
+      USING ERRCODE = '42501';
+  END IF;
+  IF v_status = 'withdrawn' THEN
+    RAISE EXCEPTION 'franchise.agreement_version_withdrawn: a withdrawn draft never changes'
+      USING ERRCODE = '23514';
+  END IF;
+  IF v_status <> 'draft' THEN
+    RAISE EXCEPTION 'franchise.agreement_version_signed: a signed version never changes (FMS-06)'
+      USING ERRCODE = '23514';
+  END IF;
+  IF v_file IS NOT NULL OR EXISTS (
+       SELECT 1 FROM franchise.agreement_approvals a
+        WHERE a.tenant_id = p_tenant_id AND a.agreement_version_id = p_version_id) THEN
+    RAISE EXCEPTION 'franchise.agreement_version_locked: a draft with signed evidence or approvals does not change'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEXT;
+END
+$$;
+
+ALTER FUNCTION franchise.lock_open_version(p_tenant_id uuid, p_version_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION lock_open_version(p_tenant_id uuid, p_version_id uuid); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.lock_open_version(p_tenant_id uuid, p_version_id uuid) IS 'Locks a draft version without signed evidence or approvals, or refuses (FMS-06, task 20).';
+
+--
 -- Name: purge_expired_idempotency_keys(integer); Type: FUNCTION; Schema: franchise; Owner: fn_franchise_retention
 --
 
@@ -10739,6 +11435,95 @@ ALTER FUNCTION franchise.purge_expired_idempotency_keys(p_limit integer) OWNER T
 --
 
 COMMENT ON FUNCTION franchise.purge_expired_idempotency_keys(p_limit integer) IS 'Retention purge of franchise.idempotency_keys (OBX-6): deletes up to p_limit expired rows.';
+
+--
+-- Name: record_agreement_contributor(); Type: FUNCTION; Schema: franchise; Owner: fn_franchise_history
+--
+
+CREATE FUNCTION franchise.record_agreement_contributor() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_row record;
+  v_version uuid;
+BEGIN
+  IF TG_TABLE_SCHEMA <> 'franchise'
+     OR TG_TABLE_NAME NOT IN ('agreement_versions', 'agreement_programs', 'agreement_services',
+                              'territory_rights')
+     OR v_me IS NULL THEN
+    RETURN NULL;
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    v_row := OLD;
+  ELSE
+    v_row := NEW;
+  END IF;
+  IF TG_TABLE_NAME = 'agreement_versions' THEN
+    IF TG_OP = 'UPDATE'
+       AND NEW.franchise_type IS NOT DISTINCT FROM OLD.franchise_type
+       AND NEW.effective_from IS NOT DISTINCT FROM OLD.effective_from
+       AND NEW.expires_on IS NOT DISTINCT FROM OLD.expires_on
+       AND NEW.renewal_notice_days IS NOT DISTINCT FROM OLD.renewal_notice_days
+       AND NEW.sub_franchising_allowed IS NOT DISTINCT FROM OLD.sub_franchising_allowed
+       AND NEW.signed_file_id IS NOT DISTINCT FROM OLD.signed_file_id
+       AND NEW.signature_provider IS NOT DISTINCT FROM OLD.signature_provider
+       AND NEW.signature_reference IS NOT DISTINCT FROM OLD.signature_reference
+       AND NEW.evidence_recorded_by IS NOT DISTINCT FROM OLD.evidence_recorded_by THEN
+      RETURN NULL;
+    END IF;
+    v_version := NEW.id;
+  ELSE
+    v_version := v_row.agreement_version_id;
+  END IF;
+  INSERT INTO franchise.agreement_contributors (tenant_id, agreement_version_id, person_id)
+  VALUES (v_row.tenant_id, v_version, v_me)
+  ON CONFLICT DO NOTHING;
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION franchise.record_agreement_contributor() OWNER TO fn_franchise_history;
+
+--
+-- Name: FUNCTION record_agreement_contributor(); Type: COMMENT; Schema: franchise; Owner: fn_franchise_history
+--
+
+COMMENT ON FUNCTION franchise.record_agreement_contributor() IS 'AFTER trigger: whoever changes a version''s content joins its contributors, who never approve it (four eyes, task 20).';
+
+--
+-- Name: record_agreement_status(); Type: FUNCTION; Schema: franchise; Owner: fn_franchise_history
+--
+
+CREATE FUNCTION franchise.record_agreement_status() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF TG_TABLE_SCHEMA <> 'franchise' OR TG_TABLE_NAME NOT IN ('agreements', 'agreement_versions')
+     OR v_me IS NULL THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO franchise.status_history (tenant_id, entity_type, entity_id, from_status, to_status,
+                                        actor_type, actor_id)
+  VALUES (NEW.tenant_id,
+          CASE TG_TABLE_NAME WHEN 'agreements' THEN 'franchise.agreement'
+                             ELSE 'franchise.agreement_version' END,
+          NEW.id, CASE WHEN TG_OP = 'UPDATE' THEN OLD.status END, NEW.status, 'person', v_me);
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION franchise.record_agreement_status() OWNER TO fn_franchise_history;
+
+--
+-- Name: FUNCTION record_agreement_status(); Type: COMMENT; Schema: franchise; Owner: fn_franchise_history
+--
+
+COMMENT ON FUNCTION franchise.record_agreement_status() IS 'AFTER trigger: an agreement or version status change joins franchise.status_history (D8).';
 
 --
 -- Name: record_application_status(); Type: FUNCTION; Schema: franchise; Owner: fn_franchise_history
@@ -17491,6 +18276,468 @@ COMMENT ON COLUMN finance.tax_rate_versions.valid_to IS 'class=public';
 COMMENT ON COLUMN finance.tax_rate_versions.created_at IS 'class=internal';
 
 --
+-- Name: agreement_approvals; Type: TABLE; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TABLE franchise.agreement_approvals (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    agreement_version_id uuid NOT NULL,
+    approver_person_id uuid NOT NULL,
+    signed_file_id uuid NOT NULL,
+    reason_code text NOT NULL,
+    approved_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT agreement_approvals_reason_format CHECK ((reason_code ~ '^[a-z][a-z0-9_]{0,63}$'::text))
+);
+
+ALTER TABLE ONLY franchise.agreement_approvals FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE franchise.agreement_approvals OWNER TO app_migrator;
+
+--
+-- Name: TABLE agreement_approvals; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON TABLE franchise.agreement_approvals IS 'HQ approvals of agreement versions (FMS-06 approval history): append-only.';
+
+--
+-- Name: COLUMN agreement_approvals.tenant_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_approvals.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_approvals.id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_approvals.id IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_approvals.agreement_version_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_approvals.agreement_version_id IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_approvals.approver_person_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_approvals.approver_person_id IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_approvals.signed_file_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_approvals.signed_file_id IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_approvals.reason_code; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_approvals.reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_approvals.approved_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_approvals.approved_at IS 'class=internal';
+
+--
+-- Name: agreement_contributors; Type: TABLE; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TABLE franchise.agreement_contributors (
+    tenant_id uuid NOT NULL,
+    agreement_version_id uuid NOT NULL,
+    person_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE ONLY franchise.agreement_contributors FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE franchise.agreement_contributors OWNER TO app_migrator;
+
+--
+-- Name: TABLE agreement_contributors; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON TABLE franchise.agreement_contributors IS 'People who changed an agreement version''s content; none of them approves it (four eyes, task 20).';
+
+--
+-- Name: COLUMN agreement_contributors.tenant_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_contributors.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_contributors.agreement_version_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_contributors.agreement_version_id IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_contributors.person_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_contributors.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_contributors.created_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_contributors.created_at IS 'class=internal';
+
+--
+-- Name: agreement_programs; Type: TABLE; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TABLE franchise.agreement_programs (
+    tenant_id uuid NOT NULL,
+    agreement_version_id uuid NOT NULL,
+    program_id uuid NOT NULL,
+    capacity integer,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT agreement_programs_capacity_range CHECK (((capacity >= 1) AND (capacity <= 1000000)))
+);
+
+ALTER TABLE ONLY franchise.agreement_programs FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE franchise.agreement_programs OWNER TO app_migrator;
+
+--
+-- Name: TABLE agreement_programs; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON TABLE franchise.agreement_programs IS 'The programs an agreement version may sell (the commercial permission, data model 3.4).';
+
+--
+-- Name: COLUMN agreement_programs.tenant_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_programs.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_programs.agreement_version_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_programs.agreement_version_id IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_programs.program_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_programs.program_id IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_programs.capacity; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_programs.capacity IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_programs.created_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_programs.created_at IS 'class=internal';
+
+--
+-- Name: agreement_services; Type: TABLE; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TABLE franchise.agreement_services (
+    tenant_id uuid NOT NULL,
+    agreement_version_id uuid NOT NULL,
+    service_code text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT agreement_services_code_known CHECK ((service_code = ANY (ARRAY['recruitment'::text, 'admissions_support'::text, 'learner_support'::text, 'centre_operations'::text, 'exam_invigilation'::text])))
+);
+
+ALTER TABLE ONLY franchise.agreement_services FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE franchise.agreement_services OWNER TO app_migrator;
+
+--
+-- Name: TABLE agreement_services; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON TABLE franchise.agreement_services IS 'Permitted services of an agreement version (FMS-02).';
+
+--
+-- Name: COLUMN agreement_services.tenant_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_services.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_services.agreement_version_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_services.agreement_version_id IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_services.service_code; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_services.service_code IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_services.created_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_services.created_at IS 'class=internal';
+
+--
+-- Name: agreement_versions; Type: TABLE; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TABLE franchise.agreement_versions (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    agreement_id uuid NOT NULL,
+    version_no integer NOT NULL,
+    franchise_type text NOT NULL,
+    effective_from date NOT NULL,
+    expires_on date NOT NULL,
+    renewal_notice_days integer NOT NULL,
+    renewal_notice_on date GENERATED ALWAYS AS ((expires_on - renewal_notice_days)) STORED,
+    sub_franchising_allowed boolean DEFAULT false NOT NULL,
+    status text DEFAULT 'draft'::text NOT NULL,
+    prepared_by uuid NOT NULL,
+    signed_file_id uuid,
+    signature_provider text,
+    signature_reference text,
+    evidence_recorded_by uuid,
+    evidence_recorded_at timestamp with time zone,
+    signed_at timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT agreement_versions_evidence_whole CHECK ((((signed_file_id IS NULL) = (signature_provider IS NULL)) AND ((signed_file_id IS NULL) = (signature_reference IS NULL)) AND ((signed_file_id IS NULL) = (evidence_recorded_by IS NULL)) AND ((signed_file_id IS NULL) = (evidence_recorded_at IS NULL)))),
+    CONSTRAINT agreement_versions_notice_in_term CHECK (((expires_on - renewal_notice_days) > effective_from)),
+    CONSTRAINT agreement_versions_notice_range CHECK (((renewal_notice_days >= 1) AND (renewal_notice_days <= 730))),
+    CONSTRAINT agreement_versions_provider_format CHECK ((signature_provider ~ '^[a-z][a-z0-9-]{0,31}$'::text)),
+    CONSTRAINT agreement_versions_reference_format CHECK ((signature_reference ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'::text)),
+    CONSTRAINT agreement_versions_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT agreement_versions_signed CHECK ((((status = 'signed'::text) = (signed_at IS NOT NULL)) AND ((status <> 'signed'::text) OR (signed_file_id IS NOT NULL)))),
+    CONSTRAINT agreement_versions_status_known CHECK ((status = ANY (ARRAY['draft'::text, 'signed'::text, 'withdrawn'::text]))),
+    CONSTRAINT agreement_versions_sub_franchising_master CHECK (((NOT sub_franchising_allowed) OR (franchise_type = 'master'::text))),
+    CONSTRAINT agreement_versions_term CHECK ((expires_on > effective_from)),
+    CONSTRAINT agreement_versions_type_known CHECK ((franchise_type = ANY (ARRAY['online'::text, 'support_centre'::text, 'hybrid'::text, 'master'::text]))),
+    CONSTRAINT agreement_versions_version_no_range CHECK (((version_no >= 1) AND (version_no <= 1000)))
+);
+
+ALTER TABLE ONLY franchise.agreement_versions FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE franchise.agreement_versions OWNER TO app_migrator;
+
+--
+-- Name: TABLE agreement_versions; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON TABLE franchise.agreement_versions IS 'Versions of a franchise agreement (FMS-02, FMS-06, SRS §27 FranchiseAgreementVersion): immutable once signed.';
+
+--
+-- Name: COLUMN agreement_versions.tenant_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_versions.id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.id IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_versions.agreement_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.agreement_id IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_versions.version_no; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.version_no IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_versions.franchise_type; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.franchise_type IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_versions.effective_from; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.effective_from IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_versions.expires_on; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.expires_on IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_versions.renewal_notice_days; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.renewal_notice_days IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_versions.renewal_notice_on; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.renewal_notice_on IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_versions.sub_franchising_allowed; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.sub_franchising_allowed IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_versions.status; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.status IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_versions.prepared_by; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.prepared_by IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_versions.signed_file_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.signed_file_id IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_versions.signature_provider; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.signature_provider IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_versions.signature_reference; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.signature_reference IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_versions.evidence_recorded_by; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.evidence_recorded_by IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_versions.evidence_recorded_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.evidence_recorded_at IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_versions.signed_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.signed_at IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_versions.row_version; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_versions.created_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN agreement_versions.updated_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreement_versions.updated_at IS 'class=internal';
+
+--
+-- Name: agreements; Type: TABLE; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TABLE franchise.agreements (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    application_id uuid NOT NULL,
+    status text DEFAULT 'draft'::text NOT NULL,
+    created_by uuid NOT NULL,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT agreements_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT agreements_status_known CHECK ((status = ANY (ARRAY['draft'::text, 'signed'::text, 'active'::text, 'expired'::text, 'terminated'::text])))
+);
+
+ALTER TABLE ONLY franchise.agreements FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE franchise.agreements OWNER TO app_migrator;
+
+--
+-- Name: TABLE agreements; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON TABLE franchise.agreements IS 'Franchise agreements (FMS-06): one per franchise, versioned in agreement_versions.';
+
+--
+-- Name: COLUMN agreements.tenant_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreements.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN agreements.id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreements.id IS 'class=internal';
+
+--
+-- Name: COLUMN agreements.application_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreements.application_id IS 'class=internal';
+
+--
+-- Name: COLUMN agreements.status; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreements.status IS 'class=internal';
+
+--
+-- Name: COLUMN agreements.created_by; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreements.created_by IS 'class=internal';
+
+--
+-- Name: COLUMN agreements.row_version; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreements.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN agreements.created_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreements.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN agreements.updated_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.agreements.updated_at IS 'class=internal';
+
+--
 -- Name: application_documents; Type: TABLE; Schema: franchise; Owner: app_migrator
 --
 
@@ -17796,6 +19043,97 @@ COMMENT ON COLUMN franchise.applications.created_at IS 'class=internal';
 --
 
 COMMENT ON COLUMN franchise.applications.updated_at IS 'class=internal';
+
+--
+-- Name: centre_requests; Type: TABLE; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TABLE franchise.centre_requests (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    proposed_name text NOT NULL,
+    country_code text NOT NULL,
+    status text DEFAULT 'submitted'::text NOT NULL,
+    requested_by uuid NOT NULL,
+    approved_by uuid,
+    approved_at timestamp with time zone,
+    created_tenant_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT centre_requests_approved CHECK (((status = ANY (ARRAY['submitted'::text, 'rejected'::text, 'withdrawn'::text])) OR ((approved_by IS NOT NULL) AND (approved_by IS DISTINCT FROM requested_by) AND (approved_at IS NOT NULL)))),
+    CONSTRAINT centre_requests_country_format CHECK ((country_code ~ '^[A-Z]{2}$'::text)),
+    CONSTRAINT centre_requests_name_shape CHECK ((((char_length(proposed_name) >= 1) AND (char_length(proposed_name) <= 200)) AND (proposed_name !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT centre_requests_status_known CHECK ((status = ANY (ARRAY['submitted'::text, 'approved'::text, 'rejected'::text, 'withdrawn'::text])))
+);
+
+ALTER TABLE ONLY franchise.centre_requests FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE franchise.centre_requests OWNER TO app_migrator;
+
+--
+-- Name: TABLE centre_requests; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON TABLE franchise.centre_requests IS 'A franchise''s request for a centre (FMS-02): only under an agreement that permits a centre.';
+
+--
+-- Name: COLUMN centre_requests.tenant_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.centre_requests.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN centre_requests.id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.centre_requests.id IS 'class=internal';
+
+--
+-- Name: COLUMN centre_requests.proposed_name; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.centre_requests.proposed_name IS 'class=internal';
+
+--
+-- Name: COLUMN centre_requests.country_code; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.centre_requests.country_code IS 'class=internal';
+
+--
+-- Name: COLUMN centre_requests.status; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.centre_requests.status IS 'class=internal';
+
+--
+-- Name: COLUMN centre_requests.requested_by; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.centre_requests.requested_by IS 'class=internal';
+
+--
+-- Name: COLUMN centre_requests.approved_by; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.centre_requests.approved_by IS 'class=internal';
+
+--
+-- Name: COLUMN centre_requests.approved_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.centre_requests.approved_at IS 'class=internal';
+
+--
+-- Name: COLUMN centre_requests.created_tenant_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.centre_requests.created_tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN centre_requests.created_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.centre_requests.created_at IS 'class=internal';
 
 --
 -- Name: due_diligence_checks; Type: TABLE; Schema: franchise; Owner: app_migrator
@@ -18227,6 +19565,96 @@ COMMENT ON COLUMN franchise.territory_closure.depth IS 'class=public';
 --
 
 COMMENT ON COLUMN franchise.territory_closure.created_at IS 'class=internal';
+
+--
+-- Name: territory_rights; Type: TABLE; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TABLE franchise.territory_rights (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    agreement_version_id uuid NOT NULL,
+    territory_id uuid NOT NULL,
+    exclusivity text NOT NULL,
+    online_recruitment_rule text DEFAULT 'allowed'::text NOT NULL,
+    valid_from timestamp with time zone NOT NULL,
+    valid_to timestamp with time zone NOT NULL,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT territory_rights_exclusivity_known CHECK ((exclusivity = ANY (ARRAY['exclusive'::text, 'non_exclusive'::text]))),
+    CONSTRAINT territory_rights_online_rule_known CHECK ((online_recruitment_rule = ANY (ARRAY['allowed'::text, 'not_allowed'::text]))),
+    CONSTRAINT territory_rights_period CHECK ((valid_to > valid_from))
+);
+
+ALTER TABLE ONLY franchise.territory_rights FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE franchise.territory_rights OWNER TO app_migrator;
+
+--
+-- Name: TABLE territory_rights; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON TABLE franchise.territory_rights IS 'Territory rights of an agreement version (FMS-03): exclusive rights never overlap another franchise''s right.';
+
+--
+-- Name: COLUMN territory_rights.tenant_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territory_rights.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN territory_rights.id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territory_rights.id IS 'class=internal';
+
+--
+-- Name: COLUMN territory_rights.agreement_version_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territory_rights.agreement_version_id IS 'class=internal';
+
+--
+-- Name: COLUMN territory_rights.territory_id; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territory_rights.territory_id IS 'class=internal';
+
+--
+-- Name: COLUMN territory_rights.exclusivity; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territory_rights.exclusivity IS 'class=internal';
+
+--
+-- Name: COLUMN territory_rights.online_recruitment_rule; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territory_rights.online_recruitment_rule IS 'class=internal';
+
+--
+-- Name: COLUMN territory_rights.valid_from; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territory_rights.valid_from IS 'class=internal';
+
+--
+-- Name: COLUMN territory_rights.valid_to; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territory_rights.valid_to IS 'class=internal';
+
+--
+-- Name: COLUMN territory_rights.created_by; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territory_rights.created_by IS 'class=internal';
+
+--
+-- Name: COLUMN territory_rights.created_at; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.territory_rights.created_at IS 'class=internal';
 
 --
 -- Name: deliveries; Type: TABLE; Schema: notifications; Owner: app_migrator
@@ -21080,6 +22508,69 @@ ALTER TABLE ONLY finance.tax_rate_versions
     ADD CONSTRAINT tax_rate_versions_pkey PRIMARY KEY (id);
 
 --
+-- Name: agreement_approvals agreement_approvals_once; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.agreement_approvals
+    ADD CONSTRAINT agreement_approvals_once UNIQUE (tenant_id, agreement_version_id, approver_person_id);
+
+--
+-- Name: agreement_approvals agreement_approvals_pkey; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.agreement_approvals
+    ADD CONSTRAINT agreement_approvals_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: agreement_contributors agreement_contributors_pkey; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.agreement_contributors
+    ADD CONSTRAINT agreement_contributors_pkey PRIMARY KEY (tenant_id, agreement_version_id, person_id);
+
+--
+-- Name: agreement_programs agreement_programs_pkey; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.agreement_programs
+    ADD CONSTRAINT agreement_programs_pkey PRIMARY KEY (tenant_id, agreement_version_id, program_id);
+
+--
+-- Name: agreement_services agreement_services_pkey; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.agreement_services
+    ADD CONSTRAINT agreement_services_pkey PRIMARY KEY (tenant_id, agreement_version_id, service_code);
+
+--
+-- Name: agreement_versions agreement_versions_number_once; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.agreement_versions
+    ADD CONSTRAINT agreement_versions_number_once UNIQUE (tenant_id, agreement_id, version_no);
+
+--
+-- Name: agreement_versions agreement_versions_pkey; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.agreement_versions
+    ADD CONSTRAINT agreement_versions_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: agreements agreements_one_per_franchise; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.agreements
+    ADD CONSTRAINT agreements_one_per_franchise UNIQUE (tenant_id);
+
+--
+-- Name: agreements agreements_pkey; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.agreements
+    ADD CONSTRAINT agreements_pkey PRIMARY KEY (tenant_id, id);
+
+--
 -- Name: application_documents application_documents_file_once; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
 --
 
@@ -21106,6 +22597,13 @@ ALTER TABLE ONLY franchise.application_owners
 
 ALTER TABLE ONLY franchise.applications
     ADD CONSTRAINT applications_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: centre_requests centre_requests_pkey; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.centre_requests
+    ADD CONSTRAINT centre_requests_pkey PRIMARY KEY (tenant_id, id);
 
 --
 -- Name: due_diligence_checks due_diligence_checks_one_per_type; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
@@ -21162,6 +22660,13 @@ ALTER TABLE ONLY franchise.territories
 
 ALTER TABLE ONLY franchise.territory_closure
     ADD CONSTRAINT territory_closure_pkey PRIMARY KEY (ancestor_id, descendant_id);
+
+--
+-- Name: territory_rights territory_rights_pkey; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.territory_rights
+    ADD CONSTRAINT territory_rights_pkey PRIMARY KEY (tenant_id, id);
 
 --
 -- Name: deliveries deliveries_pkey; Type: CONSTRAINT; Schema: notifications; Owner: app_migrator
@@ -21825,6 +23330,12 @@ CREATE INDEX status_history_entity_idx ON finance.status_history USING btree (te
 CREATE INDEX student_awards_student_idx ON finance.student_awards USING btree (tenant_id, student_person_id);
 
 --
+-- Name: agreement_versions_one_draft; Type: INDEX; Schema: franchise; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX agreement_versions_one_draft ON franchise.agreement_versions USING btree (tenant_id, agreement_id) WHERE (status = 'draft'::text);
+
+--
 -- Name: application_owners_application_idx; Type: INDEX; Schema: franchise; Owner: app_migrator
 --
 
@@ -21877,6 +23388,12 @@ CREATE INDEX territories_parent_idx ON franchise.territories USING btree (parent
 --
 
 CREATE INDEX territory_closure_descendant_idx ON franchise.territory_closure USING btree (descendant_id);
+
+--
+-- Name: territory_rights_version_idx; Type: INDEX; Schema: franchise; Owner: app_migrator
+--
+
+CREATE INDEX territory_rights_version_idx ON franchise.territory_rights USING btree (tenant_id, agreement_version_id);
 
 --
 -- Name: idempotency_keys_expiry_idx; Type: INDEX; Schema: notifications; Owner: app_migrator
@@ -23043,10 +24560,34 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON finance.tax_codes FOR EACH
 CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON finance.tax_rate_versions FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
 
 --
+-- Name: agreement_approvals append_only_row; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON franchise.agreement_approvals FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: agreement_contributors append_only_row; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON franchise.agreement_contributors FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: status_history append_only_row; Type: TRIGGER; Schema: franchise; Owner: app_migrator
 --
 
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON franchise.status_history FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: agreement_approvals append_only_truncate; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON franchise.agreement_approvals FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: agreement_contributors append_only_truncate; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON franchise.agreement_contributors FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
 -- Name: status_history append_only_truncate; Type: TRIGGER; Schema: franchise; Owner: app_migrator
@@ -23055,10 +24596,52 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON franchise.status_histo
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON franchise.status_history FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: agreement_approvals check_agreement_approval; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER check_agreement_approval BEFORE INSERT ON franchise.agreement_approvals FOR EACH ROW EXECUTE FUNCTION franchise.check_agreement_approval();
+
+--
+-- Name: agreements check_agreement_change; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER check_agreement_change BEFORE INSERT OR UPDATE ON franchise.agreements FOR EACH ROW EXECUTE FUNCTION franchise.check_agreement_change();
+
+--
+-- Name: agreement_programs check_agreement_part_change; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER check_agreement_part_change BEFORE INSERT OR DELETE ON franchise.agreement_programs FOR EACH ROW EXECUTE FUNCTION franchise.check_agreement_part_change();
+
+--
+-- Name: agreement_services check_agreement_part_change; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER check_agreement_part_change BEFORE INSERT OR DELETE ON franchise.agreement_services FOR EACH ROW EXECUTE FUNCTION franchise.check_agreement_part_change();
+
+--
+-- Name: territory_rights check_agreement_part_change; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER check_agreement_part_change BEFORE INSERT OR DELETE ON franchise.territory_rights FOR EACH ROW EXECUTE FUNCTION franchise.check_agreement_part_change();
+
+--
+-- Name: agreement_versions check_agreement_version_change; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER check_agreement_version_change BEFORE INSERT OR UPDATE ON franchise.agreement_versions FOR EACH ROW EXECUTE FUNCTION franchise.check_agreement_version_change();
+
+--
 -- Name: applications check_application_change; Type: TRIGGER; Schema: franchise; Owner: app_migrator
 --
 
 CREATE TRIGGER check_application_change BEFORE INSERT OR UPDATE ON franchise.applications FOR EACH ROW EXECUTE FUNCTION franchise.check_application_change();
+
+--
+-- Name: centre_requests check_centre_request; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER check_centre_request BEFORE INSERT ON franchise.centre_requests FOR EACH ROW EXECUTE FUNCTION franchise.check_centre_request();
 
 --
 -- Name: application_documents check_document_change; Type: TRIGGER; Schema: franchise; Owner: app_migrator
@@ -23079,6 +24662,24 @@ CREATE TRIGGER check_due_diligence_change BEFORE INSERT OR UPDATE ON franchise.d
 CREATE TRIGGER check_owner_change BEFORE INSERT OR DELETE ON franchise.application_owners FOR EACH ROW EXECUTE FUNCTION franchise.check_application_part_change();
 
 --
+-- Name: territory_rights check_territory_overlap; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER check_territory_overlap BEFORE INSERT ON franchise.territory_rights FOR EACH ROW EXECUTE FUNCTION franchise.check_territory_overlap();
+
+--
+-- Name: agreement_versions keep_tenant_key; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON franchise.agreement_versions FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: agreements keep_tenant_key; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON franchise.agreements FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
 -- Name: applications keep_tenant_key; Type: TRIGGER; Schema: franchise; Owner: app_migrator
 --
 
@@ -23091,6 +24692,18 @@ CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON franchise.applications FOR EACH 
 CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON franchise.due_diligence_checks FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
 
 --
+-- Name: agreements record_agreement_created; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER record_agreement_created AFTER INSERT ON franchise.agreements FOR EACH ROW EXECUTE FUNCTION franchise.record_agreement_status();
+
+--
+-- Name: agreements record_agreement_status; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER record_agreement_status AFTER UPDATE OF status ON franchise.agreements FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION franchise.record_agreement_status();
+
+--
 -- Name: applications record_application_created; Type: TRIGGER; Schema: franchise; Owner: app_migrator
 --
 
@@ -23101,6 +24714,42 @@ CREATE TRIGGER record_application_created AFTER INSERT ON franchise.applications
 --
 
 CREATE TRIGGER record_application_status AFTER UPDATE OF status ON franchise.applications FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION franchise.record_application_status();
+
+--
+-- Name: agreement_programs record_contributor; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER record_contributor AFTER INSERT OR DELETE ON franchise.agreement_programs FOR EACH ROW EXECUTE FUNCTION franchise.record_agreement_contributor();
+
+--
+-- Name: agreement_services record_contributor; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER record_contributor AFTER INSERT OR DELETE ON franchise.agreement_services FOR EACH ROW EXECUTE FUNCTION franchise.record_agreement_contributor();
+
+--
+-- Name: agreement_versions record_contributor; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER record_contributor AFTER INSERT OR UPDATE ON franchise.agreement_versions FOR EACH ROW EXECUTE FUNCTION franchise.record_agreement_contributor();
+
+--
+-- Name: territory_rights record_contributor; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER record_contributor AFTER INSERT OR DELETE ON franchise.territory_rights FOR EACH ROW EXECUTE FUNCTION franchise.record_agreement_contributor();
+
+--
+-- Name: agreement_versions record_version_created; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER record_version_created AFTER INSERT ON franchise.agreement_versions FOR EACH ROW EXECUTE FUNCTION franchise.record_agreement_status();
+
+--
+-- Name: agreement_versions record_version_status; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER record_version_status AFTER UPDATE OF status ON franchise.agreement_versions FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION franchise.record_agreement_status();
 
 --
 -- Name: territory_closure refdata_child_with_parent; Type: TRIGGER; Schema: franchise; Owner: app_migrator
@@ -24003,6 +25652,41 @@ ALTER TABLE ONLY finance.tax_rate_versions
     ADD CONSTRAINT tax_rate_versions_tax_code_id_fkey FOREIGN KEY (tax_code_id) REFERENCES finance.tax_codes(id);
 
 --
+-- Name: agreement_approvals agreement_approvals_tenant_id_agreement_version_id_fkey; Type: FK CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.agreement_approvals
+    ADD CONSTRAINT agreement_approvals_tenant_id_agreement_version_id_fkey FOREIGN KEY (tenant_id, agreement_version_id) REFERENCES franchise.agreement_versions(tenant_id, id);
+
+--
+-- Name: agreement_contributors agreement_contributors_tenant_id_agreement_version_id_fkey; Type: FK CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.agreement_contributors
+    ADD CONSTRAINT agreement_contributors_tenant_id_agreement_version_id_fkey FOREIGN KEY (tenant_id, agreement_version_id) REFERENCES franchise.agreement_versions(tenant_id, id);
+
+--
+-- Name: agreement_programs agreement_programs_tenant_id_agreement_version_id_fkey; Type: FK CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.agreement_programs
+    ADD CONSTRAINT agreement_programs_tenant_id_agreement_version_id_fkey FOREIGN KEY (tenant_id, agreement_version_id) REFERENCES franchise.agreement_versions(tenant_id, id);
+
+--
+-- Name: agreement_services agreement_services_tenant_id_agreement_version_id_fkey; Type: FK CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.agreement_services
+    ADD CONSTRAINT agreement_services_tenant_id_agreement_version_id_fkey FOREIGN KEY (tenant_id, agreement_version_id) REFERENCES franchise.agreement_versions(tenant_id, id);
+
+--
+-- Name: agreement_versions agreement_versions_tenant_id_agreement_id_fkey; Type: FK CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.agreement_versions
+    ADD CONSTRAINT agreement_versions_tenant_id_agreement_id_fkey FOREIGN KEY (tenant_id, agreement_id) REFERENCES franchise.agreements(tenant_id, id);
+
+--
 -- Name: application_documents application_documents_tenant_id_application_id_fkey; Type: FK CONSTRAINT; Schema: franchise; Owner: app_migrator
 --
 
@@ -24043,6 +25727,20 @@ ALTER TABLE ONLY franchise.territory_closure
 
 ALTER TABLE ONLY franchise.territory_closure
     ADD CONSTRAINT territory_closure_descendant_id_fkey FOREIGN KEY (descendant_id) REFERENCES franchise.territories(id);
+
+--
+-- Name: territory_rights territory_rights_tenant_id_agreement_version_id_fkey; Type: FK CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.territory_rights
+    ADD CONSTRAINT territory_rights_tenant_id_agreement_version_id_fkey FOREIGN KEY (tenant_id, agreement_version_id) REFERENCES franchise.agreement_versions(tenant_id, id);
+
+--
+-- Name: territory_rights territory_rights_territory_id_fkey; Type: FK CONSTRAINT; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE ONLY franchise.territory_rights
+    ADD CONSTRAINT territory_rights_territory_id_fkey FOREIGN KEY (territory_id) REFERENCES franchise.territories(id);
 
 --
 -- Name: deliveries deliveries_template_version_id_fkey; Type: FK CONSTRAINT; Schema: notifications; Owner: app_migrator
@@ -24431,7 +26129,7 @@ CREATE POLICY detail_schemas_insert_owner ON audit.detail_schemas FOR INSERT TO 
 -- Name: detail_schemas detail_schemas_select; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
-CREATE POLICY detail_schemas_select ON audit.detail_schemas FOR SELECT TO app_api, app_api_hq, app_worker, app_audit_reader, app_audit_sealer USING (true);
+CREATE POLICY detail_schemas_select ON audit.detail_schemas FOR SELECT TO app_api, app_api_hq, app_worker, app_audit_sealer, app_audit_reader USING (true);
 
 --
 -- Name: detail_schemas detail_schemas_select_owner; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -25799,6 +27497,66 @@ CREATE POLICY student_awards_select ON finance.student_awards FOR SELECT TO app_
 CREATE POLICY student_awards_update ON finance.student_awards FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: agreement_approvals; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE franchise.agreement_approvals ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: agreement_contributors; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE franchise.agreement_contributors ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: agreement_programs; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE franchise.agreement_programs ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: agreement_services; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE franchise.agreement_services ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: agreement_versions; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE franchise.agreement_versions ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: agreements; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE franchise.agreements ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: agreement_programs agreements_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY agreements_select ON franchise.agreement_programs FOR SELECT TO fn_franchise_agreements USING (true);
+
+--
+-- Name: agreement_versions agreements_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY agreements_select ON franchise.agreement_versions FOR SELECT TO fn_franchise_agreements USING (true);
+
+--
+-- Name: agreements agreements_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY agreements_select ON franchise.agreements FOR SELECT TO fn_franchise_agreements USING (true);
+
+--
+-- Name: territory_rights agreements_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY agreements_select ON franchise.territory_rights FOR SELECT TO fn_franchise_agreements USING (true);
+
+--
 -- Name: application_documents; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
 --
 
@@ -25817,10 +27575,82 @@ ALTER TABLE franchise.application_owners ENABLE ROW LEVEL SECURITY;
 ALTER TABLE franchise.applications ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: centre_requests; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE franchise.centre_requests ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: agreement_contributors contributors_insert_history; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY contributors_insert_history ON franchise.agreement_contributors FOR INSERT TO fn_franchise_history WITH CHECK ((person_id = ( SELECT app.person_id() AS person_id)));
+
+--
+-- Name: agreement_contributors contributors_select_history; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY contributors_select_history ON franchise.agreement_contributors FOR SELECT TO fn_franchise_history USING ((person_id = ( SELECT app.person_id() AS person_id)));
+
+--
 -- Name: due_diligence_checks; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
 --
 
 ALTER TABLE franchise.due_diligence_checks ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: agreement_programs hq_delete; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY hq_delete ON franchise.agreement_programs FOR DELETE TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
+-- Name: agreement_services hq_delete; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY hq_delete ON franchise.agreement_services FOR DELETE TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
+-- Name: territory_rights hq_delete; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY hq_delete ON franchise.territory_rights FOR DELETE TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
+-- Name: agreement_approvals hq_insert; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY hq_insert ON franchise.agreement_approvals FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
+-- Name: agreement_programs hq_insert; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY hq_insert ON franchise.agreement_programs FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
+-- Name: agreement_services hq_insert; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY hq_insert ON franchise.agreement_services FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
+-- Name: agreement_versions hq_insert; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY hq_insert ON franchise.agreement_versions FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
+-- Name: agreements hq_insert; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY hq_insert ON franchise.agreements FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
+-- Name: territory_rights hq_insert; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY hq_insert ON franchise.territory_rights FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
 
 --
 -- Name: application_documents hq_select; Type: POLICY; Schema: franchise; Owner: app_migrator
@@ -25849,6 +27679,18 @@ CREATE POLICY hq_select ON franchise.applications FOR SELECT TO app_api_hq USING
 --
 
 CREATE POLICY hq_select ON franchise.due_diligence_checks FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: agreement_versions hq_update; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY hq_update ON franchise.agreement_versions FOR UPDATE TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: agreements hq_update; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY hq_update ON franchise.agreements FOR UPDATE TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: idempotency_keys; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
@@ -25965,6 +27807,12 @@ CREATE POLICY self_update ON franchise.applications FOR UPDATE TO app_api USING 
 ALTER TABLE franchise.status_history ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: status_history status_history_insert_agreements; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY status_history_insert_agreements ON franchise.status_history FOR INSERT TO fn_franchise_history WITH CHECK (((entity_type = ANY (ARRAY['franchise.agreement'::text, 'franchise.agreement_version'::text])) AND (actor_type = 'person'::text) AND (actor_id = ( SELECT app.person_id() AS person_id))));
+
+--
 -- Name: status_history status_history_insert_history; Type: POLICY; Schema: franchise; Owner: app_migrator
 --
 
@@ -25977,10 +27825,52 @@ CREATE POLICY status_history_insert_history ON franchise.status_history FOR INSE
 CREATE POLICY status_history_select ON franchise.status_history FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: centre_requests t_insert; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY t_insert ON franchise.centre_requests FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
 -- Name: due_diligence_checks t_insert; Type: POLICY; Schema: franchise; Owner: app_migrator
 --
 
 CREATE POLICY t_insert ON franchise.due_diligence_checks FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: agreement_approvals t_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON franchise.agreement_approvals FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: agreement_contributors t_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON franchise.agreement_contributors FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: agreement_programs t_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON franchise.agreement_programs FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: agreement_services t_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON franchise.agreement_services FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: agreement_versions t_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON franchise.agreement_versions FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: agreements t_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON franchise.agreements FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: application_documents t_select; Type: POLICY; Schema: franchise; Owner: app_migrator
@@ -26005,10 +27895,22 @@ CREATE POLICY t_select ON franchise.application_owners FOR SELECT TO app_api USI
 CREATE POLICY t_select ON franchise.applications FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (status <> 'draft'::text)));
 
 --
+-- Name: centre_requests t_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON franchise.centre_requests FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
 -- Name: due_diligence_checks t_select; Type: POLICY; Schema: franchise; Owner: app_migrator
 --
 
 CREATE POLICY t_select ON franchise.due_diligence_checks FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: territory_rights t_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON franchise.territory_rights FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: applications t_update; Type: POLICY; Schema: franchise; Owner: app_migrator
@@ -26027,6 +27929,12 @@ CREATE POLICY t_update ON franchise.due_diligence_checks FOR UPDATE TO app_api U
 --
 
 CREATE POLICY tenancy_select ON franchise.applications FOR SELECT TO fn_core_tenancy USING ((status = 'approved'::text));
+
+--
+-- Name: territory_rights; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
+--
+
+ALTER TABLE franchise.territory_rights ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: deliveries; Type: ROW SECURITY; Schema: notifications; Owner: app_migrator
@@ -26356,6 +28264,7 @@ GRANT USAGE ON SCHEMA franchise TO fn_core_refdata;
 GRANT USAGE ON SCHEMA franchise TO fn_franchise_retention;
 GRANT USAGE ON SCHEMA franchise TO fn_franchise_history;
 GRANT USAGE ON SCHEMA franchise TO fn_core_tenancy;
+GRANT USAGE ON SCHEMA franchise TO fn_franchise_agreements;
 
 --
 -- Name: SCHEMA notifications; Type: ACL; Schema: -; Owner: app_migrator
@@ -27308,6 +29217,15 @@ GRANT ALL ON FUNCTION core.find_account(p_idp_issuer text, p_idp_subject text) T
 REVOKE ALL ON FUNCTION core.find_service_principal(p_idp_issuer text, p_client_id text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.find_service_principal(p_idp_issuer text, p_client_id text) TO app_api;
 GRANT ALL ON FUNCTION core.find_service_principal(p_idp_issuer text, p_client_id text) TO app_api_hq;
+
+--
+-- Name: FUNCTION governing_franchise_id(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.governing_franchise_id(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.governing_franchise_id(p_tenant_id uuid) TO app_api;
+GRANT ALL ON FUNCTION core.governing_franchise_id(p_tenant_id uuid) TO app_api_hq;
+GRANT ALL ON FUNCTION core.governing_franchise_id(p_tenant_id uuid) TO app_worker;
 
 --
 -- Name: FUNCTION grant_job_target(p_tenant_id uuid, p_grant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -28664,6 +30582,46 @@ REVOKE ALL ON FUNCTION finance.write_journal_entry(p_tenant_id uuid, p_idempoten
 REVOKE ALL ON FUNCTION finance.write_ledger_audit(p_tenant_id uuid, p_action text, p_reason_code text, p_target_type text, p_target_id uuid, p_correlation_id uuid) FROM PUBLIC;
 
 --
+-- Name: FUNCTION agreement_refusal(p_franchise_id uuid, p_program_id uuid, p_delivery_country text, p_delivery_mode text, p_location_type text, p_location_ref text); Type: ACL; Schema: franchise; Owner: fn_franchise_agreements
+--
+
+REVOKE ALL ON FUNCTION franchise.agreement_refusal(p_franchise_id uuid, p_program_id uuid, p_delivery_country text, p_delivery_mode text, p_location_type text, p_location_ref text) FROM PUBLIC;
+GRANT ALL ON FUNCTION franchise.agreement_refusal(p_franchise_id uuid, p_program_id uuid, p_delivery_country text, p_delivery_mode text, p_location_type text, p_location_ref text) TO app_api;
+GRANT ALL ON FUNCTION franchise.agreement_refusal(p_franchise_id uuid, p_program_id uuid, p_delivery_country text, p_delivery_mode text, p_location_type text, p_location_ref text) TO app_api_hq;
+GRANT ALL ON FUNCTION franchise.agreement_refusal(p_franchise_id uuid, p_program_id uuid, p_delivery_country text, p_delivery_mode text, p_location_type text, p_location_ref text) TO app_worker;
+
+--
+-- Name: FUNCTION agreement_writer(p_relid oid, p_tenant_id uuid); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.agreement_writer(p_relid oid, p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION franchise.agreement_writer(p_relid oid, p_tenant_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION check_agreement_approval(); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.check_agreement_approval() FROM PUBLIC;
+
+--
+-- Name: FUNCTION check_agreement_change(); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.check_agreement_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION check_agreement_part_change(); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.check_agreement_part_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION check_agreement_version_change(); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.check_agreement_version_change() FROM PUBLIC;
+
+--
 -- Name: FUNCTION check_application_change(); Type: ACL; Schema: franchise; Owner: app_migrator
 --
 
@@ -28676,10 +30634,37 @@ REVOKE ALL ON FUNCTION franchise.check_application_change() FROM PUBLIC;
 REVOKE ALL ON FUNCTION franchise.check_application_part_change() FROM PUBLIC;
 
 --
+-- Name: FUNCTION check_centre_request(); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.check_centre_request() FROM PUBLIC;
+
+--
 -- Name: FUNCTION check_due_diligence_change(); Type: ACL; Schema: franchise; Owner: app_migrator
 --
 
 REVOKE ALL ON FUNCTION franchise.check_due_diligence_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION check_territory_overlap(); Type: ACL; Schema: franchise; Owner: fn_franchise_agreements
+--
+
+REVOKE ALL ON FUNCTION franchise.check_territory_overlap() FROM PUBLIC;
+
+--
+-- Name: FUNCTION current_agreement_version(p_tenant_id uuid); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.current_agreement_version(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION franchise.current_agreement_version(p_tenant_id uuid) TO app_api;
+GRANT ALL ON FUNCTION franchise.current_agreement_version(p_tenant_id uuid) TO fn_franchise_agreements;
+
+--
+-- Name: FUNCTION lock_open_version(p_tenant_id uuid, p_version_id uuid); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.lock_open_version(p_tenant_id uuid, p_version_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION franchise.lock_open_version(p_tenant_id uuid, p_version_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION purge_expired_idempotency_keys(p_limit integer); Type: ACL; Schema: franchise; Owner: fn_franchise_retention
@@ -28687,6 +30672,18 @@ REVOKE ALL ON FUNCTION franchise.check_due_diligence_change() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION franchise.purge_expired_idempotency_keys(p_limit integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION franchise.purge_expired_idempotency_keys(p_limit integer) TO app_worker;
+
+--
+-- Name: FUNCTION record_agreement_contributor(); Type: ACL; Schema: franchise; Owner: fn_franchise_history
+--
+
+REVOKE ALL ON FUNCTION franchise.record_agreement_contributor() FROM PUBLIC;
+
+--
+-- Name: FUNCTION record_agreement_status(); Type: ACL; Schema: franchise; Owner: fn_franchise_history
+--
+
+REVOKE ALL ON FUNCTION franchise.record_agreement_status() FROM PUBLIC;
 
 --
 -- Name: FUNCTION record_application_status(); Type: ACL; Schema: franchise; Owner: fn_franchise_history
@@ -31414,6 +33411,280 @@ GRANT SELECT ON TABLE finance.tax_rate_versions TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE finance.tax_rate_versions TO app_refdata_sync;
 
 --
+-- Name: TABLE agreement_approvals; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE franchise.agreement_approvals TO app_api;
+
+--
+-- Name: COLUMN agreement_approvals.tenant_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE franchise.agreement_approvals TO app_api;
+
+--
+-- Name: COLUMN agreement_approvals.agreement_version_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(agreement_version_id) ON TABLE franchise.agreement_approvals TO app_api;
+
+--
+-- Name: COLUMN agreement_approvals.approver_person_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(approver_person_id) ON TABLE franchise.agreement_approvals TO app_api;
+
+--
+-- Name: COLUMN agreement_approvals.signed_file_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(signed_file_id) ON TABLE franchise.agreement_approvals TO app_api;
+
+--
+-- Name: COLUMN agreement_approvals.reason_code; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(reason_code) ON TABLE franchise.agreement_approvals TO app_api;
+
+--
+-- Name: TABLE agreement_contributors; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE franchise.agreement_contributors TO app_api;
+GRANT SELECT ON TABLE franchise.agreement_contributors TO fn_franchise_history;
+
+--
+-- Name: COLUMN agreement_contributors.tenant_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE franchise.agreement_contributors TO fn_franchise_history;
+
+--
+-- Name: COLUMN agreement_contributors.agreement_version_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(agreement_version_id) ON TABLE franchise.agreement_contributors TO fn_franchise_history;
+
+--
+-- Name: COLUMN agreement_contributors.person_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(person_id) ON TABLE franchise.agreement_contributors TO fn_franchise_history;
+
+--
+-- Name: TABLE agreement_programs; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT SELECT,DELETE ON TABLE franchise.agreement_programs TO app_api;
+GRANT SELECT ON TABLE franchise.agreement_programs TO fn_franchise_agreements;
+
+--
+-- Name: COLUMN agreement_programs.tenant_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE franchise.agreement_programs TO app_api;
+
+--
+-- Name: COLUMN agreement_programs.agreement_version_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(agreement_version_id) ON TABLE franchise.agreement_programs TO app_api;
+
+--
+-- Name: COLUMN agreement_programs.program_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(program_id) ON TABLE franchise.agreement_programs TO app_api;
+
+--
+-- Name: COLUMN agreement_programs.capacity; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(capacity) ON TABLE franchise.agreement_programs TO app_api;
+
+--
+-- Name: TABLE agreement_services; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT SELECT,DELETE ON TABLE franchise.agreement_services TO app_api;
+
+--
+-- Name: COLUMN agreement_services.tenant_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE franchise.agreement_services TO app_api;
+
+--
+-- Name: COLUMN agreement_services.agreement_version_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(agreement_version_id) ON TABLE franchise.agreement_services TO app_api;
+
+--
+-- Name: COLUMN agreement_services.service_code; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(service_code) ON TABLE franchise.agreement_services TO app_api;
+
+--
+-- Name: TABLE agreement_versions; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE franchise.agreement_versions TO app_api;
+GRANT SELECT ON TABLE franchise.agreement_versions TO fn_franchise_agreements;
+
+--
+-- Name: COLUMN agreement_versions.tenant_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE franchise.agreement_versions TO app_api;
+
+--
+-- Name: COLUMN agreement_versions.agreement_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(agreement_id) ON TABLE franchise.agreement_versions TO app_api;
+
+--
+-- Name: COLUMN agreement_versions.version_no; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(version_no) ON TABLE franchise.agreement_versions TO app_api;
+
+--
+-- Name: COLUMN agreement_versions.franchise_type; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(franchise_type),UPDATE(franchise_type) ON TABLE franchise.agreement_versions TO app_api;
+
+--
+-- Name: COLUMN agreement_versions.effective_from; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(effective_from),UPDATE(effective_from) ON TABLE franchise.agreement_versions TO app_api;
+
+--
+-- Name: COLUMN agreement_versions.expires_on; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(expires_on),UPDATE(expires_on) ON TABLE franchise.agreement_versions TO app_api;
+
+--
+-- Name: COLUMN agreement_versions.renewal_notice_days; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(renewal_notice_days),UPDATE(renewal_notice_days) ON TABLE franchise.agreement_versions TO app_api;
+
+--
+-- Name: COLUMN agreement_versions.sub_franchising_allowed; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(sub_franchising_allowed),UPDATE(sub_franchising_allowed) ON TABLE franchise.agreement_versions TO app_api;
+
+--
+-- Name: COLUMN agreement_versions.status; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE franchise.agreement_versions TO app_api;
+
+--
+-- Name: COLUMN agreement_versions.prepared_by; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(prepared_by) ON TABLE franchise.agreement_versions TO app_api;
+
+--
+-- Name: COLUMN agreement_versions.signed_file_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(signed_file_id) ON TABLE franchise.agreement_versions TO app_api;
+
+--
+-- Name: COLUMN agreement_versions.signature_provider; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(signature_provider) ON TABLE franchise.agreement_versions TO app_api;
+
+--
+-- Name: COLUMN agreement_versions.signature_reference; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(signature_reference) ON TABLE franchise.agreement_versions TO app_api;
+
+--
+-- Name: COLUMN agreement_versions.evidence_recorded_by; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(evidence_recorded_by) ON TABLE franchise.agreement_versions TO app_api;
+
+--
+-- Name: COLUMN agreement_versions.evidence_recorded_at; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(evidence_recorded_at) ON TABLE franchise.agreement_versions TO app_api;
+
+--
+-- Name: COLUMN agreement_versions.signed_at; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(signed_at) ON TABLE franchise.agreement_versions TO app_api;
+
+--
+-- Name: COLUMN agreement_versions.row_version; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(row_version) ON TABLE franchise.agreement_versions TO app_api;
+
+--
+-- Name: COLUMN agreement_versions.updated_at; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE franchise.agreement_versions TO app_api;
+
+--
+-- Name: TABLE agreements; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE franchise.agreements TO app_api;
+GRANT SELECT ON TABLE franchise.agreements TO fn_franchise_agreements;
+
+--
+-- Name: COLUMN agreements.tenant_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE franchise.agreements TO app_api;
+
+--
+-- Name: COLUMN agreements.application_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(application_id) ON TABLE franchise.agreements TO app_api;
+
+--
+-- Name: COLUMN agreements.status; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE franchise.agreements TO app_api;
+
+--
+-- Name: COLUMN agreements.created_by; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(created_by) ON TABLE franchise.agreements TO app_api;
+
+--
+-- Name: COLUMN agreements.row_version; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(row_version) ON TABLE franchise.agreements TO app_api;
+
+--
+-- Name: COLUMN agreements.updated_at; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE franchise.agreements TO app_api;
+
+--
 -- Name: TABLE application_documents; Type: ACL; Schema: franchise; Owner: app_migrator
 --
 
@@ -31602,6 +33873,36 @@ GRANT UPDATE(row_version) ON TABLE franchise.applications TO app_api;
 --
 
 GRANT UPDATE(updated_at) ON TABLE franchise.applications TO app_api;
+
+--
+-- Name: TABLE centre_requests; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE franchise.centre_requests TO app_api;
+
+--
+-- Name: COLUMN centre_requests.tenant_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE franchise.centre_requests TO app_api;
+
+--
+-- Name: COLUMN centre_requests.proposed_name; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(proposed_name) ON TABLE franchise.centre_requests TO app_api;
+
+--
+-- Name: COLUMN centre_requests.country_code; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(country_code) ON TABLE franchise.centre_requests TO app_api;
+
+--
+-- Name: COLUMN centre_requests.requested_by; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(requested_by) ON TABLE franchise.centre_requests TO app_api;
 
 --
 -- Name: TABLE due_diligence_checks; Type: ACL; Schema: franchise; Owner: app_migrator
@@ -31799,6 +34100,7 @@ GRANT SELECT ON TABLE franchise.territories TO app_api;
 GRANT SELECT ON TABLE franchise.territories TO app_api_hq;
 GRANT SELECT ON TABLE franchise.territories TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE franchise.territories TO app_refdata_sync;
+GRANT SELECT ON TABLE franchise.territories TO fn_franchise_agreements;
 
 --
 -- Name: TABLE territory_closure; Type: ACL; Schema: franchise; Owner: app_migrator
@@ -31808,6 +34110,62 @@ GRANT SELECT ON TABLE franchise.territory_closure TO app_api;
 GRANT SELECT ON TABLE franchise.territory_closure TO app_api_hq;
 GRANT SELECT ON TABLE franchise.territory_closure TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE franchise.territory_closure TO app_refdata_sync;
+GRANT SELECT ON TABLE franchise.territory_closure TO fn_franchise_agreements;
+
+--
+-- Name: TABLE territory_rights; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT SELECT,DELETE ON TABLE franchise.territory_rights TO app_api;
+GRANT SELECT ON TABLE franchise.territory_rights TO fn_franchise_agreements;
+
+--
+-- Name: COLUMN territory_rights.tenant_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE franchise.territory_rights TO app_api;
+
+--
+-- Name: COLUMN territory_rights.agreement_version_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(agreement_version_id) ON TABLE franchise.territory_rights TO app_api;
+
+--
+-- Name: COLUMN territory_rights.territory_id; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(territory_id) ON TABLE franchise.territory_rights TO app_api;
+
+--
+-- Name: COLUMN territory_rights.exclusivity; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(exclusivity) ON TABLE franchise.territory_rights TO app_api;
+
+--
+-- Name: COLUMN territory_rights.online_recruitment_rule; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(online_recruitment_rule) ON TABLE franchise.territory_rights TO app_api;
+
+--
+-- Name: COLUMN territory_rights.valid_from; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(valid_from) ON TABLE franchise.territory_rights TO app_api;
+
+--
+-- Name: COLUMN territory_rights.valid_to; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(valid_to) ON TABLE franchise.territory_rights TO app_api;
+
+--
+-- Name: COLUMN territory_rights.created_by; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(created_by) ON TABLE franchise.territory_rights TO app_api;
 
 --
 -- Name: TABLE deliveries; Type: ACL; Schema: notifications; Owner: app_migrator
@@ -32528,7 +34886,7 @@ GRANT SELECT ON TABLE sis.session_types TO app_api;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_retention [admin], fn_finance_retention [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_sis_retention [admin], fn_sis_retention [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_retention [admin], fn_finance_retention [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_sis_retention [admin], fn_sis_retention [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
@@ -32548,6 +34906,7 @@ GRANT SELECT ON TABLE sis.session_types TO app_api;
 -- fn_finance_catalog NOLOGIN NOINHERIT
 -- fn_finance_ledger NOLOGIN NOINHERIT
 -- fn_finance_retention NOLOGIN NOINHERIT
+-- fn_franchise_agreements NOLOGIN NOINHERIT
 -- fn_franchise_history NOLOGIN NOINHERIT
 -- fn_franchise_retention NOLOGIN NOINHERIT
 -- fn_notifications_retention NOLOGIN NOINHERIT

@@ -8,8 +8,10 @@ import {
   type Database,
   type TransactionContext,
 } from '../../../../platform/index.js';
+import { agreementRefusal } from '../../../franchise/index.js';
 import {
   centreCountryCode,
+  governingFranchiseId,
   tenantCountryCode,
   tenantLifecycleDecision,
 } from '../../../tenancy/index.js';
@@ -38,7 +40,14 @@ import {
 //    awarding body (curriculum, kind R; no curriculum module exists yet,
 //    so the gate reads its reference tables directly);
 // 4. a named territory lies in the delivery country (franchise, kind R);
-// 5. the tenant's country (none for HQ and regions) and the delivery
+// 5. the agreement of the franchise that governs the tenant (itself, or
+//    the nearest franchise above a centre; none for HQ, regions and
+//    countries) is signed and current, lists the program, allows the
+//    delivery mode (an online-only franchise sells online delivery only)
+//    and, for a named territory, holds a current right on it or an
+//    ancestor (task 20; FMS-02, FMS-03, FMS-06; core.
+//    governing_franchise_id() and franchise.agreement_refusal());
+// 6. the tenant's country (none for HQ and regions) and the delivery
 //    country are approved, with a
 //    complete legal review and five distinct signatories, and a current
 //    authorization covers the program version, delivery country, mode,
@@ -49,9 +58,6 @@ import {
 // override path: no role, franchise or HQ, can pass a refusal (OPS-03);
 // the only way through is a reviewed change to the reference data.
 //
-// TODO(M1-20): add the agreement's program permission (the commercial
-// half, franchise.agreement_programs) as a step before 5, and check
-// that a named territory is one the tenant holds rights to (FMS-03).
 // TODO(M1-21): refuse enrollment while the franchise's teach-out funding
 // falls short (HEF-12, decision log 2026-12-21).
 //
@@ -82,6 +88,7 @@ export interface EnrollmentGateOptions {
 }
 
 interface ProgramFacts {
+  readonly programId: string;
   readonly status: string;
   readonly level: string;
   readonly awardingBody: string;
@@ -199,15 +206,27 @@ async function decide(
     db,
     context,
     async (tx): Promise<Step<ProgramFacts>> => {
-      const result = await tx.execute<{ status: string; level: string; awarding_body: string }>(
-        sql`SELECT v.status, p.level, p.awarding_body
+      const result = await tx.execute<{
+        program_id: string;
+        status: string;
+        level: string;
+        awarding_body: string;
+      }>(
+        sql`SELECT p.id::text AS program_id, v.status, p.level, p.awarding_body
               FROM curriculum.program_versions v
               JOIN curriculum.programs p ON p.id = v.program_id
              WHERE v.id = ${request.programVersionId}::uuid`,
       );
       const row = result.rows[0];
       if (row === undefined) return { refused: 'compliance.program_version_not_found' };
-      return { value: { status: row.status, level: row.level, awardingBody: row.awarding_body } };
+      return {
+        value: {
+          programId: row.program_id,
+          status: row.status,
+          level: row.level,
+          awardingBody: row.awarding_body,
+        },
+      };
     },
   );
   if ('refused' in program) return refuse(program.refused);
@@ -224,6 +243,23 @@ async function decide(
       return result.rows[0]?.found === true;
     });
     if (!inCountry) return refuse('compliance.location_country_mismatch');
+  }
+
+  // The commercial half (task 20): what the franchise's agreement allows.
+  const franchiseId = await withTransactionContext(db, context, (tx) =>
+    governingFranchiseId(tx, request.tenantId),
+  );
+  if (franchiseId !== null) {
+    const refusal = await withTransactionContext(db, context, (tx) =>
+      agreementRefusal(tx, {
+        franchiseId,
+        programId: program.value.programId,
+        deliveryCountryCode: request.deliveryCountryCode,
+        deliveryMode: request.deliveryMode,
+        location: request.location,
+      }),
+    );
+    if (refusal !== null) return refuse(refusal);
   }
 
   const answer = await withTransactionContext(db, context, async (tx) => {
