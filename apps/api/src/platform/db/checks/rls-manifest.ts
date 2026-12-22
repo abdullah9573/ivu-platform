@@ -1418,6 +1418,15 @@ const FINANCE_RETENTION_OWNER = 'fn_finance_retention';
 /** The NOLOGIN owner of finance.catalog_fee_items(), the public catalog's fee reader (task 22). */
 const FINANCE_CATALOG_OWNER = 'fn_finance_catalog';
 
+/**
+ * The NOLOGIN owner of the provider account registry and the webhook's
+ * account lookup (Milestone 1 task 31; 02 D6).
+ */
+const FINANCE_WEBHOOKS_OWNER = 'fn_finance_webhooks';
+
+/** The NOLOGIN owner of the payer's own checkout definers (Milestone 1 task 31). */
+const FINANCE_PAYMENTS_OWNER = 'fn_finance_payments';
+
 /** The API reads finance documents in its tenant scope (Milestone 1 task 18). */
 const FINANCE_DOCUMENT_READERS = { app_api: ['SELECT'] } as const;
 
@@ -1453,7 +1462,12 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     kind: 'T',
     scopeColumns: ['tenant_id'],
     // The public catalog's fee reader (task 22): approved, student-facing rows only.
-    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_CATALOG_OWNER]: ['SELECT'] },
+    // The payer's checkout definers read the invoice's program (task 31).
+    grants: {
+      ...FINANCE_DOCUMENT_READERS,
+      [FINANCE_CATALOG_OWNER]: ['SELECT'],
+      [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
+    },
     columnGrants: apiInserts(['tenant_id', 'code', 'name', 'program_id']),
   },
   {
@@ -1461,7 +1475,12 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     kind: 'T',
     scopeColumns: ['tenant_id'],
     // The public catalog's fee reader (task 22): approved, student-facing rows only.
-    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_CATALOG_OWNER]: ['SELECT'] },
+    // The payer's checkout definers read the invoice's program (task 31).
+    grants: {
+      ...FINANCE_DOCUMENT_READERS,
+      [FINANCE_CATALOG_OWNER]: ['SELECT'],
+      [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
+    },
     columnGrants: apiInserts(
       ['tenant_id', 'fee_schedule_id', 'version_no', 'effective_from', 'currency'],
       ['status', 'decision_reason_code'],
@@ -1537,7 +1556,8 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     table: 'finance.invoices',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { ...FINANCE_DOCUMENT_READERS },
+    // The payer's checkout definers read the open balance (task 31).
+    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
     columnGrants: apiInserts(
       [
         'tenant_id',
@@ -1578,7 +1598,8 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     table: 'finance.invoice_lines',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { ...FINANCE_DOCUMENT_READERS },
+    // The payer's checkout definers read the open balance (task 31).
+    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
     columnGrants: apiInserts([
       'tenant_id',
       'invoice_id',
@@ -1600,7 +1621,8 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     table: 'finance.invoice_line_taxes',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { ...FINANCE_DOCUMENT_READERS },
+    // The payer's checkout definers read the open balance (task 31).
+    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
     columnGrants: apiInserts([
       'tenant_id',
       'invoice_id',
@@ -1617,7 +1639,8 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     table: 'finance.invoice_installments',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { ...FINANCE_DOCUMENT_READERS },
+    // The payer's checkout definers read the installments (task 31).
+    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
     columnGrants: apiInserts([
       'tenant_id',
       'invoice_id',
@@ -1630,7 +1653,8 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     table: 'finance.credit_notes',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { ...FINANCE_DOCUMENT_READERS },
+    // The payer's checkout definers read the open balance (task 31).
+    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
     columnGrants: apiInserts(
       ['tenant_id', 'invoice_id', 'reason_code'],
       ['status', 'credit_note_number', 'issued_on', 'journal_entry_id'],
@@ -1640,7 +1664,8 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     table: 'finance.credit_note_lines',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { ...FINANCE_DOCUMENT_READERS },
+    // The payer's checkout definers read the open balance (task 31).
+    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
     columnGrants: apiInserts([
       'tenant_id',
       'credit_note_id',
@@ -1654,7 +1679,8 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     table: 'finance.credit_note_line_taxes',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { ...FINANCE_DOCUMENT_READERS },
+    // The payer's checkout definers read the open balance (task 31).
+    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
     columnGrants: apiInserts([
       'tenant_id',
       'credit_note_id',
@@ -1662,6 +1688,118 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
       'tax_rate_version_id',
       'base_minor',
       'tax_minor',
+    ]),
+  },
+];
+
+/**
+ * Hosted checkout and signed webhooks (Milestone 1 task 31; CMS-FIN-02,
+ * FINF-04; database design D6 "Webhooks"; data model 2.11). app_api reads in
+ * its tenant scope; the verified webhook (scope = the matched account's
+ * tenant) inserts events, payments and allocations and closes checkouts. The
+ * registry and the account lookup belong to fn_finance_webhooks; the payer's
+ * own checkout to fn_finance_payments.
+ */
+const PAYMENT_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'finance.provider_accounts',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: {
+      ...FINANCE_DOCUMENT_READERS,
+      [FINANCE_WEBHOOKS_OWNER]: ['SELECT'],
+      [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      [FINANCE_WEBHOOKS_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'provider',
+        'account_ref',
+        'currency',
+        'time_zone',
+        'config_secret_ref',
+        'created_by',
+      ]),
+    },
+  },
+  {
+    table: 'finance.provider_account_keys',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [FINANCE_WEBHOOKS_OWNER]: ['SELECT', 'INSERT'] },
+  },
+  {
+    table: 'finance.checkout_sessions',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'payer_person_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: columns('UPDATE', ['status']),
+      [FINANCE_PAYMENTS_OWNER]: {
+        ...columns('INSERT', [
+          'tenant_id',
+          'invoice_id',
+          'payer_person_id',
+          'provider_account_id',
+          'amount_minor',
+          'currency',
+          'disclosure_id',
+        ]),
+        status: ['UPDATE'],
+        provider_session_ref: ['UPDATE'],
+        checkout_url: ['UPDATE'],
+        expires_at: ['UPDATE'],
+      },
+    },
+  },
+  {
+    table: 'finance.provider_events',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts([
+      'tenant_id',
+      'provider_account_id',
+      'provider_event_id',
+      'event_type',
+      'payload_sha256',
+      'result',
+    ]),
+  },
+  {
+    table: 'finance.payments',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'payer_person_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
+    columnGrants: apiInserts([
+      'tenant_id',
+      'provider_account_id',
+      'provider_event_row_id',
+      'checkout_session_id',
+      'provider_payment_ref',
+      'payer_person_id',
+      'amount_minor',
+      'currency',
+      'status',
+      'receipt_number',
+      'journal_entry_id',
+      'captured_at',
+      'payment_date',
+    ]),
+  },
+  {
+    table: 'finance.payment_allocations',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
+    columnGrants: apiInserts([
+      'tenant_id',
+      'payment_id',
+      'invoice_id',
+      'currency',
+      'amount_minor',
+      'reverses_allocation_id',
+      'journal_entry_id',
     ]),
   },
 ];
@@ -1954,6 +2092,7 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
   ...ADMISSIONS_TABLES,
   ...FRANCHISE_TABLES,
   ...FEES_INVOICES_TABLES,
+  ...PAYMENT_TABLES,
   ...SIS_TABLES,
   ...CATALOG_TABLES,
 ];
@@ -2001,6 +2140,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     'fn_franchise_history',
     DEDUPE_OWNER,
     ADMISSIONS_HISTORY_OWNER,
+    FINANCE_WEBHOOKS_OWNER,
+    FINANCE_PAYMENTS_OWNER,
   ],
   'app.tenant_ids()': [
     ...ALL_LOGIN_ROLES,
@@ -2008,6 +2149,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     ...IDENTITY_FUNCTION_OWNERS,
     LEDGER_OWNER,
     DEDUPE_OWNER,
+    FINANCE_WEBHOOKS_OWNER,
   ],
   'app.person_id()': [
     ...ALL_LOGIN_ROLES,
@@ -2017,6 +2159,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     'fn_franchise_history',
     DEDUPE_OWNER,
     ADMISSIONS_HISTORY_OWNER,
+    FINANCE_WEBHOOKS_OWNER,
+    FINANCE_PAYMENTS_OWNER,
   ],
   'app.scope_all()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
   'app.hq_tenant_id()': [
@@ -2026,6 +2170,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     REFDATA_OWNER,
     FINANCE_CATALOG_OWNER,
     DEDUPE_OWNER,
+    FINANCE_WEBHOOKS_OWNER,
   ],
   // The acting service principal (task 13): every login role, as policies need it.
   'app.service_principal_id()': [...ALL_LOGIN_ROLES, LEDGER_OWNER],
@@ -2299,7 +2444,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // fn_finance_ledger; the idempotency purge is owned by fn_finance_retention.
   'finance.divide_rounded(numeric, numeric, text)': ['app_api'],
   'finance.document_actor()': ['app_api'],
-  'finance.invoice_total_minor(uuid, uuid)': ['app_api'],
+  'finance.invoice_total_minor(uuid, uuid)': ['app_api', FINANCE_PAYMENTS_OWNER],
   'finance.check_invoice_issue(finance.invoices)': ['app_api'],
   'finance.check_credit_note_issue(finance.credit_notes)': ['app_api'],
   'finance.number_is_allocated(uuid, text, text, text, date)': ['app_api'],
@@ -2314,6 +2459,23 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'finance.guard_credit_note_content()': [],
   'finance.record_document_status()': [],
   'finance.purge_expired_idempotency_keys(integer)': ['app_worker'],
+  // Hosted checkout and signed webhooks (Milestone 1 task 31). Trigger
+  // functions run without an EXECUTE check; the open balance runs as the
+  // caller; the registry and lookup are definers owned by
+  // fn_finance_webhooks, the payer's checkout functions by fn_finance_payments.
+  'finance.invoice_open_minor(uuid, uuid)': ['app_api', FINANCE_PAYMENTS_OWNER],
+  'finance.invoice_min_payment_minor(uuid, uuid)': [FINANCE_PAYMENTS_OWNER],
+  'finance.require_payment_webhook()': ['app_api'],
+  'finance.two_line_entry_valid(uuid, uuid, text, text, bigint)': ['app_api'],
+  'finance.guard_checkout_session_change()': [],
+  'finance.guard_payment_allocation_insert()': [],
+  'finance.guard_payment_insert()': [],
+  'finance.guard_provider_event_insert()': [],
+  'finance.open_provider_account(uuid, text, text, text, text, text)': ['app_api'],
+  'finance.lookup_provider_account(text, text)': ['app_api'],
+  'finance.open_checkout_session(uuid, bigint, uuid, uuid, text)': ['app_api'],
+  'finance.record_checkout_opened(uuid, text, text, timestamp with time zone)': ['app_api'],
+  'finance.payer_checkout_session(uuid)': ['app_api'],
   // Leads and consent (Milestone 1 task 23). Trigger functions run without
   // an EXECUTE check; the API calls the check and the decision; the worker
   // runs the purge.

@@ -21,7 +21,8 @@ export type CacheKey = string & { readonly [cacheKeyBrand]: true };
 export const API_CACHE_PREFIX = 'ivu:api:';
 
 /** What a key is for; one entry per cached thing, versioned. */
-export type CachePurpose = 'authz-context-v2' | 'rate-limit-v1';
+export type CachePurpose =
+  'authz-context-v2' | 'rate-limit-v1' | 'webhook-rate-v1' | 'webhook-refusals-v1';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -85,4 +86,42 @@ export function rateLimitKey(subject: RateLimitSubject, windowStartMs: number): 
   }
   const purpose: CachePurpose = 'rate-limit-v1';
   return `${API_CACHE_PREFIX}${purpose}:${subject.kind}:${subject.id}:${windowStartMs}` as CacheKey;
+}
+
+const PROVIDER_CODE = /^[a-z][a-z0-9-]{1,31}$/;
+const REFUSAL_REASON = /^[a-z][a-z0-9_]{0,31}$/;
+
+function requireWindow(windowStartMs: number): void {
+  if (!Number.isSafeInteger(windowStartMs) || windowStartMs < 0) {
+    throw new CacheKeyError('a window starts at a whole, non-negative millisecond');
+  }
+}
+
+/**
+ * The key of one webhook rate-limit window of a payment provider (Milestone
+ * 1 task 31; threat model INT-1, AUD-7). A webhook has no verified caller
+ * yet, so the counter is per provider route: the provider code comes from
+ * the server's own provider list, never from an unchecked path segment.
+ */
+export function webhookRateLimitKey(provider: string, windowStartMs: number): CacheKey {
+  if (!PROVIDER_CODE.test(provider)) throw new CacheKeyError('a provider code is required');
+  requireWindow(windowStartMs);
+  const purpose: CachePurpose = 'webhook-rate-v1';
+  return `${API_CACHE_PREFIX}${purpose}:${provider}:${windowStartMs}` as CacheKey;
+}
+
+/**
+ * The key of the refused-webhook counter of one provider, reason and window
+ * (task 31, AUD-7): refusals are audited aggregated with this count.
+ */
+export function webhookRefusalKey(
+  provider: string,
+  reason: string,
+  windowStartMs: number,
+): CacheKey {
+  if (!PROVIDER_CODE.test(provider)) throw new CacheKeyError('a provider code is required');
+  if (!REFUSAL_REASON.test(reason)) throw new CacheKeyError('a refusal reason code is required');
+  requireWindow(windowStartMs);
+  const purpose: CachePurpose = 'webhook-refusals-v1';
+  return `${API_CACHE_PREFIX}${purpose}:${provider}:${reason}:${windowStartMs}` as CacheKey;
 }
