@@ -25,11 +25,12 @@ import type { StatementLineKind } from './statement-parser.js';
 //   dispute work (task 54, Phase 2) can match it;
 // - a payment of the account dated inside the statement's days that no
 //   line matched and no other run reconciled is "not on statement"; one
-//   dated before them, inside an earlier statement whose run is posted,
-//   that no posted run ever matched or held is "recorded late" (its
-//   webhook came after its own statement's run; the run loads only those);
-// - on the account's first statement (its opening cutoff), every payment
-//   dated before the cutoff that no run reconciled is an "opening payment";
+//   dated before them (on or after the cutoff) that no posted run ever
+//   matched or held is "recorded late" (its webhook came after its own
+//   statement's run);
+// - a payment dated before the account's opening cutoff that no posted
+//   run reconciled is an "opening payment" (its webhook came late: a cutoff
+//   is never later than the account's first payment);
 // - a duplicate listing (equal to the latest earlier one) has no money difference
 //   and is settled by two people without money (`duplicate_listing`; the
 //   database checks the equality again); a changed one goes through the
@@ -115,8 +116,8 @@ export interface MatchResult {
 
 /** Matches a statement's lines to the account's payments (see above). */
 export function matchStatement(input: {
-  /** The account's first statement, on its opening cutoff. */
-  readonly firstStatement?: boolean;
+  /** The account's approved opening cutoff, `YYYY-MM-DD`. */
+  readonly openingCutoff?: string | null;
   readonly periodStart: string;
   readonly periodEnd: string;
   readonly lines: readonly MatchLine[];
@@ -213,7 +214,12 @@ export function matchStatement(input: {
       // never reconciled (a webhook that arrived after its statement's run):
       // queued here, never lost.
       items.push({
-        kind: input.firstStatement === true ? 'opening_payment' : 'payment_recorded_late',
+        kind:
+          input.openingCutoff !== undefined &&
+          input.openingCutoff !== null &&
+          payment.paymentDate < input.openingCutoff
+            ? 'opening_payment'
+            : 'payment_recorded_late',
         lineNo: null,
         paymentId: payment.id,
         differenceMinor: -payment.amountMinor,

@@ -279,27 +279,14 @@ export async function runReconciliation(
            AND i.kind IN ('charge_mismatch', 'charge_already_reconciled')
            AND r.provider_account_id = ${statement.provider_account_id}::uuid
            AND r.statement_id <> ${statementId}::uuid AND r.status IN ('posted', 'closed'))`;
-      // The account's first statement starts on its opening cutoff (the
-      // import guard); later ones follow a posted run (the run guard).
-      const sequence = (
-        await tx.execute<{ first: boolean; previous_requested_at: string | null }>(
-          sql`SELECT ${statement.period_start}::date =
-                       finance.reconciliation_cutoff(${request.tenantId}::uuid,
-                                                     ${statement.provider_account_id}::uuid)
-                       AS first,
-                     (SELECT r.requested_at::text FROM finance.provider_statements p
-                        JOIN finance.reconciliation_runs r
-                          ON r.tenant_id = p.tenant_id AND r.statement_id = p.id
-                       WHERE p.tenant_id = ${request.tenantId}::uuid
-                         AND p.provider_account_id = ${statement.provider_account_id}::uuid
-                         AND p.status = 'active'
-                         AND p.period_end = ${statement.period_start}::date - 1
-                         AND r.status IN ('posted', 'closed')) AS previous_requested_at`,
+      // The account's approved opening cutoff (the import guard makes the
+      // first statement start on it): earlier payments are opening items.
+      const cutoff = (
+        await tx.execute<{ cutoff: string | null }>(
+          sql`SELECT finance.reconciliation_cutoff(${request.tenantId}::uuid,
+                       ${statement.provider_account_id}::uuid)::text AS cutoff`,
         )
-      ).rows[0]!;
-      const first = sequence.first === true;
-      // Without a posted predecessor the run guard refuses the run anyway.
-      const previousRequestedAt = sequence.previous_requested_at ?? 'infinity';
+      ).rows[0]!.cutoff;
       const lines = (
         await tx.execute<{
           line_no: number;
@@ -314,7 +301,7 @@ export async function runReconciliation(
         }>(
           // A fee or payout another posted run already posted (same kind and
           // provider reference) is never posted again (task 32 security
-          // review); its earliest listing is compared with this one.
+          // review); its most recent listing is compared with this one.
           sql`SELECT l.line_no, l.kind, l.provider_ref, l.amount_minor::text, l.currency,
                      l.booked_on::text, e.amount_minor::text AS earlier_amount,
                      e.currency AS earlier_currency, e.booked_on::text AS earlier_booked_on
@@ -362,10 +349,9 @@ export async function runReconciliation(
       }));
       const refs = lines.filter((line) => line.kind === 'charge').map((line) => line.providerRef);
       // The account's payments a charge names, dated inside the period, or
-      // dated earlier inside a posted statement's days but never matched or
-      // held (their webhook came after that run). Statements post in period
-      // order without gaps (the run guard), so "earlier" is bounded by the
-      // first posted statement; a run larger than MAX_RUN_ROWS is refused.
+      // dated earlier but never matched or held by a posted run (an opening
+      // item before the cutoff, else a late webhook); a run larger than
+      // MAX_RUN_ROWS is refused.
       const payments = await tx.execute<{
         id: string;
         provider_payment_ref: string;
@@ -411,24 +397,13 @@ export async function runReconciliation(
                AND (p.provider_payment_ref = ANY (${sql.param(refs)}::text[])
                     OR p.payment_date BETWEEN ${statement.period_start}::date
                                           AND ${statement.period_end}::date
-                    -- The first statement: every payment before the cutoff
-                    -- that no run reconciled, as an opening item.
-                    OR (${first}::boolean AND p.payment_date < ${statement.period_start}::date)
-                    -- Later ones: payments recorded since the previous run
-                    -- was proposed (all earlier ones were in a run's view),
-                    -- dated in a posted statement's days but never matched
-                    -- or held: their webhook came after that run.
-                    OR (NOT ${first}::boolean AND p.received_at >= ${previousRequestedAt}::timestamptz
-                        AND p.payment_date < ${statement.period_start}::date
-                        AND EXISTS (
-                          SELECT 1 FROM finance.provider_statements e2
-                            JOIN finance.reconciliation_runs er
-                              ON er.tenant_id = e2.tenant_id AND er.statement_id = e2.id
-                           WHERE e2.tenant_id = p.tenant_id
-                             AND e2.provider_account_id = p.provider_account_id
-                             AND e2.status = 'active' AND e2.id <> ${statementId}::uuid
-                             AND p.payment_date BETWEEN e2.period_start AND e2.period_end
-                             AND er.status IN ('posted', 'closed'))
+                    -- Any earlier payment that no posted or closed run ever
+                    -- matched or held: by state alone, never by a time
+                    -- watermark (task 32 reviews). Before the opening cutoff
+                    -- it is an opening item; otherwise its webhook came after
+                    -- its own statement's run. The strict sequence makes this
+                    -- complete; MAX_RUN_ROWS bounds it.
+                    OR (p.payment_date < ${statement.period_start}::date
                         AND NOT EXISTS (
                           SELECT 1 FROM finance.reconciliation_matches m
                             JOIN finance.reconciliation_runs r
@@ -448,7 +423,7 @@ export async function runReconciliation(
         throw new ReconciliationError('finance.run_too_large');
       }
       const result = matchStatement({
-        firstStatement: first,
+        openingCutoff: cutoff,
         periodStart: statement.period_start,
         periodEnd: statement.period_end,
         lines,

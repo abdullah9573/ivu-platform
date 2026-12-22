@@ -225,7 +225,11 @@ describe('provider statement reconciliation (M1-32, FINF-05)', () => {
   }
 
   /** A payment of `amount` through checkout and the signed webhook; returns its provider ref. */
-  async function payment(book: Book, amount: string): Promise<string> {
+  async function payment(
+    book: Book,
+    amount: string,
+    capturedAt: Date = new Date(CLOCK.getTime() - 60_000),
+  ): Promise<string> {
     const student = randomUUID();
     const tenantId = book.tenantId;
     const schedule = await createFeeSchedule(api.writer, writeRequest(feeOfficer, tenantId), {
@@ -296,7 +300,7 @@ describe('provider statement reconciliation (M1-32, FINF-05)', () => {
           payment: ref,
           amount_minor: amount,
           currency: XTS,
-          captured_at: String(Math.floor(CLOCK.getTime() / 1000) - 60),
+          captured_at: String(Math.floor(capturedAt.getTime() / 1000)),
         },
       },
       CLOCK,
@@ -952,38 +956,58 @@ describe('provider statement reconciliation (M1-32, FINF-05)', () => {
       expect((await post(book, nextRun.run.id)).run.status).toBe('posted');
     });
 
-    it('starts at a two-person opening cutoff and lists earlier payments as opening items', async () => {
-      const book = await newBook('2027-01-11');
-      // The account's payment on the 10th is before the cutoff (the 11th).
-      const tenantId = book.tenantId;
-      await payment(book, '7000');
-      const statement = await imported(
+    it('lists a payment dated before the cutoff whose webhook came after the first run', async () => {
+      const book = await newBook();
+      const first = await proposed(book, []);
+      await post(book, first.run.id);
+      // Captured on the 9th (before the cutoff, the 10th), recorded only now.
+      await payment(book, '7000', new Date('2027-01-09T12:00:00Z'));
+      const next = await imported(
         book,
         statementBytes(book, [], { start: '2027-01-11', end: '2027-01-11' }),
       );
-      const { run } = await runReconciliation(
+      const run = await runReconciliation(
         api.writer,
-        writeRequest(officer, tenantId),
-        statement.statement.id,
+        writeRequest(officer, book.tenantId),
+        next.statement.id,
       );
-      expect(run.openItemCount).toBe(1);
       const page = await listItems(
         api.writer,
-        { personId: officer, tenantIds: [tenantId] },
-        tenantId,
-        { runId: run.id, status: 'open', limit: 50 },
+        { personId: officer, tenantIds: [book.tenantId] },
+        book.tenantId,
+        { runId: run.run.id, status: 'open', limit: 50 },
       );
       expect(page.items).toEqual([
         expect.objectContaining({ kind: 'opening_payment', differenceMinor: '-7000' }),
       ]);
-      // Settled through the ledger before the run closes, like any item.
-      await post(book, run.id);
-      await expect(
-        closeRun(api.writer, writeRequest(approver, tenantId), run.id),
-      ).rejects.toMatchObject({ response: { code: 'finance.run_items_open' } });
+    });
 
-      // A second cutoff, or one decided by its requester, is refused.
+    it('decides the opening cutoff with two people, never after the account`s first payment', async () => {
       const other = await newBookWithoutCutoff();
+      // No statement before a cutoff is approved.
+      await expect(imported(other, statementBytes(other, []))).rejects.toMatchObject({
+        response: { code: 'finance.opening_cutoff_required' },
+      });
+      await expect(
+        requestOpening(
+          api.writer,
+          writeRequest(officer, other.tenantId),
+          other.accountId,
+          { cutoffDate: '2027-02-01' },
+          later,
+        ),
+      ).rejects.toMatchObject({ response: { code: 'finance.opening_cutoff_future' } });
+      await payment(other, '500');
+      // The account's first payment is on the 10th: a cutoff after it is refused.
+      await expect(
+        requestOpening(
+          api.writer,
+          writeRequest(officer, other.tenantId),
+          other.accountId,
+          { cutoffDate: '2027-01-11' },
+          later,
+        ),
+      ).rejects.toMatchObject({ response: { code: 'finance.opening_cutoff_after_payments' } });
       const requested = await requestOpening(
         api.writer,
         writeRequest(officer, other.tenantId),
@@ -999,19 +1023,6 @@ describe('provider statement reconciliation (M1-32, FINF-05)', () => {
           'approve',
         ),
       ).rejects.toMatchObject({ response: { code: 'finance.self_approval' } });
-      // No statement before the cutoff is approved.
-      await expect(imported(other, statementBytes(other, []))).rejects.toMatchObject({
-        response: { code: 'finance.opening_cutoff_required' },
-      });
-      await expect(
-        requestOpening(
-          api.writer,
-          writeRequest(officer, other.tenantId),
-          other.accountId,
-          { cutoffDate: '2027-02-01' },
-          later,
-        ),
-      ).rejects.toMatchObject({ response: { code: 'finance.opening_cutoff_future' } });
       await decideOpening(
         api.writer,
         writeRequest(approver, other.tenantId),

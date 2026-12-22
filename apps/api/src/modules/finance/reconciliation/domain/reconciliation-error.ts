@@ -29,6 +29,7 @@ export const RECONCILIATION_ERROR_STATUS = {
   'finance.statement_not_contiguous': 409,
   'finance.opening_cutoff_required': 409,
   'finance.opening_cutoff_set': 409,
+  'finance.opening_cutoff_after_payments': 409,
   'finance.opening_cutoff_future': 422,
   'finance.opening_not_found': 404,
   // Runs.

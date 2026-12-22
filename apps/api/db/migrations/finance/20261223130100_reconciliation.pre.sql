@@ -754,6 +754,31 @@ COMMENT ON FUNCTION finance.guard_statement_void_change() IS
   'BEFORE trigger: statement voids requested for an unposted statement, decided by a second person, never the importer (FINF-05, D16).';
 REVOKE ALL ON FUNCTION finance.guard_statement_void_change() FROM PUBLIC;
 
+-- A cutoff is never later than the account's first succeeded payment (task
+-- 32 domain review): the ledger's provider clearing then starts at zero on
+-- the cutoff, so an opening item (a payment dated before it, recorded only
+-- later) is settled by exactly its amount, and no account starts with a
+-- history too large to reconcile.
+CREATE FUNCTION finance.require_cutoff_before_payments(p_opening finance.reconciliation_openings)
+  RETURNS void
+  LANGUAGE plpgsql
+  STABLE
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  IF EXISTS (SELECT 1 FROM finance.payments p
+              WHERE p.tenant_id = p_opening.tenant_id
+                AND p.provider_account_id = p_opening.provider_account_id
+                AND p.status = 'succeeded' AND p.payment_date < p_opening.cutoff_date) THEN
+    RAISE EXCEPTION 'finance.opening_cutoff_after_payments: the cutoff is later than the account''s first payment'
+      USING ERRCODE = 'check_violation';
+  END IF;
+END
+$fn$;
+COMMENT ON FUNCTION finance.require_cutoff_before_payments(finance.reconciliation_openings) IS
+  'Refuses an opening cutoff later than the account''s first succeeded payment (FINF-05).';
+REVOKE ALL ON FUNCTION finance.require_cutoff_before_payments(finance.reconciliation_openings) FROM PUBLIC;
+
 -- Opening cutoffs: requested by the acting person for an account that has
 -- none approved and no statement yet; requested -> approved or rejected by
 -- a second person; nothing else ever changes.
@@ -779,6 +804,7 @@ BEGIN
       RAISE EXCEPTION 'finance.opening_cutoff_set: the account already has its opening cutoff'
         USING ERRCODE = 'check_violation';
     END IF;
+    PERFORM finance.require_cutoff_before_payments(NEW);
     NEW.requested_by := v_actor;
     NEW.requested_at := pg_catalog.now();
     NEW.decided_by := NULL;
@@ -798,6 +824,9 @@ BEGIN
   IF v_actor = OLD.requested_by THEN
     RAISE EXCEPTION 'finance.self_approval: the requester cannot decide this cutoff'
       USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.status = 'approved' THEN
+    PERFORM finance.require_cutoff_before_payments(NEW);
   END IF;
   NEW.decided_by := v_actor;
   NEW.decided_at := pg_catalog.now();
@@ -1537,6 +1566,7 @@ GRANT INSERT (tenant_id, run_id, item_id, amount_minor, currency, reason_code,
   ON finance.reconciliation_adjustments TO app_api;
 GRANT UPDATE (status, journal_entry_id) ON finance.reconciliation_adjustments TO app_api;
 GRANT EXECUTE ON FUNCTION finance.lock_reconciliation(uuid),
+  finance.require_cutoff_before_payments(finance.reconciliation_openings),
   finance.reconciliation_cutoff(uuid, uuid),
   finance.clearing_balance_through(uuid, uuid, date),
   finance.reconciliation_item_open(uuid, uuid),

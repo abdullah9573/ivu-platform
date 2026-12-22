@@ -10996,6 +10996,7 @@ BEGIN
       RAISE EXCEPTION 'finance.opening_cutoff_set: the account already has its opening cutoff'
         USING ERRCODE = 'check_violation';
     END IF;
+    PERFORM finance.require_cutoff_before_payments(NEW);
     NEW.requested_by := v_actor;
     NEW.requested_at := pg_catalog.now();
     NEW.decided_by := NULL;
@@ -11015,6 +11016,9 @@ BEGIN
   IF v_actor = OLD.requested_by THEN
     RAISE EXCEPTION 'finance.self_approval: the requester cannot decide this cutoff'
       USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.status = 'approved' THEN
+    PERFORM finance.require_cutoff_before_payments(NEW);
   END IF;
   NEW.decided_by := v_actor;
   NEW.decided_at := pg_catalog.now();
@@ -12853,6 +12857,33 @@ ALTER FUNCTION finance.require_book_in_scope(p_tenant_id uuid) OWNER TO fn_finan
 --
 
 COMMENT ON FUNCTION finance.require_book_in_scope(p_tenant_id uuid) IS 'Refuses a book outside the caller''s tenant scope (D3 rule 4); helper of the ledger functions.';
+
+--
+-- Name: require_cutoff_before_payments(finance.reconciliation_openings); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.require_cutoff_before_payments(p_opening finance.reconciliation_openings) RETURNS void
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM finance.payments p
+              WHERE p.tenant_id = p_opening.tenant_id
+                AND p.provider_account_id = p_opening.provider_account_id
+                AND p.status = 'succeeded' AND p.payment_date < p_opening.cutoff_date) THEN
+    RAISE EXCEPTION 'finance.opening_cutoff_after_payments: the cutoff is later than the account''s first payment'
+      USING ERRCODE = 'check_violation';
+  END IF;
+END
+$$;
+
+ALTER FUNCTION finance.require_cutoff_before_payments(p_opening finance.reconciliation_openings) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION require_cutoff_before_payments(p_opening finance.reconciliation_openings); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.require_cutoff_before_payments(p_opening finance.reconciliation_openings) IS 'Refuses an opening cutoff later than the account''s first succeeded payment (FINF-05).';
 
 --
 -- Name: require_payment_webhook(); Type: FUNCTION; Schema: finance; Owner: app_migrator
@@ -40491,6 +40522,13 @@ REVOKE ALL ON FUNCTION finance.record_document_status() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION finance.require_book_in_scope(p_tenant_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION require_cutoff_before_payments(p_opening finance.reconciliation_openings); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.require_cutoff_before_payments(p_opening finance.reconciliation_openings) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.require_cutoff_before_payments(p_opening finance.reconciliation_openings) TO app_api;
 
 --
 -- Name: FUNCTION require_payment_webhook(); Type: ACL; Schema: finance; Owner: app_migrator

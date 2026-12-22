@@ -3088,6 +3088,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'finance.guard_statement_void_change()': [],
   'finance.guard_reconciliation_opening_change()': [],
   'finance.reconciliation_cutoff(uuid, uuid)': ['app_api'],
+  'finance.require_cutoff_before_payments(finance.reconciliation_openings)': ['app_api'],
   'finance.guard_statement_line_insert()': [],
   'finance.guard_reconciliation_run_change()': [],
   'finance.guard_reconciliation_match_insert()': [],
