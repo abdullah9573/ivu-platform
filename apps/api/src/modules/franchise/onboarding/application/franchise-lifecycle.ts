@@ -146,6 +146,9 @@ export async function requestReinstatement(
   if (!(ACTION_TARGETS.reinstate.from as readonly string[]).includes(status)) {
     throw new ConflictException({ code: 'franchise.lifecycle_status_invalid' });
   }
+  // REG-01: a country that may no longer launch reinstates no franchise
+  // (push security review of PR #92).
+  await assertCountryApproved(db, write);
   await assertNoBlockers(db, write, 'reinstate', write.caller.personId, null);
   return step(db, write, ACTION_TARGETS.reinstate.from, 'active', body);
 }
@@ -234,6 +237,7 @@ export async function approveLifecycleChange(
 ): Promise<LifecycleOutcome> {
   const change = await changeOfAction(db, write.caller, write.tenantId, changeId, action);
   if (action === 'reinstate') {
+    await assertCountryApproved(db, write);
     // Separation of duties over the current plan (commit security review).
     await assertNoBlockers(db, write, 'reinstate', change.requestedBy, write.caller.personId);
   }

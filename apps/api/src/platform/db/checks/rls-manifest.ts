@@ -723,6 +723,9 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
       ? { fn_franchise_agreements: ['SELECT'] as const }
       : {}),
     ...(table === 'privacy.retention_rules' ? { fn_privacy_retention: ['SELECT'] as const } : {}),
+    // The country launch gate of activation and reinstatement runs as the
+    // lifecycle functions' owner (task 21 follow-up, REG-01).
+    ...(table === 'compliance.country_policies' ? { [TENANCY_OWNER]: ['SELECT'] as const } : {}),
   },
 }));
 /** The NOLOGIN owner of notifications.purge_expired_delivery_keys() (Milestone 1 task 7). */
@@ -2759,24 +2762,33 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // The enrollment gate (Milestone 1 task 16, migration 20261222100000):
   // the matrix checks run inside the constraints as the writer
   // (app_refdata_sync) and inside the gate as the calling app role.
-  'compliance.signoffs_valid(jsonb)': ['app_api', 'app_api_hq', 'app_worker', 'app_refdata_sync'],
+  'compliance.signoffs_valid(jsonb)': [
+    'app_api',
+    'app_api_hq',
+    'app_worker',
+    'app_refdata_sync',
+    TENANCY_OWNER,
+  ],
   'compliance.signoffs_complete(jsonb)': [
     'app_api',
     'app_api_hq',
     'app_worker',
     'app_refdata_sync',
+    TENANCY_OWNER,
   ],
   'compliance.legal_review_valid(jsonb)': [
     'app_api',
     'app_api_hq',
     'app_worker',
     'app_refdata_sync',
+    TENANCY_OWNER,
   ],
   'compliance.legal_review_complete(jsonb)': [
     'app_api',
     'app_api_hq',
     'app_worker',
     'app_refdata_sync',
+    TENANCY_OWNER,
   ],
   'compliance.enrollment_refusal(uuid, text, text, text, text, text, text, text)': [
     'app_api',
@@ -2900,7 +2912,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.caller_holds_franchise_permission(uuid, text)': ['app_api'],
   'core.membership_is_callers(uuid, uuid)': ['app_api'],
   'core.current_staff_membership_ids(uuid)': [FRANCHISE_ONBOARDING_OWNER],
-  'compliance.country_launch_refusal(text)': ['app_api', 'app_api_hq', 'app_worker'],
+  'compliance.country_launch_refusal(text)': ['app_api', 'app_api_hq', 'app_worker', TENANCY_OWNER],
+  'core.check_country_launch()': [],
   'franchise.teach_out_refusal(uuid)': ['app_api', 'app_api_hq', 'app_worker'],
   'franchise.teach_out_recheck_candidates()': ['app_worker'],
   'franchise.open_teach_out_recheck(uuid, text, uuid, integer)': ['app_worker'],
