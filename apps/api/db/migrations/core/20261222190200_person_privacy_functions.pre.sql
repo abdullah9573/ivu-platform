@@ -82,6 +82,9 @@ DECLARE
   v_me uuid := app.person_id();
   v_status text;
   v_dek uuid;
+  v_email_hmac bytea;
+  v_email_key_version integer;
+  v_revoked record;
 BEGIN
   IF v_me IS NULL OR NOT core.holds_hq_permission(v_me, 'privacy.dsr.manage') THEN
     RAISE EXCEPTION 'core.permission_denied: only a privacy officer erases a person'
@@ -98,7 +101,8 @@ BEGIN
     RAISE EXCEPTION 'core.person_not_found: no such person'
       USING ERRCODE = 'no_data_found';
   END IF;
-  SELECT i.dek_id INTO v_dek FROM core.person_pii i WHERE i.person_id = p_person_id FOR UPDATE;
+  SELECT i.dek_id, i.email_hmac, i.hmac_key_version INTO v_dek, v_email_hmac, v_email_key_version
+    FROM core.person_pii i WHERE i.person_id = p_person_id FOR UPDATE;
   IF v_status <> 'erased' THEN
     -- A person who still holds a staff membership (active or suspended,
     -- not ended) is offboarded first (owner decision 2026-12-23). Checked
@@ -140,16 +144,42 @@ BEGIN
                                             pg_catalog.now()),
            row_version = row_version + 1, updated_at = pg_catalog.now()
      WHERE person_id = p_person_id;
-    -- The email blind index on the person's accepted invitations is a
-    -- keyed hash the key destruction does not reach (D14; security review
-    -- of PR #91): replaced by random bytes (the column is NOT NULL), so it
-    -- can never be matched to an address again.
-    UPDATE core.invitations
-       SET email_hmac = pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.gen_random_uuid()::text
-                                                                || pg_catalog.clock_timestamp()::text,
-                                                                'UTF8')),
-           row_version = row_version + 1, updated_at = pg_catalog.now()
-     WHERE accepted_person_id = p_person_id AND status = 'accepted';
+    -- The email blind index of every invitation of the person is a keyed
+    -- hash the key destruction does not reach (D14; security reviews of
+    -- PR #91): the ones they accepted and every one sent to their address
+    -- (matched by the blind index and key version read before it is
+    -- cleared) get random bytes instead (the column is NOT NULL), so none
+    -- can be matched to an address again; a pending one is revoked.
+    -- A pending one is revoked first, each with its own audit event in its
+    -- tenant, as every other revocation path writes (reason
+    -- `subject_erased`, codes and IDs only, D12).
+    FOR v_revoked IN
+      UPDATE core.invitations i
+         SET email_hmac = pg_catalog.sha256(pg_catalog.convert_to(
+               pg_catalog.gen_random_uuid()::text || pg_catalog.clock_timestamp()::text, 'UTF8')),
+             status = 'revoked', row_version = i.row_version + 1, updated_at = pg_catalog.now()
+       WHERE i.status = 'pending'
+         AND (i.accepted_person_id = p_person_id
+              OR (v_email_hmac IS NOT NULL AND i.email_hmac = v_email_hmac
+                  AND i.email_hmac_key_version = v_email_key_version))
+      RETURNING i.tenant_id, i.id
+    LOOP
+      PERFORM core.write_identity_audit(v_revoked.tenant_id, 'admin', 'core.invitation.revoked',
+                                        'core.invitation', v_revoked.id, NULL, 'subject_erased');
+    END LOOP;
+    UPDATE core.invitations i
+       SET email_hmac = pg_catalog.sha256(pg_catalog.convert_to(
+             pg_catalog.gen_random_uuid()::text || pg_catalog.clock_timestamp()::text, 'UTF8')),
+           row_version = i.row_version + 1, updated_at = pg_catalog.now()
+     WHERE i.status <> 'pending'
+       AND (i.accepted_person_id = p_person_id
+            OR (v_email_hmac IS NOT NULL AND i.email_hmac = v_email_hmac
+                AND i.email_hmac_key_version = v_email_key_version));
+    -- Known limits, recorded in the decision log (2026-12-22, task 46):
+    -- an invitation hashed under an older HMAC key version, or sent to an
+    -- address the person used before, is not matched; the HMAC key
+    -- rotation must re-hash or randomise invitation rows when it is built
+    -- (the local key store has one key version today).
     PERFORM core.write_identity_audit(app.hq_tenant_id(), 'admin', 'core.person.erased',
                                       'privacy.dsr_request', p_request_id, p_person_id,
                                       'privacy_erasure');
@@ -223,28 +253,36 @@ CREATE TRIGGER erased_membership_guard BEFORE INSERT OR UPDATE ON core.membershi
 -- Their audit events, as the owner, on the HQ stream (codes and IDs only,
 -- D12), like the other fn_core_identity events.
 CREATE POLICY events_insert_privacy ON audit.events FOR INSERT TO fn_core_identity
-  WITH CHECK (tenant_id = app.hq_tenant_id()
-              AND ((category = 'data_access' AND action = 'core.person.read_for_privacy')
-                   OR (category = 'admin' AND action = 'core.person.erased')));
+  WITH CHECK ((tenant_id = app.hq_tenant_id()
+               AND ((category = 'data_access' AND action = 'core.person.read_for_privacy')
+                    OR (category = 'admin' AND action = 'core.person.erased')))
+              -- An invitation revoked by an erasure, in its own tenant.
+              OR (category = 'admin' AND action = 'core.invitation.revoked'
+                  AND reason_code = 'subject_erased' AND target_type = 'core.invitation'
+                  AND subject_person_id IS NULL));
 
 -- The columns and rows these functions use, for their owner only.
 GRANT SELECT (id, status, created_at, row_version), UPDATE (status, erased_at, identity_hmac,
               identity_hmac_key_version, row_version, updated_at)
   ON core.persons TO fn_core_identity;
 GRANT SELECT (preferred_name_enc, date_of_birth_enc, phone_enc, address_enc,
-              emergency_contact_enc, nationality_code, row_version),
+              emergency_contact_enc, nationality_code, email_hmac, hmac_key_version,
+              row_version),
       UPDATE (given_name_enc, family_name_enc, preferred_name_enc, date_of_birth_enc, email_enc,
               email_hmac, email_verified_at, phone_enc, phone_hmac, address_enc,
               emergency_contact_enc, nationality_code, row_version, updated_at)
   ON core.person_pii TO fn_core_identity;
-GRANT SELECT (accepted_person_id, status, row_version),
-      UPDATE (email_hmac, row_version, updated_at)
+GRANT SELECT (tenant_id, id, accepted_person_id, status, email_hmac, email_hmac_key_version,
+              row_version),
+      UPDATE (email_hmac, status, row_version, updated_at)
   ON core.invitations TO fn_core_identity;
+-- Every invitation row: an erasure matches the person's address in any
+-- tenant. It never leaves a pending invitation behind (revoked instead).
 CREATE POLICY invitations_fn_identity_select ON core.invitations FOR SELECT TO fn_core_identity
-  USING (status = 'accepted');
+  USING (true);
 CREATE POLICY invitations_fn_identity_erase ON core.invitations FOR UPDATE TO fn_core_identity
-  USING (status = 'accepted')
-  WITH CHECK (status = 'accepted');
+  USING (true)
+  WITH CHECK (status <> 'pending');
 CREATE POLICY persons_fn_identity_select ON core.persons FOR SELECT TO fn_core_identity
   USING (true);
 CREATE POLICY persons_fn_identity_erase ON core.persons FOR UPDATE TO fn_core_identity

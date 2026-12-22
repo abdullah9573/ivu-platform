@@ -344,6 +344,8 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
             'address_enc',
             'emergency_contact_enc',
             'nationality_code',
+            'email_hmac',
+            'hmac_key_version',
             'row_version',
           ],
         ],
@@ -564,11 +566,23 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
         'updated_at',
       ]),
       [PERSON_LINKS_OWNER]: columns('SELECT', ['tenant_id', 'id', 'accepted_person_id']),
-      // Erasure replaces the email blind index of the person's accepted
-      // invitations (Milestone 1 task 46, migration 20261222190200).
+      // Erasure replaces the email blind index of every invitation of the
+      // person and revokes a pending one, audited in its tenant (Milestone 1
+      // task 46, migration 20261222190200).
       [IDENTITY_OWNER]: columnPrivileges([
-        ['SELECT', ['accepted_person_id', 'status', 'row_version']],
-        ['UPDATE', ['email_hmac', 'row_version', 'updated_at']],
+        [
+          'SELECT',
+          [
+            'tenant_id',
+            'id',
+            'accepted_person_id',
+            'status',
+            'email_hmac',
+            'email_hmac_key_version',
+            'row_version',
+          ],
+        ],
+        ['UPDATE', ['email_hmac', 'status', 'row_version', 'updated_at']],
       ]),
     },
   },

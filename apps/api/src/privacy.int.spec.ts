@@ -5,6 +5,7 @@ import {
   HQ_TENANT_ID,
   idempotencyRequestHash,
   loadCallerAccess,
+  normalizeEmail,
   purgeExpiredIdempotencyKeys,
   storedCiphertext,
   withTransactionContext,
@@ -416,10 +417,18 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
       const name = await nameCiphertext(subject);
       // An invitation the person accepted once (staff who were offboarded):
       // its email blind index must not survive the erasure.
+      // Invitations of the person: one they accepted, and a pending and a
+      // revoked one sent to their address (matched by the email blind
+      // index), plus another address's pending invitation that must stay.
       const invitationHmac = Buffer.alloc(32, 7);
       const invitationId = randomUUID();
-      await asOwnerRole(DB, 'fn_core_memberships', (client) =>
-        client.query(
+      const addressHmac = (await keyStore.blindIndex('email', normalizeEmail(subject.email))).hmac;
+      const pendingId = randomUUID();
+      const revokedId = randomUUID();
+      const otherId = randomUUID();
+      const otherHmac = Buffer.alloc(32, 5);
+      await asOwnerRole(DB, 'fn_core_memberships', async (client) => {
+        await client.query(
           `INSERT INTO core.invitations (tenant_id, id, kind, email_hmac, email_hmac_key_version,
              token_sha256, invited_by, expires_at, status, accepted_at, accepted_person_id)
            VALUES ($1, $2, 'staff', $3, 1, $4, $5, now() + interval '1 day', 'accepted', now(), $6)`,
@@ -431,8 +440,20 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
             runbookA.personId,
             subject.personId,
           ],
-        ),
-      );
+        );
+        for (const [id, hmac, status, token] of [
+          [pendingId, addressHmac, 'pending', 1],
+          [revokedId, addressHmac, 'revoked', 2],
+          [otherId, otherHmac, 'pending', 3],
+        ] as const) {
+          await client.query(
+            `INSERT INTO core.invitations (tenant_id, id, kind, email_hmac, email_hmac_key_version,
+               token_sha256, invited_by, expires_at, status)
+             VALUES ($1, $2, 'staff', $3, 1, $4, $5, now() + interval '1 day', $6)`,
+            [HQ_TENANT_ID, id, hmac, Buffer.alloc(32, token), runbookA.personId, status],
+          );
+        }
+      });
       expect(await canDecrypt(name)).toBe(true);
       const requestId = await subjectRequest(subject, 'erase');
       await verify(officerA, requestId);
@@ -501,14 +522,31 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
         );
         expect(left).toEqual([]);
       }
-      const invitation = await asTableOwner(['core.invitations'], async (client) => {
-        const { rows: found } = await client.query<{ email_hmac: Buffer }>(
-          'SELECT email_hmac FROM core.invitations WHERE id = $1',
-          [invitationId],
-        );
-        return found[0]!;
+      const invitations = await asTableOwner(['core.invitations'], async (client) => {
+        const { rows: found } = await client.query<{
+          id: string;
+          email_hmac: Buffer;
+          status: string;
+        }>('SELECT id::text AS id, email_hmac, status FROM core.invitations WHERE id = ANY ($1)', [
+          [invitationId, pendingId, revokedId, otherId],
+        ]);
+        return new Map(found.map((row) => [row.id, row]));
       });
-      expect(invitation.email_hmac.equals(invitationHmac)).toBe(false);
+      expect(invitations.get(invitationId)!.email_hmac.equals(invitationHmac)).toBe(false);
+      expect(invitations.get(invitationId)!.status).toBe('accepted');
+      for (const id of [pendingId, revokedId]) {
+        expect(invitations.get(id)!.email_hmac.equals(addressHmac)).toBe(false);
+        expect(invitations.get(id)!.status).toBe('revoked');
+      }
+      // Each revoked pending invitation is audited in its tenant, codes only.
+      const revokedAudit = await auditActions(pendingId);
+      expect(revokedAudit.map((row) => [row.action, row.reason_code])).toEqual([
+        ['core.invitation.revoked', 'subject_erased'],
+      ]);
+      expect(await auditActions(revokedId)).toEqual([]);
+      // Another address's invitation is untouched.
+      expect(invitations.get(otherId)).toMatchObject({ status: 'pending' });
+      expect(invitations.get(otherId)!.email_hmac.equals(otherHmac)).toBe(true);
       // No membership can be given to an erased person.
       const rejoin = await failureOf(
         asOwnerRole(DB, 'fn_core_memberships', (client) =>

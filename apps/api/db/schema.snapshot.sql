@@ -4062,6 +4062,9 @@ DECLARE
   v_me uuid := app.person_id();
   v_status text;
   v_dek uuid;
+  v_email_hmac bytea;
+  v_email_key_version integer;
+  v_revoked record;
 BEGIN
   IF v_me IS NULL OR NOT core.holds_hq_permission(v_me, 'privacy.dsr.manage') THEN
     RAISE EXCEPTION 'core.permission_denied: only a privacy officer erases a person'
@@ -4078,7 +4081,8 @@ BEGIN
     RAISE EXCEPTION 'core.person_not_found: no such person'
       USING ERRCODE = 'no_data_found';
   END IF;
-  SELECT i.dek_id INTO v_dek FROM core.person_pii i WHERE i.person_id = p_person_id FOR UPDATE;
+  SELECT i.dek_id, i.email_hmac, i.hmac_key_version INTO v_dek, v_email_hmac, v_email_key_version
+    FROM core.person_pii i WHERE i.person_id = p_person_id FOR UPDATE;
   IF v_status <> 'erased' THEN
     -- A person who still holds a staff membership (active or suspended,
     -- not ended) is offboarded first (owner decision 2026-12-23). Checked
@@ -4120,16 +4124,42 @@ BEGIN
                                             pg_catalog.now()),
            row_version = row_version + 1, updated_at = pg_catalog.now()
      WHERE person_id = p_person_id;
-    -- The email blind index on the person's accepted invitations is a
-    -- keyed hash the key destruction does not reach (D14; security review
-    -- of PR #91): replaced by random bytes (the column is NOT NULL), so it
-    -- can never be matched to an address again.
-    UPDATE core.invitations
-       SET email_hmac = pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.gen_random_uuid()::text
-                                                                || pg_catalog.clock_timestamp()::text,
-                                                                'UTF8')),
-           row_version = row_version + 1, updated_at = pg_catalog.now()
-     WHERE accepted_person_id = p_person_id AND status = 'accepted';
+    -- The email blind index of every invitation of the person is a keyed
+    -- hash the key destruction does not reach (D14; security reviews of
+    -- PR #91): the ones they accepted and every one sent to their address
+    -- (matched by the blind index and key version read before it is
+    -- cleared) get random bytes instead (the column is NOT NULL), so none
+    -- can be matched to an address again; a pending one is revoked.
+    -- A pending one is revoked first, each with its own audit event in its
+    -- tenant, as every other revocation path writes (reason
+    -- `subject_erased`, codes and IDs only, D12).
+    FOR v_revoked IN
+      UPDATE core.invitations i
+         SET email_hmac = pg_catalog.sha256(pg_catalog.convert_to(
+               pg_catalog.gen_random_uuid()::text || pg_catalog.clock_timestamp()::text, 'UTF8')),
+             status = 'revoked', row_version = i.row_version + 1, updated_at = pg_catalog.now()
+       WHERE i.status = 'pending'
+         AND (i.accepted_person_id = p_person_id
+              OR (v_email_hmac IS NOT NULL AND i.email_hmac = v_email_hmac
+                  AND i.email_hmac_key_version = v_email_key_version))
+      RETURNING i.tenant_id, i.id
+    LOOP
+      PERFORM core.write_identity_audit(v_revoked.tenant_id, 'admin', 'core.invitation.revoked',
+                                        'core.invitation', v_revoked.id, NULL, 'subject_erased');
+    END LOOP;
+    UPDATE core.invitations i
+       SET email_hmac = pg_catalog.sha256(pg_catalog.convert_to(
+             pg_catalog.gen_random_uuid()::text || pg_catalog.clock_timestamp()::text, 'UTF8')),
+           row_version = i.row_version + 1, updated_at = pg_catalog.now()
+     WHERE i.status <> 'pending'
+       AND (i.accepted_person_id = p_person_id
+            OR (v_email_hmac IS NOT NULL AND i.email_hmac = v_email_hmac
+                AND i.email_hmac_key_version = v_email_key_version));
+    -- Known limits, recorded in the decision log (2026-12-22, task 46):
+    -- an invitation hashed under an older HMAC key version, or sent to an
+    -- address the person used before, is not matched; the HMAC key
+    -- rotation must re-hash or randomise invitation rows when it is built
+    -- (the local key store has one key version today).
     PERFORM core.write_identity_audit(app.hq_tenant_id(), 'admin', 'core.person.erased',
                                       'privacy.dsr_request', p_request_id, p_person_id,
                                       'privacy_erasure');
@@ -28375,7 +28405,7 @@ CREATE POLICY events_insert_person_links ON audit.events FOR INSERT TO fn_core_p
 -- Name: events events_insert_privacy; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
-CREATE POLICY events_insert_privacy ON audit.events FOR INSERT TO fn_core_identity WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (((category = 'data_access'::text) AND (action = 'core.person.read_for_privacy'::text)) OR ((category = 'admin'::text) AND (action = 'core.person.erased'::text)))));
+CREATE POLICY events_insert_privacy ON audit.events FOR INSERT TO fn_core_identity WITH CHECK ((((tenant_id = app.hq_tenant_id()) AND (((category = 'data_access'::text) AND (action = 'core.person.read_for_privacy'::text)) OR ((category = 'admin'::text) AND (action = 'core.person.erased'::text)))) OR ((category = 'admin'::text) AND (action = 'core.invitation.revoked'::text) AND (reason_code = 'subject_erased'::text) AND (target_type = 'core.invitation'::text) AND (subject_person_id IS NULL))));
 
 --
 -- Name: events events_insert_privileged_removal; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -28795,13 +28825,13 @@ ALTER TABLE core.invitations ENABLE ROW LEVEL SECURITY;
 -- Name: invitations invitations_fn_identity_erase; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
-CREATE POLICY invitations_fn_identity_erase ON core.invitations FOR UPDATE TO fn_core_identity USING ((status = 'accepted'::text)) WITH CHECK ((status = 'accepted'::text));
+CREATE POLICY invitations_fn_identity_erase ON core.invitations FOR UPDATE TO fn_core_identity USING (true) WITH CHECK ((status <> 'pending'::text));
 
 --
 -- Name: invitations invitations_fn_identity_select; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
-CREATE POLICY invitations_fn_identity_select ON core.invitations FOR SELECT TO fn_core_identity USING ((status = 'accepted'::text));
+CREATE POLICY invitations_fn_identity_select ON core.invitations FOR SELECT TO fn_core_identity USING (true);
 
 --
 -- Name: memberships; Type: ROW SECURITY; Schema: core; Owner: app_migrator
@@ -34563,25 +34593,33 @@ GRANT SELECT,INSERT ON TABLE core.invitations TO fn_core_memberships;
 --
 
 GRANT SELECT(tenant_id) ON TABLE core.invitations TO fn_core_person_links;
+GRANT SELECT(tenant_id) ON TABLE core.invitations TO fn_core_identity;
 
 --
 -- Name: COLUMN invitations.id; Type: ACL; Schema: core; Owner: app_migrator
 --
 
 GRANT SELECT(id) ON TABLE core.invitations TO fn_core_person_links;
+GRANT SELECT(id) ON TABLE core.invitations TO fn_core_identity;
 
 --
 -- Name: COLUMN invitations.email_hmac; Type: ACL; Schema: core; Owner: app_migrator
 --
 
-GRANT UPDATE(email_hmac) ON TABLE core.invitations TO fn_core_identity;
+GRANT SELECT(email_hmac),UPDATE(email_hmac) ON TABLE core.invitations TO fn_core_identity;
+
+--
+-- Name: COLUMN invitations.email_hmac_key_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(email_hmac_key_version) ON TABLE core.invitations TO fn_core_identity;
 
 --
 -- Name: COLUMN invitations.status; Type: ACL; Schema: core; Owner: app_migrator
 --
 
 GRANT UPDATE(status) ON TABLE core.invitations TO fn_core_memberships;
-GRANT SELECT(status) ON TABLE core.invitations TO fn_core_identity;
+GRANT SELECT(status),UPDATE(status) ON TABLE core.invitations TO fn_core_identity;
 
 --
 -- Name: COLUMN invitations.accepted_at; Type: ACL; Schema: core; Owner: app_migrator
@@ -34829,7 +34867,7 @@ GRANT SELECT(email_enc) ON TABLE core.person_pii TO app_worker;
 --
 
 GRANT SELECT(email_hmac) ON TABLE core.person_pii TO fn_core_memberships;
-GRANT UPDATE(email_hmac) ON TABLE core.person_pii TO fn_core_identity;
+GRANT SELECT(email_hmac),UPDATE(email_hmac) ON TABLE core.person_pii TO fn_core_identity;
 
 --
 -- Name: COLUMN person_pii.email_verified_at; Type: ACL; Schema: core; Owner: app_migrator
@@ -34873,6 +34911,7 @@ GRANT SELECT(nationality_code),UPDATE(nationality_code) ON TABLE core.person_pii
 --
 
 GRANT SELECT(hmac_key_version) ON TABLE core.person_pii TO fn_core_memberships;
+GRANT SELECT(hmac_key_version) ON TABLE core.person_pii TO fn_core_identity;
 
 --
 -- Name: COLUMN person_pii.row_version; Type: ACL; Schema: core; Owner: app_migrator
