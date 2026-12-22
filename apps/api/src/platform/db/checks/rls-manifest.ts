@@ -1639,7 +1639,8 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     table: 'finance.invoice_installments',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { ...FINANCE_DOCUMENT_READERS },
+    // The payer's checkout definers read the installments (task 31).
+    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
     columnGrants: apiInserts([
       'tenant_id',
       'invoice_id',
@@ -1782,6 +1783,8 @@ const PAYMENT_TABLES: readonly ManifestTable[] = [
       'status',
       'receipt_number',
       'journal_entry_id',
+      'captured_at',
+      'payment_date',
     ]),
   },
   {
@@ -2461,6 +2464,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // caller; the registry and lookup are definers owned by
   // fn_finance_webhooks, the payer's checkout functions by fn_finance_payments.
   'finance.invoice_open_minor(uuid, uuid)': ['app_api', FINANCE_PAYMENTS_OWNER],
+  'finance.invoice_min_payment_minor(uuid, uuid)': [FINANCE_PAYMENTS_OWNER],
   'finance.require_payment_webhook()': ['app_api'],
   'finance.two_line_entry_valid(uuid, uuid, text, text, bigint)': ['app_api'],
   'finance.guard_checkout_session_change()': [],

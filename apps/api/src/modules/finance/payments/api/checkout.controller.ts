@@ -66,7 +66,7 @@ export class CheckoutController {
   @SelfPermission('finance.self.pay')
   @Header('Cache-Control', 'no-store')
   @ApiRoute({
-    summary: 'Open the hosted checkout of the caller`s own issued invoice at its open balance',
+    summary: 'Open the hosted checkout of the caller`s own issued invoice for an allowed amount',
     status: 201,
     response: CheckoutStartSchema,
     errors: [403, 404, 409, 422, 503],

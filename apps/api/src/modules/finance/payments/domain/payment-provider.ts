@@ -54,6 +54,11 @@ export interface VerifiedWebhookEvent {
   readonly checkoutSessionId: string | null;
   /** The provider's payment id, for a completed checkout. */
   readonly paymentRef: string | null;
+  /**
+   * When the provider captured the money, for a completed checkout: the
+   * payment's date in the book's zone (reconciliation matches on it, task 32).
+   */
+  readonly capturedAt: Date | null;
   /** The amount received, for a completed checkout. */
   readonly amountMinor: bigint | null;
   readonly currency: string | null;

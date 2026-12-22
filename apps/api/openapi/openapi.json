@@ -11427,7 +11427,7 @@
     "/v1/students/me/invoices/{invoiceId}/checkout-sessions": {
       "post": {
         "operationId": "Checkout.start",
-        "summary": "Open the hosted checkout of the caller`s own issued invoice at its open balance",
+        "summary": "Open the hosted checkout of the caller`s own issued invoice for an allowed amount",
         "security": [
           {
             "bearerAuth": []

@@ -1,7 +1,11 @@
 import { PaymentError } from '../domain/payment-error.js';
 import { WebhookRefusedError } from '../domain/webhook-signature.js';
 import { createPaymentProvider } from './payment-provider-factory.js';
-import { FakePaymentProvider, signedFakeWebhook } from './fake-payment-provider.js';
+import {
+  FakePaymentProvider,
+  signedFakeWebhook,
+  type FakeWebhookEvent,
+} from './fake-payment-provider.js';
 
 // The fake payment provider (Milestone 1 task 31, Q-7): development and test
 // only, and its webhooks go through the real signature rules. Fake data.
@@ -29,6 +33,7 @@ const completed = {
     payment: 'fake_pi_1',
     amount_minor: '105000',
     currency: 'PKR',
+    captured_at: String(Math.floor(NOW.getTime() / 1000) - 60),
   },
 };
 
@@ -80,6 +85,7 @@ describe('fake payment provider (Q-7)', () => {
       accountRef: 'acct_example_hq',
       checkoutSessionId: SESSION,
       paymentRef: 'fake_pi_1',
+      capturedAt: new Date(NOW.getTime() - 60_000),
       amountMinor: 105_000n,
       currency: 'PKR',
     });
@@ -99,6 +105,15 @@ describe('fake payment provider (Q-7)', () => {
       { ...completed, data: { ...completed.data, amount_minor: '1.5' } },
       NOW,
     );
+    expect(() => fake().verifyWebhook(body, headers, NOW)).toThrow(
+      new WebhookRefusedError('payload_invalid'),
+    );
+  });
+
+  it('refuses a completed event without its capture time', () => {
+    const data: FakeWebhookEvent['data'] = { ...completed.data };
+    delete data.captured_at;
+    const { body, headers } = signedFakeWebhook(SECRET, { ...completed, data }, NOW);
     expect(() => fake().verifyWebhook(body, headers, NOW)).toThrow(
       new WebhookRefusedError('payload_invalid'),
     );

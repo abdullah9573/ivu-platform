@@ -82,6 +82,7 @@ export type WebhookResult =
   | 'replayed';
 
 const RATE_WINDOW_MS = 60_000;
+const CAPTURE_SKEW_MS = 5 * 60_000;
 const UNIQUE_VIOLATION = '23505';
 const logger = new Logger('PaymentWebhooks');
 
@@ -147,6 +148,15 @@ export async function receiveWebhook(
   } catch (error) {
     if (!(error instanceof WebhookRefusedError)) throw error;
     await recordRefusal(deps, provider, error.reason);
+    throw new PaymentError('finance.webhook_refused');
+  }
+  // A capture time in the future is not a fact yet: refused like a bad
+  // payload (five minutes of clock skew allowed).
+  if (
+    event.capturedAt !== null &&
+    event.capturedAt.getTime() > deps.now().getTime() + CAPTURE_SKEW_MS
+  ) {
+    await recordRefusal(deps, provider, 'payload_invalid');
     throw new PaymentError('finance.webhook_refused');
   }
   // Only verified requests count against the provider's budget, so a flood
@@ -376,7 +386,22 @@ async function applyEvent(
   const tenantId = account.tenantId;
   const currency = accountRow.currency;
   const payer = session.payer_person_id;
-  const effectiveOn = civilDate(now, accountRow.time_zone);
+  // The payment's date is the provider's capture time in the book's zone,
+  // not the processing time: a late delivery or retry keeps the date the
+  // provider's statement shows (task 32; decision log 2026-12-22).
+  const capturedAt = event.capturedAt ?? now;
+  const paymentDate = civilDate(capturedAt, accountRow.time_zone);
+  // The ledger date is the payment date while its period is open; a payment
+  // captured in a period that has since closed posts on the processing day
+  // instead (receipts after period close), never earlier, so a late
+  // delivery or retry still posts once (FINF-04).
+  const periodOpen = await tx.execute<{ one: number }>(
+    sql`SELECT 1 AS one FROM finance.accounting_periods p
+         WHERE p.tenant_id = ${account.tenantId}::uuid AND p.status = 'open'
+           AND ${paymentDate}::date BETWEEN p.period_start AND p.period_end`,
+  );
+  const effectiveOn =
+    periodOpen.rows.length > 0 ? paymentDate : civilDate(now, accountRow.time_zone);
 
   const clearing = await ensureAccount(tx, tenantId, currency, {
     code: `provider_clearing.${accountRow.provider}`,
@@ -461,11 +486,13 @@ async function applyEvent(
       sql`INSERT INTO finance.payments (tenant_id, provider_account_id, provider_event_row_id,
                                         checkout_session_id, provider_payment_ref,
                                         payer_person_id, amount_minor, currency, status,
-                                        receipt_number, journal_entry_id)
+                                        receipt_number, journal_entry_id, captured_at,
+                                        payment_date)
           VALUES (${tenantId}::uuid, ${account.id}::uuid, ${eventRowId}::uuid,
                   ${session.id}::uuid, ${event.paymentRef}, ${payer}::uuid,
                   ${amountMinor.toString()}::bigint, ${currency}, 'succeeded',
-                  ${receiptNumber(year, receiptValue)}, ${payment.entryId}::uuid)
+                  ${receiptNumber(year, receiptValue)}, ${payment.entryId}::uuid,
+                  ${capturedAt.toISOString()}::timestamptz, ${paymentDate}::date)
           RETURNING id::text AS id`,
     )
   ).rows[0]!.id;

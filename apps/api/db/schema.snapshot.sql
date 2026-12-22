@@ -9467,7 +9467,10 @@ BEGIN
      WHERE e.tenant_id = NEW.tenant_id AND e.id = NEW.journal_entry_id
        AND e.kind = 'payment' AND e.source_module = 'finance'
        AND e.source_type = 'provider_event' AND e.source_id = NEW.provider_event_row_id;
-    IF v_effective_on IS NULL
+    -- The posting is dated on the provider's capture date, or later when
+    -- that period has closed since (decision log 2026-12-23), never
+    -- earlier.
+    IF v_effective_on IS NULL OR v_effective_on < NEW.payment_date
        OR NOT finance.two_line_entry_valid(NEW.tenant_id, NEW.journal_entry_id,
                                            'provider_clearing.' || v_provider,
                                            'credit.student:' || NEW.payer_person_id::text,
@@ -9608,6 +9611,39 @@ ALTER FUNCTION finance.guard_student_award_change() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION finance.guard_student_award_change() IS 'BEFORE INSERT OR UPDATE OR DELETE trigger: requested -> approved/rejected by a second person (CMS-FIN-01, D16).';
+
+--
+-- Name: invoice_min_payment_minor(uuid, uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.invoice_min_payment_minor(p_tenant_id uuid, p_invoice_id uuid) RETURNS bigint
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  WITH balance AS (
+    SELECT finance.invoice_open_minor(p_tenant_id, p_invoice_id) AS open_minor,
+           finance.invoice_total_minor(p_tenant_id, p_invoice_id)
+             - finance.invoice_open_minor(p_tenant_id, p_invoice_id) AS covered_minor
+  ), schedule AS (
+    SELECT sum(n.amount_minor) OVER (ORDER BY n.due_on, n.installment_no) AS cumulative_minor
+      FROM finance.invoice_installments n
+     WHERE n.tenant_id = p_tenant_id AND n.invoice_id = p_invoice_id
+  )
+  SELECT LEAST(
+           b.open_minor,
+           coalesce((SELECT min(c.cumulative_minor) FROM schedule c
+                      WHERE c.cumulative_minor > b.covered_minor) - b.covered_minor,
+                    b.open_minor))
+    FROM balance b
+$$;
+
+ALTER FUNCTION finance.invoice_min_payment_minor(p_tenant_id uuid, p_invoice_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION invoice_min_payment_minor(p_tenant_id uuid, p_invoice_id uuid); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.invoice_min_payment_minor(p_tenant_id uuid, p_invoice_id uuid) IS 'The least a payment may be: what is still owed on the next due installment, or the open balance (CMS-FIN-01).';
 
 --
 -- Name: invoice_line_taxes; Type: TABLE; Schema: finance; Owner: app_migrator
@@ -10342,8 +10378,12 @@ BEGIN
     RAISE EXCEPTION 'finance.invoice_settled: nothing is left to pay on this invoice'
       USING ERRCODE = 'check_violation';
   END IF;
-  IF p_amount_minor <> v_open THEN
-    RAISE EXCEPTION 'finance.amount_changed: the open balance is not the amount confirmed'
+  -- The student chooses any amount from the next due installment up to
+  -- the whole open balance; both bounds come from the server's own data,
+  -- never from the request (CMS-FIN-01; decision log 2026-12-22).
+  IF p_amount_minor > v_open
+     OR p_amount_minor < finance.invoice_min_payment_minor(v_invoice.tenant_id, v_invoice.id) THEN
+    RAISE EXCEPTION 'finance.amount_out_of_range: the amount is below the next installment or above the open balance'
       USING ERRCODE = 'check_violation';
   END IF;
   SELECT a.id, a.account_ref, a.config_secret_ref INTO v_account
@@ -10358,26 +10398,37 @@ BEGIN
     FROM finance.checkout_sessions s
    WHERE s.tenant_id = v_invoice.tenant_id AND s.invoice_id = v_invoice.id
      AND s.payer_person_id = v_me AND s.provider_account_id = v_account.id
-     AND s.amount_minor = v_open AND s.status IN ('creating', 'open')
+     AND s.amount_minor = p_amount_minor AND s.status IN ('creating', 'open')
      AND (s.expires_at IS NULL OR s.expires_at > pg_catalog.now() + interval '2 minutes')
    ORDER BY s.created_at DESC
    LIMIT 1;
   IF FOUND THEN
     RETURN QUERY SELECT v_session.id, v_invoice.tenant_id, v_session.status, v_account.id,
                         v_account.account_ref, v_account.config_secret_ref,
-                        v_invoice.invoice_number, v_open, v_invoice.currency,
+                        v_invoice.invoice_number, p_amount_minor, v_invoice.currency,
                         v_session.checkout_url, false;
     RETURN;
+  END IF;
+  -- At most three live checkouts per payer and invoice: stepping the amount
+  -- must not open unlimited sessions on the provider account every student
+  -- shares (task 31 security review).
+  IF (SELECT count(*) FROM finance.checkout_sessions s
+       WHERE s.tenant_id = v_invoice.tenant_id AND s.invoice_id = v_invoice.id
+         AND s.payer_person_id = v_me AND s.status IN ('creating', 'open')
+         AND (s.expires_at IS NULL OR s.expires_at > pg_catalog.now())) >= 3 THEN
+    RAISE EXCEPTION 'finance.too_many_checkouts: finish or let an open checkout expire first'
+      USING ERRCODE = 'check_violation';
   END IF;
   INSERT INTO finance.checkout_sessions (tenant_id, invoice_id, payer_person_id,
                                          provider_account_id, amount_minor, currency,
                                          disclosure_id)
-  VALUES (v_invoice.tenant_id, v_invoice.id, v_me, v_account.id, v_open, v_invoice.currency,
-          p_disclosure_id)
+  VALUES (v_invoice.tenant_id, v_invoice.id, v_me, v_account.id, p_amount_minor,
+          v_invoice.currency, p_disclosure_id)
   RETURNING id INTO v_id;
   RETURN QUERY SELECT v_id, v_invoice.tenant_id, 'creating'::text, v_account.id,
                       v_account.account_ref, v_account.config_secret_ref,
-                      v_invoice.invoice_number, v_open, v_invoice.currency, NULL::text, true;
+                      v_invoice.invoice_number, p_amount_minor, v_invoice.currency, NULL::text,
+                      true;
 END
 $$;
 
@@ -10387,7 +10438,7 @@ ALTER FUNCTION finance.open_checkout_session(p_invoice_id uuid, p_amount_minor b
 -- Name: FUNCTION open_checkout_session(p_invoice_id uuid, p_amount_minor bigint, p_disclosure_id uuid, p_disclosure_program_id uuid, p_provider text); Type: COMMENT; Schema: finance; Owner: fn_finance_payments
 --
 
-COMMENT ON FUNCTION finance.open_checkout_session(p_invoice_id uuid, p_amount_minor bigint, p_disclosure_id uuid, p_disclosure_program_id uuid, p_provider text) IS 'Opens or returns the payer''s hosted checkout for their own issued invoice at its open balance (CMS-FIN-02).';
+COMMENT ON FUNCTION finance.open_checkout_session(p_invoice_id uuid, p_amount_minor bigint, p_disclosure_id uuid, p_disclosure_program_id uuid, p_provider text) IS 'Opens or returns the payer''s hosted checkout for their own issued invoice, for an amount from the next installment to the open balance (CMS-FIN-02).';
 
 --
 -- Name: open_ledger_account(uuid, text, text, text, text, text, text, uuid, boolean, uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
@@ -18612,11 +18663,15 @@ CREATE TABLE finance.payments (
     currency text NOT NULL,
     status text NOT NULL,
     receipt_number text,
+    captured_at timestamp with time zone NOT NULL,
+    payment_date date NOT NULL,
     received_at timestamp with time zone DEFAULT now() NOT NULL,
     succeeded_at timestamp with time zone,
     journal_entry_id uuid,
     CONSTRAINT payments_amount_range CHECK (((amount_minor > 0) AND (amount_minor < '1000000000000000'::bigint))),
+    CONSTRAINT payments_captured_range CHECK (((captured_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (captured_at < '2200-01-01 00:00:00+00'::timestamp with time zone))),
     CONSTRAINT payments_currency_format CHECK ((currency ~ '^[A-Z]{3}$'::text)),
+    CONSTRAINT payments_date_range CHECK (((payment_date >= '2000-01-01'::date) AND (payment_date < '2200-01-01'::date))),
     CONSTRAINT payments_receipt_format CHECK ((receipt_number ~ '^RCT-[0-9]{4}-[0-9]{6,12}$'::text)),
     CONSTRAINT payments_ref_format CHECK ((provider_payment_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'::text)),
     CONSTRAINT payments_status_known CHECK ((status = ANY (ARRAY['pending'::text, 'succeeded'::text, 'failed'::text]))),
@@ -18698,6 +18753,18 @@ COMMENT ON COLUMN finance.payments.status IS 'class=internal';
 --
 
 COMMENT ON COLUMN finance.payments.receipt_number IS 'class=internal';
+
+--
+-- Name: COLUMN payments.captured_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.captured_at IS 'class=internal';
+
+--
+-- Name: COLUMN payments.payment_date; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.payment_date IS 'class=internal';
 
 --
 -- Name: COLUMN payments.received_at; Type: COMMENT; Schema: finance; Owner: app_migrator
@@ -28807,6 +28874,12 @@ ALTER TABLE finance.invoice_installments ENABLE ROW LEVEL SECURITY;
 CREATE POLICY invoice_installments_insert ON finance.invoice_installments FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: invoice_installments invoice_installments_payer_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY invoice_installments_payer_select ON finance.invoice_installments FOR SELECT TO fn_finance_payments USING (true);
+
+--
 -- Name: invoice_installments invoice_installments_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
@@ -31927,6 +32000,13 @@ REVOKE ALL ON FUNCTION finance.guard_provider_event_insert() FROM PUBLIC;
 REVOKE ALL ON FUNCTION finance.guard_student_award_change() FROM PUBLIC;
 
 --
+-- Name: FUNCTION invoice_min_payment_minor(p_tenant_id uuid, p_invoice_id uuid); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.invoice_min_payment_minor(p_tenant_id uuid, p_invoice_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.invoice_min_payment_minor(p_tenant_id uuid, p_invoice_id uuid) TO fn_finance_payments;
+
+--
 -- Name: TABLE invoice_line_taxes; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
@@ -34945,6 +35025,7 @@ GRANT INSERT(tax_id_enc) ON TABLE finance.invoice_bill_to TO app_api;
 --
 
 GRANT SELECT ON TABLE finance.invoice_installments TO app_api;
+GRANT SELECT ON TABLE finance.invoice_installments TO fn_finance_payments;
 
 --
 -- Name: COLUMN invoice_installments.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -35134,6 +35215,18 @@ GRANT INSERT(status) ON TABLE finance.payments TO app_api;
 --
 
 GRANT INSERT(receipt_number) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.captured_at; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(captured_at) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.payment_date; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(payment_date) ON TABLE finance.payments TO app_api;
 
 --
 -- Name: COLUMN payments.journal_entry_id; Type: ACL; Schema: finance; Owner: app_migrator

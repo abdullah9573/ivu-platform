@@ -123,8 +123,9 @@ CREATE TABLE finance.checkout_sessions (
   -- reference to core.persons).
   payer_person_id uuid NOT NULL,
   provider_account_id uuid NOT NULL,
-  -- The open balance the student was shown and confirmed; the provider
-  -- charges this amount, never one the browser sends.
+  -- The amount the student chose and confirmed, checked at opening against
+  -- the server's bounds (next due installment to open balance); the
+  -- provider charges this amount.
   amount_minor bigint NOT NULL CONSTRAINT checkout_sessions_amount_range
     CHECK (amount_minor > 0 AND amount_minor < 1000000000000000),
   currency text NOT NULL CONSTRAINT checkout_sessions_currency_format
@@ -237,6 +238,17 @@ CREATE TABLE finance.payments (
   -- RCT-<year>-<number>, gap-free per book and year (D13).
   receipt_number text CONSTRAINT payments_receipt_format
     CHECK (receipt_number ~ '^RCT-[0-9]{4}-[0-9]{6,12}$'),
+  -- When the provider captured the money (from the verified event) and its
+  -- civil date in the book's zone: the payment's date, which
+  -- reconciliation matches with the provider's statement (task 32), and its
+  -- accounting date unless that period has closed since (then the
+  -- processing day). received_at is when IVU processed it, kept apart (decision log
+  -- 2026-12-22).
+  captured_at timestamptz NOT NULL CONSTRAINT payments_captured_range
+    CHECK (captured_at >= TIMESTAMPTZ '2000-01-01 00:00:00+00'
+           AND captured_at < TIMESTAMPTZ '2200-01-01 00:00:00+00'),
+  payment_date date NOT NULL CONSTRAINT payments_date_range
+    CHECK (payment_date >= DATE '2000-01-01' AND payment_date < DATE '2200-01-01'),
   received_at timestamptz NOT NULL DEFAULT now(),
   succeeded_at timestamptz,
   -- Dr provider clearing / Cr the payer's credit account.
@@ -272,6 +284,8 @@ COMMENT ON COLUMN finance.payments.amount_minor IS 'class=confidential';
 COMMENT ON COLUMN finance.payments.currency IS 'class=internal';
 COMMENT ON COLUMN finance.payments.status IS 'class=internal';
 COMMENT ON COLUMN finance.payments.receipt_number IS 'class=internal';
+COMMENT ON COLUMN finance.payments.captured_at IS 'class=internal';
+COMMENT ON COLUMN finance.payments.payment_date IS 'class=internal';
 COMMENT ON COLUMN finance.payments.received_at IS 'class=internal';
 COMMENT ON COLUMN finance.payments.succeeded_at IS 'class=internal';
 COMMENT ON COLUMN finance.payments.journal_entry_id IS 'class=internal';
@@ -349,6 +363,39 @@ CREATE FUNCTION finance.invoice_open_minor(p_tenant_id uuid, p_invoice_id uuid) 
 COMMENT ON FUNCTION finance.invoice_open_minor(uuid, uuid) IS
   'What is still owed on an invoice: total less issued credit notes and allocations, in minor units (D5).';
 REVOKE ALL ON FUNCTION finance.invoice_open_minor(uuid, uuid) FROM PUBLIC;
+
+-- The least a payment of the invoice may be (CMS-FIN-01 installment plans;
+-- decision log 2026-12-22, task 31): what is still owed on the next due
+-- installment. Everything settled so far (allocations and issued credit
+-- notes: total less open balance) covers the installments in due order;
+-- the first one not fully covered sets the floor. Without a plan, or once
+-- every installment is covered, the floor is the whole open balance. Never
+-- above the open balance. Runs as the caller.
+CREATE FUNCTION finance.invoice_min_payment_minor(p_tenant_id uuid, p_invoice_id uuid)
+  RETURNS bigint
+  LANGUAGE sql
+  STABLE
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+  WITH balance AS (
+    SELECT finance.invoice_open_minor(p_tenant_id, p_invoice_id) AS open_minor,
+           finance.invoice_total_minor(p_tenant_id, p_invoice_id)
+             - finance.invoice_open_minor(p_tenant_id, p_invoice_id) AS covered_minor
+  ), schedule AS (
+    SELECT sum(n.amount_minor) OVER (ORDER BY n.due_on, n.installment_no) AS cumulative_minor
+      FROM finance.invoice_installments n
+     WHERE n.tenant_id = p_tenant_id AND n.invoice_id = p_invoice_id
+  )
+  SELECT LEAST(
+           b.open_minor,
+           coalesce((SELECT min(c.cumulative_minor) FROM schedule c
+                      WHERE c.cumulative_minor > b.covered_minor) - b.covered_minor,
+                    b.open_minor))
+    FROM balance b
+$fn$;
+COMMENT ON FUNCTION finance.invoice_min_payment_minor(uuid, uuid) IS
+  'The least a payment may be: what is still owed on the next due installment, or the open balance (CMS-FIN-01).';
+REVOKE ALL ON FUNCTION finance.invoice_min_payment_minor(uuid, uuid) FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------
 -- Guards (every role, the table owner included; D6, D8)
@@ -552,7 +599,10 @@ BEGIN
      WHERE e.tenant_id = NEW.tenant_id AND e.id = NEW.journal_entry_id
        AND e.kind = 'payment' AND e.source_module = 'finance'
        AND e.source_type = 'provider_event' AND e.source_id = NEW.provider_event_row_id;
-    IF v_effective_on IS NULL
+    -- The posting is dated on the provider's capture date, or later when
+    -- that period has closed since (decision log 2026-12-23), never
+    -- earlier.
+    IF v_effective_on IS NULL OR v_effective_on < NEW.payment_date
        OR NOT finance.two_line_entry_valid(NEW.tenant_id, NEW.journal_entry_id,
                                            'provider_clearing.' || v_provider,
                                            'credit.student:' || NEW.payer_person_id::text,
@@ -711,14 +761,14 @@ COMMENT ON FUNCTION finance.lookup_provider_account(text, text) IS
 -- ---------------------------------------------------------------------------
 
 -- Opens (or returns) the hosted checkout of the caller's own issued
--- invoice. The caller confirms the open balance they were shown and the
--- award text (disclosure) they read; a different amount is refused, so the
--- provider always charges the server's balance (CMS-FIN-02). An issued
+-- invoice. The caller confirms the amount they chose and the award text
+-- (disclosure) they read; the amount must lie between what is still owed on
+-- the next due installment and the open balance, both computed here from
+-- the server's data (CMS-FIN-01, CMS-FIN-02). An issued
 -- invoice can always be paid: no authorization, hold or arrears check
 -- blocks it (owner decision 2026-12-21; FINF-07, REG-06). A session still
 -- creating or open for the same invoice, payer and amount is returned again,
--- whatever the request's key, so one balance never has two live checkouts
--- from retries. The checkouts of one invoice are opened one at a time
+-- whatever the request's key, so retries never open two live checkouts. The checkouts of one invoice are opened one at a time
 -- (advisory lock class 19, keyed by the invoice).
 CREATE FUNCTION finance.open_checkout_session(
   p_invoice_id uuid,
@@ -777,8 +827,12 @@ BEGIN
     RAISE EXCEPTION 'finance.invoice_settled: nothing is left to pay on this invoice'
       USING ERRCODE = 'check_violation';
   END IF;
-  IF p_amount_minor <> v_open THEN
-    RAISE EXCEPTION 'finance.amount_changed: the open balance is not the amount confirmed'
+  -- The student chooses any amount from the next due installment up to
+  -- the whole open balance; both bounds come from the server's own data,
+  -- never from the request (CMS-FIN-01; decision log 2026-12-22).
+  IF p_amount_minor > v_open
+     OR p_amount_minor < finance.invoice_min_payment_minor(v_invoice.tenant_id, v_invoice.id) THEN
+    RAISE EXCEPTION 'finance.amount_out_of_range: the amount is below the next installment or above the open balance'
       USING ERRCODE = 'check_violation';
   END IF;
   SELECT a.id, a.account_ref, a.config_secret_ref INTO v_account
@@ -793,30 +847,41 @@ BEGIN
     FROM finance.checkout_sessions s
    WHERE s.tenant_id = v_invoice.tenant_id AND s.invoice_id = v_invoice.id
      AND s.payer_person_id = v_me AND s.provider_account_id = v_account.id
-     AND s.amount_minor = v_open AND s.status IN ('creating', 'open')
+     AND s.amount_minor = p_amount_minor AND s.status IN ('creating', 'open')
      AND (s.expires_at IS NULL OR s.expires_at > pg_catalog.now() + interval '2 minutes')
    ORDER BY s.created_at DESC
    LIMIT 1;
   IF FOUND THEN
     RETURN QUERY SELECT v_session.id, v_invoice.tenant_id, v_session.status, v_account.id,
                         v_account.account_ref, v_account.config_secret_ref,
-                        v_invoice.invoice_number, v_open, v_invoice.currency,
+                        v_invoice.invoice_number, p_amount_minor, v_invoice.currency,
                         v_session.checkout_url, false;
     RETURN;
+  END IF;
+  -- At most three live checkouts per payer and invoice: stepping the amount
+  -- must not open unlimited sessions on the provider account every student
+  -- shares (task 31 security review).
+  IF (SELECT count(*) FROM finance.checkout_sessions s
+       WHERE s.tenant_id = v_invoice.tenant_id AND s.invoice_id = v_invoice.id
+         AND s.payer_person_id = v_me AND s.status IN ('creating', 'open')
+         AND (s.expires_at IS NULL OR s.expires_at > pg_catalog.now())) >= 3 THEN
+    RAISE EXCEPTION 'finance.too_many_checkouts: finish or let an open checkout expire first'
+      USING ERRCODE = 'check_violation';
   END IF;
   INSERT INTO finance.checkout_sessions (tenant_id, invoice_id, payer_person_id,
                                          provider_account_id, amount_minor, currency,
                                          disclosure_id)
-  VALUES (v_invoice.tenant_id, v_invoice.id, v_me, v_account.id, v_open, v_invoice.currency,
-          p_disclosure_id)
+  VALUES (v_invoice.tenant_id, v_invoice.id, v_me, v_account.id, p_amount_minor,
+          v_invoice.currency, p_disclosure_id)
   RETURNING id INTO v_id;
   RETURN QUERY SELECT v_id, v_invoice.tenant_id, 'creating'::text, v_account.id,
                       v_account.account_ref, v_account.config_secret_ref,
-                      v_invoice.invoice_number, v_open, v_invoice.currency, NULL::text, true;
+                      v_invoice.invoice_number, p_amount_minor, v_invoice.currency, NULL::text,
+                      true;
 END
 $fn$;
 COMMENT ON FUNCTION finance.open_checkout_session(uuid, bigint, uuid, uuid, text) IS
-  'Opens or returns the payer''s hosted checkout for their own issued invoice at its open balance (CMS-FIN-02).';
+  'Opens or returns the payer''s hosted checkout for their own issued invoice, for an amount from the next installment to the open balance (CMS-FIN-02).';
 
 -- Records the provider's session of the caller's own checkout (creating ->
 -- open). Repeating it with the same provider session is a no-op.
@@ -954,6 +1019,9 @@ CREATE POLICY fee_schedule_versions_payer_select ON finance.fee_schedule_version
 CREATE POLICY fee_schedules_payer_select ON finance.fee_schedules FOR SELECT
   TO fn_finance_payments
   USING (true);
+CREATE POLICY invoice_installments_payer_select ON finance.invoice_installments FOR SELECT
+  TO fn_finance_payments
+  USING (true);
 CREATE POLICY invoice_lines_payer_select ON finance.invoice_lines FOR SELECT
   TO fn_finance_payments
   USING (true);
@@ -1009,12 +1077,13 @@ GRANT INSERT (tenant_id, provider_account_id, provider_event_id, event_type, pay
   ON finance.provider_events TO app_api;
 GRANT INSERT (tenant_id, provider_account_id, provider_event_row_id, checkout_session_id,
               provider_payment_ref, payer_person_id, amount_minor, currency, status,
-              receipt_number, journal_entry_id)
+              receipt_number, journal_entry_id, captured_at, payment_date)
   ON finance.payments TO app_api;
 GRANT INSERT (tenant_id, payment_id, invoice_id, currency, amount_minor, reverses_allocation_id,
               journal_entry_id)
   ON finance.payment_allocations TO app_api;
 GRANT EXECUTE ON FUNCTION finance.invoice_open_minor(uuid, uuid) TO app_api, fn_finance_payments;
+GRANT EXECUTE ON FUNCTION finance.invoice_min_payment_minor(uuid, uuid) TO fn_finance_payments;
 GRANT EXECUTE ON FUNCTION finance.require_payment_webhook(),
   finance.two_line_entry_valid(uuid, uuid, text, text, bigint)
   TO app_api;
@@ -1028,7 +1097,7 @@ GRANT INSERT (tenant_id, provider, account_ref, currency, time_zone, config_secr
   ON finance.provider_accounts TO fn_finance_webhooks;
 GRANT INSERT ON finance.provider_account_keys TO fn_finance_webhooks;
 GRANT SELECT ON finance.invoices, finance.fee_schedule_versions, finance.fee_schedules,
-  finance.invoice_lines, finance.invoice_line_taxes,
+  finance.invoice_installments, finance.invoice_lines, finance.invoice_line_taxes,
   finance.credit_notes, finance.credit_note_lines, finance.credit_note_line_taxes,
   finance.payment_allocations, finance.provider_accounts, finance.checkout_sessions,
   finance.payments

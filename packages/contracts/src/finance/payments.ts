@@ -5,9 +5,9 @@ import { CurrencyCodeSchema } from '../common/money.js';
 // CMS-FIN-02, FINF-04; database design D6 "Webhooks"; HEF-03, milestone
 // Decisions 16; owner decision 2026-12-21). The student pays their own
 // issued invoice on the provider's hosted page: card data never reaches
-// IVU. The request carries the amount the student was shown and the award
-// disclosure they confirmed; the server charges its own open balance and
-// refuses any other amount. The checkout is "posted" only after the signed
+// IVU. The request carries the amount the student chose (between the next
+// due installment and the open balance, both computed by the server) and the
+// award disclosure they confirmed. The checkout is "posted" only after the signed
 // webhook has posted the payment to the ledger: the browser's return from
 // the provider proves nothing.
 
@@ -32,9 +32,12 @@ export const CheckoutSessionParamsSchema = z.strictObject({ sessionId: UUID });
 export type CheckoutSessionParams = z.infer<typeof CheckoutSessionParamsSchema>;
 
 /**
- * Body of POST .../checkout-sessions: the open balance the student was shown
- * and the program authorization whose awarding body and recognition notes
- * they confirmed ("Before you pay", HEF-03). Both must still match, or 409.
+ * Body of POST .../checkout-sessions: the amount the student chose and was
+ * shown, from what is still owed on the next due installment up to the whole
+ * open balance (CMS-FIN-01; the server computes both bounds itself), and the
+ * program authorization whose awarding body and recognition notes they
+ * confirmed ("Before you pay", HEF-03). Outside the bounds, or an award text
+ * that is not the invoice's program: 409.
  */
 export const StartCheckoutRequestSchema = z.strictObject({
   amountMinor: PositiveMinorUnitsSchema,

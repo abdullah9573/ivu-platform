@@ -24,7 +24,10 @@ import {
   stepFeeVersion,
 } from './fees/application/fee-schedules.js';
 import { draftInvoice, issueInvoice } from './invoices/application/invoices.js';
-import { openAccountingPeriod } from './ledger/application/ledger-writes.js';
+import {
+  openAccountingPeriod,
+  setAccountingPeriodStatus,
+} from './ledger/application/ledger-writes.js';
 import { readCheckoutSession, startCheckout } from './payments/application/checkout.js';
 import { PAYMENT_WEBHOOK_SERVICE_PRINCIPAL_ID } from './payments/application/payment-access.js';
 import { openProviderAccount } from './payments/application/provider-accounts.js';
@@ -109,6 +112,7 @@ describe('hosted checkout and signed webhooks (M1-31)', () => {
     tenantId: string,
     tuition = '100000',
     programId?: string,
+    withPlan = false,
   ): Promise<{ readonly invoiceId: string; readonly student: string }> {
     const student = randomUUID();
     const schedule = await createFeeSchedule(api.writer, writeRequest(officer, tenantId), {
@@ -127,7 +131,18 @@ describe('hosted checkout and signed webhooks (M1-31)', () => {
           amountMinor: tuition,
         },
       ],
-      installmentPlans: [],
+      installmentPlans: withPlan
+        ? [
+            {
+              code: 'two',
+              name: 'Two installments',
+              installments: [
+                { dueOffsetDays: 0, shareBp: 5_000 },
+                { dueOffsetDays: 30, shareBp: 5_000 },
+              ],
+            },
+          ]
+        : [],
     };
     const draft = await createFeeVersion(
       api.writer,
@@ -148,7 +163,9 @@ describe('hosted checkout and signed webhooks (M1-31)', () => {
       studentPersonId: student,
       feeTenantId: tenantId,
       feeScheduleVersionId: approved.version.id,
-      dueOn: '2027-02-01',
+      ...(withPlan
+        ? { installmentPlanId: approved.version.installmentPlans[0]!.id }
+        : { dueOn: '2027-02-01' }),
       lines: [{ feeItemId: approved.version.items[0]!.id, quantity: 1 }],
       billTo: { legalName: 'Example Student', address: '1 Example Street, Example Land' },
     });
@@ -189,6 +206,7 @@ describe('hosted checkout and signed webhooks (M1-31)', () => {
         payment: `fake_pi_${randomUUID()}`,
         amount_minor: amountMinor,
         currency: XTS,
+        captured_at: String(Math.floor(CLOCK.getTime() / 1000) - 60),
       },
       ...overrides,
     };
@@ -298,11 +316,47 @@ describe('hosted checkout and signed webhooks (M1-31)', () => {
       expect(second.start).toEqual(first.start);
     });
 
-    it('refuses an amount other than the open balance (the server charges its own)', async () => {
+    it('without a plan, accepts only the whole open balance', async () => {
       const { invoiceId, student } = await issuedInvoice(bookA);
-      await expect(pay(invoiceId, student, '1')).rejects.toMatchObject({
-        response: { code: 'finance.amount_changed' },
+      for (const amount of ['99999', '100001', '1']) {
+        await expect(pay(invoiceId, student, amount)).rejects.toMatchObject({
+          response: { code: 'finance.amount_out_of_range' },
+        });
+      }
+    });
+
+    it('with a plan, accepts any amount from the next due installment to the open balance', async () => {
+      // Two installments of 50000 (CMS-FIN-01).
+      const { invoiceId, student } = await issuedInvoice(bookA, '100000', undefined, true);
+      for (const amount of ['49999', '100001']) {
+        await expect(pay(invoiceId, student, amount)).rejects.toMatchObject({
+          response: { code: 'finance.amount_out_of_range' },
+        });
+      }
+      const lower = await pay(invoiceId, student, '50000');
+      const upper = await pay(invoiceId, student, '100000');
+      const between = await pay(invoiceId, student, '70000');
+      expect(new Set([lower, upper, between].map((s) => s.start.sessionId)).size).toBe(3);
+      // A fourth live checkout for the same invoice is refused (shared provider account).
+      await expect(pay(invoiceId, student, '60000')).rejects.toMatchObject({
+        response: { code: 'finance.too_many_checkouts' },
       });
+      // The same amount again still returns its live checkout.
+      expect((await pay(invoiceId, student, '70000')).start).toEqual(between.start);
+    });
+
+    it('moves the floor to what is left of the next installment after a part payment', async () => {
+      const { invoiceId, student } = await issuedInvoice(bookA, '100000', undefined, true);
+      const { start } = await pay(invoiceId, student, '70000');
+      expect(await deliver(completed(accountA, start.sessionId, '70000'))).toBe('posted');
+      // 70000 covers the first installment and 20000 of the second.
+      await expect(pay(invoiceId, student, '29999')).rejects.toMatchObject({
+        response: { code: 'finance.amount_out_of_range' },
+      });
+      await expect(pay(invoiceId, student, '30001')).rejects.toMatchObject({
+        response: { code: 'finance.amount_out_of_range' },
+      });
+      expect((await pay(invoiceId, student, '30000')).start.sessionId).toBeDefined();
     });
 
     it('refuses an award disclosure that is not a signed authorization', async () => {
@@ -498,6 +552,133 @@ describe('hosted checkout and signed webhooks (M1-31)', () => {
         bookB,
       );
       expect(inB).toBe(1);
+    });
+
+    it('dates a payment by its capture in the book`s zone, not by when it was processed', async () => {
+      // A book in UTC+5: captured 23:59 on 10 January there, processed after
+      // midnight (00:05 on 11 January there).
+      const book = await createNetworkTenant(DB, 'franchise', HQ_TENANT_ID, 'Example Franchise K');
+      const accountK = `acct_example_k_${randomUUID().slice(0, 8)}`;
+      await asApi(officer, [book], (tx) =>
+        openAccountingPeriod(tx, {
+          tenantId: book,
+          periodStart: '2027-01-01',
+          periodEnd: '2027-12-31',
+        }),
+      );
+      await asApi(officer, [HQ_TENANT_ID, book], (tx) =>
+        openProviderAccount(tx, {
+          tenantId: book,
+          provider: 'fake',
+          accountRef: accountK,
+          currency: XTS,
+          timeZone: 'Asia/Karachi',
+          configSecretRef: 'ivu/payments/fake/example',
+        }),
+      );
+      const { invoiceId, student } = await issuedInvoice(book);
+      const { start } = await pay(invoiceId, student, '100000');
+      const captured = new Date('2027-01-10T18:59:00Z');
+      const processed = new Date('2027-01-10T19:05:00Z');
+      const event = completed(accountK, start.sessionId, '100000');
+      const late = {
+        ...event,
+        data: { ...event.data, captured_at: String(Math.floor(captured.getTime() / 1000)) },
+      };
+      const { body, headers } = signedFakeWebhook(SECRET, late, processed);
+
+      expect(await receiveWebhook({ ...deps, now: () => processed }, 'fake', body, headers)).toBe(
+        'posted',
+      );
+
+      const row = await asApi(officer, [book], async (tx) => {
+        const result = await tx.execute<{
+          payment_date: string;
+          captured_at: string;
+          effective_on: string;
+          receipt_number: string;
+        }>(
+          sql`SELECT p.payment_date::text AS payment_date,
+                     to_char(p.captured_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS captured_at,
+                     e.effective_on::text AS effective_on, p.receipt_number
+                FROM finance.payments p
+                JOIN finance.journal_entries e
+                  ON e.tenant_id = p.tenant_id AND e.id = p.journal_entry_id
+               WHERE p.tenant_id = ${book}::uuid AND p.checkout_session_id = ${start.sessionId}::uuid`,
+        );
+        return result.rows[0]!;
+      });
+      expect(row).toEqual({
+        payment_date: '2027-01-10',
+        captured_at: '2027-01-10T18:59:00Z',
+        effective_on: '2027-01-10',
+        receipt_number: expect.stringMatching(/^RCT-2027-\d{6}$/) as string,
+      });
+    });
+
+    it('posts a payment captured in a since-closed period on the processing day, once', async () => {
+      const book = await createNetworkTenant(DB, 'franchise', HQ_TENANT_ID, 'Example Franchise J');
+      const accountJ = `acct_example_j_${randomUUID().slice(0, 8)}`;
+      const january = await asApi(officer, [book], (tx) =>
+        openAccountingPeriod(tx, {
+          tenantId: book,
+          periodStart: '2027-01-01',
+          periodEnd: '2027-01-31',
+        }),
+      );
+      await asApi(officer, [book], (tx) =>
+        openAccountingPeriod(tx, {
+          tenantId: book,
+          periodStart: '2027-02-01',
+          periodEnd: '2027-12-31',
+        }),
+      );
+      await asApi(officer, [HQ_TENANT_ID, book], (tx) =>
+        openProviderAccount(tx, {
+          tenantId: book,
+          provider: 'fake',
+          accountRef: accountJ,
+          currency: XTS,
+          timeZone: 'UTC',
+          configSecretRef: 'ivu/payments/fake/example',
+        }),
+      );
+      const { invoiceId, student } = await issuedInvoice(book);
+      const { start } = await pay(invoiceId, student, '100000');
+      for (const status of ['closing', 'closed'] as const) {
+        await asApi(officer, [book], (tx) =>
+          setAccountingPeriodStatus(tx, {
+            tenantId: book,
+            periodId: january,
+            status,
+            reasonCode: 'month_end',
+          }),
+        );
+      }
+      const captured = new Date('2027-01-31T23:59:00Z');
+      const processed = new Date('2027-02-01T00:03:00Z');
+      const event = completed(accountJ, start.sessionId, '100000');
+      const late = {
+        ...event,
+        data: { ...event.data, captured_at: String(Math.floor(captured.getTime() / 1000)) },
+      };
+      const { body, headers } = signedFakeWebhook(SECRET, late, processed);
+      const lateDeps = { ...deps, now: () => processed };
+
+      expect(await receiveWebhook(lateDeps, 'fake', body, headers)).toBe('posted');
+      expect(await receiveWebhook(lateDeps, 'fake', body, headers)).toBe('replayed');
+
+      const rows = await asApi(officer, [book], async (tx) => {
+        const result = await tx.execute<{ payment_date: string; effective_on: string }>(
+          sql`SELECT p.payment_date::text AS payment_date, e.effective_on::text AS effective_on
+                FROM finance.payments p
+                JOIN finance.journal_entries e
+                  ON e.tenant_id = p.tenant_id AND e.id = p.journal_entry_id
+               WHERE p.tenant_id = ${book}::uuid`,
+        );
+        return result.rows;
+      });
+      expect(rows).toEqual([{ payment_date: '2027-01-31', effective_on: '2027-02-01' }]);
     });
 
     it('closes an expired checkout and posts nothing', async () => {

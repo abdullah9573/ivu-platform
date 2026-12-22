@@ -26,8 +26,9 @@ import { paymentRefusalsMapped } from './payment-access.js';
 //    authorization (compliance, read in its own transaction, D9).
 // 2. One idempotent transaction (keys in finance.idempotency_keys under the
 //    HQ namespace, the self pattern of data model 2.19.5) opens or returns
-//    the session for the caller's issued invoice at its open balance; the
-//    amount the student confirmed must equal it.
+//    the session for the caller's issued invoice for the amount the student
+//    chose, which must lie between what is still owed on the next due
+//    installment and the open balance (both computed in the database).
 // 3. After that commit, the provider opens its hosted page, keyed by our
 //    session id (so a retry gets the same page), outside any transaction;
 //    a second short transaction records it. A replay of the request, or a
@@ -67,7 +68,7 @@ interface OpenRow extends Record<string, unknown> {
   checkout_url: string | null;
 }
 
-/** What the student confirmed: the open balance and the award text (its authorization and program). */
+/** What the student confirmed: the amount they chose and the award text (its authorization and program). */
 interface Confirmed {
   readonly amountMinor: bigint;
   readonly disclosureId: string;
@@ -95,7 +96,7 @@ async function openSession(
  * Opens (or returns) the hosted checkout of the caller's own issued invoice
  * and answers where to send the browser. Throws HttpException with a fixed
  * code: 404 for an invoice that is not the caller's issued invoice, 409 when
- * the balance or the disclosure no longer matches, 503 without a provider.
+ * the amount is outside the bounds or the disclosure does not match, 503 without a provider.
  */
 export async function startCheckout(
   deps: CheckoutDeps,

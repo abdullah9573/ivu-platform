@@ -19,7 +19,12 @@ const event = {
   id: 'evt_example_1',
   type: 'checkout.session.completed',
   account: 'acct_example_hq',
-  data: { payment: 'fake_pi_1', amount_minor: '1000', currency: 'PKR' },
+  data: {
+    payment: 'fake_pi_1',
+    amount_minor: '1000',
+    currency: 'PKR',
+    captured_at: String(Math.floor(NOW.getTime() / 1000)),
+  },
 };
 
 function codeOf(error: unknown): string | undefined {
@@ -149,6 +154,23 @@ describe('payment webhook checks, in order (INT-1, AUD-7)', () => {
     expect(codeOf(error)).toBe('finance.webhook_refused');
     expect(lookups).toEqual(['acct_example_hq']);
     expect(refusals).toEqual(['account_unknown']);
+  });
+});
+
+describe('capture time (task 31, payment date)', () => {
+  it('refuses a capture time more than five minutes in the future, before any lookup', async () => {
+    const { deps, lookups, refusals } = setup();
+    const future = {
+      ...event,
+      data: { ...event.data, captured_at: String(Math.floor(NOW.getTime() / 1000) + 301) },
+    };
+    const { body, headers } = signedFakeWebhook(SECRET, future, NOW);
+
+    const error = await receiveWebhook(deps, 'fake', body, headers).catch((e: unknown) => e);
+
+    expect(codeOf(error)).toBe('finance.webhook_refused');
+    expect(lookups).toEqual([]);
+    expect(refusals).toEqual(['payload_invalid']);
   });
 });
 

@@ -48,6 +48,11 @@ const FakeEventSchema = z.strictObject({
       .string()
       .regex(/^[A-Z]{3}$/)
       .optional(),
+    // Unix seconds, as providers send times.
+    captured_at: z
+      .string()
+      .regex(/^[1-9][0-9]{8,10}$/)
+      .optional(),
   }),
 });
 
@@ -122,7 +127,8 @@ export class FakePaymentProvider implements PaymentProvider {
       kind === 'checkout_completed' &&
       (event.data.payment === undefined ||
         event.data.amount_minor === undefined ||
-        event.data.currency === undefined)
+        event.data.currency === undefined ||
+        event.data.captured_at === undefined)
     ) {
       throw new WebhookRefusedError('payload_invalid');
     }
@@ -133,6 +139,10 @@ export class FakePaymentProvider implements PaymentProvider {
       accountRef: event.account,
       checkoutSessionId: event.data.reference ?? null,
       paymentRef: event.data.payment ?? null,
+      capturedAt:
+        event.data.captured_at === undefined
+          ? null
+          : new Date(Number(event.data.captured_at) * 1000),
       amountMinor: event.data.amount_minor === undefined ? null : BigInt(event.data.amount_minor),
       currency: event.data.currency ?? null,
     };
