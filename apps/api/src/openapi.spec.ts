@@ -25,7 +25,7 @@ describe('OpenAPI document (task 14)', () => {
       DATABASE_API_HQ_PASSWORD: 'test-only-not-used',
       OPENFGA_STORE_ID: '01JF0000000000000000000STA',
       OPENFGA_AUTHORIZATION_MODEL_ID: '01JF0000000000000000000MDA',
-      OPENFGA_API_KEY: 'test-only-openfga-api-key-1',
+      OPENFGA_API_CLIENT_SECRET: 'test-only-openfga-api-secret-1',
       AUTHZ_CONTEXT_SIGNING_KEY: 'test-only-context-signing-key-of-32-chars',
       VALKEY_API_PASSWORD: 'test-only-not-used',
     });

@@ -197,6 +197,10 @@ describe.skipIf(!LIVE)('Keycloak admin adapter against a live Keycloak (opt-in)'
         IVU_WEB_BASE_URL: 'http://localhost:3100',
         // The back-channel logout URL placeholder of the realm file (PR #26).
         IVU_API_BASE_URL: 'http://host.docker.internal:3000',
+        // The secret placeholders of the OpenFGA clients (Milestone 1 task 5).
+        OPENFGA_API_CLIENT_SECRET: `test-only-${randomBytes(16).toString('hex')}`,
+        OPENFGA_SYNC_CLIENT_SECRET: `test-only-${randomBytes(16).toString('hex')}`,
+        OPENFGA_DEPLOY_CLIENT_SECRET: `test-only-${randomBytes(16).toString('hex')}`,
       })
       .withCopyFilesToContainer([
         { source: REALM_FILE, target: '/opt/keycloak/data/import/realm-ivu.json' },

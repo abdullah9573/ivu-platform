@@ -22,6 +22,7 @@
     "dev:down": "bash scripts/dev-stack.sh down",
     "dev:reset": "bash scripts/dev-stack.sh reset",
     "dev:logs": "bash scripts/dev-stack.sh logs",
+    "dev:openfga-bootstrap": "bash scripts/dev-stack.sh openfga-bootstrap",
     "lint:scripts": "eslint scripts",
     "test:scripts": "node --test \"scripts/ci/*.test.js\"",
     "verify:supply-chain": "node scripts/ci/verify-supply-chain.js",
