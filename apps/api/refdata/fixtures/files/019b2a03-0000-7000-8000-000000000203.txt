@@ -1,0 +1,21 @@
+LEAD CONTACT NOTICE - PLACEHOLDER, NOT LEGAL TEXT
+
+This text is a placeholder for development, test and staging databases only.
+It is not a privacy notice, it has not been reviewed by a lawyer or a privacy
+officer, and it must never be shown to a real person. The real notice text
+is written and approved before go-live (owner decision 2026-12-20).
+
+What a real notice will explain (outline only):
+
+1. Who we are: the franchise that recorded the enquiry, and Imperial Virtual
+   University (HQ).
+2. What we keep: the name, email and phone number given with the enquiry, and
+   the programme asked about.
+3. Why: only with consent, to contact the person about the programmes they
+   asked about (purpose recruitment_contact).
+4. Who sees it: the franchise's counsellors. HQ may see that another franchise
+   holds the same person, never the details.
+5. How long we keep it, how to withdraw consent, and the person's rights.
+
+Fixture file id 019b2a03-0000-7000-8000-000000000203, used by the fixture
+notice version lead_contact v1 in apps/api/refdata/fixtures/privacy.json.

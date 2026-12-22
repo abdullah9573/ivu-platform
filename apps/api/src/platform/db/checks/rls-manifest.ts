@@ -98,6 +98,13 @@ const GRANTS_OWNER = 'fn_core_grants';
 const IDENTITY_OWNER = 'fn_core_identity';
 /** Owner of the ledger write functions, the only writer of the ledger (Milestone 1 task 17). */
 const LEDGER_OWNER = 'fn_finance_ledger';
+/**
+ * Owner of the duplicate-lead check and the lead-dispute decision, the only
+ * writer of duplicate checks and disputes (Milestone 1 task 23).
+ */
+const DEDUPE_OWNER = 'fn_admissions_dedupe';
+/** Owner of the admissions idempotency purge (Milestone 1 task 23). */
+const ADMISSIONS_RETENTION_OWNER = 'fn_admissions_retention';
 /** Every function owner of the identity write paths (task 12). */
 const IDENTITY_FUNCTION_OWNERS = [
   MEMBERSHIPS_OWNER,
@@ -151,13 +158,15 @@ const auditWriterColumnGrants = Object.fromEntries(
   // fn_core_tenancy writes the tenant-tree events (D3 rule 5, task 9); the
   // identity function owners write their own events (task 12); fn_core_refdata
   // the reference-data runs (Milestone 1 task 1); fn_finance_ledger the
-  // ledger writes (Milestone 1 task 17).
+  // ledger writes (Milestone 1 task 17); fn_admissions_dedupe the duplicate
+  // checks and lead disputes (Milestone 1 task 23).
   [
     ...AUDIT_EVENT_WRITERS,
     'fn_core_tenancy',
     ...IDENTITY_FUNCTION_OWNERS,
     'fn_core_refdata',
     LEDGER_OWNER,
+    DEDUPE_OWNER,
   ].map((role) => [
     role,
     Object.fromEntries(AUDIT_EVENT_WRITER_COLUMNS.map((column) => [column, ['INSERT'] as const])),
@@ -993,6 +1002,132 @@ const LEDGER_TABLES: readonly ManifestTable[] = [
   },
 ];
 
+/**
+ * Leads, duplicate checks, lead disputes and the module's idempotency keys
+ * (Milestone 1 task 23; OPS-02; D3, D9, D14; data model 2.6). App roles
+ * write a lead's declared columns and its own status steps; only
+ * fn_admissions_dedupe writes checks, disputes and the dispute steps of a
+ * lead. Consent events (privacy, kind T, append-only) are written with the
+ * lead.
+ */
+const ADMISSIONS_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'admissions.leads',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [DEDUPE_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', [
+          'tenant_id',
+          'catalog_entry_id',
+          'campaign_source',
+          'dek_id',
+          'given_name_enc',
+          'family_name_enc',
+          'email_enc',
+          'email_hmac',
+          'phone_enc',
+          'phone_hmac',
+          'hmac_key_version',
+        ]),
+        status: ['UPDATE'],
+        assigned_membership_id: ['INSERT', 'UPDATE'],
+        first_contact_at: ['UPDATE'],
+        first_contact_method: ['UPDATE'],
+      },
+      [DEDUPE_OWNER]: columns('UPDATE', ['status']),
+    },
+  },
+  {
+    table: 'admissions.duplicate_checks',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [DEDUPE_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [DEDUPE_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'lead_id',
+        'checked_by',
+        'result',
+        'dispute_id',
+      ]),
+    },
+  },
+  {
+    table: 'admissions.lead_disputes',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [DEDUPE_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [DEDUPE_OWNER]: {
+        ...columns('INSERT', [
+          'tenant_id',
+          'lead_tenant_id',
+          'lead_id',
+          'other_tenant_id',
+          'other_lead_id',
+        ]),
+        // Inserted (an open or a queued dispute) and updated (promotion, decision).
+        status: ['INSERT', 'UPDATE'],
+        opened_at: ['INSERT', 'UPDATE'],
+        opened_by_tenant_id: ['INSERT', 'UPDATE'],
+        ...columns('UPDATE', ['decision', 'decided_by', 'decided_at', 'row_version', 'updated_at']),
+      },
+    },
+  },
+  {
+    table: 'admissions.lead_dispute_links',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [DEDUPE_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [DEDUPE_OWNER]: columns('INSERT', ['tenant_id', 'lead_id', 'dispute_id']),
+    },
+  },
+  {
+    table: 'admissions.status_history',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'] },
+    columnGrants: {
+      [DEDUPE_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'entity_type',
+        'entity_id',
+        'from_status',
+        'to_status',
+        'actor_type',
+        'actor_id',
+      ]),
+    },
+  },
+  {
+    table: 'admissions.idempotency_keys',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'principal_id'],
+    grants: { app_api: ['SELECT'], [ADMISSIONS_RETENTION_OWNER]: ['SELECT', 'DELETE'] },
+    columnGrants: insertColumnGrants(['app_api'], IDEMPOTENCY_WRITER_COLUMNS),
+  },
+  {
+    table: 'privacy.consent_events',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'] },
+    columnGrants: {
+      app_api: columns('INSERT', [
+        'tenant_id',
+        'subject_type',
+        'subject_id',
+        'purpose_code',
+        'notice_version_id',
+        'action',
+        'method',
+      ]),
+    },
+  },
+];
+
 /** The NOLOGIN owner of finance.purge_expired_idempotency_keys() (Milestone 1 task 18). */
 const FINANCE_RETENTION_OWNER = 'fn_finance_retention';
 
@@ -1526,6 +1661,7 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
   },
   ...NOTIFICATIONS_TABLES,
   ...LEDGER_TABLES,
+  ...ADMISSIONS_TABLES,
   ...FRANCHISE_TABLES,
   ...FEES_INVOICES_TABLES,
 ];
@@ -1571,12 +1707,14 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     REFDATA_OWNER,
     LEDGER_OWNER,
     'fn_franchise_history',
+    DEDUPE_OWNER,
   ],
   'app.tenant_ids()': [
     ...ALL_LOGIN_ROLES,
     TENANCY_OWNER,
     ...IDENTITY_FUNCTION_OWNERS,
     LEDGER_OWNER,
+    DEDUPE_OWNER,
   ],
   'app.person_id()': [
     ...ALL_LOGIN_ROLES,
@@ -1584,6 +1722,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     ...IDENTITY_FUNCTION_OWNERS,
     LEDGER_OWNER,
     'fn_franchise_history',
+    DEDUPE_OWNER,
   ],
   'app.scope_all()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
   'app.hq_tenant_id()': [
@@ -1591,6 +1730,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     TENANCY_OWNER,
     ...IDENTITY_FUNCTION_OWNERS,
     REFDATA_OWNER,
+    DEDUPE_OWNER,
   ],
   // The acting service principal (task 13): every login role, as policies need it.
   'app.service_principal_id()': [...ALL_LOGIN_ROLES, LEDGER_OWNER],
@@ -1856,6 +1996,15 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'finance.guard_credit_note_content()': [],
   'finance.record_document_status()': [],
   'finance.purge_expired_idempotency_keys(integer)': ['app_worker'],
+  // Leads and consent (Milestone 1 task 23). Trigger functions run without
+  // an EXECUTE check; the API calls the check and the decision; the worker
+  // runs the purge.
+  'admissions.guard_lead_change()': [],
+  'admissions.record_lead_status()': [],
+  'privacy.check_consent_event_insert()': [],
+  'admissions.check_duplicate_lead(uuid, uuid)': ['app_api'],
+  'admissions.decide_lead_dispute(uuid, text, uuid)': ['app_api'],
+  'admissions.purge_expired_idempotency_keys(integer)': ['app_worker'],
 };
 
 /**

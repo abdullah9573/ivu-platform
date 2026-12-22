@@ -63,6 +63,14 @@
       "approver": "owner",
       "pullRequest": 62,
       "dataSha256": "27ce72938f96698d215b48e5562e6551679d146232f1544426467b2b06bc67e4"
+    },
+    {
+      "id": "m1-23-lead-disputes",
+      "summary": "Milestone 1 task 23: new permission admissions.lead_dispute.decide (read the HQ queue of lead disputes and decide one) for admissions_officer (HQ only; SRS OPS-02 'route disputed leads to HQ', Q-16). Approved by the owner on PR #75 on 2026-12-22.",
+      "preparedBy": "lead_agent",
+      "approver": "owner",
+      "pullRequest": 75,
+      "dataSha256": "0c253be916d71e151e0733f1c742ee22782a58dd0cadee7fd557219693d27186"
     }
   ],
   "permissions": [
@@ -284,6 +292,11 @@
     {
       "code": "admissions.duplicate_person.review",
       "description": "Review a flagged duplicate applicant: keep separate or link (task 25).",
+      "isSensitive": false
+    },
+    {
+      "code": "admissions.lead_dispute.decide",
+      "description": "Read the HQ queue of lead disputes and decide one: close the raising franchise's lead or keep it; HQ only (task 23, OPS-02).",
       "isSensitive": false
     },
     {
@@ -994,6 +1007,7 @@
         "admissions.eligibility_exception.decide",
         "admissions.appeal.decide",
         "admissions.duplicate_person.review",
+        "admissions.lead_dispute.decide",
         "core.file.upload",
         "core.file.read"
       ],

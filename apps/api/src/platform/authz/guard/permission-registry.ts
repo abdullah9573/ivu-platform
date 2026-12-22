@@ -122,6 +122,9 @@ export const PERMISSION_REGISTRY = {
   'finance.award.approve': role,
   'finance.invoice.read': role,
   'finance.credit_note.approve': role,
+  // The HQ queue of lead disputes (Milestone 1 task 23, OPS-02; role-catalog
+  // approval m1-23-lead-disputes, pending the owner): checked on the HQ object.
+  'admissions.lead_dispute.decide': role,
 } as const satisfies Readonly<Record<string, PermissionDefinition>>;
 
 /** A permission code a route may declare. */

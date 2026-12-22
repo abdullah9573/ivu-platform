@@ -61,7 +61,13 @@ function idempotencyKeyColumns() {
 export type IdempotencyKeyTable = typeof coreIdempotencyKeys;
 
 /** Module schemas that have their own idempotency-key table (data model 2.18, D9). */
-export const IDEMPOTENCY_KEY_SCHEMAS = ['core', 'finance', 'franchise', 'notifications'] as const;
+export const IDEMPOTENCY_KEY_SCHEMAS = [
+  'core',
+  'admissions',
+  'finance',
+  'franchise',
+  'notifications',
+] as const;
 /** A schema with an idempotency-key table. */
 export type IdempotencyKeySchema = (typeof IDEMPOTENCY_KEY_SCHEMAS)[number];
 
@@ -69,6 +75,10 @@ const KEY_TABLES: Readonly<Record<IdempotencyKeySchema, IdempotencyKeyTable>> = 
   core: coreIdempotencyKeys,
   // Same columns; only the schema name in the type differs, which the
   // queries below never read.
+  admissions: pgSchema('admissions').table(
+    'idempotency_keys',
+    idempotencyKeyColumns(),
+  ) as unknown as IdempotencyKeyTable,
   finance: pgSchema('finance').table(
     'idempotency_keys',
     idempotencyKeyColumns(),

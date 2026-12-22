@@ -15,6 +15,20 @@ SET client_min_messages = warning;
 SET row_security = off;
 
 --
+-- Name: admissions; Type: SCHEMA; Schema: -; Owner: app_migrator
+--
+
+CREATE SCHEMA admissions;
+
+ALTER SCHEMA admissions OWNER TO app_migrator;
+
+--
+-- Name: SCHEMA admissions; Type: COMMENT; Schema: -; Owner: app_migrator
+--
+
+COMMENT ON SCHEMA admissions IS 'Admissions: leads, duplicate checks and disputes (task 23); applications and offers later (T, H).';
+
+--
 -- Name: app; Type: SCHEMA; Schema: -; Owner: app_migrator
 --
 
@@ -203,6 +217,527 @@ CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
 --
 
 COMMENT ON EXTENSION vector IS 'vector data type and ivfflat and hnsw access methods';
+
+--
+-- Name: check_duplicate_lead(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+CREATE FUNCTION admissions.check_duplicate_lead(p_lead_id uuid, p_correlation_id uuid) RETURNS TABLE(result text, dispute_id uuid, checks_today bigint, disputes_capped boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+-- The output columns share names with table columns; SQL names mean columns.
+#variable_conflict use_column
+DECLARE
+  v_me uuid := app.person_id();
+  v_lead record;
+  v_other record;
+  v_found uuid;
+  v_dispute uuid;
+  v_result text;
+  v_count bigint;
+  v_checks bigint;
+  v_created integer := 0;
+  v_tenant_new bigint;
+  v_capped boolean := false;
+  v_tenants uuid[];
+  v_ids uuid[];
+  v_hash integer;
+  v_status text;
+  v_allowed boolean;
+  i integer;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'admissions.lead_needs_person: a duplicate check needs a signed-in person'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- The caller's own lead only: its tenant must be in the caller's scope.
+  SELECT l.tenant_id, l.id, l.status, l.email_hmac, l.phone_hmac, l.hmac_key_version,
+         l.first_contact_at, l.pii_shredded_at
+    INTO v_lead
+    FROM admissions.leads l
+   WHERE l.id = p_lead_id
+     AND l.tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]);
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'admissions.lead_not_found: no such lead in the caller scope'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+
+  -- One check of a tenant at a time, so the limits below count every
+  -- earlier check (advisory key 11, keyed class 73868511).
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868511, pg_catalog.hashtext(v_lead.tenant_id::text));
+  -- Read again under the tenant lock. No row lock on the lead: the per-lead
+  -- advisory locks below serialise checks, and a row lock here could wait
+  -- in a cycle with another check's foreign-key read or HQ's decision
+  -- (security review of PR #75; lock order: tenant key 11, lead keys 13 in
+  -- sorted order, then dispute rows).
+  SELECT l.tenant_id, l.id, l.status, l.email_hmac, l.phone_hmac, l.hmac_key_version,
+         l.first_contact_at, l.pii_shredded_at
+    INTO v_lead
+    FROM admissions.leads l
+   WHERE l.tenant_id = v_lead.tenant_id AND l.id = p_lead_id;
+
+  -- First-contact evidence (PG-12): only a lead someone has contacted.
+  IF v_lead.status NOT IN ('contacted', 'qualified') OR v_lead.first_contact_at IS NULL
+     OR v_lead.pii_shredded_at IS NOT NULL OR v_lead.email_hmac IS NULL THEN
+    RAISE EXCEPTION 'admissions.lead_not_checkable: only a contacted or qualified lead is checked'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  SELECT pg_catalog.count(*) INTO v_count FROM admissions.duplicate_checks c
+   WHERE c.tenant_id = v_lead.tenant_id
+     AND c.checked_at > pg_catalog.clock_timestamp() - interval '1 minute';
+  IF v_count >= 20 THEN
+    RAISE EXCEPTION 'admissions.duplicate_check_rate_limited: 20 checks per tenant per minute'
+      USING ERRCODE = 'program_limit_exceeded';
+  END IF;
+  SELECT pg_catalog.count(*) INTO v_count FROM admissions.duplicate_checks c
+   WHERE c.tenant_id = v_lead.tenant_id AND c.lead_id = v_lead.id
+     AND c.checked_at > pg_catalog.clock_timestamp() - interval '1 day';
+  IF v_count >= 3 THEN
+    RAISE EXCEPTION 'admissions.duplicate_check_rate_limited: 3 checks per lead per day'
+      USING ERRCODE = 'program_limit_exceeded';
+  END IF;
+  SELECT pg_catalog.count(*) INTO v_count FROM admissions.duplicate_checks c
+   WHERE c.tenant_id = v_lead.tenant_id
+     AND c.checked_at > pg_catalog.clock_timestamp() - interval '1 day';
+  IF v_count >= 100 THEN
+    RAISE EXCEPTION 'admissions.duplicate_check_daily_cap: 100 checks per tenant per day'
+      USING ERRCODE = 'program_limit_exceeded';
+  END IF;
+
+  v_checks := v_count;
+  v_result := 'none';
+  v_dispute := NULL;
+
+  -- At most one matching lead per other tenant (one dispute per pair of
+  -- franchises for one person): its earliest contacted live lead with the
+  -- same blind index. A lead nobody has contacted never counts, so
+  -- uncontacted placeholder leads cannot flood the HQ queue. The order only
+  -- fixes which reference is answered; it gives no priority.
+  SELECT pg_catalog.array_agg(c.tenant_id ORDER BY c.tenant_id),
+         pg_catalog.array_agg(c.id ORDER BY c.tenant_id)
+    INTO v_tenants, v_ids
+    FROM (SELECT DISTINCT ON (o.tenant_id) o.tenant_id, o.id
+            FROM admissions.leads o
+           WHERE o.tenant_id <> v_lead.tenant_id
+             AND o.pii_shredded_at IS NULL
+             AND o.status <> 'lost'
+             AND o.first_contact_at IS NOT NULL
+             AND o.hmac_key_version = v_lead.hmac_key_version
+             AND (o.email_hmac = v_lead.email_hmac
+                  OR (v_lead.phone_hmac IS NOT NULL AND o.phone_hmac = v_lead.phone_hmac))
+           ORDER BY o.tenant_id, o.id
+           LIMIT 20) c;
+
+  IF v_ids IS NOT NULL THEN
+    v_result := 'duplicate';
+    -- Serialise on every lead involved before counting any cap (advisory
+    -- key 13, keyed class 73868513, one lock per lead), taken in the order
+    -- of the lock keys themselves, so two checks never wait for each other
+    -- in a cycle, even when two leads share a hash (security review of
+    -- PR #75).
+    FOR v_hash IN
+      SELECT DISTINCT pg_catalog.hashtext(x::text) AS h
+        FROM pg_catalog.unnest(pg_catalog.array_append(v_ids, v_lead.id)) AS x
+       ORDER BY h
+    LOOP
+      PERFORM pg_catalog.pg_advisory_xact_lock(73868513, v_hash);
+    END LOOP;
+
+    -- Caps against HQ queue amplification (owner decisions 2026-12-22,
+    -- recommended solution): at most 3 disputes opened per check, at most
+    -- 50 opened per franchise per day (charged to the tenant whose check
+    -- opens or promotes it, `opened_by_tenant_id`), and at most one open dispute between a lead
+    -- and any one other franchise, on each side, so one opposing franchise
+    -- can never use up another's room. A match over a cap is kept as a
+    -- `queued` dispute that HQ sees in its queue (no conflict is lost) and
+    -- that a later check opens once there is room.
+    SELECT pg_catalog.count(*) INTO v_tenant_new
+      FROM admissions.lead_disputes d
+     WHERE d.tenant_id = app.hq_tenant_id() AND d.opened_by_tenant_id = v_lead.tenant_id
+       AND d.opened_at > pg_catalog.clock_timestamp() - interval '1 day';
+    FOR i IN 1 .. pg_catalog.cardinality(v_ids) LOOP
+      -- One dispute per pair of leads, whichever side checked first.
+      SELECT d.id, d.status INTO v_found, v_status FROM admissions.lead_disputes d
+       WHERE d.tenant_id = app.hq_tenant_id()
+         AND LEAST(d.lead_id, d.other_lead_id) = LEAST(v_lead.id, v_ids[i])
+         AND GREATEST(d.lead_id, d.other_lead_id) = GREATEST(v_lead.id, v_ids[i]);
+      IF NOT FOUND OR v_status = 'queued' THEN
+        v_allowed := v_created < 3 AND v_tenant_new < 50
+          AND NOT EXISTS (
+            SELECT 1 FROM admissions.lead_disputes d
+             WHERE d.tenant_id = app.hq_tenant_id() AND d.status = 'open'
+               AND ((d.lead_id = v_lead.id AND d.other_tenant_id = v_tenants[i])
+                    OR (d.other_lead_id = v_lead.id AND d.lead_tenant_id = v_tenants[i])))
+          AND NOT EXISTS (
+            SELECT 1 FROM admissions.lead_disputes d
+             WHERE d.tenant_id = app.hq_tenant_id() AND d.status = 'open'
+               AND ((d.lead_id = v_ids[i] AND d.other_tenant_id = v_lead.tenant_id)
+                    OR (d.other_lead_id = v_ids[i] AND d.lead_tenant_id = v_lead.tenant_id)));
+        IF v_found IS NULL THEN
+          INSERT INTO admissions.lead_disputes (tenant_id, lead_tenant_id, lead_id,
+                                                other_tenant_id, other_lead_id, status, opened_at,
+                                                opened_by_tenant_id)
+          VALUES (app.hq_tenant_id(), v_lead.tenant_id, v_lead.id, v_tenants[i], v_ids[i],
+                  CASE WHEN v_allowed THEN 'open' ELSE 'queued' END,
+                  CASE WHEN v_allowed THEN pg_catalog.now() END,
+                  CASE WHEN v_allowed THEN v_lead.tenant_id END)
+          ON CONFLICT (tenant_id, LEAST(lead_id, other_lead_id), GREATEST(lead_id, other_lead_id))
+          DO NOTHING
+          RETURNING id INTO v_found;
+          v_status := CASE WHEN v_allowed THEN 'open' ELSE 'queued' END;
+        ELSIF v_allowed THEN
+          UPDATE admissions.lead_disputes d
+             SET status = 'open', opened_at = pg_catalog.now(),
+                 -- The promoting check's tenant is charged, whoever queued it.
+                 opened_by_tenant_id = v_lead.tenant_id, row_version = d.row_version + 1,
+                 updated_at = pg_catalog.now()
+           WHERE d.tenant_id = app.hq_tenant_id() AND d.id = v_found;
+          v_status := 'open';
+        END IF;
+        IF v_found IS NOT NULL AND v_allowed THEN
+          -- Both leads carry the same reference; neither lead changes.
+          INSERT INTO admissions.lead_dispute_links (tenant_id, lead_id, dispute_id)
+          VALUES (v_lead.tenant_id, v_lead.id, v_found), (v_tenants[i], v_ids[i], v_found)
+          ON CONFLICT (tenant_id, lead_id, dispute_id) DO NOTHING;
+          INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action,
+                                    outcome, reason_code, actor_type, actor_id, target_type,
+                                    target_id, target_tenant_id, correlation_id)
+          VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'admin',
+                  'admissions.lead_dispute.opened', 'success', 'duplicate_lead', 'person', v_me,
+                  'admissions.lead_dispute', v_found, v_lead.tenant_id, p_correlation_id);
+          v_created := v_created + 1;
+          v_tenant_new := v_tenant_new + 1;
+        ELSE
+          v_capped := true;
+          -- A queued dispute is HQ's; the franchise gets no reference to it.
+          v_found := NULL;
+        END IF;
+      ELSIF v_status = 'open' OR v_status = 'decided' THEN
+        NULL;
+      END IF;
+      IF v_dispute IS NULL AND v_found IS NOT NULL AND v_status IS DISTINCT FROM 'queued' THEN
+        v_dispute := v_found;
+      END IF;
+      v_status := NULL;
+    END LOOP;
+  END IF;
+  -- Over a cap with no open or decided pair dispute: answer with the lead's
+  -- latest existing reference, if it has one.
+  IF v_result = 'duplicate' AND v_dispute IS NULL THEN
+    SELECT x.dispute_id INTO v_dispute FROM admissions.lead_dispute_links x
+     WHERE x.tenant_id = v_lead.tenant_id AND x.lead_id = v_lead.id
+     ORDER BY x.id DESC
+     LIMIT 1;
+  END IF;
+
+  INSERT INTO admissions.duplicate_checks (tenant_id, lead_id, checked_by, result, dispute_id)
+  VALUES (v_lead.tenant_id, v_lead.id, v_me, v_result, v_dispute);
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, correlation_id)
+  VALUES (v_lead.tenant_id, pg_catalog.now(), 1, 'data_access', 'admissions.lead.duplicate_checked',
+          'success', v_result, 'person', v_me, 'admissions.lead', v_lead.id, v_lead.tenant_id,
+          p_correlation_id);
+
+  result := v_result;
+  dispute_id := v_dispute;
+  -- The tenant's completed checks in the last day, this one included, for
+  -- the API's early-warning alert (security review of task 23).
+  checks_today := v_checks + 1;
+  disputes_capped := v_capped;
+  RETURN NEXT;
+END
+$$;
+
+ALTER FUNCTION admissions.check_duplicate_lead(p_lead_id uuid, p_correlation_id uuid) OWNER TO fn_admissions_dedupe;
+
+--
+-- Name: FUNCTION check_duplicate_lead(p_lead_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+COMMENT ON FUNCTION admissions.check_duplicate_lead(p_lead_id uuid, p_correlation_id uuid) IS 'Checks the caller''s own contacted lead against other tenants: only {result, dispute_id} and the tenant''s own check count, rate-limited, audited (OPS-02, PG-12).';
+
+--
+-- Name: decide_lead_dispute(uuid, text, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+CREATE FUNCTION admissions.decide_lead_dispute(p_dispute_id uuid, p_decision text, p_correlation_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_dispute record;
+  v_closed_tenant uuid;
+  v_closed_lead uuid;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'admissions.lead_needs_person: a dispute is decided by a signed-in person'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- HQ's queue: only a caller with the HQ tenant in scope (D3 rule 4).
+  IF NOT (app.hq_tenant_id() = ANY ((SELECT app.tenant_ids())::uuid[])) THEN
+    RAISE EXCEPTION 'admissions.dispute_not_found: no such dispute in the caller scope'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  IF p_decision IS NULL
+     OR p_decision NOT IN ('lead_tenant_keeps', 'other_tenant_keeps', 'both_keep') THEN
+    RAISE EXCEPTION 'admissions.dispute_decision_invalid: lead_tenant_keeps, other_tenant_keeps or both_keep'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  SELECT d.id, d.status, d.lead_tenant_id, d.lead_id, d.other_tenant_id, d.other_lead_id
+    INTO v_dispute
+    FROM admissions.lead_disputes d
+   WHERE d.tenant_id = app.hq_tenant_id() AND d.id = p_dispute_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'admissions.dispute_not_found: no such dispute in the caller scope'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  -- Lock order (no wait cycle with a check or a contacted step): the two
+  -- lead rows first, in sorted id order and only against updates that keep
+  -- the key (a check's foreign-key read still passes), then the dispute.
+  PERFORM 1 FROM admissions.leads l
+    WHERE (l.tenant_id, l.id) IN ((v_dispute.lead_tenant_id, v_dispute.lead_id),
+                                  (v_dispute.other_tenant_id, v_dispute.other_lead_id))
+    ORDER BY l.id
+    FOR NO KEY UPDATE;
+  SELECT d.id, d.status, d.lead_tenant_id, d.lead_id, d.other_tenant_id, d.other_lead_id
+    INTO v_dispute
+    FROM admissions.lead_disputes d
+   WHERE d.tenant_id = app.hq_tenant_id() AND d.id = p_dispute_id
+     FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'admissions.dispute_not_found: no such dispute in the caller scope'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  IF v_dispute.status NOT IN ('open', 'queued') THEN
+    RAISE EXCEPTION 'admissions.dispute_not_open: the dispute is already decided'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  UPDATE admissions.lead_disputes d
+     SET status = 'decided', decision = p_decision, decided_by = v_me,
+         opened_at = coalesce(d.opened_at, pg_catalog.now()),
+         opened_by_tenant_id = coalesce(d.opened_by_tenant_id, app.hq_tenant_id()),
+         decided_at = pg_catalog.now(), row_version = d.row_version + 1,
+         updated_at = pg_catalog.now()
+   WHERE d.tenant_id = app.hq_tenant_id() AND d.id = p_dispute_id;
+  -- The side that does not keep the person has its lead closed as lost,
+  -- if it is still open (a converted lead stays: its application decides).
+  IF p_decision = 'other_tenant_keeps' THEN
+    v_closed_tenant := v_dispute.lead_tenant_id;
+    v_closed_lead := v_dispute.lead_id;
+  ELSIF p_decision = 'lead_tenant_keeps' THEN
+    v_closed_tenant := v_dispute.other_tenant_id;
+    v_closed_lead := v_dispute.other_lead_id;
+  END IF;
+  IF v_closed_lead IS NOT NULL THEN
+    UPDATE admissions.leads l SET status = 'lost'
+     WHERE l.tenant_id = v_closed_tenant AND l.id = v_closed_lead
+       AND l.status IN ('new', 'contacted', 'qualified');
+    IF FOUND THEN
+      -- The closed lead's own franchise stream records it too (security
+      -- review of PR #75), with the dispute as the reason, IDs only.
+      INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action,
+                                outcome, reason_code, actor_type, actor_id, target_type,
+                                target_id, target_tenant_id, correlation_id)
+      VALUES (v_closed_tenant, pg_catalog.now(), 1, 'admin', 'admissions.lead.closed_by_dispute',
+              'success', p_decision, 'person', v_me, 'admissions.lead', v_closed_lead,
+              v_closed_tenant, p_correlation_id);
+    END IF;
+  END IF;
+
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, correlation_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'admin', 'admissions.lead_dispute.decided',
+          'success', p_decision, 'person', v_me, 'admissions.lead_dispute', p_dispute_id,
+          v_dispute.lead_tenant_id, p_correlation_id);
+END
+$$;
+
+ALTER FUNCTION admissions.decide_lead_dispute(p_dispute_id uuid, p_decision text, p_correlation_id uuid) OWNER TO fn_admissions_dedupe;
+
+--
+-- Name: FUNCTION decide_lead_dispute(p_dispute_id uuid, p_decision text, p_correlation_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+COMMENT ON FUNCTION admissions.decide_lead_dispute(p_dispute_id uuid, p_decision text, p_correlation_id uuid) IS 'HQ decides a lead dispute: which side keeps the person (the other open lead is closed as lost) or both keep it; audited (OPS-02).';
+
+--
+-- Name: guard_lead_change(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
+--
+
+CREATE FUNCTION admissions.guard_lead_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_dedupe boolean := CURRENT_USER = 'fn_admissions_dedupe';
+  v_count bigint;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'admissions.lead_needs_person: leads are changed by a signed-in person'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'new' OR NEW.first_contact_at IS NOT NULL
+       OR NEW.first_contact_method IS NOT NULL OR NEW.converted_application_id IS NOT NULL
+       OR NEW.pii_shredded_at IS NOT NULL THEN
+      RAISE EXCEPTION 'admissions.lead_status_invalid: a lead starts as new'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- At most 500 new leads per tenant per day (owner decision 2026-12-22,
+    -- recommended solution), counted under the tenant's lead lock (advisory
+    -- key 11, keyed class 73868511).
+    -- TODO(M1-21): make the daily lead cap a per-franchise setting.
+    PERFORM pg_catalog.pg_advisory_xact_lock(73868511, pg_catalog.hashtext(NEW.tenant_id::text));
+    SELECT pg_catalog.count(*) INTO v_count FROM admissions.leads l
+     WHERE l.tenant_id = NEW.tenant_id
+       AND l.created_at > pg_catalog.clock_timestamp() - interval '1 day';
+    IF v_count >= 500 THEN
+      RAISE EXCEPTION 'admissions.lead_daily_cap: 500 new leads per tenant per day'
+        USING ERRCODE = 'program_limit_exceeded';
+    END IF;
+    NEW.created_by := v_me;
+    NEW.created_at := pg_catalog.now();
+    NEW.updated_at := pg_catalog.now();
+    NEW.row_version := 1;
+    RETURN NEW;
+  END IF;
+
+  IF NEW.status IS DISTINCT FROM OLD.status THEN
+    IF v_dedupe THEN
+      -- HQ's dispute decision closes the other open lead (decide_lead_dispute()).
+      IF NOT (OLD.status IN ('new', 'contacted', 'qualified') AND NEW.status = 'lost') THEN
+        RAISE EXCEPTION 'admissions.lead_status_invalid: not a dispute decision step'
+          USING ERRCODE = 'check_violation';
+      END IF;
+    ELSIF OLD.status = 'new' AND NEW.status = 'contacted' THEN
+      -- First-contact evidence (PG-12): when and how, entered by the
+      -- counsellor, never before the lead (and its consent, written in the
+      -- same transaction) existed and never in the future.
+      IF NEW.first_contact_at IS NULL OR NEW.first_contact_method IS NULL
+         OR NEW.first_contact_at < OLD.created_at
+         OR NEW.first_contact_at > pg_catalog.now() THEN
+        RAISE EXCEPTION 'admissions.contact_evidence_invalid: a first contact needs its method and a time between the lead''s creation and now'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      -- Bulk flipping is blunted: 30 contacted steps per tenant per minute
+      -- and 200 per day, counted under the tenant's lead lock (advisory key
+      -- 11, keyed class 73868511).
+      PERFORM pg_catalog.pg_advisory_xact_lock(73868511, pg_catalog.hashtext(NEW.tenant_id::text));
+      SELECT pg_catalog.count(*) INTO v_count FROM admissions.status_history h
+       WHERE h.tenant_id = NEW.tenant_id AND h.to_status = 'contacted'
+         AND h.created_at > pg_catalog.clock_timestamp() - interval '1 minute';
+      IF v_count >= 30 THEN
+        RAISE EXCEPTION 'admissions.contact_rate_limited: 30 contacted steps per tenant per minute'
+          USING ERRCODE = 'program_limit_exceeded';
+      END IF;
+      SELECT pg_catalog.count(*) INTO v_count FROM admissions.status_history h
+       WHERE h.tenant_id = NEW.tenant_id AND h.to_status = 'contacted'
+         AND h.created_at > pg_catalog.clock_timestamp() - interval '1 day';
+      IF v_count >= 200 THEN
+        RAISE EXCEPTION 'admissions.contact_rate_limited: 200 contacted steps per tenant per day'
+          USING ERRCODE = 'program_limit_exceeded';
+      END IF;
+      NEW.first_contact_by := v_me;
+    ELSIF NOT ((OLD.status = 'contacted' AND NEW.status = 'qualified')
+               OR (OLD.status IN ('new', 'contacted', 'qualified') AND NEW.status = 'lost')) THEN
+      RAISE EXCEPTION 'admissions.lead_status_invalid: % to % is not an allowed step', OLD.status, NEW.status
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  -- First contact is recorded once, with the contacted step only.
+  IF NOT (OLD.status = 'new' AND NEW.status = 'contacted' AND NOT v_dedupe)
+     AND (NEW.first_contact_at IS DISTINCT FROM OLD.first_contact_at
+          OR NEW.first_contact_method IS DISTINCT FROM OLD.first_contact_method
+          OR NEW.first_contact_by IS DISTINCT FROM OLD.first_contact_by) THEN
+    RAISE EXCEPTION 'admissions.lead_status_invalid: first contact is recorded by the contacted step'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.updated_at := pg_catalog.now();
+  NEW.row_version := OLD.row_version + 1;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION admissions.guard_lead_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_lead_change(); Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION admissions.guard_lead_change() IS 'Lead guard: actors and times from the context, allowed steps only, first contact with evidence and a per-tenant limit (task 23).';
+
+--
+-- Name: purge_expired_idempotency_keys(integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_retention
+--
+
+CREATE FUNCTION admissions.purge_expired_idempotency_keys(p_limit integer) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  purged integer;
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 10000 THEN
+    RAISE EXCEPTION 'idempotency.purge_limit: the batch size is 1 to 10000'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  DELETE FROM admissions.idempotency_keys k
+   WHERE (k.tenant_id, k.principal_id, k.key) IN (
+           SELECT e.tenant_id, e.principal_id, e.key
+             FROM admissions.idempotency_keys e
+            WHERE e.expires_at < pg_catalog.now()
+            ORDER BY e.expires_at
+            LIMIT p_limit);
+  GET DIAGNOSTICS purged = ROW_COUNT;
+  RETURN purged;
+END
+$$;
+
+ALTER FUNCTION admissions.purge_expired_idempotency_keys(p_limit integer) OWNER TO fn_admissions_retention;
+
+--
+-- Name: FUNCTION purge_expired_idempotency_keys(p_limit integer); Type: COMMENT; Schema: admissions; Owner: fn_admissions_retention
+--
+
+COMMENT ON FUNCTION admissions.purge_expired_idempotency_keys(p_limit integer) IS 'Retention purge of admissions.idempotency_keys (OBX-6): deletes up to p_limit expired rows.';
+
+--
+-- Name: record_lead_status(); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+CREATE FUNCTION admissions.record_lead_status() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF TG_OP = 'UPDATE' AND NEW.status IS NOT DISTINCT FROM OLD.status THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO admissions.status_history (tenant_id, entity_type, entity_id, from_status,
+                                         to_status, actor_type, actor_id)
+  VALUES (NEW.tenant_id, 'admissions.lead', NEW.id,
+          CASE WHEN TG_OP = 'UPDATE' THEN OLD.status END, NEW.status,
+          CASE WHEN v_me IS NULL THEN 'system' ELSE 'person' END, v_me);
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION admissions.record_lead_status() OWNER TO fn_admissions_dedupe;
+
+--
+-- Name: FUNCTION record_lead_status(); Type: COMMENT; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+COMMENT ON FUNCTION admissions.record_lead_status() IS 'Writes the lead status history row of every status (D8, task 23 review).';
 
 --
 -- Name: hq_tenant_id(); Type: FUNCTION; Schema: app; Owner: app_migrator
@@ -10173,6 +10708,49 @@ ALTER FUNCTION notifications.purge_expired_idempotency_keys(p_limit integer) OWN
 COMMENT ON FUNCTION notifications.purge_expired_idempotency_keys(p_limit integer) IS 'Retention purge of notifications.idempotency_keys (OBX-6): deletes up to p_limit expired rows.';
 
 --
+-- Name: check_consent_event_insert(); Type: FUNCTION; Schema: privacy; Owner: app_migrator
+--
+
+CREATE FUNCTION privacy.check_consent_event_insert() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'privacy.consent_needs_person: a consent event is recorded by a signed-in person'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  NEW.captured_by := v_me;
+  NEW.occurred_at := pg_catalog.now();
+  IF NOT EXISTS (
+    SELECT 1
+      FROM privacy.notice_versions v
+      JOIN privacy.notice_version_purposes p ON p.notice_version_id = v.id
+      JOIN privacy.purposes u ON u.code = p.purpose_code
+     WHERE v.id = NEW.notice_version_id
+       AND p.purpose_code = NEW.purpose_code
+       AND v.status = 'published'
+       AND v.effective_from <= CURRENT_DATE
+       AND u.requires_consent
+  ) THEN
+    RAISE EXCEPTION 'privacy.notice_not_valid: the notice version is not published, not in effect or does not cover the purpose'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION privacy.check_consent_event_insert() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_consent_event_insert(); Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION privacy.check_consent_event_insert() IS 'Consent insert guard: published notice in effect for the purpose; captured by the signed-in person (task 23).';
+
+--
 -- Name: refdata_new_parents; Type: TABLE; Schema: privacy; Owner: app_migrator
 --
 
@@ -10289,6 +10867,644 @@ ALTER FUNCTION privacy.refuse_late_child_row() OWNER TO fn_core_refdata;
 --
 
 COMMENT ON FUNCTION privacy.refuse_late_child_row() IS 'Child rows of approved reference rows arrive only with a new parent (task 1, B1).';
+
+--
+-- Name: duplicate_checks; Type: TABLE; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TABLE admissions.duplicate_checks (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    lead_id uuid NOT NULL,
+    checked_by uuid NOT NULL,
+    checked_at timestamp with time zone DEFAULT now() NOT NULL,
+    result text NOT NULL,
+    dispute_id uuid,
+    CONSTRAINT duplicate_checks_dispute_pair CHECK (((result = 'duplicate'::text) OR (dispute_id IS NULL))),
+    CONSTRAINT duplicate_checks_result_known CHECK ((result = ANY (ARRAY['none'::text, 'duplicate'::text])))
+);
+
+ALTER TABLE ONLY admissions.duplicate_checks FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE admissions.duplicate_checks OWNER TO app_migrator;
+
+--
+-- Name: TABLE duplicate_checks; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON TABLE admissions.duplicate_checks IS 'Every completed duplicate check of a lead (PG-12): its rate limits count these rows; written only by check_duplicate_lead().';
+
+--
+-- Name: COLUMN duplicate_checks.tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_checks.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_checks.id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_checks.id IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_checks.lead_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_checks.lead_id IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_checks.checked_by; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_checks.checked_by IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_checks.checked_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_checks.checked_at IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_checks.result; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_checks.result IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_checks.dispute_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_checks.dispute_id IS 'class=internal';
+
+--
+-- Name: idempotency_keys; Type: TABLE; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TABLE admissions.idempotency_keys (
+    tenant_id uuid NOT NULL,
+    principal_id uuid NOT NULL,
+    key text NOT NULL,
+    route text NOT NULL,
+    request_hash bytea NOT NULL,
+    status_code smallint NOT NULL,
+    resource_type text,
+    resource_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '24:00:00'::interval) NOT NULL,
+    CONSTRAINT idempotency_keys_hash_size CHECK ((length(request_hash) = 32)),
+    CONSTRAINT idempotency_keys_key_format CHECK ((key ~ '^[A-Za-z0-9_.:-]{8,128}$'::text)),
+    CONSTRAINT idempotency_keys_resource_pair CHECK (((resource_type IS NULL) = (resource_id IS NULL))),
+    CONSTRAINT idempotency_keys_resource_type_format CHECK ((resource_type ~ '^[a-z][a-z0-9_.]{0,63}$'::text)),
+    CONSTRAINT idempotency_keys_retention CHECK (((expires_at > created_at) AND (expires_at <= (created_at + '7 days'::interval)))),
+    CONSTRAINT idempotency_keys_route_format CHECK ((route ~ '^(POST|PUT|PATCH|DELETE) /[A-Za-z0-9_/:{}.-]{0,199}$'::text)),
+    CONSTRAINT idempotency_keys_status_success CHECK (((status_code >= 200) AND (status_code <= 299)))
+);
+
+ALTER TABLE ONLY admissions.idempotency_keys FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE admissions.idempotency_keys OWNER TO app_migrator;
+
+--
+-- Name: TABLE idempotency_keys; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON TABLE admissions.idempotency_keys IS 'Idempotency keys of admissions routes, scoped by (tenant, principal, key), with the request hash and result; no response body (D13, SRS §19).';
+
+--
+-- Name: COLUMN idempotency_keys.tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.idempotency_keys.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.principal_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.idempotency_keys.principal_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.key; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.idempotency_keys.key IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.route; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.idempotency_keys.route IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.request_hash; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.idempotency_keys.request_hash IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.status_code; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.idempotency_keys.status_code IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.resource_type; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.idempotency_keys.resource_type IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.resource_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.idempotency_keys.resource_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.created_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.idempotency_keys.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.expires_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.idempotency_keys.expires_at IS 'class=internal';
+
+--
+-- Name: lead_dispute_links; Type: TABLE; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TABLE admissions.lead_dispute_links (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    lead_id uuid NOT NULL,
+    dispute_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE ONLY admissions.lead_dispute_links FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE admissions.lead_dispute_links OWNER TO app_migrator;
+
+--
+-- Name: TABLE lead_dispute_links; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON TABLE admissions.lead_dispute_links IS 'The HQ dispute reference of each lead in a dispute, on the lead''s own tenant (OPS-02); written only by fn_admissions_dedupe.';
+
+--
+-- Name: COLUMN lead_dispute_links.tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_dispute_links.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN lead_dispute_links.id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_dispute_links.id IS 'class=internal';
+
+--
+-- Name: COLUMN lead_dispute_links.lead_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_dispute_links.lead_id IS 'class=internal';
+
+--
+-- Name: COLUMN lead_dispute_links.dispute_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_dispute_links.dispute_id IS 'class=internal';
+
+--
+-- Name: COLUMN lead_dispute_links.created_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_dispute_links.created_at IS 'class=internal';
+
+--
+-- Name: lead_disputes; Type: TABLE; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TABLE admissions.lead_disputes (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    lead_tenant_id uuid NOT NULL,
+    lead_id uuid NOT NULL,
+    other_tenant_id uuid NOT NULL,
+    other_lead_id uuid NOT NULL,
+    status text DEFAULT 'open'::text NOT NULL,
+    opened_at timestamp with time zone,
+    opened_by_tenant_id uuid,
+    decision text,
+    decided_by uuid,
+    decided_at timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT lead_disputes_decided CHECK (((status = 'decided'::text) = ((decision IS NOT NULL) AND (decided_by IS NOT NULL) AND (decided_at IS NOT NULL)))),
+    CONSTRAINT lead_disputes_decision_known CHECK ((decision = ANY (ARRAY['lead_tenant_keeps'::text, 'other_tenant_keeps'::text, 'both_keep'::text]))),
+    CONSTRAINT lead_disputes_hq_only CHECK ((tenant_id = app.hq_tenant_id())),
+    CONSTRAINT lead_disputes_opened CHECK ((((status = 'queued'::text) = (opened_at IS NULL)) AND ((status = 'queued'::text) = (opened_by_tenant_id IS NULL)))),
+    CONSTRAINT lead_disputes_other_tenant CHECK ((other_tenant_id <> lead_tenant_id)),
+    CONSTRAINT lead_disputes_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT lead_disputes_status_known CHECK ((status = ANY (ARRAY['queued'::text, 'open'::text, 'decided'::text])))
+);
+
+ALTER TABLE ONLY admissions.lead_disputes FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE admissions.lead_disputes OWNER TO app_migrator;
+
+--
+-- Name: TABLE lead_disputes; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON TABLE admissions.lead_disputes IS 'HQ queue of leads that match another tenant''s lead (OPS-02): IDs only, written only by fn_admissions_dedupe.';
+
+--
+-- Name: COLUMN lead_disputes.tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_disputes.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN lead_disputes.id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_disputes.id IS 'class=internal';
+
+--
+-- Name: COLUMN lead_disputes.lead_tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_disputes.lead_tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN lead_disputes.lead_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_disputes.lead_id IS 'class=internal';
+
+--
+-- Name: COLUMN lead_disputes.other_tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_disputes.other_tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN lead_disputes.other_lead_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_disputes.other_lead_id IS 'class=internal';
+
+--
+-- Name: COLUMN lead_disputes.status; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_disputes.status IS 'class=internal';
+
+--
+-- Name: COLUMN lead_disputes.opened_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_disputes.opened_at IS 'class=internal';
+
+--
+-- Name: COLUMN lead_disputes.opened_by_tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_disputes.opened_by_tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN lead_disputes.decision; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_disputes.decision IS 'class=internal';
+
+--
+-- Name: COLUMN lead_disputes.decided_by; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_disputes.decided_by IS 'class=internal';
+
+--
+-- Name: COLUMN lead_disputes.decided_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_disputes.decided_at IS 'class=internal';
+
+--
+-- Name: COLUMN lead_disputes.row_version; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_disputes.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN lead_disputes.created_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_disputes.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN lead_disputes.updated_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_disputes.updated_at IS 'class=internal';
+
+--
+-- Name: leads; Type: TABLE; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TABLE admissions.leads (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    catalog_entry_id uuid NOT NULL,
+    campaign_source text NOT NULL,
+    assigned_membership_id uuid,
+    status text DEFAULT 'new'::text NOT NULL,
+    dek_id uuid NOT NULL,
+    given_name_enc bytea,
+    family_name_enc bytea,
+    email_enc bytea,
+    email_hmac bytea,
+    phone_enc bytea,
+    phone_hmac bytea,
+    hmac_key_version integer NOT NULL,
+    first_contact_at timestamp with time zone,
+    first_contact_method text,
+    first_contact_by uuid,
+    converted_application_id uuid,
+    converted_at timestamp with time zone,
+    pii_shredded_at timestamp with time zone,
+    created_by uuid NOT NULL,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT leads_campaign_source_format CHECK ((campaign_source ~ '^[a-z0-9][a-z0-9_.-]{0,63}$'::text)),
+    CONSTRAINT leads_contact_present CHECK (((pii_shredded_at IS NOT NULL) OR ((given_name_enc IS NOT NULL) AND (family_name_enc IS NOT NULL) AND (email_enc IS NOT NULL) AND (email_hmac IS NOT NULL)))),
+    CONSTRAINT leads_contacted_has_evidence CHECK (((status = ANY (ARRAY['new'::text, 'lost'::text])) OR (first_contact_at IS NOT NULL))),
+    CONSTRAINT leads_converted_pair CHECK (((status = 'converted'::text) = ((converted_application_id IS NOT NULL) AND (converted_at IS NOT NULL)))),
+    CONSTRAINT leads_email_envelope CHECK (((substr(email_enc, 1, 4) = '\x49564501'::bytea) AND ((length(email_enc) >= 32) AND (length(email_enc) <= 4096)))),
+    CONSTRAINT leads_email_hmac_size CHECK ((length(email_hmac) = 32)),
+    CONSTRAINT leads_family_name_envelope CHECK (((substr(family_name_enc, 1, 4) = '\x49564501'::bytea) AND ((length(family_name_enc) >= 32) AND (length(family_name_enc) <= 4096)))),
+    CONSTRAINT leads_first_contact_method_known CHECK ((first_contact_method = ANY (ARRAY['phone'::text, 'email'::text, 'in_person'::text, 'message'::text]))),
+    CONSTRAINT leads_first_contact_pair CHECK ((((first_contact_at IS NULL) = (first_contact_by IS NULL)) AND ((first_contact_at IS NULL) = (first_contact_method IS NULL)))),
+    CONSTRAINT leads_given_name_envelope CHECK (((substr(given_name_enc, 1, 4) = '\x49564501'::bytea) AND ((length(given_name_enc) >= 32) AND (length(given_name_enc) <= 4096)))),
+    CONSTRAINT leads_key_version_positive CHECK ((hmac_key_version >= 1)),
+    CONSTRAINT leads_phone_envelope CHECK (((substr(phone_enc, 1, 4) = '\x49564501'::bytea) AND ((length(phone_enc) >= 32) AND (length(phone_enc) <= 4096)))),
+    CONSTRAINT leads_phone_hmac_size CHECK ((length(phone_hmac) = 32)),
+    CONSTRAINT leads_phone_pair CHECK (((phone_hmac IS NULL) OR (phone_enc IS NOT NULL))),
+    CONSTRAINT leads_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT leads_shredded_no_hmac CHECK (((pii_shredded_at IS NULL) OR ((email_hmac IS NULL) AND (phone_hmac IS NULL)))),
+    CONSTRAINT leads_status_known CHECK ((status = ANY (ARRAY['new'::text, 'contacted'::text, 'qualified'::text, 'converted'::text, 'lost'::text])))
+);
+
+ALTER TABLE ONLY admissions.leads FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE admissions.leads OWNER TO app_migrator;
+
+--
+-- Name: TABLE leads; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON TABLE admissions.leads IS 'A franchise''s own leads: encrypted contact data under a per-lead key, blind indexes for the duplicate check (OPS-02, D14).';
+
+--
+-- Name: COLUMN leads.tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN leads.id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.id IS 'class=internal';
+
+--
+-- Name: COLUMN leads.catalog_entry_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.catalog_entry_id IS 'class=internal';
+
+--
+-- Name: COLUMN leads.campaign_source; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.campaign_source IS 'class=internal';
+
+--
+-- Name: COLUMN leads.assigned_membership_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.assigned_membership_id IS 'class=internal';
+
+--
+-- Name: COLUMN leads.status; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.status IS 'class=internal';
+
+--
+-- Name: COLUMN leads.dek_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.dek_id IS 'class=internal';
+
+--
+-- Name: COLUMN leads.given_name_enc; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.given_name_enc IS 'class=pii; encrypted under the lead key';
+
+--
+-- Name: COLUMN leads.family_name_enc; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.family_name_enc IS 'class=pii; encrypted under the lead key';
+
+--
+-- Name: COLUMN leads.email_enc; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.email_enc IS 'class=pii; encrypted under the lead key';
+
+--
+-- Name: COLUMN leads.email_hmac; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.email_hmac IS 'class=confidential; keyed HMAC, key outside the database';
+
+--
+-- Name: COLUMN leads.phone_enc; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.phone_enc IS 'class=pii; encrypted under the lead key';
+
+--
+-- Name: COLUMN leads.phone_hmac; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.phone_hmac IS 'class=confidential; keyed HMAC, key outside the database';
+
+--
+-- Name: COLUMN leads.hmac_key_version; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.hmac_key_version IS 'class=internal';
+
+--
+-- Name: COLUMN leads.first_contact_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.first_contact_at IS 'class=internal';
+
+--
+-- Name: COLUMN leads.first_contact_method; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.first_contact_method IS 'class=internal';
+
+--
+-- Name: COLUMN leads.first_contact_by; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.first_contact_by IS 'class=internal';
+
+--
+-- Name: COLUMN leads.converted_application_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.converted_application_id IS 'class=internal';
+
+--
+-- Name: COLUMN leads.converted_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.converted_at IS 'class=internal';
+
+--
+-- Name: COLUMN leads.pii_shredded_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.pii_shredded_at IS 'class=internal';
+
+--
+-- Name: COLUMN leads.created_by; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.created_by IS 'class=internal';
+
+--
+-- Name: COLUMN leads.row_version; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN leads.created_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN leads.updated_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.updated_at IS 'class=internal';
+
+--
+-- Name: status_history; Type: TABLE; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TABLE admissions.status_history (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    entity_type text NOT NULL,
+    entity_id uuid NOT NULL,
+    from_status text,
+    to_status text NOT NULL,
+    effective_at timestamp with time zone DEFAULT now() NOT NULL,
+    actor_type text NOT NULL,
+    actor_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT status_history_actor_id_present CHECK (((actor_type = 'system'::text) OR (actor_id IS NOT NULL))),
+    CONSTRAINT status_history_actor_type_known CHECK ((actor_type = ANY (ARRAY['person'::text, 'system'::text]))),
+    CONSTRAINT status_history_entity_type_known CHECK ((entity_type = 'admissions.lead'::text)),
+    CONSTRAINT status_history_from_status_format CHECK ((from_status ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT status_history_status_changes CHECK ((from_status IS DISTINCT FROM to_status)),
+    CONSTRAINT status_history_to_status_format CHECK ((to_status ~ '^[a-z][a-z0-9_]{0,63}$'::text))
+);
+
+ALTER TABLE ONLY admissions.status_history FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE admissions.status_history OWNER TO app_migrator;
+
+--
+-- Name: TABLE status_history; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON TABLE admissions.status_history IS 'Append-only status timeline of admissions entities (D8, D9); written only by the lead status trigger.';
+
+--
+-- Name: COLUMN status_history.tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.status_history.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.status_history.id IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.entity_type; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.status_history.entity_type IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.entity_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.status_history.entity_id IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.from_status; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.status_history.from_status IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.to_status; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.status_history.to_status IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.effective_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.status_history.effective_at IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.actor_type; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.status_history.actor_type IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.actor_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.status_history.actor_id IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.created_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.status_history.created_at IS 'class=internal';
 
 --
 -- Name: chain_entries; Type: TABLE; Schema: audit; Owner: app_migrator
@@ -16875,6 +18091,170 @@ COMMENT ON COLUMN notifications.templates.mandatory IS 'class=internal';
 COMMENT ON COLUMN notifications.templates.created_at IS 'class=internal';
 
 --
+-- Name: consent_events; Type: TABLE; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TABLE privacy.consent_events (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    subject_type text NOT NULL,
+    subject_id uuid NOT NULL,
+    purpose_code text NOT NULL,
+    notice_version_id uuid NOT NULL,
+    action text NOT NULL,
+    method text NOT NULL,
+    given_by_person_id uuid,
+    guardianship_id uuid,
+    captured_by uuid NOT NULL,
+    evidence_file_id uuid,
+    subject_ref_type text,
+    subject_ref_id uuid,
+    receipt_file_id uuid,
+    occurred_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT consent_events_action_known CHECK ((action = ANY (ARRAY['given'::text, 'withdrawn'::text, 'renewed'::text, 'refused'::text, 'expired'::text]))),
+    CONSTRAINT consent_events_guardian_pair CHECK (((given_by_person_id IS NOT NULL) OR (guardianship_id IS NULL))),
+    CONSTRAINT consent_events_lead_purpose CHECK (((subject_type <> 'lead'::text) OR (purpose_code = 'recruitment_contact'::text))),
+    CONSTRAINT consent_events_method_known CHECK ((method = ANY (ARRAY['web'::text, 'paper'::text, 'api'::text, 'recorded_verbal'::text]))),
+    CONSTRAINT consent_events_occurred_at_range CHECK ((isfinite(occurred_at) AND ((occurred_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (occurred_at <= '2200-01-01 00:00:00+00'::timestamp with time zone)))),
+    CONSTRAINT consent_events_subject_ref_pair CHECK (((subject_ref_type IS NULL) = (subject_ref_id IS NULL))),
+    CONSTRAINT consent_events_subject_ref_type_format CHECK ((subject_ref_type ~ '^[a-z][a-z0-9_.]{0,63}$'::text)),
+    CONSTRAINT consent_events_subject_type_known CHECK ((subject_type = ANY (ARRAY['person'::text, 'lead'::text])))
+);
+
+ALTER TABLE ONLY privacy.consent_events FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE privacy.consent_events OWNER TO app_migrator;
+
+--
+-- Name: TABLE consent_events; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON TABLE privacy.consent_events IS 'Append-only consent events per subject, purpose and notice version (ISO/IEC TS 27560; D14, OPS-02).';
+
+--
+-- Name: COLUMN consent_events.tenant_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.consent_events.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN consent_events.id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.consent_events.id IS 'class=internal';
+
+--
+-- Name: COLUMN consent_events.subject_type; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.consent_events.subject_type IS 'class=internal';
+
+--
+-- Name: COLUMN consent_events.subject_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.consent_events.subject_id IS 'class=internal';
+
+--
+-- Name: COLUMN consent_events.purpose_code; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.consent_events.purpose_code IS 'class=internal';
+
+--
+-- Name: COLUMN consent_events.notice_version_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.consent_events.notice_version_id IS 'class=internal';
+
+--
+-- Name: COLUMN consent_events.action; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.consent_events.action IS 'class=internal';
+
+--
+-- Name: COLUMN consent_events.method; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.consent_events.method IS 'class=internal';
+
+--
+-- Name: COLUMN consent_events.given_by_person_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.consent_events.given_by_person_id IS 'class=internal';
+
+--
+-- Name: COLUMN consent_events.guardianship_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.consent_events.guardianship_id IS 'class=internal';
+
+--
+-- Name: COLUMN consent_events.captured_by; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.consent_events.captured_by IS 'class=internal';
+
+--
+-- Name: COLUMN consent_events.evidence_file_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.consent_events.evidence_file_id IS 'class=internal';
+
+--
+-- Name: COLUMN consent_events.subject_ref_type; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.consent_events.subject_ref_type IS 'class=internal';
+
+--
+-- Name: COLUMN consent_events.subject_ref_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.consent_events.subject_ref_id IS 'class=internal';
+
+--
+-- Name: COLUMN consent_events.receipt_file_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.consent_events.receipt_file_id IS 'class=internal';
+
+--
+-- Name: COLUMN consent_events.occurred_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.consent_events.occurred_at IS 'class=internal';
+
+--
+-- Name: current_consents; Type: VIEW; Schema: privacy; Owner: app_migrator
+--
+
+CREATE VIEW privacy.current_consents WITH (security_invoker='true') AS
+ SELECT DISTINCT ON (tenant_id, subject_type, subject_id, purpose_code, subject_ref_type, subject_ref_id) tenant_id,
+    subject_type,
+    subject_id,
+    purpose_code,
+    subject_ref_type,
+    subject_ref_id,
+    action,
+    method,
+    notice_version_id,
+    id AS event_id,
+    occurred_at
+   FROM privacy.consent_events e
+  ORDER BY tenant_id, subject_type, subject_id, purpose_code, subject_ref_type, subject_ref_id, occurred_at DESC, id DESC;
+
+ALTER VIEW privacy.current_consents OWNER TO app_migrator;
+
+--
+-- Name: VIEW current_consents; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON VIEW privacy.current_consents IS 'The latest consent event per subject, purpose and subject reference (data model 2.3).';
+
+--
 -- Name: notice_version_purposes; Type: TABLE; Schema: privacy; Owner: app_migrator
 --
 
@@ -17253,6 +18633,48 @@ CREATE TABLE schema_migrations.applied (
 );
 
 ALTER TABLE schema_migrations.applied OWNER TO app_migrator;
+
+--
+-- Name: duplicate_checks duplicate_checks_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.duplicate_checks
+    ADD CONSTRAINT duplicate_checks_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: idempotency_keys idempotency_keys_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.idempotency_keys
+    ADD CONSTRAINT idempotency_keys_pkey PRIMARY KEY (tenant_id, principal_id, key);
+
+--
+-- Name: lead_dispute_links lead_dispute_links_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.lead_dispute_links
+    ADD CONSTRAINT lead_dispute_links_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: lead_disputes lead_disputes_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.lead_disputes
+    ADD CONSTRAINT lead_disputes_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: leads leads_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.leads
+    ADD CONSTRAINT leads_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: status_history status_history_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.status_history
+    ADD CONSTRAINT status_history_pkey PRIMARY KEY (tenant_id, id);
 
 --
 -- Name: chain_entries chain_entries_pkey; Type: CONSTRAINT; Schema: audit; Owner: app_migrator
@@ -18298,6 +19720,13 @@ ALTER TABLE ONLY notifications.templates
     ADD CONSTRAINT templates_pkey PRIMARY KEY (id);
 
 --
+-- Name: consent_events consent_events_pkey; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.consent_events
+    ADD CONSTRAINT consent_events_pkey PRIMARY KEY (tenant_id, id);
+
+--
 -- Name: notice_version_purposes notice_version_purposes_pkey; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
 --
 
@@ -18373,6 +19802,90 @@ ALTER TABLE ONLY ref.languages
 
 ALTER TABLE ONLY schema_migrations.applied
     ADD CONSTRAINT applied_pkey PRIMARY KEY (version);
+
+--
+-- Name: duplicate_checks_lead_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX duplicate_checks_lead_idx ON admissions.duplicate_checks USING btree (tenant_id, lead_id, checked_at);
+
+--
+-- Name: duplicate_checks_tenant_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX duplicate_checks_tenant_idx ON admissions.duplicate_checks USING btree (tenant_id, checked_at);
+
+--
+-- Name: idempotency_keys_expiry_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX idempotency_keys_expiry_idx ON admissions.idempotency_keys USING btree (tenant_id, expires_at);
+
+--
+-- Name: lead_dispute_links_unique; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX lead_dispute_links_unique ON admissions.lead_dispute_links USING btree (tenant_id, lead_id, dispute_id);
+
+--
+-- Name: lead_disputes_lead_side_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX lead_disputes_lead_side_idx ON admissions.lead_disputes USING btree (tenant_id, lead_id, other_tenant_id, status);
+
+--
+-- Name: lead_disputes_opened_by_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX lead_disputes_opened_by_idx ON admissions.lead_disputes USING btree (tenant_id, opened_by_tenant_id, opened_at);
+
+--
+-- Name: lead_disputes_other_side_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX lead_disputes_other_side_idx ON admissions.lead_disputes USING btree (tenant_id, other_lead_id, lead_tenant_id, status);
+
+--
+-- Name: lead_disputes_pair_unique; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX lead_disputes_pair_unique ON admissions.lead_disputes USING btree (tenant_id, LEAST(lead_id, other_lead_id), GREATEST(lead_id, other_lead_id));
+
+--
+-- Name: lead_disputes_queue_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX lead_disputes_queue_idx ON admissions.lead_disputes USING btree (tenant_id, status, id DESC);
+
+--
+-- Name: leads_email_hmac_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX leads_email_hmac_idx ON admissions.leads USING btree (tenant_id, email_hmac);
+
+--
+-- Name: leads_list_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX leads_list_idx ON admissions.leads USING btree (tenant_id, id DESC);
+
+--
+-- Name: leads_open_email_unique; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX leads_open_email_unique ON admissions.leads USING btree (tenant_id, email_hmac) WHERE ((status = ANY (ARRAY['new'::text, 'contacted'::text, 'qualified'::text])) AND (email_hmac IS NOT NULL));
+
+--
+-- Name: leads_phone_hmac_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX leads_phone_hmac_idx ON admissions.leads USING btree (tenant_id, phone_hmac);
+
+--
+-- Name: status_history_entity_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX status_history_entity_idx ON admissions.status_history USING btree (tenant_id, entity_type, entity_id, effective_at);
 
 --
 -- Name: chain_entries_stream_seq_idx; Type: INDEX; Schema: audit; Owner: app_migrator
@@ -18771,6 +20284,12 @@ CREATE UNIQUE INDEX in_app_template_versions_one_active ON notifications.in_app_
 CREATE UNIQUE INDEX template_versions_one_active ON notifications.template_versions USING btree (template_id, locale) WHERE (status = 'active'::text);
 
 --
+-- Name: consent_events_subject_idx; Type: INDEX; Schema: privacy; Owner: app_migrator
+--
+
+CREATE INDEX consent_events_subject_idx ON privacy.consent_events USING btree (tenant_id, subject_id, purpose_code, occurred_at DESC);
+
+--
 -- Name: notice_version_purposes_purpose_idx; Type: INDEX; Schema: privacy; Owner: app_migrator
 --
 
@@ -18781,6 +20300,66 @@ CREATE INDEX notice_version_purposes_purpose_idx ON privacy.notice_version_purpo
 --
 
 CREATE INDEX countries_default_currency_idx ON ref.countries USING btree (default_currency);
+
+--
+-- Name: duplicate_checks append_only_row; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON admissions.duplicate_checks FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: lead_dispute_links append_only_row; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON admissions.lead_dispute_links FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: status_history append_only_row; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON admissions.status_history FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: duplicate_checks append_only_truncate; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON admissions.duplicate_checks FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: lead_dispute_links append_only_truncate; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON admissions.lead_dispute_links FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: status_history append_only_truncate; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON admissions.status_history FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: leads guard_change; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR UPDATE ON admissions.leads FOR EACH ROW EXECUTE FUNCTION admissions.guard_lead_change();
+
+--
+-- Name: lead_disputes keep_tenant_key; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON admissions.lead_disputes FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: leads keep_tenant_key; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON admissions.leads FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: leads record_status; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER record_status AFTER INSERT OR UPDATE OF status ON admissions.leads FOR EACH ROW EXECUTE FUNCTION admissions.record_lead_status();
 
 --
 -- Name: chain_entries append_only_row; Type: TRIGGER; Schema: audit; Owner: app_migrator
@@ -19863,6 +21442,24 @@ CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON notifications.deliveries FOR EAC
 CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON notifications.in_app_notices FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
 
 --
+-- Name: consent_events append_only_row; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON privacy.consent_events FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: consent_events append_only_truncate; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON privacy.consent_events FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: consent_events check_insert; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER check_insert BEFORE INSERT ON privacy.consent_events FOR EACH ROW EXECUTE FUNCTION privacy.check_consent_event_insert();
+
+--
 -- Name: notice_version_purposes refdata_child_with_parent; Type: TRIGGER; Schema: privacy; Owner: app_migrator
 --
 
@@ -19957,6 +21554,20 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON ref.currencies FOR EACH ST
 --
 
 CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON ref.languages FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: duplicate_checks duplicate_checks_tenant_id_lead_id_fkey; Type: FK CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.duplicate_checks
+    ADD CONSTRAINT duplicate_checks_tenant_id_lead_id_fkey FOREIGN KEY (tenant_id, lead_id) REFERENCES admissions.leads(tenant_id, id);
+
+--
+-- Name: lead_dispute_links lead_dispute_links_tenant_id_lead_id_fkey; Type: FK CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.lead_dispute_links
+    ADD CONSTRAINT lead_dispute_links_tenant_id_lead_id_fkey FOREIGN KEY (tenant_id, lead_id) REFERENCES admissions.leads(tenant_id, id);
 
 --
 -- Name: program_authorization_locations program_authorization_locations_program_authorization_id_fkey; Type: FK CONSTRAINT; Schema: compliance; Owner: app_migrator
@@ -20673,6 +22284,20 @@ ALTER TABLE ONLY notifications.template_versions
     ADD CONSTRAINT template_versions_template_id_fkey FOREIGN KEY (template_id) REFERENCES notifications.templates(id);
 
 --
+-- Name: consent_events consent_events_notice_version_id_fkey; Type: FK CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.consent_events
+    ADD CONSTRAINT consent_events_notice_version_id_fkey FOREIGN KEY (notice_version_id) REFERENCES privacy.notice_versions(id);
+
+--
+-- Name: consent_events consent_events_purpose_code_fkey; Type: FK CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.consent_events
+    ADD CONSTRAINT consent_events_purpose_code_fkey FOREIGN KEY (purpose_code) REFERENCES privacy.purposes(code);
+
+--
 -- Name: notice_version_purposes notice_version_purposes_notice_version_id_fkey; Type: FK CONSTRAINT; Schema: privacy; Owner: app_migrator
 --
 
@@ -20699,6 +22324,198 @@ ALTER TABLE ONLY privacy.notice_versions
 
 ALTER TABLE ONLY ref.countries
     ADD CONSTRAINT countries_default_currency_fkey FOREIGN KEY (default_currency) REFERENCES ref.currencies(code);
+
+--
+-- Name: duplicate_checks dedupe_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY dedupe_insert ON admissions.duplicate_checks FOR INSERT TO fn_admissions_dedupe WITH CHECK (true);
+
+--
+-- Name: lead_dispute_links dedupe_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY dedupe_insert ON admissions.lead_dispute_links FOR INSERT TO fn_admissions_dedupe WITH CHECK (true);
+
+--
+-- Name: lead_disputes dedupe_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY dedupe_insert ON admissions.lead_disputes FOR INSERT TO fn_admissions_dedupe WITH CHECK ((tenant_id = app.hq_tenant_id()));
+
+--
+-- Name: status_history dedupe_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY dedupe_insert ON admissions.status_history FOR INSERT TO fn_admissions_dedupe WITH CHECK (true);
+
+--
+-- Name: duplicate_checks dedupe_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY dedupe_select ON admissions.duplicate_checks FOR SELECT TO fn_admissions_dedupe USING (true);
+
+--
+-- Name: lead_dispute_links dedupe_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY dedupe_select ON admissions.lead_dispute_links FOR SELECT TO fn_admissions_dedupe USING (true);
+
+--
+-- Name: lead_disputes dedupe_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY dedupe_select ON admissions.lead_disputes FOR SELECT TO fn_admissions_dedupe USING (true);
+
+--
+-- Name: leads dedupe_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY dedupe_select ON admissions.leads FOR SELECT TO fn_admissions_dedupe USING (true);
+
+--
+-- Name: lead_disputes dedupe_update; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY dedupe_update ON admissions.lead_disputes FOR UPDATE TO fn_admissions_dedupe USING (true) WITH CHECK ((tenant_id = app.hq_tenant_id()));
+
+--
+-- Name: leads dedupe_update; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY dedupe_update ON admissions.leads FOR UPDATE TO fn_admissions_dedupe USING (true) WITH CHECK (true);
+
+--
+-- Name: duplicate_checks; Type: ROW SECURITY; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE admissions.duplicate_checks ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: duplicate_checks hq_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON admissions.duplicate_checks FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: lead_dispute_links hq_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON admissions.lead_dispute_links FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: lead_disputes hq_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON admissions.lead_disputes FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: leads hq_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON admissions.leads FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: status_history hq_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON admissions.status_history FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: idempotency_keys; Type: ROW SECURITY; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE admissions.idempotency_keys ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: idempotency_keys idempotency_keys_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_insert ON admissions.idempotency_keys FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: idempotency_keys idempotency_keys_purge_delete; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_purge_delete ON admissions.idempotency_keys FOR DELETE TO fn_admissions_retention USING ((expires_at < now()));
+
+--
+-- Name: idempotency_keys idempotency_keys_purge_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_purge_select ON admissions.idempotency_keys FOR SELECT TO fn_admissions_retention USING ((expires_at < now()));
+
+--
+-- Name: idempotency_keys idempotency_keys_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_select ON admissions.idempotency_keys FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: lead_dispute_links; Type: ROW SECURITY; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE admissions.lead_dispute_links ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: lead_disputes; Type: ROW SECURITY; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE admissions.lead_disputes ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: leads; Type: ROW SECURITY; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE admissions.leads ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: status_history; Type: ROW SECURITY; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE admissions.status_history ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: leads t_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY t_insert ON admissions.leads FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: duplicate_checks t_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON admissions.duplicate_checks FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: lead_dispute_links t_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON admissions.lead_dispute_links FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: lead_disputes t_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON admissions.lead_disputes FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: leads t_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON admissions.leads FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: status_history t_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON admissions.status_history FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: leads t_update; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY t_update ON admissions.leads FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: chain_entries; Type: ROW SECURITY; Schema: audit; Owner: app_migrator
@@ -20759,6 +22576,12 @@ CREATE POLICY detail_schemas_select_tenancy ON audit.detail_schemas FOR SELECT T
 --
 
 ALTER TABLE audit.events ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: events events_insert_admissions_dedupe; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_admissions_dedupe ON audit.events FOR INSERT TO fn_admissions_dedupe WITH CHECK ((((category = 'data_access'::text) AND (action = 'admissions.lead.duplicate_checked'::text) AND (tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) OR ((category = 'admin'::text) AND (action = ANY (ARRAY['admissions.lead_dispute.opened'::text, 'admissions.lead_dispute.decided'::text])) AND (tenant_id = app.hq_tenant_id())) OR ((category = 'admin'::text) AND (action = 'admissions.lead.closed_by_dispute'::text) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])))));
 
 --
 -- Name: events events_insert_finance_ledger; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -22466,6 +24289,40 @@ CREATE POLICY preferences_worker_select ON notifications.preferences FOR SELECT 
   WHERE ((l.tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (l.valid_from <= now()) AND ((l.valid_to IS NULL) OR (l.valid_to > now()))))));
 
 --
+-- Name: consent_events; Type: ROW SECURITY; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE privacy.consent_events ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: consent_events hq_select; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON privacy.consent_events FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: consent_events t_insert; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY t_insert ON privacy.consent_events FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: consent_events t_select; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON privacy.consent_events FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: SCHEMA admissions; Type: ACL; Schema: -; Owner: app_migrator
+--
+
+GRANT USAGE ON SCHEMA admissions TO app_api;
+GRANT USAGE ON SCHEMA admissions TO app_api_hq;
+GRANT USAGE ON SCHEMA admissions TO fn_admissions_dedupe;
+GRANT USAGE ON SCHEMA admissions TO fn_admissions_retention;
+GRANT USAGE ON SCHEMA admissions TO app_worker;
+
+--
 -- Name: SCHEMA app; Type: ACL; Schema: -; Owner: app_migrator
 --
 
@@ -22491,6 +24348,7 @@ GRANT USAGE ON SCHEMA app TO fn_core_identity;
 GRANT USAGE ON SCHEMA app TO fn_core_refdata;
 GRANT USAGE ON SCHEMA app TO fn_finance_ledger;
 GRANT USAGE ON SCHEMA app TO fn_franchise_history;
+GRANT USAGE ON SCHEMA app TO fn_admissions_dedupe;
 
 --
 -- Name: SCHEMA audit; Type: ACL; Schema: -; Owner: app_migrator
@@ -22508,6 +24366,7 @@ GRANT USAGE ON SCHEMA audit TO fn_core_grants;
 GRANT USAGE ON SCHEMA audit TO fn_core_identity;
 GRANT USAGE ON SCHEMA audit TO fn_core_refdata;
 GRANT USAGE ON SCHEMA audit TO fn_finance_ledger;
+GRANT USAGE ON SCHEMA audit TO fn_admissions_dedupe;
 
 --
 -- Name: SCHEMA compliance; Type: ACL; Schema: -; Owner: app_migrator
@@ -22600,6 +24459,39 @@ GRANT USAGE ON SCHEMA ref TO fn_core_tenancy;
 GRANT USAGE ON SCHEMA ref TO fn_finance_ledger;
 
 --
+-- Name: FUNCTION check_duplicate_lead(p_lead_id uuid, p_correlation_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+REVOKE ALL ON FUNCTION admissions.check_duplicate_lead(p_lead_id uuid, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.check_duplicate_lead(p_lead_id uuid, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION decide_lead_dispute(p_dispute_id uuid, p_decision text, p_correlation_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+REVOKE ALL ON FUNCTION admissions.decide_lead_dispute(p_dispute_id uuid, p_decision text, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.decide_lead_dispute(p_dispute_id uuid, p_decision text, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION guard_lead_change(); Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION admissions.guard_lead_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION purge_expired_idempotency_keys(p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_retention
+--
+
+REVOKE ALL ON FUNCTION admissions.purge_expired_idempotency_keys(p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.purge_expired_idempotency_keys(p_limit integer) TO app_worker;
+
+--
+-- Name: FUNCTION record_lead_status(); Type: ACL; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+REVOKE ALL ON FUNCTION admissions.record_lead_status() FROM PUBLIC;
+
+--
 -- Name: FUNCTION hq_tenant_id(); Type: ACL; Schema: app; Owner: app_migrator
 --
 
@@ -22624,6 +24516,7 @@ GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_person_links;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_grants;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_identity;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_refdata;
+GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_dedupe;
 
 --
 -- Name: FUNCTION outbox_insert_guard(); Type: ACL; Schema: app; Owner: app_migrator
@@ -22657,6 +24550,7 @@ GRANT ALL ON FUNCTION app.person_id() TO fn_core_grants;
 GRANT ALL ON FUNCTION app.person_id() TO fn_core_identity;
 GRANT ALL ON FUNCTION app.person_id() TO fn_finance_ledger;
 GRANT ALL ON FUNCTION app.person_id() TO fn_franchise_history;
+GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_dedupe;
 
 --
 -- Name: FUNCTION refuse_append_only_change(); Type: ACL; Schema: app; Owner: app_migrator
@@ -22747,6 +24641,7 @@ GRANT ALL ON FUNCTION app.tenant_ids() TO fn_core_person_links;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_core_grants;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_core_identity;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_finance_ledger;
+GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_dedupe;
 
 --
 -- Name: FUNCTION uuidv7(); Type: ACL; Schema: app; Owner: app_migrator
@@ -22775,6 +24670,7 @@ GRANT ALL ON FUNCTION app.uuidv7() TO fn_core_identity;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_core_refdata;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_finance_ledger;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_franchise_history;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_dedupe;
 
 --
 -- Name: FUNCTION add_truncate_guards(); Type: ACL; Schema: audit; Owner: app_migrator
@@ -24864,6 +26760,12 @@ REVOKE ALL ON FUNCTION notifications.purge_expired_idempotency_keys(p_limit inte
 GRANT ALL ON FUNCTION notifications.purge_expired_idempotency_keys(p_limit integer) TO app_worker;
 
 --
+-- Name: FUNCTION check_consent_event_insert(); Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION privacy.check_consent_event_insert() FROM PUBLIC;
+
+--
 -- Name: TABLE refdata_new_parents; Type: ACL; Schema: privacy; Owner: app_migrator
 --
 
@@ -24886,6 +26788,359 @@ REVOKE ALL ON FUNCTION privacy.refdata_register_parent() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION privacy.refuse_late_child_row() FROM PUBLIC;
+
+--
+-- Name: TABLE duplicate_checks; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE admissions.duplicate_checks TO app_api;
+GRANT SELECT ON TABLE admissions.duplicate_checks TO app_api_hq;
+GRANT SELECT ON TABLE admissions.duplicate_checks TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_checks.tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE admissions.duplicate_checks TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_checks.lead_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(lead_id) ON TABLE admissions.duplicate_checks TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_checks.checked_by; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(checked_by) ON TABLE admissions.duplicate_checks TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_checks.result; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(result) ON TABLE admissions.duplicate_checks TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_checks.dispute_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(dispute_id) ON TABLE admissions.duplicate_checks TO fn_admissions_dedupe;
+
+--
+-- Name: TABLE idempotency_keys; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE admissions.idempotency_keys TO app_api;
+GRANT SELECT,DELETE ON TABLE admissions.idempotency_keys TO fn_admissions_retention;
+
+--
+-- Name: COLUMN idempotency_keys.tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE admissions.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.principal_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(principal_id) ON TABLE admissions.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.key; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(key) ON TABLE admissions.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.route; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(route) ON TABLE admissions.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.request_hash; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(request_hash) ON TABLE admissions.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.status_code; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(status_code) ON TABLE admissions.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.resource_type; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(resource_type) ON TABLE admissions.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.resource_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(resource_id) ON TABLE admissions.idempotency_keys TO app_api;
+
+--
+-- Name: TABLE lead_dispute_links; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE admissions.lead_dispute_links TO app_api;
+GRANT SELECT ON TABLE admissions.lead_dispute_links TO app_api_hq;
+GRANT SELECT ON TABLE admissions.lead_dispute_links TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN lead_dispute_links.tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE admissions.lead_dispute_links TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN lead_dispute_links.lead_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(lead_id) ON TABLE admissions.lead_dispute_links TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN lead_dispute_links.dispute_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(dispute_id) ON TABLE admissions.lead_dispute_links TO fn_admissions_dedupe;
+
+--
+-- Name: TABLE lead_disputes; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE admissions.lead_disputes TO app_api;
+GRANT SELECT ON TABLE admissions.lead_disputes TO app_api_hq;
+GRANT SELECT ON TABLE admissions.lead_disputes TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN lead_disputes.tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE admissions.lead_disputes TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN lead_disputes.lead_tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(lead_tenant_id) ON TABLE admissions.lead_disputes TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN lead_disputes.lead_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(lead_id) ON TABLE admissions.lead_disputes TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN lead_disputes.other_tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(other_tenant_id) ON TABLE admissions.lead_disputes TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN lead_disputes.other_lead_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(other_lead_id) ON TABLE admissions.lead_disputes TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN lead_disputes.status; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(status),UPDATE(status) ON TABLE admissions.lead_disputes TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN lead_disputes.opened_at; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(opened_at),UPDATE(opened_at) ON TABLE admissions.lead_disputes TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN lead_disputes.opened_by_tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(opened_by_tenant_id),UPDATE(opened_by_tenant_id) ON TABLE admissions.lead_disputes TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN lead_disputes.decision; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(decision) ON TABLE admissions.lead_disputes TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN lead_disputes.decided_by; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(decided_by) ON TABLE admissions.lead_disputes TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN lead_disputes.decided_at; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(decided_at) ON TABLE admissions.lead_disputes TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN lead_disputes.row_version; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(row_version) ON TABLE admissions.lead_disputes TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN lead_disputes.updated_at; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE admissions.lead_disputes TO fn_admissions_dedupe;
+
+--
+-- Name: TABLE leads; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE admissions.leads TO app_api;
+GRANT SELECT ON TABLE admissions.leads TO app_api_hq;
+GRANT SELECT ON TABLE admissions.leads TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN leads.tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE admissions.leads TO app_api;
+
+--
+-- Name: COLUMN leads.catalog_entry_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(catalog_entry_id) ON TABLE admissions.leads TO app_api;
+
+--
+-- Name: COLUMN leads.campaign_source; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(campaign_source) ON TABLE admissions.leads TO app_api;
+
+--
+-- Name: COLUMN leads.assigned_membership_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(assigned_membership_id),UPDATE(assigned_membership_id) ON TABLE admissions.leads TO app_api;
+
+--
+-- Name: COLUMN leads.status; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE admissions.leads TO app_api;
+GRANT UPDATE(status) ON TABLE admissions.leads TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN leads.dek_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(dek_id) ON TABLE admissions.leads TO app_api;
+
+--
+-- Name: COLUMN leads.given_name_enc; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(given_name_enc) ON TABLE admissions.leads TO app_api;
+
+--
+-- Name: COLUMN leads.family_name_enc; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(family_name_enc) ON TABLE admissions.leads TO app_api;
+
+--
+-- Name: COLUMN leads.email_enc; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(email_enc) ON TABLE admissions.leads TO app_api;
+
+--
+-- Name: COLUMN leads.email_hmac; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(email_hmac) ON TABLE admissions.leads TO app_api;
+
+--
+-- Name: COLUMN leads.phone_enc; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(phone_enc) ON TABLE admissions.leads TO app_api;
+
+--
+-- Name: COLUMN leads.phone_hmac; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(phone_hmac) ON TABLE admissions.leads TO app_api;
+
+--
+-- Name: COLUMN leads.hmac_key_version; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(hmac_key_version) ON TABLE admissions.leads TO app_api;
+
+--
+-- Name: COLUMN leads.first_contact_at; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(first_contact_at) ON TABLE admissions.leads TO app_api;
+
+--
+-- Name: COLUMN leads.first_contact_method; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(first_contact_method) ON TABLE admissions.leads TO app_api;
+
+--
+-- Name: TABLE status_history; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE admissions.status_history TO app_api;
+GRANT SELECT ON TABLE admissions.status_history TO app_api_hq;
+
+--
+-- Name: COLUMN status_history.tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE admissions.status_history TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN status_history.entity_type; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(entity_type) ON TABLE admissions.status_history TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN status_history.entity_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(entity_id) ON TABLE admissions.status_history TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN status_history.from_status; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(from_status) ON TABLE admissions.status_history TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN status_history.to_status; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(to_status) ON TABLE admissions.status_history TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN status_history.actor_type; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(actor_type) ON TABLE admissions.status_history TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN status_history.actor_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(actor_id) ON TABLE admissions.status_history TO fn_admissions_dedupe;
 
 --
 -- Name: TABLE chain_entries; Type: ACL; Schema: audit; Owner: app_migrator
@@ -24926,6 +27181,7 @@ GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.occurred_at; Type: ACL; Schema: audit; Owner: app_migrator
@@ -24941,6 +27197,7 @@ GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.schema_version; Type: ACL; Schema: audit; Owner: app_migrator
@@ -24956,6 +27213,7 @@ GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(schema_version) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.category; Type: ACL; Schema: audit; Owner: app_migrator
@@ -24971,6 +27229,7 @@ GRANT INSERT(category) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(category) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(category) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(category) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(category) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.action; Type: ACL; Schema: audit; Owner: app_migrator
@@ -24986,6 +27245,7 @@ GRANT INSERT(action) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(action) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(action) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(action) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(action) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.outcome; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25001,6 +27261,7 @@ GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(outcome) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.reason_code; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25016,6 +27277,7 @@ GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(reason_code) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.severity; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25031,6 +27293,7 @@ GRANT INSERT(severity) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(severity) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.actor_type; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25046,6 +27309,7 @@ GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(actor_type) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.actor_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25061,6 +27325,7 @@ GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(actor_id) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.actor_session_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25076,6 +27341,7 @@ GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.auth_method; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25091,6 +27357,7 @@ GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(auth_method) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.mfa_level; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25106,6 +27373,7 @@ GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.role_grant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25121,6 +27389,7 @@ GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.on_behalf_of_actor_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25136,6 +27405,7 @@ GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.agent_config_version_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25151,6 +27421,7 @@ GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.agent_run_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25166,6 +27437,7 @@ GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.target_type; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25181,6 +27453,7 @@ GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(target_type) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.target_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25196,6 +27469,7 @@ GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(target_id) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.target_tenant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25211,6 +27485,7 @@ GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.acting_scope_tenant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25226,6 +27501,7 @@ GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.request_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25241,6 +27517,7 @@ GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(request_id) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.correlation_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25256,6 +27533,7 @@ GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.route; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25271,6 +27549,7 @@ GRANT INSERT(route) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(route) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(route) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(route) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(route) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.context_key_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25286,6 +27565,7 @@ GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.src_ip_enc; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25301,6 +27581,7 @@ GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.user_agent_enc; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25316,6 +27597,7 @@ GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.subject_person_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25331,6 +27613,7 @@ GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.details_dek_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25346,6 +27629,7 @@ GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN events.details; Type: ACL; Schema: audit; Owner: app_migrator
@@ -25361,6 +27645,7 @@ GRANT INSERT(details) ON TABLE audit.events TO fn_core_grants;
 GRANT INSERT(details) ON TABLE audit.events TO fn_core_identity;
 GRANT INSERT(details) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(details) ON TABLE audit.events TO fn_finance_ledger;
+GRANT INSERT(details) ON TABLE audit.events TO fn_admissions_dedupe;
 
 --
 -- Name: TABLE sealer_state; Type: ACL; Schema: audit; Owner: app_migrator
@@ -27730,6 +30015,62 @@ GRANT SELECT ON TABLE notifications.templates TO app_worker;
 GRANT SELECT ON TABLE notifications.templates TO app_api;
 
 --
+-- Name: TABLE consent_events; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE privacy.consent_events TO app_api;
+GRANT SELECT ON TABLE privacy.consent_events TO app_api_hq;
+
+--
+-- Name: COLUMN consent_events.tenant_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE privacy.consent_events TO app_api;
+
+--
+-- Name: COLUMN consent_events.subject_type; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(subject_type) ON TABLE privacy.consent_events TO app_api;
+
+--
+-- Name: COLUMN consent_events.subject_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(subject_id) ON TABLE privacy.consent_events TO app_api;
+
+--
+-- Name: COLUMN consent_events.purpose_code; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(purpose_code) ON TABLE privacy.consent_events TO app_api;
+
+--
+-- Name: COLUMN consent_events.notice_version_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(notice_version_id) ON TABLE privacy.consent_events TO app_api;
+
+--
+-- Name: COLUMN consent_events.action; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(action) ON TABLE privacy.consent_events TO app_api;
+
+--
+-- Name: COLUMN consent_events.method; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(method) ON TABLE privacy.consent_events TO app_api;
+
+--
+-- Name: TABLE current_consents; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE privacy.current_consents TO app_api;
+GRANT SELECT ON TABLE privacy.current_consents TO app_api_hq;
+
+--
 -- Name: TABLE notice_version_purposes; Type: ACL; Schema: privacy; Owner: app_migrator
 --
 
@@ -27811,12 +30152,14 @@ GRANT SELECT,INSERT,UPDATE ON TABLE ref.languages TO app_refdata_sync;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_retention [admin], fn_finance_retention [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_retention [admin], fn_finance_retention [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_scoring LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_worker LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
+-- fn_admissions_dedupe NOLOGIN NOINHERIT
+-- fn_admissions_retention NOLOGIN NOINHERIT
 -- fn_core_grants NOLOGIN NOINHERIT
 -- fn_core_idempotency NOLOGIN NOINHERIT
 -- fn_core_identity NOLOGIN NOINHERIT

@@ -1,6 +1,7 @@
 import { Module, type DynamicModule } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import type { DestinationStream } from 'pino';
+import { AdmissionsModule } from './modules/admissions/index.js';
 import { FilesModule, S3ObjectStorage, type ObjectStorage } from './modules/files/index.js';
 import { createAccountingExport, FinanceModule } from './modules/finance/index.js';
 import { FranchiseModule } from './modules/franchise/index.js';
@@ -31,6 +32,7 @@ import {
   createDatabaseClients,
   createPersonalDataKeyStore,
   loadCallerAccess,
+  type AlertSink,
   type AppConfig,
   type PersonalDataKeyStore,
 } from './platform/index.js';
@@ -46,6 +48,8 @@ export interface AppModuleOptions {
   readonly logDestination?: DestinationStream;
   /** Where file objects live; defaults to S3 (or the emulator) from the config (task 6). */
   readonly fileStorage?: ObjectStorage;
+  /** Where operational alerts of request work go (create-then-check, task 23); defaults to logs. */
+  readonly alert?: AlertSink;
   /** The clock that checks invoice and credit-note dates; tests inject one (task 18). */
   readonly financeClock?: () => Date;
 }
@@ -88,8 +92,8 @@ export class AppModule {
       authz.listObjectsMaxResults,
     );
     // One key store for the process: identity's personal data, finance's
-    // bill-to copies and franchise applications (D14; never the local fake in
-    // production).
+    // bill-to copies, franchise applications and leads (D14; never the local
+    // fake in production).
     const keyStore = options.keyStore ?? createPersonalDataKeyStore(config.NODE_ENV);
     const cache = new ValkeyCacheStore(apiCacheSettings(config));
     const contexts = new AuthContextCache({
@@ -161,6 +165,12 @@ export class AppModule {
           accountingExport: createAccountingExport(config),
           keyStore,
           ...(options.financeClock === undefined ? {} : { now: options.financeClock }),
+        }),
+        // Franchise leads, their consent, the duplicate check and the HQ
+        // dispute queue (Milestone 1 task 23), with the same key store.
+        AdmissionsModule.forRoot({
+          keyStore,
+          ...(options.alert === undefined ? {} : { alert: options.alert }),
         }),
         // Franchise applications and due diligence (Milestone 1 task 19).
         FranchiseModule.forRoot({

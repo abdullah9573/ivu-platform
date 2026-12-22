@@ -37,6 +37,8 @@ export type {
   CreatedInvitation,
   InviteMemberInput,
 } from './memberships/application/memberships.js';
+// What admissions reads (Milestone 1 task 23): the counsellor's membership.
+export { findActiveMembershipId } from './memberships/application/membership-reads.js';
 export {
   approveRoleGrant,
   rejectRoleGrant,

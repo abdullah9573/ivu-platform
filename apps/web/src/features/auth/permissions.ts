@@ -89,6 +89,7 @@ export const CATALOG_CODES = [
   'finance.award.approve',
   'finance.invoice.read',
   'finance.credit_note.approve',
+  'admissions.lead_dispute.decide',
 ] as const;
 
 /**

@@ -50,6 +50,9 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/franchise-applications/{applicationId}/due-diligence',
       '/v1/franchise-applications/{applicationId}/reject',
       '/v1/invitations/accept',
+      // The HQ queue of lead disputes (Milestone 1 task 23).
+      '/v1/lead-disputes',
+      '/v1/lead-disputes/{disputeId}/decision',
       '/v1/me',
       // Self uploads and franchise applications (Milestone 1 task 19).
       '/v1/me/files',
@@ -98,6 +101,14 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/tenants/{tenantId}/invoices/{invoiceId}/cancel',
       '/v1/tenants/{tenantId}/invoices/{invoiceId}/credit-notes',
       '/v1/tenants/{tenantId}/invoices/{invoiceId}/issue',
+      // Franchise leads and the duplicate check (Milestone 1 task 23).
+      '/v1/tenants/{tenantId}/leads',
+      '/v1/tenants/{tenantId}/leads/form',
+      '/v1/tenants/{tenantId}/leads/{leadId}',
+      '/v1/tenants/{tenantId}/leads/{leadId}/check-duplicate',
+      '/v1/tenants/{tenantId}/leads/{leadId}/contacted',
+      '/v1/tenants/{tenantId}/leads/{leadId}/lost',
+      '/v1/tenants/{tenantId}/leads/{leadId}/qualified',
       // Ledger reads (Milestone 1 task 17).
       '/v1/tenants/{tenantId}/ledger/accounts',
       '/v1/tenants/{tenantId}/ledger/accounts/{accountId}',
