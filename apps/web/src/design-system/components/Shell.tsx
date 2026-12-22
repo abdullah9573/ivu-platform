@@ -52,22 +52,37 @@ export function TextSizeControl() {
 
 /** Props of TopBar. */
 export interface TopBarProps {
+  /** Where the page sits; its first word is the person's context (the centre, the HQ console). */
   breadcrumb: BreadcrumbProps['items'];
   /**
    * The current portal's pages. Required, so a staff, franchise or headquarters page never sends
    * people to the student portal's Help or Notifications.
    */
   links: { help: string; notifications: string; search: string };
+  /** What the search box finds, as the screen designs write it ("Search leads or students"). */
+  search?: string;
+  /** The Text size control; the three-size control when left out. */
+  textSize?: ReactNode;
   right?: ReactNode;
   notifications?: number;
   onSearch?: (q: string) => void;
 }
 /**
- * README Layout: breadcrumb, search, Text size, Help, notifications. Every control has a written
- * label. On narrow screens the search box gives way to a written "Search" link to the same
- * portal's search page, so search stays reachable at every width.
+ * The portal top bar of the screen designs (for example 03-student-portal page 01): the
+ * breadcrumb, then search, Text size, Help and the notifications bell. The bell is the one control
+ * drawn without a word, as in the designs; its name is written for screen readers. On narrow
+ * screens the search box gives way to a written "Search" link to the same portal's search page,
+ * so search stays reachable at every width.
  */
-export function TopBar({ breadcrumb, links, right, notifications = 0, onSearch }: TopBarProps) {
+export function TopBar({
+  breadcrumb,
+  links,
+  search = 'Search courses and help',
+  textSize,
+  right,
+  notifications = 0,
+  onSearch,
+}: TopBarProps) {
   return (
     <div className="shell-topbar">
       <Breadcrumb items={breadcrumb} />
@@ -80,33 +95,33 @@ export function TopBar({ breadcrumb, links, right, notifications = 0, onSearch }
             onSearch?.(String(new FormData(e.currentTarget).get('q') ?? ''));
           }}
         >
-          <Icon name="search" size={18} />
           <input
             name="q"
             type="search"
             className="ivu-input"
-            aria-label="Search courses and help"
-            placeholder="Search"
+            aria-label={search}
+            placeholder={search}
           />
         </form>
         <a className="shell-toplink shell-search-link" href={links.search}>
           <Icon name="search" size={18} />
           Search
         </a>
+        {textSize ?? <TextSizeControl />}
         <a className="shell-toplink" href={links.help}>
-          <Icon name="help" size={18} />
           Help
         </a>
-        <a className="shell-toplink" href={links.notifications}>
-          <Icon name="bell" size={18} />
-          Notifications
+        <a className="shell-toplink shell-bell" href={links.notifications}>
+          <Icon name="bell" size={22} />
+          <span className="ivu-visually-hidden">
+            Notifications{notifications ? `, ${notifications} new` : ''}
+          </span>
           {notifications ? (
-            <span className="ivu-nav-badge" aria-label={`${notifications} new`}>
+            <span className="shell-bell-count" aria-hidden="true">
               {notifications}
             </span>
           ) : null}
         </a>
-        <TextSizeControl />
         {right}
       </div>
     </div>
