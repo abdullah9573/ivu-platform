@@ -71,6 +71,14 @@
       "approver": "owner",
       "pullRequest": 75,
       "dataSha256": "0c253be916d71e151e0733f1c742ee22782a58dd0cadee7fd557219693d27186"
+    },
+    {
+      "id": "m1-22-catalog-publish",
+      "summary": "Milestone 1 task 22: permission admissions.catalog_entry.publish (publish and withdraw catalog entries) for franchise_admin only; counsellors keep drafting under admissions.lead.manage. Approved by the owner on PR #76 on 2026-12-22.",
+      "preparedBy": "lead_agent",
+      "approver": "owner",
+      "pullRequest": 76,
+      "dataSha256": "3ae4b3d84fd0129c2ab14d0948bf04635fd9a198d67768c96cb7d58f1fb44fc6"
     }
   ],
   "permissions": [
@@ -463,6 +471,11 @@
       "code": "finance.credit_note.approve",
       "description": "Approve and issue, or reject, a requested credit note; never the requester or the billed student (task 18, FINF-05).",
       "isSensitive": false
+    },
+    {
+      "code": "admissions.catalog_entry.publish",
+      "description": "Publish or withdraw the tenant's catalog entries, which the public catalog shows; franchise_admin only, never counsellors (task 22, OPS-10, owner decision on PR #76).",
+      "isSensitive": false
     }
   ],
   "roles": [
@@ -608,7 +621,8 @@
         "core.session.revoke",
         "core.tenant.read",
         "safeguarding.report.create",
-        "services.ticket.create"
+        "services.ticket.create",
+        "admissions.catalog_entry.publish"
       ],
       "grants": [
         "counsellor",

@@ -48,3 +48,6 @@ export {
   stepFeeVersion,
 } from './fees/application/fee-schedules.js';
 export type { FinanceWriteRequest } from './shared/application/finance-access.js';
+// The public catalog's prices (Milestone 1 task 22), for modules/admissions.
+export { readCatalogFees } from './fees/application/catalog-fees.js';
+export type { CatalogFeeQuery } from './fees/application/catalog-fees.js';

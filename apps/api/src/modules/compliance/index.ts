@@ -4,8 +4,11 @@
 export {
   assertEnrollmentAllowed,
   checkEnrollmentGate,
+  previewEnrollmentGate,
+  readAuthorizationRecognition,
 } from './enrollment-gate/application/enrollment-gate.js';
 export type {
+  AuthorizationRecognition,
   EnrollmentGateCaller,
   EnrollmentGateOptions,
 } from './enrollment-gate/application/enrollment-gate.js';

@@ -90,6 +90,8 @@ export const CATALOG_CODES = [
   'finance.invoice.read',
   'finance.credit_note.approve',
   'admissions.lead_dispute.decide',
+  // Publishing and withdrawing catalog entries, franchise_admin only (task 22, PR #76).
+  'admissions.catalog_entry.publish',
 ] as const;
 
 /**
@@ -160,6 +162,7 @@ export const FRANCHISE_LEVEL_CODES = {
     'finance.fee.manage',
     'finance.fee.read',
     'finance.invoice.read',
+    'admissions.catalog_entry.publish',
   ],
   pending: [
     'finance.settlement.read',

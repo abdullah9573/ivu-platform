@@ -1,0 +1,33 @@
+// Public entry point of the sis module (Milestone 1 task 22): the academic
+// structure routes, and what other modules (admissions) learn about intakes
+// and sessions, each read in a transaction of its own (D9). Other code
+// imports it only through this file (ADR-009).
+export { SisModule } from './sis.module.js';
+export {
+  listOpenIntakes,
+  readIntakeFacts,
+  readSessionDates,
+} from './academic-structure/application/intake-facts.js';
+export type { IntakeFacts } from './academic-structure/application/intake-facts.js';
+export {
+  createCalendar,
+  createIntake,
+  createOffering,
+  createSection,
+  createSession,
+  listCalendars,
+  listIntakes,
+  listOfferings,
+  listSections,
+  listSessions,
+  readIntake,
+  readSession,
+  setSessionDate,
+  updateIntake,
+  updateOfferingCapacity,
+  updateSectionCapacity,
+} from './academic-structure/application/academic-structure.js';
+export type {
+  StructureCaller,
+  StructureWriteRequest,
+} from './academic-structure/application/structure-access.js';

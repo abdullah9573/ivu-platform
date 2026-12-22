@@ -7,6 +7,14 @@
       "approver": "test_fixture",
       "pullRequest": 31,
       "dataSha256": "d934ea91a17352cf4b9388ad0100a92d65165489ec55604a3a357df2c01ac4a0"
+    },
+    {
+      "id": "fixture-m1-22-catalog-facts",
+      "summary": "Fake second version of the example certificate with entry criteria and learning outcomes for the public catalog tests (Milestone 1 task 22); development and test databases only.",
+      "preparedBy": "lead_agent",
+      "approver": "test_fixture",
+      "pullRequest": 76,
+      "dataSha256": "62dc3eb54ab98e2685957b8d0f3a5b7b2c97d6b1ca55a0938d07f20292d05f81"
     }
   ],
   "creditTypes": [],
@@ -192,6 +200,93 @@
               "minGradeCode": "D",
               "position": 1,
               "courses": ["EX101", "EX102"]
+            }
+          ]
+        },
+        {
+          "id": "019b2a01-0000-7000-8000-000000000412",
+          "versionNo": 2,
+          "status": "approved",
+          "totalCreditsX100": 1500,
+          "creditType": "ects",
+          "durationMonths": 6,
+          "gradeScheme": {
+            "code": "EX-PERCENT",
+            "version": 1
+          },
+          "academicRules": {
+            "code": "EX-RULES",
+            "version": 1
+          },
+          "effectiveFrom": "2027-09-01",
+          "approval": "fixture-m1-22-catalog-facts",
+          "courses": [
+            {
+              "course": {
+                "code": "EX101",
+                "version": 1
+              },
+              "kind": "core",
+              "recommendedSessionNo": 1
+            },
+            {
+              "course": {
+                "code": "EX102",
+                "version": 1
+              },
+              "kind": "core",
+              "recommendedSessionNo": 2
+            }
+          ],
+          "requirements": [
+            {
+              "id": "019b2a01-0000-7000-8000-000000000413",
+              "parentId": null,
+              "kind": "all_of",
+              "minCount": null,
+              "minCreditsX100": null,
+              "minGradeCode": null,
+              "position": 1,
+              "courses": []
+            },
+            {
+              "id": "019b2a01-0000-7000-8000-000000000414",
+              "parentId": "019b2a01-0000-7000-8000-000000000413",
+              "kind": "course_list",
+              "minCount": null,
+              "minCreditsX100": null,
+              "minGradeCode": "D",
+              "position": 1,
+              "courses": ["EX101", "EX102"]
+            }
+          ],
+          "entryCriteria": [
+            {
+              "position": 1,
+              "kind": "academic",
+              "description": "Example: a completed secondary school certificate or an equivalent qualification (fake test text)."
+            },
+            {
+              "position": 2,
+              "kind": "language",
+              "description": "Example: English at level B2 or above (fake test text)."
+            },
+            {
+              "position": 3,
+              "kind": "age",
+              "description": "Example: aged 18 or over when the course starts (fake test text)."
+            }
+          ],
+          "outcomes": [
+            {
+              "code": "PLO1",
+              "position": 1,
+              "description": "Example: use common digital tools to find, judge and share information (fake test text)."
+            },
+            {
+              "code": "PLO2",
+              "position": 2,
+              "description": "Example: plan and manage a short online study project (fake test text)."
             }
           ]
         }

@@ -25,6 +25,7 @@ import {
   type FakePerson,
   type SeededOperator,
 } from './platform/db/testing/identity-fixtures.js';
+import { publishedCatalogEntry } from './platform/db/testing/catalog-fixtures.js';
 import { createTestClients, databaseInfo } from './platform/db/testing/test-database.js';
 import { valkeyApiInfo } from './platform/jobs/testing/valkey-container.js';
 import { LocalKeyStore } from './platform/key-store/testing/local-key-store.js';
@@ -179,12 +180,15 @@ describe('lead routes (Milestone 1 task 23)', () => {
     return tenantId;
   }
 
-  function newLead(email: string) {
+  /** The published catalog entry of each franchise, which its leads name (task 22). */
+  const entries = new Map<string, string>();
+
+  function newLead(email: string, tenantId = franchiseA) {
     return {
       givenName: 'Example',
       familyName: 'Lead',
       email,
-      catalogEntryId: randomUUID(),
+      catalogEntryId: entries.get(tenantId) ?? randomUUID(),
       campaignSource: 'spring_fair_2027',
       consent: { noticeVersionId: LEAD_NOTICE, method: 'paper' },
     };
@@ -212,6 +216,9 @@ describe('lead routes (Milestone 1 task 23)', () => {
     reviewer = await hqHolder('due_diligence_reviewer', 'reviewer');
     franchiseA = await activeFranchise('Example Franchise A');
     franchiseB = await activeFranchise('Example Franchise B');
+    for (const tenantId of [franchiseA, franchiseB]) {
+      entries.set(tenantId, await publishedCatalogEntry(DB, tenantId));
+    }
     counsellorA = await member(franchiseA, 'counsellor', 'counsellor-a');
     counsellorB = await member(franchiseB, 'counsellor', 'counsellor-b');
     adminA = await member(franchiseA, 'franchise_admin', 'admin-a');
@@ -301,14 +308,14 @@ describe('lead routes (Milestone 1 task 23)', () => {
       'POST',
       `/v1/tenants/${franchiseB}/leads`,
       counsellorB,
-      newLead(fakeEmail('route-b')),
+      newLead(fakeEmail('route-b'), franchiseB),
     );
     const otherId = other.json<{ id: string }>().id;
     const routes: ['GET' | 'POST', string, unknown?][] = [
       ['GET', `/v1/tenants/${franchiseB}/leads`],
       ['GET', `/v1/tenants/${franchiseB}/leads/form`],
       ['GET', `/v1/tenants/${franchiseB}/leads/${otherId}`],
-      ['POST', `/v1/tenants/${franchiseB}/leads`, newLead(fakeEmail('route-cross'))],
+      ['POST', `/v1/tenants/${franchiseB}/leads`, newLead(fakeEmail('route-cross'), franchiseB)],
       ['POST', `/v1/tenants/${franchiseB}/leads/${otherId}/contacted`, CONTACT],
       ['POST', `/v1/tenants/${franchiseB}/leads/${otherId}/qualified`],
       ['POST', `/v1/tenants/${franchiseB}/leads/${otherId}/lost`],

@@ -123,6 +123,49 @@ export async function assertEnrollmentAllowed(
   return { programAuthorizationId: decision.programAuthorizationId };
 }
 
+/**
+ * The gate's decision without the refusal audit event, for read-only
+ * callers that only show whether a sale is allowed: the public catalog
+ * (Milestone 1 task 22) asks for every entry it lists, and a page view is
+ * not a sale or an enrollment attempt (HEF-01 "deny and log" applies to
+ * those, which call checkEnrollmentGate()). Never use it before a write.
+ */
+export function previewEnrollmentGate(
+  db: Database,
+  context: TransactionContext,
+  request: EnrollmentGateRequest,
+): Promise<EnrollmentGateDecision> {
+  return decide(db, context, request);
+}
+
+/** The recognition text of a program authorization, word for word (HEF-03). */
+export interface AuthorizationRecognition {
+  readonly awardingBody: string;
+  readonly recognitionNotes: string;
+}
+
+/**
+ * The awarding body and recognition notes of an authorization, exactly as
+ * signed (HEF-03, milestone Decisions 16), or undefined for an unknown id.
+ * Kind R reference data, read in a transaction of its own (D9).
+ */
+export function readAuthorizationRecognition(
+  db: Database,
+  context: TransactionContext,
+  programAuthorizationId: string,
+): Promise<AuthorizationRecognition | undefined> {
+  return withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{ awarding_body: string; recognition_notes: string }>(
+      sql`SELECT a.awarding_body, a.recognition_notes FROM compliance.program_authorizations a
+           WHERE a.id = ${programAuthorizationId}::uuid`,
+    );
+    const row = result.rows[0];
+    return row === undefined
+      ? undefined
+      : { awardingBody: row.awarding_body, recognitionNotes: row.recognition_notes };
+  });
+}
+
 async function decide(
   db: Database,
   context: TransactionContext,

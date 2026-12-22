@@ -544,6 +544,21 @@ function checkReferences(set: RefdataSet, problems: string[]): void {
             problem(`curriculum.json: ${name} requirement names unknown course ${code}`);
         }
       }
+      unique(
+        'curriculum.json',
+        `${name} entry criterion position`,
+        version.entryCriteria.map((criterion) => String(criterion.position)),
+      );
+      unique(
+        'curriculum.json',
+        `${name} outcome`,
+        version.outcomes.map((outcome) => outcome.code),
+      );
+      unique(
+        'curriculum.json',
+        `${name} outcome position`,
+        version.outcomes.map((outcome) => String(outcome.position)),
+      );
     }
   }
 

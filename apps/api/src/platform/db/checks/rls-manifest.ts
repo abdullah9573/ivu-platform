@@ -595,6 +595,9 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
   'curriculum.program_version_courses',
   'curriculum.program_requirements',
   'curriculum.requirement_courses',
+  // Entry criteria and learning outcomes of a program version (task 22).
+  'curriculum.program_entry_criteria',
+  'curriculum.program_outcomes',
   'compliance.country_policies',
   'compliance.program_authorizations',
   'compliance.program_authorization_locations',
@@ -855,6 +858,137 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
   },
 ];
 
+/** The NOLOGIN owner of sis.purge_expired_idempotency_keys() (task 22). */
+const SIS_RETENTION_OWNER = 'fn_sis_retention';
+
+/** app_api reads every academic structure table (kind G, no RLS). */
+const SIS_STRUCTURE_READERS = { app_api: ['SELECT'] } as const;
+
+/**
+ * The academic structure (Milestone 1 task 22; data model 2.7; D2 kind G):
+ * global, no personal data, no RLS. app_api reads and inserts the content
+ * columns; the guard trigger (sis.guard_structure_write()) lets only HQ
+ * staff write and sets the actors, times and row versions. Updates change
+ * only what may change after creation. The module keeps its own
+ * idempotency keys (D9).
+ */
+const SIS_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'sis.idempotency_keys',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'principal_id'],
+    grants: { app_api: ['SELECT'], [SIS_RETENTION_OWNER]: ['SELECT', 'DELETE'] },
+    columnGrants: insertColumnGrants(['app_api'], IDEMPOTENCY_WRITER_COLUMNS),
+  },
+  { table: 'sis.session_types', kind: 'G', scopeColumns: [], grants: { ...SIS_STRUCTURE_READERS } },
+  {
+    table: 'sis.academic_calendars',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { ...SIS_STRUCTURE_READERS },
+    columnGrants: { app_api: columns('INSERT', ['code', 'name', 'level']) },
+  },
+  {
+    table: 'sis.academic_sessions',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { ...SIS_STRUCTURE_READERS },
+    columnGrants: {
+      app_api: columns('INSERT', [
+        'calendar_id',
+        'parent_id',
+        'session_type',
+        'code',
+        'name',
+        'starts_on',
+        'ends_on',
+        'timezone',
+      ]),
+    },
+  },
+  {
+    table: 'sis.session_dates',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { ...SIS_STRUCTURE_READERS },
+    columnGrants: {
+      app_api: { ...columns('INSERT', ['session_id', 'kind']), at: ['INSERT', 'UPDATE'] },
+    },
+  },
+  {
+    table: 'sis.intakes',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { ...SIS_STRUCTURE_READERS },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', ['program_version_id', 'session_id']),
+        application_deadline: ['INSERT', 'UPDATE'],
+        capacity: ['INSERT', 'UPDATE'],
+      },
+    },
+  },
+  {
+    table: 'sis.course_offerings',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { ...SIS_STRUCTURE_READERS },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', ['course_version_id', 'session_id', 'delivery_mode']),
+        capacity: ['INSERT', 'UPDATE'],
+      },
+    },
+  },
+  {
+    table: 'sis.sections',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { ...SIS_STRUCTURE_READERS },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', ['course_offering_id', 'code', 'language', 'timezone']),
+        capacity: ['INSERT', 'UPDATE'],
+      },
+    },
+  },
+];
+
+/** The NOLOGIN owner of admissions.record_catalog_entry_status(), the catalog timeline writer (task 22). */
+const ADMISSIONS_HISTORY_OWNER = 'fn_admissions_history';
+/** The NOLOGIN owner of the public catalog readers (task 22). */
+const ADMISSIONS_CATALOG_OWNER = 'fn_admissions_catalog';
+
+/**
+ * Catalog entries (Milestone 1 task 22; data model 2.6; CMS-ADM-01):
+ * app_api writes the declared columns in its tenant scope under a guard
+ * trigger that holds the status steps; the public readers' owner sees
+ * published rows only. The idempotency keys and the status timeline are
+ * the module's shared tables (task 23, ADMISSIONS_TABLES).
+ */
+const CATALOG_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'admissions.catalog_entries',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [ADMISSIONS_CATALOG_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', [
+          'tenant_id',
+          'program_version_id',
+          'intake_id',
+          'country_code',
+          'delivery_mode',
+        ]),
+        published_from: ['INSERT', 'UPDATE'],
+        published_to: ['INSERT', 'UPDATE'],
+        ...columns('UPDATE', ['status', 'program_authorization_id', 'withdrawal_reason_code']),
+      },
+    },
+  },
+];
+
 /**
  * The ledger core (Milestone 1 task 17; database design D6, D13; data
  * model 2.11). App roles read in their tenant scope; only fn_finance_ledger
@@ -1100,6 +1234,19 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         'actor_type',
         'actor_id',
       ]),
+      // The catalog entry timeline (task 22; one shared table, widened by
+      // migrations 20261222130310 and 20261222130320).
+      [ADMISSIONS_HISTORY_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'entity_type',
+        'entity_id',
+        'from_status',
+        'to_status',
+        'reason_code',
+        'actor_type',
+        'actor_id',
+        'correlation_id',
+      ]),
     },
   },
   {
@@ -1130,6 +1277,9 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
 
 /** The NOLOGIN owner of finance.purge_expired_idempotency_keys() (Milestone 1 task 18). */
 const FINANCE_RETENTION_OWNER = 'fn_finance_retention';
+
+/** The NOLOGIN owner of finance.catalog_fee_items(), the public catalog's fee reader (task 22). */
+const FINANCE_CATALOG_OWNER = 'fn_finance_catalog';
 
 /** The API reads finance documents in its tenant scope (Milestone 1 task 18). */
 const FINANCE_DOCUMENT_READERS = { app_api: ['SELECT'] } as const;
@@ -1165,14 +1315,16 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     table: 'finance.fee_schedules',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { ...FINANCE_DOCUMENT_READERS },
+    // The public catalog's fee reader (task 22): approved, student-facing rows only.
+    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_CATALOG_OWNER]: ['SELECT'] },
     columnGrants: apiInserts(['tenant_id', 'code', 'name', 'program_id']),
   },
   {
     table: 'finance.fee_schedule_versions',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { ...FINANCE_DOCUMENT_READERS },
+    // The public catalog's fee reader (task 22): approved, student-facing rows only.
+    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_CATALOG_OWNER]: ['SELECT'] },
     columnGrants: apiInserts(
       ['tenant_id', 'fee_schedule_id', 'version_no', 'effective_from', 'currency'],
       ['status', 'decision_reason_code'],
@@ -1182,7 +1334,8 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     table: 'finance.fee_items',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { ...FINANCE_DOCUMENT_READERS },
+    // The public catalog's fee reader (task 22): approved, student-facing rows only.
+    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_CATALOG_OWNER]: ['SELECT'] },
     columnGrants: apiInserts([
       'tenant_id',
       'fee_schedule_version_id',
@@ -1664,6 +1817,8 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
   ...ADMISSIONS_TABLES,
   ...FRANCHISE_TABLES,
   ...FEES_INVOICES_TABLES,
+  ...SIS_TABLES,
+  ...CATALOG_TABLES,
 ];
 
 /**
@@ -1708,6 +1863,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     LEDGER_OWNER,
     'fn_franchise_history',
     DEDUPE_OWNER,
+    ADMISSIONS_HISTORY_OWNER,
   ],
   'app.tenant_ids()': [
     ...ALL_LOGIN_ROLES,
@@ -1723,6 +1879,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     LEDGER_OWNER,
     'fn_franchise_history',
     DEDUPE_OWNER,
+    ADMISSIONS_HISTORY_OWNER,
   ],
   'app.scope_all()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
   'app.hq_tenant_id()': [
@@ -1730,6 +1887,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     TENANCY_OWNER,
     ...IDENTITY_FUNCTION_OWNERS,
     REFDATA_OWNER,
+    FINANCE_CATALOG_OWNER,
     DEDUPE_OWNER,
   ],
   // The acting service principal (task 13): every login role, as policies need it.
@@ -2005,6 +2163,19 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.check_duplicate_lead(uuid, uuid)': ['app_api'],
   'admissions.decide_lead_dispute(uuid, text, uuid)': ['app_api'],
   'admissions.purge_expired_idempotency_keys(integer)': ['app_worker'],
+  // Academic structure, intakes and the catalog (Milestone 1 task 22).
+  // Trigger functions run without an EXECUTE check; the sis purge, the public
+  // catalog readers and the fee reader are definers owned by NOLOGIN roles;
+  // the child-row trigger of the catalog facts is owned by fn_core_refdata.
+  'curriculum.refuse_late_catalog_child_row()': [],
+  'sis.guard_structure_write()': [],
+  'sis.check_structure_row()': [],
+  'sis.purge_expired_idempotency_keys(integer)': ['app_worker'],
+  'admissions.check_catalog_entry_change()': [],
+  'admissions.record_catalog_entry_status()': [],
+  'admissions.published_catalog_entries(text, uuid, integer)': ['app_api'],
+  'admissions.published_catalog_entry(uuid)': ['app_api'],
+  'finance.catalog_fee_items(uuid, uuid, uuid, date)': ['app_api'],
 };
 
 /**

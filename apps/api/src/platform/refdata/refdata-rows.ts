@@ -268,6 +268,23 @@ export function refdataRows(set: RefdataSet): RefdataRows {
           });
         }
       }
+      // The catalog facts of the version (CMS-ADM-01; task 22).
+      for (const criterion of version.entryCriteria) {
+        add('curriculum.program_entry_criteria', {
+          program_version_id: version.id,
+          position: criterion.position,
+          kind: criterion.kind,
+          description: criterion.description,
+        });
+      }
+      for (const outcome of version.outcomes) {
+        add('curriculum.program_outcomes', {
+          program_version_id: version.id,
+          code: outcome.code,
+          description: outcome.description,
+          position: outcome.position,
+        });
+      }
     }
   }
 

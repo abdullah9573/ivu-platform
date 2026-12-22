@@ -59,6 +59,10 @@ export const PERMISSION_REGISTRY = {
   'sis.record.read_own': role,
   'admissions.application.write_own': role,
   'admissions.lead.manage': role,
+  // Publishing and withdrawing catalog entries (Milestone 1 task 22, OPS-10):
+  // franchise_admin only, never counsellors, who draft under
+  // admissions.lead.manage (owner decision on PR #76, 2026-12-22).
+  'admissions.catalog_entry.publish': role,
   'admissions.application.review': role,
   'franchise.room.manage': role,
   'franchise.booking.manage': role,
