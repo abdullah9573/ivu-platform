@@ -18,6 +18,22 @@ const PATHS = {
   bell: 'M6 9a6 6 0 1 1 12 0c0 6 2 7 2 7H4s2-1 2-7zM10 20a2 2 0 0 0 4 0',
   logout: 'M10 4H5v16h5M15 8l4 4-4 4M19 12H9',
   more: 'M4 7h16M4 12h16M4 17h16',
+  // Menu icons of the portal screen designs (Design/IVU portal UI design, side menus), drawn on
+  // the same 24px grid with the same stroke.
+  calendar: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4',
+  people:
+    'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14a6 6 0 0 1 3.5 6',
+  building: 'M4 21V4h10v17M14 9h6v12M2 21h20M7 8h1M10 8h1M7 12h1M10 12h1M7 16h1M10 16h1',
+  shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z',
+  globe:
+    'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 2.5 3.5 5.5 3.5 9s-1 6.5-3.5 9c-2.5-2.5-3.5-5.5-3.5-9s1-6.5 3.5-9z',
+  flag: 'M5 21V4M5 4h11l-2 4 2 4H5',
+  megaphone: 'M3 10v4h4l7 5V5l-7 5M17 9a4 4 0 0 1 0 6',
+  folder: 'M3 6h6l2 2h10v11H3z',
+  award: 'M12 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM8.5 14L7 21l5-3 5 3-1.5-7',
+  layers: 'M12 3l9 5-9 5-9-5zM3 13l9 5 9-5',
+  seat: 'M7 4h10v8H7zM5 12h14M7 12v8M17 12v8',
+  tree: 'M12 3v5M5 13v-2.5h14V13M3 13h4v4H3zM10 13h4v4h-4zM17 13h4v4h-4zM12 8v5',
 } as const;
 
 /** The icons of the design system. */

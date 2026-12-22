@@ -5,8 +5,15 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { AuthProvider } from '@/features/auth/AuthContext';
-import { permissionsFor, type PortalId } from '@/features/auth/permissions';
-import { navFor, PHONE_BAR_ITEMS, phoneBarFor, PORTALS } from '@/features/auth/portals';
+import { HQ_OPERATIONS, permissionsFor, type PortalId } from '@/features/auth/permissions';
+import {
+  activeMenuFor,
+  homeFor,
+  PHONE_BAR_ITEMS,
+  phoneBarFor,
+  PORTALS,
+  sideMenuOf,
+} from '@/features/auth/portals';
 import { violations } from '@/test-utils/axe';
 import { signInAs } from '@/test-utils/session';
 import { TestRouter } from '@/test-utils/test-router';
@@ -17,6 +24,8 @@ const src = path.resolve(import.meta.dirname, '..');
 const css = (p: string) => fs.readFileSync(path.join(src, p), 'utf8');
 
 const Page = () => <h1>Page content</h1>;
+
+const PERMISSIONS_HQ_ALL = [...permissionsFor('hq'), ...HQ_OPERATIONS];
 
 function show(at: string, element: ReactNode) {
   return render(
@@ -51,34 +60,157 @@ afterEach(() => {
   localStorage.clear();
 });
 
-describe('app shell: side menu (Design README, Layout and principle 4)', () => {
+describe('app shell: side menu (screen designs, owner decision 2026-12-22, menus)', () => {
   it('builds the menu from the permissions held, never from a role name', async () => {
     shell('staff', '/staff', ['assessment.moderation.resolve', 'sis.record.manage']);
     await screen.findByRole('heading', { name: 'Page content' });
-    expect(linkNames(sideMenu())).toEqual(['Home', 'Grade moderation', 'Student records']);
+    // The teacher menu holds the staff home; the office menu is one link away.
+    expect(linkNames(sideMenu())).toEqual(['Home', 'Reviews to do', 'Help and support']);
+    expect(within(sideMenu()).getByText('Teacher portal')).toBeInTheDocument();
+    expect(within(sideMenu()).getByRole('link', { name: 'Staff portal' })).toHaveAttribute(
+      'href',
+      '/staff/records',
+    );
   });
 
-  it.each(Object.keys(PORTALS) as PortalId[])(
-    '%s: at most seven menu items, each with a written label',
-    async (portal) => {
-      expect(PORTALS[portal].nav.length).toBeLessThanOrEqual(7);
-      shell(portal, PORTALS[portal].base);
-      await screen.findByRole('heading', { name: 'Page content' });
-      const items = linkNames(sideMenu());
-      expect(items.length).toBeGreaterThan(0);
-      expect(items.length).toBeLessThanOrEqual(7);
-      for (const label of items) expect(label?.trim()).not.toBe('');
-    },
-  );
+  it.each([
+    [
+      'student',
+      'Student portal',
+      [
+        'Home',
+        'Timetable',
+        'My courses',
+        'Assignments',
+        'Grades',
+        'Fees and payments',
+        'Help and requests',
+      ],
+    ],
+    [
+      'franchise',
+      'Centre portal',
+      [
+        'Dashboard',
+        'Leads and students',
+        'Centre and rooms',
+        'Staff',
+        'Support cases',
+        'Exam sessions',
+        'Compliance',
+      ],
+    ],
+  ] as const)('%s: the menu of the screen designs, in their order', async (portal, name, items) => {
+    shell(portal, PORTALS[portal].base);
+    await screen.findByRole('heading', { name: 'Page content' });
+    expect(within(sideMenu()).getByText(name)).toBeInTheDocument();
+    expect(linkNames(sideMenu())).toEqual(items);
+  });
 
-  it('marks the current page and keeps Sign out as a real button', async () => {
+  it('hq: the HQ console items first, then the operations areas in their own section', async () => {
+    shell('hq', '/hq', [...PERMISSIONS_HQ_ALL, 'cms.content.publish', 'audit.event.read']);
+    await screen.findByRole('heading', { name: 'Page content' });
+    expect(
+      within(sideMenu()).getByText('HQ console', { selector: '.app-portal' }),
+    ).toBeInTheDocument();
+    const names = linkNames(sideMenu());
+    expect(names.slice(0, 7)).toEqual([
+      'Network',
+      'Territories',
+      'Franchises',
+      'Country launches',
+      'Royalties',
+      'Brand and claims',
+      'Security',
+    ]);
+    expect(within(sideMenu()).getByText('Operations')).toBeInTheDocument();
+    expect(names.slice(7)).toEqual([
+      'Contracts',
+      'People and access',
+      'Admissions',
+      'Programmes and intakes',
+      'Finance',
+    ]);
+  });
+
+  it('each menu keeps seven items at most, the HQ console eight (owner decision 2026-12-22)', () => {
+    for (const portal of Object.keys(PORTALS) as PortalId[]) {
+      const p = PORTALS[portal];
+      const side = sideMenuOf(p.nav);
+      const lists = p.groups
+        ? p.groups.map((g) => side.filter((n) => n.groups?.includes(g.id)))
+        : [side.filter((n) => !n.section), side.filter((n) => n.section)];
+      for (const list of lists) {
+        expect(list.length).toBeLessThanOrEqual(
+          portal === 'hq' && list[0]?.href === p.base ? 8 : 7,
+        );
+      }
+      for (const n of p.nav) expect(n.label.trim()).not.toBe('');
+    }
+  });
+
+  it('staff: shows the registry menu for registry work, with its own name', async () => {
+    shell('staff', '/staff/release', ['assessment.grade.release', 'assessment.moderation.resolve']);
+    await screen.findByRole('heading', { name: 'Page content' });
+    expect(within(sideMenu()).getByText('Registry and exam board')).toBeInTheDocument();
+    expect(linkNames(sideMenu())).toEqual(['Results release', 'Help and support']);
+    expect(within(sideMenu()).getByRole('link', { name: 'Results release' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    const crumbs = screen.getByRole('navigation', { name: 'Breadcrumb' });
+    expect(
+      within(crumbs)
+        .getAllByRole('listitem')
+        .map((li) => li.textContent),
+    ).toEqual(['Registry', 'Results release']);
+    expect(within(sideMenu()).getByRole('link', { name: 'Teacher portal' })).toHaveAttribute(
+      'href',
+      '/staff/moderation',
+    );
+  });
+
+  it('lands each person on a page that is in their own side menu', () => {
+    const registrar = signInAs('staff', {
+      permissions: ['assessment.grade.release', 'sis.record.manage'],
+    });
+    expect(homeFor(registrar)).toBe('/staff/release');
+    expect(homeFor(signInAs('staff', { permissions: ['finance.refund.request'] }))).toBe(
+      '/staff/finance',
+    );
+    expect(homeFor(signInAs('staff'))).toBe('/staff');
+  });
+
+  it('marks the current page and puts the person and Sign out at the foot', async () => {
     shell('staff', '/staff/records');
     await screen.findByRole('heading', { name: 'Page content' });
     expect(within(sideMenu()).getByRole('link', { name: 'Student records' })).toHaveAttribute(
       'aria-current',
       'page',
     );
-    expect(within(sideMenu()).getByRole('button', { name: 'Sign out' })).toHaveClass('ivu-nav');
+    const signOut = within(sideMenu()).getByRole('button', { name: 'Sign out' });
+    expect(signOut).toHaveClass('app-signout');
+    expect(signOut.closest('.app-user')).toHaveTextContent('Example Person');
+  });
+
+  it('a page under a menu item keeps that item current (Requests under Help and requests)', async () => {
+    shell('student', '/app/requests');
+    await screen.findByRole('heading', { name: 'Page content' });
+    expect(within(sideMenu()).getByRole('link', { name: 'Help and requests' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+  });
+
+  it('shows a count only where a data source answers, and says what it counts', async () => {
+    shell('staff', '/staff');
+    await screen.findByRole('heading', { name: 'Page content' });
+    // Mock mode: the appeals count reads the staff summary, as the staff home does.
+    expect(
+      await within(sideMenu()).findByRole('link', { name: /^Appeals, \d+ open$/ }),
+    ).toBeInTheDocument();
+    // Help and support has no data source, so it never shows a number.
+    expect(within(sideMenu()).getByRole('link', { name: 'Help and support' })).toBeInTheDocument();
   });
 
   it('fits the 220px menu items inside the 248px side menu (14px each side)', () => {
@@ -98,48 +230,77 @@ describe('app shell: side menu (Design README, Layout and principle 4)', () => {
 
 describe('app shell: top bar', () => {
   it.each([
-    ['student', '/app'],
-    ['staff', '/staff'],
-    ['franchise', '/franchise'],
-    ['hq', '/hq'],
-  ] as const)('%s: Help, Notifications and Search stay in the current portal', async (p, base) => {
-    shell(p, base);
-    await screen.findByRole('heading', { name: 'Page content' });
-    expect(screen.getByRole('link', { name: 'Help' })).toHaveAttribute('href', `${base}/help`);
-    expect(screen.getByRole('link', { name: /^Notifications/ })).toHaveAttribute(
-      'href',
-      `${base}/notifications`,
-    );
-    expect(screen.getByRole('link', { name: 'Search' })).toHaveAttribute('href', `${base}/search`);
-    expect(screen.getByRole('searchbox', { name: 'Search courses and help' })).toBeInTheDocument();
-    expect(screen.getByRole('radiogroup', { name: 'Text size' })).toBeInTheDocument();
-    expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toBeInTheDocument();
-  });
-});
-
-describe('app shell: phone bottom bar (Design README, Layout)', () => {
-  it.each(Object.keys(PORTALS) as PortalId[])(
-    '%s: five places, four menu items and More',
-    async (portal) => {
-      shell(portal, PORTALS[portal].base);
+    ['student', '/app', 'Home', 'Search courses, lessons or help'],
+    ['staff', '/staff', 'Home', 'Search students or courses'],
+    ['franchise', '/franchise', 'Example Tenant', 'Search leads or students'],
+    ['hq', '/hq', 'HQ console', 'Search centres, agents or countries'],
+  ] as const)(
+    '%s: the person context, search, Text size, Help and the bell, all in the current portal',
+    async (p, base, context, search) => {
+      shell(p, base);
       await screen.findByRole('heading', { name: 'Page content' });
-      const bar = phoneBar();
-      const places = bar.querySelectorAll(':scope > .ivu-nav');
-      expect(places).toHaveLength(5);
-      expect(within(bar).getAllByRole('link')).toHaveLength(PHONE_BAR_ITEMS);
-      expect(within(bar).getByRole('button', { name: 'More' })).toBeInTheDocument();
-      // The four chosen for the phone are the ones marked in the portal's menu.
-      const marked = PORTALS[portal].nav.filter((n) => n.phone).map((n) => n.label);
-      expect(linkNames(bar)).toEqual(marked);
+      expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toHaveTextContent(context);
+      // The phone bar may hold a Help item too; both stay in the current portal.
+      for (const help of screen.getAllByRole('link', { name: 'Help' })) {
+        expect(help).toHaveAttribute('href', `${base}/help`);
+      }
+      expect(screen.getByRole('link', { name: /^Notifications/ })).toHaveAttribute(
+        'href',
+        `${base}/notifications`,
+      );
+      expect(screen.getByRole('link', { name: 'Search' })).toHaveAttribute(
+        'href',
+        `${base}/search`,
+      );
+      expect(screen.getByRole('searchbox', { name: search })).toBeInTheDocument();
+      // One Text size button; the three sizes open from it.
+      expect(screen.queryByRole('radiogroup', { name: 'Text size' })).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: 'Text size' }));
+      expect(screen.getByRole('radiogroup', { name: 'Text size' })).toBeInTheDocument();
     },
   );
+});
+
+describe('app shell: phone bottom bar (Design README, Layout; 08-phone-screens)', () => {
+  it.each([
+    ['student', ['Home', 'Courses', 'Tutor', 'Tasks']],
+    ['staff', ['Home', 'Reviews', 'Appeals', 'Help']],
+    ['franchise', ['Dashboard', 'Leads and students', 'Centre and rooms', 'Staff']],
+    ['hq', ['Network', 'Franchises', 'People and access', 'Finance']],
+  ] as const)('%s: five places, four menu items and More', async (portal, items) => {
+    shell(portal, PORTALS[portal].base);
+    await screen.findByRole('heading', { name: 'Page content' });
+    const bar = phoneBar();
+    const places = bar.querySelectorAll(':scope > .ivu-nav');
+    expect(places).toHaveLength(5);
+    expect(within(bar).getAllByRole('link')).toHaveLength(PHONE_BAR_ITEMS);
+    expect(within(bar).getByRole('button', { name: 'More' })).toBeInTheDocument();
+    expect(linkNames(bar)).toEqual(items);
+  });
+
+  it('the tutor is a phone tab only, never in the side menu (08-phone-screens page 01)', async () => {
+    shell('student', '/app');
+    await screen.findByRole('heading', { name: 'Page content' });
+    expect(within(phoneBar()).getByRole('link', { name: 'Tutor' })).toHaveAttribute(
+      'href',
+      '/app/tutor',
+    );
+    expect(within(sideMenu()).queryByRole('link', { name: /tutor/i })).toBeNull();
+  });
 
   it('More opens the rest of the menu and Sign out', async () => {
-    shell('staff', '/staff');
+    shell('hq', '/hq');
     await screen.findByRole('heading', { name: 'Page content' });
     await userEvent.click(within(phoneBar()).getByRole('button', { name: 'More' }));
     const sheet = await screen.findByRole('dialog', { name: 'More' });
-    expect(linkNames(sheet)).toEqual(['Appeals', 'Finance', 'Support desk']);
+    expect(linkNames(sheet)).toEqual([
+      'Territories',
+      'Country launches',
+      'Royalties',
+      'Contracts',
+      'Admissions',
+      'Programmes and intakes',
+    ]);
     expect(within(sheet).getByRole('button', { name: 'Sign out' })).toBeInTheDocument();
   });
 
@@ -149,17 +310,18 @@ describe('app shell: phone bottom bar (Design README, Layout)', () => {
       'sis.record.manage',
       'assessment.appeal.decide',
     ];
-    const { bar, more } = phoneBarFor(navFor('staff', granted));
+    const { bar, more } = phoneBarFor(activeMenuFor('staff', granted, '/staff').menu);
     expect(bar.map((n) => n.label)).toEqual([
       'Home',
-      'Grade moderation',
-      'Student records',
+      'Reviews to do',
       'Appeals',
+      'Help and support',
     ]);
     expect(more).toEqual([]);
-    const all = phoneBarFor(navFor('staff', permissionsFor('staff')));
+    const menu = activeMenuFor('staff', permissionsFor('staff'), '/staff/records').menu;
+    const all = phoneBarFor(menu);
     expect(all.bar).toHaveLength(PHONE_BAR_ITEMS);
-    expect([...all.bar, ...all.more]).toHaveLength(navFor('staff', permissionsFor('staff')).length);
+    expect([...all.bar, ...all.more]).toHaveLength(menu.length);
   });
 
   it('labels are 14px at least and buttons stretch on phones', () => {
