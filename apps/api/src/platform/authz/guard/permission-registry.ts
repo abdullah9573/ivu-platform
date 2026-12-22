@@ -39,6 +39,15 @@ export const PERMISSION_REGISTRY = {
   // person accepts an invitation sent to their own verified email; the
   // database checks the token, the email and the inviter.
   'core.self.accept_invitation': { self: true, requiresGlobalScope: false },
+  // A person's own uploads of a self purpose (Milestone 1 task 19,
+  // /v1/me/files): the rows name the caller as uploader and owner, and the
+  // database's self policies admit nothing else. Applicant client only.
+  'core.self.upload_file': { self: true, requiresGlobalScope: false },
+  // A franchise applicant's own applications (Milestone 1 task 19, FMS-05,
+  // POST /v1/franchise-applications and /v1/me/franchise-applications): the
+  // rows name the caller as applicant; anyone else's answers 404.
+  // Applicant client only (milestone Decisions 13).
+  'franchise.self.apply': { self: true, requiresGlobalScope: false },
   // The starter catalog (db/migrations/core/20261219001200_role_catalog.pre.sql).
   'classroom.session.join': role,
   'assessment.attempt.submit': role,
@@ -90,6 +99,13 @@ export const PERMISSION_REGISTRY = {
   'core.file.read': role,
   // The ledger read routes (Milestone 1 task 17): finance roles read a book.
   'finance.ledger.read': role,
+  // Franchise applications and due diligence (Milestone 1 task 19), checked
+  // on the fixed HQ object; role-catalog data since Milestone 1 task 1
+  // (franchise_director: read and decide; due_diligence_reviewer: read and
+  // record).
+  'franchise.application.read': role,
+  'franchise.application.decide': role,
+  'franchise.due_diligence.record': role,
   // Fees, awards, invoices and credit notes (Milestone 1 task 18; apps/api/
   // refdata/role-catalog.json, approval m1-18-fees-invoices, owner approval
   // on the pull request): checked on the book in the path. The database

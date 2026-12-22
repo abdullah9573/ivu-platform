@@ -1,11 +1,23 @@
 import {
   ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import type { CreateFileUploadRequest, FileDownload, FileRecord, FileUpload } from '@ivu/contracts';
+import type {
+  CreateFileUploadRequest,
+  CreateSelfFileUploadRequest,
+  FileDownload,
+  FilePurpose,
+  FileRecord,
+  FileUpload,
+} from '@ivu/contracts';
+import { sql } from 'drizzle-orm';
 import {
+  HQ_TENANT_ID,
+  SELF_UPLOAD_LOCK_CLASS,
   executeIdempotent,
   getCorrelationId,
   withTransactionContext,
@@ -61,6 +73,8 @@ import {
 // the policy guard checked against OpenFGA; the transaction scope is that
 // one tenant only, and the tenant must be in the caller's server-side scope
 // (TEN-01). Another tenant's file id answers 404 (API-2).
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** How long a presigned upload works. */
 export const UPLOAD_WINDOW_SECONDS = 5 * 60;
@@ -332,4 +346,263 @@ export async function issueDownload(
     expiresInSeconds: DOWNLOAD_WINDOW_SECONDS,
   });
   return { url: get.url, expiresAt: get.expiresAt.toISOString() };
+}
+
+// ---------------------------------------------------------------------------
+// Self-scope uploads (Milestone 1 task 19; FMS-05; data model 2.19.5;
+// migration 20261222110400)
+// ---------------------------------------------------------------------------
+//
+// A person with no tenant role (a franchise applicant) uploads their own
+// documents of a self purpose. The rows live on the HQ tenant with the caller
+// as uploader and owner; the transaction has no tenant scope, only the
+// person, and the database's self policies admit exactly these rows. The
+// worker checks the bytes like any other upload (size, SHA-256, malware scan,
+// magic bytes). A person may start at most SELF_UPLOADS_PER_DAY uploads in
+// 24 hours (abuse limit, decision log 2026-12-22), counted under a per-person
+// advisory lock so parallel requests cannot pass it together.
+
+/** Uploads one person may start in 24 hours through the self routes. */
+export const SELF_UPLOADS_PER_DAY = 30;
+/**
+ * Uploads one person may start in 30 days: bounds the storage one account
+ * can fill (security review of task 19); unattached files are removed by
+ * the retention work of the franchise_application category.
+ */
+export const SELF_UPLOADS_PER_30_DAYS = 100;
+
+/** The verified caller of a self route: a person, no tenant scope. */
+export interface SelfFileCaller {
+  readonly personId: string;
+}
+
+function selfContext(caller: SelfFileCaller): TransactionContext {
+  return { tenantIds: [], personId: caller.personId, scopeAll: false };
+}
+
+/** Starts an upload of the caller's own document: the row, then a presigned POST. */
+export async function createSelfUpload(
+  db: Database,
+  storage: ObjectStorage,
+  input: {
+    readonly caller: SelfFileCaller;
+    readonly idempotency: IdempotencyRequest;
+    readonly body: CreateSelfFileUploadRequest;
+    readonly now?: () => Date;
+  },
+): Promise<CreatedUpload> {
+  const { body, caller } = input;
+  const now = input.now ?? (() => new Date());
+  const purpose = filePurpose(body.purpose);
+  if (purpose.selfUpload !== true) {
+    throw new ForbiddenException({ code: 'files.purpose_not_allowed' });
+  }
+  if (!purpose.contentTypes.includes(body.contentType)) {
+    throw new UnprocessableEntityException({ code: 'files.type_not_allowed' });
+  }
+  if (body.sizeBytes > purpose.maxBytes) {
+    throw new UnprocessableEntityException({ code: 'files.too_large' });
+  }
+  const context = selfContext(caller);
+  const outcome = await executeIdempotent(
+    db,
+    context,
+    { ...input.idempotency, tenantId: HQ_TENANT_ID, principalId: caller.personId },
+    async (tx) => {
+      // One person's self uploads are counted and inserted one at a time
+      // (advisory key 9, a keyed class): parallel requests cannot all pass
+      // the cap (commit security review of task 19). Held to commit.
+      await tx.execute(
+        sql`SELECT pg_catalog.pg_advisory_xact_lock(${SELF_UPLOAD_LOCK_CLASS}::int,
+              pg_catalog.hashtext(${caller.personId}))`,
+      );
+      const counted = await tx.execute<{ day: number; month: number }>(
+        sql`SELECT count(*) FILTER (WHERE f.created_at > now() - interval '24 hours')::int AS day,
+                   count(*)::int AS month
+              FROM core.files f
+             WHERE f.tenant_id = ${HQ_TENANT_ID}::uuid AND f.uploaded_by = ${caller.personId}::uuid
+               AND f.created_at > now() - interval '30 days'`,
+      );
+      const started = counted.rows[0];
+      if (
+        (started?.day ?? 0) >= SELF_UPLOADS_PER_DAY ||
+        (started?.month ?? 0) >= SELF_UPLOADS_PER_30_DAYS
+      ) {
+        throw new HttpException({ code: 'files.self_upload_limit' }, HttpStatus.TOO_MANY_REQUESTS);
+      }
+      const row = await insertFile(tx, {
+        tenantId: HQ_TENANT_ID,
+        purpose: body.purpose,
+        module: purpose.module,
+        classification: purpose.classification,
+        retentionCategory: purpose.retentionCategory,
+        contentType: body.contentType,
+        sizeBytes: body.sizeBytes,
+        sha256Hex: body.sha256,
+        uploadedBy: caller.personId,
+        ownerPersonId: caller.personId,
+        uploadWindowSeconds: UPLOAD_WINDOW_SECONDS,
+      });
+      await audit(tx, {
+        tenantId: HQ_TENANT_ID,
+        personId: caller.personId,
+        action: 'core.file.upload_requested',
+        category: 'api_activity',
+        fileId: row.id,
+        route: input.idempotency.route,
+      });
+      return {
+        result: { statusCode: 201, resourceType: 'core.file', resourceId: row.id },
+        value: row.id,
+      };
+    },
+  );
+  const fileId = outcome.result.resourceId;
+  if (fileId === null) throw new Error('files.create_result_invalid');
+  const row = await withTransactionContext(db, context, (tx) => readFile(tx, HQ_TENANT_ID, fileId));
+  if (row === undefined) throw new Error('files.created_row_missing');
+  const remaining = Math.floor((row.uploadExpiresAtMs - now().getTime()) / 1000);
+  if (row.status !== 'awaiting_upload' || remaining < 1) {
+    throw new ConflictException({ code: 'files.upload_window_closed' });
+  }
+  const post = await storage.presignUpload({
+    key: row.key,
+    contentType: row.contentType,
+    sizeBytes: row.sizeBytes,
+    expiresInSeconds: remaining,
+  });
+  return {
+    outcome,
+    upload: {
+      file: toFileRecord(row),
+      upload: {
+        method: 'POST',
+        url: post.url,
+        fields: { ...post.fields },
+        expiresAt: new Date(row.uploadExpiresAtMs).toISOString(),
+      },
+    },
+  };
+}
+
+/** One of the caller's own self files, or 404 (another person's file looks missing). */
+async function readSelfRow(
+  tx: ContextTransaction,
+  caller: SelfFileCaller,
+  fileId: string,
+): Promise<FileRow> {
+  const row = await readFile(tx, HQ_TENANT_ID, fileId);
+  if (
+    row === undefined ||
+    row.uploadedBy !== caller.personId ||
+    filePurpose(row.purpose).selfUpload !== true
+  ) {
+    throw new NotFoundException();
+  }
+  return row;
+}
+
+/** Marks the caller's own upload done (once) and starts the worker's checks. */
+export async function completeSelfUpload(
+  db: Database,
+  input: {
+    readonly caller: SelfFileCaller;
+    readonly fileId: string;
+    readonly idempotency: IdempotencyRequest;
+  },
+): Promise<CompletedUpload> {
+  const { caller, fileId } = input;
+  const context = selfContext(caller);
+  const outcome = await executeIdempotent(
+    db,
+    context,
+    { ...input.idempotency, tenantId: HQ_TENANT_ID, principalId: caller.personId },
+    async (tx) => {
+      const row = await readSelfRow(tx, caller, fileId);
+      if (row.status !== 'awaiting_upload' || !(await markUploaded(tx, HQ_TENANT_ID, fileId))) {
+        throw new ConflictException({ code: 'files.upload_already_completed' });
+      }
+      await writeOutboxEvent(tx, {
+        tenantId: HQ_TENANT_ID,
+        actor: { type: 'person', id: caller.personId },
+        eventType: 'core.file.uploaded',
+        aggregateType: 'core.file',
+        aggregateId: fileId,
+        payload: { file_id: fileId },
+      });
+      await audit(tx, {
+        tenantId: HQ_TENANT_ID,
+        personId: caller.personId,
+        action: 'core.file.uploaded',
+        category: 'api_activity',
+        fileId,
+        route: input.idempotency.route,
+      });
+      return {
+        result: { statusCode: 200, resourceType: 'core.file', resourceId: fileId },
+        value: fileId,
+      };
+    },
+  );
+  return { outcome, file: await readSelfFileRecord(db, caller, fileId) };
+}
+
+/** The caller's own self file record (status and checks, never the bytes), or 404. */
+export async function readSelfFileRecord(
+  db: Database,
+  caller: SelfFileCaller,
+  fileId: string,
+): Promise<FileRecord> {
+  return toFileRecord(
+    await withTransactionContext(db, selfContext(caller), (tx) => readSelfRow(tx, caller, fileId)),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// What other modules may learn about files (Milestone 1 task 19)
+// ---------------------------------------------------------------------------
+
+/** What a module needs to know before it refers to a file (loose reference, D9). */
+export interface FileFacts {
+  readonly id: string;
+  readonly purpose: FilePurpose;
+  readonly status: FileRecord['status'];
+  readonly uploadedBy: string;
+}
+
+/**
+ * The facts of the named files of one tenant, as the caller's own context
+ * lets them be seen (RLS): a file another tenant owns, or one the caller
+ * cannot see, is simply missing. Its own transaction (D9: a module never
+ * reads core.files in its own transaction); `available` and `rejected` are
+ * final, so a fact read here stays true.
+ */
+export async function readFileFacts(
+  db: Database,
+  context: TransactionContext,
+  tenantId: string,
+  fileIds: readonly string[],
+): Promise<ReadonlyMap<string, FileFacts>> {
+  if (fileIds.length === 0) return new Map();
+  const ids = [...new Set(fileIds)];
+  // The ids reach SQL as one array literal: only well-formed UUIDs (API-4).
+  if (!ids.every((id) => UUID_PATTERN.test(id))) throw new NotFoundException();
+  return withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{
+      id: string;
+      purpose: FilePurpose;
+      status: FileRecord['status'];
+      uploaded_by: string;
+    }>(
+      sql`SELECT f.id::text AS id, f.purpose, f.status, f.uploaded_by::text AS uploaded_by
+            FROM core.files f
+           WHERE f.tenant_id = ${tenantId}::uuid AND f.id = ANY (${`{${ids.join(',')}}`}::uuid[])`,
+    );
+    return new Map(
+      result.rows.map((row) => [
+        row.id,
+        { id: row.id, purpose: row.purpose, status: row.status, uploadedBy: row.uploaded_by },
+      ]),
+    );
+  });
 }

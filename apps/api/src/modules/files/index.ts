@@ -29,3 +29,11 @@ export {
   EICAR_TEST_STRING,
   LocalFakeMalwareScanner,
 } from './scanning/infrastructure/local-fake-malware-scanner.js';
+export {
+  SELF_UPLOADS_PER_30_DAYS,
+  SELF_UPLOADS_PER_DAY,
+  completeSelfUpload,
+  createSelfUpload,
+  readFileFacts,
+} from './files/application/file-uploads.js';
+export type { FileFacts, SelfFileCaller } from './files/application/file-uploads.js';

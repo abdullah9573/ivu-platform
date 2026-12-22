@@ -37,3 +37,9 @@ export type {
   LifecycleOutcome,
   LifecycleWrite,
 } from './lifecycle/application/tenant-lifecycle.js';
+// Franchise tenants from approved applications (Milestone 1 task 19).
+export {
+  FranchiseTenantRefusedError,
+  createFranchiseTenant,
+  isKnownTimezone,
+} from './tenants/application/franchise-tenants.js';

@@ -139,8 +139,9 @@ export async function asOwnerRole<T>(
 
 /**
  * A franchise-network tenant under `parentId`, inserted as fn_core_tenancy
- * because core.create_tenant() needs an approved franchise source, which
- * the franchise module adds later (D13).
+ * with a made-up source, for tests that do not need the franchise
+ * application path (core.create_franchise_tenant(), Milestone 1 task 19;
+ * centres wait for centre requests, D13).
  */
 export async function createNetworkTenant(
   database: TestDatabase,

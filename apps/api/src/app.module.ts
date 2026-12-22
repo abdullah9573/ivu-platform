@@ -3,6 +3,7 @@ import { APP_INTERCEPTOR } from '@nestjs/core';
 import type { DestinationStream } from 'pino';
 import { FilesModule, S3ObjectStorage, type ObjectStorage } from './modules/files/index.js';
 import { createAccountingExport, FinanceModule } from './modules/finance/index.js';
+import { FranchiseModule } from './modules/franchise/index.js';
 import { HealthModule } from './modules/health/index.js';
 import { IdentityModule } from './modules/identity/index.js';
 import { TenancyModule } from './modules/tenancy/index.js';
@@ -75,8 +76,9 @@ export class AppModule {
       },
       authz.listObjectsMaxResults,
     );
-    // One key store for the process: identity's personal data and finance's
-    // bill-to copies (never the local fake in production).
+    // One key store for the process: identity's personal data, finance's
+    // bill-to copies and franchise applications (D14; never the local fake in
+    // production).
     const keyStore = options.keyStore ?? createPersonalDataKeyStore(config.NODE_ENV);
     const cache = new ValkeyCacheStore(apiCacheSettings(config));
     const contexts = new AuthContextCache({
@@ -129,6 +131,8 @@ export class AppModule {
         // Uploads and checked downloads (Milestone 1 task 6): presigning only,
         // the API never handles file bytes.
         FilesModule.forRoot({
+          // Only applicants upload their own documents (Decisions 13; task 19).
+          applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
           storage:
             options.fileStorage ??
             new S3ObjectStorage({
@@ -146,6 +150,11 @@ export class AppModule {
           accountingExport: createAccountingExport(config),
           keyStore,
           ...(options.financeClock === undefined ? {} : { now: options.financeClock }),
+        }),
+        // Franchise applications and due diligence (Milestone 1 task 19).
+        FranchiseModule.forRoot({
+          keyStore,
+          applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
         }),
       ],
       providers: [

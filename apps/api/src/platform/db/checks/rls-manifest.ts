@@ -683,6 +683,130 @@ const NOTIFICATIONS_TABLES: readonly ManifestTable[] = [
 /** The app roles that read the ledger in their tenant scope (Milestone 1 task 17). */
 const LEDGER_READERS = { app_api: ['SELECT'], app_worker: ['SELECT'] } as const;
 
+/** The NOLOGIN owner of franchise.purge_expired_idempotency_keys() (Milestone 1 task 19). */
+const FRANCHISE_RETENTION_OWNER = 'fn_franchise_retention';
+/** The NOLOGIN owner of franchise.record_application_status(), the timeline writer (task 19). */
+const FRANCHISE_HISTORY_OWNER = 'fn_franchise_history';
+
+/**
+ * Franchise applications and due diligence (Milestone 1 task 19; data model
+ * 2.4, 2.18; FMS-05). app_api writes the declared columns under per-command
+ * policies (HQ reviewers in their tenant scope, applicants in self scope on
+ * the HQ tenant) and triggers that hold the status steps; fn_core_tenancy
+ * reads approved applications for core.create_franchise_tenant() (02 D3
+ * source reads). The module keeps its own idempotency keys and status
+ * timeline (D9).
+ */
+const FRANCHISE_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'franchise.idempotency_keys',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'principal_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_RETENTION_OWNER]: ['SELECT', 'DELETE'] },
+    columnGrants: insertColumnGrants(['app_api'], IDEMPOTENCY_WRITER_COLUMNS),
+  },
+  {
+    table: 'franchise.status_history',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'] },
+    // Only the definer status trigger writes the timeline (review of task 19).
+    columnGrants: {
+      [FRANCHISE_HISTORY_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'entity_type',
+        'entity_id',
+        'from_status',
+        'to_status',
+        'reason_code',
+        'actor_type',
+        'actor_id',
+        'correlation_id',
+      ]),
+    },
+  },
+  {
+    table: 'franchise.applications',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'applicant_person_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [TENANCY_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', [
+          'tenant_id',
+          'applicant_person_id',
+          'proposed_parent_tenant_id',
+          'dek_id',
+        ]),
+        ...Object.fromEntries(
+          [
+            'proposed_type',
+            'franchise_model',
+            'legal_entity_name',
+            'registration_number',
+            'country_code',
+            'city',
+          ].map((name) => [name, ['INSERT', 'UPDATE'] as const]),
+        ),
+        ...columns('UPDATE', [
+          'status',
+          'submitted_at',
+          'decided_by',
+          'decided_at',
+          'decision_reason_code',
+          'created_tenant_id',
+          'row_version',
+          'updated_at',
+        ]),
+      },
+    },
+  },
+  {
+    table: 'franchise.application_owners',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT', 'DELETE'], app_api_hq: ['SELECT'] },
+    columnGrants: {
+      app_api: columns('INSERT', [
+        'tenant_id',
+        'application_id',
+        'full_name_enc',
+        'ownership_bp',
+        'is_applicant',
+      ]),
+    },
+  },
+  {
+    table: 'franchise.application_documents',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT', 'DELETE'], app_api_hq: ['SELECT'] },
+    columnGrants: {
+      app_api: columns('INSERT', ['tenant_id', 'application_id', 'kind', 'file_id', 'attached_by']),
+    },
+  },
+  {
+    table: 'franchise.due_diligence_checks',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', ['tenant_id', 'application_id', 'check_type', 'opened_by']),
+        ...columns('UPDATE', [
+          'status',
+          'reviewer_person_id',
+          'outcome_reason_code',
+          'evidence_file_id',
+          'decided_at',
+          'row_version',
+          'updated_at',
+        ]),
+      },
+    },
+  },
+];
+
 /**
  * The ledger core (Milestone 1 task 17; database design D6, D13; data
  * model 2.11). App roles read in their tenant scope; only fn_finance_ledger
@@ -1363,6 +1487,7 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
   },
   ...NOTIFICATIONS_TABLES,
   ...LEDGER_TABLES,
+  ...FRANCHISE_TABLES,
   ...FEES_INVOICES_TABLES,
 ];
 
@@ -1406,6 +1531,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     ...IDENTITY_FUNCTION_OWNERS,
     REFDATA_OWNER,
     LEDGER_OWNER,
+    'fn_franchise_history',
   ],
   'app.tenant_ids()': [
     ...ALL_LOGIN_ROLES,
@@ -1413,7 +1539,13 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     ...IDENTITY_FUNCTION_OWNERS,
     LEDGER_OWNER,
   ],
-  'app.person_id()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS, LEDGER_OWNER],
+  'app.person_id()': [
+    ...ALL_LOGIN_ROLES,
+    TENANCY_OWNER,
+    ...IDENTITY_FUNCTION_OWNERS,
+    LEDGER_OWNER,
+    'fn_franchise_history',
+  ],
   'app.scope_all()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
   'app.hq_tenant_id()': [
     ...ALL_LOGIN_ROLES,
@@ -1650,6 +1782,16 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'finance.post_journal_entry(uuid, text, date, text, text, text, text, uuid, uuid[], text[], bigint[], text[], uuid)':
     ['app_api', 'app_worker'],
   'finance.reverse_journal_entry(uuid, uuid, text, date, text, uuid)': ['app_api', 'app_worker'],
+  // Franchise applications (Milestone 1 task 19). Trigger functions run
+  // without an EXECUTE check; the idempotency purge is owned by
+  // fn_franchise_retention; core.create_franchise_tenant() is the only
+  // franchise-tenant write path, owned by fn_core_tenancy.
+  'franchise.check_application_change()': [],
+  'franchise.record_application_status()': [],
+  'franchise.check_application_part_change()': [],
+  'franchise.check_due_diligence_change()': [],
+  'franchise.purge_expired_idempotency_keys(integer)': ['app_worker'],
+  'core.create_franchise_tenant(uuid, text)': ['app_api', 'app_api_hq'],
   // Fees, awards, invoices and credit notes (Milestone 1 task 18). Trigger
   // functions run without an EXECUTE check; the helpers they call run as the
   // caller (app_api); the status-history trigger is a definer owned by

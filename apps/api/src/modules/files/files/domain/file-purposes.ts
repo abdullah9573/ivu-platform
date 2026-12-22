@@ -28,6 +28,14 @@ export interface FilePurposeDefinition {
    * roles whose work the purpose serves, from the role catalog.
    */
   readonly uploadPermissions: readonly string[];
+  /**
+   * A self purpose (Milestone 1 task 19): a signed-in person uploads it for
+   * themself on the HQ tenant through `/v1/me/files`, without any tenant
+   * role; the tenant routes never accept it (its uploadPermissions are
+   * empty). The database policies of migration 20261222110400 allow self
+   * rows of exactly these purposes.
+   */
+  readonly selfUpload?: boolean;
 }
 
 const MIB = 1024 * 1024;
@@ -75,6 +83,20 @@ export const FILE_PURPOSES: Readonly<Record<FilePurpose, FilePurposeDefinition>>
     maxBytes: 10 * MIB,
     // counsellor (franchise) and admissions_officer (HQ).
     uploadPermissions: ['admissions.application.review', 'admissions.eligibility_exception.decide'],
+  },
+  // A franchise applicant's own documents (FMS-05, task 19): the legal
+  // entity, business plan, references, funding evidence, jurisdictional and
+  // ownership documents. Uploaded in self scope; HQ reviewers see the
+  // attachment on the application.
+  'franchise.application': {
+    module: 'franchise',
+    classification: 'confidential',
+    retentionCategory: 'franchise_application',
+    contentTypes: ['application/pdf', 'image/png', 'image/jpeg'],
+    maxBytes: 20 * MIB,
+    // Nobody uploads it on a tenant route: only the applicant, for themself.
+    uploadPermissions: [],
+    selfUpload: true,
   },
 };
 
