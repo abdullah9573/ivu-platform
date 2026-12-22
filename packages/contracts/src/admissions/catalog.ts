@@ -139,15 +139,37 @@ export const MAX_PUBLIC_CATALOG_SUBJECTS = 20;
 /** The longest public catalog text search. */
 export const MAX_PUBLIC_CATALOG_SEARCH_LENGTH = 100;
 
+/** The subject code pattern, one code (curriculum.subjects). */
+const SUBJECT_CODE = /^[a-z][a-z0-9_]{0,39}$/;
+
 /**
- * A comma-separated list of allow-listed values (task 22b): `ug,pg`. The
- * pattern names every value, so nothing else reaches the server; repeats
- * are harmless.
+ * A comma-separated list (task 22b): `ug,pg`. Every part must pass `allowed`
+ * and the list holds 1 to `max` parts; an empty part (`ug,,pg`, `ug,`) is
+ * refused. Checked by splitting, with a length bound first, never by a
+ * pattern built at run time (no dynamic RegExp, Semgrep
+ * detect-non-literal-regexp); repeats are harmless.
  */
-function commaList(values: readonly string[], max: number) {
-  const one = `(?:${values.join('|')})`;
-  return z.string().regex(new RegExp(`^${one}(?:,${one}){0,${max - 1}}$`));
+function commaList(
+  allowed: (part: string) => boolean,
+  max: number,
+  maxLength: number,
+  description: string,
+) {
+  return z
+    .string()
+    .max(maxLength)
+    .describe(description)
+    .refine(
+      (value) => {
+        const parts = value.split(',');
+        return parts.length <= max && parts.every(allowed);
+      },
+      { message: 'a comma-separated list of allowed values' },
+    );
 }
+
+/** One of the fixed values of an enum schema. */
+const oneOf = (values: readonly string[]) => (part: string) => values.includes(part);
 
 /**
  * Query of GET /v1/public/catalog. A `limit` above the cap is refused with
@@ -170,22 +192,24 @@ export const PublicCatalogQuerySchema = z.strictObject({
   country: COUNTRY_CODE.optional(),
   /** Program levels, comma-separated: `ug,pg`. */
   level: commaList(
-    CatalogProgramLevelSchema.options,
+    oneOf(CatalogProgramLevelSchema.options),
     CatalogProgramLevelSchema.options.length,
+    40,
+    `Comma-separated levels, each one of: ${CatalogProgramLevelSchema.options.join(', ')}`,
   ).optional(),
   /** Subject codes, comma-separated, at most 20. */
-  subject: z
-    .string()
-    .regex(
-      new RegExp(
-        `^[a-z][a-z0-9_]{0,39}(?:,[a-z][a-z0-9_]{0,39}){0,${MAX_PUBLIC_CATALOG_SUBJECTS - 1}}$`,
-      ),
-    )
-    .optional(),
+  subject: commaList(
+    (part) => SUBJECT_CODE.test(part),
+    MAX_PUBLIC_CATALOG_SUBJECTS,
+    MAX_PUBLIC_CATALOG_SUBJECTS * 41,
+    `Comma-separated subject codes (^[a-z][a-z0-9_]{0,39}$), at most ${MAX_PUBLIC_CATALOG_SUBJECTS}`,
+  ).optional(),
   /** Delivery modes ("How you study"), comma-separated: `online,hybrid`. */
   mode: commaList(
-    CatalogDeliveryModeSchema.options,
+    oneOf(CatalogDeliveryModeSchema.options),
     CatalogDeliveryModeSchema.options.length,
+    60,
+    `Comma-separated delivery modes, each one of: ${CatalogDeliveryModeSchema.options.join(', ')}`,
   ).optional(),
   /**
    * Words of the program name; each word matches the start of a word

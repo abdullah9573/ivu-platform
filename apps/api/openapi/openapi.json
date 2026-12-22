@@ -10034,7 +10034,8 @@
             "required": false,
             "schema": {
               "type": "string",
-              "pattern": "^(?:ug|pg|ce|micro)(?:,(?:ug|pg|ce|micro)){0,3}$"
+              "maxLength": 40,
+              "description": "Comma-separated levels, each one of: ug, pg, ce, micro"
             }
           },
           {
@@ -10043,7 +10044,8 @@
             "required": false,
             "schema": {
               "type": "string",
-              "pattern": "^[a-z][a-z0-9_]{0,39}(?:,[a-z][a-z0-9_]{0,39}){0,19}$"
+              "maxLength": 820,
+              "description": "Comma-separated subject codes (^[a-z][a-z0-9_]{0,39}$), at most 20"
             }
           },
           {
@@ -10052,7 +10054,8 @@
             "required": false,
             "schema": {
               "type": "string",
-              "pattern": "^(?:online|support_centre|hybrid)(?:,(?:online|support_centre|hybrid)){0,2}$"
+              "maxLength": 60,
+              "description": "Comma-separated delivery modes, each one of: online, support_centre, hybrid"
             }
           },
           {
