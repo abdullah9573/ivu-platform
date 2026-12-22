@@ -455,15 +455,18 @@ REVOKE ALL ON FUNCTION admissions.reassign_application(uuid, uuid, text, uuid) F
 -- indexes of every lead converted into one of the person's applications
 -- are cleared and the lead marked shredded, for an approved erasure without
 -- a legal hold only (privacy's answer, privacy.erasure_allows_admissions()).
--- Returns the leads' data keys, which the caller destroys next. Safe to
--- repeat: a lead shredded before is returned again and left as it is.
+-- Each lead's key is then pending destruction (`dek_destroyed_at` NULL); the
+-- worker destroys it (admissions.claim_lead_key_destruction()). Safe to
+-- repeat; returns how many leads it shredded now.
 CREATE FUNCTION admissions.shred_converted_leads(p_person_id uuid, p_request_id uuid)
-  RETURNS TABLE (dek_id uuid)
+  RETURNS integer
   LANGUAGE plpgsql
   VOLATILE
   SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
 AS $fn$
+DECLARE
+  v_count integer;
 BEGIN
   IF NOT privacy.erasure_allows_admissions(p_person_id, p_request_id) THEN
     RAISE EXCEPTION 'admissions.erasure_not_allowed: no approved erasure for this person'
@@ -474,29 +477,27 @@ BEGIN
    WHERE l.status = 'converted' AND l.pii_shredded_at IS NULL
      AND l.converted_application_id IN (SELECT a.id FROM admissions.applications a
                                          WHERE a.person_id = p_person_id);
-  RETURN QUERY
-    SELECT l.dek_id FROM admissions.leads l
-     WHERE l.status = 'converted'
-       AND l.converted_application_id IN (SELECT a.id FROM admissions.applications a
-                                           WHERE a.person_id = p_person_id);
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count;
 END
 $fn$;
 COMMENT ON FUNCTION admissions.shred_converted_leads(uuid, uuid) IS
-  'Erasure: clears the blind indexes of leads converted from the person and returns their keys (D14, task 24).';
+  'Erasure: clears the blind indexes of leads converted from the person; their keys become pending destruction (D14, task 24).';
 REVOKE ALL ON FUNCTION admissions.shred_converted_leads(uuid, uuid) FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------
--- Deferred shredding of converted leads (definer, owner fn_admissions_submit)
+-- Deferred shredding and key destruction (definers, owner fn_admissions_submit)
 -- ---------------------------------------------------------------------------
 
 -- A converted lead whose person withdrew their consent while under a legal
--- hold keeps its blind indexes and key until the hold is released (SEC-08,
--- task 46). The worker runs this regularly: every converted, unshredded
--- lead whose latest contact consent is a withdrawal and whose person is no
--- longer held is shredded (blind indexes cleared, marked); at most p_limit
--- per call. Returns their data keys, which the worker destroys next.
+-- hold (of the person or of the lead's tenant) keeps its blind indexes
+-- (randomised, so it matches nothing, `matching_disabled_at`) and its key
+-- until the hold is released (SEC-08, task 46). The worker runs this
+-- regularly: every such lead no longer held is shredded (blind indexes
+-- cleared, marked); its key is then pending destruction. At most p_limit
+-- per call; returns how many it shredded.
 CREATE FUNCTION admissions.shred_released_converted_leads(p_limit integer)
-  RETURNS TABLE (dek_id uuid)
+  RETURNS integer
   LANGUAGE plpgsql
   VOLATILE
   SECURITY DEFINER
@@ -511,7 +512,7 @@ BEGIN
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
   FOR v_lead IN
-    SELECT l.tenant_id, l.id, l.dek_id
+    SELECT l.tenant_id, l.id
       FROM admissions.leads l
      WHERE l.status = 'converted' AND l.pii_shredded_at IS NULL
        AND (SELECT e.action FROM privacy.consent_events e
@@ -523,22 +524,102 @@ BEGIN
      ORDER BY l.tenant_id, l.id
   LOOP
     EXIT WHEN v_done >= p_limit;
-    IF NOT privacy.lead_person_on_hold(v_lead.tenant_id, v_lead.id) THEN
+    IF NOT privacy.lead_on_hold(v_lead.tenant_id, v_lead.id) THEN
       UPDATE admissions.leads l
          SET email_hmac = NULL, phone_hmac = NULL, pii_shredded_at = pg_catalog.now()
        WHERE l.tenant_id = v_lead.tenant_id AND l.id = v_lead.id AND l.pii_shredded_at IS NULL;
       IF FOUND THEN
         v_done := v_done + 1;
-        dek_id := v_lead.dek_id;
-        RETURN NEXT;
       END IF;
     END IF;
   END LOOP;
+  RETURN v_done;
 END
 $fn$;
 COMMENT ON FUNCTION admissions.shred_released_converted_leads(integer) IS
-  'Shreds converted leads whose consent was withdrawn once their person is no longer under a legal hold (task 24).';
+  'Shreds converted leads whose consent was withdrawn once no legal hold covers them (task 24).';
 REVOKE ALL ON FUNCTION admissions.shred_released_converted_leads(integer) FROM PUBLIC;
+
+-- Shredded leads whose key is not destroyed yet (durable pending state,
+-- D14): the worker's work list, oldest first, as keyset pages after the
+-- given (shred time, id). The worker pages through the whole set on every
+-- run, so leads a hold covers never keep the others waiting (security
+-- review of task 24).
+CREATE FUNCTION admissions.pending_lead_key_destructions(
+  p_after_shredded_at timestamptz,
+  p_after_id uuid,
+  p_limit integer
+) RETURNS TABLE (tenant_id uuid, lead_id uuid, shredded_at timestamptz)
+  LANGUAGE plpgsql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 1000 THEN
+    RAISE EXCEPTION 'admissions.shred_limit: the batch size is 1 to 1000'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  RETURN QUERY
+    SELECT l.tenant_id, l.id, l.pii_shredded_at FROM admissions.leads l
+     WHERE l.pii_shredded_at IS NOT NULL AND l.dek_destroyed_at IS NULL
+       AND (p_after_shredded_at IS NULL
+            OR (l.pii_shredded_at, l.id) > (p_after_shredded_at, p_after_id))
+     ORDER BY l.pii_shredded_at, l.id
+     LIMIT p_limit;
+END
+$fn$;
+COMMENT ON FUNCTION admissions.pending_lead_key_destructions(timestamptz, uuid, integer) IS
+  'Shredded leads whose data key is still to be destroyed, as keyset pages (task 24).';
+REVOKE ALL ON FUNCTION admissions.pending_lead_key_destructions(timestamptz, uuid, integer) FROM PUBLIC;
+
+-- The first step of one key destruction, in the worker's own transaction:
+-- takes the privacy holds lock through privacy.lead_on_hold() (advisory
+-- 738685/24, held to commit) and answers the key only while no hold covers
+-- the lead; NULL otherwise (a hold placed after the shred waits for its
+-- release). The worker then destroys the key and marks it in the same
+-- transaction (admissions.mark_lead_key_destroyed()), as erasure.ts does.
+CREATE FUNCTION admissions.claim_lead_key_destruction(p_tenant_id uuid, p_lead_id uuid)
+  RETURNS uuid
+  LANGUAGE plpgsql
+  VOLATILE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_dek uuid;
+BEGIN
+  IF privacy.lead_on_hold(p_tenant_id, p_lead_id) THEN
+    RETURN NULL;
+  END IF;
+  SELECT l.dek_id INTO v_dek FROM admissions.leads l
+   WHERE l.tenant_id = p_tenant_id AND l.id = p_lead_id
+     AND l.pii_shredded_at IS NOT NULL AND l.dek_destroyed_at IS NULL
+     FOR NO KEY UPDATE;
+  RETURN v_dek;
+END
+$fn$;
+COMMENT ON FUNCTION admissions.claim_lead_key_destruction(uuid, uuid) IS
+  'Answers a shredded lead''s key for destruction while no legal hold covers it (task 24).';
+REVOKE ALL ON FUNCTION admissions.claim_lead_key_destruction(uuid, uuid) FROM PUBLIC;
+
+-- Records that the key is destroyed (after the key store answered).
+CREATE FUNCTION admissions.mark_lead_key_destroyed(p_tenant_id uuid, p_lead_id uuid)
+  RETURNS void
+  LANGUAGE plpgsql
+  VOLATILE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  UPDATE admissions.leads l SET dek_destroyed_at = pg_catalog.now()
+   WHERE l.tenant_id = p_tenant_id AND l.id = p_lead_id
+     AND l.pii_shredded_at IS NOT NULL AND l.dek_destroyed_at IS NULL;
+END
+$fn$;
+COMMENT ON FUNCTION admissions.mark_lead_key_destroyed(uuid, uuid) IS
+  'Marks a shredded lead''s key destroyed (task 24).';
+REVOKE ALL ON FUNCTION admissions.mark_lead_key_destroyed(uuid, uuid) FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------
 -- The lead guard, with conversion and shredding (replaces task 23's)
@@ -657,9 +738,39 @@ BEGIN
     RAISE EXCEPTION 'admissions.lead_status_invalid: first contact is recorded by the contacted step'
       USING ERRCODE = 'check_violation';
   END IF;
+  -- Disabling a withdrawn converted lead for duplicate matching (task 24,
+  -- commit security review): the blind indexes are replaced by random
+  -- bytes, so admissions.check_duplicate_lead() (task 23, not replaced)
+  -- matches nothing, while the key and the encrypted data stay (a legal
+  -- hold may still need them). Once, before any shred; also allowed
+  -- during a hold.
+  IF NEW.matching_disabled_at IS DISTINCT FROM OLD.matching_disabled_at
+     AND NEW.pii_shredded_at IS NOT DISTINCT FROM OLD.pii_shredded_at THEN
+    IF NOT (OLD.matching_disabled_at IS NULL AND OLD.pii_shredded_at IS NULL
+            AND OLD.status = 'converted' AND NEW.status = 'converted') THEN
+      RAISE EXCEPTION 'admissions.lead_shred_invalid: only a converted lead is taken out of matching, once'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NOT v_submit THEN
+      IF NOT EXISTS (
+        SELECT 1 FROM privacy.current_consents c
+         WHERE c.tenant_id = OLD.tenant_id AND c.subject_type = 'lead' AND c.subject_id = OLD.id
+           AND c.purpose_code = 'recruitment_contact' AND c.subject_ref_type IS NULL
+           AND c.action = 'withdrawn'
+      ) THEN
+        RAISE EXCEPTION 'admissions.lead_shred_invalid: staff take a converted lead out of matching only after the consent was withdrawn'
+          USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
+    NEW.matching_disabled_at := pg_catalog.now();
+    NEW.email_hmac := pg_catalog.uuid_send(pg_catalog.gen_random_uuid())
+                      || pg_catalog.uuid_send(pg_catalog.gen_random_uuid());
+    NEW.phone_hmac := CASE WHEN OLD.phone_hmac IS NULL THEN NULL
+                           ELSE pg_catalog.uuid_send(pg_catalog.gen_random_uuid())
+                                || pg_catalog.uuid_send(pg_catalog.gen_random_uuid()) END;
   -- Shredding a converted lead (D14; task 24): the blind indexes are
   -- cleared together, once, and never otherwise changed.
-  IF NEW.pii_shredded_at IS DISTINCT FROM OLD.pii_shredded_at
+  ELSIF NEW.pii_shredded_at IS DISTINCT FROM OLD.pii_shredded_at
      OR NEW.email_hmac IS DISTINCT FROM OLD.email_hmac
      OR NEW.phone_hmac IS DISTINCT FROM OLD.phone_hmac THEN
     IF NOT (OLD.pii_shredded_at IS NULL AND NEW.pii_shredded_at IS NOT NULL
@@ -679,15 +790,26 @@ BEGIN
         RAISE EXCEPTION 'admissions.lead_shred_invalid: staff shred a converted lead only after the consent was withdrawn'
           USING ERRCODE = 'check_violation';
       END IF;
-      -- Never while the converted person is under a legal hold (SEC-08,
-      -- task 46; commit security review of task 24): the shred waits for
-      -- the release and the worker completes it.
-      IF privacy.lead_person_on_hold(OLD.tenant_id, OLD.id) THEN
-        RAISE EXCEPTION 'admissions.lead_shred_held: the person is under a legal hold'
+      -- Never while a legal hold covers the lead (its person or its
+      -- tenant; SEC-08, task 46): the worker completes it after release.
+      IF privacy.lead_on_hold(OLD.tenant_id, OLD.id) THEN
+        RAISE EXCEPTION 'admissions.lead_shred_held: the lead is under a legal hold'
           USING ERRCODE = 'check_violation';
       END IF;
     END IF;
     NEW.pii_shredded_at := pg_catalog.now();
+    -- Every shredded lead carries the marker too, so a marker alone never
+    -- tells that a hold deferred the shred.
+    NEW.matching_disabled_at := COALESCE(OLD.matching_disabled_at, pg_catalog.now());
+  END IF;
+  -- The key's destruction is recorded once, by the worker's definer only,
+  -- after the shred (durable pending state, D14).
+  IF NEW.dek_destroyed_at IS DISTINCT FROM OLD.dek_destroyed_at THEN
+    IF NOT v_submit OR OLD.dek_destroyed_at IS NOT NULL OR OLD.pii_shredded_at IS NULL THEN
+      RAISE EXCEPTION 'admissions.lead_shred_invalid: a key is marked destroyed once, after the shred'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.dek_destroyed_at := pg_catalog.now();
   END IF;
   NEW.updated_at := pg_catalog.now();
   NEW.row_version := OLD.row_version + 1;

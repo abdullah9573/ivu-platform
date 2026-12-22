@@ -14,3 +14,4 @@ ALTER TABLE admissions.status_history DROP CONSTRAINT status_history_entity_type
 ALTER TABLE admissions.status_history DROP CONSTRAINT status_history_status_changes;
 ALTER TABLE admissions.status_history VALIDATE CONSTRAINT status_history_entity_type_known_v3;
 ALTER TABLE admissions.status_history VALIDATE CONSTRAINT status_history_status_changes_v2;
+ALTER TABLE admissions.leads VALIDATE CONSTRAINT leads_key_destroyed_after_shred;

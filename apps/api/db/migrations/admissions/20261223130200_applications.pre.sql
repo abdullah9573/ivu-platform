@@ -121,6 +121,19 @@ CREATE INDEX applications_person_idx ON admissions.applications (person_id, id);
 CREATE INDEX applications_handling_idx ON admissions.applications (handling_tenant_id, id)
   WHERE handling_tenant_id IS NOT NULL;
 
+-- Converted leads (task 24, commit security review): when a lead was taken
+-- out of duplicate matching (consent withdrawn; set on every shred too, so
+-- its presence never tells a legal hold), and when its key was destroyed
+-- (NULL after a shred = pending destruction, done by the worker).
+ALTER TABLE admissions.leads
+  ADD COLUMN matching_disabled_at timestamptz,
+  ADD COLUMN dek_destroyed_at timestamptz;
+COMMENT ON COLUMN admissions.leads.matching_disabled_at IS 'class=internal';
+COMMENT ON COLUMN admissions.leads.dek_destroyed_at IS 'class=internal';
+ALTER TABLE admissions.leads
+  ADD CONSTRAINT leads_key_destroyed_after_shred
+    CHECK (dek_destroyed_at IS NULL OR pii_shredded_at IS NOT NULL) NOT VALID;
+
 CREATE SEQUENCE admissions.application_number_seq AS bigint;
 COMMENT ON SEQUENCE admissions.application_number_seq IS
   'Application numbers (task 24): used only by admissions.submit_application().';
@@ -317,12 +330,14 @@ GRANT SELECT ON admissions.applications, admissions.catalog_entries, admissions.
 GRANT UPDATE (status, submitted_at, handling_tenant_id, lead_tenant_id, lead_id,
               application_number)
   ON admissions.applications TO fn_admissions_submit;
-GRANT UPDATE (status, converted_application_id, email_hmac, phone_hmac, pii_shredded_at)
+GRANT UPDATE (status, converted_application_id, email_hmac, phone_hmac, pii_shredded_at,
+              matching_disabled_at, dek_destroyed_at)
   ON admissions.leads TO fn_admissions_submit;
 GRANT USAGE ON SEQUENCE admissions.application_number_seq TO fn_admissions_submit;
 
 -- Staff shred a converted lead once its consent was withdrawn (the guard).
-GRANT UPDATE (email_hmac, phone_hmac, pii_shredded_at) ON admissions.leads TO app_api;
+GRANT UPDATE (email_hmac, phone_hmac, pii_shredded_at, matching_disabled_at)
+  ON admissions.leads TO app_api;
 
 GRANT SELECT ON admissions.applications TO fn_admissions_dedupe;
 GRANT UPDATE (handling_tenant_id) ON admissions.applications TO fn_admissions_dedupe;
@@ -334,7 +349,10 @@ GRANT EXECUTE ON FUNCTION admissions.submit_application(uuid, bytea, integer) TO
 GRANT EXECUTE ON FUNCTION admissions.reassign_application(uuid, uuid, text, uuid) TO app_api;
 GRANT EXECUTE ON FUNCTION admissions.shred_converted_leads(uuid, uuid) TO app_api;
 GRANT EXECUTE ON FUNCTION admissions.current_application_notice(text) TO app_api;
-GRANT EXECUTE ON FUNCTION admissions.shred_released_converted_leads(integer) TO app_worker;
+GRANT EXECUTE ON FUNCTION admissions.shred_released_converted_leads(integer),
+  admissions.pending_lead_key_destructions(timestamptz, uuid, integer),
+  admissions.claim_lead_key_destruction(uuid, uuid),
+  admissions.mark_lead_key_destroyed(uuid, uuid) TO app_worker;
 -- The deferred shred reads the latest contact consent of converted leads.
 GRANT SELECT ON privacy.consent_events TO fn_admissions_submit;
 CREATE POLICY admissions_shred_select ON privacy.consent_events FOR SELECT
@@ -348,6 +366,9 @@ GRANT CREATE ON SCHEMA admissions TO fn_admissions_submit, fn_admissions_dedupe,
 ALTER FUNCTION admissions.submit_application(uuid, bytea, integer) OWNER TO fn_admissions_submit;
 ALTER FUNCTION admissions.shred_converted_leads(uuid, uuid) OWNER TO fn_admissions_submit;
 ALTER FUNCTION admissions.shred_released_converted_leads(integer) OWNER TO fn_admissions_submit;
+ALTER FUNCTION admissions.pending_lead_key_destructions(timestamptz, uuid, integer) OWNER TO fn_admissions_submit;
+ALTER FUNCTION admissions.claim_lead_key_destruction(uuid, uuid) OWNER TO fn_admissions_submit;
+ALTER FUNCTION admissions.mark_lead_key_destroyed(uuid, uuid) OWNER TO fn_admissions_submit;
 ALTER FUNCTION admissions.reassign_application(uuid, uuid, text, uuid) OWNER TO fn_admissions_dedupe;
 ALTER FUNCTION admissions.record_application_status() OWNER TO fn_admissions_history;
 REVOKE CREATE ON SCHEMA admissions FROM fn_admissions_submit, fn_admissions_dedupe,

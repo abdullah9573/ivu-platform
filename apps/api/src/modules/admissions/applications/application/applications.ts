@@ -1373,24 +1373,22 @@ export async function reassignApplication(
 /**
  * The erasure step of admissions (D14 "Erasure clears every keyed hash
  * too"): clears the blind indexes of every lead converted from the person,
- * in an admissions-only transaction (D9) through the definer that asks
- * privacy whether the approved erasure allows it, then destroys each lead's
- * own data key (crypto-shredding the lead's copy of the contact data). Safe
- * to repeat: destroying a destroyed key succeeds.
+ * in an admissions-only transaction (D9), through the definer that asks
+ * privacy whether the approved erasure allows it. Each lead's own key is
+ * then pending destruction; the worker's `admissions-converted-lead-shred`
+ * task destroys it in its own transaction under the privacy holds lock
+ * (durable: a failure is retried, never lost). Safe to repeat.
  */
 export async function shredConvertedLeads(
   db: Database,
-  keyStore: PersonalDataKeyStore,
   context: TransactionContext,
   input: { readonly personId: string; readonly requestId: string },
 ): Promise<number> {
-  const keys = await withTransactionContext(db, context, async (tx) => {
-    const result = await tx.execute<{ dek_id: string }>(
-      sql`SELECT s.dek_id::text FROM admissions.shred_converted_leads(
-            ${input.personId}::uuid, ${input.requestId}::uuid) s`,
+  return withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{ shredded: number }>(
+      sql`SELECT admissions.shred_converted_leads(${input.personId}::uuid,
+                                                  ${input.requestId}::uuid) AS shredded`,
     );
-    return result.rows.map((row) => row.dek_id);
+    return Number(result.rows[0]?.shredded ?? 0);
   });
-  for (const dekId of new Set(keys)) await keyStore.destroyDataKey(dekId);
-  return keys.length;
 }

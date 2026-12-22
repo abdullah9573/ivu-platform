@@ -4,9 +4,9 @@
 --
 -- A converted lead's blind indexes and key are destroyed when the person
 -- withdraws their consent to be contacted. Nothing may be destroyed while
--- that person is under a legal hold. privacy.lead_person_on_hold() answers
+-- that person, or the lead's tenant, is under a legal hold. privacy.lead_on_hold() answers
 -- that one question for one lead: it resolves the lead's converted
--- application to the person and checks for an active person hold, under
+-- application to the person and checks for an active hold of the person or of the lead's tenant, under
 -- the privacy holds lock (advisory key 24, as every hold-sensitive step of
 -- task 46), so a hold placed meanwhile is either seen or waits. A NEW
 -- definer owned by fn_privacy_requests (20261223130150 explains why); its
@@ -17,7 +17,7 @@
 --
 -- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: a definer owned by the NOLOGIN fn_privacy_requests (D3), executable only by app_api (the lead guard's staff branch and the consent withdrawal) and fn_admissions_submit (the deferred shred), with exact source-read grants on admissions.leads and admissions.applications
 
-CREATE FUNCTION privacy.lead_person_on_hold(p_tenant_id uuid, p_lead_id uuid) RETURNS boolean
+CREATE FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) RETURNS boolean
   LANGUAGE plpgsql
   VOLATILE
   SECURITY DEFINER
@@ -37,13 +37,16 @@ BEGIN
   IF NOT FOUND THEN
     RETURN false;
   END IF;
+  -- A hold of the person, or of the lead's tenant (the predicate of the
+  -- export purge, task 46; commit security review of task 24).
   RETURN EXISTS (SELECT 1 FROM privacy.legal_holds h
-                  WHERE h.tenant_id = app.hq_tenant_id() AND h.scope_type = 'person'
-                    AND h.scope_id = v_person AND h.released_at IS NULL);
+                  WHERE h.tenant_id = app.hq_tenant_id() AND h.released_at IS NULL
+                    AND ((h.scope_type = 'person' AND h.scope_id = v_person)
+                         OR (h.scope_type = 'tenant' AND h.scope_id = p_tenant_id)));
 END
 $fn$;
-COMMENT ON FUNCTION privacy.lead_person_on_hold(uuid, uuid) IS
-  'Whether the person a converted lead became is under an active legal hold (task 24, SEC-08).';
+COMMENT ON FUNCTION privacy.lead_on_hold(uuid, uuid) IS
+  'Whether a converted lead is under an active legal hold of its person or its tenant (task 24, SEC-08).';
 
 -- The source reads (02 D3): the lead's conversion and the application's person.
 GRANT USAGE ON SCHEMA admissions TO fn_privacy_requests;
@@ -57,9 +60,9 @@ CREATE POLICY privacy_hold_select ON admissions.applications FOR SELECT TO fn_pr
   USING (true);
 
 -- Privileges first: the ACL moves with the ownership.
-REVOKE ALL ON FUNCTION privacy.lead_person_on_hold(uuid, uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION privacy.lead_person_on_hold(uuid, uuid) TO app_api, fn_admissions_submit;
+REVOKE ALL ON FUNCTION privacy.lead_on_hold(uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION privacy.lead_on_hold(uuid, uuid) TO app_api, fn_admissions_submit;
 
 GRANT CREATE ON SCHEMA privacy TO fn_privacy_requests;
-ALTER FUNCTION privacy.lead_person_on_hold(uuid, uuid) OWNER TO fn_privacy_requests;
+ALTER FUNCTION privacy.lead_on_hold(uuid, uuid) OWNER TO fn_privacy_requests;
 REVOKE CREATE ON SCHEMA privacy FROM fn_privacy_requests;

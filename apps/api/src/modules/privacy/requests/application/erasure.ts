@@ -403,11 +403,12 @@ export async function executeErasure(
     });
     const dekId = erased?.dek_id ?? null;
     // The blind indexes of leads converted from the person go with the
-    // identity record's keyed hashes (D14), and each lead's own key with
-    // them (Milestone 1 task 24), in an admissions-only transaction (D9)
-    // that asks privacy again whether this approved erasure allows it.
+    // identity record's keyed hashes (D14), in an admissions-only
+    // transaction (D9) that asks privacy again whether this approved erasure
+    // allows it; each lead's own key is then destroyed by the admissions
+    // worker task (Milestone 1 task 24).
     if (state.pending.has('core_identity')) {
-      await shredConvertedLeads(db, keyStore, context, {
+      await shredConvertedLeads(db, context, {
         personId: state.subject,
         requestId,
       });

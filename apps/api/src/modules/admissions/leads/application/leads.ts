@@ -728,14 +728,14 @@ async function withdrawalNotice(
   return last.rows[0]?.id ?? (await currentLeadNotice(tx, countryCode))?.id;
 }
 
-/** Whether the person a converted lead became is under a legal hold (privacy's answer). */
-async function leadPersonOnHold(
+/** Whether a legal hold covers a converted lead: its person or its tenant (privacy's answer). */
+async function leadOnHold(
   tx: ContextTransaction,
   tenantId: string,
   leadId: string,
 ): Promise<boolean> {
   const result = await tx.execute<{ held: boolean }>(
-    sql`SELECT privacy.lead_person_on_hold(${tenantId}::uuid, ${leadId}::uuid) AS held`,
+    sql`SELECT privacy.lead_on_hold(${tenantId}::uuid, ${leadId}::uuid) AS held`,
   );
   return result.rows[0]?.held === true;
 }
@@ -748,8 +748,9 @@ async function leadPersonOnHold(
  * neither checked nor matched by the duplicate check, so nobody contacts or
  * compares it again. A converted lead keeps its status and is shredded
  * (blind indexes cleared, its key destroyed), so the duplicate check never
- * matches it again (Milestone 1 task 24); while its person is under a legal
- * hold the shred waits for the release (the worker completes it).
+ * matches it again (Milestone 1 task 24); while a legal hold covers it the
+ * lead is only taken out of matching and the shred waits for the release
+ * (the worker completes it and destroys the key).
  */
 export async function withdrawLeadConsent(
   db: Database,
@@ -802,13 +803,19 @@ export async function withdrawLeadConsent(
         } else if (
           current.status === 'converted' &&
           !current.shredded &&
-          (await leadPersonOnHold(tx, tenantId, leadId))
+          (await leadOnHold(tx, tenantId, leadId))
         ) {
-          // The person is under a legal hold (SEC-08, task 46): the
-          // withdrawal is recorded, nothing is destroyed; the worker's
-          // deferred shred completes it after the release (task 24). The
-          // hold is HQ's matter: the deferral is audited on the HQ stream
-          // only, and the franchise sees the lead as it sees a shredded one.
+          // A legal hold covers the lead (its person or its tenant; SEC-08,
+          // task 46): the withdrawal is recorded and the lead is taken out
+          // of duplicate matching (random blind indexes), but nothing is
+          // destroyed; the worker's deferred shred completes it after the
+          // release (task 24). The hold is HQ's matter: the deferral is
+          // audited on the HQ stream only, and the franchise sees the lead
+          // as it sees a shredded one.
+          await tx.execute(
+            sql`UPDATE admissions.leads SET matching_disabled_at = now()
+                 WHERE tenant_id = ${tenantId}::uuid AND id = ${leadId}::uuid`,
+          );
           const correlationId = getCorrelationId();
           await writeAuditEvent(tx, {
             tenantId: HQ_TENANT_ID,
@@ -825,12 +832,12 @@ export async function withdrawLeadConsent(
           });
         } else if (current.status === 'converted' && !current.shredded) {
           // A converted lead keeps its status, but its blind indexes are
-          // cleared and its key destroyed, so the duplicate check never
-          // matches it again (task 46 follow-up, Milestone 1 task 24; D14).
-          // The person's data now lives in their own record; the guard
-          // allows this only after the withdrawal written just above. The
-          // key goes after the commit (below), so a rollback never leaves
-          // an unshredded lead without its key.
+          // cleared (the guard also sets matching_disabled_at), so the
+          // duplicate check never matches it again (task 46 follow-up,
+          // Milestone 1 task 24; D14). The person's data now lives in their
+          // own record; the guard allows this only after the withdrawal
+          // written just above. Its key is now pending destruction: the
+          // worker destroys it in its own transaction under the holds lock.
           await tx.execute(
             sql`UPDATE admissions.leads
                    SET email_hmac = NULL, phone_hmac = NULL, pii_shredded_at = now()
@@ -855,18 +862,6 @@ export async function withdrawLeadConsent(
   } catch (error) {
     throw leadProblem(error);
   }
-  // A shredded converted lead's key is destroyed after the commit, and again
-  // on a replay (destroying a destroyed key succeeds), so a failure between
-  // the two is repaired by the client's retry (D14; task 24 review).
-  const shredded = await withTransactionContext(db, context, async (tx) => {
-    const result = await tx.execute<{ dek_id: string }>(
-      sql`SELECT l.dek_id::text FROM admissions.leads l
-           WHERE l.tenant_id = ${tenantId}::uuid AND l.id = ${leadId}::uuid
-             AND l.status = 'converted' AND l.pii_shredded_at IS NOT NULL`,
-    );
-    return result.rows[0]?.dek_id;
-  });
-  if (shredded !== undefined) await keyStore.destroyDataKey(shredded);
   return { outcome, lead: await readLeadAfter(db, keyStore, caller, tenantId, outcome) };
 }
 

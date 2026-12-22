@@ -597,6 +597,36 @@ ALTER FUNCTION admissions.check_duplicate_lead(p_lead_id uuid, p_correlation_id 
 COMMENT ON FUNCTION admissions.check_duplicate_lead(p_lead_id uuid, p_correlation_id uuid) IS 'Checks the caller''s own contacted lead against other tenants: only {result, dispute_id} and the tenant''s own check count, rate-limited, audited (OPS-02, PG-12).';
 
 --
+-- Name: claim_lead_key_destruction(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_submit
+--
+
+CREATE FUNCTION admissions.claim_lead_key_destruction(p_tenant_id uuid, p_lead_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_dek uuid;
+BEGIN
+  IF privacy.lead_on_hold(p_tenant_id, p_lead_id) THEN
+    RETURN NULL;
+  END IF;
+  SELECT l.dek_id INTO v_dek FROM admissions.leads l
+   WHERE l.tenant_id = p_tenant_id AND l.id = p_lead_id
+     AND l.pii_shredded_at IS NOT NULL AND l.dek_destroyed_at IS NULL
+     FOR NO KEY UPDATE;
+  RETURN v_dek;
+END
+$$;
+
+ALTER FUNCTION admissions.claim_lead_key_destruction(p_tenant_id uuid, p_lead_id uuid) OWNER TO fn_admissions_submit;
+
+--
+-- Name: FUNCTION claim_lead_key_destruction(p_tenant_id uuid, p_lead_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_submit
+--
+
+COMMENT ON FUNCTION admissions.claim_lead_key_destruction(p_tenant_id uuid, p_lead_id uuid) IS 'Answers a shredded lead''s key for destruction while no legal hold covers it (task 24).';
+
+--
 -- Name: current_application_notice(text); Type: FUNCTION; Schema: admissions; Owner: app_migrator
 --
 
@@ -1047,9 +1077,39 @@ BEGIN
     RAISE EXCEPTION 'admissions.lead_status_invalid: first contact is recorded by the contacted step'
       USING ERRCODE = 'check_violation';
   END IF;
+  -- Disabling a withdrawn converted lead for duplicate matching (task 24,
+  -- commit security review): the blind indexes are replaced by random
+  -- bytes, so admissions.check_duplicate_lead() (task 23, not replaced)
+  -- matches nothing, while the key and the encrypted data stay (a legal
+  -- hold may still need them). Once, before any shred; also allowed
+  -- during a hold.
+  IF NEW.matching_disabled_at IS DISTINCT FROM OLD.matching_disabled_at
+     AND NEW.pii_shredded_at IS NOT DISTINCT FROM OLD.pii_shredded_at THEN
+    IF NOT (OLD.matching_disabled_at IS NULL AND OLD.pii_shredded_at IS NULL
+            AND OLD.status = 'converted' AND NEW.status = 'converted') THEN
+      RAISE EXCEPTION 'admissions.lead_shred_invalid: only a converted lead is taken out of matching, once'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NOT v_submit THEN
+      IF NOT EXISTS (
+        SELECT 1 FROM privacy.current_consents c
+         WHERE c.tenant_id = OLD.tenant_id AND c.subject_type = 'lead' AND c.subject_id = OLD.id
+           AND c.purpose_code = 'recruitment_contact' AND c.subject_ref_type IS NULL
+           AND c.action = 'withdrawn'
+      ) THEN
+        RAISE EXCEPTION 'admissions.lead_shred_invalid: staff take a converted lead out of matching only after the consent was withdrawn'
+          USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
+    NEW.matching_disabled_at := pg_catalog.now();
+    NEW.email_hmac := pg_catalog.uuid_send(pg_catalog.gen_random_uuid())
+                      || pg_catalog.uuid_send(pg_catalog.gen_random_uuid());
+    NEW.phone_hmac := CASE WHEN OLD.phone_hmac IS NULL THEN NULL
+                           ELSE pg_catalog.uuid_send(pg_catalog.gen_random_uuid())
+                                || pg_catalog.uuid_send(pg_catalog.gen_random_uuid()) END;
   -- Shredding a converted lead (D14; task 24): the blind indexes are
   -- cleared together, once, and never otherwise changed.
-  IF NEW.pii_shredded_at IS DISTINCT FROM OLD.pii_shredded_at
+  ELSIF NEW.pii_shredded_at IS DISTINCT FROM OLD.pii_shredded_at
      OR NEW.email_hmac IS DISTINCT FROM OLD.email_hmac
      OR NEW.phone_hmac IS DISTINCT FROM OLD.phone_hmac THEN
     IF NOT (OLD.pii_shredded_at IS NULL AND NEW.pii_shredded_at IS NOT NULL
@@ -1069,15 +1129,26 @@ BEGIN
         RAISE EXCEPTION 'admissions.lead_shred_invalid: staff shred a converted lead only after the consent was withdrawn'
           USING ERRCODE = 'check_violation';
       END IF;
-      -- Never while the converted person is under a legal hold (SEC-08,
-      -- task 46; commit security review of task 24): the shred waits for
-      -- the release and the worker completes it.
-      IF privacy.lead_person_on_hold(OLD.tenant_id, OLD.id) THEN
-        RAISE EXCEPTION 'admissions.lead_shred_held: the person is under a legal hold'
+      -- Never while a legal hold covers the lead (its person or its
+      -- tenant; SEC-08, task 46): the worker completes it after release.
+      IF privacy.lead_on_hold(OLD.tenant_id, OLD.id) THEN
+        RAISE EXCEPTION 'admissions.lead_shred_held: the lead is under a legal hold'
           USING ERRCODE = 'check_violation';
       END IF;
     END IF;
     NEW.pii_shredded_at := pg_catalog.now();
+    -- Every shredded lead carries the marker too, so a marker alone never
+    -- tells that a hold deferred the shred.
+    NEW.matching_disabled_at := COALESCE(OLD.matching_disabled_at, pg_catalog.now());
+  END IF;
+  -- The key's destruction is recorded once, by the worker's definer only,
+  -- after the shred (durable pending state, D14).
+  IF NEW.dek_destroyed_at IS DISTINCT FROM OLD.dek_destroyed_at THEN
+    IF NOT v_submit OR OLD.dek_destroyed_at IS NOT NULL OR OLD.pii_shredded_at IS NULL THEN
+      RAISE EXCEPTION 'admissions.lead_shred_invalid: a key is marked destroyed once, after the shred'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.dek_destroyed_at := pg_catalog.now();
   END IF;
   NEW.updated_at := pg_catalog.now();
   NEW.row_version := OLD.row_version + 1;
@@ -1130,6 +1201,60 @@ ALTER FUNCTION admissions.lead_dispute_decision_guard() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION admissions.lead_dispute_decision_guard() IS 'Refuses a lead dispute decision unless the signed-in decider holds admissions.lead_dispute.decide on HQ (OPS-02, Milestone 1 task 23).';
+
+--
+-- Name: mark_lead_key_destroyed(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_submit
+--
+
+CREATE FUNCTION admissions.mark_lead_key_destroyed(p_tenant_id uuid, p_lead_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  UPDATE admissions.leads l SET dek_destroyed_at = pg_catalog.now()
+   WHERE l.tenant_id = p_tenant_id AND l.id = p_lead_id
+     AND l.pii_shredded_at IS NOT NULL AND l.dek_destroyed_at IS NULL;
+END
+$$;
+
+ALTER FUNCTION admissions.mark_lead_key_destroyed(p_tenant_id uuid, p_lead_id uuid) OWNER TO fn_admissions_submit;
+
+--
+-- Name: FUNCTION mark_lead_key_destroyed(p_tenant_id uuid, p_lead_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_submit
+--
+
+COMMENT ON FUNCTION admissions.mark_lead_key_destroyed(p_tenant_id uuid, p_lead_id uuid) IS 'Marks a shredded lead''s key destroyed (task 24).';
+
+--
+-- Name: pending_lead_key_destructions(timestamp with time zone, uuid, integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_submit
+--
+
+CREATE FUNCTION admissions.pending_lead_key_destructions(p_after_shredded_at timestamp with time zone, p_after_id uuid, p_limit integer) RETURNS TABLE(tenant_id uuid, lead_id uuid, shredded_at timestamp with time zone)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 1000 THEN
+    RAISE EXCEPTION 'admissions.shred_limit: the batch size is 1 to 1000'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  RETURN QUERY
+    SELECT l.tenant_id, l.id, l.pii_shredded_at FROM admissions.leads l
+     WHERE l.pii_shredded_at IS NOT NULL AND l.dek_destroyed_at IS NULL
+       AND (p_after_shredded_at IS NULL
+            OR (l.pii_shredded_at, l.id) > (p_after_shredded_at, p_after_id))
+     ORDER BY l.pii_shredded_at, l.id
+     LIMIT p_limit;
+END
+$$;
+
+ALTER FUNCTION admissions.pending_lead_key_destructions(p_after_shredded_at timestamp with time zone, p_after_id uuid, p_limit integer) OWNER TO fn_admissions_submit;
+
+--
+-- Name: FUNCTION pending_lead_key_destructions(p_after_shredded_at timestamp with time zone, p_after_id uuid, p_limit integer); Type: COMMENT; Schema: admissions; Owner: fn_admissions_submit
+--
+
+COMMENT ON FUNCTION admissions.pending_lead_key_destructions(p_after_shredded_at timestamp with time zone, p_after_id uuid, p_limit integer) IS 'Shredded leads whose data key is still to be destroyed, as keyset pages (task 24).';
 
 --
 -- Name: published_catalog_countries(); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_catalog
@@ -1466,10 +1591,12 @@ COMMENT ON FUNCTION admissions.search_published_catalog_entries(p_country text, 
 -- Name: shred_converted_leads(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_submit
 --
 
-CREATE FUNCTION admissions.shred_converted_leads(p_person_id uuid, p_request_id uuid) RETURNS TABLE(dek_id uuid)
+CREATE FUNCTION admissions.shred_converted_leads(p_person_id uuid, p_request_id uuid) RETURNS integer
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
+DECLARE
+  v_count integer;
 BEGIN
   IF NOT privacy.erasure_allows_admissions(p_person_id, p_request_id) THEN
     RAISE EXCEPTION 'admissions.erasure_not_allowed: no approved erasure for this person'
@@ -1480,11 +1607,8 @@ BEGIN
    WHERE l.status = 'converted' AND l.pii_shredded_at IS NULL
      AND l.converted_application_id IN (SELECT a.id FROM admissions.applications a
                                          WHERE a.person_id = p_person_id);
-  RETURN QUERY
-    SELECT l.dek_id FROM admissions.leads l
-     WHERE l.status = 'converted'
-       AND l.converted_application_id IN (SELECT a.id FROM admissions.applications a
-                                           WHERE a.person_id = p_person_id);
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count;
 END
 $$;
 
@@ -1494,13 +1618,13 @@ ALTER FUNCTION admissions.shred_converted_leads(p_person_id uuid, p_request_id u
 -- Name: FUNCTION shred_converted_leads(p_person_id uuid, p_request_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_submit
 --
 
-COMMENT ON FUNCTION admissions.shred_converted_leads(p_person_id uuid, p_request_id uuid) IS 'Erasure: clears the blind indexes of leads converted from the person and returns their keys (D14, task 24).';
+COMMENT ON FUNCTION admissions.shred_converted_leads(p_person_id uuid, p_request_id uuid) IS 'Erasure: clears the blind indexes of leads converted from the person; their keys become pending destruction (D14, task 24).';
 
 --
 -- Name: shred_released_converted_leads(integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_submit
 --
 
-CREATE FUNCTION admissions.shred_released_converted_leads(p_limit integer) RETURNS TABLE(dek_id uuid)
+CREATE FUNCTION admissions.shred_released_converted_leads(p_limit integer) RETURNS integer
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
@@ -1513,7 +1637,7 @@ BEGIN
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
   FOR v_lead IN
-    SELECT l.tenant_id, l.id, l.dek_id
+    SELECT l.tenant_id, l.id
       FROM admissions.leads l
      WHERE l.status = 'converted' AND l.pii_shredded_at IS NULL
        AND (SELECT e.action FROM privacy.consent_events e
@@ -1525,17 +1649,16 @@ BEGIN
      ORDER BY l.tenant_id, l.id
   LOOP
     EXIT WHEN v_done >= p_limit;
-    IF NOT privacy.lead_person_on_hold(v_lead.tenant_id, v_lead.id) THEN
+    IF NOT privacy.lead_on_hold(v_lead.tenant_id, v_lead.id) THEN
       UPDATE admissions.leads l
          SET email_hmac = NULL, phone_hmac = NULL, pii_shredded_at = pg_catalog.now()
        WHERE l.tenant_id = v_lead.tenant_id AND l.id = v_lead.id AND l.pii_shredded_at IS NULL;
       IF FOUND THEN
         v_done := v_done + 1;
-        dek_id := v_lead.dek_id;
-        RETURN NEXT;
       END IF;
     END IF;
   END LOOP;
+  RETURN v_done;
 END
 $$;
 
@@ -1545,7 +1668,7 @@ ALTER FUNCTION admissions.shred_released_converted_leads(p_limit integer) OWNER 
 -- Name: FUNCTION shred_released_converted_leads(p_limit integer); Type: COMMENT; Schema: admissions; Owner: fn_admissions_submit
 --
 
-COMMENT ON FUNCTION admissions.shred_released_converted_leads(p_limit integer) IS 'Shreds converted leads whose consent was withdrawn once their person is no longer under a legal hold (task 24).';
+COMMENT ON FUNCTION admissions.shred_released_converted_leads(p_limit integer) IS 'Shreds converted leads whose consent was withdrawn once no legal hold covers them (task 24).';
 
 --
 -- Name: submit_application(uuid, bytea, integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_submit
@@ -15673,10 +15796,10 @@ ALTER FUNCTION privacy.guard_legal_hold_change() OWNER TO app_migrator;
 COMMENT ON FUNCTION privacy.guard_legal_hold_change() IS 'Legal holds: privacy officers only; release by a second officer, never the requester or the held person (task 46).';
 
 --
--- Name: lead_person_on_hold(uuid, uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
+-- Name: lead_on_hold(uuid, uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
 --
 
-CREATE FUNCTION privacy.lead_person_on_hold(p_tenant_id uuid, p_lead_id uuid) RETURNS boolean
+CREATE FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) RETURNS boolean
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
@@ -15694,19 +15817,22 @@ BEGIN
   IF NOT FOUND THEN
     RETURN false;
   END IF;
+  -- A hold of the person, or of the lead's tenant (the predicate of the
+  -- export purge, task 46; commit security review of task 24).
   RETURN EXISTS (SELECT 1 FROM privacy.legal_holds h
-                  WHERE h.tenant_id = app.hq_tenant_id() AND h.scope_type = 'person'
-                    AND h.scope_id = v_person AND h.released_at IS NULL);
+                  WHERE h.tenant_id = app.hq_tenant_id() AND h.released_at IS NULL
+                    AND ((h.scope_type = 'person' AND h.scope_id = v_person)
+                         OR (h.scope_type = 'tenant' AND h.scope_id = p_tenant_id)));
 END
 $$;
 
-ALTER FUNCTION privacy.lead_person_on_hold(p_tenant_id uuid, p_lead_id uuid) OWNER TO fn_privacy_requests;
+ALTER FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) OWNER TO fn_privacy_requests;
 
 --
--- Name: FUNCTION lead_person_on_hold(p_tenant_id uuid, p_lead_id uuid); Type: COMMENT; Schema: privacy; Owner: fn_privacy_requests
+-- Name: FUNCTION lead_on_hold(p_tenant_id uuid, p_lead_id uuid); Type: COMMENT; Schema: privacy; Owner: fn_privacy_requests
 --
 
-COMMENT ON FUNCTION privacy.lead_person_on_hold(p_tenant_id uuid, p_lead_id uuid) IS 'Whether the person a converted lead became is under an active legal hold (task 24, SEC-08).';
+COMMENT ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) IS 'Whether a converted lead is under an active legal hold of its person or its tenant (task 24, SEC-08).';
 
 --
 -- Name: purge_expired_export_packages(integer); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_retention
@@ -16944,6 +17070,8 @@ CREATE TABLE admissions.leads (
     row_version integer DEFAULT 1 NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    matching_disabled_at timestamp with time zone,
+    dek_destroyed_at timestamp with time zone,
     CONSTRAINT leads_campaign_source_format CHECK ((campaign_source ~ '^[a-z0-9][a-z0-9_.-]{0,63}$'::text)),
     CONSTRAINT leads_contact_present CHECK (((pii_shredded_at IS NOT NULL) OR ((given_name_enc IS NOT NULL) AND (family_name_enc IS NOT NULL) AND (email_enc IS NOT NULL) AND (email_hmac IS NOT NULL)))),
     CONSTRAINT leads_contacted_has_evidence CHECK (((status = ANY (ARRAY['new'::text, 'lost'::text])) OR (first_contact_at IS NOT NULL))),
@@ -16954,6 +17082,7 @@ CREATE TABLE admissions.leads (
     CONSTRAINT leads_first_contact_method_known CHECK ((first_contact_method = ANY (ARRAY['phone'::text, 'email'::text, 'in_person'::text, 'message'::text]))),
     CONSTRAINT leads_first_contact_pair CHECK ((((first_contact_at IS NULL) = (first_contact_by IS NULL)) AND ((first_contact_at IS NULL) = (first_contact_method IS NULL)))),
     CONSTRAINT leads_given_name_envelope CHECK (((substr(given_name_enc, 1, 4) = '\x49564501'::bytea) AND ((length(given_name_enc) >= 32) AND (length(given_name_enc) <= 4096)))),
+    CONSTRAINT leads_key_destroyed_after_shred CHECK (((dek_destroyed_at IS NULL) OR (pii_shredded_at IS NOT NULL))),
     CONSTRAINT leads_key_version_positive CHECK ((hmac_key_version >= 1)),
     CONSTRAINT leads_phone_envelope CHECK (((substr(phone_enc, 1, 4) = '\x49564501'::bytea) AND ((length(phone_enc) >= 32) AND (length(phone_enc) <= 4096)))),
     CONSTRAINT leads_phone_hmac_size CHECK ((length(phone_hmac) = 32)),
@@ -17116,6 +17245,18 @@ COMMENT ON COLUMN admissions.leads.created_at IS 'class=internal';
 --
 
 COMMENT ON COLUMN admissions.leads.updated_at IS 'class=internal';
+
+--
+-- Name: COLUMN leads.matching_disabled_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.matching_disabled_at IS 'class=internal';
+
+--
+-- Name: COLUMN leads.dek_destroyed_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.leads.dek_destroyed_at IS 'class=internal';
 
 --
 -- Name: status_history; Type: TABLE; Schema: admissions; Owner: app_migrator
@@ -36462,6 +36603,13 @@ REVOKE ALL ON FUNCTION admissions.check_duplicate_lead(p_lead_id uuid, p_correla
 GRANT ALL ON FUNCTION admissions.check_duplicate_lead(p_lead_id uuid, p_correlation_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION claim_lead_key_destruction(p_tenant_id uuid, p_lead_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_submit
+--
+
+REVOKE ALL ON FUNCTION admissions.claim_lead_key_destruction(p_tenant_id uuid, p_lead_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.claim_lead_key_destruction(p_tenant_id uuid, p_lead_id uuid) TO app_worker;
+
+--
 -- Name: FUNCTION current_application_notice(p_country_code text); Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
@@ -36498,6 +36646,20 @@ REVOKE ALL ON FUNCTION admissions.guard_lead_change() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION admissions.lead_dispute_decision_guard() FROM PUBLIC;
+
+--
+-- Name: FUNCTION mark_lead_key_destroyed(p_tenant_id uuid, p_lead_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_submit
+--
+
+REVOKE ALL ON FUNCTION admissions.mark_lead_key_destroyed(p_tenant_id uuid, p_lead_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.mark_lead_key_destroyed(p_tenant_id uuid, p_lead_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION pending_lead_key_destructions(p_after_shredded_at timestamp with time zone, p_after_id uuid, p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_submit
+--
+
+REVOKE ALL ON FUNCTION admissions.pending_lead_key_destructions(p_after_shredded_at timestamp with time zone, p_after_id uuid, p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.pending_lead_key_destructions(p_after_shredded_at timestamp with time zone, p_after_id uuid, p_limit integer) TO app_worker;
 
 --
 -- Name: FUNCTION published_catalog_countries(); Type: ACL; Schema: admissions; Owner: fn_admissions_catalog
@@ -39668,12 +39830,12 @@ REVOKE ALL ON FUNCTION privacy.guard_dsr_task_change() FROM PUBLIC;
 REVOKE ALL ON FUNCTION privacy.guard_legal_hold_change() FROM PUBLIC;
 
 --
--- Name: FUNCTION lead_person_on_hold(p_tenant_id uuid, p_lead_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
+-- Name: FUNCTION lead_on_hold(p_tenant_id uuid, p_lead_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
 --
 
-REVOKE ALL ON FUNCTION privacy.lead_person_on_hold(p_tenant_id uuid, p_lead_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION privacy.lead_person_on_hold(p_tenant_id uuid, p_lead_id uuid) TO app_api;
-GRANT ALL ON FUNCTION privacy.lead_person_on_hold(p_tenant_id uuid, p_lead_id uuid) TO fn_admissions_submit;
+REVOKE ALL ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) TO app_api;
+GRANT ALL ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) TO fn_admissions_submit;
 
 --
 -- Name: FUNCTION purge_expired_export_packages(p_limit integer); Type: ACL; Schema: privacy; Owner: fn_privacy_retention
@@ -40264,6 +40426,19 @@ GRANT SELECT(converted_application_id) ON TABLE admissions.leads TO fn_privacy_r
 
 GRANT UPDATE(pii_shredded_at) ON TABLE admissions.leads TO fn_admissions_submit;
 GRANT UPDATE(pii_shredded_at) ON TABLE admissions.leads TO app_api;
+
+--
+-- Name: COLUMN leads.matching_disabled_at; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(matching_disabled_at) ON TABLE admissions.leads TO fn_admissions_submit;
+GRANT UPDATE(matching_disabled_at) ON TABLE admissions.leads TO app_api;
+
+--
+-- Name: COLUMN leads.dek_destroyed_at; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(dek_destroyed_at) ON TABLE admissions.leads TO fn_admissions_submit;
 
 --
 -- Name: TABLE status_history; Type: ACL; Schema: admissions; Owner: app_migrator

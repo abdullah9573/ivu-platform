@@ -180,6 +180,8 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
   let privacyOfficer: FakePerson;
   let privacyOfficerB: FakePerson;
   let franchiseQ: string;
+  let franchiseC: string;
+  let counsellorC: FakePerson;
   let directorB: FakePerson;
   let directorC: FakePerson;
   let officer: FakePerson;
@@ -471,8 +473,10 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
     franchiseA = await newFranchise('XP');
     franchiseB = await newFranchise('XP');
     franchiseQ = await newFranchise('XQ');
+    franchiseC = await newFranchise('XP');
     counsellorA = await counsellor(franchiseA, 'counsellor-a');
     counsellorB = await counsellor(franchiseB, 'counsellor-b');
+    counsellorC = await counsellor(franchiseC, 'counsellor-c');
 
     const registrar = { personId: randomUUID(), tenantIds: [HQ_TENANT_ID] };
     const structure = () => ({ caller: registrar, idempotency: idem('POST /v1/test') });
@@ -1094,13 +1098,20 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
         (
           await as(
             counsellorA,
-            sql`SELECT l.email_hmac IS NULL AS cleared, l.pii_shredded_at IS NOT NULL AS shredded
+            sql`SELECT l.email_hmac IS NULL AS cleared, l.pii_shredded_at IS NOT NULL AS shredded,
+                       l.matching_disabled_at IS NOT NULL AS unmatched,
+                       l.dek_destroyed_at IS NOT NULL AS destroyed
                   FROM admissions.leads l
                  WHERE l.tenant_id = ${franchiseA}::uuid AND l.id = ${lead.lead.id}::uuid`,
           )
         )[0];
-      // Recorded, nothing destroyed; the consent is withdrawn.
-      expect(await state()).toEqual({ cleared: false, shredded: false });
+      // Recorded and out of matching, nothing destroyed; the consent is withdrawn.
+      expect(await state()).toEqual({
+        cleared: false,
+        shredded: false,
+        unmatched: true,
+        destroyed: false,
+      });
       // The franchise cannot tell: the lead reads as a shredded one, and
       // the deferral is on the HQ stream only.
       const seen = await readLead(
@@ -1151,7 +1162,12 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
       expect(forced.message).toContain('admissions.lead_shred_held');
       // The worker leaves it while held.
       await shredReleasedConvertedLeads(worker.writerPool, keyStore);
-      expect(await state()).toEqual({ cleared: false, shredded: false });
+      expect(await state()).toEqual({
+        cleared: false,
+        shredded: false,
+        unmatched: true,
+        destroyed: false,
+      });
 
       await requestLegalHoldRelease(api.writer, {
         caller: await callerOf(privacyOfficer),
@@ -1166,8 +1182,13 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
         idempotency: idem('POST /v1/legal-holds/:holdId/release'),
         holdId: placed.hold.id,
       });
-      expect(await shredReleasedConvertedLeads(worker.writerPool, keyStore)).toBeGreaterThan(0);
-      expect(await state()).toEqual({ cleared: true, shredded: true });
+      expect((await shredReleasedConvertedLeads(worker.writerPool, keyStore)).shredded).toBe(1);
+      expect(await state()).toEqual({
+        cleared: true,
+        shredded: true,
+        unmatched: true,
+        destroyed: true,
+      });
       const after = await readLead(
         api.reader,
         keyStore,
@@ -1176,6 +1197,200 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
         lead.lead.id,
       );
       expect(after).toEqual(seen);
+    });
+  });
+
+  describe('legal holds of a tenant, key destruction and matching (commit security review)', () => {
+    /** A contacted lead of `tenantId` converted by its person's submission; returns both. */
+    async function convertedLead(counsellorOf: FakePerson, tenantId: string, label: string) {
+      const email = fakeEmail(label);
+      const applicant = await registerFakePerson(api, keyStore, email);
+      const entry = await publishedEntry(tenantId);
+      const body = {
+        givenName: 'Example',
+        familyName: 'Converted',
+        email,
+        phone: '+10000000088',
+        catalogEntryId: entry,
+        campaignSource: 'spring_fair_2027',
+        consent: { noticeVersionId: LEAD_NOTICE, method: 'paper' as const },
+      };
+      const lead = await createLead(api.writer, keyStore, {
+        caller: await callerOf(counsellorOf),
+        tenantId,
+        idempotency: idem('POST /v1/tenants/{tenantId}/leads', body),
+        body,
+      });
+      await stepLead(api.writer, keyStore, () => undefined, {
+        caller: await callerOf(counsellorOf),
+        tenantId,
+        leadId: lead.lead.id,
+        step: 'contacted',
+        contact: {
+          method: 'phone',
+          contactedAt: new Date(new Date(lead.lead.createdAt).getTime() + 1).toISOString(),
+        },
+        idempotency: idem('POST /v1/tenants/{tenantId}/leads/{leadId}/contacted'),
+      });
+      const draft = await completeDraft(applicant, entry);
+      await submit(applicant, draft.id);
+      return { applicant, email, leadId: lead.lead.id };
+    }
+
+    function withdraw(counsellorOf: FakePerson, tenantId: string, leadId: string) {
+      return callerOf(counsellorOf).then((caller) =>
+        withdrawLeadConsent(api.writer, keyStore, {
+          caller,
+          tenantId,
+          leadId,
+          idempotency: idem('POST /v1/tenants/{tenantId}/leads/{leadId}/consent-withdrawal'),
+          body: { method: 'paper' },
+        }),
+      );
+    }
+
+    async function leadState(counsellorOf: FakePerson, tenantId: string, leadId: string) {
+      return (
+        await as(
+          counsellorOf,
+          sql`SELECT l.pii_shredded_at IS NOT NULL AS shredded,
+                     l.matching_disabled_at IS NOT NULL AS unmatched,
+                     l.dek_destroyed_at IS NOT NULL AS destroyed
+                FROM admissions.leads l
+               WHERE l.tenant_id = ${tenantId}::uuid AND l.id = ${leadId}::uuid`,
+        )
+      )[0];
+    }
+
+    async function placeHold(scopeType: 'person' | 'tenant', scopeId: string) {
+      const body = { scopeType, scopeId, reasonCode: 'litigation', caseReference: 'EX-2027/025' };
+      return placeLegalHold(api.writer, {
+        caller: await callerOf(privacyOfficer),
+        idempotency: idem('POST /v1/legal-holds', body),
+        body,
+      });
+    }
+
+    async function releaseHold(holdId: string) {
+      await requestLegalHoldRelease(api.writer, {
+        caller: await callerOf(privacyOfficer),
+        idempotency: idem('POST /v1/legal-holds/:holdId/release-request', {
+          reasonCode: 'matter_closed',
+        }),
+        holdId,
+        body: { reasonCode: 'matter_closed' },
+      });
+      await releaseLegalHold(api.writer, {
+        caller: await callerOf(privacyOfficerB),
+        idempotency: idem('POST /v1/legal-holds/:holdId/release'),
+        holdId,
+      });
+    }
+
+    it('honours a hold of the lead’s tenant on the withdrawal path and in the worker', async () => {
+      const { leadId } = await convertedLead(counsellorC, franchiseC, 'tenant-hold');
+      const placed = await placeHold('tenant', franchiseC);
+      await withdraw(counsellorC, franchiseC, leadId);
+      expect(await leadState(counsellorC, franchiseC, leadId)).toEqual({
+        shredded: false,
+        unmatched: true,
+        destroyed: false,
+      });
+      await shredReleasedConvertedLeads(worker.writerPool, keyStore);
+      expect(await leadState(counsellorC, franchiseC, leadId)).toEqual({
+        shredded: false,
+        unmatched: true,
+        destroyed: false,
+      });
+      await releaseHold(placed.hold.id);
+      await shredReleasedConvertedLeads(worker.writerPool, keyStore);
+      expect(await leadState(counsellorC, franchiseC, leadId)).toEqual({
+        shredded: true,
+        unmatched: true,
+        destroyed: true,
+      });
+    });
+
+    it('keeps a shredded lead’s key while a hold placed after the shred stands, and retries a failed destruction', async () => {
+      const { applicant, leadId } = await convertedLead(counsellorC, franchiseC, 'late-hold');
+      await withdraw(counsellorC, franchiseC, leadId);
+      // Shredded at once (no hold), the key pending.
+      expect(await leadState(counsellorC, franchiseC, leadId)).toEqual({
+        shredded: true,
+        unmatched: true,
+        destroyed: false,
+      });
+      const placed = await placeHold('person', applicant.personId);
+      await shredReleasedConvertedLeads(worker.writerPool, keyStore);
+      expect((await leadState(counsellorC, franchiseC, leadId))?.destroyed).toBe(false);
+      await releaseHold(placed.hold.id);
+      // A key store failure leaves the key pending and is alerted.
+      const alerts: string[] = [];
+      const failing = {
+        destroyDataKey: () => Promise.reject(new Error('example key store outage')),
+      };
+      const failed = await shredReleasedConvertedLeads(worker.writerPool, failing, (alert) =>
+        alerts.push(alert.code),
+      );
+      expect(failed.keysFailed).toBeGreaterThan(0);
+      expect(alerts).toEqual(['lead-key-destruction-failed']);
+      expect((await leadState(counsellorC, franchiseC, leadId))?.destroyed).toBe(false);
+      await shredReleasedConvertedLeads(worker.writerPool, keyStore);
+      expect((await leadState(counsellorC, franchiseC, leadId))?.destroyed).toBe(true);
+    });
+
+    it('destroys an unheld key in one run even behind more held keys than a page holds', async () => {
+      // First everything already pending is destroyed, so the order is known.
+      await shredReleasedConvertedLeads(worker.writerPool, keyStore);
+      const held = await convertedLead(counsellorC, franchiseC, 'page-held');
+      await withdraw(counsellorC, franchiseC, held.leadId);
+      const placed = await placeHold('person', held.applicant.personId);
+      const free = await convertedLead(counsellorC, franchiseC, 'page-free');
+      await withdraw(counsellorC, franchiseC, free.leadId);
+      // A page of one: the held key comes first and is skipped.
+      await shredReleasedConvertedLeads(worker.writerPool, keyStore, undefined, 1);
+      expect((await leadState(counsellorC, franchiseC, held.leadId))?.destroyed).toBe(false);
+      expect((await leadState(counsellorC, franchiseC, free.leadId))?.destroyed).toBe(true);
+      await releaseHold(placed.hold.id);
+    });
+
+    it('never matches a held, withdrawn converted lead in another franchise’s duplicate check', async () => {
+      const { applicant, email, leadId } = await convertedLead(
+        counsellorC,
+        franchiseC,
+        'held-match',
+      );
+      const placed = await placeHold('person', applicant.personId);
+      await withdraw(counsellorC, franchiseC, leadId);
+      expect((await leadState(counsellorC, franchiseC, leadId))?.unmatched).toBe(true);
+      // Franchise B adds the same person; its first contact runs the check.
+      const body = {
+        givenName: 'Example',
+        familyName: 'Other',
+        email,
+        catalogEntryId: await publishedEntry(franchiseB),
+        campaignSource: 'spring_fair_2027',
+        consent: { noticeVersionId: LEAD_NOTICE, method: 'paper' as const },
+      };
+      const other = await createLead(api.writer, keyStore, {
+        caller: await callerOf(counsellorB),
+        tenantId: franchiseB,
+        idempotency: idem('POST /v1/tenants/{tenantId}/leads', body),
+        body,
+      });
+      const contacted = await stepLead(api.writer, keyStore, () => undefined, {
+        caller: await callerOf(counsellorB),
+        tenantId: franchiseB,
+        leadId: other.lead.id,
+        step: 'contacted',
+        contact: {
+          method: 'phone',
+          contactedAt: new Date(new Date(other.lead.createdAt).getTime() + 1).toISOString(),
+        },
+        idempotency: idem('POST /v1/tenants/{tenantId}/leads/{leadId}/contacted'),
+      });
+      expect(contacted.lead.duplicateCheck).toBe('none');
+      await releaseHold(placed.hold.id);
     });
   });
 

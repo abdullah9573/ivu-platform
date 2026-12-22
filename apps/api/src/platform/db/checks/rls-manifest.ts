@@ -1569,6 +1569,7 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         email_hmac: ['INSERT', 'UPDATE'],
         phone_hmac: ['INSERT', 'UPDATE'],
         pii_shredded_at: ['UPDATE'],
+        matching_disabled_at: ['UPDATE'],
         status: ['UPDATE'],
         assigned_membership_id: ['INSERT', 'UPDATE'],
         first_contact_at: ['UPDATE'],
@@ -1589,6 +1590,8 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         'email_hmac',
         'phone_hmac',
         'pii_shredded_at',
+        'matching_disabled_at',
+        'dek_destroyed_at',
       ]),
     },
   },
@@ -3131,7 +3134,10 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // and privacy's hold check for one converted lead (commit review of task 24).
   'admissions.current_application_notice(text)': ['app_api'],
   'admissions.shred_released_converted_leads(integer)': ['app_worker'],
-  'privacy.lead_person_on_hold(uuid, uuid)': ['app_api', ADMISSIONS_SUBMIT_OWNER],
+  'admissions.pending_lead_key_destructions(timestamp with time zone, uuid, integer)': ['app_worker'],
+  'admissions.claim_lead_key_destruction(uuid, uuid)': ['app_worker'],
+  'admissions.mark_lead_key_destroyed(uuid, uuid)': ['app_worker'],
+  'privacy.lead_on_hold(uuid, uuid)': ['app_api', ADMISSIONS_SUBMIT_OWNER],
 };
 
 /**
