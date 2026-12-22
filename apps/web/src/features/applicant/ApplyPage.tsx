@@ -14,12 +14,19 @@ import {
 import { useAuth } from '@/features/auth/AuthContext';
 import { api } from '@/lib/api';
 import { ApiError } from '@/lib/errors';
-import { formatDate, formatDateTime, formatMinor, formatTime } from '@/lib/format';
+import { formatDateTime, formatMinor, formatTime } from '@/lib/format';
 import { QueryState } from '@/lib/QueryState';
 import { useParams } from '@/lib/router';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
-import { useProgramme } from '@/lib/useApi';
-import type { Programme } from '@/mocks/fixtures';
+import { usePublicCatalogEntry } from '@/lib/useApi';
+import type { PublicCatalogEntryDetail } from '@ivu/contracts';
+import {
+  canApply,
+  CLOSED_REASON,
+  formatDuration,
+  LEVEL_LABEL,
+  tuitionOf,
+} from '@/features/public/catalog/labels';
 import {
   DOCUMENT_TYPES,
   type Application,
@@ -148,7 +155,8 @@ function StepBar({ current }: { current: number }) {
 }
 
 /** The quiet side column of page 17: the programme, then help. */
-function SideColumn({ programme }: { programme: Programme }) {
+function SideColumn({ programme }: { programme: PublicCatalogEntryDetail }) {
+  const tuition = tuitionOf(programme);
   return (
     <aside className="applicant-side" aria-label="About this application">
       <section>
@@ -156,19 +164,24 @@ function SideColumn({ programme }: { programme: Programme }) {
         <dl className="facts">
           <div>
             <dt>Level</dt>
-            <dd>{programme.level}</dd>
+            <dd>{LEVEL_LABEL[programme.program.level]}</dd>
           </div>
           <div>
             <dt>Length</dt>
-            <dd>{programme.duration}</dd>
+            <dd>{formatDuration(programme.durationMonths)}</dd>
           </div>
-          <div>
-            <dt>Fee</dt>
-            <dd>{formatMinor(programme.feeMinor, programme.currency)}</dd>
-          </div>
+          {tuition ? (
+            <div>
+              <dt>Fee</dt>
+              <dd>
+                {formatMinor(tuition.amountMinor, tuition.currency)}{' '}
+                <span className="muted">({tuition.description.toLowerCase()})</span>
+              </dd>
+            </div>
+          ) : null}
           <div>
             <dt>Apply by</dt>
-            <dd>{formatDate(programme.deadline)}</dd>
+            <dd>{formatDateTime(programme.intake.applicationDeadline)}</dd>
           </div>
         </dl>
         <p>You do not pay anything to apply.</p>
@@ -199,7 +212,7 @@ function SideColumn({ programme }: { programme: Programme }) {
 
 /** Props of ApplyForm. */
 interface ApplyFormProps {
-  programme: Programme & { intakeId: string };
+  programme: PublicCatalogEntryDetail;
   draft: Application | undefined;
 }
 
@@ -355,8 +368,7 @@ function ApplyForm({ programme, draft }: ApplyFormProps) {
 
   /** Starts the draft on the server the first time, then saves the answers into it. */
   const save = async (next: FormAnswers): Promise<Application> => {
-    const current =
-      app ?? (await api.startDraft(programme.intakeId, startKey(['start', programme.intakeId])));
+    const current = app ?? (await api.startDraft(programme.id, startKey(['start', programme.id])));
     const saved = await api.saveDraft(
       current.id,
       { formAnswers: next, rowVersion: current.rowVersion },
@@ -524,7 +536,7 @@ function ApplyForm({ programme, draft }: ApplyFormProps) {
         <StepBar current={step} />
         <div>
           <p className="applicant-eyebrow">
-            {programme.title} · {programme.level}
+            {programme.title} · {LEVEL_LABEL[programme.program.level]}
           </p>
           <h1 ref={stepHeading} tabIndex={-1} className="applicant-title">
             {STEPS[step - 1]}
@@ -803,27 +815,47 @@ function ApplyForm({ programme, draft }: ApplyFormProps) {
   );
 }
 
-/** Route `/apply/[id]`: the programme, and the applicant's draft for its intake if there is one. */
+/**
+ * Route `/apply/[id]`: the catalog entry chosen on its programme page (task 39), and the
+ * applicant's draft started from that entry (`catalogEntryId`) if there is one. An entry the catalog shows as not open offers
+ * no new form (Decisions 16), but a saved draft always opens; the server still checks every gate
+ * when the application is sent.
+ */
 export function ApplyPage() {
   const { id = '' } = useParams();
-  const prog = useProgramme(id);
+  const entry = usePublicCatalogEntry(id);
   const mine = useMyApplications();
   if (needsRegistration(mine.error)) return <RegistrationNeeded next={`/apply/${id}`} />;
   if (mine.isLoading) return <Skeleton />;
+  // A saved draft stays the applicant's own, whatever the public catalog shows now: the server's
+  // answers decide what may happen to it (task 24), not the catalog page.
+  const draft = (mine.data ?? []).find((a) => a.catalogEntryId === id && a.status === 'draft');
+  if (draft && entry.error instanceof ApiError && entry.error.status === 404)
+    return (
+      <section className="applicant-task">
+        <h1 className="applicant-title">{draft.programmeTitle}</h1>
+        <Banner tone="info" title="This programme is no longer listed.">
+          Your saved draft is kept. <a href="/application-status">See your applications</a>
+        </Banner>
+      </section>
+    );
   return (
-    <QueryState q={prog}>
+    <QueryState q={entry}>
       {(p) => {
-        const intakeId = p.intakeId;
-        if (!intakeId)
+        if (!canApply(p) && !draft)
           return (
-            <Banner tone="info" title="Applications for this programme are not open yet.">
-              Check the programme page for the next intake.
-            </Banner>
+            <section className="applicant-task">
+              <h1 className="applicant-title">{p.title}</h1>
+              <Banner tone="info" title="Applications for this programme are not open.">
+                {p.closedReason
+                  ? CLOSED_REASON[p.closedReason]
+                  : CLOSED_REASON.authorization_not_current}{' '}
+                <a href={`/programmes/${p.id}`}>Back to the programme page</a>
+              </Banner>
+            </section>
           );
-        const apps = mine.data ?? [];
         // Whether the person may start an application is the server's answer to `startDraft`.
-        const draft = apps.find((a) => a.intakeId === intakeId && a.status === 'draft');
-        return <ApplyForm programme={{ ...p, intakeId }} draft={draft} />;
+        return <ApplyForm programme={p} draft={draft} />;
       }}
     </QueryState>
   );

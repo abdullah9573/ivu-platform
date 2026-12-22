@@ -7,7 +7,7 @@
 import type * as ap from '@/features/applicant/contracts';
 import { DOCUMENT_TYPES } from '@/features/applicant/contracts';
 import { ApiError, FRIENDLY, type ProblemField } from '@/lib/errors';
-import { programmes } from './fixtures';
+import { CATALOG_IDS, catalogEntries, INTAKE_IDS } from './catalog-data';
 
 const delay = <T>(v: T, ms = 120) => new Promise<T>((r) => setTimeout(() => r(v), ms));
 const copy = <T>(v: T, ms?: number) => delay(structuredClone(v), ms);
@@ -23,10 +23,14 @@ export const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
 
 /** Preview policy: a country that is not approved for launch (REG-01). Clearly a mock choice. */
 const BLOCKED_COUNTRIES = new Set(['QA', 'ZZ']);
-/** Preview policy: a programme with no approved authorization in the applicant's country. */
-const UNAUTHORIZED_PROGRAMMES = new Set(['cert-ai']);
+/**
+ * Preview policy: programmes with no approved authorization in the applicant's country. `SC-PYDA`
+ * still shows as open in the preview catalog, as a catalog page cached before the authorization
+ * lapsed would (catalog-data.ts, `CATALOG_IDS.lapsed`).
+ */
+const UNAUTHORIZED_PROGRAMMES = new Set(['CERT-AAI', 'SC-PYDA']);
 /** Preview policy: an intake handled by a franchise that may not recruit now (HEF-01, task 15). */
-const SUSPENDED_FRANCHISE_INTAKES = new Set(['in-msc-ds-2027']);
+const SUSPENDED_FRANCHISE_INTAKES = new Set<string>([INTAKE_IDS.mscDs]);
 
 /** The preview clock. Tests pin it (tests rule: inject a clock); the preview uses the real time. */
 let clock: () => Date = () => new Date();
@@ -64,9 +68,10 @@ const seed = (): Store => {
   const offerApp: ap.Application = {
     id: 'a-3f9a2c',
     applicationNumber: 'APP-3F9A2C',
-    programmeId: 'bsc-cs',
+    catalogEntryId: CATALOG_IDS.bscCs,
+    programmeId: 'BSC-CS',
     programmeTitle: 'BSc Computer Science',
-    intakeId: 'in-bsc-cs-2027',
+    intakeId: INTAKE_IDS.bscCs,
     intakeLabel: 'Spring 2027',
     status: 'offer_made',
     formAnswers: {
@@ -103,9 +108,10 @@ const seed = (): Store => {
     ...structuredClone(offerApp),
     id: 'a-7k2m94',
     applicationNumber: 'APP-7K2M94',
-    programmeId: 'msc-ds',
+    catalogEntryId: CATALOG_IDS.mscDs,
+    programmeId: 'MSC-DS',
     programmeTitle: 'MSc Data Science',
-    intakeId: 'in-msc-ds-2027',
+    intakeId: INTAKE_IDS.mscDs,
     status: 'rejected',
     history: [
       { status: 'submitted', at: '2026-10-20T08:00:00Z' },
@@ -121,9 +127,10 @@ const seed = (): Store => {
     ...structuredClone(rejectedApp),
     id: 'a-9q4w2e',
     applicationNumber: 'APP-9Q4W2E',
-    programmeId: 'cert-ai',
+    catalogEntryId: CATALOG_IDS.certAi,
+    programmeId: 'CERT-AAI',
     programmeTitle: 'Certificate in Applied AI',
-    intakeId: 'in-cert-ai-2027',
+    intakeId: INTAKE_IDS.certAi,
     history: [
       { status: 'submitted', at: '2026-09-01T08:00:00Z' },
       { status: 'rejected', at: '2026-09-20T08:00:00Z' },
@@ -315,11 +322,14 @@ export const applicantMock = {
     await delay(null);
     return view(own(id));
   },
-  startDraft: (intakeId: string, key: string) =>
+  startDraft: (catalogEntryId: string, key: string) =>
     once(key, () => {
       const me = registeredCaller();
-      const programme = programmes.find((p) => p.intakeId === intakeId);
-      if (!programme) throw unprocessable('admissions.intake_closed');
+      // The entry must be one the catalog publishes; the intake comes from it. Whether its gate
+      // allows the sale is checked at submission, as the real API does.
+      const entry = catalogEntries.find((e) => e.id === catalogEntryId);
+      if (!entry) throw unprocessable('admissions.intake_closed');
+      const intakeId = entry.intake.intakeId;
       // One draft per intake: a second start returns the same draft (task 24).
       const existing = [...store.applications.values()].find(
         (a) => a.owner === me && a.app.intakeId === intakeId && a.app.status === 'draft',
@@ -339,10 +349,11 @@ export const applicantMock = {
       const app: ap.Application = {
         id: `a-draft-${store.applications.size + 1}`,
         applicationNumber: null,
-        programmeId: programme.id,
-        programmeTitle: programme.title,
+        catalogEntryId: entry.id,
+        programmeId: entry.program.code,
+        programmeTitle: entry.title,
         intakeId,
-        intakeLabel: 'Spring 2027',
+        intakeLabel: entry.intake.sessionName,
         status: 'draft',
         formAnswers: blankAnswers(),
         documents: [],
