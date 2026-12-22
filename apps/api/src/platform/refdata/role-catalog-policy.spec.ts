@@ -282,9 +282,12 @@ describe('role catalog: go-live roles and codes (task 65)', () => {
       'finance.invoice.issue',
       'finance.invoice.read',
       'finance.ledger.read',
+      // Task 64: later-phase read codes, for sample data only (Decisions 22 and 25).
+      'finance.procurement.read',
       'finance.refund.request',
       'finance.report.export',
       'finance.report.read',
+      'finance.settlement.read',
     ]);
     expect(role('hq_finance_officer').permissions.filter((code) => /approve/.test(code))).toEqual(
       [],
@@ -397,6 +400,96 @@ describe('role catalog: go-live roles and codes (task 65)', () => {
     ]) {
       expect([code, grantors(code), removers(code)]).toEqual([code, [], []]);
     }
+  });
+});
+
+/**
+ * The later-phase codes of task 64 and the roles that hold them (Decisions
+ * 22 and 25; SEC-02 deny by default). A read code opens a page with sample
+ * data only; an action code is held by no role until the feature is built.
+ * Each is confirmed again in the role-catalog pull request of the milestone
+ * that builds its endpoints, which removes it from this list.
+ */
+const RESERVED: Readonly<Record<string, readonly string[]>> = {
+  'ai.agent.approve': [],
+  'ai.agent.read': ['academic_board', 'academic_reviewer'],
+  'assessment.appeal.decide': [],
+  'assessment.appeal.read': ['examiner'],
+  'assessment.appeal.submit_own': [],
+  'assessment.exam_schedule.manage': [],
+  'assessment.exam_schedule.read': ['examiner', 'registrar'],
+  'assessment.item_bank.manage': [],
+  // Course-scoped examiners only: an HQ-wide reader could see live items of
+  // courses they take (security review of task 64; AI-ASSESS-02).
+  'assessment.item_bank.read': ['examiner'],
+  'classroom.discussion.post_own': [],
+  'compliance.authorization.read': ['franchise_director'],
+  'finance.settlement.approve': [],
+  'finance.settlement.read': [
+    'finance_approver',
+    'finance_officer',
+    'franchise_admin',
+    'hq_finance_approver',
+    'hq_finance_officer',
+  ],
+  'franchise.agreement.read': ['franchise_admin'],
+  'franchise.audit.close': [],
+  'franchise.audit.read': ['franchise_admin'],
+  'franchise.audit.respond': [],
+  'franchise.centre_request.decide': [],
+  'franchise.centre_request.read': ['franchise_admin'],
+  'franchise.centre_request.submit': [],
+  'franchise.network.read': ['franchise_director'],
+  'people.staff_record.read': ['hq_staff_admin'],
+  'finance.procurement.approve': [],
+  'finance.procurement.read': ['hq_finance_approver', 'hq_finance_officer'],
+  'finance.procurement.submit': [],
+  'quality.report.read': ['academic_board', 'franchise_director', 'registrar'],
+  'services.ticket.read': ['centre_manager', 'franchise_admin'],
+  'sis.enrolment.change_own': [],
+  'sis.transfer.accept': [],
+};
+const RESERVED_PREFIX = 'Reserved by task 64 (Phase ';
+const isReadCode = (code: string): boolean => code.endsWith('.read');
+
+describe('role catalog: later-phase codes (task 64, Decisions 22 and 25)', () => {
+  it('marks exactly the task 64 codes as reserved in the catalog', () => {
+    const marked = catalog.permissions
+      .filter((permission) => permission.description.startsWith(RESERVED_PREFIX))
+      .map((permission) => permission.code)
+      .sort();
+    expect(marked).toEqual(Object.keys(RESERVED).sort());
+  });
+
+  it('gives each reserved read code only to the roles that will use its page', () => {
+    const actual = Object.fromEntries(Object.keys(RESERVED).map((code) => [code, holders(code)]));
+    expect(actual).toEqual(
+      Object.fromEntries(
+        Object.entries(RESERVED).map(([code, roles]) => [code, [...roles].sort()]),
+      ),
+    );
+  });
+
+  it('gives no role a reserved action code: actions stay locked until built (SEC-02)', () => {
+    const held = Object.keys(RESERVED)
+      .filter((code) => !isReadCode(code))
+      .flatMap((code) => holders(code).map((holder) => `${holder}:${code}`));
+    expect(held).toEqual([]);
+  });
+
+  it('gives no student or applicant any reserved code', () => {
+    const self = catalog.roles.filter((entry) => entry.scopeLevel === 'self');
+    const leaks = self.flatMap((entry) =>
+      entry.permissions.filter((code) => code in RESERVED).map((code) => `${entry.code}:${code}`),
+    );
+    expect(leaks).toEqual([]);
+  });
+
+  it('binds no endpoint to a reserved code until its milestone confirms it again', () => {
+    // A route may declare only a code of the permission registry, and the
+    // guard denies any other code, so no endpoint can use a reserved code.
+    const bound = Object.keys(PERMISSION_REGISTRY).filter((code) => code in RESERVED);
+    expect(bound).toEqual([]);
   });
 });
 

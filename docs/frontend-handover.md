@@ -298,10 +298,10 @@ Wait for #84, #87 and #88 to merge before you change the files they touch (the s
 | **Student portal deny by default** (`TODO(M1-37)` in `portals.ts`) | Nothing | Ready now |
 | **Static samples on franchise later-phase pages outside mock mode** (`TODO(M1-41)` in `laterPhase.ts`) | Nothing | Ready now |
 | **`/hq/authorizations` read-only view of the real approvals** (`TODO(M1-16)`) | An API read route for task 16 | Task 16 merged, but it has no read route yet. Ask the lead. |
-| **Remaining design differences from PR #88**: phone pages keep the shell top bar, while the designs give each phone page its own header with a back arrow; design menu items with no catalog code are left out (Question bank, AI professors, Exam timetable, Academic quality, People and purchasing, AI agents) | Owner decision for the missing codes | Open |
+| **Remaining design differences from PR #88**: phone pages keep the shell top bar, while the designs give each phone page its own header with a back arrow; design menu items left out for want of a catalog code (Question bank, AI professors, Exam timetable, Academic quality, People and purchasing, AI agents); task 64 proposes their read codes (`apps/web/docs/screen-data.md`) | Task 64 merged (owner approval) | Open |
 | **Text size per person**: today it is remembered per device (`localStorage`) | A profile preference in the API; no task yet | Open |
 | **Task 37b items**: tenant name and type in `/v1/me`, `WWW-Authenticate` exposed by CORS, student and applicant self-scope codes in `/v1/me`, Keycloak login theme, password reset | Backend and realm work | Not started. Remove the `TODO(M1-37b)` markers in the web app when each lands. |
-| **Task 64**: later-phase permission codes | Backend role-catalog task | Not merged. Then move the codes out of `PENDING_CODES`. |
+| **Task 64**: later-phase permission codes | Backend role-catalog task | Pull request open, waiting for the owner's approval. It moves the codes into `CATALOG_CODES` and opens later-phase pages by their read codes. After it merges: add the design menu items above,; task 47 gives the safeguarding concerns page its own code. |
 
 Every task also follows the other backend tasks listed in the `TODO(M1-NN)` markers: 24, 26, 27 (applicant), 25, 26, 32 (HQ), 28, 29, 31 (student), 3, 7, 23, 26 (centre). Find them with `grep -rn "TODO(M1-" apps/web/src`.
 

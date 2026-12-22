@@ -54,12 +54,30 @@ describe('permission codes and the role catalog (task 37, Decisions 17 and 22)',
   });
 
   it('names the task that must add each pending code', () => {
-    // Role-catalog tasks 64 and 65, or the backend task whose endpoints a headquarters
-    // operations screen calls (task 43: tasks 18, 22 and 32).
-    for (const task of Object.values(PENDING_CODES)) expect(task).toMatch(/^M1-(18|22|32|6[45])$/);
+    // The backend task whose endpoints a headquarters operations screen calls (task 43: tasks 18,
+    // 22 and 32). Task 64 settled every code the web app proposed, so none waits for it.
+    for (const task of Object.values(PENDING_CODES)) expect(task).toMatch(/^M1-(18|22|32)$/);
   });
 
-  it('checks only codes that exist in the catalog or wait for task 64 or 65', () => {
+  it('opens each later-phase page by its read code and keeps its action code with no role (task 64, Decisions 22)', () => {
+    const holders = (code: string) =>
+      catalog.roles.filter((r) => r.permissions.includes(code)).map((r) => r.code);
+    const rules = Object.values(PORTALS).flatMap((p) => [...p.nav, ...(p.pages ?? [])]);
+    const pages: [string, string, string][] = [
+      ['/staff/appeals', 'assessment.appeal.read', 'assessment.appeal.decide'],
+      ['/franchise/quality', 'franchise.audit.read', 'franchise.audit.respond'],
+      ['/hq/settlements', 'finance.settlement.read', 'finance.settlement.approve'],
+      ['/hq/quality', 'quality.report.read', 'franchise.audit.close'],
+    ];
+    for (const [href, read, action] of pages) {
+      const rule = rules.find((r) => r.href === href);
+      expect(rule && needsOf(rule), href).toEqual([read, action]);
+      expect(holders(read).length, `${read} has a holder`).toBeGreaterThan(0);
+      expect(holders(action), `${action} is held by no role`).toEqual([]);
+    }
+  });
+
+  it('checks only codes that exist in the catalog or wait for their backend task', () => {
     const used = new Set<string>([
       APPLY_PERMISSION,
       ...HQ_OPERATIONS,

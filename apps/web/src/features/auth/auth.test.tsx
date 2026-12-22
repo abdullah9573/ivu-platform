@@ -180,7 +180,7 @@ describe('deny by default in the staff and HQ portals (ASVS V4.1.3)', () => {
     '%s: keeps its own search, help and notifications open to any member',
     (portal) => {
       const base = PORTALS[portal].base;
-      const one = portal === 'staff' ? ['finance.refund.request'] : ['franchise.territory.read'];
+      const one = portal === 'staff' ? ['finance.refund.request'] : ['franchise.agreement.approve'];
       for (const page of ['search', 'help', 'notifications']) {
         expect(canOpen(`${base}/${page}`, portal, one)).toBe(true);
       }
