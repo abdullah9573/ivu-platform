@@ -3571,6 +3571,49 @@ ALTER FUNCTION core.centre_country_code(p_tenant_id uuid, p_centre_id uuid) OWNE
 COMMENT ON FUNCTION core.centre_country_code(p_tenant_id uuid, p_centre_id uuid) IS 'The country of an active centre under the tenant, for the enrollment gate (HEF-01, task 16).';
 
 --
+-- Name: check_country_launch(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.check_country_launch() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_country text;
+  v_refusal text;
+BEGIN
+  IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
+                       FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
+    RETURN NEW;
+  END IF;
+  IF app.person_id() IS NULL THEN
+    RETURN NEW;
+  END IF;
+  IF NOT (NEW.state IN ('pending', 'applied')
+          AND (TG_OP = 'INSERT' OR OLD.state IS DISTINCT FROM NEW.state)
+          AND NEW.to_status = 'active'
+          AND NEW.from_status IN ('onboarding', 'suspended')) THEN
+    RETURN NEW;
+  END IF;
+  SELECT t.country_code INTO v_country FROM core.tenants t WHERE t.id = NEW.tenant_id;
+  v_refusal := compliance.country_launch_refusal(v_country);
+  IF v_refusal IS NOT NULL THEN
+    RAISE EXCEPTION '%: the franchise''s country may not launch', v_refusal
+      USING ERRCODE = '55000';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.check_country_launch() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_country_launch(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.check_country_launch() IS 'Row trigger: activation and reinstatement need the country''s launch approval (REG-01, task 21).';
+
+--
 -- Name: check_file_change(); Type: FUNCTION; Schema: core; Owner: app_migrator
 --
 
@@ -26879,6 +26922,12 @@ CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON core.status_history FOR E
 CREATE TRIGGER audit_tree_change AFTER INSERT ON core.tenant_parents FOR EACH ROW EXECUTE FUNCTION core.audit_tenant_tree_change();
 
 --
+-- Name: tenant_status_changes check_country_launch; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER check_country_launch BEFORE INSERT OR UPDATE OF state ON core.tenant_status_changes FOR EACH ROW EXECUTE FUNCTION core.check_country_launch();
+
+--
 -- Name: files check_file_change; Type: TRIGGER; Schema: core; Owner: app_migrator
 --
 
@@ -32111,6 +32160,7 @@ GRANT USAGE ON SCHEMA compliance TO app_api_hq;
 GRANT USAGE ON SCHEMA compliance TO app_worker;
 GRANT USAGE ON SCHEMA compliance TO app_refdata_sync;
 GRANT USAGE ON SCHEMA compliance TO fn_core_refdata;
+GRANT USAGE ON SCHEMA compliance TO fn_core_tenancy;
 
 --
 -- Name: SCHEMA core; Type: ACL; Schema: -; Owner: app_migrator
@@ -32512,6 +32562,7 @@ REVOKE ALL ON FUNCTION compliance.country_launch_refusal(p_country_code text) FR
 GRANT ALL ON FUNCTION compliance.country_launch_refusal(p_country_code text) TO app_api;
 GRANT ALL ON FUNCTION compliance.country_launch_refusal(p_country_code text) TO app_api_hq;
 GRANT ALL ON FUNCTION compliance.country_launch_refusal(p_country_code text) TO app_worker;
+GRANT ALL ON FUNCTION compliance.country_launch_refusal(p_country_code text) TO fn_core_tenancy;
 
 --
 -- Name: FUNCTION enrollment_refusal(p_program_version_id uuid, p_program_level text, p_awarding_body text, p_tenant_country text, p_delivery_country text, p_delivery_mode text, p_location_type text, p_location_ref text); Type: ACL; Schema: compliance; Owner: app_migrator
@@ -32531,6 +32582,7 @@ GRANT ALL ON FUNCTION compliance.legal_review_valid(p_review jsonb) TO app_api;
 GRANT ALL ON FUNCTION compliance.legal_review_valid(p_review jsonb) TO app_api_hq;
 GRANT ALL ON FUNCTION compliance.legal_review_valid(p_review jsonb) TO app_worker;
 GRANT ALL ON FUNCTION compliance.legal_review_valid(p_review jsonb) TO app_refdata_sync;
+GRANT ALL ON FUNCTION compliance.legal_review_valid(p_review jsonb) TO fn_core_tenancy;
 
 --
 -- Name: FUNCTION legal_review_complete(p_review jsonb); Type: ACL; Schema: compliance; Owner: app_migrator
@@ -32541,6 +32593,7 @@ GRANT ALL ON FUNCTION compliance.legal_review_complete(p_review jsonb) TO app_ap
 GRANT ALL ON FUNCTION compliance.legal_review_complete(p_review jsonb) TO app_api_hq;
 GRANT ALL ON FUNCTION compliance.legal_review_complete(p_review jsonb) TO app_worker;
 GRANT ALL ON FUNCTION compliance.legal_review_complete(p_review jsonb) TO app_refdata_sync;
+GRANT ALL ON FUNCTION compliance.legal_review_complete(p_review jsonb) TO fn_core_tenancy;
 
 --
 -- Name: TABLE refdata_new_parents; Type: ACL; Schema: compliance; Owner: app_migrator
@@ -32575,6 +32628,7 @@ GRANT ALL ON FUNCTION compliance.signoffs_valid(p_signoffs jsonb) TO app_api;
 GRANT ALL ON FUNCTION compliance.signoffs_valid(p_signoffs jsonb) TO app_api_hq;
 GRANT ALL ON FUNCTION compliance.signoffs_valid(p_signoffs jsonb) TO app_worker;
 GRANT ALL ON FUNCTION compliance.signoffs_valid(p_signoffs jsonb) TO app_refdata_sync;
+GRANT ALL ON FUNCTION compliance.signoffs_valid(p_signoffs jsonb) TO fn_core_tenancy;
 
 --
 -- Name: FUNCTION signoffs_complete(p_signoffs jsonb); Type: ACL; Schema: compliance; Owner: app_migrator
@@ -32585,6 +32639,7 @@ GRANT ALL ON FUNCTION compliance.signoffs_complete(p_signoffs jsonb) TO app_api;
 GRANT ALL ON FUNCTION compliance.signoffs_complete(p_signoffs jsonb) TO app_api_hq;
 GRANT ALL ON FUNCTION compliance.signoffs_complete(p_signoffs jsonb) TO app_worker;
 GRANT ALL ON FUNCTION compliance.signoffs_complete(p_signoffs jsonb) TO app_refdata_sync;
+GRANT ALL ON FUNCTION compliance.signoffs_complete(p_signoffs jsonb) TO fn_core_tenancy;
 
 --
 -- Name: FUNCTION accept_invitation(p_token text); Type: ACL; Schema: core; Owner: fn_core_memberships
@@ -33080,6 +33135,12 @@ REVOKE ALL ON FUNCTION core.centre_country_code(p_tenant_id uuid, p_centre_id uu
 GRANT ALL ON FUNCTION core.centre_country_code(p_tenant_id uuid, p_centre_id uuid) TO app_api;
 GRANT ALL ON FUNCTION core.centre_country_code(p_tenant_id uuid, p_centre_id uuid) TO app_api_hq;
 GRANT ALL ON FUNCTION core.centre_country_code(p_tenant_id uuid, p_centre_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION check_country_launch(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.check_country_launch() FROM PUBLIC;
 
 --
 -- Name: FUNCTION check_file_change(); Type: ACL; Schema: core; Owner: app_migrator
@@ -36118,6 +36179,7 @@ GRANT SELECT ON TABLE compliance.country_policies TO app_api;
 GRANT SELECT ON TABLE compliance.country_policies TO app_api_hq;
 GRANT SELECT ON TABLE compliance.country_policies TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE compliance.country_policies TO app_refdata_sync;
+GRANT SELECT ON TABLE compliance.country_policies TO fn_core_tenancy;
 
 --
 -- Name: TABLE program_authorization_locations; Type: ACL; Schema: compliance; Owner: app_migrator
