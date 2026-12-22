@@ -53,6 +53,12 @@ export const PERMISSION_REGISTRY = {
   // topic. Row-level security limits both to the caller's own rows.
   'notifications.self.read': { self: true, requiresGlobalScope: false },
   'notifications.self.manage': { self: true, requiresGlobalScope: false },
+  // The person's own data-subject requests under /v1/me/privacy-requests
+  // (Milestone 1 task 46, SEC-08): ask for an export, a correction or an
+  // erasure of your own data, and download your own released export. The
+  // database's self policies name the caller as subject; anyone else's
+  // request answers 404.
+  'privacy.self.request': { self: true, requiresGlobalScope: false },
   // A student's own hosted checkout (Milestone 1 task 31, CMS-FIN-02,
   // /v1/students/me/...): the database's definers open and show checkouts
   // only for invoices billed to the caller; anyone else's answers 404.
@@ -86,6 +92,11 @@ export const PERMISSION_REGISTRY = {
   'credentials.award.approve': role,
   'privacy.dsr.manage': role,
   'privacy.legal_hold.manage': role,
+  // The second approval of a data-subject export (Milestone 1 task 46;
+  // role-catalog data since task 65: privacy_officer and security_auditor),
+  // checked on the fixed HQ object; the database refuses the preparer, the
+  // requester and the subject.
+  'core.data_export.approve': role,
   'audit.event.read': role,
   'core.access_review.read': role,
   'core.membership.manage': role,

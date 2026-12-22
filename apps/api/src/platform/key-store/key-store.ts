@@ -51,6 +51,14 @@ export interface PersonalDataKeyStore extends AuditKeyStore {
   decrypt(principal: DecryptPrincipal, ciphertext: Ciphertext): Promise<Buffer>;
   /** Keyed HMAC of an already normalized value (see normalizeEmail and normalizePhone). */
   blindIndex(purpose: BlindIndexPurpose, normalizedValue: string): Promise<BlindIndex>;
+  /**
+   * Destroys one person's data key (crypto-shredding, D14; Milestone 1 task
+   * 46): every value encrypted under it, audit details included, becomes
+   * unreadable. Destroying a key that is already gone succeeds, so an
+   * erasure can be retried. Erasure completes when the last key-store
+   * backup holding the key expires (D14).
+   */
+  destroyDataKey(dekId: string): Promise<void>;
 }
 
 /** Injection token for the PersonalDataKeyStore. */
