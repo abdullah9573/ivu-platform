@@ -17,7 +17,22 @@ import {
 import { WebhookRefusalAudit } from './payments/application/webhook-refusals.js';
 import type { WebhookDeps } from './payments/application/webhooks.js';
 import type { PaymentProvider } from './payments/domain/payment-provider.js';
-import { API_DATABASE, type CounterStore, type DatabaseClients } from '../../platform/index.js';
+import {
+  API_DATABASE,
+  loggingAlertSink,
+  type AlertSink,
+  type CounterStore,
+  type DatabaseClients,
+} from '../../platform/index.js';
+import type { ObjectStorage } from '../files/index.js';
+import {
+  RECONCILIATION_ALERT_SINK,
+  RECONCILIATION_FILE_STORAGE,
+  ReconciliationController,
+  STATEMENT_PARSER,
+} from './reconciliation/api/reconciliation.controller.js';
+import { StatementFilesController } from './reconciliation/api/statement-files.controller.js';
+import type { StatementParser } from './reconciliation/domain/statement-parser.js';
 
 /** Injection token of the process's AccountingExport (FINF-06). */
 export const ACCOUNTING_EXPORT = Symbol('ACCOUNTING_EXPORT');
@@ -36,6 +51,12 @@ export interface FinanceModuleOptions {
   readonly counters: CounterStore;
   /** PAYMENT_WEBHOOK_RATE_LIMIT_PER_MINUTE. */
   readonly webhookRatePerMinute: number;
+  /** The files' object storage, read for provider statement files (task 32). */
+  readonly fileStorage: ObjectStorage;
+  /** The configured provider's statement parser (createStatementParser, task 32). */
+  readonly statementParser: StatementParser | undefined;
+  /** Where the out-of-balance alert goes; defaults to the logging sink (task 32). */
+  readonly alert?: AlertSink;
 }
 
 /**
@@ -43,7 +64,8 @@ export interface FinanceModuleOptions {
  * routes for finance roles, the AccountingExport port, the fee schedule,
  * student award, invoice and credit-note routes (task 18), and the
  * student's hosted checkout with the signed payment webhook behind the
- * PaymentProvider port (task 31). The ledger itself is written
+ * PaymentProvider port (task 31), and provider statement reconciliation
+ * behind the StatementParser port (task 32). The ledger itself is written
  * only by the posting functions (ledger-writes.ts), which later finance
  * features (invoices, payments) call in their own transactions. It uses the
  * API's database clients from DatabaseModule (global).
@@ -60,6 +82,8 @@ export class FinanceModule {
         InvoicesController,
         CheckoutController,
         PaymentWebhooksController,
+        ReconciliationController,
+        StatementFilesController,
       ],
       providers: [
         { provide: ACCOUNTING_EXPORT, useValue: options.accountingExport },
@@ -81,6 +105,9 @@ export class FinanceModule {
         },
         { provide: FINANCE_KEY_STORE, useValue: options.keyStore },
         { provide: FINANCE_CLOCK, useValue: options.now ?? (() => new Date()) },
+        { provide: RECONCILIATION_FILE_STORAGE, useValue: options.fileStorage },
+        { provide: STATEMENT_PARSER, useValue: options.statementParser },
+        { provide: RECONCILIATION_ALERT_SINK, useValue: options.alert ?? loggingAlertSink() },
       ],
       exports: [ACCOUNTING_EXPORT],
     };

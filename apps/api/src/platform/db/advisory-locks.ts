@@ -138,6 +138,14 @@ export const ADVISORY_LOCK_KEYS = {
    * Transaction-level.
    */
   tenantDomains: 21,
+  /**
+   * finance.lock_reconciliation(): a keyed lock class, one lock per provider
+   * account. Every statement import, run, posting, adjustment and close of
+   * one provider account runs one at a time, so a payment is never
+   * reconciled by two runs and a close sees a stable picture (FINF-05;
+   * Milestone 1 task 32). Transaction-level.
+   */
+  providerReconciliation: 26,
 } as const;
 
 /**
@@ -220,3 +228,11 @@ export const TENANT_DOMAIN_LOCK_CLASS = 73_868_521;
  * a hash only wait for each other, which is harmless.
  */
 export const EXPORT_LINK_LOCK_CLASS = 73_868_525;
+
+/**
+ * First key of the provider reconciliation lock class (key 26): the IVU
+ * namespace digits followed by 26. The second key is hashtext(provider
+ * account id); two accounts sharing a hash only wait for each other, which is
+ * harmless.
+ */
+export const PROVIDER_RECONCILIATION_LOCK_CLASS = 73_868_526;

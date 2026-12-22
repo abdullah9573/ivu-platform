@@ -282,6 +282,8 @@ describe('role catalog: go-live roles and codes (task 65)', () => {
       'finance.invoice.issue',
       'finance.invoice.read',
       'finance.ledger.read',
+      // Task 32: imports statements, runs the matching, requests adjustments.
+      'finance.reconciliation.manage',
       'finance.refund.request',
       'finance.report.export',
       'finance.report.read',

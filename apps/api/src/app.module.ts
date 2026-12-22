@@ -6,6 +6,7 @@ import { FilesModule, S3ObjectStorage, type ObjectStorage } from './modules/file
 import {
   createAccountingExport,
   createPaymentProvider,
+  createStatementParser,
   FinanceModule,
 } from './modules/finance/index.js';
 import { FranchiseModule, createESignatureProvider } from './modules/franchise/index.js';
@@ -102,6 +103,15 @@ export class AppModule {
     // bill-to copies, franchise applications and leads (D14; never the local
     // fake in production).
     const keyStore = options.keyStore ?? createPersonalDataKeyStore(config.NODE_ENV);
+    // Uploads and checked downloads (Milestone 1 task 6); the finance module
+    // reads provider statement files from the same storage (task 32).
+    const fileStorage =
+      options.fileStorage ??
+      new S3ObjectStorage({
+        bucket: config.FILES_BUCKET,
+        region: config.AWS_REGION,
+        ...(config.AWS_ENDPOINT_URL === undefined ? {} : { endpoint: config.AWS_ENDPOINT_URL }),
+      });
     const cache = new ValkeyCacheStore(apiCacheSettings(config));
     const contexts = new AuthContextCache({
       cache,
@@ -155,20 +165,13 @@ export class AppModule {
         }),
         // A creator sees the new tenant at once (task 14 review).
         TenancyModule.forRoot({ forgetCallerContext: (principal) => contexts.forget(principal) }),
-        // Uploads and checked downloads (Milestone 1 task 6): presigning only,
-        // the API never handles file bytes.
+        // Uploads and checked downloads (Milestone 1 task 6): presigning only;
+        // the API reads file bytes only for a provider statement import (task
+        // 32, at most 1 MiB of a checked file).
         FilesModule.forRoot({
           // Only applicants upload their own documents (Decisions 13; task 19).
           applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
-          storage:
-            options.fileStorage ??
-            new S3ObjectStorage({
-              bucket: config.FILES_BUCKET,
-              region: config.AWS_REGION,
-              ...(config.AWS_ENDPOINT_URL === undefined
-                ? {}
-                : { endpoint: config.AWS_ENDPOINT_URL }),
-            }),
+          storage: fileStorage,
         }),
         // The ledger read routes and the accounting export of this
         // environment: never the CSV fake in production (task 17); fees,
@@ -182,6 +185,12 @@ export class AppModule {
           paymentProvider: createPaymentProvider(config),
           counters: cache,
           webhookRatePerMinute: config.PAYMENT_WEBHOOK_RATE_LIMIT_PER_MINUTE,
+          // Provider statement reconciliation (task 32): the statement file
+          // is read from the same storage; the parser of the configured
+          // provider, never the fake's in production.
+          fileStorage,
+          statementParser: createStatementParser(config),
+          ...(options.alert === undefined ? {} : { alert: options.alert }),
         }),
         // Franchise leads, their consent, the duplicate check and the HQ
         // dispute queue (Milestone 1 task 23), with the same key store.

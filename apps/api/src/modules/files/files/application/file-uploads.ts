@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import {
   ConflictException,
   ForbiddenException,
@@ -605,4 +606,91 @@ export async function readFileFacts(
       ]),
     );
   });
+}
+
+// ---------------------------------------------------------------------------
+// Checked content for another module (Milestone 1 task 32)
+// ---------------------------------------------------------------------------
+
+/** The checked bytes of an available file, read for another module. */
+export interface AvailableFileContent {
+  readonly id: string;
+  readonly uploadedBy: string;
+  /** SHA-256 of `bytes`, as the worker checked it. */
+  readonly sha256: Uint8Array;
+  readonly bytes: Uint8Array;
+}
+
+/** Why a file's content cannot be read (fixed codes, never the key or bytes). */
+export type FileContentRefusal = 'files.not_found' | 'files.not_available' | 'files.too_large';
+
+/** Thrown by readAvailableFileContent(); the caller maps it to its own problem. */
+export class FileContentError extends Error {
+  override readonly name = 'FileContentError';
+
+  constructor(readonly code: FileContentRefusal) {
+    super(code);
+  }
+}
+
+/**
+ * Reads the bytes of one `available` file of `purpose` in `tenantId` (clean
+ * malware scan, pinned version; D11), at most `maxBytes`, for the module the
+ * purpose belongs to. The row is read in a transaction of its own (D9) in the
+ * caller's scope; a file of another tenant or purpose answers not found,
+ * anything not yet checked or rejected answers not available (fail closed).
+ * The bytes come from the pinned version and are hashed again against the
+ * stored SHA-256, so what the caller parses is exactly what was scanned.
+ */
+export async function readAvailableFileContent(
+  db: Database,
+  storage: ObjectStorage,
+  input: {
+    readonly context: TransactionContext;
+    readonly tenantId: string;
+    readonly fileId: string;
+    readonly purpose: FilePurpose;
+    readonly maxBytes: number;
+  },
+): Promise<AvailableFileContent> {
+  if (!UUID_PATTERN.test(input.fileId)) throw new FileContentError('files.not_found');
+  // The tenant must be in the caller's server-side scope (TEN-01), as
+  // fileContext() requires for the file routes; the read runs in it alone.
+  if (!input.context.tenantIds.includes(input.tenantId)) {
+    throw new FileContentError('files.not_found');
+  }
+  const context: TransactionContext = { ...input.context, tenantIds: [input.tenantId] };
+  const row = await withTransactionContext(db, context, (tx) =>
+    readFile(tx, input.tenantId, input.fileId),
+  );
+  if (row === undefined || row.purpose !== input.purpose) {
+    throw new FileContentError('files.not_found');
+  }
+  if (row.status !== 'available' || row.scanStatus !== 'clean' || row.versionId === null) {
+    throw new FileContentError('files.not_available');
+  }
+  if (row.sizeBytes > input.maxBytes) throw new FileContentError('files.too_large');
+  const chunks: Uint8Array[] = [];
+  let read = 0;
+  const hash = createHash('sha256');
+  for await (const chunk of storage.read(row.key, row.versionId)) {
+    read += chunk.length;
+    // Never hold more than was declared and allowed, whatever the version holds.
+    if (read > row.sizeBytes || read > input.maxBytes) {
+      throw new FileContentError('files.not_available');
+    }
+    hash.update(chunk);
+    chunks.push(chunk);
+  }
+  const digest = hash.digest();
+  if (read !== row.sizeBytes || !timingSafeEqual(digest, Buffer.from(row.sha256))) {
+    throw new FileContentError('files.not_available');
+  }
+  const bytes = new Uint8Array(read);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return { id: row.id, uploadedBy: row.uploadedBy, sha256: digest, bytes };
 }
