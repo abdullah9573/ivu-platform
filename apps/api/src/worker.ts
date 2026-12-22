@@ -9,6 +9,7 @@ import { Logger as NestLogger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Logger } from 'nestjs-pino';
 import { workerFileJobs } from './modules/files/index.js';
+import { franchiseJobSet } from './modules/franchise/index.js';
 import { workerNotificationJobs } from './modules/notifications/index.js';
 import {
   exitOnConfigError,
@@ -55,6 +56,8 @@ function moduleJobs(
     return [
       ...workerNotificationJobs(config, keyStore, new NestLogger('Worker')),
       ...workerFileJobs(config),
+      // The teach-out funding re-check and the suspension review alert (task 21).
+      franchiseJobSet(),
     ];
   } catch (error) {
     return exitOnConfigError(error);

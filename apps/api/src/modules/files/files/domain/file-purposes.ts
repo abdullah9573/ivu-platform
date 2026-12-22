@@ -98,6 +98,49 @@ export const FILE_PURPOSES: Readonly<Record<FilePurpose, FilePurposeDefinition>>
     uploadPermissions: [],
     selfUpload: true,
   },
+  // Evidence of an onboarding checklist or HEF item (FMS-07, Decisions 30;
+  // task 21): compliance documents, refund rules, complaints routes, HEF
+  // validations. Uploaded by HQ in the franchise tenant.
+  'franchise.onboarding_evidence': {
+    module: 'franchise',
+    classification: 'confidential',
+    retentionCategory: 'franchise_onboarding',
+    contentTypes: ['application/pdf', 'image/png', 'image/jpeg'],
+    maxBytes: 20 * MIB,
+    // franchise_director (HQ), who runs onboarding and activation.
+    uploadPermissions: ['franchise.lifecycle.activate'],
+  },
+  // A training or certification record of a staff member (OPS-05, task 21).
+  // Background check documents are special-category data and have no
+  // purpose (threat model 3.1): only the outcome is recorded.
+  'franchise.staff_check': {
+    module: 'franchise',
+    classification: 'confidential',
+    retentionCategory: 'franchise_staff_check',
+    contentTypes: ['application/pdf', 'image/png', 'image/jpeg'],
+    maxBytes: 10 * MIB,
+    // franchise_admin and the HQ staff admins, who manage staff memberships.
+    uploadPermissions: ['core.membership.manage'],
+  },
+  // A franchise's teach-out (continuity) plan (REG-06, HEF-12, task 21).
+  'franchise.teach_out_plan': {
+    module: 'franchise',
+    classification: 'confidential',
+    retentionCategory: 'franchise_teach_out',
+    contentTypes: ['application/pdf'],
+    maxBytes: 20 * MIB,
+    uploadPermissions: ['franchise.lifecycle.activate'],
+  },
+  // The bank letter or escrow statement that evidences the teach-out
+  // funding HQ holds (Decisions 37, task 21).
+  'franchise.teach_out_funding': {
+    module: 'franchise',
+    classification: 'confidential',
+    retentionCategory: 'franchise_teach_out',
+    contentTypes: ['application/pdf'],
+    maxBytes: 20 * MIB,
+    uploadPermissions: ['franchise.lifecycle.activate'],
+  },
 };
 
 /** The definition of a purpose (every contract value has one). */

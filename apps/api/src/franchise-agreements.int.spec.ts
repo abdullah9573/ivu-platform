@@ -30,6 +30,7 @@ import { LocalKeyStore } from './platform/key-store/testing/local-key-store.js';
 import { checkEnrollmentGate } from './modules/compliance/index.js';
 import {
   LocalFakeESignatureProvider,
+  agreementRefusal,
   approveAgreementVersion,
   createAgreementVersion,
   grantTerritoryRight,
@@ -43,6 +44,7 @@ import {
   type AgreementCaller,
 } from './modules/franchise/index.js';
 import { transitionRule } from './modules/tenancy/index.js';
+import { lifecycleReadyFor } from './platform/db/testing/onboarding-fixtures.js';
 
 // Franchise agreements, franchise types and territory rights (Milestone 1
 // task 20 "Done when"; FMS-02, FMS-03, FMS-06; migrations 20261222150000 to
@@ -165,6 +167,10 @@ describe('franchise agreements and territory rights (M1-20)', () => {
   /** A franchise moved to `active` through the real lifecycle functions (task 15). */
   async function activeFranchise(): Promise<string> {
     const tenantId = await approvedFranchise();
+    // Every franchise precondition of contracting and activation (task 21):
+    // a franchise goes live only with a signed agreement, which a test that
+    // sells replaces with its own version (signedAgreementFor()).
+    await lifecycleReadyFor(DB, tenantId);
     let from: TenantStatus = 'approved';
     for (const step of ['contracted', 'onboarding', 'active'] as const) {
       const { rows } = await withTransactionContext(
@@ -1069,11 +1075,23 @@ describe('franchise agreements and territory rights (M1-20)', () => {
       );
     }
 
-    it('refuses a franchise without a signed agreement', async () => {
-      expect(await gate(await activeFranchise())).toEqual({
-        allowed: false,
-        reasonCode: 'franchise.agreement_missing',
-      });
+    it('answers agreement_missing for a franchise without a signed agreement', async () => {
+      // No franchise goes live without one since task 21 (FMS-06), so the
+      // agreement step is asked directly for a franchise not yet contracted.
+      const tenantId = await approvedFranchise();
+      const refusal = await withTransactionContext(
+        api.writer,
+        staffContext(directorA.personId, (await callerOf(directorA)).tenantIds),
+        (tx) =>
+          agreementRefusal(tx, {
+            franchiseId: tenantId,
+            programId: PROGRAM,
+            deliveryCountryCode: 'XA',
+            deliveryMode: 'online',
+            location: { type: 'online', ref: '*' },
+          }),
+      );
+      expect(refusal).toBe('franchise.agreement_missing');
     });
 
     it('refuses a program outside the agreement', async () => {

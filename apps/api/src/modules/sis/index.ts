@@ -9,6 +9,9 @@ export {
   readSessionDates,
 } from './academic-structure/application/intake-facts.js';
 export type { IntakeFacts } from './academic-structure/application/intake-facts.js';
+// Term starts, for the teach-out funding re-check (Milestone 1 task 21).
+export { listTermStarts } from './academic-structure/application/term-starts.js';
+export type { TermStart } from './academic-structure/application/term-starts.js';
 export {
   createCalendar,
   createIntake,
