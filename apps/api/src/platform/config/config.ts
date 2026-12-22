@@ -106,6 +106,22 @@ const baseSchema = z.object({
   // and is refused unless NODE_ENV is development or test (Milestone 1 rule
   // "fakes never reach production").
   ESIGNATURE_PROVIDER: z.enum(['none', 'local-fake']).default('none'),
+  // Hosted checkout and signed payment webhooks (CMS-FIN-02, FINF-04;
+  // Milestone 1 task 31, Q-7): `none` until the owner chooses a provider
+  // (checkout then answers 503 and every webhook is refused), or `fake`, the
+  // local stand-in, which is refused unless NODE_ENV is development or test
+  // (Milestone 1 rule "fakes never reach production").
+  PAYMENT_PROVIDER: z.enum(['none', 'fake']).default('none'),
+  // The provider's webhook signing secret (HMAC-SHA256); required when
+  // PAYMENT_PROVIDER is not `none`. From the secret store in AWS; locally a
+  // placeholder in /.env. Never logged.
+  PAYMENT_WEBHOOK_SECRET: optionalSetting(z.string().min(32).max(512)),
+  // How old a signed webhook may be (replay window, with the provider event
+  // id kept once per account as the second wall; threat model INT-1).
+  PAYMENT_WEBHOOK_TOLERANCE_SECONDS: z.coerce.number().int().min(30).max(900).default(300),
+  // Webhook requests per provider and minute, counted before the account
+  // lookup (INT-1, AUD-7); over it the answer is 429 and the provider retries.
+  PAYMENT_WEBHOOK_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(100_000).default(600),
   // Allowed signature algorithms: asymmetric only, never HS* or none.
   AUTH_ALGORITHMS: csvList(z.enum(['RS256', 'PS256', 'ES256', 'EdDSA'])).default(['RS256']),
   // Small clock skew allowed on exp, nbf and iat.
@@ -322,6 +338,24 @@ function refineBase(config: z.infer<typeof baseSchema>, ctx: z.RefinementCtx): v
       message: 'local-fake is the e-signature stand-in for development and test only',
     });
   }
+  if (
+    LOCAL_PAYMENT_PROVIDERS.includes(config.PAYMENT_PROVIDER) &&
+    config.NODE_ENV !== 'development' &&
+    config.NODE_ENV !== 'test'
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['PAYMENT_PROVIDER'],
+      message: 'fake is the payment provider stand-in for development and test only',
+    });
+  }
+  if (config.PAYMENT_PROVIDER !== 'none' && config.PAYMENT_WEBHOOK_SECRET === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['PAYMENT_WEBHOOK_SECRET'],
+      message: 'is required when PAYMENT_PROVIDER is set',
+    });
+  }
   for (const origin of config.CORS_ALLOWED_ORIGINS ?? []) {
     const problem = corsOriginProblem(origin, config.NODE_ENV);
     if (problem !== undefined) {
@@ -447,6 +481,9 @@ export const LOCAL_ACCOUNTING_EXPORT_PROVIDERS: readonly string[] = ['csv-fake']
 
 /** E-signature providers that are stand-ins, never allowed in production (task 20). */
 export const LOCAL_ESIGNATURE_PROVIDERS: readonly string[] = ['local-fake'];
+
+/** Payment providers that are stand-ins, never allowed in production (task 31). */
+export const LOCAL_PAYMENT_PROVIDERS: readonly string[] = ['fake'];
 
 /** Email providers that are local stand-ins, never allowed in production. */
 export const LOCAL_EMAIL_PROVIDERS: readonly string[] = ['local-sink'];

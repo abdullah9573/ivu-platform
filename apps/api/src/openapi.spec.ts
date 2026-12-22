@@ -79,6 +79,7 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/me/notifications/read-all',
       '/v1/me/notifications/unread-count',
       '/v1/me/notifications/{notificationId}/read',
+      '/v1/payment-webhooks/{provider}',
       // Two-person removal of HQ privileged holders (Milestone 1 task 4).
       '/v1/privileged-removals',
       '/v1/privileged-removals/{requestId}',
@@ -92,6 +93,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/registrations',
       '/v1/sections/{sectionId}',
       '/v1/security/incidents/affected-tenants',
+      '/v1/students/me/checkout-sessions/{sessionId}',
+      '/v1/students/me/invoices/{invoiceId}/checkout-sessions',
       '/v1/tenants',
       '/v1/tenants/{id}',
       // Catalog entries (Milestone 1 task 22).

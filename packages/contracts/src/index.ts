@@ -395,6 +395,26 @@ export {
   type CreditNote,
 } from './finance/billing.js';
 
+// Hosted checkout and signed payment webhooks (Milestone 1 task 31).
+export {
+  StudentInvoiceParamsSchema,
+  CheckoutSessionParamsSchema,
+  StartCheckoutRequestSchema,
+  CheckoutStartSchema,
+  CheckoutStatusSchema,
+  CheckoutSessionSchema,
+  PaymentWebhookParamsSchema,
+  PaymentWebhookAckSchema,
+  type StudentInvoiceParams,
+  type CheckoutSessionParams,
+  type StartCheckoutRequest,
+  type CheckoutStart,
+  type CheckoutStatus,
+  type CheckoutSession,
+  type PaymentWebhookParams,
+  type PaymentWebhookAck,
+} from './finance/payments.js';
+
 // Academic structure (Milestone 1 task 22).
 export {
   StructureCodeSchema,

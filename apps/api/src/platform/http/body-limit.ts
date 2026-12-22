@@ -22,6 +22,12 @@ export interface IvuRouteConfig {
    * Logout 1.0); every other route refuses them with 415.
    */
   readonly ivuFormBody?: boolean;
+  /**
+   * The route receives its JSON body as the raw bytes (a Buffer), unparsed:
+   * a signed payment webhook verifies its signature over exactly these
+   * bytes before anything parses them (Milestone 1 task 31, INT-1).
+   */
+  readonly ivuRawBody?: boolean;
 }
 
 /** Thrown when a limit is not a positive whole number of bytes up to 1 MiB. */
@@ -35,7 +41,7 @@ export class BodyLimitError extends Error {
  */
 export function BodyLimit(
   bytes: number,
-  options: { readonly formBody?: true } = {},
+  options: { readonly formBody?: true; readonly rawBody?: true } = {},
 ): MethodDecorator {
   if (!Number.isInteger(bytes) || bytes < 1 || bytes > 1024 * 1024) {
     throw new BodyLimitError('a body limit is 1 to 1048576 bytes');
@@ -43,6 +49,7 @@ export function BodyLimit(
   const config: IvuRouteConfig = {
     ivuBodyLimit: bytes,
     ...(options.formBody === true ? { ivuFormBody: true } : {}),
+    ...(options.rawBody === true ? { ivuRawBody: true } : {}),
   };
   return RouteConfig(config);
 }
@@ -58,5 +65,12 @@ export function declaredBodyLimit(config: unknown): number | undefined {
 export function acceptsFormBody(config: unknown): boolean {
   return (
     typeof config === 'object' && config !== null && (config as IvuRouteConfig).ivuFormBody === true
+  );
+}
+
+/** True when the route takes its JSON body as raw bytes (signed webhooks). */
+export function acceptsRawBody(config: unknown): boolean {
+  return (
+    typeof config === 'object' && config !== null && (config as IvuRouteConfig).ivuRawBody === true
   );
 }

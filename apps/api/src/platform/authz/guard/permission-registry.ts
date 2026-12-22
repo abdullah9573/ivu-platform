@@ -53,6 +53,10 @@ export const PERMISSION_REGISTRY = {
   // topic. Row-level security limits both to the caller's own rows.
   'notifications.self.read': { self: true, requiresGlobalScope: false },
   'notifications.self.manage': { self: true, requiresGlobalScope: false },
+  // A student's own hosted checkout (Milestone 1 task 31, CMS-FIN-02,
+  // /v1/students/me/...): the database's definers open and show checkouts
+  // only for invoices billed to the caller; anyone else's answers 404.
+  'finance.self.pay': { self: true, requiresGlobalScope: false },
   // The starter catalog (db/migrations/core/20261219001200_role_catalog.pre.sql).
   'classroom.session.join': role,
   'assessment.attempt.submit': role,
