@@ -41,6 +41,7 @@ import {
   stepLead,
   type LeadCaller,
 } from '../index.js';
+import { lifecycleReadyFor } from '../../../platform/db/testing/onboarding-fixtures.js';
 
 // Franchise leads and the duplicate-lead check against the migrated
 // database (Milestone 1 task 23; SRS OPS-02; FMS-08; threat model PG-12;
@@ -119,6 +120,8 @@ describe('franchise leads (task 23, OPS-02)', () => {
       HQ_TENANT_ID,
       `Example Franchise ${tenantCounter}`,
     );
+    // Every franchise precondition of contracting and activation (task 21).
+    await lifecycleReadyFor(DB, tenantId);
     const steps =
       status === 'active'
         ? ['contracted', 'onboarding', 'active']

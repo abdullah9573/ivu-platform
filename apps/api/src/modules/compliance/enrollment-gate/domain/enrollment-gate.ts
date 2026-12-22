@@ -22,7 +22,8 @@ export type LocationType = (typeof LOCATION_TYPES)[number];
 /**
  * Every reason the gate refuses, as a fixed code. The `core.` codes come
  * from the tenant lifecycle (task 15); the `franchise.` codes from the
- * franchise's agreement (task 20); the `compliance.` codes from the
+ * franchise's agreement (task 20) and its teach-out funding (task 21); the
+ * `compliance.` codes from the
  * program facts and the reference data. Codes are for staff and logs; a
  * public caller is shown one generic message (task 15 review N3).
  */
@@ -52,6 +53,9 @@ export const ENROLLMENT_REFUSAL_CODES = [
   'franchise.delivery_mode_not_permitted',
   'franchise.territory_not_granted',
   'franchise.online_recruitment_not_permitted',
+  // The franchise's teach-out funding, for new enrolments only (Milestone 1
+  // task 21; HEF-12, Decisions 44).
+  'franchise.teach_out_unfunded',
 ] as const;
 
 /** Why the gate refused. */

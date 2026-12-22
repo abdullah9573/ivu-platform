@@ -106,6 +106,13 @@ export const ADVISORY_LOCK_KEYS = {
    * review of PR #75; Milestone 1 task 23). Transaction-level.
    */
   leadDisputePairs: 13,
+  /**
+   * franchise.check_domain_unique(): a keyed lock class, not a single lock.
+   * Claims of one domain name run one at a time, so two franchises cannot
+   * both add or keep the same name (FMS-07; Milestone 1 task 21).
+   * Transaction-level.
+   */
+  tenantDomains: 21,
 } as const;
 
 /**
@@ -169,3 +176,10 @@ export const SESSION_DATES_LOCK_CLASS = 73_868_514;
  * trees sharing a hash only wait for each other, which is harmless.
  */
 export const TERRITORY_RIGHTS_LOCK_CLASS = 73_868_515;
+
+/**
+ * First key of the domain-claim lock class (key 21): the IVU namespace
+ * digits followed by 21. The second key is hashtext(domain); two names
+ * sharing a hash only wait for each other, which is harmless.
+ */
+export const TENANT_DOMAIN_LOCK_CLASS = 73_868_521;

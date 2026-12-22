@@ -154,12 +154,20 @@ export const AUDIT_EVENT_WRITER_COLUMNS: readonly string[] = [
 /** Roles that write audit events in a business transaction (data model 2.19.5). */
 export const AUDIT_EVENT_WRITERS: readonly string[] = ['app_api', 'app_api_hq', 'app_worker'];
 
+/**
+ * The NOLOGIN owner of the onboarding definers (Milestone 1 task 21): the
+ * activation readiness read, the teach-out funding read of the enrollment
+ * gate and the funding re-check job's functions.
+ */
+const FRANCHISE_ONBOARDING_OWNER = 'fn_franchise_onboarding';
+
 const auditWriterColumnGrants = Object.fromEntries(
   // fn_core_tenancy writes the tenant-tree events (D3 rule 5, task 9); the
   // identity function owners write their own events (task 12); fn_core_refdata
   // the reference-data runs (Milestone 1 task 1); fn_finance_ledger the
   // ledger writes (Milestone 1 task 17); fn_admissions_dedupe the duplicate
-  // checks and lead disputes (Milestone 1 task 23).
+  // checks and lead disputes (Milestone 1 task 23); fn_franchise_onboarding
+  // the teach-out funding re-checks (Milestone 1 task 21).
   [
     ...AUDIT_EVENT_WRITERS,
     'fn_core_tenancy',
@@ -167,6 +175,7 @@ const auditWriterColumnGrants = Object.fromEntries(
     'fn_core_refdata',
     LEDGER_OWNER,
     DEDUPE_OWNER,
+    FRANCHISE_ONBOARDING_OWNER,
   ].map((role) => [
     role,
     Object.fromEntries(AUDIT_EVENT_WRITER_COLUMNS.map((column) => [column, ['INSERT'] as const])),
@@ -794,7 +803,13 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
     table: 'franchise.applications',
     kind: 'T',
     scopeColumns: ['tenant_id', 'applicant_person_id'],
-    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [TENANCY_OWNER]: ['SELECT'] },
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [TENANCY_OWNER]: ['SELECT'],
+      // The activation readiness read (task 21, FMS-05).
+      [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'],
+    },
     columnGrants: {
       app_api: {
         ...columns('INSERT', [
@@ -854,7 +869,11 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
     table: 'franchise.due_diligence_checks',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'] },
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'],
+    },
     columnGrants: {
       app_api: {
         ...columns('INSERT', ['tenant_id', 'application_id', 'check_type', 'opened_by']),
@@ -879,7 +898,11 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
     table: 'franchise.agreements',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { app_api: ['SELECT'], [FRANCHISE_AGREEMENTS_OWNER]: ['SELECT'] },
+    grants: {
+      app_api: ['SELECT'],
+      [FRANCHISE_AGREEMENTS_OWNER]: ['SELECT'],
+      [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'],
+    },
     columnGrants: {
       app_api: {
         ...columns('INSERT', ['tenant_id', 'application_id', 'created_by']),
@@ -891,7 +914,11 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
     table: 'franchise.agreement_versions',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { app_api: ['SELECT'], [FRANCHISE_AGREEMENTS_OWNER]: ['SELECT'] },
+    grants: {
+      app_api: ['SELECT'],
+      [FRANCHISE_AGREEMENTS_OWNER]: ['SELECT'],
+      [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'],
+    },
     columnGrants: {
       app_api: {
         ...columns('INSERT', ['tenant_id', 'agreement_id', 'version_no', 'prepared_by']),
@@ -993,6 +1020,130 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
       app_api: columns('INSERT', ['tenant_id', 'proposed_name', 'country_code', 'requested_by']),
     },
   },
+  // Onboarding and activation (Milestone 1 task 21; FMS-07, OPS-05, REG-06,
+  // HEF-12). app_api writes in an HQ scope under per-command policies and
+  // triggers (staff checks in the tenant's own scope); the readiness, gate
+  // and re-check definers read every franchise as fn_franchise_onboarding,
+  // which alone inserts re-checks.
+  {
+    table: 'franchise.onboarding_tasks',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: columns('INSERT', [
+        'tenant_id',
+        'code',
+        'status',
+        'evidence_file_id',
+        'reason_code',
+        'recorded_by',
+      ]),
+    },
+  },
+  {
+    table: 'franchise.tenant_domains',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', ['tenant_id', 'domain', 'verification_token', 'added_by']),
+        ...columns('UPDATE', [
+          'status',
+          'verified_by',
+          'verified_at',
+          'revoked_by',
+          'revoked_at',
+          'row_version',
+          'updated_at',
+        ]),
+      },
+    },
+  },
+  {
+    table: 'franchise.staff_checks',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: columns('INSERT', [
+        'tenant_id',
+        'membership_id',
+        'kind',
+        'outcome',
+        'checked_on',
+        'expires_on',
+        'evidence_file_id',
+        'reason_code',
+        'recorded_by',
+      ]),
+    },
+  },
+  {
+    table: 'franchise.teach_out_plans',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', [
+          'tenant_id',
+          'version_no',
+          'successor_tenant_id',
+          'plan_file_id',
+          'prepared_by',
+        ]),
+        ...columns('UPDATE', ['status', 'approved_by', 'approved_at', 'row_version', 'updated_at']),
+      },
+    },
+  },
+  {
+    table: 'franchise.teach_out_funding_checks',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', [
+          'tenant_id',
+          'plan_id',
+          'reason',
+          'recheck_id',
+          'instrument',
+          'currency',
+          'amount_minor',
+          'term_cost_minor',
+          'delivery_cost_6m_minor',
+          'evidence_file_id',
+          'enrolled_count',
+          'submitted_by',
+        ]),
+        ...columns('UPDATE', [
+          'status',
+          'checked_by',
+          'checked_at',
+          'check_reason_code',
+          'row_version',
+          'updated_at',
+        ]),
+      },
+    },
+  },
+  {
+    table: 'franchise.teach_out_rechecks',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [FRANCHISE_ONBOARDING_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'trigger',
+        'trigger_ref',
+        'enrolled_count',
+      ]),
+    },
+  },
 ];
 
 /** The NOLOGIN owner of sis.purge_expired_idempotency_keys() (task 22). */
@@ -1029,7 +1180,8 @@ const SIS_TABLES: readonly ManifestTable[] = [
     table: 'sis.academic_sessions',
     kind: 'G',
     scopeColumns: [],
-    grants: { ...SIS_STRUCTURE_READERS },
+    // The worker's teach-out funding re-check reads term starts (task 21).
+    grants: { ...SIS_STRUCTURE_READERS, app_worker: ['SELECT'] },
     columnGrants: {
       app_api: columns('INSERT', [
         'calendar_id',
@@ -2001,6 +2153,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     'fn_franchise_history',
     DEDUPE_OWNER,
     ADMISSIONS_HISTORY_OWNER,
+    FRANCHISE_ONBOARDING_OWNER,
   ],
   'app.tenant_ids()': [
     ...ALL_LOGIN_ROLES,
@@ -2008,6 +2161,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     ...IDENTITY_FUNCTION_OWNERS,
     LEDGER_OWNER,
     DEDUPE_OWNER,
+    FRANCHISE_ONBOARDING_OWNER,
   ],
   'app.person_id()': [
     ...ALL_LOGIN_ROLES,
@@ -2018,7 +2172,12 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     DEDUPE_OWNER,
     ADMISSIONS_HISTORY_OWNER,
   ],
-  'app.scope_all()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
+  'app.scope_all()': [
+    ...ALL_LOGIN_ROLES,
+    TENANCY_OWNER,
+    ...IDENTITY_FUNCTION_OWNERS,
+    FRANCHISE_ONBOARDING_OWNER,
+  ],
   'app.hq_tenant_id()': [
     ...ALL_LOGIN_ROLES,
     TENANCY_OWNER,
@@ -2026,6 +2185,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     REFDATA_OWNER,
     FINANCE_CATALOG_OWNER,
     DEDUPE_OWNER,
+    FRANCHISE_ONBOARDING_OWNER,
   ],
   // The acting service principal (task 13): every login role, as policies need it.
   'app.service_principal_id()': [...ALL_LOGIN_ROLES, LEDGER_OWNER],
@@ -2278,7 +2438,11 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'franchise.agreement_writer(oid, uuid)': ['app_api'],
   'franchise.lock_open_version(uuid, uuid)': ['app_api'],
   // The current version: the centre-request trigger and the gate definer.
-  'franchise.current_agreement_version(uuid)': ['app_api', 'fn_franchise_agreements'],
+  'franchise.current_agreement_version(uuid)': [
+    'app_api',
+    'fn_franchise_agreements',
+    FRANCHISE_ONBOARDING_OWNER,
+  ],
   'franchise.check_agreement_change()': [],
   'franchise.check_agreement_version_change()': [],
   'franchise.check_agreement_part_change()': [],
@@ -2293,6 +2457,33 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     'app_worker',
   ],
   'core.governing_franchise_id(uuid)': ['app_api', 'app_api_hq', 'app_worker'],
+  // Onboarding and activation (Milestone 1 task 21). Trigger functions run
+  // without an EXECUTE check; the helpers run as the writing role and as
+  // the definers' owner; the readiness read runs inside the lifecycle
+  // trigger as fn_core_tenancy and for the readiness route on app_api; the
+  // gate read for every gate caller; the re-check functions for the worker.
+  'franchise.onboarding_task_codes()': ['app_api', FRANCHISE_ONBOARDING_OWNER],
+  'franchise.current_onboarding_tasks(uuid)': ['app_api', FRANCHISE_ONBOARDING_OWNER],
+  'franchise.current_staff_checks(uuid)': ['app_api', FRANCHISE_ONBOARDING_OWNER],
+  'franchise.teach_out_funded(uuid)': ['app_api', FRANCHISE_ONBOARDING_OWNER],
+  'franchise.check_onboarding_task()': [],
+  'franchise.check_staff_check()': [],
+  'franchise.check_tenant_domain()': [],
+  'franchise.check_domain_unique()': [],
+  'franchise.check_teach_out_plan()': [],
+  'franchise.check_funding_check()': [],
+  'franchise.record_onboarding_status()': [],
+  'franchise.onboarding_writer(oid, uuid)': ['app_api'],
+  'franchise.lifecycle_blockers(uuid, text, uuid, uuid)': ['app_api', TENANCY_OWNER],
+  // The caller's own onboarding or staff-administration code on one tenant
+  // (a definer of fn_core_identity) and the country launch check.
+  'core.caller_holds_franchise_permission(uuid, text)': ['app_api'],
+  'compliance.country_launch_refusal(text)': ['app_api', 'app_api_hq', 'app_worker'],
+  'franchise.teach_out_refusal(uuid)': ['app_api', 'app_api_hq', 'app_worker'],
+  'franchise.teach_out_recheck_candidates()': ['app_worker'],
+  'franchise.open_teach_out_recheck(uuid, text, uuid, integer)': ['app_worker'],
+  'core.check_lifecycle_preconditions()': [],
+  'core.overdue_suspension_reviews(interval)': ['app_worker'],
   // Fees, awards, invoices and credit notes (Milestone 1 task 18). Trigger
   // functions run without an EXECUTE check; the helpers they call run as the
   // caller (app_api); the status-history trigger is a definer owned by

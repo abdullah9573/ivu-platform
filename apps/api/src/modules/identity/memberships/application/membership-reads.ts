@@ -25,3 +25,26 @@ export async function findActiveMembershipId(
   );
   return result.rows[0]?.id ?? null;
 }
+
+/**
+ * The ids of the tenant's current staff memberships (active, started and
+ * not ended), for the onboarding checklist and staff checks (Milestone 1
+ * task 21; FMS-07, OPS-05). Reads core.memberships under RLS in the
+ * transaction's tenant context; a tenant outside the scope answers none. It
+ * reads only `core`: call it in a transaction that touches no other module
+ * (D9).
+ */
+export async function currentStaffMembershipIds(
+  tx: ContextTransaction,
+  tenantId: string,
+): Promise<readonly string[]> {
+  const result = await tx.execute<{ id: string }>(
+    sql`SELECT m.id::text AS id FROM core.memberships m
+         WHERE m.tenant_id = ${tenantId}::uuid AND m.status = 'active'
+           AND m.valid_from <= pg_catalog.now()
+           AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now())
+         ORDER BY m.id
+         LIMIT 10000`,
+  );
+  return result.rows.map((row) => row.id);
+}
