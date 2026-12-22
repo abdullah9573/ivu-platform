@@ -1106,6 +1106,53 @@ describe('franchise leads (task 23, OPS-02)', () => {
       );
       expect(failure.message).toContain('admissions.dispute_not_found');
     });
+
+    it('needs admissions.lead_dispute.decide in the database, not only HQ scope', async () => {
+      // Defense in depth (task 23 security review, migration
+      // 20261222141100): an HQ franchise director has HQ in scope but not
+      // the permission, and calls the function directly, past the route guard.
+      const { leadId, otherId, disputeId } = await disputedPair('dispute-no-permission');
+      const decideSql = sql`SELECT admissions.decide_lead_dispute(${disputeId}::uuid,
+                                                                  'lead_tenant_keeps', NULL)`;
+      const refused = await failureOf(as(directorB, decideSql));
+      expect(refused.code).toBe('42501');
+      expect(refused.message).toContain('admissions.permission_denied');
+      expect(await httpStatusOf(decide(directorB, disputeId, 'lead_tenant_keeps'))).toEqual({
+        status: 403,
+        code: 'admissions.permission_denied',
+      });
+      // Nothing changed: the dispute is still open and both leads stay.
+      expect(await statusOf(counsellorB, franchiseB, otherId)).toBe('contacted');
+      const open = await listLeadDisputes(api.reader, await callerOf(officer), {
+        limit: 100,
+        status: 'open',
+      });
+      expect(open.items.find((item) => item.id === disputeId)).toMatchObject({ status: 'open' });
+
+      // The HQ admissions officer holds it and decides the same dispute.
+      await as(officer, decideSql);
+      expect(await statusOf(counsellorA, franchiseA, leadId)).toBe('qualified');
+      expect(await statusOf(counsellorB, franchiseB, otherId)).toBe('lost');
+
+      // A decision is final, even for the functions' own owner role.
+      // Test-only: the migrator acts as that NOLOGIN owner in this scratch database.
+      const migrator = await connect('app_migrator', DB);
+      try {
+        await migrator.query('BEGIN');
+        await migrator.query('SET LOCAL ROLE fn_admissions_dedupe');
+        const changed = await failureOf(
+          migrator.query(
+            `UPDATE admissions.lead_disputes SET decision = 'both_keep'
+              WHERE tenant_id = $1 AND id = $2`,
+            [HQ_TENANT_ID, disputeId],
+          ),
+        );
+        expect(changed.message).toContain('admissions.dispute_not_open');
+      } finally {
+        await migrator.query('ROLLBACK');
+        await migrator.end();
+      }
+    });
   });
 
   describe('first-contact evidence (PG-12)', () => {
