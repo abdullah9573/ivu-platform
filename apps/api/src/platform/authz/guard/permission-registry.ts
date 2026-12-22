@@ -90,6 +90,17 @@ export const PERMISSION_REGISTRY = {
   'core.file.read': role,
   // The ledger read routes (Milestone 1 task 17): finance roles read a book.
   'finance.ledger.read': role,
+  // Fees, awards, invoices and credit notes (Milestone 1 task 18; apps/api/
+  // refdata/role-catalog.json, approval m1-18-fees-invoices, owner approval
+  // on the pull request): checked on the book in the path. The database
+  // keeps the approver apart from the requester (D16).
+  'finance.fee.read': role,
+  'finance.fee.manage': role,
+  'finance.fee.approve': role,
+  'finance.award.request': role,
+  'finance.award.approve': role,
+  'finance.invoice.read': role,
+  'finance.credit_note.approve': role,
 } as const satisfies Readonly<Record<string, PermissionDefinition>>;
 
 /** A permission code a route may declare. */

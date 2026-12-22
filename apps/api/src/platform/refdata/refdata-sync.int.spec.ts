@@ -154,13 +154,29 @@ describe('reference-data sync (task 1, D2, D23)', () => {
 
     expect(plan.refusals).toEqual([]);
     // The migrations seeded the Milestone 0 catalog with the same ids
-    // (D23): the files only add to it.
+    // (D23): the files only add to it, except reviewed changes of mutable
+    // columns that the owner approved on the pull request (listed here).
     const catalogTables = REFDATA_TABLES.filter((table) => table.schema === 'core').map(
       (table) => table.table,
     );
+    const approvedUpdates: Readonly<Record<string, readonly string[]>> = {
+      // Option A, approval m1-18-fees-invoices (PR #62): the HQ finance roles
+      // inherit down (DM-2).
+      '019b2a00-0000-7000-8000-000000000118': ['description', 'inherits_down'],
+      '019b2a00-0000-7000-8000-000000000119': ['description', 'inherits_down'],
+    };
+    const approved = (change: (typeof plan.changes)[number]): boolean => {
+      const allowed = change.table === 'core.roles' ? approvedUpdates[change.key] : undefined;
+      return (
+        change.kind === 'update' &&
+        allowed !== undefined &&
+        (change.columns ?? []).every((column) => allowed.includes(column.column))
+      );
+    };
     expect(
       plan.changes.filter(
-        (change) => catalogTables.includes(change.table) && change.kind !== 'insert',
+        (change) =>
+          catalogTables.includes(change.table) && change.kind !== 'insert' && !approved(change),
       ),
     ).toEqual([]);
     if (main.files === undefined) {

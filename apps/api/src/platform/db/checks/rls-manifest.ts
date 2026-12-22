@@ -830,6 +830,254 @@ const LEDGER_TABLES: readonly ManifestTable[] = [
   },
 ];
 
+/** The NOLOGIN owner of finance.purge_expired_idempotency_keys() (Milestone 1 task 18). */
+const FINANCE_RETENTION_OWNER = 'fn_finance_retention';
+
+/** The API reads finance documents in its tenant scope (Milestone 1 task 18). */
+const FINANCE_DOCUMENT_READERS = { app_api: ['SELECT'] } as const;
+
+/** app_api inserts these columns of a finance document table; defaults and guards set the rest. */
+function apiInserts(
+  names: readonly string[],
+  updates: readonly string[] = [],
+): Readonly<Record<string, Readonly<Record<string, readonly TablePrivilege[]>>>> {
+  const grants: Record<string, TablePrivilege[]> = {};
+  for (const name of names) grants[name] = ['INSERT'];
+  for (const name of updates) grants[name] = [...(grants[name] ?? []), 'UPDATE'];
+  return { app_api: grants };
+}
+
+/**
+ * Fee schedules, awards, invoices and credit notes (Milestone 1 task 18;
+ * database design D5, D6, D8, D13, D16; data model 2.11). app_api reads and
+ * writes in its tenant scope; actors, times and the schedule scope come from
+ * defaults and the guard triggers, never from an insert column, and the
+ * status columns are the only ones it may update. The idempotency keys of
+ * the finance routes are finance's own (data model 2.18, D9).
+ */
+const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'finance.idempotency_keys',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'principal_id'],
+    grants: { app_api: ['SELECT'], [FINANCE_RETENTION_OWNER]: ['SELECT', 'DELETE'] },
+    columnGrants: insertColumnGrants(['app_api'], IDEMPOTENCY_WRITER_COLUMNS),
+  },
+  {
+    table: 'finance.fee_schedules',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(['tenant_id', 'code', 'name', 'program_id']),
+  },
+  {
+    table: 'finance.fee_schedule_versions',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(
+      ['tenant_id', 'fee_schedule_id', 'version_no', 'effective_from', 'currency'],
+      ['status', 'decision_reason_code'],
+    ),
+  },
+  {
+    table: 'finance.fee_items',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts([
+      'tenant_id',
+      'fee_schedule_version_id',
+      'code',
+      'description',
+      'kind',
+      'amount_minor',
+      'tax_code_id',
+      'intake_id',
+    ]),
+  },
+  {
+    table: 'finance.installment_plans',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(['tenant_id', 'fee_schedule_version_id', 'code', 'name']),
+  },
+  {
+    table: 'finance.installment_plan_lines',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts([
+      'tenant_id',
+      'plan_id',
+      'line_no',
+      'due_offset_days',
+      'due_on',
+      'share_bp',
+    ]),
+  },
+  {
+    table: 'finance.student_awards',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(
+      [
+        'tenant_id',
+        'student_person_id',
+        'fee_tenant_id',
+        'fee_schedule_version_id',
+        'kind',
+        'applies_to_kind',
+        'amount_minor',
+        'currency',
+        'percent_bp',
+        'reason_code',
+      ],
+      ['status', 'decision_reason_code'],
+    ),
+  },
+  {
+    table: 'finance.book_keys',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(['tenant_id', 'dek_id']),
+  },
+  {
+    table: 'finance.invoices',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(
+      [
+        'tenant_id',
+        'bill_to_person_id',
+        'fee_tenant_id',
+        'fee_schedule_version_id',
+        'currency',
+        'installment_plan_id',
+        'due_on',
+      ],
+      [
+        'status',
+        'invoice_number',
+        'due_on',
+        'tax_rounding_scope',
+        'tax_rounding_mode',
+        'issued_on',
+        'journal_entry_id',
+      ],
+    ),
+  },
+  {
+    table: 'finance.invoice_bill_to',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    // Written, never read back by the API (task 18 security review).
+    grants: {},
+    columnGrants: apiInserts([
+      'tenant_id',
+      'invoice_id',
+      'dek_id',
+      'legal_name_enc',
+      'address_enc',
+      'tax_id_enc',
+    ]),
+  },
+  {
+    table: 'finance.invoice_lines',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts([
+      'tenant_id',
+      'invoice_id',
+      'line_no',
+      'fee_tenant_id',
+      'fee_schedule_version_id',
+      'fee_item_id',
+      'fee_kind',
+      'description',
+      'quantity',
+      'unit_amount_minor',
+      'discount_minor',
+      'student_award_id',
+      'amount_minor',
+      'tax_code_id',
+    ]),
+  },
+  {
+    table: 'finance.invoice_line_taxes',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts([
+      'tenant_id',
+      'invoice_id',
+      'line_no',
+      'tax_rate_version_id',
+      'rate_bp',
+      'rounding_scope',
+      'rounding_mode',
+      'base_minor',
+      'tax_minor',
+    ]),
+  },
+  {
+    table: 'finance.invoice_installments',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts([
+      'tenant_id',
+      'invoice_id',
+      'installment_no',
+      'due_on',
+      'amount_minor',
+    ]),
+  },
+  {
+    table: 'finance.credit_notes',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(
+      ['tenant_id', 'invoice_id', 'reason_code'],
+      ['status', 'credit_note_number', 'issued_on', 'journal_entry_id'],
+    ),
+  },
+  {
+    table: 'finance.credit_note_lines',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts([
+      'tenant_id',
+      'credit_note_id',
+      'invoice_id',
+      'line_no',
+      'invoice_line_no',
+      'amount_minor',
+    ]),
+  },
+  {
+    table: 'finance.credit_note_line_taxes',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts([
+      'tenant_id',
+      'credit_note_id',
+      'line_no',
+      'tax_rate_version_id',
+      'base_minor',
+      'tax_minor',
+    ]),
+  },
+];
+
 export const RLS_MANIFEST: readonly ManifestTable[] = [
   // Global reference data (D2 kind R): app roles read, app_refdata_sync writes.
   {
@@ -1115,6 +1363,7 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
   },
   ...NOTIFICATIONS_TABLES,
   ...LEDGER_TABLES,
+  ...FEES_INVOICES_TABLES,
 ];
 
 /**
@@ -1370,6 +1619,27 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'finance.post_journal_entry(uuid, text, date, text, text, text, text, uuid, uuid[], text[], bigint[], text[], uuid)':
     ['app_api', 'app_worker'],
   'finance.reverse_journal_entry(uuid, uuid, text, date, text, uuid)': ['app_api', 'app_worker'],
+  // Fees, awards, invoices and credit notes (Milestone 1 task 18). Trigger
+  // functions run without an EXECUTE check; the helpers they call run as the
+  // caller (app_api); the status-history trigger is a definer owned by
+  // fn_finance_ledger; the idempotency purge is owned by fn_finance_retention.
+  'finance.divide_rounded(numeric, numeric, text)': ['app_api'],
+  'finance.document_actor()': ['app_api'],
+  'finance.invoice_total_minor(uuid, uuid)': ['app_api'],
+  'finance.check_invoice_issue(finance.invoices)': ['app_api'],
+  'finance.check_credit_note_issue(finance.credit_notes)': ['app_api'],
+  'finance.number_is_allocated(uuid, text, text, text, date)': ['app_api'],
+  'finance.billing_entry_accounts_valid(uuid, uuid, uuid, integer)': ['app_api'],
+  'finance.guard_fee_schedule_insert()': [],
+  'finance.guard_fee_version_change()': [],
+  'finance.guard_fee_version_content()': [],
+  'finance.guard_student_award_change()': [],
+  'finance.guard_invoice_change()': [],
+  'finance.guard_invoice_content()': [],
+  'finance.guard_credit_note_change()': [],
+  'finance.guard_credit_note_content()': [],
+  'finance.record_document_status()': [],
+  'finance.purge_expired_idempotency_keys(integer)': ['app_worker'],
 };
 
 /**

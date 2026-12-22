@@ -55,6 +55,14 @@
       "approver": "owner",
       "pullRequest": 61,
       "dataSha256": "efe1c734671460bb2d5698aa7c4965cb854c09bd6146581d1efc3125a2fc39c7"
+    },
+    {
+      "id": "m1-18-fees-invoices",
+      "summary": "Milestone 1 task 18: permissions finance.fee.read/manage/approve, finance.award.request/approve, finance.invoice.read and finance.credit_note.approve for finance_officer, finance_approver, hq_finance_officer and hq_finance_approver (finance.fee.approve for hq_finance_approver only); hq_finance_officer and hq_finance_approver inherit down to franchise books (option A, DM-2). Approved by the owner on PR #62 on 2026-12-21.",
+      "preparedBy": "lead_agent",
+      "approver": "owner",
+      "pullRequest": 62,
+      "dataSha256": "27ce72938f96698d215b48e5562e6551679d146232f1544426467b2b06bc67e4"
     }
   ],
   "permissions": [
@@ -407,6 +415,41 @@
       "code": "admissions.equivalence.decide",
       "description": "Decide a foreign-credential, transfer-credit or prior-learning request against approved mappings (task 56, CMS-ADM-06, HEF-02).",
       "isSensitive": false
+    },
+    {
+      "code": "finance.fee.read",
+      "description": "Read a book's fee schedules, versions, items and installment plans (task 18, CMS-FIN-01).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.fee.manage",
+      "description": "Create fee schedules and draft versions with their items and installment plans, and submit a version for approval (task 18, CMS-FIN-01, FINF-01).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.fee.approve",
+      "description": "Approve or reject a submitted fee schedule version (task 18, DM-2); never the creator or submitter.",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.award.request",
+      "description": "Request a scholarship, waiver or discount for a student on an approved fee version (task 18, CMS-FIN-01).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.award.approve",
+      "description": "Approve or reject a requested student award; never the requester or the student (task 18, CMS-FIN-01).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.invoice.read",
+      "description": "Read a book's invoices, awards and credit notes with their lines, taxes and due schedule (task 18).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.credit_note.approve",
+      "description": "Approve and issue, or reject, a requested credit note; never the requester or the billed student (task 18, FINF-05).",
+      "isSensitive": false
     }
   ],
   "roles": [
@@ -590,7 +633,11 @@
         "finance.invoice.issue",
         "finance.ledger.read",
         "finance.refund.request",
-        "finance.report.read"
+        "finance.report.read",
+        "finance.fee.read",
+        "finance.fee.manage",
+        "finance.award.request",
+        "finance.invoice.read"
       ],
       "grants": [],
       "removes": []
@@ -610,7 +657,15 @@
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
-      "permissions": ["finance.refund.approve", "finance.ledger.read", "finance.report.read"],
+      "permissions": [
+        "finance.refund.approve",
+        "finance.ledger.read",
+        "finance.report.read",
+        "finance.fee.read",
+        "finance.award.approve",
+        "finance.invoice.read",
+        "finance.credit_note.approve"
+      ],
       "grants": [],
       "removes": []
     },
@@ -987,10 +1042,10 @@
       "id": "019b2a00-0000-7000-8000-000000000118",
       "code": "hq_finance_officer",
       "name": "HQ finance officer",
-      "description": "HQ only, not privileged: works the HQ book where HQ collects pilot tuition (Q-8): issues invoices, requests refunds, reads the ledger and the pilot reports and requests their export. Holds no approval code (milestone 1 task 65, Decisions 33).",
+      "description": "HQ only, not privileged, inherits down (owner decision on PR #62, 2026-12-21): works the HQ book where HQ collects pilot tuition (Q-8) and reaches franchise books below HQ for its finance codes only: drafts fee schedules, requests awards, issues invoices (also of a franchise's local tuition), requests refunds, reads the ledger and reports and requests their export. Holds no approval code (milestone 1 tasks 18 and 65).",
       "scopeLevel": "hq",
       "objectScopeType": null,
-      "inheritsDown": false,
+      "inheritsDown": true,
       "allowsGlobalScope": false,
       "requiresMfa": true,
       "isPrivileged": false,
@@ -1003,7 +1058,11 @@
         "finance.ledger.read",
         "finance.refund.request",
         "finance.report.read",
-        "finance.report.export"
+        "finance.report.export",
+        "finance.fee.read",
+        "finance.fee.manage",
+        "finance.award.request",
+        "finance.invoice.read"
       ],
       "grants": [],
       "removes": []
@@ -1012,10 +1071,10 @@
       "id": "019b2a00-0000-7000-8000-000000000119",
       "code": "hq_finance_approver",
       "name": "HQ finance approver",
-      "description": "HQ only, privileged: approves refunds of the HQ book and changes franchise refund rules, each rule change approved by a second HQ finance approver (CMS-FIN-03, REG-06; milestone 1 task 65, Decisions 43).",
+      "description": "HQ only, privileged, inherits down (owner decision on PR #62, 2026-12-21): the only approver of fee versions, HQ default and franchise local tuition (DM-2), and approves awards, credit notes and refunds of the HQ book and the franchise books below HQ, never as the requester or the student; changes franchise refund rules with a second HQ finance approver (CMS-FIN-03, REG-06; milestone 1 tasks 18 and 65).",
       "scopeLevel": "hq",
       "objectScopeType": null,
-      "inheritsDown": false,
+      "inheritsDown": true,
       "allowsGlobalScope": false,
       "requiresMfa": true,
       "isPrivileged": true,
@@ -1027,7 +1086,12 @@
         "finance.refund.approve",
         "finance.refund_rules.manage",
         "finance.ledger.read",
-        "finance.report.read"
+        "finance.report.read",
+        "finance.fee.read",
+        "finance.fee.approve",
+        "finance.award.approve",
+        "finance.invoice.read",
+        "finance.credit_note.approve"
       ],
       "grants": [],
       "removes": []

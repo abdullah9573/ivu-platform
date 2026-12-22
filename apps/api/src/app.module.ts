@@ -42,6 +42,8 @@ export interface AppModuleOptions {
   readonly logDestination?: DestinationStream;
   /** Where file objects live; defaults to S3 (or the emulator) from the config (task 6). */
   readonly fileStorage?: ObjectStorage;
+  /** The clock that checks invoice and credit-note dates; tests inject one (task 18). */
+  readonly financeClock?: () => Date;
 }
 
 @Module({})
@@ -73,6 +75,9 @@ export class AppModule {
       },
       authz.listObjectsMaxResults,
     );
+    // One key store for the process: identity's personal data and finance's
+    // bill-to copies (never the local fake in production).
+    const keyStore = options.keyStore ?? createPersonalDataKeyStore(config.NODE_ENV);
     const cache = new ValkeyCacheStore(apiCacheSettings(config));
     const contexts = new AuthContextCache({
       cache,
@@ -114,7 +119,7 @@ export class AppModule {
         // The key store of this environment: never the local fake in
         // production (Milestone 1 rule; task 14 brings the KMS store).
         IdentityModule.forRoot({
-          keyStore: options.keyStore ?? createPersonalDataKeyStore(config.NODE_ENV),
+          keyStore,
           selfRegistrationEnabled: config.SELF_REGISTRATION_ENABLED,
           // An accepted invitation shows in the person's scope at once.
           forgetCallerContext: (principal) => contexts.forget(principal),
@@ -135,8 +140,13 @@ export class AppModule {
             }),
         }),
         // The ledger read routes and the accounting export of this
-        // environment: never the CSV fake in production (task 17).
-        FinanceModule.forRoot({ accountingExport: createAccountingExport(config) }),
+        // environment: never the CSV fake in production (task 17); fees,
+        // awards, invoices and credit notes (task 18).
+        FinanceModule.forRoot({
+          accountingExport: createAccountingExport(config),
+          keyStore,
+          ...(options.financeClock === undefined ? {} : { now: options.financeClock }),
+        }),
       ],
       providers: [
         // Registered first, so it checks the body last, after the

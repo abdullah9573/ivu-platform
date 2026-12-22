@@ -3,10 +3,10 @@
 // AccountingExport port. Other code imports it only through this file
 // (ADR-009).
 //
-// TODO(M1-18): add finance.outbox and finance.idempotency_keys (data model
-// 2.18, D9) with the first finance write route or event consumer, together
-// with their relay, partition maintenance and purge (decision log
-// 2026-12-21, deferral approved by the owner).
+// Task 18 added finance.idempotency_keys with its purge (the finance write
+// routes). TODO(M1-31): add finance.outbox with its relay and partition
+// maintenance with the first finance event that has a consumer (decision
+// log 2026-12-21, task 18).
 export { ACCOUNTING_EXPORT, FinanceModule } from './finance.module.js';
 export type { FinanceModuleOptions } from './finance.module.js';
 export { createAccountingExport } from './accounting-export/infrastructure/accounting-export-factory.js';
@@ -40,3 +40,11 @@ export {
   requireMinorUnits,
   type Money,
 } from './ledger/domain/money.js';
+// The fee write paths (task 18), for fixtures and later finance callers;
+// routes reach them through their own controllers.
+export {
+  createFeeSchedule,
+  createFeeVersion,
+  stepFeeVersion,
+} from './fees/application/fee-schedules.js';
+export type { FinanceWriteRequest } from './shared/application/finance-access.js';

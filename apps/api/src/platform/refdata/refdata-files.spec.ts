@@ -197,6 +197,69 @@ describe('reference-data files (task 1, Q-13)', () => {
     ).toEqual([]);
   });
 
+  it('keeps issuing and approving money apart in the HQ finance roles (M1-18, D16)', async () => {
+    const { set } = await loadRefdata();
+    const role = (code: string) => set.roleCatalog.roles.find((entry) => entry.code === code)!;
+    const conflictsOf = (code: string) =>
+      set.roleCatalog.conflicts
+        .filter((conflict) => conflict.roles.includes(code))
+        .map((conflict) => conflict.roles.find((other) => other !== code))
+        .sort();
+    const approvals = [
+      'finance.fee.approve',
+      'finance.award.approve',
+      'finance.credit_note.approve',
+    ];
+    // The officer holds no approval code; the approver issues nothing.
+    for (const code of approvals) {
+      expect(role('hq_finance_officer').permissions).not.toContain(code);
+      expect(role('hq_finance_approver').permissions).toContain(code);
+    }
+    expect(role('hq_finance_approver').permissions).not.toContain('finance.invoice.issue');
+    // Only HQ approves fee versions, so local tuition always needs HQ (DM-2).
+    expect(
+      set.roleCatalog.roles
+        .filter((entry) => entry.permissions.includes('finance.fee.approve'))
+        .map((entry) => entry.code),
+    ).toEqual(['hq_finance_approver']);
+    // Whoever issues money never approves it, at either level (the roles,
+    // their flags and full conflict lists are task 65's).
+    expect(conflictsOf('hq_finance_officer')).toEqual(
+      expect.arrayContaining(['finance_approver', 'hq_finance_approver']),
+    );
+    expect(conflictsOf('finance_officer')).toEqual(
+      expect.arrayContaining(['finance_approver', 'hq_finance_approver']),
+    );
+    const holders = (code: string) =>
+      set.roleCatalog.roles
+        .filter((entry) => entry.permissions.includes(code))
+        .map((entry) => entry.code)
+        .sort();
+    expect(holders('finance.award.approve')).toEqual(['finance_approver', 'hq_finance_approver']);
+    expect(holders('finance.credit_note.approve')).toEqual([
+      'finance_approver',
+      'hq_finance_approver',
+    ]);
+    expect(holders('finance.fee.manage')).toEqual(['finance_officer', 'hq_finance_officer']);
+    // Option A (owner decision on PR #62, DM-2): both HQ finance roles reach
+    // the franchise books below HQ, and only with finance codes, so their
+    // reach below HQ is finance only.
+    for (const code of ['hq_finance_officer', 'hq_finance_approver']) {
+      expect(role(code)).toMatchObject({ scopeLevel: 'hq', inheritsDown: true, requiresMfa: true });
+      expect(
+        role(code).permissions.filter((permission) => !permission.startsWith('finance.')),
+      ).toEqual([]);
+    }
+    // Franchise finance roles stay in their own franchise.
+    for (const code of ['finance_officer', 'finance_approver']) {
+      expect(role(code)).toMatchObject({ scopeLevel: 'franchise', inheritsDown: false });
+    }
+    // The privileged approver has no grantor (bootstrap runbook, DM-5).
+    expect(
+      set.roleCatalog.roles.filter((entry) => entry.grants.includes('hq_finance_approver')),
+    ).toEqual([]);
+  });
+
   it('fails a file that breaks its schema', async () => {
     const { prod } = await committed();
     roleNamed(prod, 'counsellor')['scopeLevel'] = 'galaxy';

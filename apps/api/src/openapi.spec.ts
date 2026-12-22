@@ -54,6 +54,16 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/registrations',
       '/v1/tenants',
       '/v1/tenants/{id}',
+      // Fees, awards, invoices and credit notes (Milestone 1 task 18).
+      '/v1/tenants/{tenantId}/credit-notes/{creditNoteId}',
+      '/v1/tenants/{tenantId}/credit-notes/{creditNoteId}/approve',
+      '/v1/tenants/{tenantId}/credit-notes/{creditNoteId}/reject',
+      '/v1/tenants/{tenantId}/fee-schedule-versions/{versionId}',
+      '/v1/tenants/{tenantId}/fee-schedule-versions/{versionId}/approve',
+      '/v1/tenants/{tenantId}/fee-schedule-versions/{versionId}/reject',
+      '/v1/tenants/{tenantId}/fee-schedule-versions/{versionId}/submit',
+      '/v1/tenants/{tenantId}/fee-schedules',
+      '/v1/tenants/{tenantId}/fee-schedules/{scheduleId}/versions',
       '/v1/tenants/{tenantId}/files',
       '/v1/tenants/{tenantId}/files/{fileId}',
       '/v1/tenants/{tenantId}/files/{fileId}/complete',
@@ -61,6 +71,11 @@ describe('OpenAPI document (task 14)', () => {
       // Staff administration (Milestone 1 task 3).
       '/v1/tenants/{tenantId}/invitations',
       '/v1/tenants/{tenantId}/invitations/{invitationId}/revoke',
+      '/v1/tenants/{tenantId}/invoices',
+      '/v1/tenants/{tenantId}/invoices/{invoiceId}',
+      '/v1/tenants/{tenantId}/invoices/{invoiceId}/cancel',
+      '/v1/tenants/{tenantId}/invoices/{invoiceId}/credit-notes',
+      '/v1/tenants/{tenantId}/invoices/{invoiceId}/issue',
       // Ledger reads (Milestone 1 task 17).
       '/v1/tenants/{tenantId}/ledger/accounts',
       '/v1/tenants/{tenantId}/ledger/accounts/{accountId}',
@@ -79,6 +94,10 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/tenants/{tenantId}/role-grants/{grantId}/reject',
       '/v1/tenants/{tenantId}/role-grants/{grantId}/revoke',
       '/v1/tenants/{tenantId}/staff',
+      '/v1/tenants/{tenantId}/student-awards',
+      '/v1/tenants/{tenantId}/student-awards/{awardId}',
+      '/v1/tenants/{tenantId}/student-awards/{awardId}/approve',
+      '/v1/tenants/{tenantId}/student-awards/{awardId}/reject',
     ]);
     await app.close();
   });

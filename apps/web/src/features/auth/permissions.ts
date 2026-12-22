@@ -82,6 +82,13 @@ export const CATALOG_CODES = [
   'services.ticket.manage',
   'services.sensitive_case.handle',
   'admissions.equivalence.decide',
+  'finance.fee.read',
+  'finance.fee.manage',
+  'finance.fee.approve',
+  'finance.award.request',
+  'finance.award.approve',
+  'finance.invoice.read',
+  'finance.credit_note.approve',
 ] as const;
 
 /**
@@ -146,6 +153,12 @@ export const FRANCHISE_LEVEL_CODES = {
     'safeguarding.report.create',
     'services.ticket.create',
     'services.ticket.manage',
+    'finance.award.approve',
+    'finance.award.request',
+    'finance.credit_note.approve',
+    'finance.fee.manage',
+    'finance.fee.read',
+    'finance.invoice.read',
   ],
   pending: [
     'finance.settlement.read',
