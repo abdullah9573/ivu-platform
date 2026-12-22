@@ -29,6 +29,22 @@ export const RegistrationRoute = (): MethodDecorator & ClassDecorator =>
   RouteAudienceMetadata('registration');
 
 /**
+ * A person route that also admits the FIRST sign-in of a registration
+ * client's identity that has no account yet (Milestone 1 task 37b (f),
+ * Decisions 49): only GET /v1/me. For such an identity the sign-in guard
+ * sets a Registrant instead of a Principal (the same checks as the
+ * registration route: registration client only, live session), the
+ * per-principal limit counts it by its verified identity, and the policy
+ * guard admits it only to a self rule that is not the registration rule.
+ * The route itself decides what happens next; every other identity is
+ * treated exactly as on a plain person route.
+ */
+export const FirstSignInMetadata = Reflector.createDecorator<true>();
+
+/** Marks the one route that admits a first sign-in (GET /v1/me); see FirstSignInMetadata. */
+export const FirstSignInRoute = (): MethodDecorator & ClassDecorator => FirstSignInMetadata(true);
+
+/**
  * The step-up rule of a route: `true` for a recent sign-in with a second
  * factor (or the person's stronger level), `phishing_resistant` for a
  * recent sign-in with a security key or passkey whatever the person's level.
@@ -55,7 +71,10 @@ export const RequireStepUp = (options: StepUpOptions = {}): MethodDecorator & Cl
 /** Request field where the guard puts the verified caller. */
 export interface AuthenticatedRequest {
   principal?: Principal;
-  /** Set only on a @RegistrationRoute(), instead of `principal`. */
+  /**
+   * Set only on a @RegistrationRoute(), or on a @FirstSignInRoute() for an
+   * identity without an account, instead of `principal`.
+   */
   registrant?: Registrant;
 }
 
@@ -65,7 +84,7 @@ export const CurrentPrincipal = createParamDecorator(
     context.switchToHttp().getRequest<AuthenticatedRequest>().principal,
 );
 
-/** Injects the registrant the guard verified on a @RegistrationRoute(). */
+/** Injects the registrant the guard verified on a @RegistrationRoute() or a first sign-in. */
 export const CurrentRegistrant = createParamDecorator(
   (_data: unknown, context: ExecutionContext): Registrant | undefined =>
     context.switchToHttp().getRequest<AuthenticatedRequest>().registrant,

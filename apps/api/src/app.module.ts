@@ -150,6 +150,8 @@ export class AppModule {
         IdentityModule.forRoot({
           keyStore,
           selfRegistrationEnabled: config.SELF_REGISTRATION_ENABLED,
+          // Applicant-client sign-ins hold the applicant self-scope role (task 37b).
+          applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
           // An accepted invitation shows in the person's scope at once.
           forgetCallerContext: (principal) => contexts.forget(principal),
         }),

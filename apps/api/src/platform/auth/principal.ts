@@ -68,4 +68,12 @@ export interface Registrant {
   readonly emailVerified: boolean | undefined;
   /** The person, when this identity has already registered (from the server). */
   readonly existingPersonId: string | undefined;
+  /**
+   * The token's `given_name` and `family_name` claims: what the person typed
+   * on the Keycloak sign-up form (Milestone 1 task 37b (f)). Only the first
+   * sign-in (GET /v1/me) uses them; POST /v1/registrations takes the names
+   * from its body.
+   */
+  readonly givenName?: string | undefined;
+  readonly familyName?: string | undefined;
 }

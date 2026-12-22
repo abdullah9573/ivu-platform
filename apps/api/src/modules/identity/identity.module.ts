@@ -1,6 +1,7 @@
 import { Module, type DynamicModule } from '@nestjs/common';
 import { PERSONAL_DATA_KEY_STORE, type PersonalDataKeyStore } from '../../platform/index.js';
 import {
+  APPLICANT_CLIENT_IDS,
   IDENTITY_FORGET_CALLER_CONTEXT,
   SELF_REGISTRATION_ENABLED,
   type ForgetIdentityCallerContext,
@@ -25,6 +26,11 @@ export interface IdentityModuleOptions {
   readonly keyStore: PersonalDataKeyStore;
   /** Config SELF_REGISTRATION_ENABLED; closed unless true (Milestone 1 task 12). */
   readonly selfRegistrationEnabled?: boolean;
+  /**
+   * The registration clients (config AUTH_REGISTRATION_CLIENT_IDS), for the
+   * applicant self-scope role in GET /v1/me (task 37b (c)). None by default.
+   */
+  readonly applicantClientIds?: readonly string[];
   /** Drops a person's cached auth context after they accept an invitation. */
   readonly forgetCallerContext?: ForgetIdentityCallerContext;
 }
@@ -57,6 +63,7 @@ export class IdentityModule {
       providers: [
         { provide: PERSONAL_DATA_KEY_STORE, useValue: options.keyStore },
         { provide: SELF_REGISTRATION_ENABLED, useValue: options.selfRegistrationEnabled === true },
+        { provide: APPLICANT_CLIENT_IDS, useValue: options.applicantClientIds ?? [] },
         {
           provide: IDENTITY_FORGET_CALLER_CONTEXT,
           useValue: options.forgetCallerContext ?? (async () => undefined),

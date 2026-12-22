@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { TenantTypeSchema } from '../tenancy/tenants.js';
 
 // GET /v1/me (Milestone 0 task 14; decision log 2026-12-18, standing
 // authority; CONTRIBUTING.md section 4). What the web app shows or hides is
@@ -26,6 +27,14 @@ export const MeMembershipSchema = z.strictObject({
  */
 export const MeAccessSchema = z.strictObject({
   tenantId: z.uuid(),
+  /**
+   * The tenant's name, so a person without `core.tenant.read` still sees
+   * which organisation a menu belongs to (Milestone 1 task 37b (a)). An
+   * organisation name, never personal data.
+   */
+  tenantName: z.string().min(1).max(200),
+  /** The tenant's type, which places it in a portal (task 37b (a)). */
+  tenantType: TenantTypeSchema,
   appliesTo: z.enum(['tenant', 'subtree', 'object']),
   /** Set only when `appliesTo` is `object`. */
   object: z
@@ -51,6 +60,15 @@ export const MeResponseSchema = z.strictObject({
   displayName: z.string().max(200).nullable(),
   memberships: z.array(MeMembershipSchema),
   access: z.array(MeAccessSchema),
+  /**
+   * The permission codes of the self-scope roles that apply to the caller
+   * now (Milestone 1 task 37b (c); data model 4.4: students and applicants
+   * act through self scope, never a tenant membership): the `applicant`
+   * role's codes when the person signed in through the applicant client.
+   * Sorted. They name the caller's own records only and carry no tenant;
+   * every route still checks its own rule.
+   */
+  selfPermissions: z.array(z.string().regex(/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/)),
 });
 
 /** The response of GET /v1/me. */
