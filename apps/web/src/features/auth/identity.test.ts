@@ -164,7 +164,10 @@ describe('the copy of the GET /v1/me contract', () => {
   );
 
   it('has the same fields as MeResponseSchema', () => {
-    const fields = [...source.matchAll(/^\s+([a-zA-Z]+): z/gm)].map((m) => m[1]).sort();
+    // A field is `name: z...` or `name: SomeSchema` (task 37b: `tenantType: TenantTypeSchema`).
+    const fields = [...source.matchAll(/^\s+([a-zA-Z]+): (?:z\b|[A-Z][A-Za-z]*Schema\b)/gm)]
+      .map((m) => m[1])
+      .sort();
     expect(fields).toEqual(
       [
         'membershipId',
@@ -172,6 +175,8 @@ describe('the copy of the GET /v1/me contract', () => {
         'kind',
         'validTo',
         'tenantId',
+        'tenantName',
+        'tenantType',
         'appliesTo',
         'object',
         'type',
@@ -181,6 +186,7 @@ describe('the copy of the GET /v1/me contract', () => {
         'displayName',
         'memberships',
         'access',
+        'selfPermissions',
       ].sort(),
     );
   });

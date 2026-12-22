@@ -2,7 +2,12 @@ import 'reflect-metadata';
 import { Controller, Get, Module, Post } from '@nestjs/common';
 import { DiscoveryModule } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
-import { PublicRoute, RegistrationRoute, ServiceRoute } from '../../auth/auth.decorators.js';
+import {
+  FirstSignInRoute,
+  PublicRoute,
+  RegistrationRoute,
+  ServiceRoute,
+} from '../../auth/auth.decorators.js';
 import { PERMISSION_REGISTRY } from './permission-registry.js';
 import {
   HQ_TENANT_OBJECT,
@@ -74,7 +79,26 @@ class SampleController {
   @Post('registration-rule-on-person-route')
   registrationRuleOnPersonRoute(): void {}
 
+  // Milestone 1 task 37b (f): only MeController.me may admit a first sign-in.
+  @FirstSignInRoute()
+  @SelfPermission('core.self.read')
+  @Get('first-sign-in-elsewhere')
+  firstSignInElsewhere(): void {}
+
   helper(): void {}
+}
+
+@Controller('me')
+class MeController {
+  @FirstSignInRoute()
+  @SelfPermission('core.self.read')
+  @Get()
+  me(): void {}
+
+  @FirstSignInRoute()
+  @SelfPermission('core.self.register')
+  @Get('registration-rule')
+  meWithRegistrationRule(): void {}
 }
 
 @PublicRoute()
@@ -84,7 +108,10 @@ class PublicController {
   check(): void {}
 }
 
-@Module({ imports: [DiscoveryModule], controllers: [SampleController, PublicController] })
+@Module({
+  imports: [DiscoveryModule],
+  controllers: [SampleController, PublicController, MeController],
+})
 class SampleModule {}
 
 describe('route rule check (SEC-02)', () => {
@@ -93,7 +120,7 @@ describe('route rule check (SEC-02)', () => {
 
     const summary = checkRouteRules(app);
 
-    expect(summary.routes).toBe(14);
+    expect(summary.routes).toBe(17);
     expect(summary.findings.map((f) => [f.handler, f.method, f.problem])).toEqual([
       ['forgotten', 'POST', 'no_rule'],
       ['confused', 'GET', 'public_with_rule'],
@@ -105,6 +132,9 @@ describe('route rule check (SEC-02)', () => {
       // The registration rule only on the registration route, and only it there.
       ['registerWithOtherRule', 'POST', 'rule_kind_mismatch'],
       ['registrationRuleOnPersonRoute', 'POST', 'rule_kind_mismatch'],
+      // A first sign-in only on GET /v1/me, with a self rule that is not the registration rule.
+      ['firstSignInElsewhere', 'GET', 'first_sign_in_not_allowed'],
+      ['meWithRegistrationRule', 'GET', 'first_sign_in_not_allowed'],
     ]);
     await app.close();
   });

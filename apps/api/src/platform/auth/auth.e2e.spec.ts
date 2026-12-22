@@ -6,6 +6,7 @@ import { parseConfig } from '../config/config.js';
 import {
   CurrentPrincipal,
   CurrentRegistrant,
+  FirstSignInRoute,
   PublicRoute,
   RegistrationRoute,
   RequireStepUp,
@@ -42,6 +43,24 @@ class ProbeController {
     @CurrentPrincipal() principal: Principal | undefined,
   ): { registrant: Registrant; hasPrincipal: boolean } {
     return { registrant, hasPrincipal: principal !== undefined };
+  }
+
+  // Milestone 1 task 37b (f): GET /v1/me's first sign-in.
+  @FirstSignInRoute()
+  @Get('first-sign-in')
+  firstSignIn(
+    @CurrentRegistrant() registrant: Registrant | undefined,
+    @CurrentPrincipal() principal: Principal | undefined,
+  ): { registrant: Registrant | null; principal: Principal | null } {
+    return { registrant: registrant ?? null, principal: principal ?? null };
+  }
+
+  // Misconfigured on purpose: a first sign-in has no person to step up.
+  @FirstSignInRoute()
+  @RequireStepUp()
+  @Get('first-sign-in-step-up')
+  firstSignInStepUp(): { ok: true } {
+    return { ok: true };
   }
 
   @RequireStepUp()
@@ -621,6 +640,84 @@ describe('sign-in guard (SEC-01; threat model IDN-2, IDN-4, IDN-9, IDN-10)', () 
       });
 
       expect((await call('/probe/key-approval', token, 'POST')).statusCode).toBe(201);
+    });
+  });
+
+  describe('the first-sign-in route (Milestone 1 task 37b (f), Decisions 49)', () => {
+    it('lets an applicant identity without an account through as a registrant with its name claims', async () => {
+      const token = await tokens.person({
+        claims: {
+          sub: UNKNOWN.subject,
+          email: 'first.applicant@example.com',
+          email_verified: true,
+          given_name: 'Example',
+          family_name: 'Applicant',
+        },
+      });
+
+      const response = await call('/probe/first-sign-in', token);
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({
+        principal: null,
+        registrant: {
+          issuer: TEST_ISSUER,
+          subject: UNKNOWN.subject,
+          sessionId: 'fake-session-1',
+          clientId: 'ivu-applicant',
+          email: 'first.applicant@example.com',
+          emailVerified: true,
+          givenName: 'Example',
+          familyName: 'Applicant',
+        },
+      });
+    });
+
+    it('treats an identity that has an account as a plain person', async () => {
+      const response = await call('/probe/first-sign-in', await tokens.person());
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        registrant: null,
+        principal: { kind: 'person', personId: 'person-applicant' },
+      });
+    });
+
+    it('refuses a staff-client identity without an account (401), never a registrant', async () => {
+      const token = await tokens.person({
+        claims: { sub: UNKNOWN.subject, azp: 'ivu-staff', ...MFA_OTP },
+      });
+
+      expect((await call('/probe/first-sign-in', token)).statusCode).toBe(401);
+    });
+
+    it('refuses a locked account, a revoked session and a service token', async () => {
+      const locked = await tokens.person({ claims: { sub: LOCKED.subject } });
+      const revoked = await tokens.person({
+        claims: { sub: UNKNOWN.subject, sid: 'fake-session-revoked' },
+      });
+
+      expect((await call('/probe/first-sign-in', locked)).statusCode).toBe(401);
+      expect((await call('/probe/first-sign-in', revoked)).statusCode).toBe(401);
+      expect((await call('/probe/first-sign-in', await tokens.service())).statusCode).toBe(401);
+    });
+
+    it('drops a name claim that is too long instead of refusing the sign-in', async () => {
+      const token = await tokens.person({
+        claims: { sub: UNKNOWN.subject, given_name: 'x'.repeat(256), family_name: 'Applicant' },
+      });
+
+      const response = await call('/probe/first-sign-in', token);
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ registrant: { familyName: 'Applicant' } });
+      expect(response.json<{ registrant: object }>().registrant).not.toHaveProperty('givenName');
+    });
+
+    it('refuses a first-sign-in route that also asks for step-up (misconfigured, fail closed)', async () => {
+      expect((await call('/probe/first-sign-in-step-up', await tokens.person())).statusCode).toBe(
+        401,
+      );
     });
   });
 

@@ -9,7 +9,11 @@ import {
   type ExecutionContext,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { RouteAudienceMetadata, type AuthenticatedRequest } from '../../auth/auth.decorators.js';
+import {
+  FirstSignInMetadata,
+  RouteAudienceMetadata,
+  type AuthenticatedRequest,
+} from '../../auth/auth.decorators.js';
 import type { PersonPrincipal, Principal } from '../../auth/principal.js';
 import { HQ_TENANT_ID } from '../../db/hq-tenant.js';
 import type { CallerAccess } from '../caller-access.js';
@@ -95,6 +99,13 @@ export class PolicyGuard implements CanActivate {
       );
     }
     const principal = request.principal;
+    if (principal === undefined && request.registrant !== undefined) {
+      return this.firstSignIn(
+        request,
+        this.reflector.getAllAndOverride(PermissionRuleMetadata, targets),
+        this.reflector.getAllAndOverride(FirstSignInMetadata, targets) === true,
+      );
+    }
     // The sign-in guard runs first; no principal here means it did not, so
     // refuse rather than guess (fail closed).
     if (principal === undefined) throw new ForbiddenException();
@@ -145,6 +156,35 @@ export class PolicyGuard implements CanActivate {
       this.logger.error(
         { route: request.routeOptions?.url },
         'Registration route without the registration rule or registrant; refused',
+      );
+      throw new ForbiddenException();
+    }
+    request.authorization = { permission: rule.permission };
+    return true;
+  }
+
+  /**
+   * The first sign-in of an applicant without an account (Milestone 1 task
+   * 37b (f)): the sign-in guard set a registrant on a @FirstSignInRoute().
+   * Only a self rule that is not the registration rule passes, and there is
+   * no caller context (no person yet): the route reads nothing of anyone
+   * and decides itself. Anything else is refused and logged (fail closed).
+   */
+  private firstSignIn(
+    request: HttpRequest,
+    rule: PermissionRule | undefined,
+    marked: boolean,
+  ): true {
+    const definition = rule === undefined ? undefined : permissionDefinition(rule.permission);
+    if (
+      !marked ||
+      rule?.kind !== 'self' ||
+      definition?.self !== true ||
+      definition.registration === true
+    ) {
+      this.logger.error(
+        { route: request.routeOptions?.url },
+        'Registrant on a route that is not a first-sign-in self route; refused',
       );
       throw new ForbiddenException();
     }

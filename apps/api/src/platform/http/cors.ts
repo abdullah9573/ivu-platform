@@ -11,7 +11,8 @@ import { CLIENT_REQUEST_ID_HEADER, CORRELATION_ID_HEADER } from './correlation-i
 // - bearer tokens only: no cookies, `Access-Control-Allow-Credentials` is
 //   never sent;
 // - fixed allowed request headers and methods, and fixed exposed headers
-//   (the correlation IDs, the idempotency replay flag and Retry-After);
+//   (the correlation IDs, the idempotency replay flag, Retry-After and
+//   WWW-Authenticate);
 // - `Access-Control-Max-Age` 600 s;
 // - `Vary: Origin` on every response, so a cache never serves one origin's
 //   answer to another;
@@ -34,12 +35,20 @@ export const CORS_ALLOWED_HEADERS: readonly string[] = [
   CORRELATION_ID_HEADER,
 ];
 
-/** Response headers the browser may read: IDs and flags, never anything sensitive. */
+/**
+ * Response headers the browser may read: IDs, flags and the sign-in
+ * challenge, never anything sensitive. `WWW-Authenticate` carries the RFC
+ * 9470 step-up challenge of a 401 (`acr_values`, `max_age`); without it a
+ * browser reads null and signs the person out instead of asking for a
+ * fresh sign-in (Milestone 1 task 37b (b)). It holds only fixed text from
+ * the sign-in guard: the realm, the error code and the required level.
+ */
 export const CORS_EXPOSED_HEADERS: readonly string[] = [
   CORRELATION_ID_HEADER,
   CLIENT_REQUEST_ID_HEADER,
   'Idempotency-Replayed',
   'Retry-After',
+  'WWW-Authenticate',
 ];
 
 /** Methods the API serves to browsers. */

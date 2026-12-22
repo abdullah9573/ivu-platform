@@ -37,6 +37,7 @@ import {
   normalizeEmail,
   parseConfig,
   recordLogout,
+  storedCiphertext,
   withTransactionContext,
   type DatabaseClients,
 } from './platform/index.js';
@@ -59,6 +60,9 @@ import { sql } from 'drizzle-orm';
 //   their own scope (404).
 
 const DB = 'scratch_self_service';
+
+/** The `applicant` role's codes in the role catalog (apps/api/refdata/role-catalog.json). */
+const APPLICANT_SELF_PERMISSIONS = ['admissions.application.write_own', 'services.ticket.create'];
 const WEB = 'http://localhost:3100';
 
 describe('self-registration and invitation acceptance (Milestone 1 task 2)', () => {
@@ -421,9 +425,185 @@ describe('self-registration and invitation acceptance (Milestone 1 task 2)', () 
         displayName: 'Newcomer',
         memberships: [],
         access: [],
+        // The applicant role's codes from the catalog: an applicant-client
+        // sign-in, self scope only (task 37b (c)).
+        selfPermissions: APPLICANT_SELF_PERMISSIONS,
       });
       expect(tenantA.statusCode).toBe(404);
       expect(tenantB.statusCode).toBe(404);
+    });
+  });
+
+  describe('GET /v1/me as the first sign-in (task 37b (f), Decisions 49)', () => {
+    function withNames(email: string, givenName?: unknown, familyName?: unknown) {
+      return {
+        ...withEmail(email),
+        ...(givenName === undefined ? {} : { given_name: givenName }),
+        ...(familyName === undefined ? {} : { family_name: familyName }),
+      };
+    }
+
+    /** The stored names of a person, decrypted (the test checks they are the typed ones). */
+    async function storedNames(personId: string) {
+      const row = await withTransactionContext(
+        api.writer,
+        { tenantIds: [], personId, scopeAll: false },
+        async (tx) =>
+          (
+            await tx.execute<{ dek_id: string; given: Buffer; family: Buffer }>(
+              sql`SELECT p.dek_id::text, p.given_name_enc AS given, p.family_name_enc AS family
+                    FROM core.person_pii p WHERE p.person_id = ${personId}::uuid`,
+            )
+          ).rows[0]!,
+      );
+      const open = async (sealed: Buffer) =>
+        (
+          await keyStore.decrypt(
+            { kind: 'person', id: personId },
+            storedCiphertext(row.dek_id, sealed),
+          )
+        ).toString('utf8');
+      return { givenName: await open(row.given), familyName: await open(row.family) };
+    }
+
+    it('creates the person from the names typed on the sign-up form, once, with self scope only', async () => {
+      const subject = randomUUID();
+      const token = await applicantToken(
+        subject,
+        withNames(fakeEmail('first-sign-in'), 'Example', 'Signup'),
+      );
+
+      const first = await call('GET', '/v1/me', token);
+      const second = await call('GET', '/v1/me', token);
+
+      expect(first.statusCode).toBe(200);
+      expect(first.headers['cache-control']).toBe('no-store');
+      const { personId } = first.json<{ personId: string }>();
+      expect(first.json()).toEqual({
+        personId,
+        displayName: 'Example',
+        memberships: [],
+        access: [],
+        selfPermissions: APPLICANT_SELF_PERMISSIONS,
+      });
+      expect(second.json()).toEqual(first.json());
+      expect(await accountCount(subject)).toBe(1);
+      expect(await storedNames(personId)).toEqual({ givenName: 'Example', familyName: 'Signup' });
+      expect(await auditRows('core.person.registered', personId)).toEqual([
+        { outcome: 'success', reason: null },
+      ]);
+      // Self scope only: no tenant is reachable.
+      expect((await call('GET', `/v1/tenants/${franchiseA}`, token)).statusCode).toBe(404);
+    });
+
+    it('creates one person when two first sign-ins race', async () => {
+      const subject = randomUUID();
+      const token = await applicantToken(
+        subject,
+        withNames(fakeEmail('race-me'), 'Example', 'Race'),
+      );
+
+      const [a, b] = await Promise.all([
+        call('GET', '/v1/me', token),
+        call('GET', '/v1/me', token),
+      ]);
+
+      expect([a.statusCode, b.statusCode]).toEqual([200, 200]);
+      expect(a.json<{ personId: string }>().personId).toBe(b.json<{ personId: string }>().personId);
+      expect(await accountCount(subject)).toBe(1);
+    });
+
+    it.each([
+      ['no name claims', undefined, undefined],
+      ['no family name', 'Example', undefined],
+      ['an empty given name', '', 'Signup'],
+      ['a control character', 'Example\u0007', 'Signup'],
+      ['a name that is not a string', 42, 'Signup'],
+    ])(
+      'answers 403 identity.registration_required for %s, creating nothing; /register then works',
+      async (_label, givenName, familyName) => {
+        const subject = randomUUID();
+        const token = await applicantToken(
+          subject,
+          withNames(fakeEmail('no-names'), givenName, familyName),
+        );
+
+        const me = await call('GET', '/v1/me', token);
+
+        expect(me.statusCode).toBe(403);
+        expect(me.json()).toMatchObject({ code: 'identity.registration_required' });
+        expect(await accountCount(subject)).toBe(0);
+
+        // The web app's /register sends the typed names: never placeholders.
+        const registered = await call('POST', '/v1/registrations', token, {
+          body: { givenName: 'Typed', familyName: 'Example' },
+        });
+        expect(registered.statusCode).toBe(201);
+        const after = await call('GET', '/v1/me', token);
+        expect(after.statusCode).toBe(200);
+        expect(after.json()).toMatchObject({
+          personId: registered.json<{ personId: string }>().personId,
+          displayName: 'Typed',
+        });
+      },
+    );
+
+    it('refuses an unverified email (403 identity.email_not_verified), creating nothing', async () => {
+      const subject = randomUUID();
+      const token = await applicantToken(subject, {
+        ...withNames(fakeEmail('unverified-me'), 'Example', 'Signup'),
+        email_verified: false,
+      });
+
+      const me = await call('GET', '/v1/me', token);
+
+      expect(me.statusCode).toBe(403);
+      expect(me.json()).toMatchObject({ code: 'identity.email_not_verified' });
+      expect(await accountCount(subject)).toBe(0);
+    });
+
+    it('never creates a person for a staff-client identity: 401 as before', async () => {
+      const subject = randomUUID();
+      const now = Math.floor(Date.now() / 1000);
+      const token = await tokens.person({
+        claims: {
+          sub: subject,
+          azp: 'ivu-staff',
+          sid: randomUUID(),
+          acr: 'mfa',
+          amr: ['pwd', 'otp'],
+          iat: now - 5,
+          auth_time: now - 10,
+          exp: now + 240,
+          ...withNames(fakeEmail('staff-first'), 'Example', 'Staff'),
+        },
+      });
+
+      const me = await call('GET', '/v1/me', token);
+
+      expect(me.statusCode).toBe(401);
+      expect(await accountCount(subject)).toBe(0);
+    });
+
+    it('refuses a session Keycloak logged out before the first sign-in (IDN-4), creating nothing', async () => {
+      const subject = randomUUID();
+      const session = randomUUID();
+      await recordLogout(api.writer, {
+        issuer: TEST_ISSUER,
+        subject,
+        sessionId: session,
+        issuedAt: new Date(),
+      });
+      const token = await applicantToken(
+        subject,
+        withNames(fakeEmail('logged-out-me'), 'Example', 'Signup'),
+        session,
+      );
+
+      const me = await call('GET', '/v1/me', token);
+
+      expect(me.statusCode).toBe(401);
+      expect(await accountCount(subject)).toBe(0);
     });
   });
 
