@@ -40,6 +40,8 @@ Never force-push, never use `--no-verify`, never rewrite shared history.
 
 ## 4. Frontend (`apps/web`)
 
+New to the frontend? Start with `docs/frontend-handover.md`: setup, demo accounts, the rules, the code map and the status of every frontend task.
+
 Built by the frontend developer in parallel with Milestone 0. The owner's design, handed to the developer, is the approved scope (owner decision, decision log 2026-12-18). Anything outside it needs the owner's approval first.
 
 - **Stack (approved):**
