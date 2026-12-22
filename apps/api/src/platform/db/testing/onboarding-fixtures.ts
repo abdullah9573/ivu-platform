@@ -5,7 +5,7 @@ import { asOwnerRole } from './identity-fixtures.js';
 import { connect, type TestDatabase } from './test-database.js';
 
 // Test-only: a franchise that meets every franchise precondition of the
-// lifecycle (Milestone 1 task 21; migration 20261222172400), written as the
+// lifecycle (Milestone 1 task 21; migration 20261223100400), written as the
 // table owner past the guard triggers, as a repair would be, for tests of
 // other tasks that move a franchise to `contracted` and `active` through
 // the real lifecycle functions: an approved application with its four

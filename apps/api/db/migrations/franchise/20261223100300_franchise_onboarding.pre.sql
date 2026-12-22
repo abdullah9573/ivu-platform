@@ -23,7 +23,7 @@
 --                                     term start or an enrolment rise of
 --                                     more than 20% (Decisions 44).
 --
--- The rules are in 20261222172200. HQ staff write in their tenant scope (it
+-- The rules are in 20261223100200. HQ staff write in their tenant scope (it
 -- holds HQ and, by inheritance, the franchise); franchise staff read their
 -- own tenant's rows and record staff checks.
 --

@@ -62,7 +62,7 @@ import {
 
 // Franchise onboarding and activation (Milestone 1 task 21 "Done when";
 // FMS-05 to FMS-08, OPS-05, REG-01, REG-06, HEF-12; milestone Decisions 9,
-// 12, 18, 30, 37 and 44; migrations 20261222172100 to 20261222172500),
+// 12, 18, 30, 37 and 44; migrations 20261223100100 to 20261223100500),
 // against the migrated database through the module's application functions:
 //
 // - activation is refused while any precondition is missing: the country,

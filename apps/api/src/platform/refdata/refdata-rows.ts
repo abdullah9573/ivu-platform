@@ -135,6 +135,9 @@ export function refdataRows(set: RefdataSet): RefdataRows {
       source_standard: type.sourceStandard,
     });
   }
+  for (const subject of curriculum.subjects ?? []) {
+    add('curriculum.subjects', { code: subject.code, name: subject.name });
+  }
   for (const scheme of curriculum.gradeSchemes) {
     add('curriculum.grade_schemes', { id: scheme.id, code: scheme.code, name: scheme.name });
     for (const version of scheme.versions) {
@@ -219,6 +222,7 @@ export function refdataRows(set: RefdataSet): RefdataRows {
       code: program.code,
       name: program.name,
       level: program.level,
+      subject_code: program.subject ?? null,
       awarding_body: program.awardingBody,
     });
     for (const version of program.versions) {

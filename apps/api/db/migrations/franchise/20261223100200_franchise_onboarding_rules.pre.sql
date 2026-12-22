@@ -3,7 +3,7 @@
 -- model 2.4; milestone Decisions 9, 18, 30, 37 and 44; decision log
 -- 2026-12-22). They set a search_path, so they live in a file of their own
 -- (migration-safety rule on files that change one); the tables and the
--- triggers that run them are in 20261222172300. PL/pgSQL bodies are checked
+-- triggers that run them are in 20261223100300. PL/pgSQL bodies are checked
 -- when they first run, so the functions may come before the tables.
 --
 -- The rules, for every writer but the table owner (a reviewed migration or
@@ -29,7 +29,7 @@
 -- * Activation (`onboarding -> active`) is refused, when it is requested
 --   and again when its second person approves it, unless every franchise
 --   precondition holds (franchise.lifecycle_blockers(), called by the
---   lifecycle trigger of 20261222172400): a current signed agreement, every
+--   lifecycle trigger of 20261223100400): a current signed agreement, every
 --   due-diligence check of the approved application passed, the checklist
 --   complete with a current passed training check, a verified domain, an
 --   approved plan whose latest decided funding check of that plan is
@@ -37,7 +37,7 @@
 --   no plan, and an approver who prepared none of it (four eyes).
 --   `approved -> contracted` needs a current signed agreement.
 --
--- migration-safety: allow GRANT, SECURITY_DEFINER, AUDIT_SCHEMA -- reason: the re-check definer inserts one audit event (it writes no other audit statement); REVOKE ALL ... FROM PUBLIC on the trigger and read functions (triggers run them without an EXECUTE check; FUNCTION_GRANTS lists every grantee); the readiness read, the funding read and the re-check functions are definers handed to the NOLOGIN fn_franchise_onboarding, the timeline trigger to fn_franchise_history, in 20261222172300 (D3)
+-- migration-safety: allow GRANT, SECURITY_DEFINER, AUDIT_SCHEMA -- reason: the re-check definer inserts one audit event (it writes no other audit statement); REVOKE ALL ... FROM PUBLIC on the trigger and read functions (triggers run them without an EXECUTE check; FUNCTION_GRANTS lists every grantee); the readiness read, the funding read and the re-check functions are definers handed to the NOLOGIN fn_franchise_onboarding, the timeline trigger to fn_franchise_history, in 20261223100300 (D3)
 
 -- ---------------------------------------------------------------------------
 -- The HQ writer of onboarding rows

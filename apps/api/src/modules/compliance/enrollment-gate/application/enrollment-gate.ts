@@ -150,28 +150,51 @@ export function previewEnrollmentGate(
 export interface AuthorizationRecognition {
   readonly awardingBody: string;
   readonly recognitionNotes: string;
+  /**
+   * The curriculum program the authorization covers, so a payment can check
+   * that the disclosure a student confirmed belongs to the invoice's program
+   * (Milestone 1 task 31).
+   */
+  readonly programId: string;
 }
 
 /**
  * The awarding body and recognition notes of an authorization, exactly as
- * signed (HEF-03, milestone Decisions 16), or undefined for an unknown id.
- * Kind R reference data, read in a transaction of its own (D9).
+ * signed (HEF-03, milestone Decisions 16), and its program, or undefined for
+ * an unknown id. Kind R reference data, each schema read in a transaction
+ * of its own (D9).
  */
-export function readAuthorizationRecognition(
+export async function readAuthorizationRecognition(
   db: Database,
   context: TransactionContext,
   programAuthorizationId: string,
 ): Promise<AuthorizationRecognition | undefined> {
-  return withTransactionContext(db, context, async (tx) => {
-    const result = await tx.execute<{ awarding_body: string; recognition_notes: string }>(
-      sql`SELECT a.awarding_body, a.recognition_notes FROM compliance.program_authorizations a
+  const authorization = await withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{
+      awarding_body: string;
+      recognition_notes: string;
+      program_version_id: string;
+    }>(
+      sql`SELECT a.awarding_body, a.recognition_notes, a.program_version_id::text AS program_version_id
+            FROM compliance.program_authorizations a
            WHERE a.id = ${programAuthorizationId}::uuid`,
     );
-    const row = result.rows[0];
-    return row === undefined
-      ? undefined
-      : { awardingBody: row.awarding_body, recognitionNotes: row.recognition_notes };
+    return result.rows[0];
   });
+  if (authorization === undefined) return undefined;
+  const programId = await withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{ program_id: string }>(
+      sql`SELECT v.program_id::text AS program_id FROM curriculum.program_versions v
+           WHERE v.id = ${authorization.program_version_id}::uuid`,
+    );
+    return result.rows[0]?.program_id;
+  });
+  if (programId === undefined) return undefined;
+  return {
+    awardingBody: authorization.awarding_body,
+    recognitionNotes: authorization.recognition_notes,
+    programId,
+  };
 }
 
 async function decide(

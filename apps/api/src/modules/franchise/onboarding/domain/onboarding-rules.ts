@@ -2,7 +2,7 @@ import type { LifecycleBlocker, OnboardingTaskCode } from '@ivu/contracts';
 
 // The pure rules of franchise onboarding (Milestone 1 task 21; FMS-07,
 // HEF-12; milestone Decisions 30, 37 and 44). The database holds the same
-// rules (migrations 20261222172200 and 20261222172300); these let the API
+// rules (migrations 20261223100200 and 20261223100300); these let the API
 // answer early with a fixed code and the job decide when to open a
 // re-check. Money is bigint minor units (02 D5), never a JavaScript number.
 

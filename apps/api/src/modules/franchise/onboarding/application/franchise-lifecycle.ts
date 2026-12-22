@@ -37,7 +37,7 @@ import { assertEveryStaffTrained } from './onboarding.js';
 // history, the audit and the outbox events. Since this task a trigger on
 // the change rows refuses contracting without a signed agreement and
 // activation while a franchise precondition is missing or its approver
-// prepared part of the onboarding (migration 20261222172400). The country's
+// prepared part of the onboarding (migration 20261223100400). The country's
 // launch approval (REG-01) is checked here from compliance before the
 // activation request and before its approval, each read in its own
 // transaction (D9); the enrollment gate checks it again on every sale.

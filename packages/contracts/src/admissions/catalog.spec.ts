@@ -1,8 +1,10 @@
 import {
+  catalogSearchWords,
   CreateCatalogEntryRequestSchema,
   CreateAcademicSessionRequestSchema,
   PublicCatalogQuerySchema,
   SetSessionDateRequestSchema,
+  splitCatalogList,
 } from '../index.js';
 
 // Catalog and academic structure contracts (Milestone 1 task 22; CMS-ADM-01,
@@ -21,6 +23,49 @@ describe('public catalog query (task 22, API-7)', () => {
     expect(PublicCatalogQuerySchema.safeParse({ country: 'XA' }).success).toBe(true);
     expect(PublicCatalogQuerySchema.safeParse({ country: 'xa' }).success).toBe(false);
     expect(PublicCatalogQuerySchema.safeParse({ tenantId: INTAKE }).success).toBe(false);
+  });
+});
+
+describe('public catalog filters (task 22b, API-4)', () => {
+  const parse = (query: Record<string, string>) => PublicCatalogQuerySchema.safeParse(query);
+
+  it('takes only allow-listed levels and delivery modes, comma-separated', () => {
+    expect(parse({ level: 'ug,pg', mode: 'online,support_centre' }).success).toBe(true);
+    for (const level of ['', 'ug,', 'phd', 'ug;pg', "ug' OR 1=1", 'UG', 'ug,pg,ce,micro,ug']) {
+      expect(parse({ level }).success).toBe(false);
+    }
+    for (const mode of ['campus', 'online hybrid', 'online,,hybrid']) {
+      expect(parse({ mode }).success).toBe(false);
+    }
+  });
+
+  it('takes at most 20 subject codes in the code format', () => {
+    const codes = Array.from({ length: 20 }, (_, index) => `subject_${index}`);
+    expect(parse({ subject: codes.join(',') }).success).toBe(true);
+    expect(parse({ subject: [...codes, 'one_more'].join(',') }).success).toBe(false);
+    for (const subject of ['Computing', 'a-b', '1abc', 'x'.repeat(41)]) {
+      expect(parse({ subject }).success).toBe(false);
+    }
+  });
+
+  it('takes a text search of words only, at most 100 characters', () => {
+    expect(parse({ q: "computer science & children's ed." }).success).toBe(true);
+    expect(parse({ q: 'Informatique générale' }).success).toBe(true);
+    for (const q of ['', ' computer', 'comp:*', 'a | b', 'x!', '<script>', 'a'.repeat(101)]) {
+      expect(parse({ q }).success).toBe(false);
+    }
+  });
+
+  it('splits lists without repeats and search text into lower-case words', () => {
+    expect(splitCatalogList('ug,pg,ug')).toEqual(['ug', 'pg']);
+    expect(splitCatalogList(undefined)).toBeUndefined();
+    expect(catalogSearchWords("Children's  Data-Science, AI")).toEqual([
+      'children',
+      's',
+      'data',
+      'science',
+      'ai',
+    ]);
   });
 });
 

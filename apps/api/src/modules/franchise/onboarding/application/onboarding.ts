@@ -56,7 +56,7 @@ import {
 // HQ staff (the route checks `franchise.lifecycle.activate`) act in their
 // own tenant scope on app_api: it holds HQ and, by the franchise_director
 // role's inheritance, every franchise below it. The database decides what
-// may change (migrations 20261222172200 and 20261222172300): only callers
+// may change (migrations 20261223100200 and 20261223100300): only callers
 // whose scope holds HQ write, checklist entries are append-only, a domain
 // is verified or revoked once, a teach-out plan's content never changes and
 // its preparer never approves it, a funding check is decided once by
