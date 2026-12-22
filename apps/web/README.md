@@ -5,6 +5,8 @@ It is a thin layer over the NestJS API (architecture section 12, change 16): scr
 components that call the API through TanStack Query. No business rule lives here, and hiding a
 page is a convenience, never an access control. The API decides what each caller may do.
 
+New here? Read `docs/frontend-handover.md` first.
+
 ## Run
 
 ```sh
