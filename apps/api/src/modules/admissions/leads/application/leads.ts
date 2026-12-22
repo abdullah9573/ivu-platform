@@ -7,6 +7,7 @@ import type {
   LeadPage,
   LeadStatus,
   RecordContactRequest,
+  WithdrawLeadConsentRequest,
 } from '@ivu/contracts';
 import { sql } from 'drizzle-orm';
 import { findActiveMembershipId } from '../../../identity/index.js';
@@ -664,6 +665,113 @@ export async function stepLead(
         now: now(),
       });
     }
+  }
+  return { outcome, lead: await readLeadAfter(db, keyStore, caller, tenantId, outcome) };
+}
+
+// ---------------------------------------------------------------------------
+// Consent withdrawal (Milestone 1 task 46 follow-up to task 23)
+// ---------------------------------------------------------------------------
+
+/**
+ * The notice version a withdrawal names: the one the person last agreed
+ * under when it is still valid for the purpose, otherwise the current lead
+ * notice for the franchise's country (the insert guard checks it again).
+ */
+async function withdrawalNotice(
+  tx: ContextTransaction,
+  tenantId: string,
+  leadId: string,
+  countryCode: string | null,
+): Promise<string | undefined> {
+  const last = await tx.execute<{ id: string }>(
+    sql`SELECT c.notice_version_id::text AS id
+          FROM privacy.current_consents c
+          JOIN privacy.notice_versions v ON v.id = c.notice_version_id
+          JOIN privacy.notice_version_purposes p
+            ON p.notice_version_id = v.id AND p.purpose_code = c.purpose_code
+         WHERE c.tenant_id = ${tenantId}::uuid AND c.subject_type = 'lead'
+           AND c.subject_id = ${leadId}::uuid AND c.purpose_code = ${LEAD_CONTACT_PURPOSE}
+           AND c.subject_ref_type IS NULL
+           AND v.status = 'published' AND v.effective_from <= current_date`,
+  );
+  return last.rows[0]?.id ?? (await currentLeadNotice(tx, countryCode))?.id;
+}
+
+/**
+ * The person withdrew their consent to be contacted (OPS-02; follow-up of
+ * task 23, owner decision 2026-12-22): the withdrawal is a new consent event
+ * (never an edit), and an open lead is closed as lost in the same
+ * transaction. A lost lead takes no contact step (the lead guard) and is
+ * neither checked nor matched by the duplicate check, so nobody contacts or
+ * compares it again. A converted lead keeps its status; the withdrawal is
+ * recorded.
+ */
+export async function withdrawLeadConsent(
+  db: Database,
+  keyStore: PersonalDataKeyStore,
+  request: LeadWrite & {
+    readonly leadId: string;
+    readonly body: WithdrawLeadConsentRequest;
+  },
+): Promise<LeadOutcome> {
+  const { caller, tenantId, leadId, body } = request;
+  const context = leadContext(caller, tenantId);
+  // The country reads only core, in its own transaction (D9).
+  const countryCode = await withTransactionContext(db, context, (tx) =>
+    readTenantCountry(tx, tenantId),
+  );
+  let outcome: IdempotentOutcome<string>;
+  try {
+    outcome = await executeIdempotent(
+      db,
+      context,
+      { ...request.idempotency, tenantId, principalId: caller.personId },
+      async (tx) => {
+        const found = await tx.execute<{ status: LeadStatus }>(
+          sql`SELECT l.status FROM admissions.leads l
+               WHERE l.tenant_id = ${tenantId}::uuid AND l.id = ${leadId}::uuid
+                 FOR NO KEY UPDATE`,
+        );
+        const current = found.rows[0];
+        if (current === undefined) throw new NotFoundException();
+        const consents = await currentConsents(tx, tenantId, [leadId]);
+        if (consents.get(leadId) === 'withdrawn') {
+          throw new ConflictException({ code: 'admissions.consent_already_withdrawn' });
+        }
+        const noticeVersionId = await withdrawalNotice(tx, tenantId, leadId, countryCode);
+        if (noticeVersionId === undefined) {
+          throw new ConflictException({ code: 'admissions.consent_notice_invalid' });
+        }
+        await tx.execute(
+          sql`INSERT INTO privacy.consent_events (tenant_id, subject_type, subject_id,
+                                                  purpose_code, notice_version_id, action, method)
+              VALUES (${tenantId}::uuid, 'lead', ${leadId}::uuid, ${LEAD_CONTACT_PURPOSE},
+                      ${noticeVersionId}::uuid, 'withdrawn', ${body.method})`,
+        );
+        if (statusAfter(current.status, 'lost') !== undefined) {
+          await tx.execute(
+            sql`UPDATE admissions.leads SET status = 'lost'
+                 WHERE tenant_id = ${tenantId}::uuid AND id = ${leadId}::uuid`,
+          );
+        }
+        await auditLead(tx, {
+          tenantId,
+          personId: caller.personId,
+          action: 'admissions.lead.consent_withdrawn',
+          reasonCode: body.method,
+          leadId,
+          route: auditRoute(request.idempotency),
+        });
+        return {
+          result: { statusCode: 200, resourceType: 'admissions.lead', resourceId: leadId },
+          value: leadId,
+        };
+      },
+      { keySchema: 'admissions' },
+    );
+  } catch (error) {
+    throw leadProblem(error);
   }
   return { outcome, lead: await readLeadAfter(db, keyStore, caller, tenantId, outcome) };
 }

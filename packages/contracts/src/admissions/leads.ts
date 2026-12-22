@@ -14,6 +14,10 @@ import { PageQuerySchema, pageSchema } from '../common/pagination.js';
 // - POST /v1/tenants/{tenantId}/leads/{leadId}/{contacted|qualified|lost}:
 //   a status step (`contacted` takes the first-contact evidence: method and
 //   time);
+// - POST /v1/tenants/{tenantId}/leads/{leadId}/consent-withdrawal: the
+//   person withdrew their consent to be contacted (Milestone 1 task 46): the
+//   withdrawal is recorded and an open lead is closed as lost, so nobody
+//   contacts or checks it again;
 // - POST /v1/tenants/{tenantId}/leads/{leadId}/check-duplicate: the check
 //   against other franchises. It answers only "duplicate or not" and a
 //   dispute id, never which franchise or what it holds (OPS-02, PG-12).
@@ -121,6 +125,15 @@ export const ContactMethodSchema = z.enum(['phone', 'email', 'in_person', 'messa
 export const RecordContactRequestSchema = z.strictObject({
   method: ContactMethodSchema,
   contactedAt: z.iso.datetime(),
+});
+
+/**
+ * Body of POST /v1/tenants/{tenantId}/leads/{leadId}/consent-withdrawal: how
+ * the person withdrew their consent to be contacted (Milestone 1 task 46,
+ * OPS-02). Who recorded it and when come from the server.
+ */
+export const WithdrawLeadConsentRequestSchema = z.strictObject({
+  method: ConsentMethodSchema,
 });
 
 /** Path of the routes on the tenant's leads. */
@@ -255,6 +268,8 @@ export type ConsentMethod = z.infer<typeof ConsentMethodSchema>;
 export type ContactMethod = z.infer<typeof ContactMethodSchema>;
 /** Body of POST .../leads/{leadId}/contacted. */
 export type RecordContactRequest = z.infer<typeof RecordContactRequestSchema>;
+/** Body of POST .../leads/{leadId}/consent-withdrawal. */
+export type WithdrawLeadConsentRequest = z.infer<typeof WithdrawLeadConsentRequestSchema>;
 /** Body of POST /v1/tenants/{tenantId}/leads. */
 export type CreateLeadRequest = z.infer<typeof CreateLeadRequestSchema>;
 /** Query of GET /v1/tenants/{tenantId}/leads. */

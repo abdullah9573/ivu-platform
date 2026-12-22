@@ -3444,6 +3444,23 @@ ALTER FUNCTION core.caller_holds_hq_admissions_permission(p_permission_code text
 COMMENT ON FUNCTION core.caller_holds_hq_admissions_permission(p_permission_code text) IS 'The signed-in caller holds the admissions permission on the HQ tenant (lead dispute decisions, Milestone 1 task 23).';
 
 --
+-- Name: caller_holds_hq_privacy_permission(text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_holds_hq_privacy_permission(p_permission_code text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_permission_code IS NOT NULL) AND (starts_with(p_permission_code, 'privacy.'::text) OR (p_permission_code = 'core.data_export.approve'::text)) AND core.holds_hq_permission(app.person_id(), p_permission_code));
+
+ALTER FUNCTION core.caller_holds_hq_privacy_permission(p_permission_code text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_holds_hq_privacy_permission(p_permission_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_holds_hq_privacy_permission(p_permission_code text) IS 'The signed-in caller holds the privacy permission (or core.data_export.approve) on the HQ tenant (Milestone 1 task 46).';
+
+--
 -- Name: role_grantability; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -4288,6 +4305,223 @@ ALTER FUNCTION core.end_membership(p_tenant_id uuid, p_membership_id uuid, p_rea
 COMMENT ON FUNCTION core.end_membership(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) IS 'Ends a membership, closes its person link and revokes its pending invitations (TEN-04).';
 
 --
+-- Name: erase_person_identity(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.erase_person_identity(p_person_id uuid, p_request_id uuid) RETURNS TABLE(erased_dek_id uuid, address_matched boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_status text;
+  v_dek uuid;
+  v_email_hmac bytea;
+  v_email_key_version integer;
+  v_revoked record;
+  v_match_address boolean;
+BEGIN
+  IF v_me IS NULL OR NOT core.holds_hq_permission(v_me, 'privacy.dsr.manage') THEN
+    RAISE EXCEPTION 'core.permission_denied: only a privacy officer erases a person'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- An approved erasure of exactly this person, with a second approver and
+  -- no legal hold (checked under the privacy holds lock, held to commit).
+  IF v_me = p_person_id OR NOT privacy.request_allows('erase', p_person_id, p_request_id) THEN
+    RAISE EXCEPTION 'core.privacy_request_not_allowing: no approved erasure for this person'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  SELECT p.status INTO v_status FROM core.persons p WHERE p.id = p_person_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'core.person_not_found: no such person'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  SELECT i.dek_id, i.email_hmac, i.hmac_key_version INTO v_dek, v_email_hmac, v_email_key_version
+    FROM core.person_pii i WHERE i.person_id = p_person_id FOR UPDATE;
+  -- The address branch only for a verified address no other living person
+  -- holds (commit review of PR #91); read before the hashes are cleared.
+  v_match_address := core.privacy_address_matchable(p_person_id);
+  IF v_status <> 'erased' THEN
+    -- A person who still holds a staff membership (active or suspended,
+    -- not ended) is offboarded first (owner decision 2026-12-23). Checked
+    -- only before the first erasure, so a resumed erasure always reaches
+    -- the key step; core.erased_membership_guard() refuses any membership
+    -- for an erased person, waiting on the person row lock held here.
+    IF EXISTS (SELECT 1 FROM core.memberships m
+                WHERE m.person_id = p_person_id AND m.status <> 'ended'
+                  AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now())) THEN
+      RAISE EXCEPTION 'core.person_has_memberships: offboard the person before erasure'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- Recorded before any hash is cleared, in this transaction, so a resume
+    -- reads the same answer and the officer can review what was not
+    -- matched (commit review of PR #91).
+    INSERT INTO core.privacy_erasures (tenant_id, request_id, person_id, address_matched)
+    VALUES (app.hq_tenant_id(), p_request_id, p_person_id, v_match_address)
+    ON CONFLICT DO NOTHING;
+    IF NOT v_match_address AND v_email_hmac IS NOT NULL THEN
+      INSERT INTO core.privacy_erasure_candidates (tenant_id, invitation_id, request_id, person_id)
+      SELECT i.tenant_id, i.id, p_request_id, p_person_id
+        FROM core.invitations i
+       WHERE i.accepted_person_id IS NULL AND i.email_hmac = v_email_hmac
+         AND i.email_hmac_key_version = v_email_key_version
+      ON CONFLICT DO NOTHING;
+    END IF;
+    UPDATE core.persons
+       SET status = 'erased', erased_at = pg_catalog.now(), identity_hmac = NULL,
+           identity_hmac_key_version = NULL, row_version = row_version + 1,
+           updated_at = pg_catalog.now()
+     WHERE id = p_person_id;
+    UPDATE core.person_pii
+       -- No personal value survives (push review of PR #91): the plaintext
+       -- nationality, the keyed hashes and the verified-email mark, and
+       -- the ciphertexts too, although the key destruction already makes
+       -- them unreadable.
+       SET given_name_enc = NULL, family_name_enc = NULL, preferred_name_enc = NULL,
+           date_of_birth_enc = NULL, email_enc = NULL, email_hmac = NULL,
+           email_verified_at = NULL, phone_enc = NULL, phone_hmac = NULL, address_enc = NULL,
+           emergency_contact_enc = NULL, nationality_code = NULL,
+           row_version = row_version + 1,
+           updated_at = pg_catalog.now()
+     WHERE person_id = p_person_id;
+    -- Every account of the person closes and its sessions end at once
+    -- (security review of PR #91): status `closed` makes the sign-in guard
+    -- refuse it (core.find_account() reports the status; the guard admits
+    -- only `active`), and the token cut-off moves to now; the outbox events
+    -- end the identity-provider sessions. core.erased_account_guard() keeps
+    -- an erased person's account from ever becoming active again.
+    UPDATE core.accounts
+       SET status = 'closed',
+           tokens_revoked_before = GREATEST(COALESCE(tokens_revoked_before, pg_catalog.now()),
+                                            pg_catalog.now()),
+           row_version = row_version + 1, updated_at = pg_catalog.now()
+     WHERE person_id = p_person_id;
+    -- The email blind index of every invitation of the person is a keyed
+    -- hash the key destruction does not reach (D14; security reviews of
+    -- PR #91): the ones they accepted and every one sent to their address
+    -- (matched by the blind index and key version read before it is
+    -- cleared, only for a verified address no other living person holds,
+    -- and never a row another person accepted) get random bytes instead
+    -- (the column is NOT NULL), so none can be matched to an address again;
+    -- a pending one is revoked. When the address is not matched, the plan's
+    -- `invitations` step stays for the privacy officer.
+    -- A pending one is revoked first, each with its own audit event in its
+    -- tenant, as every other revocation path writes (reason
+    -- `subject_erased`, codes and IDs only, D12).
+    FOR v_revoked IN
+      UPDATE core.invitations i
+         SET email_hmac = pg_catalog.sha256(pg_catalog.convert_to(
+               pg_catalog.gen_random_uuid()::text || pg_catalog.clock_timestamp()::text, 'UTF8')),
+             status = 'revoked', row_version = i.row_version + 1, updated_at = pg_catalog.now()
+       WHERE i.status = 'pending'
+         AND (i.accepted_person_id = p_person_id
+              OR (v_match_address AND i.accepted_person_id IS NULL
+                  AND i.email_hmac = v_email_hmac
+                  AND i.email_hmac_key_version = v_email_key_version))
+      RETURNING i.tenant_id, i.id
+    LOOP
+      PERFORM core.write_identity_audit(v_revoked.tenant_id, 'admin', 'core.invitation.revoked',
+                                        'core.invitation', v_revoked.id, NULL, 'subject_erased');
+    END LOOP;
+    UPDATE core.invitations i
+       SET email_hmac = pg_catalog.sha256(pg_catalog.convert_to(
+             pg_catalog.gen_random_uuid()::text || pg_catalog.clock_timestamp()::text, 'UTF8')),
+           row_version = i.row_version + 1, updated_at = pg_catalog.now()
+     WHERE i.status <> 'pending'
+       AND (i.accepted_person_id = p_person_id
+            OR (v_match_address AND i.accepted_person_id IS NULL
+                AND i.email_hmac = v_email_hmac
+                AND i.email_hmac_key_version = v_email_key_version));
+    -- Known limits, recorded in the decision log (2026-12-22, task 46):
+    -- an invitation hashed under an older HMAC key version, or sent to an
+    -- address the person used before, is not matched; the HMAC key
+    -- rotation must re-hash or randomise invitation rows when it is built
+    -- (the local key store has one key version today).
+    PERFORM core.write_identity_audit(app.hq_tenant_id(), 'admin', 'core.person.erased',
+                                      'privacy.dsr_request', p_request_id, p_person_id,
+                                      'privacy_erasure');
+  END IF;
+  -- address_matched: true when this call matched the invitations to the
+  -- person's address itself, so the plan's `invitations` step is done;
+  -- false leaves that step to the officer (with the recorded candidates).
+  -- Read from the erasure record, so a resume gets the same answer.
+  erased_dek_id := v_dek;
+  SELECT e.address_matched INTO address_matched FROM core.privacy_erasures e
+   WHERE e.tenant_id = app.hq_tenant_id() AND e.request_id = p_request_id
+     AND e.person_id = p_person_id;
+  RETURN NEXT;
+END
+$$;
+
+ALTER FUNCTION core.erase_person_identity(p_person_id uuid, p_request_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION erase_person_identity(p_person_id uuid, p_request_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.erase_person_identity(p_person_id uuid, p_request_id uuid) IS 'Erases a person''s identity record for an approved erasure request (status erased, keyed hashes cleared); returns the key id to destroy and whether the address invitations were matched (task 46).';
+
+--
+-- Name: erased_account_guard(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.erased_account_guard() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NEW.status = 'active' AND EXISTS (
+       SELECT 1 FROM core.persons p WHERE p.id = NEW.person_id AND p.status = 'erased') THEN
+    RAISE EXCEPTION 'core.person_erased: an erased person has no active account'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.erased_account_guard() OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION erased_account_guard(); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.erased_account_guard() IS 'Refuses an active account for an erased person (task 46, security review of PR #91).';
+
+--
+-- Name: erased_membership_guard(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.erased_membership_guard() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_status text;
+BEGIN
+  IF NEW.status = 'ended' THEN
+    RETURN NEW;
+  END IF;
+  -- Lock the person row whatever its status, so a running erasure is waited
+  -- for and its committed status is read (a filter on the status would skip
+  -- the lock).
+  SELECT p.status INTO v_status FROM core.persons p WHERE p.id = NEW.person_id FOR SHARE;
+  IF v_status = 'erased' THEN
+    RAISE EXCEPTION 'core.person_erased: an erased person has no membership'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.erased_membership_guard() OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION erased_membership_guard(); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.erased_membership_guard() IS 'Refuses a membership for an erased person (task 46, security review of PR #91).';
+
+--
 -- Name: expire_privileged_removals(integer); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -4490,6 +4724,34 @@ ALTER FUNCTION core.grant_needs_enrolment(p_tenant_id uuid, p_grant_id uuid) OWN
 --
 
 COMMENT ON FUNCTION core.grant_needs_enrolment(p_tenant_id uuid, p_grant_id uuid) IS 'True when a current grant raised its person''s needed sign-in level (MFA enrolment job, R2-S3).';
+
+--
+-- Name: guard_privacy_erasure_candidate(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.guard_privacy_erasure_candidate() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP <> 'UPDATE' OR OLD.status <> 'open' OR NEW.status = 'open'
+     OR (NEW.tenant_id, NEW.invitation_id, NEW.request_id, NEW.person_id, NEW.created_at)
+        IS DISTINCT FROM (OLD.tenant_id, OLD.invitation_id, OLD.request_id, OLD.person_id,
+                          OLD.created_at) THEN
+    RAISE EXCEPTION 'core.candidate_change_invalid: a candidate is resolved once and never removed'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.guard_privacy_erasure_candidate() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_privacy_erasure_candidate(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.guard_privacy_erasure_candidate() IS 'Erasure candidates change once, from open to their resolution (task 46).';
 
 --
 -- Name: holds_hq_privileged_role(uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -5586,6 +5848,337 @@ ALTER FUNCTION core.overdue_suspension_reviews(p_after interval) OWNER TO fn_cor
 --
 
 COMMENT ON FUNCTION core.overdue_suspension_reviews(p_after interval) IS 'Suspensions still waiting for their second-person review after the period (Decision 12, PR #47 (e)).';
+
+--
+-- Name: person_record_for_privacy(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.person_record_for_privacy(p_person_id uuid, p_request_id uuid) RETURNS TABLE(status text, dek_id uuid, given_name_enc bytea, family_name_enc bytea, preferred_name_enc bytea, date_of_birth_enc bytea, email_enc bytea, phone_enc bytea, address_enc bytea, emergency_contact_enc bytea, nationality_code text, created_at timestamp with time zone)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF v_me IS NULL OR NOT core.holds_hq_permission(v_me, 'privacy.dsr.manage') THEN
+    RAISE EXCEPTION 'core.permission_denied: only a privacy officer reads a person for an export'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF v_me = p_person_id OR NOT privacy.request_allows('export', p_person_id, p_request_id) THEN
+    RAISE EXCEPTION 'core.privacy_request_not_allowing: no access request in progress for this person'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN QUERY
+    SELECT p.status, i.dek_id, i.given_name_enc, i.family_name_enc, i.preferred_name_enc,
+           i.date_of_birth_enc, i.email_enc, i.phone_enc, i.address_enc, i.emergency_contact_enc,
+           i.nationality_code, p.created_at
+      FROM core.persons p
+      JOIN core.person_pii i ON i.person_id = p.id
+     WHERE p.id = p_person_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'core.person_not_found: no such person'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  -- A sensitive read (D15): who read whose record, for which request.
+  PERFORM core.write_identity_audit(app.hq_tenant_id(), 'data_access', 'core.person.read_for_privacy',
+                                    'privacy.dsr_request', p_request_id, p_person_id,
+                                    'privacy_export');
+END
+$$;
+
+ALTER FUNCTION core.person_record_for_privacy(p_person_id uuid, p_request_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION person_record_for_privacy(p_person_id uuid, p_request_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.person_record_for_privacy(p_person_id uuid, p_request_id uuid) IS 'The encrypted person record for the export of an access request in progress; privacy officers only, audited (task 46).';
+
+--
+-- Name: person_pii; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.person_pii (
+    person_id uuid NOT NULL,
+    dek_id uuid NOT NULL,
+    given_name_enc bytea,
+    family_name_enc bytea,
+    preferred_name_enc bytea,
+    date_of_birth_enc bytea,
+    email_enc bytea,
+    email_hmac bytea,
+    email_verified_at timestamp with time zone,
+    phone_enc bytea,
+    phone_hmac bytea,
+    address_enc bytea,
+    emergency_contact_enc bytea,
+    nationality_code text,
+    hmac_key_version integer NOT NULL,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT person_pii_address_envelope CHECK (((substr(address_enc, 1, 4) = '\x49564501'::bytea) AND ((length(address_enc) >= 32) AND (length(address_enc) <= 8192)))),
+    CONSTRAINT person_pii_date_of_birth_envelope CHECK (((substr(date_of_birth_enc, 1, 4) = '\x49564501'::bytea) AND ((length(date_of_birth_enc) >= 32) AND (length(date_of_birth_enc) <= 4096)))),
+    CONSTRAINT person_pii_email_envelope CHECK (((substr(email_enc, 1, 4) = '\x49564501'::bytea) AND ((length(email_enc) >= 32) AND (length(email_enc) <= 4096)))),
+    CONSTRAINT person_pii_email_hmac_size CHECK ((length(email_hmac) = 32)),
+    CONSTRAINT person_pii_email_pair CHECK (((email_hmac IS NULL) OR (email_enc IS NOT NULL))),
+    CONSTRAINT person_pii_emergency_contact_envelope CHECK (((substr(emergency_contact_enc, 1, 4) = '\x49564501'::bytea) AND ((length(emergency_contact_enc) >= 32) AND (length(emergency_contact_enc) <= 8192)))),
+    CONSTRAINT person_pii_family_name_envelope CHECK (((substr(family_name_enc, 1, 4) = '\x49564501'::bytea) AND ((length(family_name_enc) >= 32) AND (length(family_name_enc) <= 4096)))),
+    CONSTRAINT person_pii_given_name_envelope CHECK (((substr(given_name_enc, 1, 4) = '\x49564501'::bytea) AND ((length(given_name_enc) >= 32) AND (length(given_name_enc) <= 4096)))),
+    CONSTRAINT person_pii_key_version_positive CHECK ((hmac_key_version >= 1)),
+    CONSTRAINT person_pii_nationality_format CHECK ((nationality_code ~ '^[A-Z]{2}$'::text)),
+    CONSTRAINT person_pii_phone_envelope CHECK (((substr(phone_enc, 1, 4) = '\x49564501'::bytea) AND ((length(phone_enc) >= 32) AND (length(phone_enc) <= 4096)))),
+    CONSTRAINT person_pii_phone_hmac_size CHECK ((length(phone_hmac) = 32)),
+    CONSTRAINT person_pii_phone_pair CHECK (((phone_hmac IS NULL) OR (phone_enc IS NOT NULL))),
+    CONSTRAINT person_pii_preferred_name_envelope CHECK (((substr(preferred_name_enc, 1, 4) = '\x49564501'::bytea) AND ((length(preferred_name_enc) >= 32) AND (length(preferred_name_enc) <= 4096)))),
+    CONSTRAINT person_pii_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT person_pii_verified_needs_email CHECK (((email_verified_at IS NULL) OR (email_hmac IS NOT NULL)))
+);
+
+ALTER TABLE ONLY core.person_pii FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.person_pii OWNER TO app_migrator;
+
+--
+-- Name: TABLE person_pii; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.person_pii IS 'The one record of a person''s personal data, encrypted per person (D14).';
+
+--
+-- Name: COLUMN person_pii.person_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN person_pii.dek_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.dek_id IS 'class=internal';
+
+--
+-- Name: COLUMN person_pii.given_name_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.given_name_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.family_name_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.family_name_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.preferred_name_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.preferred_name_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.date_of_birth_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.date_of_birth_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.email_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.email_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.email_hmac; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.email_hmac IS 'class=confidential; keyed HMAC blind index, key outside the database';
+
+--
+-- Name: COLUMN person_pii.email_verified_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.email_verified_at IS 'class=internal';
+
+--
+-- Name: COLUMN person_pii.phone_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.phone_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.phone_hmac; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.phone_hmac IS 'class=confidential; keyed HMAC blind index, key outside the database';
+
+--
+-- Name: COLUMN person_pii.address_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.address_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.emergency_contact_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.emergency_contact_enc IS 'class=pii; ciphertext under the person key';
+
+--
+-- Name: COLUMN person_pii.nationality_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.nationality_code IS 'class=pii';
+
+--
+-- Name: COLUMN person_pii.hmac_key_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.hmac_key_version IS 'class=internal';
+
+--
+-- Name: COLUMN person_pii.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN person_pii.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN person_pii.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_pii.updated_at IS 'class=internal';
+
+--
+-- Name: persons; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.persons (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    identity_hmac bytea,
+    identity_hmac_key_version integer,
+    status text DEFAULT 'active'::text NOT NULL,
+    erased_at timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT persons_erased CHECK ((((status = 'erased'::text) = (erased_at IS NOT NULL)) AND ((status <> 'erased'::text) OR (identity_hmac IS NULL)))),
+    CONSTRAINT persons_identity_hmac_size CHECK ((length(identity_hmac) = 32)),
+    CONSTRAINT persons_identity_key_version_positive CHECK ((identity_hmac_key_version >= 1)),
+    CONSTRAINT persons_identity_pair CHECK (((identity_hmac IS NULL) = (identity_hmac_key_version IS NULL))),
+    CONSTRAINT persons_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT persons_status_known CHECK ((status = ANY (ARRAY['active'::text, 'deceased'::text, 'erased'::text])))
+);
+
+ALTER TABLE ONLY core.persons FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.persons OWNER TO app_migrator;
+
+--
+-- Name: TABLE persons; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.persons IS 'One row per human being, no names (D14). Written only by fn_core_memberships functions.';
+
+--
+-- Name: COLUMN persons.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.id IS 'class=internal';
+
+--
+-- Name: COLUMN persons.identity_hmac; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.identity_hmac IS 'class=confidential; keyed HMAC, key outside the database';
+
+--
+-- Name: COLUMN persons.identity_hmac_key_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.identity_hmac_key_version IS 'class=internal';
+
+--
+-- Name: COLUMN persons.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.status IS 'class=internal';
+
+--
+-- Name: COLUMN persons.erased_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.erased_at IS 'class=internal';
+
+--
+-- Name: COLUMN persons.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN persons.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN persons.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.persons.updated_at IS 'class=internal';
+
+--
+-- Name: privacy_address_matchable(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.privacy_address_matchable(p_person_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM core.person_pii i WHERE ((i.person_id = privacy_address_matchable.p_person_id) AND (i.email_hmac IS NOT NULL) AND (i.email_verified_at IS NOT NULL) AND (NOT (EXISTS (SELECT 1 FROM (core.person_pii o JOIN core.persons q ON ((q.id = o.person_id))) WHERE ((o.person_id <> privacy_address_matchable.p_person_id) AND (o.email_hmac = i.email_hmac) AND (o.hmac_key_version = i.hmac_key_version) AND (o.email_verified_at IS NOT NULL) AND (q.status <> 'erased'::text))))))));
+
+ALTER FUNCTION core.privacy_address_matchable(p_person_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION privacy_address_matchable(p_person_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.privacy_address_matchable(p_person_id uuid) IS 'Whether erasure may match invitations by the person''s address: verified and not shared (task 46).';
+
+--
+-- Name: privacy_erasure_candidate_list(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.privacy_erasure_candidate_list(p_request_id uuid) RETURNS TABLE(tenant_id uuid, invitation_id uuid, status text, resolved_by uuid, resolved_at timestamp with time zone, created_at timestamp with time zone)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF v_me IS NULL OR NOT core.holds_hq_permission(v_me, 'privacy.dsr.manage') THEN
+    RAISE EXCEPTION 'core.permission_denied: only a privacy officer reviews erasure invitations'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN QUERY
+    SELECT c.tenant_id, c.invitation_id, c.status, c.resolved_by, c.resolved_at, c.created_at
+      FROM core.privacy_erasure_candidates c
+     WHERE c.request_id = p_request_id
+     ORDER BY c.created_at, c.tenant_id, c.invitation_id;
+END
+$$;
+
+ALTER FUNCTION core.privacy_erasure_candidate_list(p_request_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION privacy_erasure_candidate_list(p_request_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.privacy_erasure_candidate_list(p_request_id uuid) IS 'The invitations an erasure recorded for review, IDs and status only; privacy officers (task 46).';
 
 --
 -- Name: privileged_removal_alert(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -6970,6 +7563,95 @@ ALTER FUNCTION core.request_staff_setup_link(p_tenant_id uuid, p_membership_id u
 --
 
 COMMENT ON FUNCTION core.request_staff_setup_link(p_tenant_id uuid, p_membership_id uuid) IS 'Asks the worker to send the account setup link again (task 3 review D4, core.membership.manage).';
+
+--
+-- Name: resolve_privacy_erasure_candidate(uuid, uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.resolve_privacy_erasure_candidate(p_request_id uuid, p_tenant_id uuid, p_invitation_id uuid, p_resolution text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_person uuid;
+  v_status text;
+  v_invitation_status text;
+  v_accepted uuid;
+BEGIN
+  IF v_me IS NULL OR NOT core.holds_hq_permission(v_me, 'privacy.dsr.manage') THEN
+    RAISE EXCEPTION 'core.permission_denied: only a privacy officer resolves erasure invitations'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF p_resolution IS NULL OR p_resolution NOT IN ('scrubbed', 'not_subject') THEN
+    RAISE EXCEPTION 'core.candidate_resolution_invalid: scrubbed or not_subject'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  SELECT c.person_id, c.status INTO v_person, v_status
+    FROM core.privacy_erasure_candidates c
+   WHERE c.request_id = p_request_id AND c.tenant_id = p_tenant_id
+     AND c.invitation_id = p_invitation_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'core.candidate_not_found: no such recorded invitation'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  -- Lock it while open (the update policy sees open rows only): a
+  -- concurrent resolution that won leaves nothing to lock.
+  IF v_status = 'open' THEN
+    PERFORM 1 FROM core.privacy_erasure_candidates c
+      WHERE c.request_id = p_request_id AND c.tenant_id = p_tenant_id
+        AND c.invitation_id = p_invitation_id
+        FOR UPDATE;
+    IF NOT FOUND THEN
+      v_status := 'resolved';
+    END IF;
+  END IF;
+  IF v_status <> 'open' THEN
+    RAISE EXCEPTION 'core.candidate_resolved: the invitation was already resolved'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_me = v_person OR NOT privacy.request_allows('erase', v_person, p_request_id) THEN
+    RAISE EXCEPTION 'core.privacy_request_not_allowing: no approved erasure for this person'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF p_resolution = 'scrubbed' THEN
+    SELECT i.status, i.accepted_person_id INTO v_invitation_status, v_accepted
+      FROM core.invitations i
+     WHERE i.tenant_id = p_tenant_id AND i.id = p_invitation_id
+       FOR UPDATE;
+    -- Accepted since it was recorded: someone's account now; not scrubbed.
+    IF v_accepted IS NOT NULL THEN
+      RAISE EXCEPTION 'core.candidate_accepted: the invitation was accepted; mark it not_subject'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    UPDATE core.invitations i
+       SET email_hmac = pg_catalog.sha256(pg_catalog.convert_to(
+             pg_catalog.gen_random_uuid()::text || pg_catalog.clock_timestamp()::text, 'UTF8')),
+           status = CASE WHEN i.status = 'pending' THEN 'revoked' ELSE i.status END,
+           row_version = i.row_version + 1, updated_at = pg_catalog.now()
+     WHERE i.tenant_id = p_tenant_id AND i.id = p_invitation_id;
+    IF v_invitation_status = 'pending' THEN
+      PERFORM core.write_identity_audit(p_tenant_id, 'admin', 'core.invitation.revoked',
+                                        'core.invitation', p_invitation_id, NULL, 'subject_erased');
+    END IF;
+  END IF;
+  UPDATE core.privacy_erasure_candidates c
+     SET status = p_resolution, resolved_by = v_me, resolved_at = pg_catalog.now()
+   WHERE c.request_id = p_request_id AND c.tenant_id = p_tenant_id
+     AND c.invitation_id = p_invitation_id;
+  PERFORM core.write_identity_audit(app.hq_tenant_id(), 'admin',
+                                    'core.privacy_candidate.resolved', 'privacy.dsr_request',
+                                    p_request_id, NULL, p_resolution);
+END
+$$;
+
+ALTER FUNCTION core.resolve_privacy_erasure_candidate(p_request_id uuid, p_tenant_id uuid, p_invitation_id uuid, p_resolution text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION resolve_privacy_erasure_candidate(p_request_id uuid, p_tenant_id uuid, p_invitation_id uuid, p_resolution text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.resolve_privacy_erasure_candidate(p_request_id uuid, p_tenant_id uuid, p_invitation_id uuid, p_resolution text) IS 'A privacy officer resolves one invitation an erasure recorded: scrubbed or not_subject; audited (task 46).';
 
 --
 -- Name: review_tenant_suspension(uuid, text, text); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
@@ -13748,6 +14430,683 @@ ALTER FUNCTION privacy.check_consent_event_insert() OWNER TO app_migrator;
 COMMENT ON FUNCTION privacy.check_consent_event_insert() IS 'Consent insert guard: published notice in effect for the purpose; captured by the signed-in person (task 23).';
 
 --
+-- Name: guard_dsr_export_change(); Type: FUNCTION; Schema: privacy; Owner: app_migrator
+--
+
+CREATE FUNCTION privacy.guard_dsr_export_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid;
+  v_kind text;
+  v_status text;
+  v_subject uuid;
+  v_approver uuid;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'privacy.export_change_invalid: export records stay'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- The retention purge (privacy.purge_expired_export_packages()): it only
+  -- removes the package of an unpurged row.
+  IF CURRENT_USER = 'fn_privacy_retention' THEN
+    IF TG_OP <> 'UPDATE' OR OLD.purged_at IS NOT NULL OR NEW.purged_at IS NULL
+       OR NEW.package_enc IS NOT NULL
+       OR (NEW.request_id, NEW.subject_person_id, NEW.dek_id, NEW.package_sha256, NEW.size_bytes,
+           NEW.prepared_by, NEW.released_at, NEW.created_at)
+          IS DISTINCT FROM (OLD.request_id, OLD.subject_person_id, OLD.dek_id, OLD.package_sha256,
+                            OLD.size_bytes, OLD.prepared_by, OLD.released_at, OLD.created_at) THEN
+      RAISE EXCEPTION 'privacy.export_change_invalid: the purge only removes a package'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  v_me := app.person_id();
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'privacy.request_needs_person: an export is changed by a signed-in person'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  SELECT r.kind, r.status, r.subject_person_id, r.approved_by
+    INTO v_kind, v_status, v_subject, v_approver
+    FROM privacy.dsr_requests r
+   WHERE r.tenant_id = NEW.tenant_id AND r.id = NEW.request_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'privacy.request_not_found: no such request in the caller scope'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  IF v_me = v_subject OR NEW.subject_person_id <> v_subject THEN
+    RAISE EXCEPTION 'privacy.subject_cannot_decide: nobody prepares or approves their own export'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_OP = 'UPDATE' AND OLD.released_at IS NULL AND NEW.released_at IS NOT NULL THEN
+    -- Released in the transaction that approved the request, by its approver.
+    IF v_status <> 'completed' OR v_approver IS DISTINCT FROM v_me
+       OR OLD.purged_at IS NOT NULL
+       OR (NEW.request_id, NEW.subject_person_id, NEW.dek_id, NEW.package_enc, NEW.package_sha256,
+           NEW.size_bytes, NEW.sections, NEW.redactions, NEW.prepared_by, NEW.purged_at)
+          IS DISTINCT FROM (OLD.request_id, OLD.subject_person_id, OLD.dek_id, OLD.package_enc,
+                            OLD.package_sha256, OLD.size_bytes, OLD.sections, OLD.redactions,
+                            OLD.prepared_by, OLD.purged_at) THEN
+      RAISE EXCEPTION 'privacy.export_change_invalid: an export is released by its approver, unchanged'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.released_at := pg_catalog.now();
+    RETURN NEW;
+  END IF;
+  -- A first or a new preparation, while the request is in progress.
+  IF NOT core.caller_holds_hq_privacy_permission('privacy.dsr.manage') THEN
+    RAISE EXCEPTION 'privacy.permission_denied: only a privacy officer prepares an export'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF v_kind <> 'access' OR v_status <> 'in_progress'
+     OR NEW.released_at IS NOT NULL OR NEW.purged_at IS NOT NULL
+     OR (TG_OP = 'UPDATE' AND (OLD.released_at IS NOT NULL OR OLD.purged_at IS NOT NULL
+                               OR NEW.request_id IS DISTINCT FROM OLD.request_id)) THEN
+    RAISE EXCEPTION 'privacy.request_status_invalid: an export is prepared for an access request in progress'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.prepared_by := v_me;
+  NEW.created_at := pg_catalog.now();
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION privacy.guard_dsr_export_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_dsr_export_change(); Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION privacy.guard_dsr_export_change() IS 'Export packages: prepared by a privacy officer, released by the approver, purged by retention only (task 46).';
+
+--
+-- Name: guard_dsr_export_link_change(); Type: FUNCTION; Schema: privacy; Owner: app_migrator
+--
+
+CREATE FUNCTION privacy.guard_dsr_export_link_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_subject uuid;
+  v_released timestamptz;
+  v_purged timestamptz;
+  v_count bigint;
+BEGIN
+  IF v_me IS NULL OR TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'privacy.export_link_invalid: links are made and used by their own account'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    SELECT e.subject_person_id, e.released_at, e.purged_at INTO v_subject, v_released, v_purged
+      FROM privacy.dsr_exports e
+     WHERE e.tenant_id = NEW.tenant_id AND e.id = NEW.export_id;
+    IF NOT FOUND OR v_subject <> v_me OR v_released IS NULL OR v_purged IS NOT NULL THEN
+      RAISE EXCEPTION 'privacy.export_not_available: no export of the caller to download'
+        USING ERRCODE = 'no_data_found';
+    END IF;
+    -- Counted under the export's own lock (advisory key 25, keyed class
+    -- 73868525), so parallel requests cannot pass the daily limit together
+    -- and never wait on the holds lock (security review of task 46).
+    PERFORM pg_catalog.pg_advisory_xact_lock(73868525, pg_catalog.hashtext(NEW.export_id::text));
+    SELECT pg_catalog.count(*) INTO v_count FROM privacy.dsr_export_links l
+     WHERE l.tenant_id = NEW.tenant_id AND l.export_id = NEW.export_id
+       AND l.created_at > pg_catalog.clock_timestamp() - interval '1 day';
+    IF v_count >= 10 THEN
+      RAISE EXCEPTION 'privacy.export_link_rate_limited: 10 links per export per day'
+        USING ERRCODE = 'program_limit_exceeded';
+    END IF;
+    NEW.person_id := v_me;
+    NEW.created_at := pg_catalog.now();
+    NEW.expires_at := pg_catalog.now() + interval '5 minutes';
+    NEW.used_at := NULL;
+    RETURN NEW;
+  END IF;
+  IF OLD.person_id <> v_me OR OLD.used_at IS NOT NULL OR OLD.expires_at <= pg_catalog.now()
+     OR NEW.used_at IS NULL
+     OR (NEW.export_id, NEW.person_id, NEW.token_sha256, NEW.expires_at, NEW.created_at)
+        IS DISTINCT FROM (OLD.export_id, OLD.person_id, OLD.token_sha256, OLD.expires_at, OLD.created_at) THEN
+    RAISE EXCEPTION 'privacy.export_link_invalid: a link is used once, before it expires, by its own account'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.used_at := pg_catalog.now();
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION privacy.guard_dsr_export_link_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_dsr_export_link_change(); Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION privacy.guard_dsr_export_link_change() IS 'Export download links: the subject''s own released export only, five minutes, single use (task 46).';
+
+--
+-- Name: guard_dsr_request_change(); Type: FUNCTION; Schema: privacy; Owner: app_migrator
+--
+
+CREATE FUNCTION privacy.guard_dsr_request_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_in privacy.dsr_requests;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'privacy.request_needs_person: a privacy request is changed by a signed-in person'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'received' OR NEW.intake_approved_by IS NOT NULL OR NEW.verified_by IS NOT NULL
+       OR NEW.handled_by IS NOT NULL OR NEW.approved_by IS NOT NULL OR NEW.outcome IS NOT NULL
+       OR NEW.refusal_basis IS NOT NULL OR NEW.extended_at IS NOT NULL THEN
+      RAISE EXCEPTION 'privacy.request_status_invalid: a request starts as received'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.requested_by := v_me;
+    -- Made only by the signed-in person; a privacy officer may record one
+    -- received another way, which a second officer must accept.
+    IF NEW.subject_person_id <> v_me
+       AND NOT core.caller_holds_hq_privacy_permission('privacy.dsr.manage') THEN
+      RAISE EXCEPTION 'privacy.permission_denied: only a privacy officer records a request for another person'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    NEW.received_at := pg_catalog.now();
+    NEW.due_at := pg_catalog.now() + interval '30 days';
+    NEW.created_at := pg_catalog.now();
+    NEW.updated_at := pg_catalog.now();
+    NEW.row_version := 1;
+    RETURN NEW;
+  END IF;
+
+  IF OLD.status IN ('completed', 'rejected') THEN
+    RAISE EXCEPTION 'privacy.request_closed: a closed request never changes'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- Only privacy officers decide (the export approval is the one step a
+  -- security auditor may take), and never about themselves.
+  IF v_me = OLD.subject_person_id THEN
+    RAISE EXCEPTION 'privacy.subject_cannot_decide: nobody decides a request about themself'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NOT (OLD.status = 'awaiting_approval' AND OLD.kind = 'access' AND NEW.status = 'completed')
+     AND NOT core.caller_holds_hq_privacy_permission('privacy.dsr.manage') THEN
+    RAISE EXCEPTION 'privacy.permission_denied: only a privacy officer decides a request'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  v_in := NEW;
+  NEW := OLD;
+  NEW.row_version := OLD.row_version + 1;
+  NEW.updated_at := pg_catalog.now();
+
+  IF v_in.status = OLD.status THEN
+    IF OLD.intake_approved_by IS NULL AND v_in.intake_approved_by IS NOT NULL THEN
+      -- The second officer accepts a request recorded for someone else.
+      IF OLD.status <> 'received' OR OLD.received_via = 'self_service' THEN
+        RAISE EXCEPTION 'privacy.request_status_invalid: only a received request recorded for someone else is accepted'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      IF v_me = OLD.requested_by THEN
+        RAISE EXCEPTION 'privacy.approver_not_independent: the officer who recorded the request does not accept it'
+          USING ERRCODE = 'insufficient_privilege';
+      END IF;
+      NEW.intake_approved_by := v_me;
+      NEW.intake_approved_at := pg_catalog.now();
+    ELSIF OLD.extended_at IS NULL AND v_in.extended_at IS NOT NULL THEN
+      IF v_in.due_at IS NULL OR v_in.due_at <= OLD.due_at
+         OR v_in.due_at > OLD.received_at + interval '90 days' THEN
+        RAISE EXCEPTION 'privacy.extension_invalid: a deadline moves once, later, and at most three months after receipt'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      NEW.due_at := v_in.due_at;
+      NEW.extended_at := pg_catalog.now();
+      NEW.extension_reason_code := v_in.extension_reason_code;
+    ELSE
+      RAISE EXCEPTION 'privacy.request_change_invalid: not a step of a privacy request'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  NEW.status := v_in.status;
+  IF OLD.status = 'received' AND v_in.status = 'in_progress' THEN
+    IF OLD.received_via <> 'self_service' AND OLD.intake_approved_by IS NULL THEN
+      RAISE EXCEPTION 'privacy.second_approver_required: a request recorded for someone else needs a second officer first'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    NEW.verified_by := v_me;
+    NEW.identity_verified_at := pg_catalog.now();
+    NEW.verification_method := v_in.verification_method;
+    NEW.handled_by := v_me;
+  ELSIF OLD.status = 'in_progress' AND v_in.status = 'awaiting_approval' AND OLD.kind <> 'rectify' THEN
+    -- An erasure goes for approval only with its whole plan: one task for
+    -- every target (review of task 46).
+    IF OLD.kind = 'erase' AND (
+         SELECT pg_catalog.count(*) FROM privacy.dsr_tasks t
+          WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.id) <> 9 THEN
+      RAISE EXCEPTION 'privacy.erasure_plan_missing: an erasure is approved only with its plan'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- The officer who prepared the export or planned the erasure.
+    NEW.handled_by := v_me;
+  ELSIF OLD.status = 'awaiting_approval' AND v_in.status = 'in_progress' AND OLD.kind = 'access' THEN
+    -- The export goes back for a new preparation.
+    NULL;
+  ELSIF OLD.status = 'in_progress' AND v_in.status = 'completed' AND OLD.kind = 'rectify' THEN
+    NEW.outcome := 'rectified';
+    NEW.completed_at := pg_catalog.now();
+  ELSIF OLD.status = 'awaiting_approval' AND v_in.status = 'completed' AND OLD.kind = 'access' THEN
+    -- The second approver of an export: privacy officer or security
+    -- auditor, never its preparer, requester or subject (task 65).
+    IF NOT core.caller_holds_hq_privacy_permission('core.data_export.approve') THEN
+      RAISE EXCEPTION 'privacy.permission_denied: an export needs a holder of core.data_export.approve'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF v_me = OLD.handled_by OR v_me = OLD.requested_by
+       OR EXISTS (SELECT 1 FROM privacy.dsr_exports e
+                   WHERE e.tenant_id = OLD.tenant_id AND e.request_id = OLD.id
+                     AND e.prepared_by = v_me) THEN
+      RAISE EXCEPTION 'privacy.approver_not_independent: the preparer or requester does not approve'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    NEW.approved_by := v_me;
+    NEW.approved_at := pg_catalog.now();
+    NEW.outcome := 'exported';
+    NEW.completed_at := pg_catalog.now();
+  ELSIF OLD.status = 'awaiting_approval' AND v_in.status = 'approved' AND OLD.kind = 'erase' THEN
+    -- Key-destruction deletion needs a second officer, never the planner,
+    -- the requester or the subject; never under a legal hold.
+    IF v_me = OLD.handled_by OR v_me = OLD.requested_by THEN
+      RAISE EXCEPTION 'privacy.approver_not_independent: the planner or requester does not approve'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+    IF EXISTS (SELECT 1 FROM privacy.legal_holds h
+                WHERE h.tenant_id = OLD.tenant_id AND h.scope_type = 'person'
+                  AND h.scope_id = OLD.subject_person_id AND h.released_at IS NULL) THEN
+      RAISE EXCEPTION 'privacy.legal_hold_active: a legal hold stops this erasure'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.approved_by := v_me;
+    NEW.approved_at := pg_catalog.now();
+  ELSIF OLD.status = 'approved' AND v_in.status = 'completed' AND OLD.kind = 'erase' THEN
+    PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+    IF EXISTS (SELECT 1 FROM privacy.legal_holds h
+                WHERE h.tenant_id = OLD.tenant_id AND h.scope_type = 'person'
+                  AND h.scope_id = OLD.subject_person_id AND h.released_at IS NULL) THEN
+      RAISE EXCEPTION 'privacy.legal_hold_active: a legal hold stops this erasure'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF EXISTS (SELECT 1 FROM privacy.dsr_tasks t
+                WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.id
+                  AND t.status = 'pending') THEN
+      RAISE EXCEPTION 'privacy.erasure_incomplete: every erasure task must be done first'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.outcome := CASE
+      WHEN EXISTS (SELECT 1 FROM privacy.dsr_tasks t
+                    WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.id
+                      AND t.status = 'kept')
+        THEN 'erased_with_exceptions'
+      ELSE 'erased' END;
+    NEW.completed_at := pg_catalog.now();
+  ELSIF OLD.status IN ('received', 'in_progress', 'awaiting_approval') AND v_in.status = 'rejected' THEN
+    NEW.refusal_basis := v_in.refusal_basis;
+    NEW.completed_at := pg_catalog.now();
+  ELSE
+    RAISE EXCEPTION 'privacy.request_status_invalid: % to % is not an allowed step', OLD.status, v_in.status
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION privacy.guard_dsr_request_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_dsr_request_change(); Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION privacy.guard_dsr_request_change() IS 'Data-subject request steps: only privacy officers decide, four eyes on intake, export and erasure, no erasure under a legal hold (task 46).';
+
+--
+-- Name: guard_dsr_task_change(); Type: FUNCTION; Schema: privacy; Owner: app_migrator
+--
+
+CREATE FUNCTION privacy.guard_dsr_task_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid;
+  v_kind text;
+  v_status text;
+  v_subject uuid;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'privacy.task_change_invalid: erasure tasks are evidence and stay'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  v_me := app.person_id();
+  IF v_me IS NULL OR NOT core.caller_holds_hq_privacy_permission('privacy.dsr.manage') THEN
+    RAISE EXCEPTION 'privacy.permission_denied: only a privacy officer works an erasure'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  SELECT r.kind, r.status, r.subject_person_id INTO v_kind, v_status, v_subject
+    FROM privacy.dsr_requests r
+   WHERE r.tenant_id = NEW.tenant_id AND r.id = NEW.request_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'privacy.request_not_found: no such request in the caller scope'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  IF v_me = v_subject THEN
+    RAISE EXCEPTION 'privacy.subject_cannot_decide: nobody works an erasure about themself'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF v_kind <> 'erase' OR v_status <> 'in_progress' THEN
+      RAISE EXCEPTION 'privacy.request_status_invalid: tasks are planned for an erasure in progress'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.action = 'keep' THEN
+      -- A kept target names a published rule of its own category.
+      IF NOT EXISTS (
+        SELECT 1 FROM privacy.retention_rules r
+         WHERE r.id = NEW.retention_rule_id AND r.status = 'published'
+           AND r.data_category = CASE NEW.target
+                                   WHEN 'finance' THEN 'financial_records'
+                                   WHEN 'audit' THEN 'audit_log'
+                                   WHEN 'academic_record' THEN 'academic_record'
+                                 END) THEN
+        RAISE EXCEPTION 'privacy.task_change_invalid: a kept target names a published rule of its category'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      NEW.status := 'kept';
+      NEW.completed_by := v_me;
+      NEW.completed_at := pg_catalog.now();
+    ELSE
+      NEW.status := 'pending';
+      NEW.completed_by := NULL;
+      NEW.completed_at := NULL;
+    END IF;
+    NEW.created_at := pg_catalog.now();
+    RETURN NEW;
+  END IF;
+
+  IF OLD.status <> 'pending' OR NEW.status <> 'done' OR v_status <> 'approved'
+     OR (NEW.tenant_id, NEW.request_id, NEW.target, NEW.action, NEW.retention_rule_id,
+         NEW.exemption_code, NEW.manual)
+        IS DISTINCT FROM (OLD.tenant_id, OLD.request_id, OLD.target, OLD.action,
+                          OLD.retention_rule_id, OLD.exemption_code, OLD.manual) THEN
+    RAISE EXCEPTION 'privacy.task_change_invalid: a pending task of an approved erasure becomes done'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- The key, and the invitations step, follow the identity step: the
+  -- erasure records the invitations it could not match before the identity
+  -- step is marked done, so the officer never confirms that step before
+  -- they exist (security review of PR #91).
+  IF OLD.target IN ('key_store', 'invitations')
+     AND EXISTS (SELECT 1 FROM privacy.dsr_tasks t
+                  WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.request_id
+                    AND t.target = 'core_identity' AND t.status = 'pending') THEN
+    RAISE EXCEPTION 'privacy.erasure_order: the identity record is erased first'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- No erasure step under a legal hold, manual ones included (security
+  -- review of PR #91), checked under the privacy holds lock (key 24).
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  IF EXISTS (SELECT 1 FROM privacy.legal_holds h
+              WHERE h.tenant_id = OLD.tenant_id AND h.scope_type = 'person'
+                AND h.scope_id = v_subject AND h.released_at IS NULL) THEN
+    RAISE EXCEPTION 'privacy.legal_hold_active: a legal hold stops this erasure'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.completed_by := v_me;
+  NEW.completed_at := pg_catalog.now();
+  NEW.created_at := OLD.created_at;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION privacy.guard_dsr_task_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_dsr_task_change(); Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION privacy.guard_dsr_task_change() IS 'Erasure tasks: planned with the request, done only once approved, key last and never under a legal hold (task 46).';
+
+--
+-- Name: guard_legal_hold_change(); Type: FUNCTION; Schema: privacy; Owner: app_migrator
+--
+
+CREATE FUNCTION privacy.guard_legal_hold_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF v_me IS NULL OR TG_OP = 'DELETE'
+     OR NOT core.caller_holds_hq_privacy_permission('privacy.legal_hold.manage') THEN
+    RAISE EXCEPTION 'privacy.permission_denied: only a privacy officer places or releases a legal hold'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- The privacy holds lock (advisory key 24): erasure approval, key
+  -- destruction and retention purges see this change or wait for it.
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.release_requested_by IS NOT NULL OR NEW.released_by IS NOT NULL THEN
+      RAISE EXCEPTION 'privacy.hold_change_invalid: a hold starts active'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.placed_by := v_me;
+    NEW.placed_at := pg_catalog.now();
+    NEW.updated_at := pg_catalog.now();
+    NEW.row_version := 1;
+    RETURN NEW;
+  END IF;
+  IF OLD.released_at IS NOT NULL
+     OR (NEW.scope_type, NEW.scope_id, NEW.reason_code, NEW.case_reference, NEW.placed_by,
+         NEW.placed_at)
+        IS DISTINCT FROM (OLD.scope_type, OLD.scope_id, OLD.reason_code, OLD.case_reference,
+                          OLD.placed_by, OLD.placed_at) THEN
+    RAISE EXCEPTION 'privacy.hold_change_invalid: a released hold, and a hold''s scope, never change'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF OLD.scope_type = 'person' AND v_me = OLD.scope_id THEN
+    RAISE EXCEPTION 'privacy.subject_cannot_decide: nobody releases a hold on themself'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF OLD.release_requested_by IS NULL AND NEW.release_requested_by IS NOT NULL
+     AND NEW.released_by IS NULL THEN
+    NEW.release_requested_by := v_me;
+    NEW.release_requested_at := pg_catalog.now();
+  ELSIF OLD.release_requested_by IS NOT NULL AND NEW.release_requested_by IS NULL
+        AND NEW.released_by IS NULL THEN
+    -- A release request withdrawn or refused: the hold stays.
+    NEW.release_requested_at := NULL;
+    NEW.release_reason_code := NULL;
+  ELSIF OLD.release_requested_by IS NOT NULL AND NEW.released_by IS NOT NULL THEN
+    IF v_me = OLD.release_requested_by THEN
+      RAISE EXCEPTION 'privacy.approver_not_independent: the officer who asked for the release does not approve it'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    NEW.release_requested_by := OLD.release_requested_by;
+    NEW.release_requested_at := OLD.release_requested_at;
+    NEW.release_reason_code := OLD.release_reason_code;
+    NEW.released_by := v_me;
+    NEW.released_at := pg_catalog.now();
+  ELSE
+    RAISE EXCEPTION 'privacy.hold_change_invalid: not a step of a legal hold'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.row_version := OLD.row_version + 1;
+  NEW.updated_at := pg_catalog.now();
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION privacy.guard_legal_hold_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_legal_hold_change(); Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION privacy.guard_legal_hold_change() IS 'Legal holds: privacy officers only; release by a second officer, never the requester or the held person (task 46).';
+
+--
+-- Name: purge_expired_export_packages(integer); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_retention
+--
+
+CREATE FUNCTION privacy.purge_expired_export_packages(p_limit integer) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_months integer;
+  purged integer;
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 10000 THEN
+    RAISE EXCEPTION 'privacy.purge_limit: the batch size is 1 to 10000'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  SELECT r.keep_for_months INTO v_months
+    FROM privacy.retention_rules r
+   WHERE r.data_category = 'dsr_export_package' AND r.country_code IS NULL
+     AND r.status = 'published' AND r.valid_from <= CURRENT_DATE
+   ORDER BY r.version_no DESC
+   LIMIT 1;
+  -- No rule, or a permanent one: nothing expires. A published country rule
+  -- would need the subject's country, which this purge does not resolve
+  -- yet: it purges nothing rather than apply the default to that country
+  -- (fail closed; the job reports it).
+  IF v_months IS NULL OR EXISTS (
+       SELECT 1 FROM privacy.retention_rules c
+        WHERE c.data_category = 'dsr_export_package' AND c.country_code IS NOT NULL
+          AND c.status = 'published') THEN
+    RETURN 0;
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  UPDATE privacy.dsr_exports e
+     SET package_enc = NULL, purged_at = pg_catalog.now()
+   WHERE (e.tenant_id, e.id) IN (
+           SELECT x.tenant_id, x.id
+             FROM privacy.dsr_exports x
+            WHERE x.purged_at IS NULL
+              AND x.created_at < pg_catalog.now() - pg_catalog.make_interval(months => v_months)
+              AND NOT EXISTS (
+                    SELECT 1 FROM privacy.legal_holds h
+                     WHERE h.released_at IS NULL
+                       AND ((h.scope_type = 'person' AND h.scope_id = x.subject_person_id)
+                            OR (h.scope_type = 'tenant' AND h.scope_id = x.tenant_id)))
+            ORDER BY x.created_at
+            LIMIT p_limit);
+  GET DIAGNOSTICS purged = ROW_COUNT;
+  RETURN purged;
+END
+$$;
+
+ALTER FUNCTION privacy.purge_expired_export_packages(p_limit integer) OWNER TO fn_privacy_retention;
+
+--
+-- Name: FUNCTION purge_expired_export_packages(p_limit integer); Type: COMMENT; Schema: privacy; Owner: fn_privacy_retention
+--
+
+COMMENT ON FUNCTION privacy.purge_expired_export_packages(p_limit integer) IS 'Retention job of dsr_export_package: removes expired packages not under a legal hold (SEC-08, task 46).';
+
+--
+-- Name: purge_expired_idempotency_keys(integer); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_retention
+--
+
+CREATE FUNCTION privacy.purge_expired_idempotency_keys(p_limit integer) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  purged integer;
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 10000 THEN
+    RAISE EXCEPTION 'idempotency.purge_limit: the batch size is 1 to 10000'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  DELETE FROM privacy.idempotency_keys k
+   WHERE (k.tenant_id, k.principal_id, k.key) IN (
+           SELECT e.tenant_id, e.principal_id, e.key
+             FROM privacy.idempotency_keys e
+            WHERE e.expires_at < pg_catalog.now()
+            ORDER BY e.expires_at
+            LIMIT p_limit);
+  GET DIAGNOSTICS purged = ROW_COUNT;
+  RETURN purged;
+END
+$$;
+
+ALTER FUNCTION privacy.purge_expired_idempotency_keys(p_limit integer) OWNER TO fn_privacy_retention;
+
+--
+-- Name: FUNCTION purge_expired_idempotency_keys(p_limit integer); Type: COMMENT; Schema: privacy; Owner: fn_privacy_retention
+--
+
+COMMENT ON FUNCTION privacy.purge_expired_idempotency_keys(p_limit integer) IS 'Retention purge of privacy.idempotency_keys (OBX-6): deletes up to p_limit expired rows.';
+
+--
+-- Name: record_privacy_status(); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
+--
+
+CREATE FUNCTION privacy.record_privacy_status() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_type text;
+  v_from text;
+  v_to text;
+  v_reason text;
+BEGIN
+  IF TG_TABLE_NAME = 'dsr_requests' THEN
+    v_type := 'privacy.dsr_request';
+    v_to := NEW.status;
+    IF TG_OP = 'UPDATE' THEN
+      v_from := OLD.status;
+    END IF;
+    v_reason := COALESCE(NEW.refusal_basis, NEW.outcome, NEW.kind);
+  ELSE
+    v_type := 'privacy.legal_hold';
+    v_to := CASE WHEN NEW.released_at IS NOT NULL THEN 'released'
+                 WHEN NEW.release_requested_by IS NOT NULL THEN 'release_requested'
+                 ELSE 'active' END;
+    IF TG_OP = 'UPDATE' THEN
+      v_from := CASE WHEN OLD.released_at IS NOT NULL THEN 'released'
+                     WHEN OLD.release_requested_by IS NOT NULL THEN 'release_requested'
+                     ELSE 'active' END;
+    END IF;
+    v_reason := COALESCE(NEW.release_reason_code, NEW.reason_code);
+  END IF;
+  IF v_from IS NOT DISTINCT FROM v_to THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO privacy.status_history (tenant_id, entity_type, entity_id, from_status, to_status,
+                                      reason_code, actor_type, actor_id)
+  VALUES (NEW.tenant_id, v_type, NEW.id, v_from, v_to, v_reason, 'person', app.person_id());
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION privacy.record_privacy_status() OWNER TO fn_privacy_requests;
+
+--
+-- Name: FUNCTION record_privacy_status(); Type: COMMENT; Schema: privacy; Owner: fn_privacy_requests
+--
+
+COMMENT ON FUNCTION privacy.record_privacy_status() IS 'Writes the privacy timeline row of a request or hold status change (D8, task 46).';
+
+--
 -- Name: refdata_new_parents; Type: TABLE; Schema: privacy; Owner: app_migrator
 --
 
@@ -13864,6 +15223,42 @@ ALTER FUNCTION privacy.refuse_late_child_row() OWNER TO fn_core_refdata;
 --
 
 COMMENT ON FUNCTION privacy.refuse_late_child_row() IS 'Child rows of approved reference rows arrive only with a new parent (task 1, B1).';
+
+--
+-- Name: request_allows(text, uuid, uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
+--
+
+CREATE FUNCTION privacy.request_allows(p_purpose text, p_person_id uuid, p_request_id uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF p_purpose = 'erase' THEN
+    PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+    RETURN EXISTS (SELECT 1 FROM privacy.dsr_requests r
+                    WHERE r.tenant_id = app.hq_tenant_id() AND r.id = p_request_id
+                      AND r.subject_person_id = p_person_id AND r.kind = 'erase'
+                      AND r.status = 'approved' AND r.approved_by IS NOT NULL)
+       AND NOT EXISTS (SELECT 1 FROM privacy.legal_holds h
+                        WHERE h.tenant_id = app.hq_tenant_id() AND h.scope_type = 'person'
+                          AND h.scope_id = p_person_id AND h.released_at IS NULL);
+  ELSIF p_purpose = 'export' THEN
+    RETURN EXISTS (SELECT 1 FROM privacy.dsr_requests r
+                    WHERE r.tenant_id = app.hq_tenant_id() AND r.id = p_request_id
+                      AND r.subject_person_id = p_person_id AND r.kind = 'access'
+                      AND r.status = 'in_progress');
+  END IF;
+  RETURN false;
+END
+$$;
+
+ALTER FUNCTION privacy.request_allows(p_purpose text, p_person_id uuid, p_request_id uuid) OWNER TO fn_privacy_requests;
+
+--
+-- Name: FUNCTION request_allows(p_purpose text, p_person_id uuid, p_request_id uuid); Type: COMMENT; Schema: privacy; Owner: fn_privacy_requests
+--
+
+COMMENT ON FUNCTION privacy.request_allows(p_purpose text, p_person_id uuid, p_request_id uuid) IS 'Whether a privacy request allows core to erase (approved, no hold) or export (in progress) this person (task 46).';
 
 --
 -- Name: check_structure_row(); Type: FUNCTION; Schema: sis; Owner: app_migrator
@@ -16759,165 +18154,6 @@ COMMENT ON COLUMN core.permissions.is_sensitive IS 'class=internal';
 COMMENT ON COLUMN core.permissions.created_at IS 'class=internal';
 
 --
--- Name: person_pii; Type: TABLE; Schema: core; Owner: app_migrator
---
-
-CREATE TABLE core.person_pii (
-    person_id uuid NOT NULL,
-    dek_id uuid NOT NULL,
-    given_name_enc bytea,
-    family_name_enc bytea,
-    preferred_name_enc bytea,
-    date_of_birth_enc bytea,
-    email_enc bytea,
-    email_hmac bytea,
-    email_verified_at timestamp with time zone,
-    phone_enc bytea,
-    phone_hmac bytea,
-    address_enc bytea,
-    emergency_contact_enc bytea,
-    nationality_code text,
-    hmac_key_version integer NOT NULL,
-    row_version integer DEFAULT 1 NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT person_pii_address_envelope CHECK (((substr(address_enc, 1, 4) = '\x49564501'::bytea) AND ((length(address_enc) >= 32) AND (length(address_enc) <= 8192)))),
-    CONSTRAINT person_pii_date_of_birth_envelope CHECK (((substr(date_of_birth_enc, 1, 4) = '\x49564501'::bytea) AND ((length(date_of_birth_enc) >= 32) AND (length(date_of_birth_enc) <= 4096)))),
-    CONSTRAINT person_pii_email_envelope CHECK (((substr(email_enc, 1, 4) = '\x49564501'::bytea) AND ((length(email_enc) >= 32) AND (length(email_enc) <= 4096)))),
-    CONSTRAINT person_pii_email_hmac_size CHECK ((length(email_hmac) = 32)),
-    CONSTRAINT person_pii_email_pair CHECK (((email_hmac IS NULL) OR (email_enc IS NOT NULL))),
-    CONSTRAINT person_pii_emergency_contact_envelope CHECK (((substr(emergency_contact_enc, 1, 4) = '\x49564501'::bytea) AND ((length(emergency_contact_enc) >= 32) AND (length(emergency_contact_enc) <= 8192)))),
-    CONSTRAINT person_pii_family_name_envelope CHECK (((substr(family_name_enc, 1, 4) = '\x49564501'::bytea) AND ((length(family_name_enc) >= 32) AND (length(family_name_enc) <= 4096)))),
-    CONSTRAINT person_pii_given_name_envelope CHECK (((substr(given_name_enc, 1, 4) = '\x49564501'::bytea) AND ((length(given_name_enc) >= 32) AND (length(given_name_enc) <= 4096)))),
-    CONSTRAINT person_pii_key_version_positive CHECK ((hmac_key_version >= 1)),
-    CONSTRAINT person_pii_nationality_format CHECK ((nationality_code ~ '^[A-Z]{2}$'::text)),
-    CONSTRAINT person_pii_phone_envelope CHECK (((substr(phone_enc, 1, 4) = '\x49564501'::bytea) AND ((length(phone_enc) >= 32) AND (length(phone_enc) <= 4096)))),
-    CONSTRAINT person_pii_phone_hmac_size CHECK ((length(phone_hmac) = 32)),
-    CONSTRAINT person_pii_phone_pair CHECK (((phone_hmac IS NULL) OR (phone_enc IS NOT NULL))),
-    CONSTRAINT person_pii_preferred_name_envelope CHECK (((substr(preferred_name_enc, 1, 4) = '\x49564501'::bytea) AND ((length(preferred_name_enc) >= 32) AND (length(preferred_name_enc) <= 4096)))),
-    CONSTRAINT person_pii_row_version_positive CHECK ((row_version > 0)),
-    CONSTRAINT person_pii_verified_needs_email CHECK (((email_verified_at IS NULL) OR (email_hmac IS NOT NULL)))
-);
-
-ALTER TABLE ONLY core.person_pii FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE core.person_pii OWNER TO app_migrator;
-
---
--- Name: TABLE person_pii; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON TABLE core.person_pii IS 'The one record of a person''s personal data, encrypted per person (D14).';
-
---
--- Name: COLUMN person_pii.person_id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.person_id IS 'class=internal';
-
---
--- Name: COLUMN person_pii.dek_id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.dek_id IS 'class=internal';
-
---
--- Name: COLUMN person_pii.given_name_enc; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.given_name_enc IS 'class=pii; ciphertext under the person key';
-
---
--- Name: COLUMN person_pii.family_name_enc; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.family_name_enc IS 'class=pii; ciphertext under the person key';
-
---
--- Name: COLUMN person_pii.preferred_name_enc; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.preferred_name_enc IS 'class=pii; ciphertext under the person key';
-
---
--- Name: COLUMN person_pii.date_of_birth_enc; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.date_of_birth_enc IS 'class=pii; ciphertext under the person key';
-
---
--- Name: COLUMN person_pii.email_enc; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.email_enc IS 'class=pii; ciphertext under the person key';
-
---
--- Name: COLUMN person_pii.email_hmac; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.email_hmac IS 'class=confidential; keyed HMAC blind index, key outside the database';
-
---
--- Name: COLUMN person_pii.email_verified_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.email_verified_at IS 'class=internal';
-
---
--- Name: COLUMN person_pii.phone_enc; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.phone_enc IS 'class=pii; ciphertext under the person key';
-
---
--- Name: COLUMN person_pii.phone_hmac; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.phone_hmac IS 'class=confidential; keyed HMAC blind index, key outside the database';
-
---
--- Name: COLUMN person_pii.address_enc; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.address_enc IS 'class=pii; ciphertext under the person key';
-
---
--- Name: COLUMN person_pii.emergency_contact_enc; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.emergency_contact_enc IS 'class=pii; ciphertext under the person key';
-
---
--- Name: COLUMN person_pii.nationality_code; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.nationality_code IS 'class=pii';
-
---
--- Name: COLUMN person_pii.hmac_key_version; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.hmac_key_version IS 'class=internal';
-
---
--- Name: COLUMN person_pii.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.row_version IS 'class=internal';
-
---
--- Name: COLUMN person_pii.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.created_at IS 'class=internal';
-
---
--- Name: COLUMN person_pii.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_pii.updated_at IS 'class=internal';
-
---
 -- Name: person_tenant_links; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -16994,83 +18230,132 @@ COMMENT ON COLUMN core.person_tenant_links.valid_to IS 'class=internal';
 COMMENT ON COLUMN core.person_tenant_links.created_at IS 'class=internal';
 
 --
--- Name: persons; Type: TABLE; Schema: core; Owner: app_migrator
+-- Name: privacy_erasure_candidates; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
-CREATE TABLE core.persons (
-    id uuid DEFAULT app.uuidv7() NOT NULL,
-    identity_hmac bytea,
-    identity_hmac_key_version integer,
-    status text DEFAULT 'active'::text NOT NULL,
-    erased_at timestamp with time zone,
-    row_version integer DEFAULT 1 NOT NULL,
+CREATE TABLE core.privacy_erasure_candidates (
+    tenant_id uuid NOT NULL,
+    invitation_id uuid NOT NULL,
+    request_id uuid NOT NULL,
+    person_id uuid NOT NULL,
+    status text DEFAULT 'open'::text NOT NULL,
+    resolved_by uuid,
+    resolved_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT persons_erased CHECK ((((status = 'erased'::text) = (erased_at IS NOT NULL)) AND ((status <> 'erased'::text) OR (identity_hmac IS NULL)))),
-    CONSTRAINT persons_identity_hmac_size CHECK ((length(identity_hmac) = 32)),
-    CONSTRAINT persons_identity_key_version_positive CHECK ((identity_hmac_key_version >= 1)),
-    CONSTRAINT persons_identity_pair CHECK (((identity_hmac IS NULL) = (identity_hmac_key_version IS NULL))),
-    CONSTRAINT persons_row_version_positive CHECK ((row_version > 0)),
-    CONSTRAINT persons_status_known CHECK ((status = ANY (ARRAY['active'::text, 'deceased'::text, 'erased'::text])))
+    CONSTRAINT privacy_erasure_candidates_resolved CHECK ((((status = 'open'::text) = (resolved_by IS NULL)) AND ((resolved_by IS NULL) = (resolved_at IS NULL)))),
+    CONSTRAINT privacy_erasure_candidates_status_known CHECK ((status = ANY (ARRAY['open'::text, 'scrubbed'::text, 'not_subject'::text])))
 );
 
-ALTER TABLE ONLY core.persons FORCE ROW LEVEL SECURITY;
+ALTER TABLE ONLY core.privacy_erasure_candidates FORCE ROW LEVEL SECURITY;
 
-ALTER TABLE core.persons OWNER TO app_migrator;
-
---
--- Name: TABLE persons; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON TABLE core.persons IS 'One row per human being, no names (D14). Written only by fn_core_memberships functions.';
+ALTER TABLE core.privacy_erasure_candidates OWNER TO app_migrator;
 
 --
--- Name: COLUMN persons.id; Type: COMMENT; Schema: core; Owner: app_migrator
+-- Name: TABLE privacy_erasure_candidates; Type: COMMENT; Schema: core; Owner: app_migrator
 --
 
-COMMENT ON COLUMN core.persons.id IS 'class=internal';
+COMMENT ON TABLE core.privacy_erasure_candidates IS 'Invitations an erasure could not match safely, for the privacy officer to review (task 46).';
 
 --
--- Name: COLUMN persons.identity_hmac; Type: COMMENT; Schema: core; Owner: app_migrator
+-- Name: COLUMN privacy_erasure_candidates.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
 --
 
-COMMENT ON COLUMN core.persons.identity_hmac IS 'class=confidential; keyed HMAC, key outside the database';
+COMMENT ON COLUMN core.privacy_erasure_candidates.tenant_id IS 'class=internal';
 
 --
--- Name: COLUMN persons.identity_hmac_key_version; Type: COMMENT; Schema: core; Owner: app_migrator
+-- Name: COLUMN privacy_erasure_candidates.invitation_id; Type: COMMENT; Schema: core; Owner: app_migrator
 --
 
-COMMENT ON COLUMN core.persons.identity_hmac_key_version IS 'class=internal';
+COMMENT ON COLUMN core.privacy_erasure_candidates.invitation_id IS 'class=internal';
 
 --
--- Name: COLUMN persons.status; Type: COMMENT; Schema: core; Owner: app_migrator
+-- Name: COLUMN privacy_erasure_candidates.request_id; Type: COMMENT; Schema: core; Owner: app_migrator
 --
 
-COMMENT ON COLUMN core.persons.status IS 'class=internal';
+COMMENT ON COLUMN core.privacy_erasure_candidates.request_id IS 'class=internal';
 
 --
--- Name: COLUMN persons.erased_at; Type: COMMENT; Schema: core; Owner: app_migrator
+-- Name: COLUMN privacy_erasure_candidates.person_id; Type: COMMENT; Schema: core; Owner: app_migrator
 --
 
-COMMENT ON COLUMN core.persons.erased_at IS 'class=internal';
+COMMENT ON COLUMN core.privacy_erasure_candidates.person_id IS 'class=internal';
 
 --
--- Name: COLUMN persons.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
+-- Name: COLUMN privacy_erasure_candidates.status; Type: COMMENT; Schema: core; Owner: app_migrator
 --
 
-COMMENT ON COLUMN core.persons.row_version IS 'class=internal';
+COMMENT ON COLUMN core.privacy_erasure_candidates.status IS 'class=internal';
 
 --
--- Name: COLUMN persons.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+-- Name: COLUMN privacy_erasure_candidates.resolved_by; Type: COMMENT; Schema: core; Owner: app_migrator
 --
 
-COMMENT ON COLUMN core.persons.created_at IS 'class=internal';
+COMMENT ON COLUMN core.privacy_erasure_candidates.resolved_by IS 'class=internal';
 
 --
--- Name: COLUMN persons.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+-- Name: COLUMN privacy_erasure_candidates.resolved_at; Type: COMMENT; Schema: core; Owner: app_migrator
 --
 
-COMMENT ON COLUMN core.persons.updated_at IS 'class=internal';
+COMMENT ON COLUMN core.privacy_erasure_candidates.resolved_at IS 'class=internal';
+
+--
+-- Name: COLUMN privacy_erasure_candidates.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privacy_erasure_candidates.created_at IS 'class=internal';
+
+--
+-- Name: privacy_erasures; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.privacy_erasures (
+    tenant_id uuid NOT NULL,
+    request_id uuid NOT NULL,
+    person_id uuid NOT NULL,
+    address_matched boolean NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT privacy_erasures_hq CHECK ((tenant_id = app.hq_tenant_id()))
+);
+
+ALTER TABLE ONLY core.privacy_erasures FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.privacy_erasures OWNER TO app_migrator;
+
+--
+-- Name: TABLE privacy_erasures; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.privacy_erasures IS 'One row per erasure identity step: whether the address invitations were matched (task 46).';
+
+--
+-- Name: COLUMN privacy_erasures.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privacy_erasures.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN privacy_erasures.request_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privacy_erasures.request_id IS 'class=internal';
+
+--
+-- Name: COLUMN privacy_erasures.person_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privacy_erasures.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN privacy_erasures.address_matched; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privacy_erasures.address_matched IS 'class=internal';
+
+--
+-- Name: COLUMN privacy_erasures.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.privacy_erasures.created_at IS 'class=internal';
 
 --
 -- Name: privileged_removal_alerts; Type: TABLE; Schema: core; Owner: app_migrator
@@ -23379,6 +24664,744 @@ ALTER VIEW privacy.current_consents OWNER TO app_migrator;
 COMMENT ON VIEW privacy.current_consents IS 'The latest consent event per subject, purpose and subject reference (data model 2.3).';
 
 --
+-- Name: dsr_export_links; Type: TABLE; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TABLE privacy.dsr_export_links (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    export_id uuid NOT NULL,
+    person_id uuid NOT NULL,
+    token_sha256 bytea NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    used_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT dsr_export_links_short_lived CHECK (((expires_at > created_at) AND (expires_at <= (created_at + '00:10:00'::interval)))),
+    CONSTRAINT dsr_export_links_token_size CHECK ((length(token_sha256) = 32))
+);
+
+ALTER TABLE ONLY privacy.dsr_export_links FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE privacy.dsr_export_links OWNER TO app_migrator;
+
+--
+-- Name: TABLE dsr_export_links; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON TABLE privacy.dsr_export_links IS 'Short-lived, single-use export download links for the subject''s own account (SEC-08).';
+
+--
+-- Name: COLUMN dsr_export_links.tenant_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_export_links.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_export_links.id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_export_links.id IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_export_links.export_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_export_links.export_id IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_export_links.person_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_export_links.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_export_links.token_sha256; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_export_links.token_sha256 IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_export_links.expires_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_export_links.expires_at IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_export_links.used_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_export_links.used_at IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_export_links.created_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_export_links.created_at IS 'class=internal';
+
+--
+-- Name: dsr_exports; Type: TABLE; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TABLE privacy.dsr_exports (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    request_id uuid NOT NULL,
+    subject_person_id uuid NOT NULL,
+    dek_id uuid NOT NULL,
+    package_enc bytea,
+    package_sha256 bytea NOT NULL,
+    size_bytes integer NOT NULL,
+    sections jsonb NOT NULL,
+    redactions jsonb NOT NULL,
+    prepared_by uuid NOT NULL,
+    released_at timestamp with time zone,
+    purged_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT dsr_exports_package_envelope CHECK (((substr(package_enc, 1, 4) = '\x49564501'::bytea) AND ((length(package_enc) >= 32) AND (length(package_enc) <= 1100000)))),
+    CONSTRAINT dsr_exports_purged CHECK (((purged_at IS NULL) = (package_enc IS NOT NULL))),
+    CONSTRAINT dsr_exports_redactions_array CHECK ((jsonb_typeof(redactions) = 'array'::text)),
+    CONSTRAINT dsr_exports_sections_array CHECK ((jsonb_typeof(sections) = 'array'::text)),
+    CONSTRAINT dsr_exports_sha_size CHECK ((length(package_sha256) = 32)),
+    CONSTRAINT dsr_exports_size_range CHECK (((size_bytes >= 1) AND (size_bytes <= 1048576)))
+);
+
+ALTER TABLE ONLY privacy.dsr_exports FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE privacy.dsr_exports OWNER TO app_migrator;
+
+--
+-- Name: TABLE dsr_exports; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON TABLE privacy.dsr_exports IS 'Export packages of access requests, encrypted under the subject key, with their redaction record (SEC-08).';
+
+--
+-- Name: COLUMN dsr_exports.tenant_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_exports.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_exports.id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_exports.id IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_exports.request_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_exports.request_id IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_exports.subject_person_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_exports.subject_person_id IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_exports.dek_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_exports.dek_id IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_exports.package_enc; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_exports.package_enc IS 'class=confidential';
+
+--
+-- Name: COLUMN dsr_exports.package_sha256; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_exports.package_sha256 IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_exports.size_bytes; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_exports.size_bytes IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_exports.sections; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_exports.sections IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_exports.redactions; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_exports.redactions IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_exports.prepared_by; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_exports.prepared_by IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_exports.released_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_exports.released_at IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_exports.purged_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_exports.purged_at IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_exports.created_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_exports.created_at IS 'class=internal';
+
+--
+-- Name: dsr_requests; Type: TABLE; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TABLE privacy.dsr_requests (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    subject_person_id uuid NOT NULL,
+    requested_by uuid NOT NULL,
+    kind text NOT NULL,
+    rectify_fields text[],
+    received_via text NOT NULL,
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
+    due_at timestamp with time zone NOT NULL,
+    extended_at timestamp with time zone,
+    extension_reason_code text,
+    intake_approved_by uuid,
+    intake_approved_at timestamp with time zone,
+    identity_verified_at timestamp with time zone,
+    verified_by uuid,
+    verification_method text,
+    status text DEFAULT 'received'::text NOT NULL,
+    handled_by uuid,
+    approved_by uuid,
+    approved_at timestamp with time zone,
+    outcome text,
+    refusal_basis text,
+    completed_at timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT dsr_requests_approval CHECK ((((approved_by IS NULL) = (approved_at IS NULL)) AND ((approved_by IS NULL) OR ((approved_by <> subject_person_id) AND (approved_by <> requested_by) AND (approved_by IS DISTINCT FROM handled_by))))),
+    CONSTRAINT dsr_requests_closed CHECK ((((status = ANY (ARRAY['completed'::text, 'rejected'::text])) = (completed_at IS NOT NULL)) AND ((status = 'completed'::text) = (outcome IS NOT NULL)))),
+    CONSTRAINT dsr_requests_deadline CHECK (((due_at > received_at) AND (due_at <= (received_at + '90 days'::interval)))),
+    CONSTRAINT dsr_requests_extension_pair CHECK (((extended_at IS NULL) = (extension_reason_code IS NULL))),
+    CONSTRAINT dsr_requests_extension_reason_format CHECK ((extension_reason_code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT dsr_requests_handler_not_subject CHECK ((handled_by <> subject_person_id)),
+    CONSTRAINT dsr_requests_hq_tenant CHECK ((tenant_id = app.hq_tenant_id())),
+    CONSTRAINT dsr_requests_intake CHECK ((((intake_approved_by IS NULL) = (intake_approved_at IS NULL)) AND ((intake_approved_by IS NULL) OR ((intake_approved_by <> requested_by) AND (intake_approved_by <> subject_person_id))))),
+    CONSTRAINT dsr_requests_kind_known CHECK ((kind = ANY (ARRAY['access'::text, 'rectify'::text, 'erase'::text]))),
+    CONSTRAINT dsr_requests_on_behalf CHECK (((requested_by = subject_person_id) = (received_via = 'self_service'::text))),
+    CONSTRAINT dsr_requests_outcome_known CHECK ((outcome = ANY (ARRAY['exported'::text, 'rectified'::text, 'erased'::text, 'erased_with_exceptions'::text]))),
+    CONSTRAINT dsr_requests_received_via_known CHECK ((received_via = ANY (ARRAY['self_service'::text, 'email'::text, 'post'::text, 'phone'::text, 'in_person'::text]))),
+    CONSTRAINT dsr_requests_rectify_fields CHECK ((((kind = 'rectify'::text) = (rectify_fields IS NOT NULL)) AND ((rectify_fields IS NULL) OR (((cardinality(rectify_fields) >= 1) AND (cardinality(rectify_fields) <= 10)) AND (rectify_fields <@ ARRAY['given_name'::text, 'family_name'::text, 'preferred_name'::text, 'date_of_birth'::text, 'email'::text, 'phone'::text, 'address'::text, 'nationality'::text, 'other'::text]))))),
+    CONSTRAINT dsr_requests_refusal_format CHECK ((refusal_basis ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT dsr_requests_rejected CHECK (((status = 'rejected'::text) = (refusal_basis IS NOT NULL))),
+    CONSTRAINT dsr_requests_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT dsr_requests_status_known CHECK ((status = ANY (ARRAY['received'::text, 'in_progress'::text, 'awaiting_approval'::text, 'approved'::text, 'completed'::text, 'rejected'::text]))),
+    CONSTRAINT dsr_requests_verification_method_known CHECK ((verification_method = ANY (ARRAY['signed_in_account'::text, 'document_check'::text, 'video_call'::text, 'in_person'::text]))),
+    CONSTRAINT dsr_requests_verified CHECK ((((identity_verified_at IS NULL) = (verified_by IS NULL)) AND ((identity_verified_at IS NULL) = (verification_method IS NULL))))
+);
+
+ALTER TABLE ONLY privacy.dsr_requests FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE privacy.dsr_requests OWNER TO app_migrator;
+
+--
+-- Name: TABLE dsr_requests; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON TABLE privacy.dsr_requests IS 'Data-subject requests (access, rectification, erasure) with deadline, identity check, second approver and outcome (SEC-08, data model 2.3).';
+
+--
+-- Name: COLUMN dsr_requests.tenant_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.id IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.subject_person_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.subject_person_id IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.requested_by; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.requested_by IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.kind; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.kind IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.rectify_fields; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.rectify_fields IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.received_via; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.received_via IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.received_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.received_at IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.due_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.due_at IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.extended_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.extended_at IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.extension_reason_code; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.extension_reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.intake_approved_by; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.intake_approved_by IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.intake_approved_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.intake_approved_at IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.identity_verified_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.identity_verified_at IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.verified_by; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.verified_by IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.verification_method; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.verification_method IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.status; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.status IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.handled_by; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.handled_by IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.approved_by; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.approved_by IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.approved_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.approved_at IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.outcome; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.outcome IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.refusal_basis; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.refusal_basis IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.completed_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.completed_at IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.row_version; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.created_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_requests.updated_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_requests.updated_at IS 'class=internal';
+
+--
+-- Name: dsr_tasks; Type: TABLE; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TABLE privacy.dsr_tasks (
+    tenant_id uuid NOT NULL,
+    request_id uuid NOT NULL,
+    target text NOT NULL,
+    action text NOT NULL,
+    retention_rule_id uuid,
+    exemption_code text,
+    status text DEFAULT 'pending'::text NOT NULL,
+    manual boolean DEFAULT false NOT NULL,
+    completed_by uuid,
+    completed_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT dsr_tasks_action_known CHECK ((action = ANY (ARRAY['erase'::text, 'shred'::text, 'keep'::text]))),
+    CONSTRAINT dsr_tasks_completed CHECK ((((status = 'pending'::text) = (completed_at IS NULL)) AND ((completed_at IS NULL) = (completed_by IS NULL)))),
+    CONSTRAINT dsr_tasks_exemption_format CHECK ((exemption_code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT dsr_tasks_keep_exemption CHECK ((((action = 'keep'::text) = (exemption_code IS NOT NULL)) AND ((action = 'keep'::text) = (retention_rule_id IS NOT NULL)) AND ((action = 'keep'::text) = (status = 'kept'::text)))),
+    CONSTRAINT dsr_tasks_status_known CHECK ((status = ANY (ARRAY['pending'::text, 'done'::text, 'kept'::text]))),
+    CONSTRAINT dsr_tasks_target_known CHECK ((target = ANY (ARRAY['core_identity'::text, 'key_store'::text, 'keycloak'::text, 'franchise_application'::text, 'files'::text, 'invitations'::text, 'finance'::text, 'audit'::text, 'academic_record'::text])))
+);
+
+ALTER TABLE ONLY privacy.dsr_tasks FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE privacy.dsr_tasks OWNER TO app_migrator;
+
+--
+-- Name: TABLE dsr_tasks; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON TABLE privacy.dsr_tasks IS 'The erasure plan and its evidence: one row per target, erased, shredded or kept under a retention rule (SEC-08).';
+
+--
+-- Name: COLUMN dsr_tasks.tenant_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_tasks.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_tasks.request_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_tasks.request_id IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_tasks.target; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_tasks.target IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_tasks.action; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_tasks.action IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_tasks.retention_rule_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_tasks.retention_rule_id IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_tasks.exemption_code; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_tasks.exemption_code IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_tasks.status; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_tasks.status IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_tasks.manual; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_tasks.manual IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_tasks.completed_by; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_tasks.completed_by IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_tasks.completed_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_tasks.completed_at IS 'class=internal';
+
+--
+-- Name: COLUMN dsr_tasks.created_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.dsr_tasks.created_at IS 'class=internal';
+
+--
+-- Name: idempotency_keys; Type: TABLE; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TABLE privacy.idempotency_keys (
+    tenant_id uuid NOT NULL,
+    principal_id uuid NOT NULL,
+    key text NOT NULL,
+    route text NOT NULL,
+    request_hash bytea NOT NULL,
+    status_code smallint NOT NULL,
+    resource_type text,
+    resource_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '24:00:00'::interval) NOT NULL,
+    CONSTRAINT idempotency_keys_hash_size CHECK ((length(request_hash) = 32)),
+    CONSTRAINT idempotency_keys_key_format CHECK ((key ~ '^[A-Za-z0-9_.:-]{8,128}$'::text)),
+    CONSTRAINT idempotency_keys_resource_pair CHECK (((resource_type IS NULL) = (resource_id IS NULL))),
+    CONSTRAINT idempotency_keys_resource_type_format CHECK ((resource_type ~ '^[a-z][a-z0-9_.]{0,63}$'::text)),
+    CONSTRAINT idempotency_keys_retention CHECK (((expires_at > created_at) AND (expires_at <= (created_at + '7 days'::interval)))),
+    CONSTRAINT idempotency_keys_route_format CHECK ((route ~ '^(POST|PUT|PATCH|DELETE) /[A-Za-z0-9_/:{}.-]{0,199}$'::text)),
+    CONSTRAINT idempotency_keys_status_success CHECK (((status_code >= 200) AND (status_code <= 299)))
+);
+
+ALTER TABLE ONLY privacy.idempotency_keys FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE privacy.idempotency_keys OWNER TO app_migrator;
+
+--
+-- Name: TABLE idempotency_keys; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON TABLE privacy.idempotency_keys IS 'Idempotency keys of privacy routes, scoped by (tenant, principal, key), with the request hash and result; no response body (D13, SRS §19).';
+
+--
+-- Name: COLUMN idempotency_keys.tenant_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.idempotency_keys.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.principal_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.idempotency_keys.principal_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.key; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.idempotency_keys.key IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.route; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.idempotency_keys.route IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.request_hash; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.idempotency_keys.request_hash IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.status_code; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.idempotency_keys.status_code IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.resource_type; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.idempotency_keys.resource_type IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.resource_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.idempotency_keys.resource_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.created_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.idempotency_keys.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.expires_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.idempotency_keys.expires_at IS 'class=internal';
+
+--
+-- Name: legal_holds; Type: TABLE; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TABLE privacy.legal_holds (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    scope_type text NOT NULL,
+    scope_id uuid NOT NULL,
+    reason_code text NOT NULL,
+    case_reference text NOT NULL,
+    placed_by uuid NOT NULL,
+    placed_at timestamp with time zone DEFAULT now() NOT NULL,
+    release_requested_by uuid,
+    release_requested_at timestamp with time zone,
+    release_reason_code text,
+    released_by uuid,
+    released_at timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT legal_holds_case_reference_format CHECK ((case_reference ~ '^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}$'::text)),
+    CONSTRAINT legal_holds_hq_tenant CHECK ((tenant_id = app.hq_tenant_id())),
+    CONSTRAINT legal_holds_reason_format CHECK ((reason_code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT legal_holds_release CHECK ((((released_by IS NULL) = (released_at IS NULL)) AND ((released_by IS NULL) OR ((release_requested_by IS NOT NULL) AND (released_by <> release_requested_by))) AND ((scope_type <> 'person'::text) OR ((released_by IS DISTINCT FROM scope_id) AND (release_requested_by IS DISTINCT FROM scope_id))))),
+    CONSTRAINT legal_holds_release_reason_format CHECK ((release_reason_code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT legal_holds_release_request CHECK ((((release_requested_by IS NULL) = (release_requested_at IS NULL)) AND ((release_requested_by IS NULL) = (release_reason_code IS NULL)))),
+    CONSTRAINT legal_holds_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT legal_holds_scope_known CHECK ((scope_type = ANY (ARRAY['person'::text, 'tenant'::text])))
+);
+
+ALTER TABLE ONLY privacy.legal_holds FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE privacy.legal_holds OWNER TO app_migrator;
+
+--
+-- Name: TABLE legal_holds; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON TABLE privacy.legal_holds IS 'Legal holds on a person or a tenant: no erasure or retention purge while active; release by a second officer (SEC-08).';
+
+--
+-- Name: COLUMN legal_holds.tenant_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.legal_holds.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN legal_holds.id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.legal_holds.id IS 'class=internal';
+
+--
+-- Name: COLUMN legal_holds.scope_type; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.legal_holds.scope_type IS 'class=internal';
+
+--
+-- Name: COLUMN legal_holds.scope_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.legal_holds.scope_id IS 'class=internal';
+
+--
+-- Name: COLUMN legal_holds.reason_code; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.legal_holds.reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN legal_holds.case_reference; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.legal_holds.case_reference IS 'class=internal';
+
+--
+-- Name: COLUMN legal_holds.placed_by; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.legal_holds.placed_by IS 'class=internal';
+
+--
+-- Name: COLUMN legal_holds.placed_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.legal_holds.placed_at IS 'class=internal';
+
+--
+-- Name: COLUMN legal_holds.release_requested_by; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.legal_holds.release_requested_by IS 'class=internal';
+
+--
+-- Name: COLUMN legal_holds.release_requested_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.legal_holds.release_requested_at IS 'class=internal';
+
+--
+-- Name: COLUMN legal_holds.release_reason_code; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.legal_holds.release_reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN legal_holds.released_by; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.legal_holds.released_by IS 'class=internal';
+
+--
+-- Name: COLUMN legal_holds.released_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.legal_holds.released_at IS 'class=internal';
+
+--
+-- Name: COLUMN legal_holds.row_version; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.legal_holds.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN legal_holds.updated_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.legal_holds.updated_at IS 'class=internal';
+
+--
 -- Name: notice_version_purposes; Type: TABLE; Schema: privacy; Owner: app_migrator
 --
 
@@ -23595,6 +25618,224 @@ COMMENT ON COLUMN privacy.purposes.requires_consent IS 'class=public';
 --
 
 COMMENT ON COLUMN privacy.purposes.created_at IS 'class=internal';
+
+--
+-- Name: retention_rules; Type: TABLE; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TABLE privacy.retention_rules (
+    id uuid NOT NULL,
+    data_category text NOT NULL,
+    country_code text,
+    version_no integer NOT NULL,
+    legal_basis text NOT NULL,
+    keep_for_months integer,
+    trigger_event text NOT NULL,
+    action text NOT NULL,
+    legal_review text NOT NULL,
+    valid_from date NOT NULL,
+    status text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT retention_rules_action_known CHECK ((action = ANY (ARRAY['delete'::text, 'anonymise'::text, 'shred'::text, 'archive'::text, 'keep'::text]))),
+    CONSTRAINT retention_rules_category_format CHECK ((data_category ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT retention_rules_country_format CHECK ((country_code ~ '^[A-Z]{2}$'::text)),
+    CONSTRAINT retention_rules_keep_for_range CHECK (((keep_for_months >= 1) AND (keep_for_months <= 1200))),
+    CONSTRAINT retention_rules_legal_basis_known CHECK ((legal_basis = ANY (ARRAY['consent'::text, 'contract'::text, 'legal_obligation'::text, 'legitimate_interest'::text, 'vital_interest'::text, 'public_task'::text]))),
+    CONSTRAINT retention_rules_legal_review_known CHECK ((legal_review = ANY (ARRAY['pending'::text, 'confirmed'::text]))),
+    CONSTRAINT retention_rules_permanent_keep CHECK (((keep_for_months IS NULL) = (action = 'keep'::text))),
+    CONSTRAINT retention_rules_status_known CHECK ((status = ANY (ARRAY['published'::text, 'retired'::text]))),
+    CONSTRAINT retention_rules_trigger_known CHECK ((trigger_event = ANY (ARRAY['created'::text, 'course_end'::text, 'graduation'::text, 'withdrawal'::text, 'last_activity'::text, 'contract_end'::text, 'conversion'::text, 'closed'::text]))),
+    CONSTRAINT retention_rules_version_positive CHECK ((version_no >= 1))
+);
+
+ALTER TABLE privacy.retention_rules OWNER TO app_migrator;
+
+--
+-- Name: TABLE retention_rules; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON TABLE privacy.retention_rules IS 'Retention per data category, versioned (SEC-08, TEN-06; data model 2.3); pilot defaults pending legal review.';
+
+--
+-- Name: COLUMN retention_rules.id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.id IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.data_category; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.data_category IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.country_code; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.country_code IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.version_no; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.version_no IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.legal_basis; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.legal_basis IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.keep_for_months; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.keep_for_months IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.trigger_event; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.trigger_event IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.action; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.action IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.legal_review; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.legal_review IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.valid_from; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.valid_from IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.status; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.status IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.created_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.created_at IS 'class=internal';
+
+--
+-- Name: status_history; Type: TABLE; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TABLE privacy.status_history (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    entity_type text NOT NULL,
+    entity_id uuid NOT NULL,
+    from_status text,
+    to_status text NOT NULL,
+    effective_at timestamp with time zone DEFAULT now() NOT NULL,
+    reason_code text,
+    actor_type text NOT NULL,
+    actor_id uuid,
+    correlation_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT status_history_actor_id_present CHECK (((actor_type = 'system'::text) OR (actor_id IS NOT NULL))),
+    CONSTRAINT status_history_actor_type_known CHECK ((actor_type = ANY (ARRAY['person'::text, 'service'::text, 'agent'::text, 'system'::text]))),
+    CONSTRAINT status_history_effective_at_range CHECK ((isfinite(effective_at) AND ((effective_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (effective_at <= '2200-01-01 00:00:00+00'::timestamp with time zone)))),
+    CONSTRAINT status_history_entity_type_known CHECK ((entity_type = ANY (ARRAY['privacy.dsr_request'::text, 'privacy.legal_hold'::text]))),
+    CONSTRAINT status_history_from_status_format CHECK ((from_status ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT status_history_reason_code_format CHECK ((reason_code ~ '^[a-z0-9][a-z0-9_.:-]{0,63}$'::text)),
+    CONSTRAINT status_history_status_changes CHECK ((from_status IS DISTINCT FROM to_status)),
+    CONSTRAINT status_history_to_status_format CHECK ((to_status ~ '^[a-z][a-z0-9_]{0,63}$'::text))
+);
+
+ALTER TABLE ONLY privacy.status_history FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE privacy.status_history OWNER TO app_migrator;
+
+--
+-- Name: TABLE status_history; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON TABLE privacy.status_history IS 'Append-only timeline of data-subject requests and legal holds (D8); security events go to the audit log.';
+
+--
+-- Name: COLUMN status_history.tenant_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.status_history.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.status_history.id IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.entity_type; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.status_history.entity_type IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.entity_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.status_history.entity_id IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.from_status; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.status_history.from_status IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.to_status; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.status_history.to_status IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.effective_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.status_history.effective_at IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.reason_code; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.status_history.reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.actor_type; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.status_history.actor_type IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.actor_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.status_history.actor_id IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.correlation_id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.status_history.correlation_id IS 'class=internal';
+
+--
+-- Name: COLUMN status_history.created_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.status_history.created_at IS 'class=internal';
 
 --
 -- Name: countries; Type: TABLE; Schema: ref; Owner: app_migrator
@@ -24713,6 +26954,20 @@ ALTER TABLE ONLY core.person_tenant_links
 
 ALTER TABLE ONLY core.persons
     ADD CONSTRAINT persons_pkey PRIMARY KEY (id);
+
+--
+-- Name: privacy_erasure_candidates privacy_erasure_candidates_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.privacy_erasure_candidates
+    ADD CONSTRAINT privacy_erasure_candidates_pkey PRIMARY KEY (tenant_id, invitation_id, request_id);
+
+--
+-- Name: privacy_erasures privacy_erasures_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.privacy_erasures
+    ADD CONSTRAINT privacy_erasures_pkey PRIMARY KEY (tenant_id, request_id);
 
 --
 -- Name: privileged_removal_alerts privileged_removal_alerts_once; Type: CONSTRAINT; Schema: core; Owner: app_migrator
@@ -25835,6 +28090,62 @@ ALTER TABLE ONLY privacy.consent_events
     ADD CONSTRAINT consent_events_pkey PRIMARY KEY (tenant_id, id);
 
 --
+-- Name: dsr_export_links dsr_export_links_pkey; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.dsr_export_links
+    ADD CONSTRAINT dsr_export_links_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: dsr_export_links dsr_export_links_token_unique; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.dsr_export_links
+    ADD CONSTRAINT dsr_export_links_token_unique UNIQUE (tenant_id, token_sha256);
+
+--
+-- Name: dsr_exports dsr_exports_one_per_request; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.dsr_exports
+    ADD CONSTRAINT dsr_exports_one_per_request UNIQUE (tenant_id, request_id);
+
+--
+-- Name: dsr_exports dsr_exports_pkey; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.dsr_exports
+    ADD CONSTRAINT dsr_exports_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: dsr_requests dsr_requests_pkey; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.dsr_requests
+    ADD CONSTRAINT dsr_requests_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: dsr_tasks dsr_tasks_pkey; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.dsr_tasks
+    ADD CONSTRAINT dsr_tasks_pkey PRIMARY KEY (tenant_id, request_id, target);
+
+--
+-- Name: idempotency_keys idempotency_keys_pkey; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.idempotency_keys
+    ADD CONSTRAINT idempotency_keys_pkey PRIMARY KEY (tenant_id, principal_id, key);
+
+--
+-- Name: legal_holds legal_holds_pkey; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.legal_holds
+    ADD CONSTRAINT legal_holds_pkey PRIMARY KEY (tenant_id, id);
+
+--
 -- Name: notice_version_purposes notice_version_purposes_pkey; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
 --
 
@@ -25882,6 +28193,27 @@ ALTER TABLE ONLY privacy.purposes
 
 ALTER TABLE ONLY privacy.refdata_new_parents
     ADD CONSTRAINT refdata_new_parents_pkey PRIMARY KEY (txid, parent_table, parent_id);
+
+--
+-- Name: retention_rules retention_rules_pkey; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.retention_rules
+    ADD CONSTRAINT retention_rules_pkey PRIMARY KEY (id);
+
+--
+-- Name: retention_rules retention_rules_version_unique; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.retention_rules
+    ADD CONSTRAINT retention_rules_version_unique UNIQUE NULLS NOT DISTINCT (data_category, country_code, version_no);
+
+--
+-- Name: status_history status_history_pkey; Type: CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.status_history
+    ADD CONSTRAINT status_history_pkey PRIMARY KEY (tenant_id, id);
 
 --
 -- Name: countries countries_pkey; Type: CONSTRAINT; Schema: ref; Owner: app_migrator
@@ -26176,6 +28508,12 @@ CREATE INDEX person_tenant_links_source_idx ON core.person_tenant_links USING bt
 --
 
 CREATE INDEX persons_identity_hmac_idx ON core.persons USING btree (identity_hmac);
+
+--
+-- Name: privacy_erasure_candidates_request_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX privacy_erasure_candidates_request_idx ON core.privacy_erasure_candidates USING btree (tenant_id, request_id);
 
 --
 -- Name: privileged_removal_alerts_recipient_idx; Type: INDEX; Schema: core; Owner: app_migrator
@@ -26628,10 +28966,64 @@ CREATE UNIQUE INDEX template_versions_one_active ON notifications.template_versi
 CREATE INDEX consent_events_subject_idx ON privacy.consent_events USING btree (tenant_id, subject_id, purpose_code, occurred_at DESC);
 
 --
+-- Name: dsr_export_links_export_idx; Type: INDEX; Schema: privacy; Owner: app_migrator
+--
+
+CREATE INDEX dsr_export_links_export_idx ON privacy.dsr_export_links USING btree (tenant_id, export_id, created_at);
+
+--
+-- Name: dsr_exports_purge_idx; Type: INDEX; Schema: privacy; Owner: app_migrator
+--
+
+CREATE INDEX dsr_exports_purge_idx ON privacy.dsr_exports USING btree (tenant_id, created_at) WHERE (purged_at IS NULL);
+
+--
+-- Name: dsr_requests_one_open; Type: INDEX; Schema: privacy; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX dsr_requests_one_open ON privacy.dsr_requests USING btree (tenant_id, subject_person_id, kind) WHERE (status <> ALL (ARRAY['completed'::text, 'rejected'::text]));
+
+--
+-- Name: dsr_requests_queue_idx; Type: INDEX; Schema: privacy; Owner: app_migrator
+--
+
+CREATE INDEX dsr_requests_queue_idx ON privacy.dsr_requests USING btree (tenant_id, status, id);
+
+--
+-- Name: dsr_requests_subject_idx; Type: INDEX; Schema: privacy; Owner: app_migrator
+--
+
+CREATE INDEX dsr_requests_subject_idx ON privacy.dsr_requests USING btree (tenant_id, subject_person_id, id);
+
+--
+-- Name: idempotency_keys_expiry_idx; Type: INDEX; Schema: privacy; Owner: app_migrator
+--
+
+CREATE INDEX idempotency_keys_expiry_idx ON privacy.idempotency_keys USING btree (tenant_id, expires_at);
+
+--
+-- Name: legal_holds_active_idx; Type: INDEX; Schema: privacy; Owner: app_migrator
+--
+
+CREATE INDEX legal_holds_active_idx ON privacy.legal_holds USING btree (tenant_id, scope_type, scope_id) WHERE (released_at IS NULL);
+
+--
+-- Name: legal_holds_list_idx; Type: INDEX; Schema: privacy; Owner: app_migrator
+--
+
+CREATE INDEX legal_holds_list_idx ON privacy.legal_holds USING btree (tenant_id, id);
+
+--
 -- Name: notice_version_purposes_purpose_idx; Type: INDEX; Schema: privacy; Owner: app_migrator
 --
 
 CREATE INDEX notice_version_purposes_purpose_idx ON privacy.notice_version_purposes USING btree (purpose_code);
+
+--
+-- Name: status_history_entity_idx; Type: INDEX; Schema: privacy; Owner: app_migrator
+--
+
+CREATE INDEX status_history_entity_idx ON privacy.status_history USING btree (tenant_id, entity_type, entity_id, effective_at);
 
 --
 -- Name: countries_default_currency_idx; Type: INDEX; Schema: ref; Owner: app_migrator
@@ -26886,6 +29278,12 @@ CREATE TRIGGER accounts_keep_token_cutoff BEFORE UPDATE ON core.accounts FOR EAC
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON core.outbox FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: privacy_erasures append_only_row; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON core.privacy_erasures FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: refdata_sync_runs append_only_row; Type: TRIGGER; Schema: core; Owner: app_migrator
 --
 
@@ -26902,6 +29300,18 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON core.status_history FO
 --
 
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON core.outbox FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: privacy_erasure_candidates append_only_truncate; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON core.privacy_erasure_candidates FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: privacy_erasures append_only_truncate; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON core.privacy_erasures FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
 -- Name: refdata_sync_runs append_only_truncate; Type: TRIGGER; Schema: core; Owner: app_migrator
@@ -26938,6 +29348,24 @@ CREATE TRIGGER check_file_change BEFORE INSERT OR UPDATE ON core.files FOR EACH 
 --
 
 CREATE TRIGGER check_lifecycle_preconditions BEFORE INSERT OR UPDATE OF state ON core.tenant_status_changes FOR EACH ROW EXECUTE FUNCTION core.check_lifecycle_preconditions();
+
+--
+-- Name: accounts erased_account_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER erased_account_guard BEFORE INSERT OR UPDATE ON core.accounts FOR EACH ROW EXECUTE FUNCTION core.erased_account_guard();
+
+--
+-- Name: memberships erased_membership_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER erased_membership_guard BEFORE INSERT OR UPDATE ON core.memberships FOR EACH ROW EXECUTE FUNCTION core.erased_membership_guard();
+
+--
+-- Name: privacy_erasure_candidates guard_change; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE DELETE OR UPDATE ON core.privacy_erasure_candidates FOR EACH ROW EXECUTE FUNCTION core.guard_privacy_erasure_candidate();
 
 --
 -- Name: files keep_tenant_key; Type: TRIGGER; Schema: core; Owner: app_migrator
@@ -28260,16 +30688,124 @@ CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON notifications.in_app_notices FOR
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON privacy.consent_events FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: status_history append_only_row; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON privacy.status_history FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: consent_events append_only_truncate; Type: TRIGGER; Schema: privacy; Owner: app_migrator
 --
 
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON privacy.consent_events FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: dsr_exports append_only_truncate; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON privacy.dsr_exports FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: dsr_requests append_only_truncate; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON privacy.dsr_requests FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: dsr_tasks append_only_truncate; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON privacy.dsr_tasks FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: legal_holds append_only_truncate; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON privacy.legal_holds FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: status_history append_only_truncate; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON privacy.status_history FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: consent_events check_insert; Type: TRIGGER; Schema: privacy; Owner: app_migrator
 --
 
 CREATE TRIGGER check_insert BEFORE INSERT ON privacy.consent_events FOR EACH ROW EXECUTE FUNCTION privacy.check_consent_event_insert();
+
+--
+-- Name: dsr_export_links guard_change; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON privacy.dsr_export_links FOR EACH ROW EXECUTE FUNCTION privacy.guard_dsr_export_link_change();
+
+--
+-- Name: dsr_exports guard_change; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON privacy.dsr_exports FOR EACH ROW EXECUTE FUNCTION privacy.guard_dsr_export_change();
+
+--
+-- Name: dsr_requests guard_change; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR UPDATE ON privacy.dsr_requests FOR EACH ROW EXECUTE FUNCTION privacy.guard_dsr_request_change();
+
+--
+-- Name: dsr_tasks guard_change; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON privacy.dsr_tasks FOR EACH ROW EXECUTE FUNCTION privacy.guard_dsr_task_change();
+
+--
+-- Name: legal_holds guard_change; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON privacy.legal_holds FOR EACH ROW EXECUTE FUNCTION privacy.guard_legal_hold_change();
+
+--
+-- Name: dsr_export_links keep_tenant_key; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON privacy.dsr_export_links FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: dsr_exports keep_tenant_key; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON privacy.dsr_exports FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: dsr_requests keep_tenant_key; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON privacy.dsr_requests FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: legal_holds keep_tenant_key; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON privacy.legal_holds FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: dsr_requests record_created; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER record_created AFTER INSERT ON privacy.dsr_requests FOR EACH ROW EXECUTE FUNCTION privacy.record_privacy_status();
+
+--
+-- Name: dsr_requests record_status; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER record_status AFTER UPDATE OF status ON privacy.dsr_requests FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION privacy.record_privacy_status();
+
+--
+-- Name: legal_holds record_status; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER record_status AFTER INSERT OR UPDATE ON privacy.legal_holds FOR EACH ROW EXECUTE FUNCTION privacy.record_privacy_status();
 
 --
 -- Name: notice_version_purposes refdata_child_with_parent; Type: TRIGGER; Schema: privacy; Owner: app_migrator
@@ -28302,6 +30838,12 @@ CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON privacy.notices FOR 
 CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON privacy.purposes FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('description');
 
 --
+-- Name: retention_rules refdata_immutable; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON privacy.retention_rules FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('status:retire');
+
+--
 -- Name: notice_version_purposes refdata_no_truncate; Type: TRIGGER; Schema: privacy; Owner: app_migrator
 --
 
@@ -28324,6 +30866,12 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON privacy.notices FOR EACH S
 --
 
 CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON privacy.purposes FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: retention_rules refdata_no_truncate; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON privacy.retention_rules FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
 
 --
 -- Name: notice_versions refdata_register_parent; Type: TRIGGER; Schema: privacy; Owner: app_migrator
@@ -28525,6 +31073,13 @@ ALTER TABLE ONLY core.person_tenant_links
 
 ALTER TABLE ONLY core.person_tenant_links
     ADD CONSTRAINT person_tenant_links_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES core.tenants(id);
+
+--
+-- Name: privacy_erasure_candidates privacy_erasure_candidates_tenant_id_invitation_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.privacy_erasure_candidates
+    ADD CONSTRAINT privacy_erasure_candidates_tenant_id_invitation_id_fkey FOREIGN KEY (tenant_id, invitation_id) REFERENCES core.invitations(tenant_id, id);
 
 --
 -- Name: privileged_removal_alerts privileged_removal_alerts_recipient_person_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
@@ -29332,6 +31887,34 @@ ALTER TABLE ONLY privacy.consent_events
     ADD CONSTRAINT consent_events_purpose_code_fkey FOREIGN KEY (purpose_code) REFERENCES privacy.purposes(code);
 
 --
+-- Name: dsr_export_links dsr_export_links_tenant_id_export_id_fkey; Type: FK CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.dsr_export_links
+    ADD CONSTRAINT dsr_export_links_tenant_id_export_id_fkey FOREIGN KEY (tenant_id, export_id) REFERENCES privacy.dsr_exports(tenant_id, id);
+
+--
+-- Name: dsr_exports dsr_exports_tenant_id_request_id_fkey; Type: FK CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.dsr_exports
+    ADD CONSTRAINT dsr_exports_tenant_id_request_id_fkey FOREIGN KEY (tenant_id, request_id) REFERENCES privacy.dsr_requests(tenant_id, id);
+
+--
+-- Name: dsr_tasks dsr_tasks_retention_rule_id_fkey; Type: FK CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.dsr_tasks
+    ADD CONSTRAINT dsr_tasks_retention_rule_id_fkey FOREIGN KEY (retention_rule_id) REFERENCES privacy.retention_rules(id);
+
+--
+-- Name: dsr_tasks dsr_tasks_tenant_id_request_id_fkey; Type: FK CONSTRAINT; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE ONLY privacy.dsr_tasks
+    ADD CONSTRAINT dsr_tasks_tenant_id_request_id_fkey FOREIGN KEY (tenant_id, request_id) REFERENCES privacy.dsr_requests(tenant_id, id);
+
+--
 -- Name: notice_version_purposes notice_version_purposes_notice_version_id_fkey; Type: FK CONSTRAINT; Schema: privacy; Owner: app_migrator
 --
 
@@ -29676,7 +32259,7 @@ CREATE POLICY detail_schemas_insert_owner ON audit.detail_schemas FOR INSERT TO 
 -- Name: detail_schemas detail_schemas_select; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
-CREATE POLICY detail_schemas_select ON audit.detail_schemas FOR SELECT TO app_api, app_api_hq, app_worker, app_audit_sealer, app_audit_reader USING (true);
+CREATE POLICY detail_schemas_select ON audit.detail_schemas FOR SELECT TO app_api, app_api_hq, app_worker, app_audit_reader, app_audit_sealer USING (true);
 
 --
 -- Name: detail_schemas detail_schemas_select_owner; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -29743,6 +32326,12 @@ CREATE POLICY events_insert_offboarding ON audit.events FOR INSERT TO fn_core_id
 --
 
 CREATE POLICY events_insert_person_links ON audit.events FOR INSERT TO fn_core_person_links WITH CHECK (((category = 'authorization'::text) AND (action = ANY (ARRAY['core.person_link.opened'::text, 'core.person_link.closed'::text]))));
+
+--
+-- Name: events events_insert_privacy; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_privacy ON audit.events FOR INSERT TO fn_core_identity WITH CHECK ((((tenant_id = app.hq_tenant_id()) AND (((category = 'data_access'::text) AND (action = 'core.person.read_for_privacy'::text)) OR ((category = 'admin'::text) AND (action = 'core.person.erased'::text)) OR ((category = 'admin'::text) AND (action = 'core.privacy_candidate.resolved'::text)))) OR ((category = 'admin'::text) AND (action = 'core.invitation.revoked'::text) AND (reason_code = 'subject_erased'::text) AND (target_type = 'core.invitation'::text) AND (subject_person_id IS NULL))));
 
 --
 -- Name: events events_insert_privileged_removal; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -29929,6 +32518,36 @@ CREATE POLICY accounts_select ON core.accounts FOR SELECT TO app_api USING ((per
 --
 
 ALTER TABLE core.authz_sync_runs ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: privacy_erasure_candidates candidates_fn_identity_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY candidates_fn_identity_insert ON core.privacy_erasure_candidates FOR INSERT TO fn_core_identity WITH CHECK ((status = 'open'::text));
+
+--
+-- Name: privacy_erasure_candidates candidates_fn_identity_resolve; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY candidates_fn_identity_resolve ON core.privacy_erasure_candidates FOR UPDATE TO fn_core_identity USING ((status = 'open'::text)) WITH CHECK ((status <> 'open'::text));
+
+--
+-- Name: privacy_erasure_candidates candidates_fn_identity_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY candidates_fn_identity_select ON core.privacy_erasure_candidates FOR SELECT TO fn_core_identity USING (true);
+
+--
+-- Name: privacy_erasures erasures_fn_identity_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY erasures_fn_identity_insert ON core.privacy_erasures FOR INSERT TO fn_core_identity WITH CHECK (true);
+
+--
+-- Name: privacy_erasures erasures_fn_identity_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY erasures_fn_identity_select ON core.privacy_erasures FOR SELECT TO fn_core_identity USING (true);
 
 --
 -- Name: files; Type: ROW SECURITY; Schema: core; Owner: app_migrator
@@ -30165,6 +32784,18 @@ CREATE POLICY idempotency_keys_select_service ON core.idempotency_keys FOR SELEC
 ALTER TABLE core.invitations ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: invitations invitations_fn_identity_erase; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY invitations_fn_identity_erase ON core.invitations FOR UPDATE TO fn_core_identity USING (true) WITH CHECK ((status <> 'pending'::text));
+
+--
+-- Name: invitations invitations_fn_identity_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY invitations_fn_identity_select ON core.invitations FOR SELECT TO fn_core_identity USING (true);
+
+--
 -- Name: memberships; Type: ROW SECURITY; Schema: core; Owner: app_migrator
 --
 
@@ -30279,6 +32910,12 @@ CREATE POLICY outbox_select_relay ON core.outbox FOR SELECT TO app_outbox_relay 
 ALTER TABLE core.person_pii ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: person_pii person_pii_fn_identity_erase; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY person_pii_fn_identity_erase ON core.person_pii FOR UPDATE TO fn_core_identity USING (true) WITH CHECK (((email_hmac IS NULL) AND (phone_hmac IS NULL) AND (nationality_code IS NULL) AND (given_name_enc IS NULL) AND (family_name_enc IS NULL) AND (preferred_name_enc IS NULL) AND (date_of_birth_enc IS NULL) AND (email_enc IS NULL) AND (phone_enc IS NULL) AND (address_enc IS NULL) AND (emergency_contact_enc IS NULL) AND (email_verified_at IS NULL)));
+
+--
 -- Name: person_pii person_pii_fn_identity_select; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
@@ -30367,6 +33004,18 @@ CREATE POLICY person_tenant_links_worker_select ON core.person_tenant_links FOR 
 ALTER TABLE core.persons ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: persons persons_fn_identity_erase; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY persons_fn_identity_erase ON core.persons FOR UPDATE TO fn_core_identity USING (true) WITH CHECK (((status = 'erased'::text) AND (identity_hmac IS NULL)));
+
+--
+-- Name: persons persons_fn_identity_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY persons_fn_identity_select ON core.persons FOR SELECT TO fn_core_identity USING (true);
+
+--
 -- Name: persons persons_fn_insert; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
@@ -30385,6 +33034,18 @@ CREATE POLICY persons_hq_select ON core.persons FOR SELECT TO app_api_hq USING (
 CREATE POLICY persons_select ON core.persons FOR SELECT TO app_api USING (((id = ( SELECT app.person_id() AS person_id)) OR (id IN ( SELECT l.person_id
    FROM core.person_tenant_links l
   WHERE ((l.tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (l.valid_from <= now()) AND ((l.valid_to IS NULL) OR (l.valid_to > now())))))));
+
+--
+-- Name: privacy_erasure_candidates; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.privacy_erasure_candidates ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: privacy_erasures; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.privacy_erasures ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: role_grants; Type: ROW SECURITY; Schema: core; Owner: app_migrator
@@ -32040,10 +34701,160 @@ CREATE POLICY preferences_worker_select ON notifications.preferences FOR SELECT 
 ALTER TABLE privacy.consent_events ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: dsr_export_links; Type: ROW SECURITY; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE privacy.dsr_export_links ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: dsr_exports; Type: ROW SECURITY; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE privacy.dsr_exports ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: dsr_requests; Type: ROW SECURITY; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE privacy.dsr_requests ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: dsr_tasks; Type: ROW SECURITY; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE privacy.dsr_tasks ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: legal_holds holds_select; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY holds_select ON privacy.legal_holds FOR SELECT TO fn_privacy_requests USING ((released_at IS NULL));
+
+--
+-- Name: legal_holds holds_select_retention; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY holds_select_retention ON privacy.legal_holds FOR SELECT TO fn_privacy_retention USING ((released_at IS NULL));
+
+--
 -- Name: consent_events hq_select; Type: POLICY; Schema: privacy; Owner: app_migrator
 --
 
 CREATE POLICY hq_select ON privacy.consent_events FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: idempotency_keys; Type: ROW SECURITY; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE privacy.idempotency_keys ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: idempotency_keys idempotency_keys_insert; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_insert ON privacy.idempotency_keys FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: idempotency_keys idempotency_keys_insert_self; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_insert_self ON privacy.idempotency_keys FOR INSERT TO app_api WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: idempotency_keys idempotency_keys_purge_delete; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_purge_delete ON privacy.idempotency_keys FOR DELETE TO fn_privacy_retention USING ((expires_at < now()));
+
+--
+-- Name: idempotency_keys idempotency_keys_purge_select; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_purge_select ON privacy.idempotency_keys FOR SELECT TO fn_privacy_retention USING ((expires_at < now()));
+
+--
+-- Name: idempotency_keys idempotency_keys_select; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_select ON privacy.idempotency_keys FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: idempotency_keys idempotency_keys_select_self; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_select_self ON privacy.idempotency_keys FOR SELECT TO app_api USING (((tenant_id = app.hq_tenant_id()) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: legal_holds; Type: ROW SECURITY; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE privacy.legal_holds ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: dsr_exports purge_select; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY purge_select ON privacy.dsr_exports FOR SELECT TO fn_privacy_retention USING (true);
+
+--
+-- Name: dsr_exports purge_update; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY purge_update ON privacy.dsr_exports FOR UPDATE TO fn_privacy_retention USING ((purged_at IS NULL)) WITH CHECK ((purged_at IS NOT NULL));
+
+--
+-- Name: dsr_requests requests_select; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY requests_select ON privacy.dsr_requests FOR SELECT TO fn_privacy_requests USING (true);
+
+--
+-- Name: dsr_export_links self_insert; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY self_insert ON privacy.dsr_export_links FOR INSERT TO app_api WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (person_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: dsr_requests self_insert; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY self_insert ON privacy.dsr_requests FOR INSERT TO app_api WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (subject_person_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: dsr_export_links self_select; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY self_select ON privacy.dsr_export_links FOR SELECT TO app_api USING (((tenant_id = app.hq_tenant_id()) AND (person_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: dsr_exports self_select; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY self_select ON privacy.dsr_exports FOR SELECT TO app_api USING (((tenant_id = app.hq_tenant_id()) AND (subject_person_id = ( SELECT app.person_id() AS person_id)) AND (released_at IS NOT NULL)));
+
+--
+-- Name: dsr_requests self_select; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY self_select ON privacy.dsr_requests FOR SELECT TO app_api USING (((tenant_id = app.hq_tenant_id()) AND (subject_person_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: dsr_export_links self_update; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY self_update ON privacy.dsr_export_links FOR UPDATE TO app_api USING (((tenant_id = app.hq_tenant_id()) AND (person_id = ( SELECT app.person_id() AS person_id)))) WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (person_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: status_history; Type: ROW SECURITY; Schema: privacy; Owner: app_migrator
+--
+
+ALTER TABLE privacy.status_history ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: status_history status_history_insert_history; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY status_history_insert_history ON privacy.status_history FOR INSERT TO fn_privacy_requests WITH CHECK (((actor_type = 'person'::text) AND (actor_id = ( SELECT app.person_id() AS person_id))));
 
 --
 -- Name: consent_events t_insert; Type: POLICY; Schema: privacy; Owner: app_migrator
@@ -32052,10 +34863,88 @@ CREATE POLICY hq_select ON privacy.consent_events FOR SELECT TO app_api_hq USING
 CREATE POLICY t_insert ON privacy.consent_events FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: dsr_exports t_insert; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY t_insert ON privacy.dsr_exports FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: dsr_requests t_insert; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY t_insert ON privacy.dsr_requests FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: dsr_tasks t_insert; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY t_insert ON privacy.dsr_tasks FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: legal_holds t_insert; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY t_insert ON privacy.legal_holds FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
 -- Name: consent_events t_select; Type: POLICY; Schema: privacy; Owner: app_migrator
 --
 
 CREATE POLICY t_select ON privacy.consent_events FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: dsr_exports t_select; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON privacy.dsr_exports FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (( SELECT core.caller_holds_hq_privacy_permission('privacy.dsr.manage'::text) AS caller_holds_hq_privacy_permission) OR ( SELECT core.caller_holds_hq_privacy_permission('core.data_export.approve'::text) AS caller_holds_hq_privacy_permission))));
+
+--
+-- Name: dsr_requests t_select; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON privacy.dsr_requests FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (( SELECT core.caller_holds_hq_privacy_permission('privacy.dsr.manage'::text) AS caller_holds_hq_privacy_permission) OR ((kind = 'access'::text) AND ( SELECT core.caller_holds_hq_privacy_permission('core.data_export.approve'::text) AS caller_holds_hq_privacy_permission)))));
+
+--
+-- Name: dsr_tasks t_select; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON privacy.dsr_tasks FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND ( SELECT core.caller_holds_hq_privacy_permission('privacy.dsr.manage'::text) AS caller_holds_hq_privacy_permission)));
+
+--
+-- Name: legal_holds t_select; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON privacy.legal_holds FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (( SELECT core.caller_holds_hq_privacy_permission('privacy.legal_hold.manage'::text) AS caller_holds_hq_privacy_permission) OR ( SELECT core.caller_holds_hq_privacy_permission('privacy.dsr.manage'::text) AS caller_holds_hq_privacy_permission))));
+
+--
+-- Name: status_history t_select; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON privacy.status_history FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (( SELECT core.caller_holds_hq_privacy_permission('privacy.dsr.manage'::text) AS caller_holds_hq_privacy_permission) OR ( SELECT core.caller_holds_hq_privacy_permission('privacy.legal_hold.manage'::text) AS caller_holds_hq_privacy_permission))));
+
+--
+-- Name: dsr_exports t_update; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY t_update ON privacy.dsr_exports FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: dsr_requests t_update; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY t_update ON privacy.dsr_requests FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: dsr_tasks t_update; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY t_update ON privacy.dsr_tasks FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: legal_holds t_update; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY t_update ON privacy.legal_holds FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: idempotency_keys; Type: ROW SECURITY; Schema: sis; Owner: app_migrator
@@ -32131,6 +35020,8 @@ GRANT USAGE ON SCHEMA app TO fn_finance_catalog;
 GRANT USAGE ON SCHEMA app TO fn_finance_webhooks;
 GRANT USAGE ON SCHEMA app TO fn_finance_payments;
 GRANT USAGE ON SCHEMA app TO fn_franchise_onboarding;
+GRANT USAGE ON SCHEMA app TO fn_privacy_requests;
+GRANT USAGE ON SCHEMA app TO fn_privacy_retention;
 
 --
 -- Name: SCHEMA audit; Type: ACL; Schema: -; Owner: app_migrator
@@ -32237,6 +35128,9 @@ GRANT USAGE ON SCHEMA privacy TO app_api_hq;
 GRANT USAGE ON SCHEMA privacy TO app_worker;
 GRANT USAGE ON SCHEMA privacy TO app_refdata_sync;
 GRANT USAGE ON SCHEMA privacy TO fn_core_refdata;
+GRANT USAGE ON SCHEMA privacy TO fn_privacy_requests;
+GRANT USAGE ON SCHEMA privacy TO fn_privacy_retention;
+GRANT USAGE ON SCHEMA privacy TO fn_core_identity;
 
 --
 -- Name: SCHEMA ref; Type: ACL; Schema: -; Owner: app_migrator
@@ -32365,6 +35259,7 @@ GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_dedupe;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_finance_catalog;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_finance_webhooks;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_franchise_onboarding;
+GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_privacy_requests;
 
 --
 -- Name: FUNCTION outbox_insert_guard(); Type: ACL; Schema: app; Owner: app_migrator
@@ -32402,6 +35297,7 @@ GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_dedupe;
 GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_history;
 GRANT ALL ON FUNCTION app.person_id() TO fn_finance_webhooks;
 GRANT ALL ON FUNCTION app.person_id() TO fn_finance_payments;
+GRANT ALL ON FUNCTION app.person_id() TO fn_privacy_requests;
 
 --
 -- Name: FUNCTION refuse_append_only_change(); Type: ACL; Schema: app; Owner: app_migrator
@@ -32529,6 +35425,7 @@ GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_history;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_finance_webhooks;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_finance_payments;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_franchise_onboarding;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_privacy_requests;
 
 --
 -- Name: FUNCTION add_truncate_guards(); Type: ACL; Schema: audit; Owner: app_migrator
@@ -33090,6 +35987,13 @@ REVOKE ALL ON FUNCTION core.caller_holds_hq_admissions_permission(p_permission_c
 GRANT ALL ON FUNCTION core.caller_holds_hq_admissions_permission(p_permission_code text) TO fn_admissions_dedupe;
 
 --
+-- Name: FUNCTION caller_holds_hq_privacy_permission(p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_holds_hq_privacy_permission(p_permission_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_holds_hq_privacy_permission(p_permission_code text) TO app_api;
+
+--
 -- Name: TABLE role_grantability; Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -33214,6 +36118,25 @@ GRANT ALL ON FUNCTION core.end_membership(p_tenant_id uuid, p_membership_id uuid
 GRANT ALL ON FUNCTION core.end_membership(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) TO fn_core_identity;
 
 --
+-- Name: FUNCTION erase_person_identity(p_person_id uuid, p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.erase_person_identity(p_person_id uuid, p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.erase_person_identity(p_person_id uuid, p_request_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION erased_account_guard(); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.erased_account_guard() FROM PUBLIC;
+
+--
+-- Name: FUNCTION erased_membership_guard(); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.erased_membership_guard() FROM PUBLIC;
+
+--
 -- Name: FUNCTION expire_privileged_removals(p_limit integer); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -33258,6 +36181,12 @@ GRANT ALL ON FUNCTION core.grant_job_target(p_tenant_id uuid, p_grant_id uuid) T
 
 REVOKE ALL ON FUNCTION core.grant_needs_enrolment(p_tenant_id uuid, p_grant_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.grant_needs_enrolment(p_tenant_id uuid, p_grant_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION guard_privacy_erasure_candidate(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.guard_privacy_erasure_candidate() FROM PUBLIC;
 
 --
 -- Name: FUNCTION holds_hq_privileged_role(p_person_id uuid); Type: ACL; Schema: core; Owner: app_migrator
@@ -33599,6 +36528,199 @@ REVOKE ALL ON FUNCTION core.overdue_suspension_reviews(p_after interval) FROM PU
 GRANT ALL ON FUNCTION core.overdue_suspension_reviews(p_after interval) TO app_worker;
 
 --
+-- Name: FUNCTION person_record_for_privacy(p_person_id uuid, p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.person_record_for_privacy(p_person_id uuid, p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.person_record_for_privacy(p_person_id uuid, p_request_id uuid) TO app_api;
+
+--
+-- Name: TABLE person_pii; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.person_pii TO app_api;
+GRANT SELECT ON TABLE core.person_pii TO app_api_hq;
+GRANT INSERT ON TABLE core.person_pii TO fn_core_memberships;
+
+--
+-- Name: COLUMN person_pii.person_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(person_id) ON TABLE core.person_pii TO fn_core_memberships;
+GRANT SELECT(person_id) ON TABLE core.person_pii TO fn_core_identity;
+GRANT SELECT(person_id) ON TABLE core.person_pii TO app_worker;
+
+--
+-- Name: COLUMN person_pii.dek_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(dek_id) ON TABLE core.person_pii TO fn_core_identity;
+GRANT SELECT(dek_id) ON TABLE core.person_pii TO app_worker;
+
+--
+-- Name: COLUMN person_pii.given_name_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(given_name_enc),UPDATE(given_name_enc) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.family_name_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(family_name_enc),UPDATE(family_name_enc) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.preferred_name_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(preferred_name_enc),UPDATE(preferred_name_enc) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.date_of_birth_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(date_of_birth_enc),UPDATE(date_of_birth_enc) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.email_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(email_enc),UPDATE(email_enc) ON TABLE core.person_pii TO fn_core_identity;
+GRANT SELECT(email_enc) ON TABLE core.person_pii TO app_worker;
+
+--
+-- Name: COLUMN person_pii.email_hmac; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(email_hmac) ON TABLE core.person_pii TO fn_core_memberships;
+GRANT SELECT(email_hmac),UPDATE(email_hmac) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.email_verified_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(email_verified_at) ON TABLE core.person_pii TO fn_core_memberships;
+GRANT SELECT(email_verified_at),UPDATE(email_verified_at) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.phone_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(phone_enc),UPDATE(phone_enc) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.phone_hmac; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(phone_hmac) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.address_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(address_enc),UPDATE(address_enc) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.emergency_contact_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(emergency_contact_enc),UPDATE(emergency_contact_enc) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.nationality_code; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(nationality_code),UPDATE(nationality_code) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.hmac_key_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(hmac_key_version) ON TABLE core.person_pii TO fn_core_memberships;
+GRANT SELECT(hmac_key_version) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.row_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(row_version),UPDATE(row_version) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: COLUMN person_pii.updated_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE core.person_pii TO fn_core_identity;
+
+--
+-- Name: TABLE persons; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.persons TO app_api;
+GRANT SELECT ON TABLE core.persons TO app_api_hq;
+GRANT INSERT ON TABLE core.persons TO fn_core_memberships;
+
+--
+-- Name: COLUMN persons.id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE core.persons TO fn_core_identity;
+
+--
+-- Name: COLUMN persons.identity_hmac; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(identity_hmac) ON TABLE core.persons TO fn_core_identity;
+
+--
+-- Name: COLUMN persons.identity_hmac_key_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(identity_hmac_key_version) ON TABLE core.persons TO fn_core_identity;
+
+--
+-- Name: COLUMN persons.status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(status),UPDATE(status) ON TABLE core.persons TO fn_core_identity;
+
+--
+-- Name: COLUMN persons.erased_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(erased_at) ON TABLE core.persons TO fn_core_identity;
+
+--
+-- Name: COLUMN persons.row_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(row_version),UPDATE(row_version) ON TABLE core.persons TO fn_core_identity;
+
+--
+-- Name: COLUMN persons.created_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(created_at) ON TABLE core.persons TO fn_core_identity;
+
+--
+-- Name: COLUMN persons.updated_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE core.persons TO fn_core_identity;
+
+--
+-- Name: FUNCTION privacy_address_matchable(p_person_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.privacy_address_matchable(p_person_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION privacy_erasure_candidate_list(p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.privacy_erasure_candidate_list(p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.privacy_erasure_candidate_list(p_request_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION privileged_removal_alert(p_alert_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -33787,6 +36909,13 @@ GRANT ALL ON FUNCTION core.request_role_grant(p_tenant_id uuid, p_membership_id 
 REVOKE ALL ON FUNCTION core.request_staff_setup_link(p_tenant_id uuid, p_membership_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.request_staff_setup_link(p_tenant_id uuid, p_membership_id uuid) TO app_api;
 GRANT ALL ON FUNCTION core.request_staff_setup_link(p_tenant_id uuid, p_membership_id uuid) TO app_api_hq;
+
+--
+-- Name: FUNCTION resolve_privacy_erasure_candidate(p_request_id uuid, p_tenant_id uuid, p_invitation_id uuid, p_resolution text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.resolve_privacy_erasure_candidate(p_request_id uuid, p_tenant_id uuid, p_invitation_id uuid, p_resolution text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.resolve_privacy_erasure_candidate(p_request_id uuid, p_tenant_id uuid, p_invitation_id uuid, p_resolution text) TO app_api;
 
 --
 -- Name: FUNCTION review_tenant_suspension(p_change_id uuid, p_outcome text, p_reason_code text); Type: ACL; Schema: core; Owner: fn_core_tenancy
@@ -35135,6 +38264,56 @@ GRANT ALL ON FUNCTION notifications.purge_expired_idempotency_keys(p_limit integ
 REVOKE ALL ON FUNCTION privacy.check_consent_event_insert() FROM PUBLIC;
 
 --
+-- Name: FUNCTION guard_dsr_export_change(); Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION privacy.guard_dsr_export_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_dsr_export_link_change(); Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION privacy.guard_dsr_export_link_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_dsr_request_change(); Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION privacy.guard_dsr_request_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_dsr_task_change(); Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION privacy.guard_dsr_task_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_legal_hold_change(); Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION privacy.guard_legal_hold_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION purge_expired_export_packages(p_limit integer); Type: ACL; Schema: privacy; Owner: fn_privacy_retention
+--
+
+REVOKE ALL ON FUNCTION privacy.purge_expired_export_packages(p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION privacy.purge_expired_export_packages(p_limit integer) TO app_worker;
+
+--
+-- Name: FUNCTION purge_expired_idempotency_keys(p_limit integer); Type: ACL; Schema: privacy; Owner: fn_privacy_retention
+--
+
+REVOKE ALL ON FUNCTION privacy.purge_expired_idempotency_keys(p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION privacy.purge_expired_idempotency_keys(p_limit integer) TO app_worker;
+
+--
+-- Name: FUNCTION record_privacy_status(); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
+--
+
+REVOKE ALL ON FUNCTION privacy.record_privacy_status() FROM PUBLIC;
+
+--
 -- Name: TABLE refdata_new_parents; Type: ACL; Schema: privacy; Owner: app_migrator
 --
 
@@ -35157,6 +38336,13 @@ REVOKE ALL ON FUNCTION privacy.refdata_register_parent() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION privacy.refuse_late_child_row() FROM PUBLIC;
+
+--
+-- Name: FUNCTION request_allows(p_purpose text, p_person_id uuid, p_request_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
+--
+
+REVOKE ALL ON FUNCTION privacy.request_allows(p_purpose text, p_person_id uuid, p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION privacy.request_allows(p_purpose text, p_person_id uuid, p_request_id uuid) TO fn_core_identity;
 
 --
 -- Name: FUNCTION check_structure_row(); Type: ACL; Schema: sis; Owner: app_migrator
@@ -36439,18 +39625,33 @@ GRANT SELECT,INSERT ON TABLE core.invitations TO fn_core_memberships;
 --
 
 GRANT SELECT(tenant_id) ON TABLE core.invitations TO fn_core_person_links;
+GRANT SELECT(tenant_id) ON TABLE core.invitations TO fn_core_identity;
 
 --
 -- Name: COLUMN invitations.id; Type: ACL; Schema: core; Owner: app_migrator
 --
 
 GRANT SELECT(id) ON TABLE core.invitations TO fn_core_person_links;
+GRANT SELECT(id) ON TABLE core.invitations TO fn_core_identity;
+
+--
+-- Name: COLUMN invitations.email_hmac; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(email_hmac),UPDATE(email_hmac) ON TABLE core.invitations TO fn_core_identity;
+
+--
+-- Name: COLUMN invitations.email_hmac_key_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(email_hmac_key_version) ON TABLE core.invitations TO fn_core_identity;
 
 --
 -- Name: COLUMN invitations.status; Type: ACL; Schema: core; Owner: app_migrator
 --
 
 GRANT UPDATE(status) ON TABLE core.invitations TO fn_core_memberships;
+GRANT SELECT(status),UPDATE(status) ON TABLE core.invitations TO fn_core_identity;
 
 --
 -- Name: COLUMN invitations.accepted_at; Type: ACL; Schema: core; Owner: app_migrator
@@ -36464,18 +39665,21 @@ GRANT UPDATE(accepted_at) ON TABLE core.invitations TO fn_core_memberships;
 
 GRANT UPDATE(accepted_person_id) ON TABLE core.invitations TO fn_core_memberships;
 GRANT SELECT(accepted_person_id) ON TABLE core.invitations TO fn_core_person_links;
+GRANT SELECT(accepted_person_id) ON TABLE core.invitations TO fn_core_identity;
 
 --
 -- Name: COLUMN invitations.row_version; Type: ACL; Schema: core; Owner: app_migrator
 --
 
 GRANT UPDATE(row_version) ON TABLE core.invitations TO fn_core_memberships;
+GRANT SELECT(row_version),UPDATE(row_version) ON TABLE core.invitations TO fn_core_identity;
 
 --
 -- Name: COLUMN invitations.updated_at; Type: ACL; Schema: core; Owner: app_migrator
 --
 
 GRANT UPDATE(updated_at) ON TABLE core.invitations TO fn_core_memberships;
+GRANT UPDATE(updated_at) ON TABLE core.invitations TO fn_core_identity;
 
 --
 -- Name: TABLE offboarding_requests; Type: ACL; Schema: core; Owner: app_migrator
@@ -36637,66 +39841,6 @@ GRANT SELECT ON TABLE core.permissions TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE core.permissions TO app_refdata_sync;
 
 --
--- Name: TABLE person_pii; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE core.person_pii TO app_api;
-GRANT SELECT ON TABLE core.person_pii TO app_api_hq;
-GRANT INSERT ON TABLE core.person_pii TO fn_core_memberships;
-
---
--- Name: COLUMN person_pii.person_id; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(person_id) ON TABLE core.person_pii TO fn_core_memberships;
-GRANT SELECT(person_id) ON TABLE core.person_pii TO fn_core_identity;
-GRANT SELECT(person_id) ON TABLE core.person_pii TO app_worker;
-
---
--- Name: COLUMN person_pii.dek_id; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(dek_id) ON TABLE core.person_pii TO fn_core_identity;
-GRANT SELECT(dek_id) ON TABLE core.person_pii TO app_worker;
-
---
--- Name: COLUMN person_pii.given_name_enc; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(given_name_enc) ON TABLE core.person_pii TO fn_core_identity;
-
---
--- Name: COLUMN person_pii.family_name_enc; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(family_name_enc) ON TABLE core.person_pii TO fn_core_identity;
-
---
--- Name: COLUMN person_pii.email_enc; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(email_enc) ON TABLE core.person_pii TO fn_core_identity;
-GRANT SELECT(email_enc) ON TABLE core.person_pii TO app_worker;
-
---
--- Name: COLUMN person_pii.email_hmac; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(email_hmac) ON TABLE core.person_pii TO fn_core_memberships;
-
---
--- Name: COLUMN person_pii.email_verified_at; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(email_verified_at) ON TABLE core.person_pii TO fn_core_memberships;
-
---
--- Name: COLUMN person_pii.hmac_key_version; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(hmac_key_version) ON TABLE core.person_pii TO fn_core_memberships;
-
---
 -- Name: TABLE person_tenant_links; Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -36731,12 +39875,34 @@ GRANT UPDATE(valid_to) ON TABLE core.person_tenant_links TO fn_core_person_links
 GRANT SELECT(valid_to) ON TABLE core.person_tenant_links TO app_worker;
 
 --
--- Name: TABLE persons; Type: ACL; Schema: core; Owner: app_migrator
+-- Name: TABLE privacy_erasure_candidates; Type: ACL; Schema: core; Owner: app_migrator
 --
 
-GRANT SELECT ON TABLE core.persons TO app_api;
-GRANT SELECT ON TABLE core.persons TO app_api_hq;
-GRANT INSERT ON TABLE core.persons TO fn_core_memberships;
+GRANT SELECT,INSERT ON TABLE core.privacy_erasure_candidates TO fn_core_identity;
+
+--
+-- Name: COLUMN privacy_erasure_candidates.status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE core.privacy_erasure_candidates TO fn_core_identity;
+
+--
+-- Name: COLUMN privacy_erasure_candidates.resolved_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(resolved_by) ON TABLE core.privacy_erasure_candidates TO fn_core_identity;
+
+--
+-- Name: COLUMN privacy_erasure_candidates.resolved_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(resolved_at) ON TABLE core.privacy_erasure_candidates TO fn_core_identity;
+
+--
+-- Name: TABLE privacy_erasures; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE core.privacy_erasures TO fn_core_identity;
 
 --
 -- Name: TABLE privileged_removal_alerts; Type: ACL; Schema: core; Owner: app_migrator
@@ -39537,6 +42703,354 @@ GRANT SELECT ON TABLE privacy.current_consents TO app_api;
 GRANT SELECT ON TABLE privacy.current_consents TO app_api_hq;
 
 --
+-- Name: TABLE dsr_export_links; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE privacy.dsr_export_links TO app_api;
+
+--
+-- Name: COLUMN dsr_export_links.tenant_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE privacy.dsr_export_links TO app_api;
+
+--
+-- Name: COLUMN dsr_export_links.export_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(export_id) ON TABLE privacy.dsr_export_links TO app_api;
+
+--
+-- Name: COLUMN dsr_export_links.token_sha256; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(token_sha256) ON TABLE privacy.dsr_export_links TO app_api;
+
+--
+-- Name: COLUMN dsr_export_links.used_at; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT UPDATE(used_at) ON TABLE privacy.dsr_export_links TO app_api;
+
+--
+-- Name: TABLE dsr_exports; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE privacy.dsr_exports TO app_api;
+GRANT SELECT ON TABLE privacy.dsr_exports TO fn_privacy_retention;
+
+--
+-- Name: COLUMN dsr_exports.tenant_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE privacy.dsr_exports TO app_api;
+
+--
+-- Name: COLUMN dsr_exports.request_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(request_id) ON TABLE privacy.dsr_exports TO app_api;
+
+--
+-- Name: COLUMN dsr_exports.subject_person_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(subject_person_id) ON TABLE privacy.dsr_exports TO app_api;
+
+--
+-- Name: COLUMN dsr_exports.dek_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(dek_id),UPDATE(dek_id) ON TABLE privacy.dsr_exports TO app_api;
+
+--
+-- Name: COLUMN dsr_exports.package_enc; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(package_enc),UPDATE(package_enc) ON TABLE privacy.dsr_exports TO app_api;
+GRANT UPDATE(package_enc) ON TABLE privacy.dsr_exports TO fn_privacy_retention;
+
+--
+-- Name: COLUMN dsr_exports.package_sha256; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(package_sha256),UPDATE(package_sha256) ON TABLE privacy.dsr_exports TO app_api;
+
+--
+-- Name: COLUMN dsr_exports.size_bytes; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(size_bytes),UPDATE(size_bytes) ON TABLE privacy.dsr_exports TO app_api;
+
+--
+-- Name: COLUMN dsr_exports.sections; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(sections),UPDATE(sections) ON TABLE privacy.dsr_exports TO app_api;
+
+--
+-- Name: COLUMN dsr_exports.redactions; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(redactions),UPDATE(redactions) ON TABLE privacy.dsr_exports TO app_api;
+
+--
+-- Name: COLUMN dsr_exports.released_at; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT UPDATE(released_at) ON TABLE privacy.dsr_exports TO app_api;
+
+--
+-- Name: COLUMN dsr_exports.purged_at; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT UPDATE(purged_at) ON TABLE privacy.dsr_exports TO fn_privacy_retention;
+
+--
+-- Name: TABLE dsr_requests; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE privacy.dsr_requests TO app_api;
+GRANT SELECT ON TABLE privacy.dsr_requests TO fn_privacy_requests;
+
+--
+-- Name: COLUMN dsr_requests.tenant_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE privacy.dsr_requests TO app_api;
+
+--
+-- Name: COLUMN dsr_requests.subject_person_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(subject_person_id) ON TABLE privacy.dsr_requests TO app_api;
+
+--
+-- Name: COLUMN dsr_requests.kind; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(kind) ON TABLE privacy.dsr_requests TO app_api;
+
+--
+-- Name: COLUMN dsr_requests.rectify_fields; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(rectify_fields) ON TABLE privacy.dsr_requests TO app_api;
+
+--
+-- Name: COLUMN dsr_requests.received_via; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(received_via) ON TABLE privacy.dsr_requests TO app_api;
+
+--
+-- Name: COLUMN dsr_requests.due_at; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT UPDATE(due_at) ON TABLE privacy.dsr_requests TO app_api;
+
+--
+-- Name: COLUMN dsr_requests.extended_at; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT UPDATE(extended_at) ON TABLE privacy.dsr_requests TO app_api;
+
+--
+-- Name: COLUMN dsr_requests.extension_reason_code; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT UPDATE(extension_reason_code) ON TABLE privacy.dsr_requests TO app_api;
+
+--
+-- Name: COLUMN dsr_requests.intake_approved_by; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT UPDATE(intake_approved_by) ON TABLE privacy.dsr_requests TO app_api;
+
+--
+-- Name: COLUMN dsr_requests.verification_method; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT UPDATE(verification_method) ON TABLE privacy.dsr_requests TO app_api;
+
+--
+-- Name: COLUMN dsr_requests.status; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE privacy.dsr_requests TO app_api;
+
+--
+-- Name: COLUMN dsr_requests.refusal_basis; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT UPDATE(refusal_basis) ON TABLE privacy.dsr_requests TO app_api;
+
+--
+-- Name: TABLE dsr_tasks; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE privacy.dsr_tasks TO app_api;
+
+--
+-- Name: COLUMN dsr_tasks.tenant_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE privacy.dsr_tasks TO app_api;
+
+--
+-- Name: COLUMN dsr_tasks.request_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(request_id) ON TABLE privacy.dsr_tasks TO app_api;
+
+--
+-- Name: COLUMN dsr_tasks.target; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(target) ON TABLE privacy.dsr_tasks TO app_api;
+
+--
+-- Name: COLUMN dsr_tasks.action; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(action) ON TABLE privacy.dsr_tasks TO app_api;
+
+--
+-- Name: COLUMN dsr_tasks.retention_rule_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(retention_rule_id) ON TABLE privacy.dsr_tasks TO app_api;
+
+--
+-- Name: COLUMN dsr_tasks.exemption_code; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(exemption_code) ON TABLE privacy.dsr_tasks TO app_api;
+
+--
+-- Name: COLUMN dsr_tasks.status; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE privacy.dsr_tasks TO app_api;
+
+--
+-- Name: COLUMN dsr_tasks.manual; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(manual) ON TABLE privacy.dsr_tasks TO app_api;
+
+--
+-- Name: TABLE idempotency_keys; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE privacy.idempotency_keys TO app_api;
+GRANT SELECT,DELETE ON TABLE privacy.idempotency_keys TO fn_privacy_retention;
+
+--
+-- Name: COLUMN idempotency_keys.tenant_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE privacy.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.principal_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(principal_id) ON TABLE privacy.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.key; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(key) ON TABLE privacy.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.route; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(route) ON TABLE privacy.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.request_hash; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(request_hash) ON TABLE privacy.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.status_code; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(status_code) ON TABLE privacy.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.resource_type; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(resource_type) ON TABLE privacy.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.resource_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(resource_id) ON TABLE privacy.idempotency_keys TO app_api;
+
+--
+-- Name: TABLE legal_holds; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE privacy.legal_holds TO app_api;
+GRANT SELECT ON TABLE privacy.legal_holds TO fn_privacy_requests;
+GRANT SELECT ON TABLE privacy.legal_holds TO fn_privacy_retention;
+
+--
+-- Name: COLUMN legal_holds.tenant_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE privacy.legal_holds TO app_api;
+
+--
+-- Name: COLUMN legal_holds.scope_type; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(scope_type) ON TABLE privacy.legal_holds TO app_api;
+
+--
+-- Name: COLUMN legal_holds.scope_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(scope_id) ON TABLE privacy.legal_holds TO app_api;
+
+--
+-- Name: COLUMN legal_holds.reason_code; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(reason_code) ON TABLE privacy.legal_holds TO app_api;
+
+--
+-- Name: COLUMN legal_holds.case_reference; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(case_reference) ON TABLE privacy.legal_holds TO app_api;
+
+--
+-- Name: COLUMN legal_holds.release_requested_by; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT UPDATE(release_requested_by) ON TABLE privacy.legal_holds TO app_api;
+
+--
+-- Name: COLUMN legal_holds.release_reason_code; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT UPDATE(release_reason_code) ON TABLE privacy.legal_holds TO app_api;
+
+--
+-- Name: COLUMN legal_holds.released_by; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT UPDATE(released_by) ON TABLE privacy.legal_holds TO app_api;
+
+--
 -- Name: TABLE notice_version_purposes; Type: ACL; Schema: privacy; Owner: app_migrator
 --
 
@@ -39571,6 +43085,70 @@ GRANT SELECT ON TABLE privacy.purposes TO app_api;
 GRANT SELECT ON TABLE privacy.purposes TO app_api_hq;
 GRANT SELECT ON TABLE privacy.purposes TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE privacy.purposes TO app_refdata_sync;
+
+--
+-- Name: TABLE retention_rules; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE privacy.retention_rules TO app_api;
+GRANT SELECT ON TABLE privacy.retention_rules TO app_api_hq;
+GRANT SELECT ON TABLE privacy.retention_rules TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE privacy.retention_rules TO app_refdata_sync;
+GRANT SELECT ON TABLE privacy.retention_rules TO fn_privacy_retention;
+
+--
+-- Name: TABLE status_history; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE privacy.status_history TO app_api;
+
+--
+-- Name: COLUMN status_history.tenant_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE privacy.status_history TO fn_privacy_requests;
+
+--
+-- Name: COLUMN status_history.entity_type; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(entity_type) ON TABLE privacy.status_history TO fn_privacy_requests;
+
+--
+-- Name: COLUMN status_history.entity_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(entity_id) ON TABLE privacy.status_history TO fn_privacy_requests;
+
+--
+-- Name: COLUMN status_history.from_status; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(from_status) ON TABLE privacy.status_history TO fn_privacy_requests;
+
+--
+-- Name: COLUMN status_history.to_status; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(to_status) ON TABLE privacy.status_history TO fn_privacy_requests;
+
+--
+-- Name: COLUMN status_history.reason_code; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(reason_code) ON TABLE privacy.status_history TO fn_privacy_requests;
+
+--
+-- Name: COLUMN status_history.actor_type; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(actor_type) ON TABLE privacy.status_history TO fn_privacy_requests;
+
+--
+-- Name: COLUMN status_history.actor_id; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT INSERT(actor_id) ON TABLE privacy.status_history TO fn_privacy_requests;
 
 --
 -- Name: TABLE countries; Type: ACL; Schema: ref; Owner: app_migrator
@@ -39878,7 +43456,7 @@ GRANT SELECT ON TABLE sis.session_types TO app_api;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_sis_retention [admin], fn_sis_retention [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_sis_retention [admin], fn_sis_retention [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
@@ -39905,4 +43483,6 @@ GRANT SELECT ON TABLE sis.session_types TO app_api;
 -- fn_franchise_onboarding NOLOGIN NOINHERIT
 -- fn_franchise_retention NOLOGIN NOINHERIT
 -- fn_notifications_retention NOLOGIN NOINHERIT
+-- fn_privacy_requests NOLOGIN NOINHERIT
+-- fn_privacy_retention NOLOGIN NOINHERIT
 -- fn_sis_retention NOLOGIN NOINHERIT

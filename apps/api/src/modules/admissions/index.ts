@@ -14,6 +14,7 @@ export {
   listLeads,
   readLead,
   stepLead,
+  withdrawLeadConsent,
 } from './leads/application/leads.js';
 export type { LeadCaller, LeadOutcome, LeadWrite } from './leads/application/leads.js';
 export { decideLeadDispute, listLeadDisputes } from './leads/application/lead-disputes.js';

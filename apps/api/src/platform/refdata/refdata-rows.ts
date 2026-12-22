@@ -374,6 +374,22 @@ export function refdataRows(set: RefdataSet): RefdataRows {
     }
   }
 
+  for (const rule of set.privacy.retentionRules) {
+    add('privacy.retention_rules', {
+      id: rule.id,
+      data_category: rule.dataCategory,
+      country_code: rule.countryCode,
+      version_no: rule.versionNo,
+      legal_basis: rule.legalBasis,
+      keep_for_months: rule.keepForMonths,
+      trigger_event: rule.triggerEvent,
+      action: rule.action,
+      legal_review: rule.legalReview,
+      valid_from: rule.validFrom,
+      status: rule.status,
+    });
+  }
+
   // Tax (FINF-03).
   for (const tax of set.financeTax.taxCodes) {
     add('finance.tax_codes', {
