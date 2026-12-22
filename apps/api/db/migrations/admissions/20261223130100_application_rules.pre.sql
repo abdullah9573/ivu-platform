@@ -32,6 +32,38 @@
 -- migration-safety: allow GRANT, SECURITY_DEFINER, AUDIT_SCHEMA -- reason: REVOKE ALL ... FROM PUBLIC on every function (FUNCTION_GRANTS lists the exact grantees, granted in 20261223130200 with the hand-overs to fn_admissions_submit, fn_admissions_dedupe and fn_admissions_history); nothing here names the audit schema, the text gate reads trigger assignments as unqualified DML in a file that sets search_path; every table is schema-qualified
 
 -- ---------------------------------------------------------------------------
+-- The current privacy notice of applications (runs as the caller)
+-- ---------------------------------------------------------------------------
+
+-- The one notice version an applicant in a market must read now (CMS-ADM-02,
+-- D14; commit security review of task 24): published, in effect today, for
+-- application processing, the market's own country version first, then one
+-- for all countries; the latest in effect wins. The API serves it, the
+-- guard accepts only it, and the submission re-checks it, so an acceptance
+-- that is no longer current must be renewed.
+CREATE FUNCTION admissions.current_application_notice(p_country_code text) RETURNS uuid
+  LANGUAGE plpgsql
+  STABLE
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  RETURN (
+    SELECT v.id
+      FROM privacy.notice_versions v
+      JOIN privacy.notice_version_purposes p ON p.notice_version_id = v.id
+     WHERE p.purpose_code = 'application_processing'
+       AND v.status = 'published'
+       AND v.effective_from <= CURRENT_DATE
+       AND (v.country_code IS NULL OR v.country_code = p_country_code)
+     ORDER BY (v.country_code IS NULL), v.effective_from DESC, v.version_no DESC, v.id
+     LIMIT 1);
+END
+$fn$;
+COMMENT ON FUNCTION admissions.current_application_notice(text) IS
+  'The current application-processing notice version for a market country (task 24).';
+REVOKE ALL ON FUNCTION admissions.current_application_notice(text) FROM PUBLIC;
+
+-- ---------------------------------------------------------------------------
 -- Application guard (runs as the writing role)
 -- ---------------------------------------------------------------------------
 
@@ -148,19 +180,18 @@ BEGIN
         USING ERRCODE = 'check_violation';
     END IF;
     IF NEW.policy_version_id IS DISTINCT FROM OLD.policy_version_id THEN
-      -- The privacy notice the applicant read (CMS-ADM-02, D14): a published
-      -- version in effect that explains application processing. The time
-      -- is the server's.
-      IF NOT EXISTS (
-        SELECT 1
-          FROM privacy.notice_versions v
-          JOIN privacy.notice_version_purposes p ON p.notice_version_id = v.id
-         WHERE v.id = NEW.policy_version_id
-           AND p.purpose_code = 'application_processing'
-           AND v.status = 'published'
-           AND v.effective_from <= CURRENT_DATE
-      ) THEN
-        RAISE EXCEPTION 'admissions.notice_not_valid: the notice is not published, not in effect or does not cover applications'
+      -- The privacy notice the applicant read (CMS-ADM-02, D14): exactly the
+      -- current one for the market of the entry the draft was started from
+      -- (commit security review of task 24). The time is the server's.
+      SELECT e.country_code INTO v_entry
+        FROM admissions.published_catalog_entry(NEW.catalog_entry_id) e;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'admissions.catalog_entry_not_open: the catalog entry is not published now'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      IF NEW.policy_version_id IS DISTINCT FROM
+         admissions.current_application_notice(v_entry.country_code) THEN
+        RAISE EXCEPTION 'admissions.notice_not_valid: not the current notice for this market'
           USING ERRCODE = 'check_violation';
       END IF;
       NEW.policy_accepted_at := pg_catalog.now();
@@ -455,6 +486,61 @@ COMMENT ON FUNCTION admissions.shred_converted_leads(uuid, uuid) IS
 REVOKE ALL ON FUNCTION admissions.shred_converted_leads(uuid, uuid) FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------
+-- Deferred shredding of converted leads (definer, owner fn_admissions_submit)
+-- ---------------------------------------------------------------------------
+
+-- A converted lead whose person withdrew their consent while under a legal
+-- hold keeps its blind indexes and key until the hold is released (SEC-08,
+-- task 46). The worker runs this regularly: every converted, unshredded
+-- lead whose latest contact consent is a withdrawal and whose person is no
+-- longer held is shredded (blind indexes cleared, marked); at most p_limit
+-- per call. Returns their data keys, which the worker destroys next.
+CREATE FUNCTION admissions.shred_released_converted_leads(p_limit integer)
+  RETURNS TABLE (dek_id uuid)
+  LANGUAGE plpgsql
+  VOLATILE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_lead record;
+  v_done integer := 0;
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 1000 THEN
+    RAISE EXCEPTION 'admissions.shred_limit: the batch size is 1 to 1000'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  FOR v_lead IN
+    SELECT l.tenant_id, l.id, l.dek_id
+      FROM admissions.leads l
+     WHERE l.status = 'converted' AND l.pii_shredded_at IS NULL
+       AND (SELECT e.action FROM privacy.consent_events e
+             WHERE e.tenant_id = l.tenant_id AND e.subject_type = 'lead'
+               AND e.subject_id = l.id AND e.purpose_code = 'recruitment_contact'
+               AND e.subject_ref_type IS NULL
+             ORDER BY e.occurred_at DESC, e.id DESC
+             LIMIT 1) = 'withdrawn'
+     ORDER BY l.tenant_id, l.id
+  LOOP
+    EXIT WHEN v_done >= p_limit;
+    IF NOT privacy.lead_person_on_hold(v_lead.tenant_id, v_lead.id) THEN
+      UPDATE admissions.leads l
+         SET email_hmac = NULL, phone_hmac = NULL, pii_shredded_at = pg_catalog.now()
+       WHERE l.tenant_id = v_lead.tenant_id AND l.id = v_lead.id AND l.pii_shredded_at IS NULL;
+      IF FOUND THEN
+        v_done := v_done + 1;
+        dek_id := v_lead.dek_id;
+        RETURN NEXT;
+      END IF;
+    END IF;
+  END LOOP;
+END
+$fn$;
+COMMENT ON FUNCTION admissions.shred_released_converted_leads(integer) IS
+  'Shreds converted leads whose consent was withdrawn once their person is no longer under a legal hold (task 24).';
+REVOKE ALL ON FUNCTION admissions.shred_released_converted_leads(integer) FROM PUBLIC;
+
+-- ---------------------------------------------------------------------------
 -- The lead guard, with conversion and shredding (replaces task 23's)
 -- ---------------------------------------------------------------------------
 
@@ -473,11 +559,17 @@ DECLARE
   v_submit boolean := CURRENT_USER = 'fn_admissions_submit';
   v_count bigint;
 BEGIN
-  IF v_me IS NULL THEN
+  -- A signed-in person, except the deferred shred of fn_admissions_submit,
+  -- which the worker runs after a legal hold ends (task 24).
+  IF v_me IS NULL AND NOT v_submit THEN
     RAISE EXCEPTION 'admissions.lead_needs_person: leads are changed by a signed-in person'
       USING ERRCODE = 'insufficient_privilege';
   END IF;
   IF TG_OP = 'INSERT' THEN
+    IF v_me IS NULL THEN
+      RAISE EXCEPTION 'admissions.lead_needs_person: leads are added by a signed-in person'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
     IF NEW.status <> 'new' OR NEW.first_contact_at IS NOT NULL
        OR NEW.first_contact_method IS NOT NULL OR NEW.converted_application_id IS NOT NULL
        OR NEW.pii_shredded_at IS NOT NULL THEN
@@ -506,7 +598,7 @@ BEGIN
   IF NEW.status IS DISTINCT FROM OLD.status THEN
     IF v_submit THEN
       -- The applicant's submission converts their contacted lead (task 24).
-      IF NOT (OLD.status IN ('contacted', 'qualified') AND NEW.status = 'converted'
+      IF v_me IS NULL OR NOT (OLD.status IN ('contacted', 'qualified') AND NEW.status = 'converted'
               AND NEW.converted_application_id IS NOT NULL) THEN
         RAISE EXCEPTION 'admissions.lead_status_invalid: not a conversion step'
           USING ERRCODE = 'check_violation';
@@ -585,6 +677,13 @@ BEGIN
            AND c.action = 'withdrawn'
       ) THEN
         RAISE EXCEPTION 'admissions.lead_shred_invalid: staff shred a converted lead only after the consent was withdrawn'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      -- Never while the converted person is under a legal hold (SEC-08,
+      -- task 46; commit security review of task 24): the shred waits for
+      -- the release and the worker completes it.
+      IF privacy.lead_person_on_hold(OLD.tenant_id, OLD.id) THEN
+        RAISE EXCEPTION 'admissions.lead_shred_held: the person is under a legal hold'
           USING ERRCODE = 'check_violation';
       END IF;
     END IF;

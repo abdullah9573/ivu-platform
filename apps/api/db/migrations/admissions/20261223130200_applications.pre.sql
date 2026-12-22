@@ -333,6 +333,13 @@ GRANT EXECUTE ON FUNCTION app.hq_tenant_id() TO fn_admissions_history;
 GRANT EXECUTE ON FUNCTION admissions.submit_application(uuid, bytea, integer) TO app_api;
 GRANT EXECUTE ON FUNCTION admissions.reassign_application(uuid, uuid, text, uuid) TO app_api;
 GRANT EXECUTE ON FUNCTION admissions.shred_converted_leads(uuid, uuid) TO app_api;
+GRANT EXECUTE ON FUNCTION admissions.current_application_notice(text) TO app_api;
+GRANT EXECUTE ON FUNCTION admissions.shred_released_converted_leads(integer) TO app_worker;
+-- The deferred shred reads the latest contact consent of converted leads.
+GRANT SELECT ON privacy.consent_events TO fn_admissions_submit;
+CREATE POLICY admissions_shred_select ON privacy.consent_events FOR SELECT
+  TO fn_admissions_submit
+  USING (subject_type = 'lead' AND purpose_code = 'recruitment_contact');
 
 -- Hand-overs. ALTER ... OWNER TO needs CREATE on the schema for the new
 -- owner; granted only for the hand-over and revoked right after.
@@ -340,6 +347,7 @@ GRANT CREATE ON SCHEMA admissions TO fn_admissions_submit, fn_admissions_dedupe,
   fn_admissions_history;
 ALTER FUNCTION admissions.submit_application(uuid, bytea, integer) OWNER TO fn_admissions_submit;
 ALTER FUNCTION admissions.shred_converted_leads(uuid, uuid) OWNER TO fn_admissions_submit;
+ALTER FUNCTION admissions.shred_released_converted_leads(integer) OWNER TO fn_admissions_submit;
 ALTER FUNCTION admissions.reassign_application(uuid, uuid, text, uuid) OWNER TO fn_admissions_dedupe;
 ALTER FUNCTION admissions.record_application_status() OWNER TO fn_admissions_history;
 REVOKE CREATE ON SCHEMA admissions FROM fn_admissions_submit, fn_admissions_dedupe,

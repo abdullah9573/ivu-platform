@@ -63,8 +63,9 @@ function moduleJobs(
       privacyJobSet(),
       // The teach-out funding re-check and the suspension review alert (task 21).
       franchiseJobSet(),
-      // The repair of stale applicant person links (task 24).
-      admissionsJobSet(),
+      // The repair of stale applicant person links and the deferred shred
+      // of converted leads after a legal hold (task 24).
+      admissionsJobSet(keyStore),
     ];
   } catch (error) {
     return exitOnConfigError(error);

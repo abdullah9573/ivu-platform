@@ -597,6 +597,36 @@ ALTER FUNCTION admissions.check_duplicate_lead(p_lead_id uuid, p_correlation_id 
 COMMENT ON FUNCTION admissions.check_duplicate_lead(p_lead_id uuid, p_correlation_id uuid) IS 'Checks the caller''s own contacted lead against other tenants: only {result, dispute_id} and the tenant''s own check count, rate-limited, audited (OPS-02, PG-12).';
 
 --
+-- Name: current_application_notice(text); Type: FUNCTION; Schema: admissions; Owner: app_migrator
+--
+
+CREATE FUNCTION admissions.current_application_notice(p_country_code text) RETURNS uuid
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN (
+    SELECT v.id
+      FROM privacy.notice_versions v
+      JOIN privacy.notice_version_purposes p ON p.notice_version_id = v.id
+     WHERE p.purpose_code = 'application_processing'
+       AND v.status = 'published'
+       AND v.effective_from <= CURRENT_DATE
+       AND (v.country_code IS NULL OR v.country_code = p_country_code)
+     ORDER BY (v.country_code IS NULL), v.effective_from DESC, v.version_no DESC, v.id
+     LIMIT 1);
+END
+$$;
+
+ALTER FUNCTION admissions.current_application_notice(p_country_code text) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION current_application_notice(p_country_code text); Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION admissions.current_application_notice(p_country_code text) IS 'The current application-processing notice version for a market country (task 24).';
+
+--
 -- Name: decide_lead_dispute(uuid, text, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
 --
 
@@ -820,19 +850,18 @@ BEGIN
         USING ERRCODE = 'check_violation';
     END IF;
     IF NEW.policy_version_id IS DISTINCT FROM OLD.policy_version_id THEN
-      -- The privacy notice the applicant read (CMS-ADM-02, D14): a published
-      -- version in effect that explains application processing. The time
-      -- is the server's.
-      IF NOT EXISTS (
-        SELECT 1
-          FROM privacy.notice_versions v
-          JOIN privacy.notice_version_purposes p ON p.notice_version_id = v.id
-         WHERE v.id = NEW.policy_version_id
-           AND p.purpose_code = 'application_processing'
-           AND v.status = 'published'
-           AND v.effective_from <= CURRENT_DATE
-      ) THEN
-        RAISE EXCEPTION 'admissions.notice_not_valid: the notice is not published, not in effect or does not cover applications'
+      -- The privacy notice the applicant read (CMS-ADM-02, D14): exactly the
+      -- current one for the market of the entry the draft was started from
+      -- (commit security review of task 24). The time is the server's.
+      SELECT e.country_code INTO v_entry
+        FROM admissions.published_catalog_entry(NEW.catalog_entry_id) e;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'admissions.catalog_entry_not_open: the catalog entry is not published now'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      IF NEW.policy_version_id IS DISTINCT FROM
+         admissions.current_application_notice(v_entry.country_code) THEN
+        RAISE EXCEPTION 'admissions.notice_not_valid: not the current notice for this market'
           USING ERRCODE = 'check_violation';
       END IF;
       NEW.policy_accepted_at := pg_catalog.now();
@@ -920,11 +949,17 @@ DECLARE
   v_submit boolean := CURRENT_USER = 'fn_admissions_submit';
   v_count bigint;
 BEGIN
-  IF v_me IS NULL THEN
+  -- A signed-in person, except the deferred shred of fn_admissions_submit,
+  -- which the worker runs after a legal hold ends (task 24).
+  IF v_me IS NULL AND NOT v_submit THEN
     RAISE EXCEPTION 'admissions.lead_needs_person: leads are changed by a signed-in person'
       USING ERRCODE = 'insufficient_privilege';
   END IF;
   IF TG_OP = 'INSERT' THEN
+    IF v_me IS NULL THEN
+      RAISE EXCEPTION 'admissions.lead_needs_person: leads are added by a signed-in person'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
     IF NEW.status <> 'new' OR NEW.first_contact_at IS NOT NULL
        OR NEW.first_contact_method IS NOT NULL OR NEW.converted_application_id IS NOT NULL
        OR NEW.pii_shredded_at IS NOT NULL THEN
@@ -953,7 +988,7 @@ BEGIN
   IF NEW.status IS DISTINCT FROM OLD.status THEN
     IF v_submit THEN
       -- The applicant's submission converts their contacted lead (task 24).
-      IF NOT (OLD.status IN ('contacted', 'qualified') AND NEW.status = 'converted'
+      IF v_me IS NULL OR NOT (OLD.status IN ('contacted', 'qualified') AND NEW.status = 'converted'
               AND NEW.converted_application_id IS NOT NULL) THEN
         RAISE EXCEPTION 'admissions.lead_status_invalid: not a conversion step'
           USING ERRCODE = 'check_violation';
@@ -1032,6 +1067,13 @@ BEGIN
            AND c.action = 'withdrawn'
       ) THEN
         RAISE EXCEPTION 'admissions.lead_shred_invalid: staff shred a converted lead only after the consent was withdrawn'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      -- Never while the converted person is under a legal hold (SEC-08,
+      -- task 46; commit security review of task 24): the shred waits for
+      -- the release and the worker completes it.
+      IF privacy.lead_person_on_hold(OLD.tenant_id, OLD.id) THEN
+        RAISE EXCEPTION 'admissions.lead_shred_held: the person is under a legal hold'
           USING ERRCODE = 'check_violation';
       END IF;
     END IF;
@@ -1453,6 +1495,57 @@ ALTER FUNCTION admissions.shred_converted_leads(p_person_id uuid, p_request_id u
 --
 
 COMMENT ON FUNCTION admissions.shred_converted_leads(p_person_id uuid, p_request_id uuid) IS 'Erasure: clears the blind indexes of leads converted from the person and returns their keys (D14, task 24).';
+
+--
+-- Name: shred_released_converted_leads(integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_submit
+--
+
+CREATE FUNCTION admissions.shred_released_converted_leads(p_limit integer) RETURNS TABLE(dek_id uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_lead record;
+  v_done integer := 0;
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 1000 THEN
+    RAISE EXCEPTION 'admissions.shred_limit: the batch size is 1 to 1000'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  FOR v_lead IN
+    SELECT l.tenant_id, l.id, l.dek_id
+      FROM admissions.leads l
+     WHERE l.status = 'converted' AND l.pii_shredded_at IS NULL
+       AND (SELECT e.action FROM privacy.consent_events e
+             WHERE e.tenant_id = l.tenant_id AND e.subject_type = 'lead'
+               AND e.subject_id = l.id AND e.purpose_code = 'recruitment_contact'
+               AND e.subject_ref_type IS NULL
+             ORDER BY e.occurred_at DESC, e.id DESC
+             LIMIT 1) = 'withdrawn'
+     ORDER BY l.tenant_id, l.id
+  LOOP
+    EXIT WHEN v_done >= p_limit;
+    IF NOT privacy.lead_person_on_hold(v_lead.tenant_id, v_lead.id) THEN
+      UPDATE admissions.leads l
+         SET email_hmac = NULL, phone_hmac = NULL, pii_shredded_at = pg_catalog.now()
+       WHERE l.tenant_id = v_lead.tenant_id AND l.id = v_lead.id AND l.pii_shredded_at IS NULL;
+      IF FOUND THEN
+        v_done := v_done + 1;
+        dek_id := v_lead.dek_id;
+        RETURN NEXT;
+      END IF;
+    END IF;
+  END LOOP;
+END
+$$;
+
+ALTER FUNCTION admissions.shred_released_converted_leads(p_limit integer) OWNER TO fn_admissions_submit;
+
+--
+-- Name: FUNCTION shred_released_converted_leads(p_limit integer); Type: COMMENT; Schema: admissions; Owner: fn_admissions_submit
+--
+
+COMMENT ON FUNCTION admissions.shred_released_converted_leads(p_limit integer) IS 'Shreds converted leads whose consent was withdrawn once their person is no longer under a legal hold (task 24).';
 
 --
 -- Name: submit_application(uuid, bytea, integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_submit
@@ -15578,6 +15671,42 @@ ALTER FUNCTION privacy.guard_legal_hold_change() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION privacy.guard_legal_hold_change() IS 'Legal holds: privacy officers only; release by a second officer, never the requester or the held person (task 46).';
+
+--
+-- Name: lead_person_on_hold(uuid, uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
+--
+
+CREATE FUNCTION privacy.lead_person_on_hold(p_tenant_id uuid, p_lead_id uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_person uuid;
+BEGIN
+  IF app.person_id() IS NOT NULL AND NOT (p_tenant_id = ANY (app.tenant_ids())) THEN
+    RETURN false;
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  SELECT a.person_id INTO v_person
+    FROM admissions.leads l
+    JOIN admissions.applications a ON a.id = l.converted_application_id
+   WHERE l.tenant_id = p_tenant_id AND l.id = p_lead_id AND l.status = 'converted';
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+  RETURN EXISTS (SELECT 1 FROM privacy.legal_holds h
+                  WHERE h.tenant_id = app.hq_tenant_id() AND h.scope_type = 'person'
+                    AND h.scope_id = v_person AND h.released_at IS NULL);
+END
+$$;
+
+ALTER FUNCTION privacy.lead_person_on_hold(p_tenant_id uuid, p_lead_id uuid) OWNER TO fn_privacy_requests;
+
+--
+-- Name: FUNCTION lead_person_on_hold(p_tenant_id uuid, p_lead_id uuid); Type: COMMENT; Schema: privacy; Owner: fn_privacy_requests
+--
+
+COMMENT ON FUNCTION privacy.lead_person_on_hold(p_tenant_id uuid, p_lead_id uuid) IS 'Whether the person a converted lead became is under an active legal hold (task 24, SEC-08).';
 
 --
 -- Name: purge_expired_export_packages(integer); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_retention
@@ -33205,6 +33334,18 @@ CREATE POLICY person_links_select ON admissions.applications FOR SELECT TO fn_co
 CREATE POLICY person_links_select ON admissions.status_history FOR SELECT TO fn_core_person_links USING ((entity_type = ANY (ARRAY['admissions.application'::text, 'admissions.application_handler'::text])));
 
 --
+-- Name: applications privacy_hold_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY privacy_hold_select ON admissions.applications FOR SELECT TO fn_privacy_requests USING (true);
+
+--
+-- Name: leads privacy_hold_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY privacy_hold_select ON admissions.leads FOR SELECT TO fn_privacy_requests USING ((status = 'converted'::text));
+
+--
 -- Name: status_history reassign_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
@@ -35840,6 +35981,12 @@ CREATE POLICY preferences_worker_select ON notifications.preferences FOR SELECT 
   WHERE ((l.tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (l.valid_from <= now()) AND ((l.valid_to IS NULL) OR (l.valid_to > now()))))));
 
 --
+-- Name: consent_events admissions_shred_select; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY admissions_shred_select ON privacy.consent_events FOR SELECT TO fn_admissions_submit USING (((subject_type = 'lead'::text) AND (purpose_code = 'recruitment_contact'::text)));
+
+--
 -- Name: consent_events; Type: ROW SECURITY; Schema: privacy; Owner: app_migrator
 --
 
@@ -36134,6 +36281,7 @@ GRANT USAGE ON SCHEMA admissions TO fn_admissions_history;
 GRANT USAGE ON SCHEMA admissions TO fn_admissions_catalog;
 GRANT USAGE ON SCHEMA admissions TO fn_admissions_submit;
 GRANT USAGE ON SCHEMA admissions TO fn_core_person_links;
+GRANT USAGE ON SCHEMA admissions TO fn_privacy_requests;
 
 --
 -- Name: SCHEMA app; Type: ACL; Schema: -; Owner: app_migrator
@@ -36314,6 +36462,13 @@ REVOKE ALL ON FUNCTION admissions.check_duplicate_lead(p_lead_id uuid, p_correla
 GRANT ALL ON FUNCTION admissions.check_duplicate_lead(p_lead_id uuid, p_correlation_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION current_application_notice(p_country_code text); Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION admissions.current_application_notice(p_country_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.current_application_notice(p_country_code text) TO app_api;
+
+--
 -- Name: FUNCTION decide_lead_dispute(p_dispute_id uuid, p_decision text, p_correlation_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_dedupe
 --
 
@@ -36410,6 +36565,13 @@ GRANT ALL ON FUNCTION admissions.search_published_catalog_entries(p_country text
 
 REVOKE ALL ON FUNCTION admissions.shred_converted_leads(p_person_id uuid, p_request_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION admissions.shred_converted_leads(p_person_id uuid, p_request_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION shred_released_converted_leads(p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_submit
+--
+
+REVOKE ALL ON FUNCTION admissions.shred_released_converted_leads(p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.shred_released_converted_leads(p_limit integer) TO app_worker;
 
 --
 -- Name: FUNCTION submit_application(p_application_id uuid, p_lead_email_hmac bytea, p_hmac_key_version integer); Type: ACL; Schema: admissions; Owner: fn_admissions_submit
@@ -36582,6 +36744,7 @@ GRANT ALL ON FUNCTION app.tenant_ids() TO fn_finance_ledger;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_dedupe;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_finance_webhooks;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_franchise_onboarding;
+GRANT ALL ON FUNCTION app.tenant_ids() TO fn_privacy_requests;
 
 --
 -- Name: FUNCTION uuidv7(); Type: ACL; Schema: app; Owner: app_migrator
@@ -39505,6 +39668,14 @@ REVOKE ALL ON FUNCTION privacy.guard_dsr_task_change() FROM PUBLIC;
 REVOKE ALL ON FUNCTION privacy.guard_legal_hold_change() FROM PUBLIC;
 
 --
+-- Name: FUNCTION lead_person_on_hold(p_tenant_id uuid, p_lead_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
+--
+
+REVOKE ALL ON FUNCTION privacy.lead_person_on_hold(p_tenant_id uuid, p_lead_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION privacy.lead_person_on_hold(p_tenant_id uuid, p_lead_id uuid) TO app_api;
+GRANT ALL ON FUNCTION privacy.lead_person_on_hold(p_tenant_id uuid, p_lead_id uuid) TO fn_admissions_submit;
+
+--
 -- Name: FUNCTION purge_expired_export_packages(p_limit integer); Type: ACL; Schema: privacy; Owner: fn_privacy_retention
 --
 
@@ -39622,10 +39793,17 @@ GRANT SELECT ON TABLE admissions.applications TO fn_admissions_dedupe;
 GRANT SELECT ON TABLE admissions.applications TO fn_core_person_links;
 
 --
+-- Name: COLUMN applications.id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE admissions.applications TO fn_privacy_requests;
+
+--
 -- Name: COLUMN applications.person_id; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(person_id) ON TABLE admissions.applications TO app_api;
+GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_privacy_requests;
 
 --
 -- Name: COLUMN applications.catalog_entry_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -39976,6 +40154,13 @@ GRANT SELECT ON TABLE admissions.leads TO fn_admissions_submit;
 --
 
 GRANT INSERT(tenant_id) ON TABLE admissions.leads TO app_api;
+GRANT SELECT(tenant_id) ON TABLE admissions.leads TO fn_privacy_requests;
+
+--
+-- Name: COLUMN leads.id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE admissions.leads TO fn_privacy_requests;
 
 --
 -- Name: COLUMN leads.catalog_entry_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -40002,6 +40187,7 @@ GRANT INSERT(assigned_membership_id),UPDATE(assigned_membership_id) ON TABLE adm
 GRANT UPDATE(status) ON TABLE admissions.leads TO app_api;
 GRANT UPDATE(status) ON TABLE admissions.leads TO fn_admissions_dedupe;
 GRANT UPDATE(status) ON TABLE admissions.leads TO fn_admissions_submit;
+GRANT SELECT(status) ON TABLE admissions.leads TO fn_privacy_requests;
 
 --
 -- Name: COLUMN leads.dek_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -40070,6 +40256,7 @@ GRANT UPDATE(first_contact_method) ON TABLE admissions.leads TO app_api;
 --
 
 GRANT UPDATE(converted_application_id) ON TABLE admissions.leads TO fn_admissions_submit;
+GRANT SELECT(converted_application_id) ON TABLE admissions.leads TO fn_privacy_requests;
 
 --
 -- Name: COLUMN leads.pii_shredded_at; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -43999,6 +44186,7 @@ GRANT SELECT ON TABLE notifications.templates TO app_api;
 
 GRANT SELECT ON TABLE privacy.consent_events TO app_api;
 GRANT SELECT ON TABLE privacy.consent_events TO app_api_hq;
+GRANT SELECT ON TABLE privacy.consent_events TO fn_admissions_submit;
 
 --
 -- Name: COLUMN consent_events.tenant_id; Type: ACL; Schema: privacy; Owner: app_migrator

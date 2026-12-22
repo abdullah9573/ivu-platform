@@ -31,6 +31,7 @@ import {
 import { lifecycleReadyFor } from '../../../platform/db/testing/onboarding-fixtures.js';
 import { connect, createTestClients } from '../../../platform/db/testing/test-database.js';
 import { LocalKeyStore } from '../../../platform/key-store/testing/local-key-store.js';
+import { placeLegalHold, releaseLegalHold, requestLegalHoldRelease } from '../../privacy/index.js';
 import { createIntake, createCalendar, createSession } from '../../sis/index.js';
 import { transitionRule } from '../../tenancy/index.js';
 import {
@@ -38,12 +39,14 @@ import {
   attachDocument,
   createApplication,
   createLead,
+  readLead,
   listTenantApplications,
   readOwnApplication,
   readPrivacyNotice,
   readTenantApplication,
   reassignApplication,
   reconcileApplicantLinks,
+  shredReleasedConvertedLeads,
   saveDraft,
   stepLead,
   submitApplication,
@@ -175,6 +178,8 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
   let worker: DatabaseClients;
   let seeded: SeededOperator;
   let privacyOfficer: FakePerson;
+  let privacyOfficerB: FakePerson;
+  let franchiseQ: string;
   let directorB: FakePerson;
   let directorC: FakePerson;
   let officer: FakePerson;
@@ -287,12 +292,15 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
     return person;
   }
 
+  /** The market of each test franchise (its entry's country). */
+  const marketOf = (tenantId: string) => (tenantId === franchiseQ ? 'XQ' : 'XP');
+
   /** One live entry per tenant, intake and market: each franchise's is made once. */
   const entries = new Map<string, Promise<string>>();
   function publishedEntry(tenantId: string): Promise<string> {
     let entry = entries.get(tenantId);
     if (entry === undefined) {
-      entry = newPublishedEntry(tenantId);
+      entry = newPublishedEntry(tenantId, marketOf(tenantId));
       entries.set(tenantId, entry);
     }
     return entry;
@@ -416,6 +424,7 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
     worker = createTestClients('app_worker', DB);
     seeded = await seedOperator(DB, api, keyStore);
     privacyOfficer = await hqHolder('privacy_officer');
+    privacyOfficerB = await hqHolder('privacy_officer');
     directorB = await hqHolder('franchise_director');
     directorC = await hqHolder('franchise_director');
     officer = await hqHolder('admissions_officer');
@@ -461,6 +470,7 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
 
     franchiseA = await newFranchise('XP');
     franchiseB = await newFranchise('XP');
+    franchiseQ = await newFranchise('XQ');
     counsellorA = await counsellor(franchiseA, 'counsellor-a');
     counsellorB = await counsellor(franchiseB, 'counsellor-b');
 
@@ -921,7 +931,6 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
         api.reader,
         { personId: applicant.personId },
         created.application.id,
-        NOW,
       );
       expect(notice.noticeVersionId).toBe(APPLICANT_NOTICE);
       expect(
@@ -935,6 +944,238 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
           ),
         ),
       ).toMatchObject({ status: 422, code: 'admissions.notice_not_valid' });
+    });
+  });
+
+  describe('privacy notice currency (commit security review)', () => {
+    it('accepts only the current notice of the market and asks again when a newer one takes effect', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('notice-current'));
+      const entry = await publishedEntry(franchiseQ);
+      const answers = { ...COMPLETE, countryOfResidence: 'XQ' };
+      const draft = await completeDraft(applicant, entry, answers);
+      // A country version for XQ takes effect: it is now the current one.
+      const noticeId = randomUUID();
+      const versionId = randomUUID();
+      const sync = await connect('app_refdata_sync', DB);
+      try {
+        await sync.query('BEGIN');
+        await sync.query(`INSERT INTO privacy.notices (id, code, title) VALUES ($1, $2, $3)`, [
+          noticeId,
+          `applicant_xq_${randomUUID().slice(0, 8)}`,
+          'Example XQ notice (placeholder, not legal text)',
+        ]);
+        await sync.query(
+          `INSERT INTO privacy.notice_versions (id, notice_id, version_no, locale, country_code,
+             file_id, effective_from, status)
+           VALUES ($1, $2, 1, 'en', 'XQ', $3, '2026-12-02', 'published')`,
+          [versionId, noticeId, randomUUID()],
+        );
+        await sync.query(
+          `INSERT INTO privacy.notice_version_purposes (notice_version_id, purpose_code)
+           VALUES ($1, 'application_processing')`,
+          [versionId],
+        );
+        await sync.query('COMMIT');
+      } catch (error) {
+        await sync.query('ROLLBACK');
+        throw error;
+      } finally {
+        await sync.end();
+      }
+      // The accepted all-country version is outdated: the submission asks again.
+      expect(await problemOf(submit(applicant, draft.id))).toMatchObject({
+        status: 422,
+        code: 'admissions.notice_not_valid',
+        errors: [{ path: 'privacyNotice', code: 'outdated' }],
+      });
+      const notice = await readPrivacyNotice(
+        api.reader,
+        { personId: applicant.personId },
+        draft.id,
+      );
+      expect(notice.noticeVersionId).toBe(versionId);
+      // An XP applicant still gets the all-country version; nobody accepts
+      // another market's version or an old one.
+      const other = await registerFakePerson(api, keyStore, fakeEmail('notice-other-market'));
+      const otherDraft = await draftFor(other, await publishedEntry(franchiseA));
+      expect(
+        await problemOf(
+          acceptPrivacyNotice(
+            api.writer,
+            keyStore,
+            write(other, 'POST /v1/me/applications/{applicationId}/privacy-notice'),
+            otherDraft.application.id,
+            { noticeVersionId: versionId, rowVersion: otherDraft.application.rowVersion },
+          ),
+        ),
+      ).toMatchObject({ status: 422, code: 'admissions.notice_not_valid' });
+      const current = await readOwnApplication(
+        api.reader,
+        keyStore,
+        { personId: applicant.personId },
+        draft.id,
+      );
+      expect(
+        await problemOf(
+          acceptPrivacyNotice(
+            api.writer,
+            keyStore,
+            write(applicant, 'POST /v1/me/applications/{applicationId}/privacy-notice'),
+            draft.id,
+            { noticeVersionId: APPLICANT_NOTICE, rowVersion: current.rowVersion },
+          ),
+        ),
+      ).toMatchObject({ status: 422 });
+      await acceptPrivacyNotice(
+        api.writer,
+        keyStore,
+        write(applicant, 'POST /v1/me/applications/{applicationId}/privacy-notice'),
+        draft.id,
+        { noticeVersionId: versionId, rowVersion: current.rowVersion },
+      );
+      expect((await submit(applicant, draft.id)).application.status).toBe('submitted');
+    });
+  });
+
+  describe('legal holds and converted leads (commit security review)', () => {
+    it('defers the shred while the person is held and completes it after the release (SEC-08)', async () => {
+      const email = fakeEmail('held-lead');
+      const applicant = await registerFakePerson(api, keyStore, email);
+      const entry = await publishedEntry(franchiseA);
+      const leadBody = {
+        givenName: 'Example',
+        familyName: 'Held',
+        email,
+        phone: '+10000000077',
+        catalogEntryId: entry,
+        campaignSource: 'spring_fair_2027',
+        consent: { noticeVersionId: LEAD_NOTICE, method: 'paper' as const },
+      };
+      const lead = await createLead(api.writer, keyStore, {
+        caller: await callerOf(counsellorA),
+        tenantId: franchiseA,
+        idempotency: idem('POST /v1/tenants/{tenantId}/leads', leadBody),
+        body: leadBody,
+      });
+      await stepLead(api.writer, keyStore, () => undefined, {
+        caller: await callerOf(counsellorA),
+        tenantId: franchiseA,
+        leadId: lead.lead.id,
+        step: 'contacted',
+        contact: {
+          method: 'phone',
+          contactedAt: new Date(new Date(lead.lead.createdAt).getTime() + 1).toISOString(),
+        },
+        idempotency: idem('POST /v1/tenants/{tenantId}/leads/{leadId}/contacted'),
+      });
+      const draft = await completeDraft(applicant, entry);
+      await submit(applicant, draft.id);
+
+      const holdBody = {
+        scopeType: 'person' as const,
+        scopeId: applicant.personId,
+        reasonCode: 'litigation',
+        caseReference: 'EX-2027/024',
+      };
+      const placed = await placeLegalHold(api.writer, {
+        caller: await callerOf(privacyOfficer),
+        idempotency: idem('POST /v1/legal-holds', holdBody),
+        body: holdBody,
+      });
+
+      await withdrawLeadConsent(api.writer, keyStore, {
+        caller: await callerOf(counsellorA),
+        tenantId: franchiseA,
+        leadId: lead.lead.id,
+        idempotency: idem('POST /v1/tenants/{tenantId}/leads/{leadId}/consent-withdrawal'),
+        body: { method: 'paper' },
+      });
+      const state = async () =>
+        (
+          await as(
+            counsellorA,
+            sql`SELECT l.email_hmac IS NULL AS cleared, l.pii_shredded_at IS NOT NULL AS shredded
+                  FROM admissions.leads l
+                 WHERE l.tenant_id = ${franchiseA}::uuid AND l.id = ${lead.lead.id}::uuid`,
+          )
+        )[0];
+      // Recorded, nothing destroyed; the consent is withdrawn.
+      expect(await state()).toEqual({ cleared: false, shredded: false });
+      // The franchise cannot tell: the lead reads as a shredded one, and
+      // the deferral is on the HQ stream only.
+      const seen = await readLead(
+        api.reader,
+        keyStore,
+        await callerOf(counsellorA),
+        franchiseA,
+        lead.lead.id,
+      );
+      expect(seen.displayName).toBe('');
+      expect(seen.phoneMasked).toBeNull();
+      // Its last change is the withdrawal, during the hold and after the
+      // deferred shred alike (no timing tells the hold).
+      const withdrawnAt = (
+        await as(
+          counsellorA,
+          sql`SELECT c.occurred_at FROM privacy.current_consents c
+               WHERE c.tenant_id = ${franchiseA}::uuid AND c.subject_id = ${lead.lead.id}::uuid`,
+        )
+      )[0]!.occurred_at as Date;
+      expect(seen.updatedAt).toBe(new Date(withdrawnAt).toISOString());
+      const franchiseEvents = await sealer.writerPool.query(
+        `SELECT 1 FROM audit.events WHERE tenant_id = $1 AND target_id = $2
+            AND action = 'admissions.lead.shred_deferred'`,
+        [franchiseA, lead.lead.id],
+      );
+      expect(franchiseEvents.rows).toEqual([]);
+      const hqEvents = await sealer.writerPool.query(
+        `SELECT 1 FROM audit.events WHERE tenant_id = $1 AND target_id = $2
+            AND action = 'admissions.lead.shred_deferred'`,
+        [HQ_TENANT_ID, lead.lead.id],
+      );
+      expect(hqEvents.rows).toHaveLength(1);
+      const consent = await as(
+        counsellorA,
+        sql`SELECT c.action FROM privacy.current_consents c
+             WHERE c.tenant_id = ${franchiseA}::uuid AND c.subject_id = ${lead.lead.id}::uuid`,
+      );
+      expect(consent).toEqual([{ action: 'withdrawn' }]);
+      // Staff cannot force it either: the guard refuses while the hold stands.
+      const forced = await failureOf(
+        as(
+          counsellorA,
+          sql`UPDATE admissions.leads SET email_hmac = NULL, phone_hmac = NULL, pii_shredded_at = now()
+               WHERE tenant_id = ${franchiseA}::uuid AND id = ${lead.lead.id}::uuid`,
+        ),
+      );
+      expect(forced.message).toContain('admissions.lead_shred_held');
+      // The worker leaves it while held.
+      await shredReleasedConvertedLeads(worker.writerPool, keyStore);
+      expect(await state()).toEqual({ cleared: false, shredded: false });
+
+      await requestLegalHoldRelease(api.writer, {
+        caller: await callerOf(privacyOfficer),
+        idempotency: idem('POST /v1/legal-holds/:holdId/release-request', {
+          reasonCode: 'matter_closed',
+        }),
+        holdId: placed.hold.id,
+        body: { reasonCode: 'matter_closed' },
+      });
+      await releaseLegalHold(api.writer, {
+        caller: await callerOf(privacyOfficerB),
+        idempotency: idem('POST /v1/legal-holds/:holdId/release'),
+        holdId: placed.hold.id,
+      });
+      expect(await shredReleasedConvertedLeads(worker.writerPool, keyStore)).toBeGreaterThan(0);
+      expect(await state()).toEqual({ cleared: true, shredded: true });
+      const after = await readLead(
+        api.reader,
+        keyStore,
+        await callerOf(counsellorA),
+        franchiseA,
+        lead.lead.id,
+      );
+      expect(after).toEqual(seen);
     });
   });
 

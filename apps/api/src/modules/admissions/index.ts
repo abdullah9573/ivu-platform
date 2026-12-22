@@ -69,6 +69,8 @@ export type {
 export {
   ADMISSIONS_QUEUE,
   APPLICANT_LINK_BATCH,
+  DEFERRED_SHRED_BATCH,
   admissionsJobSet,
   reconcileApplicantLinks,
+  shredReleasedConvertedLeads,
 } from './admissions-jobs.js';

@@ -535,6 +535,22 @@ async function publishedEntry(
   });
 }
 
+/** The current notice version of a market (admissions.current_application_notice()). */
+async function currentNotice(tx: ContextTransaction, countryCode: string): Promise<string | null> {
+  const result = await tx.execute<{ id: string | null }>(
+    sql`SELECT admissions.current_application_notice(${countryCode})::text AS id`,
+  );
+  return result.rows[0]?.id ?? null;
+}
+
+/** The notice the applicant accepted is no longer the current one: accept it again. */
+function noticeOutdated(): UnprocessableEntityException {
+  return new UnprocessableEntityException({
+    code: 'admissions.notice_not_valid',
+    errors: [{ path: 'privacyNotice', code: 'outdated' }],
+  });
+}
+
 /** The intake still takes applications (its deadline, sis, D9). */
 async function assertIntakeOpen(
   db: Database,
@@ -744,15 +760,16 @@ interface NoticeRow extends Record<string, unknown> {
 }
 
 /**
- * The privacy notice for application processing in effect now: the
- * version for the entry's country first, then one for all countries; the
- * latest in effect wins (data model 2.3).
+ * The privacy notice for application processing in effect now for the
+ * market of the application's entry: the version for the entry's country
+ * first, then one for all countries; the latest in effect wins (data model
+ * 2.3). The applicant may accept only this one, and must accept it again
+ * before submitting once a newer one is in effect.
  */
 export async function readPrivacyNotice(
   db: Database,
   caller: ApplicantCaller,
   applicationId: string,
-  now: ApplicationClock = systemClock,
 ): Promise<ApplicationPrivacyNotice> {
   const context = selfContext(caller);
   const entryId = await withTransactionContext(
@@ -761,20 +778,17 @@ export async function readPrivacyNotice(
     async (tx) => (await ownRow(tx, caller, applicationId)).catalog_entry_id,
   );
   const entry = await publishedEntry(db, context, entryId);
-  const today = utcDate(now());
+  if (entry === undefined)
+    throw new ConflictException({ code: 'admissions.catalog_entry_not_open' });
+  // One selection for serving, accepting and submitting: the database's
+  // admissions.current_application_notice() (commit review of task 24).
   const notice = await withTransactionContext(db, context, async (tx) => {
     const result = await tx.execute<NoticeRow>(
       sql`SELECT v.id::text, n.title, v.version_no, v.locale, v.effective_from::text,
                  v.file_id::text
             FROM privacy.notice_versions v
             JOIN privacy.notices n ON n.id = v.notice_id
-            JOIN privacy.notice_version_purposes p ON p.notice_version_id = v.id
-           WHERE p.purpose_code = 'application_processing'
-             AND v.status = 'published'
-             AND v.effective_from <= ${today}::date
-             AND (v.country_code IS NULL OR v.country_code = ${entry?.countryCode ?? null})
-           ORDER BY (v.country_code IS NULL), v.effective_from DESC, v.version_no DESC
-           LIMIT 1`,
+           WHERE v.id = admissions.current_application_notice(${entry.countryCode})`,
     );
     return result.rows[0];
   });
@@ -791,7 +805,11 @@ export async function readPrivacyNotice(
   };
 }
 
-/** Records that the applicant read this notice version (the guard checks it). */
+/**
+ * Records that the applicant read this notice version: only the current one
+ * of the entry's market (422 `admissions.notice_not_valid` otherwise; the
+ * guard checks it again).
+ */
 export async function acceptPrivacyNotice(
   db: Database,
   keyStore: PersonalDataKeyStore,
@@ -807,6 +825,18 @@ export async function acceptPrivacyNotice(
     'admissions.application.privacy_notice_accepted',
     async (tx, row) => {
       assertDraftVersion(row, body.rowVersion);
+      // Only the current notice of the entry's market (the selection that
+      // readPrivacyNotice() serves; the guard checks it again on a change).
+      const market = await tx.execute<{ country_code: string }>(
+        sql`SELECT e.country_code FROM admissions.published_catalog_entry(${row.catalog_entry_id}::uuid) e`,
+      );
+      const country = market.rows[0]?.country_code;
+      if (country === undefined) {
+        throw new ConflictException({ code: 'admissions.catalog_entry_not_open' });
+      }
+      if ((await currentNotice(tx, country)) !== body.noticeVersionId) {
+        throw new UnprocessableEntityException({ code: 'admissions.notice_not_valid' });
+      }
       await tx.execute(
         sql`UPDATE admissions.applications SET policy_version_id = ${body.noticeVersionId}::uuid
              WHERE id = ${applicationId}::uuid`,
@@ -961,6 +991,7 @@ export async function submitApplication(
   const checkedVersion = Number(draft.row.row_version);
   const checkedDocuments = documentSnapshot(draft.documents);
   let leadIndex: { readonly hmac: Buffer; readonly keyVersion: number } | null = null;
+  let marketCountry: string | null = null;
   if (draft.row.status === 'draft') {
     const answers = await decryptAnswers(keyStore, caller.personId, draft.row);
     const missing = missingForSubmission({
@@ -988,6 +1019,11 @@ export async function submitApplication(
         errors: [{ path: 'formAnswers.countryOfResidence', code: 'not_in_market' }],
       });
     }
+    const current = await withTransactionContext(db, context, (tx) =>
+      currentNotice(tx, entry.countryCode),
+    );
+    if (current === null || current !== draft.row.policy_version_id) throw noticeOutdated();
+    marketCountry = entry.countryCode;
     await assertIntakeOpen(db, context, entry.intakeId, now());
     await assertGateAllows(db, caller, entry);
     const facts = await documentFacts(db, context, draft.documents);
@@ -1015,6 +1051,14 @@ export async function submitApplication(
           }
           if (documentSnapshot(await documentRows(tx, applicationId)) !== checkedDocuments) {
             throw new ConflictException({ code: 'admissions.documents_changed' });
+          }
+          // The accepted notice is still the current one (a newer one may
+          // have taken effect since the check).
+          if (
+            marketCountry === null ||
+            (await currentNotice(tx, marketCountry)) !== locked.policy_version_id
+          ) {
+            throw noticeOutdated();
           }
         }
         await tx.execute(

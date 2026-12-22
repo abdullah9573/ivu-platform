@@ -1575,6 +1575,13 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         first_contact_method: ['UPDATE'],
       },
       [DEDUPE_OWNER]: columns('UPDATE', ['status']),
+      // The legal-hold check reads a lead's conversion (task 24).
+      fn_privacy_requests: columns('SELECT', [
+        'tenant_id',
+        'id',
+        'status',
+        'converted_application_id',
+      ]),
       // Conversion at submission and shredding at erasure (task 24).
       [ADMISSIONS_SUBMIT_OWNER]: columns('UPDATE', [
         'status',
@@ -1706,6 +1713,8 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         'application_number',
       ]),
       [DEDUPE_OWNER]: columns('UPDATE', ['handling_tenant_id']),
+      // The legal-hold check resolves a converted lead to its person.
+      fn_privacy_requests: columns('SELECT', ['id', 'person_id']),
     },
   },
   {
@@ -1721,7 +1730,12 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
     table: 'privacy.consent_events',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'] },
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      // The deferred shred of converted leads (task 24).
+      [ADMISSIONS_SUBMIT_OWNER]: ['SELECT'],
+    },
     columnGrants: {
       app_api: columns('INSERT', [
         'tenant_id',
@@ -2658,6 +2672,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     DEDUPE_OWNER,
     FINANCE_WEBHOOKS_OWNER,
     FRANCHISE_ONBOARDING_OWNER,
+    PRIVACY_REQUESTS_OWNER,
   ],
   'app.person_id()': [
     ...ALL_LOGIN_ROLES,
@@ -3112,6 +3127,11 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'privacy.erasure_allows_admissions(uuid, uuid)': [ADMISSIONS_SUBMIT_OWNER],
   'core.link_applicant(uuid)': ['app_api'],
   'core.reconcile_applicant_links(integer)': ['app_worker'],
+  // The current notice of a market, the deferred shred after a legal hold,
+  // and privacy's hold check for one converted lead (commit review of task 24).
+  'admissions.current_application_notice(text)': ['app_api'],
+  'admissions.shred_released_converted_leads(integer)': ['app_worker'],
+  'privacy.lead_person_on_hold(uuid, uuid)': ['app_api', ADMISSIONS_SUBMIT_OWNER],
 };
 
 /**
