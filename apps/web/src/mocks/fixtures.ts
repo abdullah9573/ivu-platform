@@ -1,5 +1,5 @@
 import type { MeResponse, TenantLabel } from '@/features/auth/identity';
-import { APPLY_PERMISSION, permissionsFor } from '@/features/auth/permissions';
+import { APPLY_PERMISSION, HQ_OPERATIONS, permissionsFor } from '@/features/auth/permissions';
 
 // Mock data shaped like the SRS endpoints. Replace by the real API when the backend is ready.
 /** Preview shape of a student profile. */
@@ -467,7 +467,19 @@ export const accounts: Account[] = [
     't-franchise',
     permissionsFor('franchise'),
   ),
-  account('hq@example.com', true, 'Example Director', 'p-hq', 't-hq', permissionsFor('hq')),
+  // The headquarters preview holds the network codes and the operations codes of task 43 except
+  // approving a removal, so the two-person rules show: the approver below decides its requests.
+  account('hq@example.com', true, 'Example Director', 'p-hq', 't-hq', [
+    ...permissionsFor('hq'),
+    ...HQ_OPERATIONS.filter((code) => code !== 'core.privileged_removal.approve'),
+  ]),
+  account('hq-approver@example.com', true, 'Example Approver', 'p-hq-approver', 't-hq', [
+    'core.privileged_removal.read',
+    'core.privileged_removal.approve',
+    'core.role_grant.manage',
+    'admissions.eligibility_exception.decide',
+    'finance.fee_schedule.approve',
+  ]),
   account('finance@example.com', true, 'Example Finance', 'p-finance', 't-hq', [
     'finance.refund.request',
     'finance.refund.approve',

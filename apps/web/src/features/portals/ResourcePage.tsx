@@ -24,6 +24,7 @@ import { QueryState } from '@/lib/QueryState';
 import { useOptions, useRows } from '@/lib/useApi';
 import type { ListRow } from '@/mocks/portal-data';
 import { useViewer } from '@/features/auth/useViewer';
+import { LockedAction, useLaterPhaseMode } from '@/features/later-phase/LaterPhaseMode';
 
 const PAGE_SIZE = 10;
 
@@ -281,9 +282,13 @@ export interface ResourcePageProps {
 }
 
 /** A list screen built from a spec: filters, numbers, rows and their commands. */
-export function ResourcePage({ spec, bare, locked = false }: ResourcePageProps) {
+export function ResourcePage({ spec, bare, locked: lockedPage = false }: ResourcePageProps) {
   const q = useRows(spec.resource);
   const viewer = useViewer();
+  // Locked by the page (a later-phase franchise page, task 41) or by the later-phase mode of the
+  // staff and headquarters sample pages (task 43).
+  const { locked: lockedMode } = useLaterPhaseMode();
+  const locked = lockedPage || lockedMode;
   const client = useQueryClient();
   const [filter, setFilter] = useState('All');
   const [page, setPage] = useState(1);
@@ -297,7 +302,7 @@ export function ResourcePage({ spec, bare, locked = false }: ResourcePageProps) 
   const [note, setNote] = useState('');
   const [noteError, setNoteError] = useState('');
   const create = spec.create;
-  const canAdd = Boolean(create && viewer.permissions.includes(create.needs));
+  const canAdd = Boolean(!locked && create && viewer.permissions.includes(create.needs));
 
   const confirm = async () => {
     if (!pending || locked) return;
@@ -407,6 +412,9 @@ export function ResourcePage({ spec, bare, locked = false }: ResourcePageProps) 
               key: '_actions',
               label: 'Action',
               render: (r) => {
+                // A later-phase page shows what it will offer, locked (Decisions 22).
+                if (locked)
+                  return <LockedAction labels={(spec.actions ?? []).map((a) => a.label)} />;
                 const todo = spec.actions?.filter((a) => r.allowedActions.includes(a.id)) ?? [];
                 if (todo.length === 0) {
                   const waitingOnOthers =

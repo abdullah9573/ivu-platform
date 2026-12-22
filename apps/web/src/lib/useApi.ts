@@ -1,6 +1,19 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useViewer } from '@/features/auth/useViewer';
-import { api, type Viewer } from './api';
+import { useLaterPhaseMode } from '@/features/later-phase/LaterPhaseMode';
+import {
+  SAMPLE_APPEAL_DETAILS,
+  SAMPLE_APPEALS,
+  SAMPLE_MODERATION,
+  sampleModerationItem,
+  sampleRows,
+} from '@/features/later-phase/samples';
+import { api, ApiError, type Viewer } from './api';
+
+/** A sample record that does not exist reads like any record outside the caller's scope. */
+const sampleNotFound = (): never => {
+  throw new ApiError(404, 'We could not find this.');
+};
 
 /** A query whose cache belongs to one tenant, so a switch never shows another tenant's data. */
 function useTenantQuery<T, S = T>(
@@ -99,12 +112,32 @@ export const useProgramme = (id: string) =>
 /** One course with its lessons and assignments. */
 export const useCourse = (id: string) =>
   useTenantQuery(['course', id], () => api.course(id), { enabled: Boolean(id) });
+// On a later-phase page outside mock mode (task 43, Decisions 48) the hooks below read the static
+// sample content and never call the API; their cache keys start with 'sample', so sample and real
+// answers never share a cache entry.
 /** AI-marked work waiting for people. */
-export const useModerationQueue = (enabled = true) =>
-  useTenantQuery(['moderation'], (tenantId) => api.moderationQueue(tenantId), { enabled });
+export function useModerationQueue(enabled = true) {
+  const { staticSample } = useLaterPhaseMode();
+  return useTenantQuery(
+    staticSample ? ['sample', 'moderation'] : ['moderation'],
+    (tenantId) =>
+      staticSample
+        ? Promise.resolve(structuredClone([...SAMPLE_MODERATION]))
+        : api.moderationQueue(tenantId),
+    { enabled },
+  );
+}
 /** One item of the moderation queue. */
-export const useModerationItem = (id: string) =>
-  useTenantQuery(['moderation', id], (tenantId) => api.moderationItem(id, tenantId));
+export function useModerationItem(id: string) {
+  const { staticSample } = useLaterPhaseMode();
+  return useTenantQuery(
+    staticSample ? ['sample', 'moderation', id] : ['moderation', id],
+    async (tenantId) =>
+      staticSample
+        ? (sampleModerationItem(id) ?? sampleNotFound())
+        : api.moderationItem(id, tenantId),
+  );
+}
 /** A lesson's transcript and position. */
 export const useLessonContent = (id: string) =>
   useTenantQuery(['lesson', id], () => api.lessonContent(id));
@@ -121,16 +154,27 @@ export const useUnreadCount = (enabled: boolean) =>
 export const useEvents = (enabled = true) =>
   useTenantQuery(['events'], () => api.events(), { enabled });
 /** One appeal with its evidence. */
-export const useAppeal = (id: string) =>
-  useTenantQuery(['appeal', id], (tenantId) => api.appeal(id, tenantId), {
-    enabled: Boolean(id),
-  });
+export function useAppeal(id: string) {
+  const { staticSample } = useLaterPhaseMode();
+  return useTenantQuery(
+    staticSample ? ['sample', 'appeal', id] : ['appeal', id],
+    async (tenantId) => {
+      if (!staticSample) return api.appeal(id, tenantId);
+      const row = SAMPLE_APPEALS.find((r) => r.id === id);
+      const detail = SAMPLE_APPEAL_DETAILS[id];
+      return row && detail ? structuredClone({ row, detail }) : sampleNotFound();
+    },
+    { enabled: Boolean(id) },
+  );
+}
 /** A list screen's rows, each with the actions this person may take. */
 export function useRows(resource: string) {
   const viewer = useViewer();
+  const { staticSample } = useLaterPhaseMode();
   return useQuery({
-    queryKey: ['rows', resource, viewer.tenantId],
-    queryFn: () => api.rows(resource, viewer),
+    queryKey: [staticSample ? 'sample-rows' : 'rows', resource, viewer.tenantId],
+    queryFn: () =>
+      staticSample ? Promise.resolve(sampleRows(resource)) : api.rows(resource, viewer),
   });
 }
 /** The choices a form field offers. */
@@ -158,6 +202,25 @@ export const useDetail = (kind: 'application' | 'contract', id: string) =>
 /** The territory tree. */
 export const useTerritories = () =>
   useTenantQuery(['territories'], (tenantId) => api.territories(tenantId));
+
+/**
+ * A later-phase page's query: outside mock mode it answers the static sample content and never
+ * calls the API (task 43, Decisions 23 and 48); in mock mode it calls the mock server. Sample and
+ * real answers never share a cache entry.
+ */
+export function usePhaseQuery<T>(
+  key: string,
+  live: (viewer: ReturnType<typeof useViewer>) => Promise<T>,
+  sample: () => T,
+) {
+  const viewer = useViewer();
+  const { staticSample } = useLaterPhaseMode();
+  return useQuery({
+    queryKey: [staticSample ? 'sample' : 'phase', key, viewer.tenantId],
+    queryFn: () => (staticSample ? Promise.resolve(structuredClone(sample())) : live(viewer)),
+    retry: false,
+  });
+}
 
 /**
  * A franchise query on the session's tenant. The viewer, and with it the tenant, comes only from

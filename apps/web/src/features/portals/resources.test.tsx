@@ -27,26 +27,30 @@ function setup(
 describe('list screens', () => {
   beforeEach(() => resetMockStore());
 
+  // The finance page follows 06-staff-portal page 02: the refund waiting for a second approval
+  // sits in the boxed panel beside "Needs your attention" (task 43).
+  const panel = async () => screen.findByRole('region', { name: 'Refund waiting for approval' });
+
   it('FINF-04: lets a second person approve a refund', async () => {
     setup('/staff/finance', 'p-test');
-    const row = (await screen.findByText('AED 1,200')).closest('tr') as HTMLElement;
-    await userEvent.click(within(row).getByRole('button', { name: 'Approve request' }));
-    const dialog = await screen.findByRole('dialog');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Approve request' }));
-    expect(await screen.findByText('Request approved.')).toBeInTheDocument();
+    const box = await panel();
+    expect(within(box).getByText('PKR 45,000 to Student 4821')).toBeInTheDocument();
+    await userEvent.click(await within(box).findByRole('button', { name: 'Approve refund' }));
+    expect(await screen.findByText('Refund approved.')).toBeInTheDocument();
   });
 
   it('FINF-04: does not offer approval to the person who requested the refund', async () => {
-    setup('/staff/finance', 'p-staff');
-    const row = (await screen.findByText('AED 1,200')).closest('tr') as HTMLElement;
-    expect(within(row).getByText('You requested this')).toBeInTheDocument();
-    expect(within(row).queryByRole('button', { name: 'Approve request' })).not.toBeInTheDocument();
+    setup('/staff/finance', 'p-finance');
+    const box = await panel();
+    expect(await within(box).findByText(/You asked for this refund/)).toBeInTheDocument();
+    expect(within(box).queryByRole('button', { name: 'Approve refund' })).not.toBeInTheDocument();
   });
 
   it('FMS-09: hides the approve button without the approval permission', async () => {
     setup('/staff/finance', 'p-test', 'staff', ['finance.refund.request']);
-    const row = (await screen.findByText('AED 1,200')).closest('tr') as HTMLElement;
-    expect(within(row).queryByRole('button', { name: 'Approve request' })).not.toBeInTheDocument();
+    const box = await panel();
+    await within(box).findByText('Reason');
+    expect(within(box).queryByRole('button', { name: 'Approve refund' })).not.toBeInTheDocument();
   });
 
   it('CMS-FIN-03: shows money from minor units with the currency code', async () => {

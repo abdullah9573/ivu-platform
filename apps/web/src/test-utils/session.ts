@@ -1,5 +1,9 @@
 import type { Me, Membership, TenantType } from '@/features/auth/identity';
-import { permissionsFor, type PortalId } from '@/features/auth/permissions';
+import { HQ_OPERATIONS, permissionsFor, type PortalId } from '@/features/auth/permissions';
+
+/** A test person's codes: a headquarters person also holds the operations codes of task 43. */
+const defaults = (portal: PortalId): string[] =>
+  portal === 'hq' ? [...permissionsFor('hq'), ...HQ_OPERATIONS] : permissionsFor(portal);
 
 const TENANT: Record<PortalId, TenantType> = {
   student: 'hq',
@@ -11,7 +15,7 @@ const TENANT: Record<PortalId, TenantType> = {
 /** One membership for a test person. */
 export const membership = (
   portal: PortalId,
-  permissions: string[] = permissionsFor(portal),
+  permissions: string[] = defaults(portal),
   tenantId = `t-${TENANT[portal]}`,
   tenantName = 'Example Tenant',
 ): Membership => ({

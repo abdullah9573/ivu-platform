@@ -72,14 +72,11 @@ describe('one primary button per screen (Design principle 1)', () => {
     localStorage.clear();
   });
 
-  it('grade release: rows have secondary buttons, the dialog holds the primary', async () => {
+  it('results release: rows have secondary buttons, one primary releases the chosen set', async () => {
     show('staff', '/staff/release', '/staff/release', <ReleasePage />, 'p-staff');
-    await userEvent.click(await screen.findByRole('button', { name: 'Release grade' }));
-    expect(screenPrimaryButtons()).toHaveLength(0);
-    const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByRole('button', { name: 'Release grade' })).toHaveClass(
-      'ivu-btn-primary',
-    );
+    const row = await screen.findByRole('button', { name: 'Release results' });
+    expect(row).not.toHaveClass('ivu-btn-primary');
+    expect(screenPrimaryButtons().map((b) => b.textContent)).toEqual(['Release to 214 students']);
   });
 
   it('course page: lesson and assignment rows have no primary button', async () => {
@@ -162,13 +159,25 @@ describe('Up next comes first on home screens (Design principle 1)', () => {
     for (const [portal, path, ui] of [
       ['staff', '/staff', <StaffHome key="s" laterPhase />],
       ['franchise', '/franchise', <FranchiseDashboardPage key="f" laterPhase={false} />],
-      ['hq', '/hq', <HqHome key="h" laterPhase={false} />],
     ] as const) {
       const { unmount } = show(portal, path, path, ui);
       await expectUpNextFirst();
       expect(screenPrimaryButtons().length).toBeLessThanOrEqual(1);
       unmount();
     }
+  });
+});
+
+describe('headquarters network overview (07-franchise-and-hq page 02)', () => {
+  beforeEach(() => resetMockStore());
+
+  // The owner's screen design of this page opens with the title and its figures, not an Up next
+  // block, and the screen designs are the source of truth for layout (decision log 2026-12-21).
+  it('has no primary button and shows the network figures first', async () => {
+    show('hq', '/hq', '/hq', <HqHome laterPhase={false} />);
+    expect(await screen.findByRole('heading', { name: 'Network overview' })).toBeInTheDocument();
+    expect(await screen.findByRole('group', { name: 'Network figures' })).toBeInTheDocument();
+    expect(screenPrimaryButtons()).toHaveLength(0);
   });
 });
 

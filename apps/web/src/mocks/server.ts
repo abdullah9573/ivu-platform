@@ -11,6 +11,8 @@ import { franchiseMockApi, resetFranchiseStore } from './franchise-server';
 import * as md from './more-data';
 import * as pd from './portal-data';
 import * as sm from './summaries';
+import { hqMockApi, resetHqMockStore } from './hq-server';
+import { resetScreensMockStore, screensMockApi } from './screens-server';
 import { resetStudentStore, studentMockApi } from './student-server';
 
 const delay = <T>(v: T, ms = 120) => new Promise<T>((r) => setTimeout(() => r(v), ms));
@@ -158,6 +160,8 @@ let rows: Record<string, pd.Row[]> = structuredClone(pd.resources);
 export const resetMockStore = () => {
   moderation = structuredClone(fx.modItems);
   rows = structuredClone(pd.resources);
+  resetHqMockStore();
+  resetScreensMockStore();
   resetStudentStore();
   resetFranchiseStore();
 };
@@ -388,5 +392,7 @@ export const mockApi: Api = {
     return structuredClone(found);
   },
   territories: () => copy(pd.territories),
+  ...hqMockApi,
+  ...screensMockApi,
   ...franchiseMockApi,
 };

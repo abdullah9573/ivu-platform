@@ -37,6 +37,19 @@ export function formatDateTime(iso: string, timeZone?: string): string {
   return `${formatDay(iso, timeZone)}, ${formatTime(iso, timeZone)} ${zoneNote(timeZone)}`;
 }
 
+/**
+ * A calendar date the API sends as `YYYY-MM-DD` (a due date, a release day), shown as "15 Dec".
+ * It is the same day wherever the reader is, so it is read in UTC.
+ */
+export function formatCalendarDay(day: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return '—';
+  return new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+  }).format(new Date(`${day}T00:00:00Z`));
+}
+
 /** A full date without a time, such as a deadline, with the year: "Tue, 22 Dec 2026". */
 export function formatDate(iso: string, timeZone?: string): string {
   return new Intl.DateTimeFormat('en-GB', {
@@ -88,6 +101,9 @@ export function formatMinor(minor: string, currency: string): string {
   const shown = places > 0 && BigInt(fraction) !== 0n ? `.${fraction}` : '';
   return `${currency} ${value < 0n ? '-' : ''}${whole}${shown}`;
 }
+
+/** A count with thousands separators: 18420 reads "18,420". */
+export const formatCount = (n: number): string => n.toLocaleString('en-US');
 
 /** Rates travel as whole basis points: 1500 is 15%. */
 export const formatPercentBp = (bp: number): string => `${bp / 100}%`;

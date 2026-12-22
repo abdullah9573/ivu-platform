@@ -141,6 +141,28 @@ sending franchise's comment.
 | Country approvals      | `GET /v1/hq/authorizations`                                           | `country, programmes, status, note`                                                                 |
 | Quality and audits     | `GET /v1/hq/audit-findings`, `POST .../{id}/close`                    | same as franchise, across the network                                                               |
 
+### Headquarters operations (Milestone 1 task 43)
+
+Lists are under `/v1/tenants/{tenantId}/` (the HQ tenant from the session); a decision on a row
+a franchise owns (exceptions, catalog entries, local fees) goes under the row's own `tenantId`;
+the removal routes carry no tenant, as the server fixes it. Answers carry IDs, codes and times only; money is minor units in a
+string with its currency; lists are keyset pages `{ items, nextCursor }`. Shapes in
+`src/features/hq/model.ts`; each switches to its contract when its task lands (`TODO(M1-43)`).
+
+| Screen                  | Endpoint                                                                                     | Task, code                                                     |
+| ----------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Staff                   | `GET memberships` (contract)                                                                 | 3, `core.membership.manage`                                    |
+| Role requests           | `GET role-grants?status=requested`, `POST role-grants/{id}/approve` (step-up), `/reject`     | 3, `core.role_grant.manage`                                    |
+| Remove privileged holder| `GET /v1/privileged-removals`, `POST /v1/privileged-removals`, `POST .../{id}/approve`, `/reject` | 4, `core.person.offboard`, `core.privileged_removal.read`, `.approve` |
+| Eligibility exceptions  | `GET eligibility-exceptions`, `POST .../{id}/approve`, `/refuse` with `{ reason }`           | 26, `admissions.eligibility_exception.decide`                  |
+| Duplicate persons       | `GET duplicate-persons`, `POST .../{id}/keep-separate`, `/link`                              | 25, `admissions.duplicate_person.review`                       |
+| Intakes                 | `GET intakes`, `GET intakes/form`, `POST intakes`                                            | 22, proposed `sis.intake.manage`                               |
+| Catalog entries         | `GET catalog-entries`, `POST .../{id}/publish`, `/refuse`, `/withdraw`                       | 22, proposed `admissions.catalog_entry.manage`                 |
+| Fee approval            | `GET fee-schedule-versions`, `POST .../{id}/approve`, `/reject`                              | 18, proposed `finance.fee_schedule.approve`                    |
+| Reconciliation          | `GET reconciliation/queue`, `POST reconciliation/lines/{id}/match`, `/investigate`           | 32, proposed `finance.reconciliation.manage`                   |
+
+Every approval may answer 401 with an RFC 9470 step-up challenge; the client signs in again.
+
 ## Later screens
 
 | Screen                       | Endpoint (proposed)                                       | Fields                                           |
@@ -160,9 +182,10 @@ sending franchise's comment.
 `src/features/later-phase/laterPhase.ts` lists them (owner decision 9 of 2026-12-20 and the
 lead's safety conditions):
 
-- Outside mock mode every later-phase page shows an empty state and loads nothing, so no
-  invented record and no live action appears in a real deployment. Static sample content with
-  locked actions for the staff pages comes with Milestone 1 task 37.
+- Outside mock mode the staff and headquarters later-phase pages show static sample content
+  (`src/features/later-phase/samples.ts`, clearly fake) under the banner, with every action
+  locked, and call no API (task 43). Every other later-phase page shows an empty state and loads
+  nothing (the franchise ones until task 41).
 - In mock mode, staff, franchise and headquarters pages (moderation, release, appeals, refunds,
   settlements, help desk, quality audits) and pages in a person's own space (courses, timetable,
   grades, requests, AI tutor, exams, live classes) show the banner "Sample data — this feature is

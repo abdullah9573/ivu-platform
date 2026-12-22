@@ -3,8 +3,9 @@ import { render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { AuthProvider } from '@/features/auth/AuthContext';
 import { FranchiseDashboardPage } from '@/features/franchise/DashboardPage';
+import { HqHome, SectionPage, StaffHome } from '@/features/portals/PortalPages';
 import { SAMPLE_DATA_TITLE } from '@/features/later-phase/laterPhase';
-import { HqHome, StaffHome } from '@/features/portals/PortalPages';
+import { LOCKED_NOTE } from '@/features/later-phase/LaterPhaseMode';
 import { StudentHome } from '@/features/student/StudentPages';
 import { AppShell } from '@/layouts/AppShell';
 import { FocusLayout } from '@/layouts/FocusLayout';
@@ -100,14 +101,55 @@ describe('later-phase pages outside mock mode (owner decision 9)', () => {
     calls.length = 0;
   });
 
-  it('AppShell: a staff sample page shows no records and no actions', async () => {
+  it('AppShell: a staff sample page shows static samples, locked, and calls no API (task 43)', async () => {
     show(
-      '/staff/appeals',
+      '/staff/finance',
       <AppShell>
-        <Page />
+        <SectionPage />
       </AppShell>,
     );
-    await expectComing();
+    expect(await screen.findByText(SAMPLE_DATA_TITLE)).toBeInTheDocument();
+    expect(await screen.findByText(/to Sample Student 0001/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Approve refund' })).toBeDisabled();
+    expect(screen.getAllByText(new RegExp(LOCKED_NOTE)).length).toBeGreaterThan(0);
+    expect(calls).toEqual([]);
+  });
+
+  it('AppShell: royalty settlements show static samples with every action locked', async () => {
+    show(
+      '/hq/settlements',
+      <AppShell>
+        <SectionPage />
+      </AppShell>,
+    );
+    expect(await screen.findByRole('heading', { name: 'Royalty settlements' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close November' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Pause new enrolments' })).toBeDisabled();
+    expect(calls).toEqual([]);
+  });
+
+  it('AppShell: a country launch shows static samples and activation stays locked', async () => {
+    show(
+      '/hq/authorizations',
+      <AppShell>
+        <SectionPage />
+      </AppShell>,
+    );
+    expect(await screen.findByText('Final sign-off')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Activate Sample Country' })).toBeDisabled();
+    expect(calls).toEqual([]);
+  });
+
+  it('AppShell: a headquarters sample page shows static samples, locked (task 43)', async () => {
+    show(
+      '/hq/quality',
+      <AppShell>
+        <SectionPage />
+      </AppShell>,
+    );
+    expect(await screen.findByText('Sample finding about signage')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Close finding' })[0]).toBeDisabled();
+    expect(calls).not.toContain('rows');
   });
 
   it('AppShell: a course page shows the empty state and does not fetch the course', async () => {
@@ -173,7 +215,9 @@ describe('later-phase pages outside mock mode (owner decision 9)', () => {
 
   it('headquarters home: shows pilot figures without the audit-findings tile', async () => {
     show('/hq', <HqHome />);
-    expect(await screen.findByText('Active franchises')).toBeInTheDocument();
+    expect(await screen.findByText('Active centres')).toBeInTheDocument();
+    expect(screen.queryByText('Royalties collected')).not.toBeInTheDocument();
+    expect(screen.queryByText('AI agents')).not.toBeInTheDocument();
     expect(screen.queryByText('Open audit findings')).not.toBeInTheDocument();
     expect([...new Set(calls)]).toEqual(['hqSummary']);
   });

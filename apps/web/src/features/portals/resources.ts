@@ -3,7 +3,11 @@ import type { ResourceSpec } from './ResourcePage';
 const count = (field: string, value: string) => (rows: { [k: string]: unknown }[]) =>
   String(rows.filter((r) => r[field] === value).length);
 
-/** One entry per list screen. Keys are the page paths; `resource` is the API path. */
+/**
+ * One entry per list screen. Keys are the page paths; `resource` is the API path. Pages laid out
+ * by the owner's screen designs (finance, franchise applications, country launch, royalty
+ * settlements) have their own components (task 43).
+ */
 export const PAGES: Record<string, ResourceSpec> = {
   '/staff/appeals': {
     resource: 'appeals',
@@ -24,48 +28,6 @@ export const PAGES: Record<string, ResourceSpec> = {
     ],
     emptyTitle: 'No appeals in this view',
     emptyText: 'New appeals appear here.',
-  },
-  '/staff/finance': {
-    resource: 'finance/refunds',
-    title: 'Finance',
-    intro: 'Refunds and payment plans. Two different people must request and approve each refund.',
-    rule: 'You cannot approve a refund you requested. Another authorised person approves it.',
-    filterField: 'status',
-    stats: [
-      {
-        label: 'Waiting for approval',
-        value: count('status', 'Waiting for approval'),
-        trend: 'warn',
-      },
-      { label: 'Approved this month', value: count('status', 'Approved'), trend: 'good' },
-    ],
-    columns: [
-      { key: 'student', label: 'Student' },
-      { key: 'kind', label: 'Type' },
-      { key: 'amountMinor', label: 'Amount', kind: 'money' },
-      { key: 'requestedBy', label: 'Requested by' },
-      { key: 'status', label: 'Status', kind: 'status' },
-    ],
-    actions: [
-      {
-        id: 'approve',
-        label: 'Approve request',
-        done: 'Request approved.',
-        title: 'Approve this request',
-        text: 'The money is returned or the plan starts. This is recorded and cannot be undone here.',
-        primary: true,
-      },
-      {
-        id: 'decline',
-        label: 'Decline request',
-        done: 'Request declined.',
-        title: 'Decline this request',
-        note: 'Reason for declining',
-        text: 'The student is told the request was declined and who to contact.',
-      },
-    ],
-    emptyTitle: 'Nothing to show',
-    emptyText: 'Requests appear here when someone files them.',
   },
   '/staff/support': {
     resource: 'support/tickets',
@@ -103,7 +65,7 @@ export const PAGES: Record<string, ResourceSpec> = {
     intro: 'Records you may see. Grade changes and awards need the registrar and a second person.',
     filterField: 'standing',
     columns: [
-      { key: 'student', label: 'Student' },
+      { key: 'student', label: 'Student', href: '/staff/records/{id}' },
       { key: 'programme', label: 'Programme' },
       { key: 'year', label: 'Year' },
       { key: 'centre', label: 'Centre' },
@@ -126,39 +88,6 @@ export const PAGES: Record<string, ResourceSpec> = {
     emptyTitle: 'No statements yet',
     emptyText: 'Statements appear after each month closes.',
   },
-  '/hq/applications': {
-    resource: 'franchise-applications',
-    title: 'Franchise applications',
-    intro: 'Applicants to run IVU in a country. Decide only when due diligence is complete.',
-    filterField: 'status',
-    columns: [
-      { key: 'applicant', label: 'Applicant', href: '/hq/applications/{id}' },
-      { key: 'country', label: 'Country' },
-      { key: 'model', label: 'Model' },
-      { key: 'checks', label: 'Checks' },
-      { key: 'status', label: 'Status', kind: 'status' },
-    ],
-    actions: [
-      {
-        id: 'approve',
-        label: 'Approve application',
-        done: 'Application approved.',
-        title: 'Approve this franchise application',
-        text: 'The applicant moves to contract and onboarding. A second approver signs the agreement.',
-        primary: true,
-      },
-      {
-        id: 'decline',
-        label: 'Decline application',
-        done: 'Application declined.',
-        title: 'Decline this application',
-        note: 'Reason for declining',
-        text: 'The applicant is told the decision and the reason.',
-      },
-    ],
-    emptyTitle: 'No applications in this view',
-    emptyText: 'New applications appear here.',
-  },
   '/hq/contracts': {
     resource: 'hq/contracts',
     title: 'Contracts',
@@ -172,19 +101,6 @@ export const PAGES: Record<string, ResourceSpec> = {
     ],
     emptyTitle: 'No contracts',
     emptyText: 'Contracts appear after approval.',
-  },
-  '/hq/authorizations': {
-    resource: 'hq/authorizations',
-    title: 'Country approvals',
-    intro: 'Where each programme may be offered. A country that is not approved is blocked.',
-    columns: [
-      { key: 'country', label: 'Country' },
-      { key: 'programmes', label: 'Programmes' },
-      { key: 'note', label: 'Note' },
-      { key: 'status', label: 'Status', kind: 'status' },
-    ],
-    emptyTitle: 'No countries yet',
-    emptyText: 'Add a country to start.',
   },
   '/hq/quality': {
     resource: 'hq/audit-findings',
@@ -239,37 +155,6 @@ export const PAGES: Record<string, ResourceSpec> = {
     ],
     emptyTitle: 'No transfers',
     emptyText: 'Requested transfers appear here.',
-  },
-  '/hq/settlements': {
-    resource: 'hq/settlements',
-    title: 'Settlements',
-    intro: 'Royalty statements from each franchise. Check the figures, then approve.',
-    filterField: 'status',
-    stats: [
-      {
-        label: 'Waiting for approval',
-        value: count('status', 'Waiting for approval'),
-        trend: 'warn',
-      },
-    ],
-    columns: [
-      { key: 'franchise', label: 'Franchise' },
-      { key: 'period', label: 'Period' },
-      { key: 'royaltyMinor', label: 'Royalty due', kind: 'money' },
-      { key: 'status', label: 'Status', kind: 'status' },
-    ],
-    actions: [
-      {
-        id: 'approve',
-        label: 'Approve settlement',
-        done: 'Settlement approved.',
-        title: 'Approve this settlement',
-        text: 'The statement is approved and cannot be changed. The payment is recorded separately when it arrives.',
-        primary: true,
-      },
-    ],
-    emptyTitle: 'No statements',
-    emptyText: 'Statements appear after each month closes.',
   },
   '/franchise/centres/brand-assets': {
     resource: 'franchise/brand-assets',
