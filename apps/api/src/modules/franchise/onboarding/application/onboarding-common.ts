@@ -272,7 +272,7 @@ export async function franchiseBlockers(
   db: Database,
   context: TransactionContext,
   tenantId: string,
-  toStatus: 'contracted' | 'active',
+  toStatus: 'contracted' | 'active' | 'reinstate',
   requesterId: string | null,
   approverId: string | null,
 ): Promise<LifecycleBlocker[]> {

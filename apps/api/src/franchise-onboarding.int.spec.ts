@@ -1241,21 +1241,46 @@ describe('franchise onboarding and activation (M1-21)', () => {
       );
       // A new plan version without its own funding check.
       const planId = await plan(tenantId);
-      const reinstate = async () =>
+      const reinstate = async (by: FakePerson = directorA) =>
         requestReinstatement(
           api.writer,
-          await write(directorA, tenantId, 'POST /v1/franchises/:tenantId/reinstate', body),
+          await write(by, tenantId, 'POST /v1/franchises/:tenantId/reinstate', body),
           body,
         );
       await expect(reinstate()).rejects.toMatchObject({
         response: { code: 'franchise.activation_teach_out_unfunded' },
       });
       await funded(tenantId, planId);
-      const requested = await reinstate();
+      // Separation of duties over the current plan (commit security
+      // review): B approved the plan and decided its funding, so B never
+      // requests; A prepared it and submitted the funding, so A never approves.
+      await expect(reinstate(directorB)).rejects.toMatchObject({
+        response: { code: 'franchise.activation_requester_is_checker' },
+      });
+      const requested = await reinstate(directorC);
+      await expect(
+        approveLifecycleChange(
+          api.writer,
+          await write(
+            directorA,
+            tenantId,
+            'POST /v1/franchises/:tenantId/reinstate/:changeId/approve',
+          ),
+          requested.change.id,
+          'reinstate',
+        ),
+      ).rejects.toMatchObject({ response: { code: 'franchise.activation_approver_is_preparer' } });
+      // The database wall refuses the same approval past the API.
+      const failure = await failureOf(
+        withTransactionContext(api.writer, await contextOf(directorA), (tx) =>
+          tx.execute(sql`SELECT core.approve_tenant_status_change(${requested.change.id}::uuid)`),
+        ),
+      );
+      expect(failure.message).toContain('franchise.activation_approver_is_preparer');
       const approved = await approveLifecycleChange(
         api.writer,
         await write(
-          directorC,
+          directorB,
           tenantId,
           'POST /v1/franchises/:tenantId/reinstate/:changeId/approve',
         ),

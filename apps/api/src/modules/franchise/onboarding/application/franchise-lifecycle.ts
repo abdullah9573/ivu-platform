@@ -1,4 +1,4 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import type {
   ActivationReadiness,
   LifecycleStepRequest,
@@ -137,12 +137,44 @@ export function suspendFranchise(
 }
 
 /** Requests reinstatement of a suspended franchise (two people, PR #47 (c)). */
-export function requestReinstatement(
+export async function requestReinstatement(
   db: Database,
   write: OnboardingWrite,
   body: LifecycleStepRequest,
 ): Promise<LifecycleOutcome> {
+  const status = await tenantStatusOf(db, hqContext(write.caller, write.tenantId), write.tenantId);
+  if (!(ACTION_TARGETS.reinstate.from as readonly string[]).includes(status)) {
+    throw new ConflictException({ code: 'franchise.lifecycle_status_invalid' });
+  }
+  await assertNoBlockers(db, write, 'reinstate', write.caller.personId, null);
   return step(db, write, ACTION_TARGETS.reinstate.from, 'active', body);
+}
+
+/**
+ * Refuses with the first missing precondition the database would raise
+ * (franchise.lifecycle_blockers()), so the service answers before the
+ * trigger does; the trigger stays the wall.
+ */
+async function assertNoBlockers(
+  db: Database,
+  write: OnboardingWrite,
+  toStatus: 'reinstate',
+  requesterId: string,
+  approverId: string | null,
+): Promise<void> {
+  const blockers = await franchiseBlockers(
+    db,
+    hqContext(write.caller, write.tenantId),
+    write.tenantId,
+    toStatus,
+    requesterId,
+    approverId,
+  );
+  const first = blockers[0];
+  if (first === undefined) return;
+  throw first === 'franchise.activation_approver_is_preparer'
+    ? new ForbiddenException({ code: first })
+    : new ConflictException({ code: first });
 }
 
 /** Requests termination (two people; also of a franchise that never went live, PR #47 (d)). */
@@ -200,7 +232,11 @@ export async function approveLifecycleChange(
   changeId: string,
   action: Exclude<LifecycleAction, 'suspend'>,
 ): Promise<LifecycleOutcome> {
-  await changeOfAction(db, write.caller, write.tenantId, changeId, action);
+  const change = await changeOfAction(db, write.caller, write.tenantId, changeId, action);
+  if (action === 'reinstate') {
+    // Separation of duties over the current plan (commit security review).
+    await assertNoBlockers(db, write, 'reinstate', change.requestedBy, write.caller.personId);
+  }
   if (action === 'activate') {
     await assertCountryApproved(db, write);
     await assertEveryStaffTrained(

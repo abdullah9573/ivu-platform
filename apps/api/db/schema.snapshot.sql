@@ -11953,6 +11953,28 @@ BEGIN
     ELSIF NOT franchise.teach_out_funded(p_tenant_id) THEN
       v_blockers := v_blockers || 'franchise.activation_teach_out_unfunded'::text;
     END IF;
+    -- Separation of duties over the current plan only (commit security
+    -- review of PR #92): the requester neither approved it nor decided its
+    -- funding; the approver neither prepared it nor submitted its funding.
+    -- Earlier onboarding work does not block a reinstatement.
+    IF p_requester IS NOT NULL AND EXISTS (
+         SELECT 1 FROM franchise.teach_out_plans p
+          WHERE p.tenant_id = p_tenant_id AND p.status IN ('approved', 'active')
+            AND (p.approved_by = p_requester
+                 OR EXISTS (SELECT 1 FROM franchise.teach_out_funding_checks f
+                             WHERE f.tenant_id = p.tenant_id AND f.plan_id = p.id
+                               AND f.checked_by = p_requester))) THEN
+      v_blockers := v_blockers || 'franchise.activation_requester_is_checker'::text;
+    END IF;
+    IF p_approver IS NOT NULL AND EXISTS (
+         SELECT 1 FROM franchise.teach_out_plans p
+          WHERE p.tenant_id = p_tenant_id AND p.status IN ('approved', 'active')
+            AND (p.prepared_by = p_approver
+                 OR EXISTS (SELECT 1 FROM franchise.teach_out_funding_checks f
+                             WHERE f.tenant_id = p.tenant_id AND f.plan_id = p.id
+                               AND f.submitted_by = p_approver))) THEN
+      v_blockers := v_blockers || 'franchise.activation_approver_is_preparer'::text;
+    END IF;
     RETURN v_blockers;
   END IF;
 
