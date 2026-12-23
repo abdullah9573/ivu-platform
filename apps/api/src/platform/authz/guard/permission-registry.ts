@@ -198,6 +198,11 @@ export const PERMISSION_REGISTRY = {
   // on the HQ object; the database checks each code again.
   'admissions.eligibility_exception.decide': role,
   'admissions.identity.confirm': role,
+  // Equivalence and transfer credit (Milestone 1 task 56; CMS-ADM-06,
+  // HEF-02): the HQ equivalence approver (role-catalog data since Milestone
+  // 1 task 65, approved on PR #61; no catalog change) reads the queue and
+  // decides, checked on the HQ object; the database checks it again.
+  'admissions.equivalence.decide': role,
   // The safeguarding route (Milestone 1 task 45, OPS-09, REG-04; codes and
   // holders from the role catalog, task 65, approved on PR #61): franchise
   // staff report on their tenant; the HQ safeguarding officer handles the
