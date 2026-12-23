@@ -81,12 +81,20 @@
       "dataSha256": "3ae4b3d84fd0129c2ab14d0948bf04635fd9a198d67768c96cb7d58f1fb44fc6"
     },
     {
+      "id": "m1-64-later-phase-codes",
+      "summary": "Milestone 1 task 64: 29 later-phase permission codes (description prefix 'Reserved by task 64'). Read codes for the roles that will use their pages, for sample data only; action codes held by no role; no endpoint may use any of them until the role-catalog pull request of the milestone that builds it confirms it again (Decisions 22 and 25). No new roles, grantability, removability or conflicts. Needs owner approval on PR #93.",
+      "preparedBy": "lead_agent",
+      "approver": "owner",
+      "pullRequest": 93,
+      "dataSha256": "626fbe341981d1c93e6a979108159e4d04770d3884478ee1c45fa490169d2f27"
+    },
+    {
       "id": "m1-32-reconciliation",
       "summary": "Milestone 1 task 32: new permissions finance.reconciliation.manage (import provider statements, run the matching, request adjustments) for hq_finance_officer and finance.reconciliation.approve (post runs, decide adjustments, close runs; never the requester) for hq_finance_approver. Statement files are uploaded through finance routes, so both roles keep finance codes only. Pending the owner's approval on the pull request.",
       "preparedBy": "lead_agent",
       "approver": "owner",
       "pullRequest": 95,
-      "dataSha256": "61db516cf7a11f23dff30bb21e33b692860e8c7a108cebabc63678f085a59c8e"
+      "dataSha256": "41caf8609125aa282cf6aa24ee5e04ff18f8ccd510f181746721a353d4df4fce"
     }
   ],
   "permissions": [
@@ -494,6 +502,151 @@
       "code": "finance.reconciliation.approve",
       "description": "Post a reconciliation run (provider fees and payouts), approve or reject its adjustments and close it; never the requester (task 32, FINF-05, D16).",
       "isSensitive": false
+    },
+    {
+      "code": "assessment.appeal.read",
+      "description": "Reserved by task 64 (Phase 3): Read assessment appeals and their evidence for independent review (AI-ASSESS-09, LMS-EXAM).",
+      "isSensitive": false
+    },
+    {
+      "code": "assessment.appeal.decide",
+      "description": "Reserved by task 64 (Phase 3): Decide an assessment appeal; never the marker of the work, and an upheld result is a new grade revision that goes through moderation and release again (AI-ASSESS-07).",
+      "isSensitive": false
+    },
+    {
+      "code": "assessment.appeal.submit_own",
+      "description": "Reserved by task 64 (Phase 3): Appeal one's own released result (SRS stakeholder table: students appeal).",
+      "isSensitive": false
+    },
+    {
+      "code": "assessment.item_bank.read",
+      "description": "Reserved by task 64 (Phase 3): Read the encrypted question bank, its variants and review state; never reachable by a tutoring agent (AI-ASSESS-02, AI-TEACH-08).",
+      "isSensitive": true
+    },
+    {
+      "code": "assessment.item_bank.manage",
+      "description": "Reserved by task 64 (Phase 3): Author, review and approve question-bank items, variants, exposure limits and embargo dates (AI-ASSESS-02).",
+      "isSensitive": true
+    },
+    {
+      "code": "assessment.exam_schedule.read",
+      "description": "Reserved by task 64 (Phase 3): Read the examination timetable and sittings (LMS-EXAM, HEF-08).",
+      "isSensitive": false
+    },
+    {
+      "code": "assessment.exam_schedule.manage",
+      "description": "Reserved by task 64 (Phase 3): Schedule examinations and sittings (LMS-EXAM, HEF-08).",
+      "isSensitive": false
+    },
+    {
+      "code": "ai.agent.read",
+      "description": "Reserved by task 64 (Phase 2): Read the AI professor and agent registry: versions, approved configuration, knowledge sources and status (AI-TEACH-01, SRS 18).",
+      "isSensitive": false
+    },
+    {
+      "code": "ai.agent.approve",
+      "description": "Reserved by task 64 (Phase 2): Approve the release of an AI agent version after evaluation; HQ only (AI-TEACH-01, FMS-09, SRS 18).",
+      "isSensitive": false
+    },
+    {
+      "code": "classroom.discussion.post_own",
+      "description": "Reserved by task 64 (Phase 2): Post in the discussion forums of one's own courses (LMS-CLASS-04).",
+      "isSensitive": false
+    },
+    {
+      "code": "quality.report.read",
+      "description": "Reserved by task 64 (Phase 2): Read quality dashboards: satisfaction, completion, complaints, accessibility, audit findings and corrective actions, with small cohorts suppressed (OPS-11, HEF-11).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.settlement.read",
+      "description": "Reserved by task 64 (Phase 2): Read royalty settlements and statements of a book; franchise roles see only their own franchise (FINF-01..07, OPS-01).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.settlement.approve",
+      "description": "Reserved by task 64 (Phase 2): Approve a royalty settlement; never its preparer (FINF-05, SRS 27 POST /v1/settlements/{id}/approve).",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.network.read",
+      "description": "Reserved by task 64 (Phase 2): Read the HQ overview of the franchise network across franchises (OPS-01, OPS-11).",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.audit.read",
+      "description": "Reserved by task 64 (Phase 4): Read the audits, findings and corrective actions of one's own franchise (REG-05, SRS 26 audit inspections).",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.audit.respond",
+      "description": "Reserved by task 64 (Phase 4): Submit evidence and corrective actions for an audit finding of one's own franchise (REG-05).",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.audit.close",
+      "description": "Reserved by task 64 (Phase 4): Close an audit finding after review; HQ only, never the responder (REG-05).",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.centre_request.read",
+      "description": "Reserved by task 64 (Phase 4): Read the centre requests of one's own franchise (OPS-04, FMS-02, task 20).",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.centre_request.submit",
+      "description": "Reserved by task 64 (Phase 4): Request a learning centre for one's own franchise (OPS-04, FMS-02, task 20).",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.centre_request.decide",
+      "description": "Reserved by task 64 (Phase 4): Decide a centre request and create the centre tenant; HQ only (OPS-04, FMS-02).",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.agreement.read",
+      "description": "Reserved by task 64 (Phase 1): Read one's own franchise agreement versions, territory rights and signed evidence; the route is not built yet (FMS-06, task 20).",
+      "isSensitive": false
+    },
+    {
+      "code": "compliance.authorization.read",
+      "description": "Reserved by task 64 (Phase 1): Read the signed country and program authorizations; they change only through owner-approved reference data (REG-01, REG-02, task 16).",
+      "isSensitive": false
+    },
+    {
+      "code": "services.ticket.read",
+      "description": "Reserved by task 64 (Phase 4): Read the support cases of one's own franchise or centre, never sensitive cases or complaints that hide the complainant (OPS-09, CMS-SVC-02).",
+      "isSensitive": false
+    },
+    {
+      "code": "people.staff_record.read",
+      "description": "Reserved by task 64 (Phase 2): Read HQ staff records and workload (CMS-FIN-05); the route must check the fixed HQ object, never a tenant from the request, so franchise staff records stay out of reach.",
+      "isSensitive": true
+    },
+    {
+      "code": "finance.procurement.read",
+      "description": "Reserved by task 64 (Phase 2): Read procurement requests (CMS-FIN-05).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.procurement.submit",
+      "description": "Reserved by task 64 (Phase 2): Submit a procurement request (CMS-FIN-05).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.procurement.approve",
+      "description": "Reserved by task 64 (Phase 2): Approve a procurement request; never its requester (CMS-FIN-05 separation of requester and approver).",
+      "isSensitive": false
+    },
+    {
+      "code": "sis.enrolment.change_own",
+      "description": "Reserved by task 64 (Phase 1): Add, drop or withdraw one's own course enrolments within the deadlines (CMS-SIS-02); task 29 grants it.",
+      "isSensitive": false
+    },
+    {
+      "code": "sis.transfer.accept",
+      "description": "Reserved by task 64 (Phase 1): Accept, as the receiving franchise, a student transfer that HQ then approves (OPS-06); task 30 grants it.",
+      "isSensitive": false
     }
   ],
   "roles": [
@@ -587,7 +740,8 @@
         "franchise.room.manage",
         "franchise.booking.manage",
         "safeguarding.report.create",
-        "services.ticket.create"
+        "services.ticket.create",
+        "services.ticket.read"
       ],
       "grants": [],
       "removes": []
@@ -640,7 +794,12 @@
         "core.tenant.read",
         "safeguarding.report.create",
         "services.ticket.create",
-        "admissions.catalog_entry.publish"
+        "admissions.catalog_entry.publish",
+        "finance.settlement.read",
+        "franchise.audit.read",
+        "franchise.centre_request.read",
+        "franchise.agreement.read",
+        "services.ticket.read"
       ],
       "grants": [
         "counsellor",
@@ -682,7 +841,8 @@
         "finance.fee.read",
         "finance.fee.manage",
         "finance.award.request",
-        "finance.invoice.read"
+        "finance.invoice.read",
+        "finance.settlement.read"
       ],
       "grants": [],
       "removes": []
@@ -709,7 +869,8 @@
         "finance.fee.read",
         "finance.award.approve",
         "finance.invoice.read",
-        "finance.credit_note.approve"
+        "finance.credit_note.approve",
+        "finance.settlement.read"
       ],
       "grants": [],
       "removes": []
@@ -736,7 +897,9 @@
         "core.tenant.read",
         "core.role_grant.manage",
         "sis.letter.approve",
-        "sis.accommodation.read"
+        "sis.accommodation.read",
+        "assessment.exam_schedule.read",
+        "quality.report.read"
       ],
       "grants": ["academic_reviewer", "examiner", "marker", "equivalence_approver"],
       "removes": []
@@ -756,7 +919,7 @@
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
-      "permissions": ["curriculum.version.review"],
+      "permissions": ["curriculum.version.review", "ai.agent.read"],
       "grants": [],
       "removes": []
     },
@@ -775,7 +938,12 @@
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
-      "permissions": ["assessment.moderation.resolve"],
+      "permissions": [
+        "assessment.moderation.resolve",
+        "assessment.appeal.read",
+        "assessment.item_bank.read",
+        "assessment.exam_schedule.read"
+      ],
       "grants": [],
       "removes": []
     },
@@ -813,7 +981,12 @@
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
-      "permissions": ["curriculum.version.approve", "credentials.award.approve"],
+      "permissions": [
+        "curriculum.version.approve",
+        "credentials.award.approve",
+        "ai.agent.read",
+        "quality.report.read"
+      ],
       "grants": [],
       "removes": []
     },
@@ -909,7 +1082,8 @@
         "core.session.revoke",
         "core.tenant.read",
         "core.role_grant.manage",
-        "core.privileged_removal.read"
+        "core.privileged_removal.read",
+        "people.staff_record.read"
       ],
       "grants": [
         "franchise_admin",
@@ -991,7 +1165,10 @@
         "core.file.upload",
         "core.file.read",
         "franchise.renewal.manage",
-        "franchise.exit.approve"
+        "franchise.exit.approve",
+        "quality.report.read",
+        "franchise.network.read",
+        "compliance.authorization.read"
       ],
       "grants": [],
       "removes": []
@@ -1109,6 +1286,8 @@
         "finance.fee.manage",
         "finance.award.request",
         "finance.invoice.read",
+        "finance.settlement.read",
+        "finance.procurement.read",
         "finance.reconciliation.manage"
       ],
       "grants": [],
@@ -1139,6 +1318,8 @@
         "finance.award.approve",
         "finance.invoice.read",
         "finance.credit_note.approve",
+        "finance.settlement.read",
+        "finance.procurement.read",
         "finance.reconciliation.approve"
       ],
       "grants": [],
