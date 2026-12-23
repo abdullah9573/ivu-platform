@@ -882,15 +882,16 @@ BEGIN
         USING ERRCODE = 'check_violation';
     ELSIF NEW.status = 'failed' AND EXISTS (
             SELECT 1 FROM finance.statement_lines l
-              JOIN finance.reconciliation_runs r
-                ON r.tenant_id = l.tenant_id AND r.statement_id = l.statement_id
+              JOIN finance.provider_statements st
+                ON st.tenant_id = l.tenant_id AND st.id = l.statement_id
              WHERE l.tenant_id = OLD.tenant_id AND l.kind = 'refund'
                AND l.provider_ref = coalesce(NEW.provider_refund_ref, OLD.provider_refund_ref)
-               AND r.provider_account_id = OLD.provider_account_id
-               AND r.status <> 'superseded') THEN
-      -- A provider statement under reconciliation (proposed, posted or
-      -- closed) shows the money left: never freed for a second refund on a
-      -- later "failed" answer (task 54 commit review).
+               AND st.provider_account_id = OLD.provider_account_id
+               AND st.status = 'active') THEN
+      -- An imported provider statement (with or without a run) shows the
+      -- money left: never freed for a second refund on a later "failed"
+      -- answer (task 54 commit reviews). The import takes the same
+      -- reconciliation lock (its guard), so the two never interleave.
       RAISE EXCEPTION 'finance.refund_settled_by_reconciliation: a posted run already queued this refund line'
         USING ERRCODE = 'check_violation';
     END IF;

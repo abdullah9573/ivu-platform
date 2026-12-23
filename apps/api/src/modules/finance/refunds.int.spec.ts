@@ -1303,7 +1303,7 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
   });
 
   describe('reconciliation races, failed refunds (task 54 domain review)', () => {
-    it('never lets a pending refund fail once its line is under reconciliation', async () => {
+    it('never lets a pending refund fail once an imported statement lists its line', async () => {
       const book = await newBook();
       const opening = await requestOpening(
         api.writer,
@@ -1355,15 +1355,8 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
           { providerAccountId: book.accountId, fileId: await statementFile(book, bytes) },
           later,
         );
-        const run = await runReconciliation(
-          api.writer,
-          writeRequest(reconOfficer, book.tenantId),
-          statement.statement.id,
-        );
-        // The pending refund's line waits for the refund (no money difference).
-        expect(run.run.openItemCount).toBe(1);
-        // The statement shows the money left: a later "failed" answer is
-        // refused, so the money is never freed for a second refund.
+        // The imported statement (no run yet) shows the money left: a later
+        // "failed" answer is refused, so it is never freed for a second refund.
         refundOutcome = 'failed';
         expect(
           await problemOf(
@@ -1387,7 +1380,14 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
             )
           ).rows[0]!.status,
         ).toBe('sent');
-        // The line still matches the pending refund's state: the run posts.
+        // The run sees the pending refund: its line waits for it (no money
+        // difference), and the run posts.
+        const run = await runReconciliation(
+          api.writer,
+          writeRequest(reconOfficer, book.tenantId),
+          statement.statement.id,
+        );
+        expect(run.run.openItemCount).toBe(1);
         const posted = await postRun(
           api.writer,
           writeRequest(reconApprover, book.tenantId),

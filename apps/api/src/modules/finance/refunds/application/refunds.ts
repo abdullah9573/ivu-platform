@@ -66,9 +66,10 @@ import { REFUND_ERROR_STATUS, RefundError, refundErrorOf } from '../domain/refun
 // TODO(M1-29): take the withdrawal day from the student's withdrawal record
 // once course and program withdrawals exist; until then the finance officer
 // states it and the approver checks it.
-// TODO(M1-28): on the HQ book, HQ default tuition applies HQ's refund rules;
-// apply the rules of the student's franchise once the student record links
-// the student to it (decision log 2026-12-24, task 54).
+// TODO(M1-51): on the HQ book, HQ default tuition applies HQ's refund rules;
+// apply the rules of the student's franchise through the student-tenant
+// links of task 28 when the exit work settles refund obligations under each
+// franchise's rules (decision log 2026-12-24, task 54).
 
 /** Turns a refund or finance refusal into a fixed problem. */
 export function refundProblem(error: unknown): unknown {
