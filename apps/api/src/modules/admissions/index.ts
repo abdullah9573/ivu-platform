@@ -84,6 +84,7 @@ export {
   DEFERRED_SHRED_BATCH,
   admissionsJobSet,
   flagRecentDuplicatePersons,
+  unindexWithdrawnApplicants,
   reconcileApplicantLinks,
   shredReleasedConvertedLeads,
 } from './admissions-jobs.js';

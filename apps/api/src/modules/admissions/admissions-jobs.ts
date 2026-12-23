@@ -15,7 +15,8 @@ import type {
 // interleaved call left behind never outlives its reason for long.
 // `admissions-duplicate-persons` matches again the applications submitted
 // in the last 7 days, so a duplicate-person flag the submission's own step
-// missed is raised (Milestone 1 task 25).
+// missed is raised, after clearing the fingerprints of withdrawn applicants
+// a legal hold no longer covers (Milestone 1 task 25).
 // `admissions-converted-lead-shred` completes the shred of converted leads
 // whose consent was withdrawn while their person was under a legal hold,
 // once the hold is released (SEC-08; commit security review of task 24),
@@ -71,6 +72,23 @@ export async function flagRecentDuplicatePersons(
     [batchSize],
   );
   return Number(rows[0]?.raised ?? 0);
+}
+
+/**
+ * Clears the identity fingerprints of active persons with no live
+ * application and no legal hold (core.unindex_withdrawn_applicants(),
+ * Milestone 1 task 25): a withdrawal under a hold leaves the fingerprint,
+ * and this clears it after the release. Returns how many it cleared.
+ */
+export async function unindexWithdrawnApplicants(
+  pool: Pick<pg.Pool, 'query'>,
+  batchSize = DUPLICATE_SWEEP_BATCH,
+): Promise<number> {
+  const { rows } = await pool.query<{ cleared: number }>(
+    'SELECT core.unindex_withdrawn_applicants($1::int) AS cleared',
+    [batchSize],
+  );
+  return Number(rows[0]?.cleared ?? 0);
 }
 
 /** Leads shredded, or keys destroyed, per call of the deferred shred. */
@@ -194,7 +212,22 @@ export function admissionsJobSet(keyStore?: PersonalDataKeyStore): ModuleJobSet 
           name: 'admissions-duplicate-persons',
           everyMs: 15 * 60 * 1000,
           run: async () => {
-            await flagRecentDuplicatePersons(context.pool);
+            // Each step on its own: one failing never stops the other.
+            let failed = false;
+            for (const sweep of [unindexWithdrawnApplicants, flagRecentDuplicatePersons]) {
+              try {
+                await sweep(context.pool);
+              } catch {
+                failed = true;
+              }
+            }
+            if (failed) {
+              context.alert({
+                source: 'admissions',
+                code: 'duplicate-person-sweep-failed',
+                message: 'a duplicate-person sweep step failed; retried on the next run',
+              });
+            }
           },
         },
       ];

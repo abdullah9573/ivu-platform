@@ -687,6 +687,12 @@ BEGIN
     RAISE EXCEPTION 'admissions.duplicate_person_not_found: no such flag'
       USING ERRCODE = 'no_data_found';
   END IF;
+  -- No officer decides a flag about themself (conflict of interest; commit
+  -- review of PR #100).
+  IF v_me IN (v_flag.person_id, v_flag.other_person_id) THEN
+    RAISE EXCEPTION 'admissions.permission_denied: an officer never decides a flag about themself'
+      USING ERRCODE = '42501';
+  END IF;
   -- Lock order, as in admissions.match_duplicate_person(): the holds lock 24
   -- first (the hold checks, held to commit), then key 29 for both persons in
   -- sorted order, then the row.
@@ -1174,6 +1180,10 @@ BEGIN
   END IF;
   IF v_me IS NULL THEN
     RAISE EXCEPTION 'admissions.permission_denied: a decision is a signed-in person''s'
+      USING ERRCODE = '42501';
+  END IF;
+  IF v_me IN (OLD.person_id, OLD.other_person_id) THEN
+    RAISE EXCEPTION 'admissions.permission_denied: an officer never decides a flag about themself'
       USING ERRCODE = '42501';
   END IF;
   IF NEW.status = 'link_proposed' AND NEW.proposed_by IS DISTINCT FROM v_me THEN
@@ -5850,6 +5860,7 @@ CREATE FUNCTION core.index_applicant_identity(p_application_id uuid, p_hmac byte
 DECLARE
   v_me uuid := app.person_id();
   v_status text;
+  v_held boolean;
 BEGIN
   IF v_me IS NULL THEN
     RAISE EXCEPTION 'core.identity_index_not_allowed: only the signed-in applicant'
@@ -5860,12 +5871,12 @@ BEGIN
     RAISE EXCEPTION 'core.identity_index_invalid: a 32-byte HMAC and its key version'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
-  -- The person row first: an erasure (which locks it too) either went
-  -- before, and the status says so, or waits.
-  SELECT p.status INTO v_status FROM core.persons p WHERE p.id = v_me FOR UPDATE;
-  IF NOT FOUND OR v_status <> 'active' THEN
-    RETURN;
-  END IF;
+  -- A held person's record stays as it is (SEC-08). The holds lock 24
+  -- first, held to commit; the application check comes before the hold's
+  -- answer is used, so the error never depends on a hold (security review
+  -- round 3); then the person row (an erasure, which locks it too, either
+  -- went before, and the status says so, or waits).
+  v_held := privacy.person_on_hold(v_me);
   -- Only at or after a submission of the caller's own (task 25: "set at
   -- submission").
   PERFORM 1 FROM admissions.applications a
@@ -5874,6 +5885,13 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'core.identity_index_not_allowed: no submitted application of the caller'
       USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF v_held THEN
+    RETURN;
+  END IF;
+  SELECT p.status INTO v_status FROM core.persons p WHERE p.id = v_me FOR UPDATE;
+  IF NOT FOUND OR v_status <> 'active' THEN
+    RETURN;
   END IF;
   -- Written on every call (the owner reads no HMAC: its column grants are
   -- for writing only), so a replay only bumps the row version.
@@ -9923,7 +9941,9 @@ DECLARE
   v_me uuid := app.person_id();
   v_status text;
 BEGIN
-  IF v_me IS NULL THEN
+  -- Under a hold the fingerprint stays (SEC-08); the worker clears it after
+  -- the release (core.unindex_withdrawn_applicants()). Holds lock 24 first.
+  IF v_me IS NULL OR privacy.person_on_hold(v_me) THEN
     RETURN;
   END IF;
   SELECT p.status INTO v_status FROM core.persons p WHERE p.id = v_me FOR UPDATE;
@@ -9949,6 +9969,56 @@ ALTER FUNCTION core.unindex_applicant_identity() OWNER TO fn_core_identity;
 --
 
 COMMENT ON FUNCTION core.unindex_applicant_identity() IS 'Clears the signed-in person''s identity HMAC once no application of theirs is live (task 25): withdrawn applicants never match.';
+
+--
+-- Name: unindex_withdrawn_applicants(integer); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.unindex_withdrawn_applicants(p_limit integer) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_person uuid;
+  v_cleared integer := 0;
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 1000 THEN
+    RAISE EXCEPTION 'core.unindex_limit: the batch size is 1 to 1000'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  FOR v_person IN
+    SELECT p.id FROM core.persons p
+     WHERE p.status = 'active' AND p.identity_hmac_key_version IS NOT NULL
+       AND NOT core.person_has_live_application(p.id)
+       -- Held persons are left out before the limit counts (the first call
+       -- takes the holds lock 24, before any person row), so held persons
+       -- never fill every batch (security review round 3).
+       AND NOT privacy.person_on_hold(p.id)
+     ORDER BY p.id
+     LIMIT p_limit
+  LOOP
+    CONTINUE WHEN privacy.person_on_hold(v_person);
+    PERFORM 1 FROM core.persons p
+     WHERE p.id = v_person AND p.status = 'active' AND p.identity_hmac_key_version IS NOT NULL
+       FOR UPDATE;
+    CONTINUE WHEN NOT FOUND OR core.person_has_live_application(v_person);
+    UPDATE core.persons p
+       SET identity_hmac = NULL, identity_hmac_key_version = NULL,
+           row_version = p.row_version + 1, updated_at = pg_catalog.now()
+     WHERE p.id = v_person;
+    v_cleared := v_cleared + 1;
+  END LOOP;
+  RETURN v_cleared;
+END
+$$;
+
+ALTER FUNCTION core.unindex_withdrawn_applicants(p_limit integer) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION unindex_withdrawn_applicants(p_limit integer); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.unindex_withdrawn_applicants(p_limit integer) IS 'Worker clean-up: clears the identity HMAC of active, unheld persons without a live application (task 25).';
 
 --
 -- Name: write_identity_audit(uuid, text, text, text, uuid, uuid, text, text); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -16524,9 +16594,18 @@ BEGIN
     RETURN false;
   END IF;
   PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  -- A hold of the person, or of a tenant handling one of their submitted
+  -- applications, withdrawn ones included (the tenant rule of
+  -- privacy.lead_on_hold(), task 24: a tenant hold keeps its applicants'
+  -- records as they are).
   RETURN EXISTS (SELECT 1 FROM privacy.legal_holds h
                   WHERE h.tenant_id = app.hq_tenant_id() AND h.released_at IS NULL
-                    AND h.scope_type = 'person' AND h.scope_id = p_person_id);
+                    AND ((h.scope_type = 'person' AND h.scope_id = p_person_id)
+                         OR (h.scope_type = 'tenant'
+                             AND h.scope_id IN (SELECT a.handling_tenant_id
+                                                  FROM admissions.applications a
+                                                 WHERE a.person_id = p_person_id
+                                                   AND a.status <> 'draft'))));
 END
 $$;
 
@@ -39045,6 +39124,7 @@ GRANT INSERT(catalog_entry_id) ON TABLE admissions.applications TO app_api;
 
 GRANT UPDATE(handling_tenant_id) ON TABLE admissions.applications TO fn_admissions_submit;
 GRANT UPDATE(handling_tenant_id) ON TABLE admissions.applications TO fn_admissions_dedupe;
+GRANT SELECT(handling_tenant_id) ON TABLE admissions.applications TO fn_privacy_requests;
 
 --
 -- Name: COLUMN applications.lead_tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -39088,6 +39168,7 @@ GRANT INSERT(form_answers_enc),UPDATE(form_answers_enc) ON TABLE admissions.appl
 
 GRANT UPDATE(status) ON TABLE admissions.applications TO app_api;
 GRANT UPDATE(status) ON TABLE admissions.applications TO fn_admissions_submit;
+GRANT SELECT(status) ON TABLE admissions.applications TO fn_privacy_requests;
 GRANT SELECT(status) ON TABLE admissions.applications TO fn_core_identity;
 
 --
@@ -39253,7 +39334,7 @@ GRANT SELECT(identity_hmac) ON TABLE core.persons TO fn_admissions_dedupe;
 -- Name: COLUMN persons.identity_hmac_key_version; Type: ACL; Schema: core; Owner: app_migrator
 --
 
-GRANT UPDATE(identity_hmac_key_version) ON TABLE core.persons TO fn_core_identity;
+GRANT SELECT(identity_hmac_key_version),UPDATE(identity_hmac_key_version) ON TABLE core.persons TO fn_core_identity;
 GRANT SELECT(identity_hmac_key_version) ON TABLE core.persons TO fn_admissions_dedupe;
 
 --
@@ -39618,6 +39699,13 @@ REVOKE ALL ON FUNCTION core.tenant_status_guard() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION core.unindex_applicant_identity() FROM PUBLIC;
 GRANT ALL ON FUNCTION core.unindex_applicant_identity() TO app_api;
+
+--
+-- Name: FUNCTION unindex_withdrawn_applicants(p_limit integer); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.unindex_withdrawn_applicants(p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.unindex_withdrawn_applicants(p_limit integer) TO app_worker;
 
 --
 -- Name: FUNCTION write_identity_audit(p_tenant_id uuid, p_category text, p_action text, p_target_type text, p_target_id uuid, p_subject_person_id uuid, p_reason_code text, p_outcome text); Type: ACL; Schema: core; Owner: app_migrator
@@ -40914,6 +41002,7 @@ GRANT ALL ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) TO 
 
 REVOKE ALL ON FUNCTION privacy.person_on_hold(p_person_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION privacy.person_on_hold(p_person_id uuid) TO fn_admissions_dedupe;
+GRANT ALL ON FUNCTION privacy.person_on_hold(p_person_id uuid) TO fn_core_identity;
 
 --
 -- Name: FUNCTION purge_expired_export_packages(p_limit integer); Type: ACL; Schema: privacy; Owner: fn_privacy_retention

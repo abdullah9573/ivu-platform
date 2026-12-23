@@ -195,8 +195,8 @@ CREATE POLICY dedupe_insert ON admissions.duplicate_person_events FOR INSERT
 -- ---------------------------------------------------------------------------
 
 -- Every flag starts `open` and moves only along the steps in the header; a
--- decision is always the signed-in caller's, and the approver of a link is
--- never its proposer. The definer below checks the permission, the scope
+-- decision is always the signed-in caller's, never one of the flag's two
+-- persons, and the approver of a link is never its proposer. The definer below checks the permission, the scope
 -- and the persons; this trigger keeps the machine for any writer.
 CREATE FUNCTION admissions.guard_duplicate_person_flag() RETURNS trigger
   LANGUAGE plpgsql
@@ -231,6 +231,10 @@ BEGIN
   END IF;
   IF v_me IS NULL THEN
     RAISE EXCEPTION 'admissions.permission_denied: a decision is a signed-in person''s'
+      USING ERRCODE = '42501';
+  END IF;
+  IF v_me IN (OLD.person_id, OLD.other_person_id) THEN
+    RAISE EXCEPTION 'admissions.permission_denied: an officer never decides a flag about themself'
       USING ERRCODE = '42501';
   END IF;
   IF NEW.status = 'link_proposed' AND NEW.proposed_by IS DISTINCT FROM v_me THEN
@@ -493,6 +497,12 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'admissions.duplicate_person_not_found: no such flag'
       USING ERRCODE = 'no_data_found';
+  END IF;
+  -- No officer decides a flag about themself (conflict of interest; commit
+  -- review of PR #100).
+  IF v_me IN (v_flag.person_id, v_flag.other_person_id) THEN
+    RAISE EXCEPTION 'admissions.permission_denied: an officer never decides a flag about themself'
+      USING ERRCODE = '42501';
   END IF;
   -- Lock order, as in admissions.match_duplicate_person(): the holds lock 24
   -- first (the hold checks, held to commit), then key 29 for both persons in

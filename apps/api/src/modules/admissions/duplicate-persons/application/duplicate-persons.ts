@@ -125,12 +125,22 @@ function toEvent(row: EventRow): DuplicatePersonEvent {
   };
 }
 
+/**
+ * An officer never sees, or decides, a flag about themself (conflict of
+ * interest; commit review of PR #100): such a flag answers 404 to them.
+ */
+function notAboutCaller(callerId: string) {
+  return sql`f.person_id <> ${callerId}::uuid AND f.other_person_id <> ${callerId}::uuid`;
+}
+
 async function readFlagIn(
   tx: ContextTransaction,
+  callerId: string,
   flagId: string,
 ): Promise<DuplicatePersonFlagDetail> {
   const result = await tx.execute<FlagRow>(
-    sql`${FLAG_SELECT} WHERE f.tenant_id = ${HQ_TENANT_ID}::uuid AND f.id = ${flagId}::uuid`,
+    sql`${FLAG_SELECT} WHERE f.tenant_id = ${HQ_TENANT_ID}::uuid AND f.id = ${flagId}::uuid
+                          AND ${notAboutCaller(callerId)}`,
   );
   const row = result.rows[0];
   if (row === undefined) throw new NotFoundException();
@@ -158,7 +168,7 @@ export async function listDuplicatePersons(
   return withTransactionContext(db, hqContext(caller), async (tx) => {
     const result = await tx.execute<FlagRow>(
       sql`${FLAG_SELECT}
-           WHERE f.tenant_id = ${HQ_TENANT_ID}::uuid
+           WHERE f.tenant_id = ${HQ_TENANT_ID}::uuid AND ${notAboutCaller(caller.personId)}
              ${query.status === undefined ? sql`` : sql`AND f.status = ${query.status}`}
              ${query.beforeId === undefined ? sql`` : sql`AND f.id < ${query.beforeId}::uuid`}
            ORDER BY f.id DESC
@@ -180,7 +190,9 @@ export async function readDuplicatePerson(
   caller: LeadCaller,
   flagId: string,
 ): Promise<DuplicatePersonFlagDetail> {
-  return withTransactionContext(db, hqContext(caller), (tx) => readFlagIn(tx, flagId));
+  return withTransactionContext(db, hqContext(caller), (tx) =>
+    readFlagIn(tx, caller.personId, flagId),
+  );
 }
 
 /** A step taken or replayed, and the flag re-read in HQ scope. */
@@ -228,6 +240,8 @@ export async function decideDuplicatePerson(
   } catch (error) {
     throw leadProblem(error);
   }
-  const flag = await withTransactionContext(db, context, (tx) => readFlagIn(tx, flagId));
+  const flag = await withTransactionContext(db, context, (tx) =>
+    readFlagIn(tx, caller.personId, flagId),
+  );
   return { outcome, flag };
 }

@@ -62,6 +62,7 @@ import {
   reassignApplication,
   flagRecentDuplicatePersons,
   reconcileApplicantLinks,
+  unindexWithdrawnApplicants,
   shredReleasedConvertedLeads,
   saveDraft,
   stepLead,
@@ -2148,6 +2149,110 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
       // Matching again raises nothing new for the pair.
       await flagRecentDuplicatePersons(worker.writerPool);
       expect(await flagsOf(second.applicant.personId)).toHaveLength(1);
+    });
+
+    it('never matches a person whose live application is handled by a tenant under a legal hold', async () => {
+      // A franchise of its own, so its hold freezes no other test's data.
+      const heldTenant = await newFranchise('XP');
+      const birthDate = uniqueBirthDate();
+      await submitted(heldTenant, 'tenant-held-first', birthDate);
+      const body = {
+        scopeType: 'tenant' as const,
+        scopeId: heldTenant,
+        reasonCode: 'litigation',
+        caseReference: 'EX-2027/225',
+      };
+      const placed = await placeLegalHold(api.writer, {
+        caller: await callerOf(privacyOfficer),
+        idempotency: idem('POST /v1/legal-holds', body),
+        body,
+      });
+      const later = await submitted(franchiseB, 'tenant-held-second', birthDate);
+      expect(await flagsOf(later.applicant.personId)).toEqual([]);
+      await requestLegalHoldRelease(api.writer, {
+        caller: await callerOf(privacyOfficer),
+        idempotency: idem('POST /v1/legal-holds/:holdId/release-request', {
+          reasonCode: 'matter_closed',
+        }),
+        holdId: placed.hold.id,
+        body: { reasonCode: 'matter_closed' },
+      });
+      await releaseLegalHold(api.writer, {
+        caller: await callerOf(privacyOfficerB),
+        idempotency: idem('POST /v1/legal-holds/:holdId/release'),
+        holdId: placed.hold.id,
+      });
+      // Once released, the worker sweep raises the flag.
+      await flagRecentDuplicatePersons(worker.writerPool);
+      expect(await flagsOf(later.applicant.personId)).toHaveLength(1);
+    });
+
+    it('never lets an officer see or decide a flag about themself', async () => {
+      const birthDate = uniqueBirthDate();
+      // An admissions officer who also applied (fake person, "Alex Example").
+      const officerApplicant = await hqHolder('admissions_officer');
+      const draft = await completeDraft(officerApplicant, await publishedEntry(franchiseA), {
+        ...COMPLETE,
+        birthDate,
+      });
+      await submit(officerApplicant, draft.id);
+      const other = await submitted(franchiseB, 'self-flag-other', birthDate);
+      const flags = await flagsOf(other.applicant.personId);
+      expect(flags).toHaveLength(1);
+      const flagId = String(flags[0]!.id);
+
+      expect(await problemOf(step(officerApplicant, flagId, 'keep_separate', 1))).toMatchObject({
+        status: 403,
+        code: 'admissions.permission_denied',
+      });
+      expect(
+        await problemOf(readDuplicatePerson(api.reader, await callerOf(officerApplicant), flagId)),
+      ).toMatchObject({ status: 404 });
+      const page = await listDuplicatePersons(api.reader, await callerOf(officerApplicant), {
+        limit: 100,
+      });
+      expect(page.items.map((item) => item.id)).not.toContain(flagId);
+      // Another officer decides it.
+      expect((await step(officer, flagId, 'keep_separate', 1)).flag.status).toBe('kept_separate');
+    });
+
+    it('keeps a held applicant’s fingerprint on withdrawal and clears it after the release', async () => {
+      const held = await submitted(franchiseA, 'hold-unindex', uniqueBirthDate());
+      const body = {
+        scopeType: 'person' as const,
+        scopeId: held.applicant.personId,
+        reasonCode: 'litigation',
+        caseReference: 'EX-2027/325',
+      };
+      const placed = await placeLegalHold(api.writer, {
+        caller: await callerOf(privacyOfficer),
+        idempotency: idem('POST /v1/legal-holds', body),
+        body,
+      });
+      await withdrawApplication(
+        api.writer,
+        keyStore,
+        write(held.applicant, 'POST /v1/me/applications/{applicationId}/withdraw'),
+        held.applicationId,
+      );
+      expect((await identityOf(held.applicant.personId)).indexed).toBe(true);
+      await unindexWithdrawnApplicants(worker.writerPool);
+      expect((await identityOf(held.applicant.personId)).indexed).toBe(true);
+      await requestLegalHoldRelease(api.writer, {
+        caller: await callerOf(privacyOfficer),
+        idempotency: idem('POST /v1/legal-holds/:holdId/release-request', {
+          reasonCode: 'matter_closed',
+        }),
+        holdId: placed.hold.id,
+        body: { reasonCode: 'matter_closed' },
+      });
+      await releaseLegalHold(api.writer, {
+        caller: await callerOf(privacyOfficerB),
+        idempotency: idem('POST /v1/legal-holds/:holdId/release'),
+        holdId: placed.hold.id,
+      });
+      expect(await unindexWithdrawnApplicants(worker.writerPool)).toBeGreaterThanOrEqual(1);
+      expect((await identityOf(held.applicant.personId)).indexed).toBe(false);
     });
 
     it('never matches an applicant whose applications are all withdrawn', async () => {

@@ -319,7 +319,9 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
         'identity_hmac_key_version',
       ]),
       [IDENTITY_OWNER]: columnPrivileges([
-        ['SELECT', ['id', 'status', 'created_at', 'row_version']],
+        // The key version finds fingerprinted persons for the worker's
+        // clean-up (core.unindex_withdrawn_applicants(), task 25).
+        ['SELECT', ['id', 'status', 'created_at', 'row_version', 'identity_hmac_key_version']],
         [
           'UPDATE',
           [
@@ -1726,8 +1728,10 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         'application_number',
       ]),
       [DEDUPE_OWNER]: columns('UPDATE', ['handling_tenant_id']),
-      // The legal-hold check resolves a converted lead to its person.
-      fn_privacy_requests: columns('SELECT', ['id', 'person_id']),
+      // The legal-hold check resolves a converted lead to its person
+      // and, for the duplicate-person match (task 25), a person to the
+      // tenants handling their live applications.
+      fn_privacy_requests: columns('SELECT', ['id', 'person_id', 'handling_tenant_id', 'status']),
       // The identity HMAC is set only for a live application of the caller
       // (core.index_applicant_identity(), task 25).
       [IDENTITY_OWNER]: columns('SELECT', ['id', 'person_id', 'status']),
@@ -3212,7 +3216,9 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.flag_duplicate_persons(uuid, uuid)': ['app_api'],
   'admissions.flag_recent_duplicate_persons(integer)': ['app_worker'],
   'admissions.decide_duplicate_person(uuid, text, integer, uuid)': ['app_api'],
-  'privacy.person_on_hold(uuid)': [DEDUPE_OWNER],
+  'privacy.person_on_hold(uuid)': [DEDUPE_OWNER, IDENTITY_OWNER],
+  // The worker clears the fingerprints of withdrawn, unheld applicants.
+  'core.unindex_withdrawn_applicants(integer)': ['app_worker'],
 };
 
 /**
