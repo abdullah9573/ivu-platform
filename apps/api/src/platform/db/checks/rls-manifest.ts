@@ -3136,7 +3136,9 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // and privacy's hold check for one converted lead (commit review of task 24).
   'admissions.current_application_notice(text)': ['app_api'],
   'admissions.shred_released_converted_leads(integer)': ['app_worker'],
-  'admissions.pending_lead_key_destructions(timestamp with time zone, uuid, integer)': ['app_worker'],
+  'admissions.pending_lead_key_destructions(timestamp with time zone, uuid, integer)': [
+    'app_worker',
+  ],
   'admissions.claim_lead_key_destruction(uuid, uuid)': ['app_worker'],
   'admissions.mark_lead_key_destroyed(uuid, uuid)': ['app_worker'],
   'admissions.person_lead_keys_pending(uuid)': ['app_api'],
