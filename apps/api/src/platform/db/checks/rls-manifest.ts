@@ -4059,6 +4059,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     ADMISSIONS_ELIGIBILITY_OWNER,
     ADMISSIONS_OFFERS_OWNER,
   ],
+  'admissions.source_course_key(text, text)': ['app_api', ADMISSIONS_EQUIVALENCE_OWNER],
   'admissions.credit_transfer_course(uuid)': ['app_api'],
   'admissions.matching_equivalence_mappings(text, text, text, integer, uuid)': ['app_api'],
   'admissions.request_credit_transfer(uuid, text, uuid, text, text, text, integer, text, text, uuid)':

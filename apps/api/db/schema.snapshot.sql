@@ -1460,6 +1460,8 @@ DECLARE
   v_outcome text;
   v_target_credits integer;
   v_target_type text;
+  v_used_credits bigint;
+  v_needed_credits integer;
   v_id uuid;
 BEGIN
   SELECT r.application_id INTO v_application FROM admissions.credit_transfer_requests r
@@ -1526,6 +1528,37 @@ BEGIN
      AND v_request.source_credits_x100 < v_target_credits THEN
     RAISE EXCEPTION 'admissions.equivalence_credits_short: the source credits are fewer than the course''s'
       USING ERRCODE = 'check_violation';
+  END IF;
+  -- One source course's credits are spent once (commit security review of
+  -- task 56): under the application lock, the other live approvals of the
+  -- same source course (first approvals and completed ones, never refused)
+  -- use the credits their mapping needs, or for an assessment the target
+  -- course's; this approval must fit in what is left.
+  IF p_approve AND v_request.kind = 'transfer_credit' THEN
+    SELECT COALESCE(pg_catalog.sum(CASE WHEN f.mapping_id IS NOT NULL
+                                        THEN m.min_source_credits_x100
+                                        ELSE c.credits_x100 END), 0)
+      INTO v_used_credits
+      FROM admissions.credit_transfer_requests r
+      JOIN admissions.credit_transfer_decisions f
+        ON f.request_id = r.id AND f.outcome = 'first_approval'
+      LEFT JOIN curriculum.equivalence_mappings m ON m.id = f.mapping_id
+      LEFT JOIN LATERAL admissions.credit_transfer_course(r.target_course_version_id) c ON true
+     WHERE r.application_id = v_app.id AND r.id <> v_request.id AND r.kind = 'transfer_credit'
+       AND admissions.source_course_key(r.source_institution, r.source_course_code)
+           = admissions.source_course_key(v_request.source_institution,
+                                          v_request.source_course_code)
+       AND NOT EXISTS (SELECT 1 FROM admissions.credit_transfer_decisions x
+                        WHERE x.request_id = r.id AND x.outcome = 'refused');
+    SELECT CASE WHEN p_mapping_id IS NOT NULL THEN m.min_source_credits_x100
+                ELSE v_target_credits END
+      INTO v_needed_credits
+      FROM (SELECT 1) one
+      LEFT JOIN curriculum.equivalence_mappings m ON m.id = p_mapping_id;
+    IF v_used_credits + v_needed_credits > v_request.source_credits_x100 THEN
+      RAISE EXCEPTION 'admissions.equivalence_credits_exhausted: the source course''s credits are used by other approvals'
+        USING ERRCODE = 'check_violation';
+    END IF;
   END IF;
   SELECT d.outcome INTO v_last FROM admissions.credit_transfer_decisions d
    WHERE d.request_id = v_request.id ORDER BY d.sequence_no DESC LIMIT 1;
@@ -2326,7 +2359,22 @@ CREATE FUNCTION admissions.foreign_credential_settled(p_check_id uuid) RETURNS b
       FROM admissions.credit_transfer_requests r
       JOIN admissions.credit_transfer_decisions d ON d.request_id = r.id
      WHERE r.eligibility_check_id = p_check_id
-       AND d.outcome IN ('approved', 'refused'))
+       AND (d.outcome = 'approved'
+            OR (d.outcome = 'refused'
+                AND EXISTS (
+                  SELECT 1
+                    FROM admissions.applications a
+                    CROSS JOIN LATERAL (
+                      SELECT v.checks
+                        FROM curriculum.eligibility_rule_versions v
+                       WHERE v.program_version_id = a.program_version_id
+                         AND v.status = 'approved'
+                         AND v.effective_from <= (pg_catalog.now() AT TIME ZONE 'UTC')::date
+                       ORDER BY v.effective_from DESC, v.version_no DESC
+                       LIMIT 1) rule
+                    CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(rule.checks) e
+                   WHERE a.id = r.application_id
+                     AND e.value ->> 'code' = r.check_code))))
 $$;
 
 ALTER FUNCTION admissions.foreign_credential_settled(p_check_id uuid) OWNER TO fn_admissions_equivalence;
@@ -2335,7 +2383,7 @@ ALTER FUNCTION admissions.foreign_credential_settled(p_check_id uuid) OWNER TO f
 -- Name: FUNCTION foreign_credential_settled(p_check_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_equivalence
 --
 
-COMMENT ON FUNCTION admissions.foreign_credential_settled(p_check_id uuid) IS 'A foreign-credential finding whose equivalence request is decided (CMS-ADM-06; task 56).';
+COMMENT ON FUNCTION admissions.foreign_credential_settled(p_check_id uuid) IS 'A foreign-credential finding that no longer blocks: approved, or refused under a check of the rule in force (CMS-ADM-06; task 56).';
 
 --
 -- Name: guard_appeal_equivalence_independence(); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_equivalence
@@ -4457,6 +4505,19 @@ BEGIN
     RAISE EXCEPTION 'admissions.credit_transfer_duplicate: a live request exists for this course'
       USING ERRCODE = 'check_violation';
   END IF;
+  -- One source course (by its spelling-independent key) has one credit
+  -- amount and type in all of an application's requests, so its credits
+  -- cannot be stated twice (commit security review of task 56).
+  IF p_kind = 'transfer_credit' AND EXISTS (
+       SELECT 1 FROM admissions.credit_transfer_requests r
+        WHERE r.application_id = v_app.id AND r.kind = 'transfer_credit'
+          AND admissions.source_course_key(r.source_institution, r.source_course_code)
+              = admissions.source_course_key(p_source_institution, p_source_course_code)
+          AND (r.source_credits_x100 IS DISTINCT FROM p_source_credits_x100
+               OR r.source_credit_type IS DISTINCT FROM p_source_credit_type)) THEN
+    RAISE EXCEPTION 'admissions.credit_transfer_source_inconsistent: the source course has other credits in another request'
+      USING ERRCODE = 'check_violation';
+  END IF;
   -- The table's checks keep the fields of each kind.
   INSERT INTO admissions.credit_transfer_requests (application_id, kind, target_course_version_id,
                                                    source_institution, source_course_code,
@@ -4759,6 +4820,23 @@ ALTER FUNCTION admissions.shred_released_converted_leads(p_limit integer) OWNER 
 --
 
 COMMENT ON FUNCTION admissions.shred_released_converted_leads(p_limit integer) IS 'Shreds converted leads whose consent was withdrawn once no legal hold covers them (task 24).';
+
+--
+-- Name: source_course_key(text, text); Type: FUNCTION; Schema: admissions; Owner: app_migrator
+--
+
+CREATE FUNCTION admissions.source_course_key(p_institution text, p_course_code text) RETURNS text
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((regexp_replace(lower(btrim(p_institution)), '\s+'::text, ' '::text, 'g'::text) || '|'::text) || regexp_replace(lower(p_course_code), '[ ._/-]'::text, ''::text, 'g'::text));
+
+ALTER FUNCTION admissions.source_course_key(p_institution text, p_course_code text) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION source_course_key(p_institution text, p_course_code text); Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION admissions.source_course_key(p_institution text, p_course_code text) IS 'The spelling-independent key of a source course (HEF-02; task 56).';
 
 --
 -- Name: staff_document_file(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_eligibility
@@ -24560,7 +24638,7 @@ CREATE TABLE admissions.credit_transfer_requests (
     CONSTRAINT credit_transfer_requests_course_format CHECK ((source_course_code ~ '^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,39}$'::text)),
     CONSTRAINT credit_transfer_requests_credits_range CHECK (((source_credits_x100 >= 1) AND (source_credits_x100 <= 100000))),
     CONSTRAINT credit_transfer_requests_document_method CHECK (((method = 'document'::text) = (document_id IS NOT NULL))),
-    CONSTRAINT credit_transfer_requests_institution_shape CHECK ((((char_length(source_institution) >= 1) AND (char_length(source_institution) <= 200)) AND (source_institution !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT credit_transfer_requests_institution_shape CHECK ((((char_length(source_institution) >= 1) AND (char_length(source_institution) <= 200)) AND (source_institution !~ '[[:cntrl:]]'::text) AND (source_institution !~ '[\u00ad\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]'::text))),
     CONSTRAINT credit_transfer_requests_kind_fields CHECK ((((kind = 'foreign_credential'::text) AND (eligibility_check_id IS NOT NULL) AND (check_code IS NOT NULL) AND (rule_version_id IS NOT NULL) AND (target_course_version_id IS NULL) AND (source_institution IS NULL) AND (source_course_code IS NULL) AND (source_course_title IS NULL) AND (source_credits_x100 IS NULL) AND (source_credit_type IS NULL)) OR ((kind = 'transfer_credit'::text) AND (eligibility_check_id IS NULL) AND (check_code IS NULL) AND (rule_version_id IS NULL) AND (target_course_version_id IS NOT NULL) AND (source_institution IS NOT NULL) AND (source_course_code IS NOT NULL) AND (source_credits_x100 IS NOT NULL) AND (source_credit_type IS NOT NULL)) OR ((kind = 'prior_learning'::text) AND (eligibility_check_id IS NULL) AND (check_code IS NULL) AND (rule_version_id IS NULL) AND (target_course_version_id IS NOT NULL) AND (source_institution IS NOT NULL) AND (source_course_code IS NULL) AND (source_credits_x100 IS NULL) AND (source_credit_type IS NULL)))),
     CONSTRAINT credit_transfer_requests_kind_known CHECK ((kind = ANY (ARRAY['foreign_credential'::text, 'transfer_credit'::text, 'prior_learning'::text]))),
     CONSTRAINT credit_transfer_requests_method_known CHECK ((method = ANY (ARRAY['document'::text, 'video_call'::text, 'post'::text]))),
@@ -49886,6 +49964,14 @@ GRANT ALL ON FUNCTION admissions.shred_converted_leads(p_person_id uuid, p_reque
 
 REVOKE ALL ON FUNCTION admissions.shred_released_converted_leads(p_limit integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION admissions.shred_released_converted_leads(p_limit integer) TO app_worker;
+
+--
+-- Name: FUNCTION source_course_key(p_institution text, p_course_code text); Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION admissions.source_course_key(p_institution text, p_course_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.source_course_key(p_institution text, p_course_code text) TO app_api;
+GRANT ALL ON FUNCTION admissions.source_course_key(p_institution text, p_course_code text) TO fn_admissions_equivalence;
 
 --
 -- Name: FUNCTION staff_document_file(p_application_id uuid, p_document_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_eligibility

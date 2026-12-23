@@ -8,6 +8,8 @@ import type {
   CreditTransferList,
   CreditTransferPage,
   CreditTransferRequest,
+  CreditTransferSibling,
+  CreditTransferStatus,
   DecideCreditTransferRequest,
   EquivalenceMapping,
   FileDownload,
@@ -345,6 +347,58 @@ async function mappingsFor(
   }));
 }
 
+/**
+ * The application's other transfer requests, so the approver sees every
+ * credit already asked for, including a near-duplicate spelling no key
+ * catches; the definer refuses an approval beyond the same source course's
+ * credits.
+ */
+async function siblingsOf(
+  tx: ContextTransaction,
+  request: CreditTransferRequest,
+): Promise<CreditTransferSibling[]> {
+  if (request.kind !== 'transfer_credit') return [];
+  const result = await tx.execute<{
+    id: string;
+    target_course_version_id: string;
+    status: CreditTransferStatus;
+    mapping_id: string | null;
+    source_institution: string;
+    source_course_code: string;
+    source_credits_x100: number;
+    source_credit_type: string;
+    same_source: boolean;
+  }>(
+    sql`SELECT r.id::text, r.target_course_version_id::text,
+               COALESCE((SELECT d.outcome FROM admissions.credit_transfer_decisions d
+                          WHERE d.request_id = r.id ORDER BY d.sequence_no DESC LIMIT 1),
+                        'submitted') AS status,
+               (SELECT d.mapping_id::text FROM admissions.credit_transfer_decisions d
+                 WHERE d.request_id = r.id AND d.sequence_no = 1) AS mapping_id,
+               r.source_institution, r.source_course_code, r.source_credits_x100,
+               r.source_credit_type,
+               admissions.source_course_key(r.source_institution, r.source_course_code)
+                 = admissions.source_course_key(${request.sourceInstitution},
+                                                ${request.sourceCourseCode}) AS same_source
+          FROM admissions.credit_transfer_requests r
+         WHERE r.application_id = ${request.applicationId}::uuid
+           AND r.id <> ${request.id}::uuid AND r.kind = 'transfer_credit'
+         ORDER BY r.created_at, r.id
+         LIMIT 20`,
+  );
+  return result.rows.map((row) => ({
+    requestId: row.id,
+    targetCourseVersionId: row.target_course_version_id,
+    status: row.status,
+    mappingId: row.mapping_id,
+    sourceInstitution: row.source_institution,
+    sourceCourseCode: row.source_course_code,
+    sourceCreditsX100: Number(row.source_credits_x100),
+    sourceCreditType: row.source_credit_type,
+    sameSourceCourse: row.same_source,
+  }));
+}
+
 async function caseIn(
   tx: ContextTransaction,
   caller: EquivalenceCaller,
@@ -361,6 +415,7 @@ async function caseIn(
     handlingTenantId: application.handling_tenant_id,
     applicationStatus: application.status,
     matchingMappings: await mappingsFor(tx, request),
+    siblingRequests: await siblingsOf(tx, request),
     allowedActions: allowedCreditTransferActions({
       viewerId: caller.personId,
       applicantId: application.person_id,

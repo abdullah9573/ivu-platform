@@ -967,6 +967,75 @@ describe('equivalence and transfer credit (M1-56, CMS-ADM-06, HEF-02)', () => {
       });
     });
 
+    it('spends one source course’s credits once and keeps its credits consistent', async () => {
+      const app = await submitted('credits-once');
+      // 7.50 ECTS of one source course cover one 7.50 ECTS course, not two.
+      const first = await transfer(app, {
+        sourceCourseCode: 'XC-300',
+        sourceCreditsX100: 750,
+        sourceCreditType: 'ects',
+      });
+      // The same course stated with other credits is refused.
+      expect(
+        await problemOf(
+          transfer(app, {
+            targetCourseVersionId: EX102,
+            sourceCourseCode: 'xc 300',
+            sourceCreditsX100: 1500,
+            sourceCreditType: 'ects',
+          }),
+        ),
+      ).toEqual({ status: 422, code: 'admissions.credit_transfer_source_inconsistent' });
+      // Another spelling of the same course is the same course.
+      const second = await transfer(app, {
+        targetCourseVersionId: EX102,
+        sourceInstitution: '  example   foreign college ',
+        sourceCourseCode: 'XC.300',
+        sourceCreditsX100: 750,
+        sourceCreditType: 'ects',
+      });
+      await decide(approverA, first.id, { decision: 'approve', reasonCode: 'assessed_equivalent' });
+      const view = await readCreditTransferCase(api.reader, await callerOf(approverB), second.id);
+      expect(view.siblingRequests).toEqual([
+        {
+          requestId: first.id,
+          targetCourseVersionId: EX101,
+          status: 'first_approval',
+          mappingId: null,
+          sourceInstitution: 'Example Foreign College',
+          sourceCourseCode: 'XC-300',
+          sourceCreditsX100: 750,
+          sourceCreditType: 'ects',
+          sameSourceCourse: true,
+        },
+      ]);
+      // An invisible character never makes a second spelling: the table refuses it.
+      const other = await submitted('invisible-spelling');
+      await expect(
+        transfer(other, {
+          sourceInstitution: 'Example\u200bForeign College',
+          sourceCourseCode: 'XC-300',
+          sourceCreditsX100: 750,
+          sourceCreditType: 'ects',
+        }),
+      ).rejects.toMatchObject({
+        cause: { constraint: 'credit_transfer_requests_institution_shape' },
+      });
+      // Even a first approval holds the credits.
+      expect(
+        await problemOf(
+          decide(approverB, second.id, { decision: 'approve', reasonCode: 'assessed_equivalent' }),
+        ),
+      ).toEqual({ status: 409, code: 'admissions.equivalence_credits_exhausted' });
+      // A refusal frees them.
+      await decide(approverB, first.id, { decision: 'refuse', reasonCode: 'level_not_comparable' });
+      const freed = await decide(approverB, second.id, {
+        decision: 'approve',
+        reasonCode: 'assessed_equivalent',
+      });
+      expect(freed.view.request.status).toBe('first_approval');
+    });
+
     it('refuses a duplicate live request, a course outside the program and an identity document', async () => {
       const app = await submitted('request-rules');
       await transfer(app);
@@ -1294,6 +1363,53 @@ describe('equivalence and transfer credit (M1-56, CMS-ADM-06, HEF-02)', () => {
       expect(decided.eligibility.decisions.map((d) => [d.outcome, d.ruleVersionId])).toEqual([
         ['eligible', after],
       ]);
+    });
+
+    it('keeps a refused foreign credential blocking when a newer rule drops its check (fail closed)', async () => {
+      const { app, requestId } = await foreign('refused-renamed');
+      await decide(approverA, requestId, { decision: 'refuse', reasonCode: 'not_equivalent' });
+      // The not_met result is what the rule in force evaluates.
+      expect(
+        await problemOf(
+          finding(app.id, { checkCode: 'academic_entry', finding: 'met', method: 'post' }),
+        ),
+      ).toEqual({ status: 409, code: 'admissions.equivalence_settled' });
+      // A newer rule renames the refused check: the refusal must not vanish.
+      const sync = await connect('app_refdata_sync', DB);
+      try {
+        await sync.query(
+          `INSERT INTO curriculum.eligibility_rule_versions (id, program_version_id, version_no,
+             status, effective_from, checks, approved_by, approval_ref)
+           VALUES ($1, $2, 5, 'approved', '2023-01-01', $3::jsonb, 'test_fixture', 'fixture')`,
+          [
+            randomUUID(),
+            PROGRAM_VERSION,
+            JSON.stringify([
+              { code: 'academic_entry_renamed', kind: 'academic', evidence: 'transcript' },
+              { code: 'english_level', kind: 'language', evidence: 'english_test' },
+            ]),
+          ],
+        );
+      } finally {
+        await sync.end();
+      }
+      expect(
+        await problemOf(
+          finding(app.id, { checkCode: 'academic_entry_renamed', finding: 'met', method: 'post' }),
+        ),
+      ).toEqual({ status: 409, code: 'admissions.foreign_credential_recorded' });
+      // The renamed check can never get a finding, so the rule cannot decide.
+      expect(await problemOf(evaluate(app.id))).toEqual({
+        status: 409,
+        code: 'admissions.eligibility_checks_missing',
+      });
+      const view = await readTenantEligibility(
+        api.reader,
+        await callerOf(counsellorA),
+        franchiseA,
+        app.id,
+      );
+      expect(view.decisions).toEqual([]);
     });
   });
 });

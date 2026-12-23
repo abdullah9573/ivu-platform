@@ -68,6 +68,12 @@ describe('CreateCreditTransferRequestSchema', () => {
         sourceInstitution: 'Example\u0007College',
       }).success,
     ).toBe(false);
+    expect(
+      CreateCreditTransferRequestSchema.safeParse({
+        ...transfer,
+        sourceInstitution: 'Example\u200bForeign College',
+      }).success,
+    ).toBe(false);
   });
 
   it('never takes a foreign credential: task 26 findings route those', () => {

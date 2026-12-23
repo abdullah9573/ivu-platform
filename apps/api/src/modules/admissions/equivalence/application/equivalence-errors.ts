@@ -75,6 +75,15 @@ const REFUSALS: Readonly<
     status: 422,
     code: 'admissions.equivalence_credits_short',
   },
+  // One source course's credits are spent once (commit security review).
+  'admissions.equivalence_credits_exhausted': {
+    status: 409,
+    code: 'admissions.equivalence_credits_exhausted',
+  },
+  'admissions.credit_transfer_source_inconsistent': {
+    status: 422,
+    code: 'admissions.credit_transfer_source_inconsistent',
+  },
   'admissions.equivalence_mapping_mismatch': {
     status: 422,
     code: 'admissions.equivalence_mapping_mismatch',

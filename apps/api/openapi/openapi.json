@@ -5703,6 +5703,74 @@
                         "additionalProperties": false
                       }
                     },
+                    "siblingRequests": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "requestId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          },
+                          "targetCourseVersionId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "submitted",
+                              "first_approval",
+                              "approved",
+                              "refused"
+                            ]
+                          },
+                          "mappingId": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "sourceInstitution": {
+                            "type": "string"
+                          },
+                          "sourceCourseCode": {
+                            "type": "string"
+                          },
+                          "sourceCreditsX100": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          },
+                          "sourceCreditType": {
+                            "type": "string"
+                          },
+                          "sameSourceCourse": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "requestId",
+                          "targetCourseVersionId",
+                          "status",
+                          "mappingId",
+                          "sourceInstitution",
+                          "sourceCourseCode",
+                          "sourceCreditsX100",
+                          "sourceCreditType",
+                          "sameSourceCourse"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
                     "allowedActions": {
                       "type": "array",
                       "items": {
@@ -5719,6 +5787,7 @@
                     "handlingTenantId",
                     "applicationStatus",
                     "matchingMappings",
+                    "siblingRequests",
                     "allowedActions"
                   ],
                   "additionalProperties": false
@@ -6196,6 +6265,74 @@
                         "additionalProperties": false
                       }
                     },
+                    "siblingRequests": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "requestId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          },
+                          "targetCourseVersionId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "submitted",
+                              "first_approval",
+                              "approved",
+                              "refused"
+                            ]
+                          },
+                          "mappingId": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "sourceInstitution": {
+                            "type": "string"
+                          },
+                          "sourceCourseCode": {
+                            "type": "string"
+                          },
+                          "sourceCreditsX100": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          },
+                          "sourceCreditType": {
+                            "type": "string"
+                          },
+                          "sameSourceCourse": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "requestId",
+                          "targetCourseVersionId",
+                          "status",
+                          "mappingId",
+                          "sourceInstitution",
+                          "sourceCourseCode",
+                          "sourceCreditsX100",
+                          "sourceCreditType",
+                          "sameSourceCourse"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
                     "allowedActions": {
                       "type": "array",
                       "items": {
@@ -6212,6 +6349,7 @@
                     "handlingTenantId",
                     "applicationStatus",
                     "matchingMappings",
+                    "siblingRequests",
                     "allowedActions"
                   ],
                   "additionalProperties": false
@@ -43367,7 +43505,7 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 200,
-                    "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+                    "pattern": "^[^\\u0000-\\u001f\\u007f\\u00ad\\u200b-\\u200f\\u2028-\\u202f\\u2060-\\u206f\\ufeff]*$"
                   },
                   "sourceCourseCode": {
                     "default": null,
@@ -43388,7 +43526,7 @@
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 200,
-                        "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+                        "pattern": "^[^\\u0000-\\u001f\\u007f\\u00ad\\u200b-\\u200f\\u2028-\\u202f\\u2060-\\u206f\\ufeff]*$"
                       },
                       {
                         "type": "null"

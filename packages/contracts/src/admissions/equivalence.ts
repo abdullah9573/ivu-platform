@@ -90,7 +90,7 @@ const text200 = z
   .min(1)
   .max(200)
   // eslint-disable-next-line no-control-regex -- the check is for control characters
-  .regex(/^[^\u0000-\u001f\u007f]*$/);
+  .regex(/^[^\u0000-\u001f\u007f\u00ad\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]*$/);
 const sourceCourseCode = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,39}$/);
 
 /** One IVU course version a request is for. */
@@ -161,6 +161,25 @@ export const EquivalenceMappingSchema = z.strictObject({
   validTo: z.iso.date().nullable(),
 });
 
+/**
+ * Another transfer request of the same application, so the approver can see
+ * a near-duplicate of the source course no key catches; a request for the
+ * same source course shares its credits (task 56).
+ */
+export const CreditTransferSiblingSchema = z.strictObject({
+  requestId: UUID,
+  targetCourseVersionId: UUID,
+  status: CreditTransferStatusSchema,
+  /** The approved mapping of its first approval, or null. */
+  mappingId: UUID.nullable(),
+  sourceInstitution: z.string(),
+  sourceCourseCode: z.string(),
+  sourceCreditsX100: z.int().min(1),
+  sourceCreditType: z.string(),
+  /** True when the database counts it as the same source course (its credits are shared). */
+  sameSourceCourse: z.boolean(),
+});
+
 /** One request as the HQ approver reads it. */
 export const CreditTransferCaseSchema = z.strictObject({
   request: CreditTransferRequestSchema,
@@ -169,6 +188,8 @@ export const CreditTransferCaseSchema = z.strictObject({
   applicationStatus: ApplicationStatusSchema,
   /** The approved mappings in force that fit a transfer (empty for other kinds). */
   matchingMappings: z.array(EquivalenceMappingSchema),
+  /** The application's other transfer requests (at most 20). */
+  siblingRequests: z.array(CreditTransferSiblingSchema),
   allowedActions: z.array(CreditTransferActionSchema),
 });
 
@@ -273,6 +294,8 @@ export type CreditTransferRequest = z.infer<typeof CreditTransferRequestSchema>;
 export type CreditTransferList = z.infer<typeof CreditTransferListSchema>;
 /** One approved mapping. */
 export type EquivalenceMapping = z.infer<typeof EquivalenceMappingSchema>;
+/** Another request for the same source course. */
+export type CreditTransferSibling = z.infer<typeof CreditTransferSiblingSchema>;
 /** One request for the HQ approver. */
 export type CreditTransferCase = z.infer<typeof CreditTransferCaseSchema>;
 /** One undecided request in the HQ queue. */
