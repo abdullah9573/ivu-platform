@@ -32,6 +32,10 @@ export class UnconfiguredKeyStore implements PersonalDataKeyStore {
   blindIndex(): Promise<BlindIndex> {
     return Promise.reject(new KeyStoreError('keystore.not_configured'));
   }
+
+  destroyDataKey(): Promise<void> {
+    return Promise.reject(new KeyStoreError('keystore.not_configured'));
+  }
 }
 
 /**

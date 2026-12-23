@@ -16,6 +16,7 @@ import {
   type VerifiedAccessToken,
 } from './access-token-verifier.js';
 import {
+  FirstSignInMetadata,
   RouteAudienceMetadata,
   StepUpMetadata,
   type AuthenticatedRequest,
@@ -71,6 +72,7 @@ type DenialReason =
   | 'insufficient_level'
   | 'stale_authentication'
   | 'registration_client'
+  | 'misconfigured_first_sign_in_route'
   | `token_${InvalidTokenError['reason']}`;
 
 /**
@@ -96,6 +98,7 @@ export class AuthGuard implements CanActivate {
     const audience = this.reflector.getAllAndOverride(RouteAudienceMetadata, targets) ?? 'person';
     const stepUpRule = this.reflector.getAllAndOverride(StepUpMetadata, targets);
     const stepUp = stepUpRule === true || stepUpRule === 'phishing_resistant';
+    const firstSignIn = this.reflector.getAllAndOverride(FirstSignInMetadata, targets) === true;
     const http = context.switchToHttp();
 
     // Step-up is a person's fresh sign-in. On a public or service route it
@@ -104,6 +107,12 @@ export class AuthGuard implements CanActivate {
     if (stepUp && audience !== 'person') {
       this.logger.error('Route combines @RequireStepUp() with a public or service route');
       return this.deny(http.getResponse<HttpReply>(), 'misconfigured_step_up_route');
+    }
+    // A first sign-in has no person to step up, and only a person route can
+    // admit one (task 37b (f)): any other combination is refused.
+    if (firstSignIn && (stepUp || audience !== 'person')) {
+      this.logger.error('Route combines @FirstSignInRoute() with step-up or a non-person route');
+      return this.deny(http.getResponse<HttpReply>(), 'misconfigured_first_sign_in_route');
     }
     if (audience === 'public') return true;
 
@@ -136,6 +145,26 @@ export class AuthGuard implements CanActivate {
       return true;
     }
     if (token.kind !== audience) return this.deny(reply, 'wrong_principal_kind');
+
+    // The first sign-in of an applicant (Milestone 1 task 37b (f), Decisions
+    // 49): a registration client's identity without an account becomes a
+    // Registrant, with the registration route's checks; the route decides
+    // what happens next. Any other client, or an identity that has an
+    // account, goes through the full person checks below.
+    if (
+      firstSignIn &&
+      token.kind === 'person' &&
+      this.policy.registrationClientIds.includes(token.clientId)
+    ) {
+      const account = await this.identities.findPersonAccount({
+        issuer: token.issuer,
+        subject: token.subject,
+      });
+      if (account === undefined) {
+        request.registrant = await this.loadRegistrant(reply, token);
+        return true;
+      }
+    }
 
     const principal =
       token.kind === 'service'
@@ -216,6 +245,8 @@ export class AuthGuard implements CanActivate {
       email: token.email,
       emailVerified: token.emailVerified,
       existingPersonId: account?.personId,
+      givenName: token.givenName,
+      familyName: token.familyName,
     };
   }
 

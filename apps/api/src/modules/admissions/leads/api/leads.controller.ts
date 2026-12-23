@@ -8,6 +8,7 @@ import {
   LeadTenantParamsSchema,
   ListLeadsQuerySchema,
   RecordContactRequestSchema,
+  WithdrawLeadConsentRequestSchema,
   type Lead,
   type LeadForm,
   type LeadPage,
@@ -39,6 +40,7 @@ import {
   listLeads,
   readLead,
   stepLead,
+  withdrawLeadConsent,
   type LeadCaller,
 } from '../application/leads.js';
 import type { LeadStep } from '../domain/lead-rules.js';
@@ -59,6 +61,8 @@ export class LeadParamsDto extends createZodDto(LeadParamsSchema) {}
 export class CreateLeadDto extends createZodDto(CreateLeadRequestSchema) {}
 /** Body of POST /v1/tenants/{tenantId}/leads/{leadId}/contacted. */
 export class RecordContactDto extends createZodDto(RecordContactRequestSchema) {}
+/** Body of POST /v1/tenants/{tenantId}/leads/{leadId}/consent-withdrawal. */
+export class WithdrawLeadConsentDto extends createZodDto(WithdrawLeadConsentRequestSchema) {}
 /** Query of GET /v1/tenants/{tenantId}/leads. */
 export class ListLeadsQueryDto extends createZodDto(ListLeadsQuerySchema) {}
 
@@ -258,6 +262,35 @@ export class LeadsController {
     @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
   ): Promise<IdempotentResponse<Lead>> {
     return this.step(params, 'lost', principal, authorization, idempotency);
+  }
+
+  @Post(':leadId/consent-withdrawal')
+  @Idempotent()
+  @BodyLimit(CONTACT_BODY_LIMIT_BYTES)
+  @RequirePermission('admissions.lead.manage', TENANT)
+  @Header('Cache-Control', 'no-store')
+  @ApiRoute({
+    summary:
+      'Record that the person withdrew their consent to be contacted; an open lead is closed as lost (no more contact or duplicate checks)',
+    status: 200,
+    response: LeadSchema,
+    errors: [403, 404, 409, 422, 503],
+  })
+  async withdrawConsent(
+    @Param() params: LeadParamsDto,
+    @Body() body: WithdrawLeadConsentDto,
+    @CurrentPrincipal() principal: Principal | undefined,
+    @CurrentAuthorization() authorization: RequestAuthorization | undefined,
+    @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
+  ): Promise<IdempotentResponse<Lead>> {
+    const withdrawn = await withdrawLeadConsent(this.api.writer, this.keyStore, {
+      caller: leadCaller(principal, authorization),
+      tenantId: params.tenantId,
+      leadId: params.leadId,
+      idempotency: idempotencyOf(idempotency),
+      body,
+    });
+    return idempotentResponse(withdrawn.outcome, withdrawn.lead);
   }
 
   @Post(':leadId/check-duplicate')

@@ -12,6 +12,7 @@ import { FranchiseModule, createESignatureProvider } from './modules/franchise/i
 import { HealthModule } from './modules/health/index.js';
 import { IdentityModule } from './modules/identity/index.js';
 import { NotificationsModule } from './modules/notifications/index.js';
+import { PrivacyModule } from './modules/privacy/index.js';
 import { SecurityModule } from './modules/security/index.js';
 import { SisModule } from './modules/sis/index.js';
 import { TenancyModule } from './modules/tenancy/index.js';
@@ -149,6 +150,8 @@ export class AppModule {
         IdentityModule.forRoot({
           keyStore,
           selfRegistrationEnabled: config.SELF_REGISTRATION_ENABLED,
+          // Applicant-client sign-ins hold the applicant self-scope role (task 37b).
+          applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
           // An accepted invitation shows in the person's scope at once.
           forgetCallerContext: (principal) => contexts.forget(principal),
         }),
@@ -168,6 +171,9 @@ export class AppModule {
                 ? {}
                 : { endpoint: config.AWS_ENDPOINT_URL }),
             }),
+          // Identity documents (task 24) need the sensitive KMS key in the
+          // upload policy, which comes with the AWS key setup (TODO(M1-14)).
+          sensitiveUploads: config.NODE_ENV === 'development' || config.NODE_ENV === 'test',
         }),
         // The ledger read routes and the accounting export of this
         // environment: never the CSV fake in production (task 17); fees,
@@ -186,6 +192,8 @@ export class AppModule {
         // dispute queue (Milestone 1 task 23), with the same key store.
         AdmissionsModule.forRoot({
           keyStore,
+          // Only applicants use their own application routes (Decisions 13; task 24).
+          applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
           ...(options.alert === undefined ? {} : { alert: options.alert }),
         }),
         // Franchise applications and due diligence (Milestone 1 task 19).
@@ -202,6 +210,9 @@ export class AppModule {
         // Academic structure (Milestone 1 task 22); the catalog routes live in
         // AdmissionsModule above.
         SisModule.forRoot(),
+        // Data-subject requests, legal holds and retention (Milestone 1 task
+        // 46), with the same key store (exports decrypt, erasure destroys).
+        PrivacyModule.forRoot({ keyStore }),
       ],
       providers: [
         // Registered first, so it checks the body last, after the

@@ -39,8 +39,10 @@ import {
   listLeads,
   readLead,
   stepLead,
+  withdrawLeadConsent,
   type LeadCaller,
 } from '../index.js';
+import { lifecycleReadyFor } from '../../../platform/db/testing/onboarding-fixtures.js';
 
 // Franchise leads and the duplicate-lead check against the migrated
 // database (Milestone 1 task 23; SRS OPS-02; FMS-08; threat model PG-12;
@@ -119,6 +121,8 @@ describe('franchise leads (task 23, OPS-02)', () => {
       HQ_TENANT_ID,
       `Example Franchise ${tenantCounter}`,
     );
+    // Every franchise precondition of contracting and activation (task 21).
+    await lifecycleReadyFor(DB, tenantId);
     const steps =
       status === 'active'
         ? ['contracted', 'onboarding', 'active']
@@ -536,6 +540,59 @@ describe('franchise leads (task 23, OPS-02)', () => {
         const failure = await failureOf(as(counsellorA, statement));
         expect(['23514', '42501']).toContain(failure.code);
       }
+    });
+  });
+
+  describe('consent withdrawal (task 46 follow-up, OPS-02)', () => {
+    async function withdraw(person: FakePerson, tenantId: string, leadId: string) {
+      const body = { method: 'recorded_verbal' as const };
+      return withdrawLeadConsent(api.writer, keyStore, {
+        caller: await callerOf(person),
+        tenantId,
+        leadId,
+        idempotency: idempotency(
+          'POST /v1/tenants/{tenantId}/leads/{leadId}/consent-withdrawal',
+          body,
+        ),
+        body,
+      });
+    }
+
+    it('records the withdrawal as a new event, closes the lead and stops contact and checks', async () => {
+      const leadId = await contactedLead(counsellorA, franchiseA, fakeEmail('lead-withdraw'));
+      const withdrawn = await withdraw(counsellorA, franchiseA, leadId);
+      expect(withdrawn.lead).toMatchObject({ status: 'lost', consent: 'withdrawn' });
+      expect(withdrawn.lead.allowedActions).toEqual([]);
+      const events = await as(
+        counsellorA,
+        sql`SELECT action, captured_by::text AS captured_by FROM privacy.consent_events
+             WHERE tenant_id = ${franchiseA}::uuid AND subject_id = ${leadId}::uuid
+             ORDER BY occurred_at, id`,
+      );
+      expect(events.map((event) => event['action'])).toEqual(['given', 'withdrawn']);
+      expect(events[1]!['captured_by']).toBe(counsellorA.personId);
+      // No more contact steps and no duplicate check for this lead.
+      expect(await httpStatusOf(step(counsellorA, franchiseA, leadId, 'qualified'))).toMatchObject({
+        status: 409,
+      });
+      expect(await httpStatusOf(check(counsellorA, franchiseA, leadId))).toEqual({
+        status: 409,
+        code: 'admissions.lead_not_checkable',
+      });
+      // A second withdrawal is refused; the audit holds codes only.
+      expect(await httpStatusOf(withdraw(counsellorA, franchiseA, leadId))).toEqual({
+        status: 409,
+        code: 'admissions.consent_already_withdrawn',
+      });
+      const audit = await auditRows(franchiseA, leadId);
+      expect(audit.map((row) => row.action)).toContain('admissions.lead.consent_withdrawn');
+    });
+
+    it("refuses another franchise's lead as not found (API-2)", async () => {
+      const { lead } = await addLead(counsellorA, franchiseA, fakeEmail('lead-withdraw-other'));
+      expect(await httpStatusOf(withdraw(counsellorB, franchiseB, lead.id))).toMatchObject({
+        status: 404,
+      });
     });
   });
 

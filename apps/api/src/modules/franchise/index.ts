@@ -1,7 +1,8 @@
 // Public entry point of the franchise module (data model 2.4): franchise
 // applications and due diligence (Milestone 1 task 19); agreements,
-// franchise types and territory rights (task 20). Other code imports
-// it only through this file (ADR-009).
+// franchise types and territory rights (task 20); onboarding, staff checks,
+// the funded teach-out plan and the lifecycle routes (task 21). Other code
+// imports it only through this file (ADR-009).
 export { FranchiseModule } from './franchise.module.js';
 export type { FranchiseModuleOptions } from './franchise.module.js';
 export {
@@ -86,3 +87,56 @@ export {
   agreementRefusal,
 } from './agreements/application/agreement-gate.js';
 export type { AgreementRefusalCode } from './agreements/application/agreement-gate.js';
+// Onboarding and activation (task 21; FMS-07, OPS-05, HEF-12).
+export {
+  addTenantDomain,
+  approveTeachOutPlan,
+  createTeachOutPlan,
+  decideFundingCheck,
+  readOnboarding,
+  recordOnboardingTask,
+  revokeTenantDomain,
+  submitFundingCheck,
+  verifyTenantDomain,
+} from './onboarding/application/onboarding.js';
+export type { OnboardingOutcome } from './onboarding/application/onboarding.js';
+export type {
+  OnboardingCaller,
+  OnboardingWrite,
+} from './onboarding/application/onboarding-common.js';
+export { listStaffChecks, recordStaffCheck } from './onboarding/application/staff-checks.js';
+export {
+  approveLifecycleChange,
+  contractFranchise,
+  readActivationReadiness,
+  readLifecycleChange,
+  rejectLifecycleChange,
+  requestActivation,
+  requestReinstatement,
+  requestTermination,
+  reviewSuspension,
+  startOnboarding,
+  suspendFranchise,
+} from './onboarding/application/franchise-lifecycle.js';
+export {
+  ONBOARDING_TASK_CODES,
+  enrolmentRoseBeyondLimit,
+  fundingOutcome,
+  rechecksDue,
+  requiredFunding,
+  txtProvesControl,
+} from './onboarding/domain/onboarding-rules.js';
+export { DomainLookupError } from './onboarding/domain/domain-verifier.js';
+export type { DomainVerifier } from './onboarding/domain/domain-verifier.js';
+// The teach-out half of the enrollment gate (task 21, HEF-12, Decisions 44).
+export {
+  TEACH_OUT_REFUSAL_CODES,
+  teachOutRefusal,
+} from './onboarding/application/teach-out-gate.js';
+export type { TeachOutRefusalCode } from './onboarding/application/teach-out-gate.js';
+// The worker's scheduled checks (task 21, Decisions 44, PR #47 (e)).
+export {
+  FRANCHISE_QUEUE,
+  franchiseJobSet,
+  openDueTeachOutRechecks,
+} from './onboarding/application/onboarding-jobs.js';

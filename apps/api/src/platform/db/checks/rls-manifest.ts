@@ -105,6 +105,12 @@ const LEDGER_OWNER = 'fn_finance_ledger';
 const DEDUPE_OWNER = 'fn_admissions_dedupe';
 /** Owner of the admissions idempotency purge (Milestone 1 task 23). */
 const ADMISSIONS_RETENTION_OWNER = 'fn_admissions_retention';
+/**
+ * Owner of admissions.submit_application() and the converted-lead erasure
+ * step, the only writer of submissions and lead conversions (Milestone 1
+ * task 24).
+ */
+const ADMISSIONS_SUBMIT_OWNER = 'fn_admissions_submit';
 /** Every function owner of the identity write paths (task 12). */
 const IDENTITY_FUNCTION_OWNERS = [
   MEMBERSHIPS_OWNER,
@@ -154,12 +160,20 @@ export const AUDIT_EVENT_WRITER_COLUMNS: readonly string[] = [
 /** Roles that write audit events in a business transaction (data model 2.19.5). */
 export const AUDIT_EVENT_WRITERS: readonly string[] = ['app_api', 'app_api_hq', 'app_worker'];
 
+/**
+ * The NOLOGIN owner of the onboarding definers (Milestone 1 task 21): the
+ * activation readiness read, the teach-out funding read of the enrollment
+ * gate and the funding re-check job's functions.
+ */
+const FRANCHISE_ONBOARDING_OWNER = 'fn_franchise_onboarding';
+
 const auditWriterColumnGrants = Object.fromEntries(
   // fn_core_tenancy writes the tenant-tree events (D3 rule 5, task 9); the
   // identity function owners write their own events (task 12); fn_core_refdata
   // the reference-data runs (Milestone 1 task 1); fn_finance_ledger the
   // ledger writes (Milestone 1 task 17); fn_admissions_dedupe the duplicate
-  // checks and lead disputes (Milestone 1 task 23).
+  // checks and lead disputes (Milestone 1 task 23); fn_franchise_onboarding
+  // the teach-out funding re-checks (Milestone 1 task 21).
   [
     ...AUDIT_EVENT_WRITERS,
     'fn_core_tenancy',
@@ -167,6 +181,7 @@ const auditWriterColumnGrants = Object.fromEntries(
     'fn_core_refdata',
     LEDGER_OWNER,
     DEDUPE_OWNER,
+    FRANCHISE_ONBOARDING_OWNER,
   ].map((role) => [
     role,
     Object.fromEntries(AUDIT_EVENT_WRITER_COLUMNS.map((column) => [column, ['INSERT'] as const])),
@@ -266,6 +281,20 @@ function columns(
 }
 
 /**
+ * Column grants of several privileges, merged per column (a column may be
+ * both read and updated, Milestone 1 task 46).
+ */
+function columnPrivileges(
+  grants: readonly (readonly [TablePrivilege, readonly string[]])[],
+): Readonly<Record<string, readonly TablePrivilege[]>> {
+  const merged: Record<string, TablePrivilege[]> = {};
+  for (const [privilege, names] of grants) {
+    for (const name of names) (merged[name] ??= []).push(privilege);
+  }
+  return merged;
+}
+
+/**
  * Persons, accounts, memberships, grants and the role catalog (Milestone 0
  * task 12; database design D2, D3, D14, D16). App roles read; only the
  * fn_core_* owners write, and the catalog (kind R) only app_refdata_sync.
@@ -276,6 +305,36 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
     kind: 'Pn',
     scopeColumns: ['id'],
     grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [MEMBERSHIPS_OWNER]: ['INSERT'] },
+    // The erasure step of a data-subject request (Milestone 1 task 46,
+    // core.erase_person_identity(), migration 20261223110200), which also
+    // sets an applicant's identity HMAC (Milestone 1 task 25,
+    // core.index_applicant_identity(), migration 20261223180100); the
+    // duplicate-person match reads the HMACs of active persons (task 25,
+    // admissions.flag_duplicate_persons(), migration 20261223180200).
+    columnGrants: {
+      [DEDUPE_OWNER]: columns('SELECT', [
+        'id',
+        'status',
+        'identity_hmac',
+        'identity_hmac_key_version',
+      ]),
+      [IDENTITY_OWNER]: columnPrivileges([
+        // The key version finds fingerprinted persons for the worker's
+        // clean-up (core.unindex_withdrawn_applicants(), task 25).
+        ['SELECT', ['id', 'status', 'created_at', 'row_version', 'identity_hmac_key_version']],
+        [
+          'UPDATE',
+          [
+            'status',
+            'erased_at',
+            'identity_hmac',
+            'identity_hmac_key_version',
+            'row_version',
+            'updated_at',
+          ],
+        ],
+      ]),
+    },
   },
   {
     table: 'core.person_pii',
@@ -293,13 +352,50 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
       // The email job decrypts the address at send time (Milestone 1 task 7).
       app_worker: columns('SELECT', ['person_id', 'dek_id', 'email_enc']),
       // Staff provisioning (Milestone 1 task 3, migration 20261220000300)
-      // reads only the ciphertext of the name and email it sends to Keycloak.
-      [IDENTITY_OWNER]: columns('SELECT', [
-        'person_id',
-        'dek_id',
-        'given_name_enc',
-        'family_name_enc',
-        'email_enc',
+      // reads only the ciphertext of the name and email it sends to Keycloak;
+      // a data-subject export reads the whole encrypted record, and erasure
+      // clears the keyed hashes (Milestone 1 task 46, migration
+      // 20261223110200).
+      [IDENTITY_OWNER]: columnPrivileges([
+        [
+          'SELECT',
+          [
+            'person_id',
+            'dek_id',
+            'given_name_enc',
+            'family_name_enc',
+            'email_enc',
+            'preferred_name_enc',
+            'date_of_birth_enc',
+            'phone_enc',
+            'address_enc',
+            'emergency_contact_enc',
+            'nationality_code',
+            'email_hmac',
+            'hmac_key_version',
+            'email_verified_at',
+            'row_version',
+          ],
+        ],
+        [
+          'UPDATE',
+          [
+            'given_name_enc',
+            'family_name_enc',
+            'preferred_name_enc',
+            'date_of_birth_enc',
+            'email_enc',
+            'email_hmac',
+            'email_verified_at',
+            'phone_enc',
+            'phone_hmac',
+            'address_enc',
+            'emergency_contact_enc',
+            'nationality_code',
+            'row_version',
+            'updated_at',
+          ],
+        ],
       ]),
     },
   },
@@ -406,6 +502,48 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
     scopeColumns: [],
     grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
   },
+  // HQ emergency access review and bulk-export limits (Milestone 1 task
+  // 57): break-glass reviews, restricted exports and their security-auditor
+  // alerts, written and read only through fn_core_identity functions.
+  {
+    table: 'core.break_glass_reviews',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: {
+      [IDENTITY_OWNER]: columns('UPDATE', [
+        'status',
+        'outcome',
+        'finding_code',
+        'reviewed_by',
+        'reviewed_at',
+      ]),
+    },
+  },
+  {
+    table: 'core.data_exports',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: {
+      [IDENTITY_OWNER]: columns('UPDATE', [
+        'status',
+        'expires_at',
+        'decided_by',
+        'decided_at',
+        'released_at',
+        'released_subject_count',
+        'released_tenant_count',
+        'released_row_count',
+      ]),
+    },
+  },
+  {
+    table: 'core.hq_access_alerts',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
+  },
   {
     table: 'core.service_principals',
     kind: 'G',
@@ -498,6 +636,24 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
         'updated_at',
       ]),
       [PERSON_LINKS_OWNER]: columns('SELECT', ['tenant_id', 'id', 'accepted_person_id']),
+      // Erasure replaces the email blind index of every invitation of the
+      // person and revokes a pending one, audited in its tenant (Milestone 1
+      // task 46, migration 20261223110200).
+      [IDENTITY_OWNER]: columnPrivileges([
+        [
+          'SELECT',
+          [
+            'tenant_id',
+            'id',
+            'accepted_person_id',
+            'status',
+            'email_hmac',
+            'email_hmac_key_version',
+            'row_version',
+          ],
+        ],
+        ['UPDATE', ['email_hmac', 'status', 'row_version', 'updated_at']],
+      ]),
     },
   },
   {
@@ -598,6 +754,8 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
   // Entry criteria and learning outcomes of a program version (task 22).
   'curriculum.program_entry_criteria',
   'curriculum.program_outcomes',
+  // Subjects that group programs for catalog search (task 22b).
+  'curriculum.subjects',
   'compliance.country_policies',
   'compliance.program_authorizations',
   'compliance.program_authorization_locations',
@@ -605,6 +763,9 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
   'privacy.notices',
   'privacy.notice_versions',
   'privacy.notice_version_purposes',
+  // Retention rules (Milestone 1 task 46): the export purge reads them as
+  // its owner, fn_privacy_retention.
+  'privacy.retention_rules',
   'finance.tax_codes',
   'finance.tax_rate_versions',
   'franchise.territories',
@@ -621,6 +782,10 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
     ...(table.startsWith('franchise.territor')
       ? { fn_franchise_agreements: ['SELECT'] as const }
       : {}),
+    ...(table === 'privacy.retention_rules' ? { fn_privacy_retention: ['SELECT'] as const } : {}),
+    // The country launch gate of activation and reinstatement runs as the
+    // lifecycle functions' owner (task 21 follow-up, REG-01).
+    ...(table === 'compliance.country_policies' ? { [TENANCY_OWNER]: ['SELECT'] as const } : {}),
   },
 }));
 /** The NOLOGIN owner of notifications.purge_expired_delivery_keys() (Milestone 1 task 7). */
@@ -794,7 +959,13 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
     table: 'franchise.applications',
     kind: 'T',
     scopeColumns: ['tenant_id', 'applicant_person_id'],
-    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [TENANCY_OWNER]: ['SELECT'] },
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [TENANCY_OWNER]: ['SELECT'],
+      // The activation readiness read (task 21, FMS-05).
+      [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'],
+    },
     columnGrants: {
       app_api: {
         ...columns('INSERT', [
@@ -854,7 +1025,11 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
     table: 'franchise.due_diligence_checks',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'] },
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'],
+    },
     columnGrants: {
       app_api: {
         ...columns('INSERT', ['tenant_id', 'application_id', 'check_type', 'opened_by']),
@@ -879,7 +1054,11 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
     table: 'franchise.agreements',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { app_api: ['SELECT'], [FRANCHISE_AGREEMENTS_OWNER]: ['SELECT'] },
+    grants: {
+      app_api: ['SELECT'],
+      [FRANCHISE_AGREEMENTS_OWNER]: ['SELECT'],
+      [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'],
+    },
     columnGrants: {
       app_api: {
         ...columns('INSERT', ['tenant_id', 'application_id', 'created_by']),
@@ -891,7 +1070,11 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
     table: 'franchise.agreement_versions',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { app_api: ['SELECT'], [FRANCHISE_AGREEMENTS_OWNER]: ['SELECT'] },
+    grants: {
+      app_api: ['SELECT'],
+      [FRANCHISE_AGREEMENTS_OWNER]: ['SELECT'],
+      [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'],
+    },
     columnGrants: {
       app_api: {
         ...columns('INSERT', ['tenant_id', 'agreement_id', 'version_no', 'prepared_by']),
@@ -993,6 +1176,130 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
       app_api: columns('INSERT', ['tenant_id', 'proposed_name', 'country_code', 'requested_by']),
     },
   },
+  // Onboarding and activation (Milestone 1 task 21; FMS-07, OPS-05, REG-06,
+  // HEF-12). app_api writes in an HQ scope under per-command policies and
+  // triggers (staff checks in the tenant's own scope); the readiness, gate
+  // and re-check definers read every franchise as fn_franchise_onboarding,
+  // which alone inserts re-checks.
+  {
+    table: 'franchise.onboarding_tasks',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: columns('INSERT', [
+        'tenant_id',
+        'code',
+        'status',
+        'evidence_file_id',
+        'reason_code',
+        'recorded_by',
+      ]),
+    },
+  },
+  {
+    table: 'franchise.tenant_domains',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', ['tenant_id', 'domain', 'verification_token', 'added_by']),
+        ...columns('UPDATE', [
+          'status',
+          'verified_by',
+          'verified_at',
+          'revoked_by',
+          'revoked_at',
+          'row_version',
+          'updated_at',
+        ]),
+      },
+    },
+  },
+  {
+    table: 'franchise.staff_checks',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: columns('INSERT', [
+        'tenant_id',
+        'membership_id',
+        'kind',
+        'outcome',
+        'checked_on',
+        'expires_on',
+        'evidence_file_id',
+        'reason_code',
+        'recorded_by',
+      ]),
+    },
+  },
+  {
+    table: 'franchise.teach_out_plans',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', [
+          'tenant_id',
+          'version_no',
+          'successor_tenant_id',
+          'plan_file_id',
+          'prepared_by',
+        ]),
+        ...columns('UPDATE', ['status', 'approved_by', 'approved_at', 'row_version', 'updated_at']),
+      },
+    },
+  },
+  {
+    table: 'franchise.teach_out_funding_checks',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', [
+          'tenant_id',
+          'plan_id',
+          'reason',
+          'recheck_id',
+          'instrument',
+          'currency',
+          'amount_minor',
+          'term_cost_minor',
+          'delivery_cost_6m_minor',
+          'evidence_file_id',
+          'enrolled_count',
+          'submitted_by',
+        ]),
+        ...columns('UPDATE', [
+          'status',
+          'checked_by',
+          'checked_at',
+          'check_reason_code',
+          'row_version',
+          'updated_at',
+        ]),
+      },
+    },
+  },
+  {
+    table: 'franchise.teach_out_rechecks',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [FRANCHISE_ONBOARDING_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'trigger',
+        'trigger_ref',
+        'enrolled_count',
+      ]),
+    },
+  },
 ];
 
 /** The NOLOGIN owner of sis.purge_expired_idempotency_keys() (task 22). */
@@ -1029,7 +1336,8 @@ const SIS_TABLES: readonly ManifestTable[] = [
     table: 'sis.academic_sessions',
     kind: 'G',
     scopeColumns: [],
-    grants: { ...SIS_STRUCTURE_READERS },
+    // The worker's teach-out funding re-check reads term starts (task 21).
+    grants: { ...SIS_STRUCTURE_READERS, app_worker: ['SELECT'] },
     columnGrants: {
       app_api: columns('INSERT', [
         'calendar_id',
@@ -1108,7 +1416,12 @@ const CATALOG_TABLES: readonly ManifestTable[] = [
     table: 'admissions.catalog_entries',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { app_api: ['SELECT'], [ADMISSIONS_CATALOG_OWNER]: ['SELECT'] },
+    grants: {
+      app_api: ['SELECT'],
+      [ADMISSIONS_CATALOG_OWNER]: ['SELECT'],
+      // The submission reads the published entry a draft names (task 24).
+      [ADMISSIONS_SUBMIT_OWNER]: ['SELECT'],
+    },
     columnGrants: {
       app_api: {
         ...columns('INSERT', [
@@ -1286,7 +1599,12 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
     table: 'admissions.leads',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [DEDUPE_OWNER]: ['SELECT'] },
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [DEDUPE_OWNER]: ['SELECT'],
+      [ADMISSIONS_SUBMIT_OWNER]: ['SELECT'],
+    },
     columnGrants: {
       app_api: {
         ...columns('INSERT', [
@@ -1297,17 +1615,38 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
           'given_name_enc',
           'family_name_enc',
           'email_enc',
-          'email_hmac',
           'phone_enc',
-          'phone_hmac',
           'hmac_key_version',
         ]),
+        // Cleared by staff only to shred a converted lead whose consent was
+        // withdrawn (the lead guard, task 24).
+        email_hmac: ['INSERT', 'UPDATE'],
+        phone_hmac: ['INSERT', 'UPDATE'],
+        pii_shredded_at: ['UPDATE'],
+        matching_disabled_at: ['UPDATE'],
         status: ['UPDATE'],
         assigned_membership_id: ['INSERT', 'UPDATE'],
         first_contact_at: ['UPDATE'],
         first_contact_method: ['UPDATE'],
       },
       [DEDUPE_OWNER]: columns('UPDATE', ['status']),
+      // The legal-hold check reads a lead's conversion (task 24).
+      fn_privacy_requests: columns('SELECT', [
+        'tenant_id',
+        'id',
+        'status',
+        'converted_application_id',
+      ]),
+      // Conversion at submission and shredding at erasure (task 24).
+      [ADMISSIONS_SUBMIT_OWNER]: columns('UPDATE', [
+        'status',
+        'converted_application_id',
+        'email_hmac',
+        'phone_hmac',
+        'pii_shredded_at',
+        'matching_disabled_at',
+        'dek_destroyed_at',
+      ]),
     },
   },
   {
@@ -1360,16 +1699,24 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
     table: 'admissions.status_history',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'] },
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      // The applicant link's source read (core.link_applicant(), task 24).
+      [PERSON_LINKS_OWNER]: ['SELECT'],
+    },
     columnGrants: {
+      // Lead rows (task 23) and reassignment rows with their reason (task 24).
       [DEDUPE_OWNER]: columns('INSERT', [
         'tenant_id',
         'entity_type',
         'entity_id',
         'from_status',
         'to_status',
+        'reason_code',
         'actor_type',
         'actor_id',
+        'correlation_id',
       ]),
       // The catalog entry timeline (task 22; one shared table, widened by
       // migrations 20261222130310 and 20261222130320).
@@ -1393,11 +1740,111 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
     grants: { app_api: ['SELECT'], [ADMISSIONS_RETENTION_OWNER]: ['SELECT', 'DELETE'] },
     columnGrants: insertColumnGrants(['app_api'], IDEMPOTENCY_WRITER_COLUMNS),
   },
+  // Applications and their documents (Milestone 1 task 24; data model 2.6;
+  // kind H): the applicant in self scope, the handling tenant, HQ; the
+  // definers' owners submit, reassign and link.
+  {
+    table: 'admissions.applications',
+    kind: 'H',
+    scopeColumns: ['person_id', 'handling_tenant_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [ADMISSIONS_SUBMIT_OWNER]: ['SELECT'],
+      [DEDUPE_OWNER]: ['SELECT'],
+      [PERSON_LINKS_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', ['person_id', 'catalog_entry_id']),
+        answers_dek_id: ['INSERT', 'UPDATE'],
+        form_answers_enc: ['INSERT', 'UPDATE'],
+        ...columns('UPDATE', ['policy_version_id', 'status']),
+      },
+      [ADMISSIONS_SUBMIT_OWNER]: columns('UPDATE', [
+        'status',
+        'submitted_at',
+        'handling_tenant_id',
+        'lead_tenant_id',
+        'lead_id',
+        'application_number',
+      ]),
+      [DEDUPE_OWNER]: columns('UPDATE', ['handling_tenant_id']),
+      // The legal-hold check resolves a converted lead to its person
+      // and, for the duplicate-person match (task 25), a person to the
+      // tenants handling their live applications.
+      fn_privacy_requests: columns('SELECT', ['id', 'person_id', 'handling_tenant_id', 'status']),
+      // The identity HMAC is set only for a live application of the caller
+      // (core.index_applicant_identity(), task 25).
+      [IDENTITY_OWNER]: columns('SELECT', ['id', 'person_id', 'status']),
+    },
+  },
+  // Duplicate-person detection (Milestone 1 task 25): the HQ queue and its
+  // timeline, IDs only, written only by fn_admissions_dedupe's definers and
+  // the flag's status trigger.
+  {
+    table: 'admissions.duplicate_person_flags',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [DEDUPE_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [DEDUPE_OWNER]: {
+        ...columns('INSERT', ['tenant_id', 'person_id', 'other_person_id', 'application_id']),
+        ...columns('UPDATE', [
+          'status',
+          'proposed_by',
+          'proposed_at',
+          'decided_by',
+          'decided_at',
+          'row_version',
+          'updated_at',
+        ]),
+      },
+    },
+  },
+  // The duplicate-person sweep's cursor (one row, kind G, IDs only).
+  {
+    table: 'admissions.duplicate_person_sweep',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [DEDUPE_OWNER]: ['SELECT'] },
+    columnGrants: { [DEDUPE_OWNER]: columns('UPDATE', ['last_application_id', 'updated_at']) },
+  },
+  {
+    table: 'admissions.duplicate_person_events',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'] },
+    columnGrants: {
+      [DEDUPE_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'flag_id',
+        'from_status',
+        'to_status',
+        'actor_type',
+        'actor_id',
+      ]),
+    },
+  },
+  {
+    table: 'admissions.application_documents',
+    kind: 'H',
+    scopeColumns: ['application_id'],
+    grants: { app_api: ['SELECT', 'DELETE'], app_api_hq: ['SELECT'] },
+    columnGrants: {
+      app_api: columns('INSERT', ['application_id', 'kind', 'file_id', 'file_purpose']),
+    },
+  },
   {
     table: 'privacy.consent_events',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'] },
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      // The deferred shred of converted leads (task 24).
+      [ADMISSIONS_SUBMIT_OWNER]: ['SELECT'],
+    },
     columnGrants: {
       app_api: columns('INSERT', [
         'tenant_id',
@@ -1804,6 +2251,182 @@ const PAYMENT_TABLES: readonly ManifestTable[] = [
   },
 ];
 
+/**
+ * The erasure record and the invitations an erasure could not match
+ * (Milestone 1 task 46, commit review of PR #91): only the fn_core_identity
+ * definers read and write them; no app role has a grant.
+ */
+const PRIVACY_CORE_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'core.privacy_erasures',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
+  },
+  {
+    table: 'core.privacy_erasure_candidates',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: {
+      [IDENTITY_OWNER]: columns('UPDATE', ['status', 'resolved_by', 'resolved_at']),
+    },
+  },
+];
+
+/** The NOLOGIN owner of the privacy timeline trigger and privacy.request_allows() (task 46). */
+const PRIVACY_REQUESTS_OWNER = 'fn_privacy_requests';
+/** The NOLOGIN owner of the privacy purges (task 46). */
+const PRIVACY_RETENTION_OWNER = 'fn_privacy_retention';
+
+/**
+ * Data-subject requests, legal holds and export packages (Milestone 1 task
+ * 46; SEC-08; data model 2.3). app_api writes the declared columns under
+ * per-command policies (privacy officers in their HQ scope) and self
+ * policies (the subject's own requests, released exports and links); the
+ * guards hold every step. The module keeps its own idempotency keys and
+ * timeline (D9).
+ */
+const PRIVACY_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'privacy.dsr_requests',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'subject_person_id'],
+    grants: { app_api: ['SELECT'], [PRIVACY_REQUESTS_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: columnPrivileges([
+        ['INSERT', ['tenant_id', 'subject_person_id', 'kind', 'rectify_fields', 'received_via']],
+        [
+          'UPDATE',
+          [
+            'status',
+            'intake_approved_by',
+            'due_at',
+            'extended_at',
+            'extension_reason_code',
+            'verification_method',
+            'refusal_basis',
+          ],
+        ],
+      ]),
+    },
+  },
+  {
+    table: 'privacy.dsr_tasks',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'] },
+    columnGrants: {
+      app_api: columnPrivileges([
+        [
+          'INSERT',
+          [
+            'tenant_id',
+            'request_id',
+            'target',
+            'action',
+            'retention_rule_id',
+            'exemption_code',
+            'manual',
+          ],
+        ],
+        ['UPDATE', ['status']],
+      ]),
+    },
+  },
+  {
+    table: 'privacy.dsr_exports',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'subject_person_id'],
+    grants: { app_api: ['SELECT'], [PRIVACY_RETENTION_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: columnPrivileges([
+        [
+          'INSERT',
+          [
+            'tenant_id',
+            'request_id',
+            'subject_person_id',
+            'dek_id',
+            'package_enc',
+            'package_sha256',
+            'size_bytes',
+            'sections',
+            'redactions',
+          ],
+        ],
+        [
+          'UPDATE',
+          [
+            'dek_id',
+            'package_enc',
+            'package_sha256',
+            'size_bytes',
+            'sections',
+            'redactions',
+            'released_at',
+          ],
+        ],
+      ]),
+      [PRIVACY_RETENTION_OWNER]: columns('UPDATE', ['package_enc', 'purged_at']),
+    },
+  },
+  {
+    table: 'privacy.dsr_export_links',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'person_id'],
+    grants: { app_api: ['SELECT'] },
+    columnGrants: {
+      app_api: columnPrivileges([
+        ['INSERT', ['tenant_id', 'export_id', 'token_sha256']],
+        ['UPDATE', ['used_at']],
+      ]),
+    },
+  },
+  {
+    table: 'privacy.legal_holds',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: {
+      app_api: ['SELECT'],
+      [PRIVACY_REQUESTS_OWNER]: ['SELECT'],
+      [PRIVACY_RETENTION_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      app_api: columnPrivileges([
+        ['INSERT', ['tenant_id', 'scope_type', 'scope_id', 'reason_code', 'case_reference']],
+        ['UPDATE', ['release_requested_by', 'release_reason_code', 'released_by']],
+      ]),
+    },
+  },
+  {
+    table: 'privacy.status_history',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'] },
+    // Only the definer status trigger writes the timeline.
+    columnGrants: {
+      [PRIVACY_REQUESTS_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'entity_type',
+        'entity_id',
+        'from_status',
+        'to_status',
+        'reason_code',
+        'actor_type',
+        'actor_id',
+      ]),
+    },
+  },
+  {
+    table: 'privacy.idempotency_keys',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'principal_id'],
+    grants: { app_api: ['SELECT'], [PRIVACY_RETENTION_OWNER]: ['SELECT', 'DELETE'] },
+    columnGrants: insertColumnGrants(['app_api'], IDEMPOTENCY_WRITER_COLUMNS),
+  },
+];
+
 export const RLS_MANIFEST: readonly ManifestTable[] = [
   // Global reference data (D2 kind R): app roles read, app_refdata_sync writes.
   {
@@ -2095,6 +2718,8 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
   ...PAYMENT_TABLES,
   ...SIS_TABLES,
   ...CATALOG_TABLES,
+  ...PRIVACY_TABLES,
+  ...PRIVACY_CORE_TABLES,
 ];
 
 /**
@@ -2103,7 +2728,10 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
  */
 export const SEQUENCE_GRANTS: Readonly<
   Record<string, Readonly<Record<string, readonly string[]>>>
-> = {};
+> = {
+  // Application numbers, made only by admissions.submit_application() (task 24).
+  'admissions.application_number_seq': { [ADMISSIONS_SUBMIT_OWNER]: ['USAGE'] },
+};
 
 /** Every D17 login role, for functions that policies call. */
 const ALL_LOGIN_ROLES = [
@@ -2142,6 +2770,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     ADMISSIONS_HISTORY_OWNER,
     FINANCE_WEBHOOKS_OWNER,
     FINANCE_PAYMENTS_OWNER,
+    FRANCHISE_ONBOARDING_OWNER,
+    PRIVACY_REQUESTS_OWNER,
   ],
   'app.tenant_ids()': [
     ...ALL_LOGIN_ROLES,
@@ -2150,6 +2780,9 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     LEDGER_OWNER,
     DEDUPE_OWNER,
     FINANCE_WEBHOOKS_OWNER,
+    FRANCHISE_ONBOARDING_OWNER,
+    ADMISSIONS_SUBMIT_OWNER,
+    PRIVACY_REQUESTS_OWNER,
   ],
   'app.person_id()': [
     ...ALL_LOGIN_ROLES,
@@ -2159,10 +2792,17 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     'fn_franchise_history',
     DEDUPE_OWNER,
     ADMISSIONS_HISTORY_OWNER,
+    ADMISSIONS_SUBMIT_OWNER,
     FINANCE_WEBHOOKS_OWNER,
     FINANCE_PAYMENTS_OWNER,
+    PRIVACY_REQUESTS_OWNER,
   ],
-  'app.scope_all()': [...ALL_LOGIN_ROLES, TENANCY_OWNER, ...IDENTITY_FUNCTION_OWNERS],
+  'app.scope_all()': [
+    ...ALL_LOGIN_ROLES,
+    TENANCY_OWNER,
+    ...IDENTITY_FUNCTION_OWNERS,
+    FRANCHISE_ONBOARDING_OWNER,
+  ],
   'app.hq_tenant_id()': [
     ...ALL_LOGIN_ROLES,
     TENANCY_OWNER,
@@ -2170,7 +2810,11 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     REFDATA_OWNER,
     FINANCE_CATALOG_OWNER,
     DEDUPE_OWNER,
+    ADMISSIONS_HISTORY_OWNER,
+    ADMISSIONS_SUBMIT_OWNER,
     FINANCE_WEBHOOKS_OWNER,
+    FRANCHISE_ONBOARDING_OWNER,
+    PRIVACY_REQUESTS_OWNER,
   ],
   // The acting service principal (task 13): every login role, as policies need it.
   'app.service_principal_id()': [...ALL_LOGIN_ROLES, LEDGER_OWNER],
@@ -2325,24 +2969,33 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // The enrollment gate (Milestone 1 task 16, migration 20261222100000):
   // the matrix checks run inside the constraints as the writer
   // (app_refdata_sync) and inside the gate as the calling app role.
-  'compliance.signoffs_valid(jsonb)': ['app_api', 'app_api_hq', 'app_worker', 'app_refdata_sync'],
+  'compliance.signoffs_valid(jsonb)': [
+    'app_api',
+    'app_api_hq',
+    'app_worker',
+    'app_refdata_sync',
+    TENANCY_OWNER,
+  ],
   'compliance.signoffs_complete(jsonb)': [
     'app_api',
     'app_api_hq',
     'app_worker',
     'app_refdata_sync',
+    TENANCY_OWNER,
   ],
   'compliance.legal_review_valid(jsonb)': [
     'app_api',
     'app_api_hq',
     'app_worker',
     'app_refdata_sync',
+    TENANCY_OWNER,
   ],
   'compliance.legal_review_complete(jsonb)': [
     'app_api',
     'app_api_hq',
     'app_worker',
     'app_refdata_sync',
+    TENANCY_OWNER,
   ],
   'compliance.enrollment_refusal(uuid, text, text, text, text, text, text, text)': [
     'app_api',
@@ -2374,6 +3027,24 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.is_eligible_removal_approver(uuid)': ['fn_core_identity'],
   'core.removal_approver_conflicted(uuid)': ['fn_core_identity'],
   'core.privileged_removal_unanswered(uuid)': ['app_worker'],
+  // HQ emergency access review and bulk-export limits (Milestone 1 task 57,
+  // migration 20261223170000): reviews and export decisions on app_api; the
+  // shared checks only inside the fn_core_identity functions; the sweep and
+  // the alert email's reads for the worker.
+  'core.holds_standard_permission(uuid, uuid, text)': [IDENTITY_OWNER],
+  'core.current_security_auditors()': [IDENTITY_OWNER],
+  'core.break_glass_review_refusal(uuid, uuid)': [IDENTITY_OWNER],
+  'core.data_export_permission(text)': [IDENTITY_OWNER],
+  'core.record_break_glass_review(uuid, text, text)': ['app_api'],
+  'core.break_glass_reviews_view(uuid, uuid, text, integer)': ['app_api'],
+  'core.request_data_export(uuid, text, text, bigint, bigint, bigint, boolean)': ['app_api'],
+  'core.decide_data_export(uuid, boolean)': ['app_api'],
+  'core.release_data_export(uuid, bigint, bigint, bigint)': ['app_api'],
+  'core.data_exports_view(uuid, uuid, text, integer)': ['app_api'],
+  'core.open_break_glass_reviews(integer)': ['app_worker'],
+  'core.expire_data_exports(integer)': ['app_worker'],
+  'core.hq_access_alert(uuid)': ['app_worker'],
+  'core.hq_access_alert_address(uuid)': ['app_worker'],
   // A trigger function: no decision on a request past its end by the clock
   // at the write (migration 20261222000100).
   'core.privileged_removal_expiry_guard()': [],
@@ -2423,7 +3094,11 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'franchise.agreement_writer(oid, uuid)': ['app_api'],
   'franchise.lock_open_version(uuid, uuid)': ['app_api'],
   // The current version: the centre-request trigger and the gate definer.
-  'franchise.current_agreement_version(uuid)': ['app_api', 'fn_franchise_agreements'],
+  'franchise.current_agreement_version(uuid)': [
+    'app_api',
+    'fn_franchise_agreements',
+    FRANCHISE_ONBOARDING_OWNER,
+  ],
   'franchise.check_agreement_change()': [],
   'franchise.check_agreement_version_change()': [],
   'franchise.check_agreement_part_change()': [],
@@ -2438,6 +3113,37 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     'app_worker',
   ],
   'core.governing_franchise_id(uuid)': ['app_api', 'app_api_hq', 'app_worker'],
+  // Onboarding and activation (Milestone 1 task 21). Trigger functions run
+  // without an EXECUTE check; the helpers run as the writing role and as
+  // the definers' owner; the readiness read runs inside the lifecycle
+  // trigger as fn_core_tenancy and for the readiness route on app_api; the
+  // gate read for every gate caller; the re-check functions for the worker.
+  'franchise.onboarding_task_codes()': ['app_api', FRANCHISE_ONBOARDING_OWNER],
+  'franchise.current_onboarding_tasks(uuid)': ['app_api', FRANCHISE_ONBOARDING_OWNER],
+  'franchise.current_staff_checks(uuid)': ['app_api', FRANCHISE_ONBOARDING_OWNER],
+  'franchise.teach_out_funded(uuid)': ['app_api', FRANCHISE_ONBOARDING_OWNER],
+  'franchise.teach_out_recheck_overdue(uuid)': ['app_api', FRANCHISE_ONBOARDING_OWNER],
+  'franchise.check_onboarding_task()': [],
+  'franchise.check_staff_check()': [],
+  'franchise.check_tenant_domain()': [],
+  'franchise.check_domain_unique()': [],
+  'franchise.check_teach_out_plan()': [],
+  'franchise.check_funding_check()': [],
+  'franchise.record_onboarding_status()': [],
+  'franchise.onboarding_writer(oid, uuid)': ['app_api'],
+  'franchise.lifecycle_blockers(uuid, text, uuid, uuid)': ['app_api', TENANCY_OWNER],
+  // The caller's own onboarding or staff-administration code on one tenant
+  // (a definer of fn_core_identity) and the country launch check.
+  'core.caller_holds_franchise_permission(uuid, text)': ['app_api'],
+  'core.membership_is_callers(uuid, uuid)': ['app_api'],
+  'core.current_staff_membership_ids(uuid)': [FRANCHISE_ONBOARDING_OWNER],
+  'compliance.country_launch_refusal(text)': ['app_api', 'app_api_hq', 'app_worker', TENANCY_OWNER],
+  'core.check_country_launch()': [],
+  'franchise.teach_out_refusal(uuid)': ['app_api', 'app_api_hq', 'app_worker'],
+  'franchise.teach_out_recheck_candidates()': ['app_worker'],
+  'franchise.open_teach_out_recheck(uuid, text, uuid, integer)': ['app_worker'],
+  'core.check_lifecycle_preconditions()': [],
+  'core.overdue_suspension_reviews(interval)': ['app_worker'],
   // Fees, awards, invoices and credit notes (Milestone 1 task 18). Trigger
   // functions run without an EXECUTE check; the helpers they call run as the
   // caller (app_api); the status-history trigger is a definer owned by
@@ -2503,7 +3209,86 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.record_catalog_entry_status()': [],
   'admissions.published_catalog_entries(text, uuid, integer)': ['app_api'],
   'admissions.published_catalog_entry(uuid)': ['app_api'],
+  // Public catalog search and markets (task 22b): definers owned by
+  // fn_admissions_catalog.
+  'admissions.search_published_catalog_entries(text, uuid[], text[], uuid, integer)': ['app_api'],
+  'admissions.published_catalog_countries()': ['app_api'],
   'finance.catalog_fee_items(uuid, uuid, uuid, date)': ['app_api'],
+  // Data-subject requests, retention and legal holds (Milestone 1 task 46).
+  // The guards are trigger functions; the privacy permission check is a
+  // definer of fn_core_identity the guards run as app_api; the timeline
+  // trigger and privacy.request_allows() belong to fn_privacy_requests (core's
+  // privacy definers ask the latter); the purges belong to
+  // fn_privacy_retention and the worker runs them.
+  'core.caller_holds_hq_privacy_permission(text)': ['app_api'],
+  'privacy.guard_dsr_request_change()': [],
+  'privacy.guard_dsr_task_change()': [],
+  'privacy.guard_dsr_export_change()': [],
+  'privacy.guard_dsr_export_link_change()': [],
+  'privacy.guard_legal_hold_change()': [],
+  'privacy.record_privacy_status()': [],
+  'privacy.request_allows(text, uuid, uuid)': [IDENTITY_OWNER],
+  'privacy.purge_expired_idempotency_keys(integer)': ['app_worker'],
+  'privacy.purge_expired_export_packages(integer)': ['app_worker'],
+  'core.person_record_for_privacy(uuid, uuid)': ['app_api'],
+  'core.erase_person_identity(uuid, uuid)': ['app_api'],
+  // A trigger function: no active account for an erased person.
+  'core.erased_account_guard()': [],
+  // A trigger function: no membership for an erased person.
+  'core.erased_membership_guard()': [],
+  // Whether erasure may match invitations by address: runs only as its owner.
+  'core.privacy_address_matchable(uuid)': [],
+  // The erasure candidates (commit review of PR #91): the append-only
+  // trigger, and the officer's list and resolution definers.
+  'core.guard_privacy_erasure_candidate()': [],
+  'core.privacy_erasure_candidate_list(uuid)': ['app_api'],
+  'core.resolve_privacy_erasure_candidate(uuid, uuid, uuid, text)': ['app_api'],
+  // Applications (Milestone 1 task 24). Trigger functions run without an
+  // EXECUTE check (the lead guard is task 23's, replaced); the API calls the
+  // submission, the HQ reassignment, the converted-lead erasure step and the
+  // applicant links; privacy answers the erasure step's owner only.
+  'admissions.guard_application_change()': [],
+  'admissions.guard_application_document_change()': [],
+  'admissions.record_application_status()': [],
+  'admissions.submit_application(uuid, bytea, integer)': ['app_api'],
+  'admissions.reassign_application(uuid, uuid, text, uuid)': ['app_api'],
+  'admissions.shred_converted_leads(uuid, uuid)': ['app_api'],
+  'privacy.erasure_allows_admissions(uuid, uuid)': [ADMISSIONS_SUBMIT_OWNER],
+  'core.link_applicant(uuid)': ['app_api'],
+  'core.reconcile_applicant_links(integer)': ['app_worker'],
+  // The current notice of a market, the deferred shred after a legal hold,
+  // and privacy's hold check for one converted lead (commit review of task 24).
+  'admissions.current_application_notice(text)': ['app_api'],
+  'admissions.shred_released_converted_leads(integer)': ['app_worker'],
+  'admissions.pending_lead_key_destructions(timestamp with time zone, uuid, integer)': [
+    'app_worker',
+  ],
+  'admissions.claim_lead_key_destruction(uuid, uuid)': ['app_worker'],
+  'admissions.mark_lead_key_destroyed(uuid, uuid)': ['app_worker'],
+  'admissions.person_lead_keys_pending(uuid)': ['app_api'],
+  'privacy.lead_on_hold(uuid, uuid)': ['app_api', ADMISSIONS_SUBMIT_OWNER],
+  // Duplicate-person detection (Milestone 1 task 25): core sets and clears
+  // the applicant's own identity HMAC; admissions flags matches and HQ
+  // decides them (definers of fn_admissions_dedupe); the flag's guard and
+  // timeline are trigger functions; privacy answers the hold check to the
+  // dedupe owner only.
+  'core.index_applicant_identity(uuid, bytea, integer)': ['app_api'],
+  'core.unindex_applicant_identity()': ['app_api'],
+  'admissions.guard_duplicate_person_flag()': [],
+  'admissions.record_duplicate_person_status()': [],
+  'core.person_has_live_application(uuid)': [DEDUPE_OWNER],
+  'core.refuse_person_unerase()': [],
+  // The match runs only as its owner; the worker repeats it for every open
+  // application, one page after the saved cursor per call.
+  'admissions.match_duplicate_person(uuid, uuid, uuid)': [],
+  // A trigger function: no reassignment away from a legal hold.
+  'admissions.guard_application_reassignment_hold()': [],
+  'admissions.flag_duplicate_persons(uuid, uuid)': ['app_api'],
+  'admissions.flag_open_duplicate_persons(integer)': ['app_worker'],
+  'admissions.decide_duplicate_person(uuid, text, integer, uuid)': ['app_api'],
+  'privacy.person_on_hold(uuid)': [DEDUPE_OWNER, IDENTITY_OWNER],
+  // The worker clears the fingerprints of withdrawn, unheld applicants.
+  'core.unindex_withdrawn_applicants(integer)': ['app_worker'],
 };
 
 /**

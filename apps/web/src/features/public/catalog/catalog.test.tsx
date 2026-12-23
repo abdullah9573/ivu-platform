@@ -1,6 +1,8 @@
 import {
+  catalogSearchWords,
   MAX_PUBLIC_CATALOG_PAGE_SIZE,
   PublicCatalogEntryDetailSchema,
+  PublicCatalogFiltersSchema,
   PublicCatalogPageSchema,
 } from '@ivu/contracts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -70,10 +72,47 @@ describe('preview catalog data matches the task 22 contracts exactly', () => {
     ).rejects.toMatchObject({ status: 400 });
   });
 
-  it('filters by the student country, the only filter the API has', async () => {
+  it('filters by the student country', async () => {
     const page = await mockApi.publicCatalog({ country: 'AE', limit: 20 });
     expect(page.items.length).toBeGreaterThan(0);
     expect(page.items.every((e) => e.countryCode === 'AE')).toBe(true);
+  });
+
+  it('filters by level, subject, study mode and name words as the API does (task 22b)', async () => {
+    const all = await mockApi.publicCatalog({ limit: 20 });
+    const ug = await mockApi.publicCatalog({ limit: 20, levels: ['ug'], modes: ['online'] });
+    expect(ug.items.length).toBeGreaterThan(0);
+    expect(ug.items.length).toBeLessThan(all.items.length);
+    expect(ug.items.every((e) => e.program.level === 'ug' && e.deliveryMode === 'online')).toBe(
+      true,
+    );
+    const subjects = await mockApi.publicCatalog({
+      limit: 20,
+      subjects: ['computing', 'education'],
+    });
+    expect(
+      subjects.items.every((e) =>
+        ['computing', 'education'].includes(e.program.subject?.code ?? ''),
+      ),
+    ).toBe(true);
+    // Every word must start a word of the programme name.
+    const words = await mockApi.publicCatalog({ limit: 20, q: 'data sci' });
+    expect(words.items.map((e) => e.program.name).sort()).toEqual([
+      'BSc (Hons) Data Science and Artificial Intelligence',
+      'MSc Data Science',
+    ]);
+    expect((await mockApi.publicCatalog({ limit: 20, q: 'ata' })).items).toEqual([]);
+  });
+
+  it('lists the markets and subjects in the filters contract shape (task 22b)', async () => {
+    const filters = PublicCatalogFiltersSchema.parse(await mockApi.publicCatalogFilters());
+    expect(filters.countries).toEqual(['AE', 'GB', 'PK']);
+    expect(filters.subjects.map((s) => s.name)).toEqual([
+      'Business and Management',
+      'Computer Science',
+      'Data Science and AI',
+      'Education',
+    ]);
   });
 
   it('answers 404 for an entry it does not publish', async () => {
@@ -124,9 +163,15 @@ describe('programme catalogue (page 04)', () => {
   it('asks the API for one country when a country is chosen', async () => {
     open('/programmes');
     await screen.findByText(/Showing 10 programmes/);
-    // Only countries with published programmes are offered (SRS section 30).
-    const options = [...(screen.getByLabelText('Studying from') as HTMLSelectElement).options];
-    expect(options.map((o) => o.value)).toEqual(['', 'PK', 'AE']);
+    // The markets come from the API's filters route, also those on pages not loaded yet (GB is
+    // on the second page), and only markets with a programme the list shows (SRS section 30).
+    await waitFor(() =>
+      expect(
+        [...(screen.getByLabelText('Studying from') as HTMLSelectElement).options].map(
+          (o) => o.value,
+        ),
+      ).toEqual(['', 'PK', 'AE', 'GB']),
+    );
     await userEvent.selectOptions(screen.getByLabelText('Studying from'), 'AE');
     expect(
       await screen.findByText('Showing 3 programmes for students in United Arab Emirates.'),
@@ -135,9 +180,73 @@ describe('programme catalogue (page 04)', () => {
       expect(meta.textContent).toMatch(/United Arab Emirates$/);
   });
 
-  it('has no automated accessibility violations', async () => {
+  it('filters on the server by level, subject, study mode and words, and clears them (task 22b)', async () => {
+    const expected = (keep: (e: (typeof catalogEntries)[number]) => boolean) =>
+      catalogEntries.filter(keep).length;
+    const shows = async (n: number) =>
+      expect(
+        await screen.findByText(`Showing ${n} programme${n === 1 ? '' : 's'}.`),
+      ).toBeInTheDocument();
+    open('/programmes');
+    await screen.findByText(/Showing 10 programmes/);
+
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Postgraduate' }));
+    await shows(expected((e) => e.program.level === 'pg'));
+    for (const meta of document.querySelectorAll('.pp-item-meta'))
+      expect(meta.textContent).toMatch(/^Postgraduate/);
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Postgraduate' }));
+
+    const subjects = within(screen.getByRole('group', { name: 'Subject' }));
+    await userEvent.click(await subjects.findByRole('checkbox', { name: 'Computer Science' }));
+    await shows(expected((e) => e.program.subject?.code === 'computing'));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Online and at a centre' }));
+    await shows(
+      expected((e) => e.program.subject?.code === 'computing' && e.deliveryMode === 'hybrid'),
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+    await shows(10);
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Search programmes' }), 'comp');
+    await userEvent.click(screen.getByRole('button', { name: 'Search' }));
+    await shows(
+      expected((e) => catalogSearchWords(e.program.name).some((w) => w.startsWith('comp'))),
+    );
+    expect(screen.getByRole('button', { name: 'Clear all' })).toBeInTheDocument();
+  });
+
+  it('says what a search may hold and sends nothing the API would refuse (task 22b)', async () => {
+    const spy = vi.spyOn(mockApi, 'publicCatalog');
+    open('/programmes');
+    await screen.findByText(/Showing 10 programmes/);
+    const calls = spy.mock.calls.length;
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Search programmes' }), 'comp:*');
+    await userEvent.click(screen.getByRole('button', { name: 'Search' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Use letters and numbers only, up to 100 characters.',
+    );
+    expect(screen.getByRole('searchbox', { name: 'Search programmes' })).toHaveAttribute(
+      'aria-invalid',
+      'true',
+    );
+    expect(spy.mock.calls.length).toBe(calls);
+    spy.mockRestore();
+  });
+
+  it('shows a clear empty state when nothing matches', async () => {
+    open('/programmes');
+    await screen.findByText(/Showing 10 programmes/);
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Search programmes' }), 'zzz');
+    await userEvent.click(screen.getByRole('button', { name: 'Search' }));
+    expect(await screen.findByText('No programmes match')).toBeInTheDocument();
+    expect(screen.getByText(/Try fewer filters or other words/)).toBeInTheDocument();
+  });
+
+  it('has no automated accessibility violations, also with filters chosen', async () => {
     const { container } = open('/programmes');
     await screen.findByText(/Showing 10 programmes/);
+    expect(await violations(container)).toEqual([]);
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Undergraduate' }));
+    await screen.findByRole('button', { name: 'Clear all' });
     expect(await violations(container)).toEqual([]);
   });
 });
@@ -307,6 +416,36 @@ describe('the live client of the public routes', () => {
     expect(init.credentials).toBe('omit');
     expect(() => liveApi.publicCatalog({ country: 'pk' })).toThrow();
     expect(signedOut).not.toHaveBeenCalled();
+  });
+
+  it('sends the filters as comma lists, each checked by the contract (task 22b)', async () => {
+    const fetchMock = vi.fn(async () => Response.json({ items: [], nextCursor: null }));
+    vi.stubGlobal('fetch', fetchMock);
+    await liveApi.publicCatalog({
+      levels: ['ug', 'pg', 'ug'],
+      subjects: ['computing'],
+      modes: ['online', 'hybrid'],
+      q: '  data science ',
+    });
+    const [url] = fetchMock.mock.calls[0] as unknown as [string];
+    const params = new URL(url, 'http://localhost').searchParams;
+    expect(params.get('level')).toBe('ug,pg');
+    expect(params.get('subject')).toBe('computing');
+    expect(params.get('mode')).toBe('online,hybrid');
+    expect(params.get('q')).toBe('data science');
+    expect(() => liveApi.publicCatalog({ q: 'a | b' })).toThrow();
+    expect(() => liveApi.publicCatalog({ subjects: ['Computing'] })).toThrow();
+    expect(() => liveApi.publicCatalog({ levels: ['phd' as 'ug'] })).toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the markets and subjects from /v1/public/catalog/filters without a token', async () => {
+    const fetchMock = vi.fn(async () => Response.json({ countries: [], subjects: [] }));
+    vi.stubGlobal('fetch', fetchMock);
+    await liveApi.publicCatalogFilters();
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toMatch(/\/v1\/public\/catalog\/filters$/);
+    expect(new Headers(init.headers).has('Authorization')).toBe(false);
   });
 
   it('never sends a malformed entry id to the API', async () => {

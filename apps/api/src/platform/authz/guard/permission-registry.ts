@@ -48,11 +48,22 @@ export const PERMISSION_REGISTRY = {
   // rows name the caller as applicant; anyone else's answers 404.
   // Applicant client only (milestone Decisions 13).
   'franchise.self.apply': { self: true, requiresGlobalScope: false },
+  // An applicant's own applications (Milestone 1 task 24, CMS-ADM-02,
+  // /v1/me/applications): the database's self policies name the caller as
+  // the applicant; anyone else's answers 404. Applicant client only
+  // (milestone Decisions 13). A self rule, so no role grant is needed.
+  'admissions.self.apply': { self: true, requiresGlobalScope: false },
   // The person's own in-app notifications and preferences under /v1/me
   // (Milestone 1 task 59, CMS-AWARD-05): read, and mark read or switch a
   // topic. Row-level security limits both to the caller's own rows.
   'notifications.self.read': { self: true, requiresGlobalScope: false },
   'notifications.self.manage': { self: true, requiresGlobalScope: false },
+  // The person's own data-subject requests under /v1/me/privacy-requests
+  // (Milestone 1 task 46, SEC-08): ask for an export, a correction or an
+  // erasure of your own data, and download your own released export. The
+  // database's self policies name the caller as subject; anyone else's
+  // request answers 404.
+  'privacy.self.request': { self: true, requiresGlobalScope: false },
   // A student's own hosted checkout (Milestone 1 task 31, CMS-FIN-02,
   // /v1/students/me/...): the database's definers open and show checkouts
   // only for invoices billed to the caller; anyone else's answers 404.
@@ -86,6 +97,16 @@ export const PERMISSION_REGISTRY = {
   'credentials.award.approve': role,
   'privacy.dsr.manage': role,
   'privacy.legal_hold.manage': role,
+  // The second approval of a data-subject export (Milestone 1 task 46;
+  // role-catalog data since task 65: privacy_officer and security_auditor),
+  // checked on the fixed HQ object; the database refuses the preparer, the
+  // requester and the subject.
+  'core.data_export.approve': role,
+  // The independent review of ended break-glass grants (Milestone 1 task 57,
+  // TEN-05; role-catalog data since task 65: security_auditor), checked on
+  // the fixed HQ object; the database refuses the grantee, the requester and
+  // the approvers of the grant.
+  'core.break_glass.review': role,
   'audit.event.read': role,
   'core.access_review.read': role,
   'core.membership.manage': role,
@@ -123,6 +144,14 @@ export const PERMISSION_REGISTRY = {
   // franchise_director, role-catalog data since Milestone 1 task 1, checked
   // on the franchise tenant in the path (inherited from the HQ grant).
   'franchise.agreement.approve': role,
+  // The franchise lifecycle and onboarding routes (Milestone 1 task 21,
+  // FMS-07, FMS-08): franchise_director, role-catalog data since Milestone 1
+  // task 1, checked on the franchise tenant in the path; the database
+  // checks the same code on HQ with the two-person rules.
+  'franchise.lifecycle.activate': role,
+  'franchise.lifecycle.suspend': role,
+  'franchise.lifecycle.reinstate': role,
+  'franchise.lifecycle.terminate': role,
   // Fees, awards, invoices and credit notes (Milestone 1 task 18; apps/api/
   // refdata/role-catalog.json, approval m1-18-fees-invoices, owner approval
   // on the pull request): checked on the book in the path. The database
@@ -137,6 +166,10 @@ export const PERMISSION_REGISTRY = {
   // The HQ queue of lead disputes (Milestone 1 task 23, OPS-02; role-catalog
   // approval m1-23-lead-disputes, pending the owner): checked on the HQ object.
   'admissions.lead_dispute.decide': role,
+  // The HQ duplicate-person queue (Milestone 1 task 25): admissions_officer,
+  // role-catalog data since Milestone 1 task 1 (no catalog change), checked
+  // on the HQ object; the database checks it again with the two-person rule.
+  'admissions.duplicate_person.review': role,
 } as const satisfies Readonly<Record<string, PermissionDefinition>>;
 
 /** A permission code a route may declare. */

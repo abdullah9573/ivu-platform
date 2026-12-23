@@ -31,9 +31,10 @@ export interface FilePurposeDefinition {
   /**
    * A self purpose (Milestone 1 task 19): a signed-in person uploads it for
    * themself on the HQ tenant through `/v1/me/files`, without any tenant
-   * role; the tenant routes never accept it (its uploadPermissions are
-   * empty). The database policies of migration 20261222110400 allow self
-   * rows of exactly these purposes.
+   * role. The tenant routes accept it only for holders of its
+   * uploadPermissions (none for a purpose that is self only). The database
+   * policies of migrations 20261222110400 and 20261223130250 allow self rows
+   * of exactly these purposes.
    */
   readonly selfUpload?: boolean;
 }
@@ -42,13 +43,16 @@ const MIB = 1024 * 1024;
 
 /**
  * Every purpose of Milestone 1. Retention categories are placeholder codes
- * until privacy.retention_rules exist (decision log 2026-12-21). No purpose
- * is `sensitive` yet: sensitive documents need access by assignment and
- * audited reads through a definer function (threat model "Sensitive" row, 02 D15), which no Milestone 1 task
- * builds; the object key already puts them under their own prefix. A
- * sensitive purpose must also sign `x-amz-server-side-encryption=aws:kms`
- * and the per-class key id into the upload policy (S3 default encryption
- * is per bucket, not per prefix).
+ * until privacy.retention_rules exist (decision log 2026-12-21). The one
+ * `sensitive` purpose is the applicant's identity document (task 24,
+ * milestone Decisions 51): its object key is under its own prefix, only its
+ * uploader reads it (staff access by assignment through an audited reader
+ * comes with the identity check of task 26, threat model "Sensitive" row,
+ * 02 D15), and its uploads are refused where sensitive storage is not set
+ * up: a sensitive purpose must sign `x-amz-server-side-encryption=aws:kms`
+ * and the per-class key id into the upload policy (S3 default encryption is
+ * per bucket, not per prefix), which comes with the AWS key setup
+ * (`TODO(M1-14)`); until then only development and test accept them.
  */
 export const FILE_PURPOSES: Readonly<Record<FilePurpose, FilePurposeDefinition>> = {
   // Due-diligence evidence of a franchise application (FMS-05, task 19).
@@ -72,17 +76,36 @@ export const FILE_PURPOSES: Readonly<Record<FilePurpose, FilePurposeDefinition>>
     // franchise_director (HQ), who approves agreements.
     uploadPermissions: ['franchise.agreement.approve'],
   },
-  // An applicant's academic evidence: transcripts and certificates
-  // (CMS-ADM-02/03, task 24). Identity documents are sensitive (threat model
-  // 3.1, 02 D15) and wait for their own sensitive purpose.
+  // An applicant's academic evidence: transcripts, certificates and English
+  // tests (CMS-ADM-02/03, task 24). Never an identity document (task 6
+  // decision (e), milestone Decisions 51): those have their own purpose.
   'admissions.evidence': {
     module: 'admissions',
     classification: 'confidential',
     retentionCategory: 'admissions_evidence',
     contentTypes: ['application/pdf', 'image/png', 'image/jpeg'],
     maxBytes: 10 * MIB,
-    // counsellor (franchise) and admissions_officer (HQ).
+    // counsellor (franchise) and admissions_officer (HQ) on tenant routes.
     uploadPermissions: ['admissions.application.review', 'admissions.eligibility_exception.decide'],
+    // The applicant uploads their own through /v1/me/files (task 24, task
+    // 40 decision (4)).
+    selfUpload: true,
+  },
+  // An applicant's identity document (CMS-ADM-02; milestone Decisions 51):
+  // sensitive (threat model 3.1, 02 D15), malware-scanned like every file,
+  // with its own retention category, read only by its uploader until the
+  // audited staff reader of task 26. Nobody uploads it on a tenant route.
+  // TODO(M1-26): the short retention period of this category (a rule in
+  // refdata/privacy.json, pending legal review) and its purge, decided with
+  // the identity check that ends the document's purpose.
+  'admissions.identity_document': {
+    module: 'admissions',
+    classification: 'sensitive',
+    retentionCategory: 'admissions_identity_document',
+    contentTypes: ['application/pdf', 'image/png', 'image/jpeg'],
+    maxBytes: 10 * MIB,
+    uploadPermissions: [],
+    selfUpload: true,
   },
   // A franchise applicant's own documents (FMS-05, task 19): the legal
   // entity, business plan, references, funding evidence, jurisdictional and
@@ -97,6 +120,49 @@ export const FILE_PURPOSES: Readonly<Record<FilePurpose, FilePurposeDefinition>>
     // Nobody uploads it on a tenant route: only the applicant, for themself.
     uploadPermissions: [],
     selfUpload: true,
+  },
+  // Evidence of an onboarding checklist or HEF item (FMS-07, Decisions 30;
+  // task 21): compliance documents, refund rules, complaints routes, HEF
+  // validations. Uploaded by HQ in the franchise tenant.
+  'franchise.onboarding_evidence': {
+    module: 'franchise',
+    classification: 'confidential',
+    retentionCategory: 'franchise_onboarding',
+    contentTypes: ['application/pdf', 'image/png', 'image/jpeg'],
+    maxBytes: 20 * MIB,
+    // franchise_director (HQ), who runs onboarding and activation.
+    uploadPermissions: ['franchise.lifecycle.activate'],
+  },
+  // A training or certification record of a staff member (OPS-05, task 21).
+  // Background check documents are special-category data and have no
+  // purpose (threat model 3.1): only the outcome is recorded.
+  'franchise.staff_check': {
+    module: 'franchise',
+    classification: 'confidential',
+    retentionCategory: 'franchise_staff_check',
+    contentTypes: ['application/pdf', 'image/png', 'image/jpeg'],
+    maxBytes: 10 * MIB,
+    // franchise_admin and the HQ staff admins, who manage staff memberships.
+    uploadPermissions: ['core.membership.manage'],
+  },
+  // A franchise's teach-out (continuity) plan (REG-06, HEF-12, task 21).
+  'franchise.teach_out_plan': {
+    module: 'franchise',
+    classification: 'confidential',
+    retentionCategory: 'franchise_teach_out',
+    contentTypes: ['application/pdf'],
+    maxBytes: 20 * MIB,
+    uploadPermissions: ['franchise.lifecycle.activate'],
+  },
+  // The bank letter or escrow statement that evidences the teach-out
+  // funding HQ holds (Decisions 37, task 21).
+  'franchise.teach_out_funding': {
+    module: 'franchise',
+    classification: 'confidential',
+    retentionCategory: 'franchise_teach_out',
+    contentTypes: ['application/pdf'],
+    maxBytes: 20 * MIB,
+    uploadPermissions: ['franchise.lifecycle.activate'],
   },
 };
 

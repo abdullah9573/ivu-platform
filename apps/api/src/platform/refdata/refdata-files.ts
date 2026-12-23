@@ -228,7 +228,10 @@ function mergeFile<T extends object>(base: T, extra: T): T {
   const merged: Record<string, unknown> = { ...(base as Record<string, unknown>) };
   for (const [key, value] of Object.entries(extra)) {
     const current = merged[key];
-    merged[key] = Array.isArray(current) && Array.isArray(value) ? [...current, ...value] : current;
+    // A list the base file leaves out (an optional one, such as the
+    // curriculum subjects of task 22b) takes the extra file's rows.
+    const base = current === undefined && Array.isArray(value) ? [] : current;
+    merged[key] = Array.isArray(base) && Array.isArray(value) ? [...base, ...value] : base;
   }
   return merged as T;
 }
@@ -356,6 +359,7 @@ function checkReferences(set: RefdataSet, problems: string[]): void {
       notice.id,
       ...notice.versions.map((version) => version.id),
     ]),
+    ...set.privacy.retentionRules.map((rule) => rule.id),
     ...set.financeTax.taxCodes.flatMap((tax) => [tax.id, ...tax.rates.map((rate) => rate.id)]),
     ...set.territories.territories.map((territory) => territory.id),
   ];
@@ -501,12 +505,21 @@ function checkReferences(set: RefdataSet, problems: string[]): void {
     }
   }
   const programVersions = new Map<string, { level: string; awardingBody: string }>();
+  const subjects = new Set((curriculum.subjects ?? []).map((subject) => subject.code));
+  unique(
+    'curriculum.json',
+    'subject',
+    (curriculum.subjects ?? []).map((subject) => subject.code),
+  );
   unique(
     'curriculum.json',
     'program',
     curriculum.programs.map((program) => program.code),
   );
   for (const program of curriculum.programs) {
+    if (program.subject !== undefined && !subjects.has(program.subject)) {
+      problem(`curriculum.json: program ${program.code} names unknown subject ${program.subject}`);
+    }
     unique(
       'curriculum.json',
       `${program.code} version`,
@@ -657,6 +670,28 @@ function checkReferences(set: RefdataSet, problems: string[]): void {
     if (purpose.requiresConsent !== (purpose.legalBasis === 'consent')) {
       problem(
         `privacy.json: purpose ${purpose.code} needs consent exactly when its basis is consent`,
+      );
+    }
+  }
+  // Retention rules (task 46): one row per category, country and version;
+  // permanent data is kept and only permanent data is (the database CHECK
+  // too); a country rule names a known country.
+  unique(
+    'privacy.json',
+    'retention rule version',
+    set.privacy.retentionRules.map(
+      (rule) => `${rule.dataCategory}/${rule.countryCode ?? '*'}/${rule.versionNo}`,
+    ),
+  );
+  for (const rule of set.privacy.retentionRules) {
+    if ((rule.keepForMonths === null) !== (rule.action === 'keep')) {
+      problem(
+        `privacy.json: retention rule ${rule.dataCategory} keeps data permanently exactly when its action is keep`,
+      );
+    }
+    if (rule.countryCode !== null && !countries.has(rule.countryCode)) {
+      problem(
+        `privacy.json: retention rule ${rule.dataCategory} names unknown country ${rule.countryCode}`,
       );
     }
   }

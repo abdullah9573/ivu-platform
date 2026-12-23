@@ -38,7 +38,11 @@ export type {
   InviteMemberInput,
 } from './memberships/application/memberships.js';
 // What admissions reads (Milestone 1 task 23): the counsellor's membership.
-export { findActiveMembershipId } from './memberships/application/membership-reads.js';
+export {
+  currentStaffMembershipIds,
+  findActiveMembershipId,
+  membershipBelongsTo,
+} from './memberships/application/membership-reads.js';
 export {
   approveRoleGrant,
   rejectRoleGrant,
@@ -61,3 +65,28 @@ export type {
   PrivilegedRemovalAlertNotice,
   RoleGrantNotice,
 } from './notices/application/notification-reads.js';
+// What other modules read of the signed-in person's own record (Milestone 1
+// task 24): the person's data key id and verified email, self scope only.
+// Task 25: the applicant's identity HMAC, set at submission and cleared
+// once every application is withdrawn.
+export {
+  indexOwnIdentity,
+  readOwnDataKeyId,
+  readOwnVerifiedEmail,
+  unindexOwnIdentity,
+} from './persons/application/own-person-facts.js';
+// HQ emergency access review and bulk-export limits (Milestone 1 task 57):
+// the worker's sweep, the export request and release that tasks 52 and 66
+// call in their own transactions, and the alert reads of the notifications
+// module.
+export { hqAccessJobSet, HQ_ACCESS_QUEUE } from './hq-access/hq-access-jobs.js';
+export { releaseDataExport, requestDataExport } from './hq-access/application/data-exports.js';
+export type {
+  ReleaseDataExportInput,
+  RequestDataExportInput,
+} from './hq-access/application/data-exports.js';
+export {
+  readHqAccessAlert,
+  readHqAccessAlertAddress,
+} from './notices/application/notification-reads.js';
+export type { HqAccessAlertNotice } from './notices/application/notification-reads.js';

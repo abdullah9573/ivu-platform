@@ -22,6 +22,14 @@ const MIGRATION = fileURLToPath(
   ),
 );
 
+// Later message types add their in-app rows in their own migration.
+const HQ_ACCESS_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261223170100_hq_access_templates.pre.sql',
+    import.meta.url,
+  ),
+);
+
 const FIXTURE: InAppTemplateContent = {
   code: 'fixture.notice',
   versionNo: 1,
@@ -53,7 +61,7 @@ describe('in-app templates (M1-59)', () => {
   });
 
   it('pins every in-app text by the hash its migration stores', async () => {
-    const sql = await readFile(MIGRATION, 'utf8');
+    const sql = (await readFile(MIGRATION, 'utf8')) + (await readFile(HQ_ACCESS_MIGRATION, 'utf8'));
     for (const template of Object.values(IN_APP_TEMPLATES)) {
       expect(sql).toContain(`'\\x${inAppContentHash(template).toString('hex')}'::bytea`);
     }
@@ -122,6 +130,13 @@ describe('in-app templates (M1-59)', () => {
     const codes = new Set(Object.values(IN_APP_TEMPLATES).map((t) => t.code));
     for (const code of Object.keys(IN_APP_AUDIENCES)) expect(codes.has(code)).toBe(true);
     expect(IN_APP_AUDIENCES['identity.privileged_removal_requested']).toEqual({
+      role: 'security_auditor',
+    });
+    // Break-glass reviews and bulk exports (Milestone 1 task 57).
+    expect(IN_APP_AUDIENCES['identity.break_glass_review_due']).toEqual({
+      role: 'security_auditor',
+    });
+    expect(IN_APP_AUDIENCES['identity.bulk_export_requested']).toEqual({
       role: 'security_auditor',
     });
     // A notice about the person themself needs no role.

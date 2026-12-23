@@ -22,6 +22,8 @@ const catalogCode = z.string().regex(/^[A-Z0-9][A-Z0-9_-]{0,39}$/, 'upper-case c
 /** A grade code of a grade scheme (A, B+, P, F). */
 const gradeCode = z.string().regex(/^[A-Z][A-Z0-9+-]{0,7}$/, 'grade code');
 const countryCode = z.string().regex(/^[A-Z]{2}$/, 'ISO 3166-1 alpha-2 code');
+/** A subject code (curriculum.subjects, task 22b). */
+const subjectCode = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/, 'lower-case subject code');
 /** Visible text: no control characters (they hide content in reviews). */
 const label = (max: number) =>
   z
@@ -159,6 +161,11 @@ export const curriculumFileSchema = z.strictObject({
       sourceStandard: z.string().max(200),
     }),
   ),
+  /**
+   * Subjects that group programs for catalog search (task 22b). Optional so
+   * a file written before them stays valid (and keeps its approval hash).
+   */
+  subjects: z.array(z.strictObject({ code: subjectCode, name: label(200) })).optional(),
   gradeSchemes: z.array(
     z.strictObject({
       id,
@@ -236,6 +243,8 @@ export const curriculumFileSchema = z.strictObject({
       code: catalogCode,
       name: label(300),
       level: z.enum(['ug', 'pg', 'ce', 'micro']),
+      /** The program's subject (task 22b); set once, never changed. */
+      subject: subjectCode.optional(),
       awardingBody: label(300),
       versions: z.array(
         z.strictObject({
@@ -458,6 +467,44 @@ export const privacyFileSchema = z.strictObject({
           purposes: z.array(code).min(1),
         }),
       ),
+    }),
+  ),
+  /**
+   * Retention per data category (Milestone 1 task 46; SEC-08, TEN-06;
+   * Decisions 38). A published rule never changes: a confirmed or corrected
+   * period is a new version. `legalReview` stays `pending` until legal
+   * confirms the period for the country (Q-33).
+   */
+  retentionRules: z.array(
+    z.strictObject({
+      id,
+      dataCategory: code,
+      countryCode: countryCode.nullable(),
+      versionNo: positive,
+      legalBasis: z.enum([
+        'consent',
+        'contract',
+        'legal_obligation',
+        'legitimate_interest',
+        'vital_interest',
+        'public_task',
+      ]),
+      /** Months kept after the trigger event; null: kept permanently. */
+      keepForMonths: z.int().min(1).max(1200).nullable(),
+      triggerEvent: z.enum([
+        'created',
+        'course_end',
+        'graduation',
+        'withdrawal',
+        'last_activity',
+        'contract_end',
+        'conversion',
+        'closed',
+      ]),
+      action: z.enum(['delete', 'anonymise', 'shred', 'archive', 'keep']),
+      legalReview: z.enum(['pending', 'confirmed']),
+      validFrom: date,
+      status: z.enum(['published', 'retired']),
     }),
   ),
 });

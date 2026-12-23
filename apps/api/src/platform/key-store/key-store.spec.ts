@@ -39,7 +39,7 @@ describe('personal-data key store (D14)', () => {
     const dekId = await store.createDataKey();
     const ciphertext = await store.encrypt(personKeyId(dekId), Buffer.from('Example Name'));
 
-    store.destroyDataKey(dekId);
+    await store.destroyDataKey(dekId);
 
     await expect(store.decrypt(READER, ciphertext)).rejects.toThrow(KeyStoreError);
   });
@@ -158,7 +158,7 @@ describe('choosing the key store of a process (Milestone 1 rule: fakes never rea
     const dekId = await store.createDataKey();
     const sealed = await store.encrypt(personKeyId(dekId), Buffer.from('x'));
 
-    store.destroyDataKey(dekId);
+    await store.destroyDataKey(dekId);
 
     await expect(store.decrypt(READER, sealed)).rejects.toThrow(KeyStoreError);
   });

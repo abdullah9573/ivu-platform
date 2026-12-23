@@ -1,8 +1,9 @@
 // Public entry point of the admissions module: franchise leads with their
 // consent, the duplicate-lead check and the HQ dispute queue (Milestone 1
 // task 23, OPS-02), and the tenants' catalog entries with the public program
-// catalog (Milestone 1 task 22). Applications, eligibility and offers come
-// with tasks 24 to 27. Other code imports it only through this file
+// catalog (Milestone 1 task 22), and applications with their documents
+// (Milestone 1 task 24) with the HQ duplicate-person queue (Milestone 1
+// task 25). Eligibility and offers come with tasks 26 and 27. Other code imports it only through this file
 // (ADR-009).
 export { AdmissionsModule } from './admissions.module.js';
 export type { AdmissionsModuleOptions } from './admissions.module.js';
@@ -14,6 +15,7 @@ export {
   listLeads,
   readLead,
   stepLead,
+  withdrawLeadConsent,
 } from './leads/application/leads.js';
 export type { LeadCaller, LeadOutcome, LeadWrite } from './leads/application/leads.js';
 export { decideLeadDispute, listLeadDisputes } from './leads/application/lead-disputes.js';
@@ -32,8 +34,57 @@ export {
   PublicCatalogGuard,
   listPublicCatalog,
   readPublicCatalogEntry,
+  readPublicCatalogFilters,
 } from './catalog/application/public-catalog.js';
+export type { PublicCatalogListQuery } from './catalog/application/public-catalog.js';
 export type { CatalogCaller, CatalogWriteRequest } from './catalog/application/catalog-access.js';
 // The catalog entry routes, for the test that pins their permissions
 // (src/catalog-permissions.spec.ts; owner decision on PR #76).
 export { CatalogEntriesController } from './catalog/api/catalog-entries.controller.js';
+export {
+  acceptPrivacyNotice,
+  applicationProblem,
+  attachDocument,
+  createApplication,
+  detachDocument,
+  listOwnApplications,
+  listTenantApplications,
+  readOwnApplication,
+  readPrivacyNotice,
+  readTenantApplication,
+  reassignApplication,
+  saveDraft,
+  leadKeysPending,
+  shredConvertedLeads,
+  submitApplication,
+  withdrawApplication,
+} from './applications/application/applications.js';
+export type {
+  ApplicantCaller,
+  ApplicantWrite,
+  ApplicationClock,
+  ApplicationOutcome,
+  ApplicationStaffCaller,
+  ReassignWrite,
+  SubmissionHooks,
+} from './applications/application/applications.js';
+export {
+  decideDuplicatePerson,
+  flagDuplicatePersons,
+  listDuplicatePersons,
+  readDuplicatePerson,
+} from './duplicate-persons/application/duplicate-persons.js';
+export type {
+  DuplicatePersonAction,
+  DuplicatePersonOutcome,
+} from './duplicate-persons/application/duplicate-persons.js';
+export {
+  ADMISSIONS_QUEUE,
+  APPLICANT_LINK_BATCH,
+  DEFERRED_SHRED_BATCH,
+  admissionsJobSet,
+  flagOpenDuplicatePersons,
+  unindexWithdrawnApplicants,
+  reconcileApplicantLinks,
+  shredReleasedConvertedLeads,
+} from './admissions-jobs.js';

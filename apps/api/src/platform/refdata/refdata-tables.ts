@@ -156,6 +156,14 @@ export const REFDATA_TABLES: readonly RefdataTable[] = [
     removal: 'never',
   },
   {
+    table: 'curriculum.subjects',
+    schema: 'curriculum',
+    columns: { code: 'text', name: 'text' },
+    key: ['code'],
+    mutable: { name: 'free' },
+    removal: 'never',
+  },
+  {
     table: 'curriculum.grade_schemes',
     schema: 'curriculum',
     columns: { id: 'uuid', code: 'text', name: 'text' },
@@ -263,9 +271,17 @@ export const REFDATA_TABLES: readonly RefdataTable[] = [
   {
     table: 'curriculum.programs',
     schema: 'curriculum',
-    columns: { id: 'uuid', code: 'text', name: 'text', level: 'text', awarding_body: 'text' },
+    columns: {
+      id: 'uuid',
+      code: 'text',
+      name: 'text',
+      level: 'text',
+      subject_code: 'text',
+      awarding_body: 'text',
+    },
     key: ['id'],
-    mutable: { name: 'free' },
+    // The subject is set once (task 22b, migration 20261222160040).
+    mutable: { name: 'free', subject_code: 'once' },
     removal: 'never',
   },
   {
@@ -448,6 +464,26 @@ export const REFDATA_TABLES: readonly RefdataTable[] = [
     mutable: {},
     removal: 'never',
     parent: { table: 'privacy.notice_versions', column: 'notice_version_id' },
+  },
+  {
+    table: 'privacy.retention_rules',
+    schema: 'privacy',
+    columns: {
+      id: 'uuid',
+      data_category: 'text',
+      country_code: 'text',
+      version_no: 'integer',
+      legal_basis: 'text',
+      keep_for_months: 'integer',
+      trigger_event: 'text',
+      action: 'text',
+      legal_review: 'text',
+      valid_from: 'date',
+      status: 'text',
+    },
+    key: ['id'],
+    mutable: versioned,
+    removal: 'never',
   },
   {
     table: 'finance.tax_codes',
