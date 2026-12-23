@@ -88,6 +88,9 @@ describe('role catalog: separation of duties (task 65, SEC-02)', () => {
     ['core.tenant.offboard', 'core.offboarding.review', 'TEN-09'],
     ['franchise.due_diligence.record', 'franchise.application.decide', 'FMS-05'],
     ['assessment.grade.propose', 'assessment.moderation.resolve', 'LMS-EXAM-06'],
+    // Submitting teach-out funding evidence and checking it (Decisions 37,
+    // owner decision 2026-12-23: HQ finance checks).
+    ['franchise.lifecycle.activate', 'franchise.funding.check', 'HEF-12'],
   ])('keeps %s and %s with different people (%s)', (start, decide) => {
     const starters = holders(start);
     const deciders = holders(decide);
@@ -315,6 +318,12 @@ describe('role catalog: go-live roles and codes (task 65)', () => {
       'hq_network_admin',
       'hq_staff_admin',
     ]);
+  });
+
+  it('lets only HQ finance check teach-out funding evidence (HEF-12, Decisions 37, owner decision 2026-12-23)', () => {
+    // Franchise directors submit the evidence; they never check it.
+    expect(holders('franchise.funding.check')).toEqual(['hq_finance_approver']);
+    expect(role('franchise_director').permissions).not.toContain('franchise.funding.check');
   });
 
   it('keeps franchise finance reports to the franchise itself (task 66)', () => {

@@ -226,6 +226,7 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/tenants/{tenantId}/onboarding/domains',
       '/v1/tenants/{tenantId}/onboarding/domains/{domainId}/revoke',
       '/v1/tenants/{tenantId}/onboarding/domains/{domainId}/verify',
+      '/v1/tenants/{tenantId}/onboarding/funding-review',
       '/v1/tenants/{tenantId}/onboarding/tasks/{code}',
       '/v1/tenants/{tenantId}/onboarding/teach-out-plans',
       '/v1/tenants/{tenantId}/onboarding/teach-out-plans/{planId}/approve',

@@ -53,14 +53,17 @@ import {
 // Franchise onboarding (Milestone 1 task 21; FMS-07, REG-06, HEF-12;
 // milestone Decisions 18, 30, 37 and 44; decision log 2026-12-22).
 //
-// HQ staff (the route checks `franchise.lifecycle.activate`) act in their
-// own tenant scope on app_api: it holds HQ and, by the franchise_director
-// role's inheritance, every franchise below it. The database decides what
-// may change (migrations 20261223100200 and 20261223100300): only callers
-// whose scope holds HQ write, checklist entries are append-only, a domain
-// is verified or revoked once, a teach-out plan's content never changes and
-// its preparer never approves it, a funding check is decided once by
-// another HQ person and its outcome follows from the amounts. Each step is
+// HQ staff (the route checks `franchise.lifecycle.activate`, or
+// `franchise.funding.check` for HQ finance checking funding evidence, owner
+// decision 2026-12-23) act in their own tenant scope on app_api: it holds
+// HQ and, by the franchise_director or hq_finance_approver role's
+// inheritance, every franchise below it. The database decides what may
+// change (migrations 20261223100200, 20261223100300 and 20261223180100):
+// only callers whose scope holds HQ write, checklist entries are
+// append-only, a domain is verified or revoked once, a teach-out plan's
+// content never changes and its preparer never approves it, a funding check
+// is decided once by HQ finance, never its submitter, and its outcome
+// follows from the amounts. Each step is
 // one transaction with its idempotency key and audit event, so a failed
 // step leaves nothing behind (FMS-07 "failed onboarding rolls back
 // provisioning"); checks that read other modules run first, each in its own
@@ -765,7 +768,7 @@ function minorUnits(value: string): bigint {
  * Submits the funding evidence of a plan (Decisions 37): the instrument, the
  * amount HQ holds, the two costs whose maximum is required, the enrolment
  * at submission and a checked bank letter or escrow statement (purpose
- * `franchise.teach_out_funding`). An HQ checker decides it afterwards.
+ * `franchise.teach_out_funding`). HQ finance decides it afterwards.
  */
 export async function submitFundingCheck(
   db: Database,
@@ -830,10 +833,11 @@ export async function submitFundingCheck(
 }
 
 /**
- * The HQ check of funding evidence (Decisions 37): a confirmed check is
- * sufficient when the amount covers the requirement and a shortfall
- * otherwise; rejected evidence funds nothing. The checker is never the
- * submitter. `funded` follows from the latest decided check.
+ * The HQ finance check of funding evidence (Decisions 37; the route and the
+ * database check `franchise.funding.check`, owner decision 2026-12-23): a
+ * confirmed check is sufficient when the amount covers the requirement and
+ * a shortfall otherwise; rejected evidence funds nothing. The checker is
+ * never the submitter. `funded` follows from the latest decided check.
  */
 export async function decideFundingCheck(
   db: Database,

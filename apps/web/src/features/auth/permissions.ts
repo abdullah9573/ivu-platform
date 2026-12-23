@@ -92,6 +92,8 @@ export const CATALOG_CODES = [
   'admissions.lead_dispute.decide',
   // Publishing and withdrawing catalog entries, franchise_admin only (task 22, PR #76).
   'admissions.catalog_entry.publish',
+  // Checking teach-out funding evidence, HQ finance only (owner decision 2026-12-23).
+  'franchise.funding.check',
 ] as const;
 
 /**

@@ -3073,6 +3073,10 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.caller_holds_franchise_permission(uuid, text)': ['app_api'],
   'core.membership_is_callers(uuid, uuid)': ['app_api'],
   'core.current_staff_membership_ids(uuid)': [FRANCHISE_ONBOARDING_OWNER],
+  // The caller's own funding-check code on one franchise (owner decision
+  // 2026-12-23: HQ finance checks teach-out funding; a definer of
+  // fn_core_identity, for the funding-check trigger).
+  'core.caller_holds_funding_check_permission(uuid)': ['app_api'],
   'compliance.country_launch_refusal(text)': ['app_api', 'app_api_hq', 'app_worker', TENANCY_OWNER],
   'core.check_country_launch()': [],
   'franchise.teach_out_refusal(uuid)': ['app_api', 'app_api_hq', 'app_worker'],
