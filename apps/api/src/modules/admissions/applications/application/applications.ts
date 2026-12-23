@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   HttpException,
   HttpStatus,
+  Logger,
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
@@ -27,7 +28,12 @@ import { FormAnswersSchema } from '@ivu/contracts';
 import { sql } from 'drizzle-orm';
 import { checkEnrollmentGate } from '../../../compliance/index.js';
 import { readFileFacts, type FileFacts } from '../../../files/index.js';
-import { readOwnDataKeyId, readOwnVerifiedEmail } from '../../../identity/index.js';
+import {
+  indexOwnIdentity,
+  readOwnDataKeyId,
+  readOwnVerifiedEmail,
+  unindexOwnIdentity,
+} from '../../../identity/index.js';
 import { readIntakeFacts } from '../../../sis/index.js';
 import {
   HQ_TENANT_ID,
@@ -47,6 +53,7 @@ import {
   type TransactionContext,
 } from '../../../../platform/index.js';
 import { catalogGateRequest } from '../../catalog/domain/catalog-rules.js';
+import { flagDuplicatePersons } from '../../duplicate-persons/application/duplicate-persons.js';
 import { databaseRefusal } from '../../leads/application/lead-errors.js';
 import {
   allowedApplicantActions,
@@ -947,6 +954,61 @@ async function linkApplicant(
   );
 }
 
+/**
+ * Duplicate-person detection after a submission (Milestone 1 task 25; D14,
+ * D23): the applicant's identity HMAC (their name and the birth date they
+ * gave) goes to core in a core transaction, then admissions flags any
+ * matching person to HQ in an admissions transaction (D9). Neither step
+ * answers anything to the applicant, and the handling franchise never
+ * sees a flag: the submission's answer is the same with or without a
+ * match. Safe to repeat; a replayed submission runs it again, so a flag
+ * missed by a failure is raised then.
+ */
+async function detectDuplicatePersonNow(
+  db: Database,
+  keyStore: PersonalDataKeyStore,
+  caller: ApplicantCaller,
+  applicationId: string,
+): Promise<void> {
+  const row = await withTransactionContext(db, selfContext(caller), (tx) =>
+    ownRow(tx, caller, applicationId),
+  );
+  if (row.status === 'draft' || row.status === 'withdrawn') return;
+  const answers = await decryptAnswers(keyStore, caller.personId, row);
+  if (answers?.birthDate == null) return;
+  const indexed = await indexOwnIdentity(
+    db,
+    keyStore,
+    caller.personId,
+    applicationId,
+    answers.birthDate,
+  );
+  if (indexed) await flagDuplicatePersons(db, caller.personId, applicationId);
+}
+
+const duplicateLogger = new Logger('Admissions');
+
+/**
+ * Runs detection without ever changing the submission's answer: a failure
+ * (a key-store outage, a lock conflict) is logged with a code only and
+ * never reaches the applicant, so no error tells them a match exists
+ * (security and domain review of task 25). The worker's sweep
+ * (`admissions-duplicate-persons`) raises a missed flag; a replay of the
+ * submission sets a missed identity HMAC.
+ */
+async function detectDuplicatePerson(
+  db: Database,
+  keyStore: PersonalDataKeyStore,
+  caller: ApplicantCaller,
+  applicationId: string,
+): Promise<void> {
+  try {
+    await detectDuplicatePersonNow(db, keyStore, caller, applicationId);
+  } catch {
+    duplicateLogger.warn('admissions.duplicate_detection_failed');
+  }
+}
+
 /** Test seams of the submission (never set by the routes). */
 export interface SubmissionHooks {
   /**
@@ -1088,6 +1150,7 @@ export async function submitApplication(
     ),
   );
   await linkApplicant(db, context, applicationId);
+  await detectDuplicatePerson(db, keyStore, caller, applicationId);
   return respond(db, keyStore, caller, outcome);
 }
 
@@ -1116,6 +1179,12 @@ export async function withdrawApplication(
     },
   );
   await linkApplicant(db, selfContext(write.caller), applicationId);
+  // With no live application left, the person no longer matches as a
+  // duplicate (task 25; data minimisation). The match also checks for a
+  // live application itself, so a failure here is only logged.
+  await unindexOwnIdentity(db, write.caller.personId).catch(() => {
+    duplicateLogger.warn('admissions.identity_unindex_failed');
+  });
   return withdrawn;
 }
 

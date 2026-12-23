@@ -52,6 +52,14 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/auth/backchannel-logout',
       '/v1/course-offerings/{offeringId}',
       '/v1/course-offerings/{offeringId}/sections',
+      // The HQ duplicate-person queue (Milestone 1 task 25).
+      '/v1/duplicate-persons',
+      '/v1/duplicate-persons/{flagId}',
+      '/v1/duplicate-persons/{flagId}/keep-separate',
+      '/v1/duplicate-persons/{flagId}/link',
+      '/v1/duplicate-persons/{flagId}/link-approval',
+      '/v1/duplicate-persons/{flagId}/link-rejection',
+      '/v1/duplicate-persons/{flagId}/reopen',
       // Self-service identity routes (Milestone 1 task 2).
       '/v1/franchise-applications',
       '/v1/franchise-applications/{applicationId}',

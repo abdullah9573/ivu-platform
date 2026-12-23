@@ -67,4 +67,11 @@ export type {
 } from './notices/application/notification-reads.js';
 // What other modules read of the signed-in person's own record (Milestone 1
 // task 24): the person's data key id and verified email, self scope only.
-export { readOwnDataKeyId, readOwnVerifiedEmail } from './persons/application/own-person-facts.js';
+// Task 25: the applicant's identity HMAC, set at submission and cleared
+// once every application is withdrawn.
+export {
+  indexOwnIdentity,
+  readOwnDataKeyId,
+  readOwnVerifiedEmail,
+  unindexOwnIdentity,
+} from './persons/application/own-person-facts.js';

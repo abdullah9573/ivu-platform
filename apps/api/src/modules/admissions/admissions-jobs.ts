@@ -7,12 +7,15 @@ import type {
 } from '../../platform/index.js';
 
 // The admissions module's work in the worker (Milestone 1 task 24, commit
-// security review; module-jobs.ts): no event jobs, one scheduled task.
+// security review; module-jobs.ts): no event jobs, scheduled tasks only.
 // `admissions-applicant-links` closes every applicant person link whose
 // application was withdrawn or is handled by another tenant now, through
 // core.reconcile_applicant_links() (owner fn_core_person_links, the same
 // per-application lock as core.link_applicant()), so a link a failed or
 // interleaved call left behind never outlives its reason for long.
+// `admissions-duplicate-persons` matches again the applications submitted
+// in the last 7 days, so a duplicate-person flag the submission's own step
+// missed is raised (Milestone 1 task 25).
 // `admissions-converted-lead-shred` completes the shred of converted leads
 // whose consent was withdrawn while their person was under a legal hold,
 // once the hold is released (SEC-08; commit security review of task 24),
@@ -45,6 +48,29 @@ export async function reconcileApplicantLinks(
     if (closed < batchSize) break;
   }
   return total;
+}
+
+/**
+ * Recent applications matched per call of the duplicate-person sweep: one
+ * call holds the privacy holds lock (24) to commit, so it stays small
+ * (security review of task 25).
+ */
+export const DUPLICATE_SWEEP_BATCH = 100;
+
+/**
+ * Matches again the open applications submitted in the last 7 days
+ * (admissions.flag_recent_duplicate_persons(), Milestone 1 task 25), so a
+ * flag the submission's own step missed is raised; returns how many.
+ */
+export async function flagRecentDuplicatePersons(
+  pool: Pick<pg.Pool, 'query'>,
+  batchSize = DUPLICATE_SWEEP_BATCH,
+): Promise<number> {
+  const { rows } = await pool.query<{ raised: number }>(
+    'SELECT admissions.flag_recent_duplicate_persons($1::int) AS raised',
+    [batchSize],
+  );
+  return Number(rows[0]?.raised ?? 0);
 }
 
 /** Leads shredded, or keys destroyed, per call of the deferred shred. */
@@ -162,6 +188,13 @@ export function admissionsJobSet(keyStore?: PersonalDataKeyStore): ModuleJobSet 
           everyMs: 15 * 60 * 1000,
           run: async () => {
             await reconcileApplicantLinks(context.pool);
+          },
+        },
+        {
+          name: 'admissions-duplicate-persons',
+          everyMs: 15 * 60 * 1000,
+          run: async () => {
+            await flagRecentDuplicatePersons(context.pool);
           },
         },
       ];

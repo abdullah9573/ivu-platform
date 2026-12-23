@@ -306,8 +306,18 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
     scopeColumns: ['id'],
     grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [MEMBERSHIPS_OWNER]: ['INSERT'] },
     // The erasure step of a data-subject request (Milestone 1 task 46,
-    // core.erase_person_identity(), migration 20261223110200).
+    // core.erase_person_identity(), migration 20261223110200), which also
+    // sets an applicant's identity HMAC (Milestone 1 task 25,
+    // core.index_applicant_identity(), migration 20261223160100); the
+    // duplicate-person match reads the HMACs of active persons (task 25,
+    // admissions.flag_duplicate_persons(), migration 20261223160200).
     columnGrants: {
+      [DEDUPE_OWNER]: columns('SELECT', [
+        'id',
+        'status',
+        'identity_hmac',
+        'identity_hmac_key_version',
+      ]),
       [IDENTITY_OWNER]: columnPrivileges([
         ['SELECT', ['id', 'status', 'created_at', 'row_version']],
         [
@@ -1718,6 +1728,48 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       [DEDUPE_OWNER]: columns('UPDATE', ['handling_tenant_id']),
       // The legal-hold check resolves a converted lead to its person.
       fn_privacy_requests: columns('SELECT', ['id', 'person_id']),
+      // The identity HMAC is set only for a live application of the caller
+      // (core.index_applicant_identity(), task 25).
+      [IDENTITY_OWNER]: columns('SELECT', ['id', 'person_id', 'status']),
+    },
+  },
+  // Duplicate-person detection (Milestone 1 task 25): the HQ queue and its
+  // timeline, IDs only, written only by fn_admissions_dedupe's definers and
+  // the flag's status trigger.
+  {
+    table: 'admissions.duplicate_person_flags',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [DEDUPE_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [DEDUPE_OWNER]: {
+        ...columns('INSERT', ['tenant_id', 'person_id', 'other_person_id', 'application_id']),
+        ...columns('UPDATE', [
+          'status',
+          'proposed_by',
+          'proposed_at',
+          'decided_by',
+          'decided_at',
+          'row_version',
+          'updated_at',
+        ]),
+      },
+    },
+  },
+  {
+    table: 'admissions.duplicate_person_events',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'] },
+    columnGrants: {
+      [DEDUPE_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'flag_id',
+        'from_status',
+        'to_status',
+        'actor_type',
+        'actor_id',
+      ]),
     },
   },
   {
@@ -3143,6 +3195,24 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.mark_lead_key_destroyed(uuid, uuid)': ['app_worker'],
   'admissions.person_lead_keys_pending(uuid)': ['app_api'],
   'privacy.lead_on_hold(uuid, uuid)': ['app_api', ADMISSIONS_SUBMIT_OWNER],
+  // Duplicate-person detection (Milestone 1 task 25): core sets and clears
+  // the applicant's own identity HMAC; admissions flags matches and HQ
+  // decides them (definers of fn_admissions_dedupe); the flag's guard and
+  // timeline are trigger functions; privacy answers the hold check to the
+  // dedupe owner only.
+  'core.index_applicant_identity(uuid, bytea, integer)': ['app_api'],
+  'core.unindex_applicant_identity()': ['app_api'],
+  'admissions.guard_duplicate_person_flag()': [],
+  'admissions.record_duplicate_person_status()': [],
+  'core.person_has_live_application(uuid)': [DEDUPE_OWNER],
+  'core.refuse_person_unerase()': [],
+  // The match runs only as its owner; the worker repeats it for recent
+  // submissions.
+  'admissions.match_duplicate_person(uuid, uuid, uuid)': [],
+  'admissions.flag_duplicate_persons(uuid, uuid)': ['app_api'],
+  'admissions.flag_recent_duplicate_persons(integer)': ['app_worker'],
+  'admissions.decide_duplicate_person(uuid, text, integer, uuid)': ['app_api'],
+  'privacy.person_on_hold(uuid)': [DEDUPE_OWNER],
 };
 
 /**

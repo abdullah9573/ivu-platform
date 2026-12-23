@@ -14,6 +14,7 @@ import {
   type TransactionContext,
 } from '../../../platform/index.js';
 import { signedAgreementFor } from '../../../platform/db/testing/agreement-fixtures.js';
+import { checkCrossTenantIsolation } from '../../../platform/db/testing/cross-tenant-kit.js';
 import {
   asOwnerRole,
   bootstrapGrant,
@@ -50,12 +51,16 @@ import {
   attachDocument,
   createApplication,
   createLead,
+  decideDuplicatePerson,
+  listDuplicatePersons,
+  readDuplicatePerson,
   readLead,
   listTenantApplications,
   readOwnApplication,
   readPrivacyNotice,
   readTenantApplication,
   reassignApplication,
+  flagRecentDuplicatePersons,
   reconcileApplicantLinks,
   shredReleasedConvertedLeads,
   saveDraft,
@@ -64,6 +69,7 @@ import {
   withdrawApplication,
   withdrawLeadConsent,
   type ApplicantWrite,
+  type DuplicatePersonAction,
 } from '../index.js';
 
 // Applications and documents against the migrated database (Milestone 1
@@ -429,6 +435,19 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
       id,
       NOW,
     );
+  }
+
+  /** Whether a person has an identity HMAC (read as the table owner, task 25). */
+  async function identityOf(personId: string): Promise<{ indexed: boolean; status: string }> {
+    return asTableOwner(['core.persons'], async (client) => {
+      const { rows } = await client.query<{ indexed: boolean; status: string }>(
+        `SELECT identity_hmac IS NOT NULL AND pg_catalog.length(identity_hmac) = 32
+                  AND identity_hmac_key_version >= 1 AS indexed, status
+           FROM core.persons WHERE id = $1`,
+        [personId],
+      );
+      return rows[0]!;
+    });
   }
 
   beforeAll(async () => {
@@ -1376,6 +1395,8 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
         body,
       });
       const requestId = created.request.id;
+      // Task 25: the submission gave the applicant an identity HMAC.
+      expect((await identityOf(applicant.personId)).indexed).toBe(true);
       const method = { method: 'signed_in_account' as const };
       await verifyIdentity(api.writer, {
         caller: officerA,
@@ -1393,6 +1414,9 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
         idempotency: idem('POST /v1/privacy-requests/:requestId/approve-erasure'),
         requestId,
       });
+      // Erasure cleared the identity HMAC (task 25, D14), so the person
+      // never matches as a duplicate again.
+      expect(await identityOf(applicant.personId)).toEqual({ indexed: false, status: 'erased' });
       // The identity step shredded the converted lead; its key is pending.
       expect(await leadState(counsellorC, franchiseC, leadId)).toEqual({
         shredded: true,
@@ -1716,6 +1740,439 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
         ),
       );
       expect(failure.code).toBe('42501');
+    });
+  });
+  describe('duplicate persons (M1-25)', () => {
+    let officerB: FakePerson;
+    let dayCounter = 0;
+
+    beforeAll(async () => {
+      officerB = await hqHolder('admissions_officer');
+    }, 60_000);
+
+    /** A birth date no other test uses, so each test controls its own matches. */
+    function uniqueBirthDate(): string {
+      dayCounter += 1;
+      return new Date(Date.UTC(1950, 0, 1) + dayCounter * 86_400_000).toISOString().slice(0, 10);
+    }
+
+    /** A fake applicant ("Alex Example") who submitted to `tenantId` with `birthDate`. */
+    async function submitted(tenantId: string, label: string, birthDate: string) {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail(label));
+      const draft = await completeDraft(applicant, await publishedEntry(tenantId), {
+        ...COMPLETE,
+        birthDate,
+      });
+      const outcome = await submit(applicant, draft.id);
+      return { applicant, applicationId: draft.id, outcome };
+    }
+
+    /** The flags naming a person, as the HQ admissions officer reads them. */
+    async function flagsOf(personId: string) {
+      return as(
+        officer,
+        sql`SELECT f.id::text AS id, f.person_id::text AS person_id,
+                   f.other_person_id::text AS other_person_id, f.status, f.row_version
+              FROM admissions.duplicate_person_flags f
+             WHERE f.person_id = ${personId}::uuid OR f.other_person_id = ${personId}::uuid`,
+      );
+    }
+
+    function step(
+      person: FakePerson,
+      flagId: string,
+      action: DuplicatePersonAction,
+      rowVersion: number,
+    ) {
+      return callerOf(person).then((caller) =>
+        decideDuplicatePerson(api.writer, {
+          caller,
+          idempotency: idem(`POST /v1/duplicate-persons/{flagId}/${action}`, { rowVersion }),
+          flagId,
+          action,
+          rowVersion,
+        }),
+      );
+    }
+
+    async function duplicatePair(label: string) {
+      const birthDate = uniqueBirthDate();
+      const first = await submitted(franchiseA, `${label}-first`, birthDate);
+      const second = await submitted(franchiseB, `${label}-second`, birthDate);
+      const flags = await flagsOf(second.applicant.personId);
+      expect(flags).toHaveLength(1);
+      return { first, second, flagId: String(flags[0]!.id) };
+    }
+
+    it('flags a duplicate applicant to HQ and never shows it to the franchise or the applicant', async () => {
+      const birthDate = uniqueBirthDate();
+      const first = await submitted(franchiseA, 'dup-first', birthDate);
+      expect(await flagsOf(first.applicant.personId)).toEqual([]);
+      const second = await submitted(franchiseB, 'dup-second', birthDate);
+
+      // Flagged, never refused: the submission answers as without a match.
+      expect(second.outcome.application.status).toBe('submitted');
+      expect((await identityOf(second.applicant.personId)).indexed).toBe(true);
+      const flags = await flagsOf(second.applicant.personId);
+      expect(flags).toEqual([
+        {
+          id: expect.any(String),
+          person_id: second.applicant.personId,
+          other_person_id: first.applicant.personId,
+          status: 'open',
+          row_version: 1,
+        },
+      ]);
+      const flagId = String(flags[0]!.id);
+      const detail = await readDuplicatePerson(api.reader, await callerOf(officer), flagId);
+      expect(detail.applicationId).toBe(second.applicationId);
+      expect(detail.events).toEqual([
+        {
+          fromStatus: null,
+          toStatus: 'open',
+          actorType: 'system',
+          actorId: null,
+          createdAt: expect.any(String),
+        },
+      ]);
+      // IDs only: no name, birth date or HMAC in the answer.
+      expect(Object.keys(detail).sort()).toEqual(
+        [
+          'applicationId',
+          'createdAt',
+          'decidedAt',
+          'decidedBy',
+          'events',
+          'id',
+          'otherPersonId',
+          'personId',
+          'proposedAt',
+          'proposedBy',
+          'rowVersion',
+          'status',
+          'updatedAt',
+        ].sort(),
+      );
+      const page = await listDuplicatePersons(api.reader, await callerOf(officer), {
+        limit: 100,
+        status: 'open',
+      });
+      expect(page.items.map((item) => item.id)).toContain(flagId);
+
+      // Neither franchise nor either applicant reads the queue or its timeline.
+      for (const reader of [counsellorA, counsellorB]) {
+        expect(await as(reader, sql`SELECT id FROM admissions.duplicate_person_flags`)).toEqual([]);
+        expect(await as(reader, sql`SELECT id FROM admissions.duplicate_person_events`)).toEqual(
+          [],
+        );
+      }
+      for (const applicant of [first.applicant, second.applicant]) {
+        expect(
+          await asSelf(applicant, sql`SELECT id FROM admissions.duplicate_person_flags`),
+        ).toEqual([]);
+      }
+      // The franchise route answers 404 outside HQ.
+      expect(
+        await problemOf(readDuplicatePerson(api.reader, await callerOf(counsellorB), flagId)),
+      ).toMatchObject({ status: 404 });
+    });
+
+    it('does not match another birth date, and a replayed submission raises no second flag', async () => {
+      const birthDate = uniqueBirthDate();
+      const first = await submitted(franchiseA, 'nomatch-first', birthDate);
+      const other = await submitted(franchiseB, 'nomatch-other', uniqueBirthDate());
+      expect(await flagsOf(other.applicant.personId)).toEqual([]);
+
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('replay'));
+      const draft = await completeDraft(applicant, await publishedEntry(franchiseB), {
+        ...COMPLETE,
+        birthDate,
+      });
+      const once = write(applicant, 'POST /v1/me/applications/{applicationId}/submit');
+      await submitApplication(api.writer, keyStore, once, draft.id, NOW);
+      await submitApplication(api.writer, keyStore, once, draft.id, NOW);
+      const flags = await flagsOf(applicant.personId);
+      expect(flags).toHaveLength(1);
+      expect(flags[0]!.other_person_id).toBe(first.applicant.personId);
+    });
+
+    it('links two persons only with a second officer, and reverses a decision by a new record', async () => {
+      const { flagId } = await duplicatePair('link');
+
+      const proposed = await step(officer, flagId, 'propose_link', 1);
+      expect(proposed.flag).toMatchObject({
+        status: 'link_proposed',
+        proposedBy: officer.personId,
+        rowVersion: 2,
+      });
+      // The proposer never approves their own link.
+      expect(await problemOf(step(officer, flagId, 'approve_link', 2))).toMatchObject({
+        status: 403,
+        code: 'admissions.duplicate_person_self_approval',
+      });
+      // A step on an older version is refused.
+      expect(await problemOf(step(officerB, flagId, 'approve_link', 1))).toMatchObject({
+        status: 409,
+        code: 'admissions.version_conflict',
+      });
+      const linked = await step(officerB, flagId, 'approve_link', 2);
+      expect(linked.flag).toMatchObject({
+        status: 'linked',
+        proposedBy: officer.personId,
+        decidedBy: officerB.personId,
+        rowVersion: 3,
+      });
+      // A decided flag takes only a reopen.
+      expect(await problemOf(step(officer, flagId, 'keep_separate', 3))).toMatchObject({
+        status: 409,
+        code: 'admissions.duplicate_person_transition_invalid',
+      });
+      const reopened = await step(officer, flagId, 'reopen', 3);
+      expect(reopened.flag).toMatchObject({
+        status: 'open',
+        proposedBy: null,
+        decidedBy: null,
+        rowVersion: 4,
+      });
+      const kept = await step(officerB, flagId, 'keep_separate', 4);
+      expect(kept.flag).toMatchObject({ status: 'kept_separate', decidedBy: officerB.personId });
+      // Every step stays in the append-only timeline, with who took it.
+      expect(kept.flag.events.map((event) => [event.toStatus, event.actorId])).toEqual([
+        ['open', null],
+        ['link_proposed', officer.personId],
+        ['linked', officerB.personId],
+        ['open', officer.personId],
+        ['kept_separate', officerB.personId],
+      ]);
+      // Each flag and each step is audited on the HQ stream, IDs and codes only.
+      const audit = await asTableOwner(['audit.events'], async (client) => {
+        const { rows } = await client.query<Record<string, unknown>>(
+          `SELECT tenant_id::text AS tenant_id, action, reason_code, actor_type,
+                  actor_id::text AS actor_id, subject_person_id, details
+             FROM audit.events WHERE target_id = $1 ORDER BY occurred_at, id`,
+          [flagId],
+        );
+        return rows;
+      });
+      expect(audit.map((row) => [row.action, row.reason_code, row.actor_id])).toEqual([
+        ['admissions.duplicate_person.flagged', 'identity_match', null],
+        ['admissions.duplicate_person.decided', 'propose_link', officer.personId],
+        ['admissions.duplicate_person.decided', 'approve_link', officerB.personId],
+        ['admissions.duplicate_person.decided', 'reopen', officer.personId],
+        ['admissions.duplicate_person.decided', 'keep_separate', officerB.personId],
+      ]);
+      for (const row of audit) {
+        expect(row).toMatchObject({
+          tenant_id: HQ_TENANT_ID,
+          subject_person_id: null,
+          details: null,
+        });
+      }
+      const failure = await failureOf(
+        asTableOwner(['admissions.duplicate_person_events'], (client) =>
+          client.query(`DELETE FROM admissions.duplicate_person_events WHERE flag_id = $1`, [
+            flagId,
+          ]),
+        ),
+      );
+      expect(failure.code).toBe('42501');
+    });
+
+    it('lets a proposer withdraw a proposal, and refuses anyone without the review permission', async () => {
+      const { flagId } = await duplicatePair('perm');
+      await step(officer, flagId, 'propose_link', 1);
+      expect((await step(officer, flagId, 'reject_link', 2)).flag.status).toBe('open');
+
+      // An HQ privacy officer holds no review permission: refused by the
+      // database even when the route is bypassed.
+      const direct = await failureOf(
+        as(
+          privacyOfficer,
+          sql`SELECT admissions.decide_duplicate_person(${flagId}::uuid, 'keep_separate', 3, NULL)`,
+        ),
+      );
+      expect(direct.code).toBe('42501');
+      expect(await problemOf(step(privacyOfficer, flagId, 'keep_separate', 3))).toMatchObject({
+        status: 403,
+        code: 'admissions.permission_denied',
+      });
+      // A franchise counsellor has no HQ scope at all.
+      expect(
+        (
+          await failureOf(
+            as(
+              counsellorA,
+              sql`SELECT admissions.decide_duplicate_person(${flagId}::uuid, 'keep_separate', 3, NULL)`,
+            ),
+          )
+        ).code,
+      ).toBe('42501');
+      // No app role writes a flag or sets an identity HMAC directly.
+      expect(
+        (
+          await failureOf(
+            as(
+              officer,
+              sql`UPDATE admissions.duplicate_person_flags SET status = 'linked'
+                   WHERE id = ${flagId}::uuid`,
+            ),
+          )
+        ).code,
+      ).toBe('42501');
+    });
+
+    it('never lets an applicant set an identity HMAC on another person’s application', async () => {
+      const { applicationId } = await submitted(franchiseA, 'hmac-owner', uniqueBirthDate());
+      const intruder = await registerFakePerson(api, keyStore, fakeEmail('hmac-intruder'));
+      const failure = await failureOf(
+        asSelf(
+          intruder,
+          sql`SELECT core.index_applicant_identity(${applicationId}::uuid,
+                                                   ${Buffer.alloc(32, 1)}::bytea, 1)`,
+        ),
+      );
+      expect(failure.code).toBe('42501');
+      expect((await identityOf(intruder.personId)).indexed).toBe(false);
+    });
+
+    it('never matches a person under a legal hold, nor links one', async () => {
+      const birthDate = uniqueBirthDate();
+      const held = await submitted(franchiseA, 'held-first', birthDate);
+      const body = {
+        scopeType: 'person' as const,
+        scopeId: held.applicant.personId,
+        reasonCode: 'litigation',
+        caseReference: 'EX-2027/125',
+      };
+      const placed = await placeLegalHold(api.writer, {
+        caller: await callerOf(privacyOfficer),
+        idempotency: idem('POST /v1/legal-holds', body),
+        body,
+      });
+      const later = await submitted(franchiseB, 'held-second', birthDate);
+      expect(await flagsOf(later.applicant.personId)).toEqual([]);
+
+      // A flag raised before a hold cannot be linked while it lasts.
+      const { first, flagId } = await duplicatePair('held-link');
+      const body2 = { ...body, scopeId: first.applicant.personId };
+      const placed2 = await placeLegalHold(api.writer, {
+        caller: await callerOf(privacyOfficer),
+        idempotency: idem('POST /v1/legal-holds', body2),
+        body: body2,
+      });
+      expect(await problemOf(step(officer, flagId, 'propose_link', 1))).toMatchObject({
+        status: 409,
+        code: 'admissions.duplicate_person_unavailable',
+      });
+      for (const hold of [placed, placed2]) {
+        await requestLegalHoldRelease(api.writer, {
+          caller: await callerOf(privacyOfficer),
+          idempotency: idem('POST /v1/legal-holds/:holdId/release-request', {
+            reasonCode: 'matter_closed',
+          }),
+          holdId: hold.hold.id,
+          body: { reasonCode: 'matter_closed' },
+        });
+        await releaseLegalHold(api.writer, {
+          caller: await callerOf(privacyOfficerB),
+          idempotency: idem('POST /v1/legal-holds/:holdId/release'),
+          holdId: hold.hold.id,
+        });
+      }
+      expect((await step(officer, flagId, 'propose_link', 1)).flag.status).toBe('link_proposed');
+    });
+
+    it('keeps the HQ queue and its timeline behind the tenant wall for every login role', async () => {
+      // HQ rows exist (the pair below); a franchise scope never reaches them.
+      await duplicatePair('wall');
+      for (const [table, updateColumn] of [
+        ['admissions.duplicate_person_flags', 'status'],
+        ['admissions.duplicate_person_events', 'to_status'],
+      ] as const) {
+        const violations = await checkCrossTenantIsolation({
+          database: DB,
+          table,
+          tenantColumn: 'tenant_id',
+          own: franchiseA,
+          other: HQ_TENANT_ID,
+          updateColumn,
+          readers: [],
+        });
+        expect({ table, violations }).toEqual({ table, violations: [] });
+      }
+    });
+
+    it('refuses a link once one of the two persons is erased', async () => {
+      const { first, flagId } = await duplicatePair('erased-link');
+      await asTableOwner(['core.persons'], (client) =>
+        client.query(
+          `UPDATE core.persons SET status = 'erased', erased_at = now(), identity_hmac = NULL,
+                  identity_hmac_key_version = NULL WHERE id = $1`,
+          [first.applicant.personId],
+        ),
+      );
+      expect(await problemOf(step(officer, flagId, 'propose_link', 1))).toMatchObject({
+        status: 409,
+        code: 'admissions.duplicate_person_unavailable',
+      });
+      // Keeping them separate changes no record and stays open to HQ.
+      expect((await step(officer, flagId, 'keep_separate', 1)).flag.status).toBe('kept_separate');
+      // An erased person is never restored, by any writer.
+      const failure = await failureOf(
+        asTableOwner(['core.persons'], (client) =>
+          client.query(
+            `UPDATE core.persons SET status = 'active', erased_at = NULL WHERE id = $1`,
+            [first.applicant.personId],
+          ),
+        ),
+      );
+      expect(failure.code).toBe('23514');
+    });
+
+    it('raises a flag the submission missed in the worker sweep', async () => {
+      const first = await submitted(franchiseA, 'sweep-first', uniqueBirthDate());
+      const second = await submitted(franchiseB, 'sweep-second', uniqueBirthDate());
+      expect(await flagsOf(second.applicant.personId)).toEqual([]);
+      // As if the second submission's flag step had failed after its HMAC
+      // matched the first person's.
+      await asTableOwner(['core.persons'], (client) =>
+        client.query(
+          `UPDATE core.persons SET identity_hmac = (SELECT identity_hmac FROM core.persons WHERE id = $1),
+                  identity_hmac_key_version = 1 WHERE id = $2`,
+          [first.applicant.personId, second.applicant.personId],
+        ),
+      );
+      expect(await flagRecentDuplicatePersons(worker.writerPool)).toBeGreaterThanOrEqual(1);
+      const flags = await flagsOf(second.applicant.personId);
+      expect(flags).toHaveLength(1);
+      // Matching again raises nothing new for the pair.
+      await flagRecentDuplicatePersons(worker.writerPool);
+      expect(await flagsOf(second.applicant.personId)).toHaveLength(1);
+    });
+
+    it('never matches an applicant whose applications are all withdrawn', async () => {
+      const birthDate = uniqueBirthDate();
+      const gone = await submitted(franchiseA, 'gone-first', birthDate);
+      await withdrawApplication(
+        api.writer,
+        keyStore,
+        write(gone.applicant, 'POST /v1/me/applications/{applicationId}/withdraw'),
+        gone.applicationId,
+      );
+      expect((await identityOf(gone.applicant.personId)).indexed).toBe(false);
+      const later = await submitted(franchiseB, 'gone-second', birthDate);
+      expect(await flagsOf(later.applicant.personId)).toEqual([]);
+      // Even with its HMAC back (a missed clean-up), a withdrawn applicant
+      // never matches: the match checks for a live application itself.
+      await asTableOwner(['core.persons'], (client) =>
+        client.query(
+          `UPDATE core.persons SET identity_hmac = (SELECT identity_hmac FROM core.persons WHERE id = $1),
+                  identity_hmac_key_version = 1 WHERE id = $2`,
+          [later.applicant.personId, gone.applicant.personId],
+        ),
+      );
+      await flagRecentDuplicatePersons(worker.writerPool);
+      expect(await flagsOf(later.applicant.personId)).toEqual([]);
     });
   });
 });
