@@ -123,6 +123,12 @@ const ADMISSIONS_ELIGIBILITY_OWNER = 'fn_admissions_eligibility';
  */
 const ADMISSIONS_OFFERS_OWNER = 'fn_admissions_offers';
 /**
+ * Owner of the equivalence and transfer-credit definers, the only writer of
+ * credit-transfer requests and decisions and of the result finding of a
+ * decided foreign credential (Milestone 1 task 56).
+ */
+const ADMISSIONS_EQUIVALENCE_OWNER = 'fn_admissions_equivalence';
+/**
  * Owner of the student record definers, the only writer of students,
  * program enrollments and the sis status history (Milestone 1 task 28).
  */
@@ -812,6 +818,11 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
   // Eligibility rules per program version (Milestone 1 task 26): the
   // eligibility definers read the rule in force as their owner.
   'curriculum.eligibility_rule_versions',
+  // Versioned credit frameworks and approved equivalence mappings
+  // (Milestone 1 task 56, HEF-02): the equivalence definers read them, and
+  // the course facts they check, as their owner.
+  'curriculum.credit_framework_versions',
+  'curriculum.equivalence_mappings',
   'compliance.country_policies',
   'compliance.program_authorizations',
   'compliance.program_authorization_locations',
@@ -841,6 +852,17 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
     ...(table === 'privacy.retention_rules' ? { fn_privacy_retention: ['SELECT'] as const } : {}),
     ...(table === 'curriculum.eligibility_rule_versions'
       ? { [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'] as const }
+      : {}),
+    ...([
+      'curriculum.credit_framework_versions',
+      'curriculum.equivalence_mappings',
+      'curriculum.credit_types',
+      'curriculum.courses',
+      'curriculum.course_versions',
+      'curriculum.program_version_courses',
+      'curriculum.eligibility_rule_versions',
+    ].includes(table)
+      ? { [ADMISSIONS_EQUIVALENCE_OWNER]: ['SELECT'] as const }
       : {}),
     // The country launch gate of activation and reinstatement runs as the
     // lifecycle functions' owner (task 21 follow-up, REG-01).
@@ -1959,6 +1981,8 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'],
       // The offer definers read them too (task 27).
       [ADMISSIONS_OFFERS_OWNER]: ['SELECT'],
+      // And the equivalence definers (task 56).
+      [ADMISSIONS_EQUIVALENCE_OWNER]: ['SELECT'],
     },
     columnGrants: {
       // The offer, waitlist and appeal steps change the status (task 27).
@@ -2069,6 +2093,8 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'],
       // An offer condition names one of the application's documents (task 27).
       [ADMISSIONS_OFFERS_OWNER]: ['SELECT'],
+      // A credit-transfer request names its evidence document (task 56).
+      [ADMISSIONS_EQUIVALENCE_OWNER]: ['SELECT'],
     },
     columnGrants: {
       app_api: columns('INSERT', ['application_id', 'kind', 'file_id', 'file_purpose']),
@@ -2087,6 +2113,8 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'],
       // The appeal's independence and foreign-credential checks (task 27).
       [ADMISSIONS_OFFERS_OWNER]: ['SELECT'],
+      // A decided foreign credential's result finding (task 56).
+      [ADMISSIONS_EQUIVALENCE_OWNER]: ['SELECT'],
     },
     columnGrants: {
       [ADMISSIONS_ELIGIBILITY_OWNER]: columns('INSERT', [
@@ -2099,6 +2127,18 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         'recorded_by',
         'recorded_for_tenant_id',
       ]),
+      // Only the equivalence owner sets the request id of a result (task 56).
+      [ADMISSIONS_EQUIVALENCE_OWNER]: columns('INSERT', [
+        'application_id',
+        'rule_version_id',
+        'check_code',
+        'finding',
+        'method',
+        'document_id',
+        'recorded_by',
+        'recorded_for_tenant_id',
+        'credit_transfer_request_id',
+      ]),
     },
   },
   {
@@ -2110,6 +2150,8 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       app_api_hq: ['SELECT'],
       [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'],
       [ADMISSIONS_OFFERS_OWNER]: ['SELECT'],
+      // A foreign credential's result needs a rule that has not decided (task 56).
+      [ADMISSIONS_EQUIVALENCE_OWNER]: ['SELECT'],
     },
     columnGrants: {
       // An upheld appeal records `appeal_upheld` (task 27).
@@ -2156,6 +2198,60 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         'reason_code',
         'document_id',
         'confirmed_by',
+      ]),
+    },
+  },
+  // Equivalence and transfer credit (Milestone 1 task 56; data model 2.6;
+  // kind H children of applications, append-only): readable as the
+  // application is; written only by the equivalence definers.
+  {
+    table: 'admissions.credit_transfer_requests',
+    kind: 'H',
+    scopeColumns: ['application_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [ADMISSIONS_EQUIVALENCE_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      [ADMISSIONS_EQUIVALENCE_OWNER]: columns('INSERT', [
+        'application_id',
+        'kind',
+        'eligibility_check_id',
+        'check_code',
+        'rule_version_id',
+        'target_course_version_id',
+        'source_institution',
+        'source_course_code',
+        'source_course_title',
+        'source_credits_x100',
+        'source_credit_type',
+        'method',
+        'document_id',
+        'requested_by',
+        'requested_for_tenant_id',
+      ]),
+    },
+  },
+  {
+    table: 'admissions.credit_transfer_decisions',
+    kind: 'H',
+    scopeColumns: ['request_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [ADMISSIONS_EQUIVALENCE_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      [ADMISSIONS_EQUIVALENCE_OWNER]: columns('INSERT', [
+        'request_id',
+        'sequence_no',
+        'outcome',
+        'decided_by',
+        'reason_code',
+        'mapping_id',
+        'awarded_credits_x100',
+        'awarded_credit_type',
       ]),
     },
   },
@@ -3499,6 +3595,18 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
         's3_version_id',
         'content_type',
       ]),
+      // The equivalence approver's evidence reader (Milestone 1 task 56).
+      [ADMISSIONS_EQUIVALENCE_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'id',
+        'purpose',
+        'uploaded_by',
+        'status',
+        'scan_status',
+        's3_key',
+        's3_version_id',
+        'content_type',
+      ]),
     },
   },
   ...NOTIFICATIONS_TABLES,
@@ -3570,6 +3678,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     SAFEGUARDING_OWNER,
     HELPDESK_OWNER,
     ADMISSIONS_OFFERS_OWNER,
+    ADMISSIONS_EQUIVALENCE_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
   ],
@@ -3587,6 +3696,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     SAFEGUARDING_OWNER,
     HELPDESK_OWNER,
     ADMISSIONS_OFFERS_OWNER,
+    ADMISSIONS_EQUIVALENCE_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
   ],
@@ -3606,6 +3716,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     SAFEGUARDING_OWNER,
     HELPDESK_OWNER,
     ADMISSIONS_OFFERS_OWNER,
+    ADMISSIONS_EQUIVALENCE_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
     SELF_PROFILE_OWNER,
@@ -3633,6 +3744,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     SAFEGUARDING_OWNER,
     HELPDESK_OWNER,
     ADMISSIONS_OFFERS_OWNER,
+    ADMISSIONS_EQUIVALENCE_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
   ],
@@ -4182,6 +4294,30 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.pending_applicant_notices(integer)': ['app_worker'],
   'admissions.mark_applicant_notice_published(uuid)': ['app_worker'],
   'admissions.applicant_notice(uuid)': ['app_worker'],
+  // Equivalence and transfer credit (Milestone 1 task 56): core answers the
+  // caller's equivalence permission to the equivalence owner only; the
+  // guards and the routing trigger are trigger functions; the owner-only
+  // helpers run as that owner; the settled check runs in the restrictive
+  // policy as the eligibility and offer owners; the API calls the steps,
+  // the curriculum reads and the evidence reader.
+  'core.caller_holds_equivalence_permission(uuid, text)': [ADMISSIONS_EQUIVALENCE_OWNER],
+  'admissions.guard_credit_transfer_decision()': [],
+  'admissions.route_foreign_credential()': [],
+  'admissions.guard_equivalence_result()': [],
+  'admissions.guard_appeal_equivalence_independence()': [],
+  'admissions.equivalence_application(uuid)': [],
+  'admissions.assert_equivalence_approver(admissions.applications)': [],
+  'admissions.foreign_credential_settled(uuid)': [
+    ADMISSIONS_ELIGIBILITY_OWNER,
+    ADMISSIONS_OFFERS_OWNER,
+  ],
+  'admissions.source_course_key(text, text)': ['app_api', ADMISSIONS_EQUIVALENCE_OWNER],
+  'admissions.credit_transfer_course(uuid)': ['app_api'],
+  'admissions.matching_equivalence_mappings(text, text, text, integer, uuid)': ['app_api'],
+  'admissions.request_credit_transfer(uuid, text, uuid, text, text, text, integer, text, text, uuid)':
+    ['app_api'],
+  'admissions.decide_credit_transfer(uuid, boolean, text, uuid)': ['app_api'],
+  'admissions.credit_transfer_document_file(uuid)': ['app_api'],
   // The safeguarding route (Milestone 1 task 45): core answers the caller's
   // safeguarding permission and whether a person is a current officer to the
   // safeguarding owner only, and the officer's address to the email job; the

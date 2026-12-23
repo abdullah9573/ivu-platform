@@ -354,6 +354,8 @@ function checkReferences(set: RefdataSet, problems: string[]): void {
       ]),
     ]),
     ...(set.curriculum.eligibilityRules ?? []).map((rule) => rule.id),
+    ...(set.curriculum.creditFrameworks ?? []).map((framework) => framework.id),
+    ...(set.curriculum.equivalenceMappings ?? []).map((mapping) => mapping.id),
     ...set.compliance.countryPolicies.map((policy) => policy.id),
     ...set.compliance.programAuthorizations.map((authorization) => authorization.id),
     ...set.privacy.notices.flatMap((notice) => [
@@ -597,6 +599,42 @@ function checkReferences(set: RefdataSet, problems: string[]): void {
       `${name} check`,
       rule.checks.map((check) => check.code),
     );
+  }
+
+  // Credit frameworks and equivalence mappings (task 56, HEF-02): each
+  // framework names a known credit type, once per version; each mapping
+  // names a known framework version and course, with an end after its start.
+  const frameworks = curriculum.creditFrameworks ?? [];
+  unique(
+    'curriculum.json',
+    'credit framework version',
+    frameworks.map((framework) => `${framework.creditType}@${framework.versionNo}`),
+  );
+  const frameworkVersions = new Set<string>();
+  for (const framework of frameworks) {
+    const name = `credit framework ${framework.creditType} v${framework.versionNo}`;
+    needApproval('curriculum', name, framework.approval);
+    if (!creditTypes.has(framework.creditType)) {
+      problem(`curriculum.json: ${name} names an unknown credit type`);
+    }
+    frameworkVersions.add(`${framework.creditType}@${framework.versionNo}`);
+  }
+  for (const mapping of curriculum.equivalenceMappings ?? []) {
+    const name = `equivalence mapping ${mapping.id}`;
+    needApproval('curriculum', name, mapping.approval);
+    if (
+      !frameworkVersions.has(
+        `${mapping.sourceFramework.creditType}@${mapping.sourceFramework.version}`,
+      )
+    ) {
+      problem(`curriculum.json: ${name} names an unknown credit framework version`);
+    }
+    if (!courses.has(mapping.targetCourse)) {
+      problem(`curriculum.json: ${name} names an unknown course`);
+    }
+    if (mapping.validTo !== null && mapping.validTo <= mapping.validFrom) {
+      problem(`curriculum.json: ${name} ends before it starts`);
+    }
   }
 
   // compliance.json
