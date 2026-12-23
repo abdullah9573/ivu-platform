@@ -144,7 +144,7 @@ async function reportPrecheck(
   return mapped(() =>
     withTransactionContext(db, context, async (tx) => {
       const result = await tx.execute<{ verdict: string }>(
-        sql`SELECT services.safeguarding_report_precheck(
+        sql`SELECT services.safeguarding_report_precheck_v2(
                      ${tenantId}::uuid, ${index}::bytea, ${input.subjectPersonId ?? null}::uuid,
                      ${input.priority}, ${correlation()}::uuid) AS verdict`,
       );
@@ -324,7 +324,7 @@ export async function reportConcern(
         }>(
           sql`SELECT ticket_id_out::text AS ticket_id_out, assigned_out, first_over_limit_out,
                      unassigned_alert_out
-                FROM services.report_safeguarding_concern(
+                FROM services.report_safeguarding_concern_v2(
                        ${tenantId}::uuid, ${input.priority},
                        ${routedSubject}::uuid, ${index.hmac}::bytea,
                        ${index.keyVersion}::integer, ${Buffer.from(envelopes.reporter)}::bytea,
@@ -403,14 +403,15 @@ export async function reportConcern(
 
 /**
  * The tenant a signed-in applicant reports to (owner decision 2026-12-24):
- * the handling franchise of their latest live application, read by the
+ * the handling franchise of their latest live application or, without one,
+ * of their latest application closed within 90 days (task 45b), read by the
  * database in self scope, never a client value. 404 without one.
  */
 async function applicantTenant(db: Database, personId: string): Promise<string> {
   const tenantId = await mapped(() =>
     withTransactionContext(db, { tenantIds: [], personId, scopeAll: false }, async (tx) => {
       const result = await tx.execute<{ tenant_id: string | null }>(
-        sql`SELECT services.my_report_tenant()::text AS tenant_id`,
+        sql`SELECT services.my_report_tenant_v2()::text AS tenant_id`,
       );
       return result.rows[0]?.tenant_id ?? null;
     }),
