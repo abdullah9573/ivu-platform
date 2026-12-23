@@ -29,19 +29,20 @@ import {
 
 // The public program catalog (Milestone 1 task 22; CMS-ADM-01, HEF-03;
 // milestone Decisions 16). No sign-in: the routes are @PublicRoute() and
-// read only what the public definers return (published entries) on the
-// read-only pool, with no person and no tenant in the context. Pages are
-// keyset pages of at most 20 entries (a larger `limit` is refused with
-// 400), because each entry is checked against the enrollment gate; the
-// PublicCatalogGuard caps the requests computed at once (503
-// `admissions.catalog_busy`) and reuses built entries for a minute. The
-// answers are public and the same for every caller, so shared caches may
-// keep them for five minutes: a withdrawn entry or an expired authorization
-// leaves the catalog within that time. Task 22b adds the filters (level,
-// subject, delivery mode and words of the program name, allow-listed by the
-// contract and applied in the database before paging) and
-// GET /v1/public/catalog/filters, the markets and subjects the filters offer,
-// under the same guard and cache header.
+// read only published entries (since task 22c from the public read model
+// admissions.public_catalog_listings) on the read-only pool, with no
+// person and no tenant in the context. Pages are keyset pages of at most
+// 20 entries (a larger `limit` is refused with 400), because each entry
+// is checked against the enrollment gate; the PublicCatalogGuard caps the
+// requests computed at once (503 `admissions.catalog_busy`) and reuses
+// built entries for a minute. The answers are public and the same for
+// every caller, so shared caches may keep them for five minutes: a
+// withdrawn entry or an expired authorization leaves the catalog within
+// that time. Task 22b adds the filters (level, subject, delivery mode and
+// words of the program name, allow-listed by the contract and applied in
+// the database before paging) and GET /v1/public/catalog/filters, the
+// markets and subjects the filters offer, under the same guard and cache
+// header.
 // TODO(M1-12): the WAF rate rule for anonymous `/v1/public/catalog*` callers
 // must be live before these routes are exposed on staging (milestone rule:
 // public routes open only behind the edge rate limits).

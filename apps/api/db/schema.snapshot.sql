@@ -1847,6 +1847,75 @@ ALTER FUNCTION admissions.reassign_application(p_application_id uuid, p_to_tenan
 COMMENT ON FUNCTION admissions.reassign_application(p_application_id uuid, p_to_tenant_id uuid, p_reason_code text, p_correlation_id uuid) IS 'HQ moves an open application to another handling tenant, with a timeline row (task 24).';
 
 --
+-- Name: reconcile_public_catalog_listings(integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_listing
+--
+
+CREATE FUNCTION admissions.reconcile_public_catalog_listings(p_batch integer) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_row record;
+  v_changed integer := 0;
+BEGIN
+  IF p_batch IS NULL OR p_batch < 1 OR p_batch > 1000 THEN
+    RAISE EXCEPTION 'admissions.batch_size: a batch holds 1 to 1000 rows'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+
+  -- Listings whose entry is no longer published (withdrawn, or not visible
+  -- to the definer's published-only policy) or whose window has ended.
+  FOR v_row IN
+    SELECT l.tenant_id, l.entry_id
+      FROM admissions.public_catalog_listings l
+     WHERE (l.published_to IS NOT NULL AND l.published_to <= pg_catalog.now())
+        OR NOT EXISTS (SELECT 1 FROM admissions.catalog_entries e
+                        WHERE e.tenant_id = l.tenant_id AND e.id = l.entry_id
+                          AND e.status = 'published')
+     ORDER BY l.entry_id
+     LIMIT p_batch
+  LOOP
+    IF admissions.refresh_public_catalog_listing(v_row.tenant_id, v_row.entry_id) THEN
+      v_changed := v_changed + 1;
+    END IF;
+  END LOOP;
+
+  -- Published entries, inside their window, without an identical listing.
+  FOR v_row IN
+    SELECT e.tenant_id, e.id AS entry_id
+      FROM admissions.catalog_entries e
+     WHERE e.status = 'published'
+       AND (e.published_to IS NULL OR e.published_to > pg_catalog.now())
+       AND NOT EXISTS (
+             SELECT 1 FROM admissions.public_catalog_listings l
+              WHERE l.entry_id = e.id AND l.tenant_id = e.tenant_id
+                AND l.program_version_id = e.program_version_id
+                AND l.intake_id = e.intake_id
+                AND l.country_code = e.country_code
+                AND l.delivery_mode = e.delivery_mode
+                AND l.program_authorization_id = e.program_authorization_id
+                AND l.published_from = e.published_from
+                AND l.published_to IS NOT DISTINCT FROM e.published_to)
+     ORDER BY e.id
+     LIMIT p_batch
+  LOOP
+    IF admissions.refresh_public_catalog_listing(v_row.tenant_id, v_row.entry_id) THEN
+      v_changed := v_changed + 1;
+    END IF;
+  END LOOP;
+  RETURN v_changed;
+END
+$$;
+
+ALTER FUNCTION admissions.reconcile_public_catalog_listings(p_batch integer) OWNER TO fn_admissions_listing;
+
+--
+-- Name: FUNCTION reconcile_public_catalog_listings(p_batch integer); Type: COMMENT; Schema: admissions; Owner: fn_admissions_listing
+--
+
+COMMENT ON FUNCTION admissions.reconcile_public_catalog_listings(p_batch integer) IS 'Public catalog read model: idempotent repair and backfill in bounded batches, run by the worker (task 22c).';
+
+--
 -- Name: record_application_status(); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_history
 --
 
@@ -1968,6 +2037,88 @@ ALTER FUNCTION admissions.record_lead_status() OWNER TO fn_admissions_dedupe;
 --
 
 COMMENT ON FUNCTION admissions.record_lead_status() IS 'Writes the lead status history row of every status (D8, task 23 review).';
+
+--
+-- Name: refresh_public_catalog_listing(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_listing
+--
+
+CREATE FUNCTION admissions.refresh_public_catalog_listing(p_tenant_id uuid, p_entry_id uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_entry record;
+  v_count integer;
+BEGIN
+  IF p_tenant_id IS NULL OR p_entry_id IS NULL THEN
+    RAISE EXCEPTION 'admissions.listing_invalid: a tenant and an entry are required'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  -- One change of an entry's listing at a time (advisory key 32, keyed by
+  -- the entry): a repair waits for a withdrawal in flight and then reads
+  -- its result, so it never re-adds a withdrawn entry. Each statement below
+  -- takes a new snapshot (read committed), after the lock is held.
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868532, pg_catalog.hashtext(p_entry_id::text));
+
+  -- An entry id names one tenant's row (the column default; no app role
+  -- inserts an id). Refuse rather than overwrite another tenant's listing.
+  IF EXISTS (SELECT 1 FROM admissions.public_catalog_listings l
+              WHERE l.entry_id = p_entry_id AND l.tenant_id <> p_tenant_id) THEN
+    RAISE EXCEPTION 'admissions.listing_conflict: the entry is listed for another tenant'
+      USING ERRCODE = '23505';
+  END IF;
+
+  -- The definer's only policy on catalog_entries sees published rows.
+  SELECT e.tenant_id, e.id, e.program_version_id, e.intake_id, e.country_code,
+         e.delivery_mode, e.program_authorization_id, e.published_from, e.published_to
+    INTO v_entry
+    FROM admissions.catalog_entries e
+   WHERE e.tenant_id = p_tenant_id
+     AND e.id = p_entry_id
+     AND e.status = 'published'
+     AND (e.published_to IS NULL OR e.published_to > pg_catalog.now());
+
+  IF NOT FOUND THEN
+    DELETE FROM admissions.public_catalog_listings l
+     WHERE l.entry_id = p_entry_id AND l.tenant_id = p_tenant_id;
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    RETURN v_count > 0;
+  END IF;
+
+  INSERT INTO admissions.public_catalog_listings AS l
+         (entry_id, tenant_id, program_version_id, intake_id, country_code, delivery_mode,
+          program_authorization_id, published_from, published_to)
+  VALUES (v_entry.id, v_entry.tenant_id, v_entry.program_version_id, v_entry.intake_id,
+          v_entry.country_code, v_entry.delivery_mode, v_entry.program_authorization_id,
+          v_entry.published_from, v_entry.published_to)
+  ON CONFLICT (entry_id) DO UPDATE
+     SET program_version_id = EXCLUDED.program_version_id,
+         intake_id = EXCLUDED.intake_id,
+         country_code = EXCLUDED.country_code,
+         delivery_mode = EXCLUDED.delivery_mode,
+         program_authorization_id = EXCLUDED.program_authorization_id,
+         published_from = EXCLUDED.published_from,
+         published_to = EXCLUDED.published_to,
+         synced_at = pg_catalog.now()
+   WHERE l.tenant_id = EXCLUDED.tenant_id
+     AND (l.program_version_id, l.intake_id, l.country_code, l.delivery_mode,
+          l.program_authorization_id, l.published_from, l.published_to)
+         IS DISTINCT FROM
+         (EXCLUDED.program_version_id, EXCLUDED.intake_id, EXCLUDED.country_code,
+          EXCLUDED.delivery_mode, EXCLUDED.program_authorization_id, EXCLUDED.published_from,
+          EXCLUDED.published_to);
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count > 0;
+END
+$$;
+
+ALTER FUNCTION admissions.refresh_public_catalog_listing(p_tenant_id uuid, p_entry_id uuid) OWNER TO fn_admissions_listing;
+
+--
+-- Name: FUNCTION refresh_public_catalog_listing(p_tenant_id uuid, p_entry_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_listing
+--
+
+COMMENT ON FUNCTION admissions.refresh_public_catalog_listing(p_tenant_id uuid, p_entry_id uuid) IS 'Public catalog read model: makes one entry''s listing match the published entry, under advisory key 32 (task 22c).';
 
 --
 -- Name: search_published_catalog_entries(text, uuid[], text[], uuid, integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_catalog
@@ -2194,6 +2345,30 @@ ALTER FUNCTION admissions.submit_application(p_application_id uuid, p_lead_email
 --
 
 COMMENT ON FUNCTION admissions.submit_application(p_application_id uuid, p_lead_email_hmac bytea, p_hmac_key_version integer) IS 'Submits the caller''s own draft: handling tenant from the published entry, server-made number, lead conversion (task 24).';
+
+--
+-- Name: sync_public_catalog_listing(); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_listing
+--
+
+CREATE FUNCTION admissions.sync_public_catalog_listing() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  -- The triggers fire only when the row is or was published (their WHEN
+  -- clauses), so drafts cost nothing here.
+  PERFORM admissions.refresh_public_catalog_listing(NEW.tenant_id, NEW.id);
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION admissions.sync_public_catalog_listing() OWNER TO fn_admissions_listing;
+
+--
+-- Name: FUNCTION sync_public_catalog_listing(); Type: COMMENT; Schema: admissions; Owner: fn_admissions_listing
+--
+
+COMMENT ON FUNCTION admissions.sync_public_catalog_listing() IS 'AFTER trigger: keeps the public catalog read model in step with a published or withdrawn entry, in the same transaction (task 22c).';
 
 --
 -- Name: hq_tenant_id(); Type: FUNCTION; Schema: app; Owner: app_migrator
@@ -20358,6 +20533,94 @@ COMMENT ON COLUMN admissions.leads.matching_disabled_at IS 'class=internal';
 COMMENT ON COLUMN admissions.leads.dek_destroyed_at IS 'class=internal';
 
 --
+-- Name: public_catalog_listings; Type: TABLE; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TABLE admissions.public_catalog_listings (
+    entry_id uuid NOT NULL,
+    tenant_id uuid NOT NULL,
+    program_version_id uuid NOT NULL,
+    intake_id uuid NOT NULL,
+    country_code text NOT NULL,
+    delivery_mode text NOT NULL,
+    program_authorization_id uuid NOT NULL,
+    published_from timestamp with time zone NOT NULL,
+    published_to timestamp with time zone,
+    synced_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT public_catalog_listings_country_format CHECK ((country_code ~ '^[A-Z]{2}$'::text)),
+    CONSTRAINT public_catalog_listings_mode_known CHECK ((delivery_mode = ANY (ARRAY['online'::text, 'support_centre'::text, 'hybrid'::text]))),
+    CONSTRAINT public_catalog_listings_window_order CHECK (((published_to IS NULL) OR (published_to > published_from)))
+);
+
+ALTER TABLE admissions.public_catalog_listings OWNER TO app_migrator;
+
+--
+-- Name: TABLE public_catalog_listings; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON TABLE admissions.public_catalog_listings IS 'Public catalog read model: the published catalog entries, kept in step by a trigger, with the search indexes (CMS-ADM-01; task 22c).';
+
+--
+-- Name: COLUMN public_catalog_listings.entry_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.public_catalog_listings.entry_id IS 'class=public';
+
+--
+-- Name: COLUMN public_catalog_listings.tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.public_catalog_listings.tenant_id IS 'class=public';
+
+--
+-- Name: COLUMN public_catalog_listings.program_version_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.public_catalog_listings.program_version_id IS 'class=public';
+
+--
+-- Name: COLUMN public_catalog_listings.intake_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.public_catalog_listings.intake_id IS 'class=public';
+
+--
+-- Name: COLUMN public_catalog_listings.country_code; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.public_catalog_listings.country_code IS 'class=public';
+
+--
+-- Name: COLUMN public_catalog_listings.delivery_mode; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.public_catalog_listings.delivery_mode IS 'class=public';
+
+--
+-- Name: COLUMN public_catalog_listings.program_authorization_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.public_catalog_listings.program_authorization_id IS 'class=internal';
+
+--
+-- Name: COLUMN public_catalog_listings.published_from; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.public_catalog_listings.published_from IS 'class=public';
+
+--
+-- Name: COLUMN public_catalog_listings.published_to; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.public_catalog_listings.published_to IS 'class=public';
+
+--
+-- Name: COLUMN public_catalog_listings.synced_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.public_catalog_listings.synced_at IS 'class=internal';
+
+--
 -- Name: status_history; Type: TABLE; Schema: admissions; Owner: app_migrator
 --
 
@@ -31662,6 +31925,13 @@ ALTER TABLE ONLY admissions.leads
     ADD CONSTRAINT leads_pkey PRIMARY KEY (tenant_id, id);
 
 --
+-- Name: public_catalog_listings public_catalog_listings_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.public_catalog_listings
+    ADD CONSTRAINT public_catalog_listings_pkey PRIMARY KEY (entry_id);
+
+--
 -- Name: status_history status_history_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
 --
 
@@ -33544,6 +33814,24 @@ CREATE UNIQUE INDEX leads_open_email_unique ON admissions.leads USING btree (ten
 CREATE INDEX leads_phone_hmac_idx ON admissions.leads USING btree (tenant_id, phone_hmac);
 
 --
+-- Name: public_catalog_listings_country_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX public_catalog_listings_country_idx ON admissions.public_catalog_listings USING btree (country_code, entry_id);
+
+--
+-- Name: public_catalog_listings_mode_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX public_catalog_listings_mode_idx ON admissions.public_catalog_listings USING btree (delivery_mode, entry_id);
+
+--
+-- Name: public_catalog_listings_program_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX public_catalog_listings_program_idx ON admissions.public_catalog_listings USING btree (program_version_id, entry_id);
+
+--
 -- Name: status_history_entity_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
 --
 
@@ -34502,6 +34790,18 @@ CREATE TRIGGER record_status AFTER INSERT OR UPDATE OF status ON admissions.lead
 --
 
 CREATE TRIGGER record_status_change AFTER UPDATE OF status ON admissions.applications FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION admissions.record_application_status();
+
+--
+-- Name: catalog_entries sync_public_catalog_listing; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER sync_public_catalog_listing AFTER INSERT ON admissions.catalog_entries FOR EACH ROW WHEN ((new.status = 'published'::text)) EXECUTE FUNCTION admissions.sync_public_catalog_listing();
+
+--
+-- Name: catalog_entries sync_public_catalog_listing_change; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER sync_public_catalog_listing_change AFTER UPDATE ON admissions.catalog_entries FOR EACH ROW WHEN (((old.status = 'published'::text) OR (new.status = 'published'::text))) EXECUTE FUNCTION admissions.sync_public_catalog_listing();
 
 --
 -- Name: chain_entries append_only_row; Type: TRIGGER; Schema: audit; Owner: app_migrator
@@ -37740,6 +38040,12 @@ ALTER TABLE admissions.catalog_entries ENABLE ROW LEVEL SECURITY;
 CREATE POLICY catalog_entries_insert ON admissions.catalog_entries FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: catalog_entries catalog_entries_listing_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY catalog_entries_listing_select ON admissions.catalog_entries FOR SELECT TO fn_admissions_listing USING ((status = 'published'::text));
+
+--
 -- Name: catalog_entries catalog_entries_public_select; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
@@ -38206,7 +38512,7 @@ CREATE POLICY detail_schemas_insert_owner ON audit.detail_schemas FOR INSERT TO 
 -- Name: detail_schemas detail_schemas_select; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
-CREATE POLICY detail_schemas_select ON audit.detail_schemas FOR SELECT TO app_api, app_api_hq, app_audit_sealer, app_worker, app_audit_reader USING (true);
+CREATE POLICY detail_schemas_select ON audit.detail_schemas FOR SELECT TO app_api, app_api_hq, app_audit_reader, app_worker, app_audit_sealer USING (true);
 
 --
 -- Name: detail_schemas detail_schemas_select_owner; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -41178,6 +41484,7 @@ GRANT USAGE ON SCHEMA admissions TO fn_admissions_submit;
 GRANT USAGE ON SCHEMA admissions TO fn_core_person_links;
 GRANT USAGE ON SCHEMA admissions TO fn_privacy_requests;
 GRANT USAGE ON SCHEMA admissions TO fn_core_identity;
+GRANT USAGE ON SCHEMA admissions TO fn_admissions_listing;
 
 --
 -- Name: SCHEMA app; Type: ACL; Schema: -; Owner: app_migrator
@@ -41499,6 +41806,13 @@ REVOKE ALL ON FUNCTION admissions.reassign_application(p_application_id uuid, p_
 GRANT ALL ON FUNCTION admissions.reassign_application(p_application_id uuid, p_to_tenant_id uuid, p_reason_code text, p_correlation_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION reconcile_public_catalog_listings(p_batch integer); Type: ACL; Schema: admissions; Owner: fn_admissions_listing
+--
+
+REVOKE ALL ON FUNCTION admissions.reconcile_public_catalog_listings(p_batch integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.reconcile_public_catalog_listings(p_batch integer) TO app_worker;
+
+--
 -- Name: FUNCTION record_application_status(); Type: ACL; Schema: admissions; Owner: fn_admissions_history
 --
 
@@ -41521,6 +41835,12 @@ REVOKE ALL ON FUNCTION admissions.record_duplicate_person_status() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION admissions.record_lead_status() FROM PUBLIC;
+
+--
+-- Name: FUNCTION refresh_public_catalog_listing(p_tenant_id uuid, p_entry_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_listing
+--
+
+REVOKE ALL ON FUNCTION admissions.refresh_public_catalog_listing(p_tenant_id uuid, p_entry_id uuid) FROM PUBLIC;
 
 --
 -- Name: FUNCTION search_published_catalog_entries(p_country text, p_program_versions uuid[], p_modes text[], p_after uuid, p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_catalog
@@ -41549,6 +41869,12 @@ GRANT ALL ON FUNCTION admissions.shred_released_converted_leads(p_limit integer)
 
 REVOKE ALL ON FUNCTION admissions.submit_application(p_application_id uuid, p_lead_email_hmac bytea, p_hmac_key_version integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION admissions.submit_application(p_application_id uuid, p_lead_email_hmac bytea, p_hmac_key_version integer) TO app_api;
+
+--
+-- Name: FUNCTION sync_public_catalog_listing(); Type: ACL; Schema: admissions; Owner: fn_admissions_listing
+--
+
+REVOKE ALL ON FUNCTION admissions.sync_public_catalog_listing() FROM PUBLIC;
 
 --
 -- Name: FUNCTION hq_tenant_id(); Type: ACL; Schema: app; Owner: app_migrator
@@ -45369,6 +45695,7 @@ GRANT USAGE ON SEQUENCE admissions.application_number_seq TO fn_admissions_submi
 GRANT SELECT ON TABLE admissions.catalog_entries TO app_api;
 GRANT SELECT ON TABLE admissions.catalog_entries TO fn_admissions_catalog;
 GRANT SELECT ON TABLE admissions.catalog_entries TO fn_admissions_submit;
+GRANT SELECT ON TABLE admissions.catalog_entries TO fn_admissions_listing;
 
 --
 -- Name: COLUMN catalog_entries.tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -45907,6 +46234,61 @@ GRANT UPDATE(matching_disabled_at) ON TABLE admissions.leads TO app_api;
 --
 
 GRANT UPDATE(dek_destroyed_at) ON TABLE admissions.leads TO fn_admissions_submit;
+
+--
+-- Name: TABLE public_catalog_listings; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE admissions.public_catalog_listings TO app_api;
+GRANT SELECT,INSERT,DELETE ON TABLE admissions.public_catalog_listings TO fn_admissions_listing;
+
+--
+-- Name: COLUMN public_catalog_listings.program_version_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(program_version_id) ON TABLE admissions.public_catalog_listings TO fn_admissions_listing;
+
+--
+-- Name: COLUMN public_catalog_listings.intake_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(intake_id) ON TABLE admissions.public_catalog_listings TO fn_admissions_listing;
+
+--
+-- Name: COLUMN public_catalog_listings.country_code; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(country_code) ON TABLE admissions.public_catalog_listings TO fn_admissions_listing;
+
+--
+-- Name: COLUMN public_catalog_listings.delivery_mode; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(delivery_mode) ON TABLE admissions.public_catalog_listings TO fn_admissions_listing;
+
+--
+-- Name: COLUMN public_catalog_listings.program_authorization_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(program_authorization_id) ON TABLE admissions.public_catalog_listings TO fn_admissions_listing;
+
+--
+-- Name: COLUMN public_catalog_listings.published_from; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(published_from) ON TABLE admissions.public_catalog_listings TO fn_admissions_listing;
+
+--
+-- Name: COLUMN public_catalog_listings.published_to; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(published_to) ON TABLE admissions.public_catalog_listings TO fn_admissions_listing;
+
+--
+-- Name: COLUMN public_catalog_listings.synced_at; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(synced_at) ON TABLE admissions.public_catalog_listings TO fn_admissions_listing;
 
 --
 -- Name: TABLE status_history; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -50824,7 +51206,7 @@ GRANT SELECT ON TABLE sis.session_types TO app_api;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_sis_retention [admin], fn_sis_retention [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_sis_retention [admin], fn_sis_retention [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
@@ -50833,6 +51215,7 @@ GRANT SELECT ON TABLE sis.session_types TO app_api;
 -- fn_admissions_catalog NOLOGIN NOINHERIT
 -- fn_admissions_dedupe NOLOGIN NOINHERIT
 -- fn_admissions_history NOLOGIN NOINHERIT
+-- fn_admissions_listing NOLOGIN NOINHERIT
 -- fn_admissions_retention NOLOGIN NOINHERIT
 -- fn_admissions_submit NOLOGIN NOINHERIT
 -- fn_core_grants NOLOGIN NOINHERIT

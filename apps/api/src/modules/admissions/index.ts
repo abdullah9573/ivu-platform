@@ -81,10 +81,12 @@ export type {
 export {
   ADMISSIONS_QUEUE,
   APPLICANT_LINK_BATCH,
+  CATALOG_LISTING_BATCH,
   DEFERRED_SHRED_BATCH,
   admissionsJobSet,
   flagOpenDuplicatePersons,
   unindexWithdrawnApplicants,
   reconcileApplicantLinks,
+  reconcileCatalogListings,
   shredReleasedConvertedLeads,
 } from './admissions-jobs.js';
