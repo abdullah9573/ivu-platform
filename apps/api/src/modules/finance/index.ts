@@ -65,3 +65,11 @@ export type {
 } from './payments/domain/payment-provider.js';
 export { openProviderAccount } from './payments/application/provider-accounts.js';
 export type { OpenProviderAccountInput } from './payments/application/provider-accounts.js';
+// Provider statement reconciliation (Milestone 1 task 32).
+export { createStatementParser } from './reconciliation/infrastructure/statement-parser-factory.js';
+export type { StatementParserConfig } from './reconciliation/infrastructure/statement-parser-factory.js';
+export type {
+  ParsedStatement,
+  ParsedStatementLine,
+  StatementParser,
+} from './reconciliation/domain/statement-parser.js';

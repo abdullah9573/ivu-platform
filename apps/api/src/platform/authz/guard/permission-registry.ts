@@ -166,6 +166,13 @@ export const PERMISSION_REGISTRY = {
   // The HQ queue of lead disputes (Milestone 1 task 23, OPS-02; role-catalog
   // approval m1-23-lead-disputes, pending the owner): checked on the HQ object.
   'admissions.lead_dispute.decide': role,
+  // Provider statement reconciliation (Milestone 1 task 32, FINF-05;
+  // role-catalog approval m1-32-reconciliation, pending the owner): checked
+  // on the book in the path. hq_finance_officer imports, runs and requests
+  // adjustments; hq_finance_approver posts, decides and closes. The database
+  // keeps the second person apart from the requester (D16).
+  'finance.reconciliation.manage': role,
+  'finance.reconciliation.approve': role,
   // The HQ duplicate-person queue (Milestone 1 task 25): admissions_officer,
   // role-catalog data since Milestone 1 task 1 (no catalog change), checked
   // on the HQ object; the database checks it again with the two-person rule.

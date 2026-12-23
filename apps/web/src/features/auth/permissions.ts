@@ -89,6 +89,9 @@ export const CATALOG_CODES = [
   'finance.award.approve',
   'finance.invoice.read',
   'finance.credit_note.approve',
+  // Provider statement reconciliation (task 32, PR #95).
+  'finance.reconciliation.manage',
+  'finance.reconciliation.approve',
   'admissions.lead_dispute.decide',
   // Publishing and withdrawing catalog entries, franchise_admin only (task 22, PR #76).
   'admissions.catalog_entry.publish',
@@ -132,13 +135,12 @@ export const CATALOG_CODES = [
  * 2026-12-23), and task 65's go-live codes are in the catalog. No role holds a pending code, so its
  * menus and actions stay closed outside mock mode.
  */
-// TODO(M1-43): move each code of tasks 18, 22 and 32 into CATALOG_CODES under its approved name, or
+// TODO(M1-43): move each code of tasks 18 and 22 into CATALOG_CODES under its approved name, or
 // rename or remove it, when each lands.
 export const PENDING_CODES = {
   'sis.intake.manage': 'M1-22',
   'admissions.catalog_entry.manage': 'M1-22',
   'finance.fee_schedule.approve': 'M1-18',
-  'finance.reconciliation.manage': 'M1-32',
 } as const;
 
 /**

@@ -36,16 +36,25 @@ describe('magic-byte check (M1-6)', () => {
     expect(matchesDeclaredType(text('%PDF-1.4'), 'application/pdf')).toBe(true);
   });
 
-  it('has a signature for every contract type, and zero bytes match none', () => {
+  it('has a signature for every binary contract type, and zero bytes match none', () => {
     const samples: Record<string, Uint8Array> = {
       'application/pdf': text('%PDF-1.7'),
       'image/png': Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a),
       'image/jpeg': Uint8Array.of(0xff, 0xd8, 0xff, 0xdb),
     };
-    for (const type of FileContentTypeSchema.options) {
+    for (const type of FileContentTypeSchema.options.filter((option) => option !== 'text/csv')) {
       expect(sniffContentType(samples[type]!)).toBe(type);
     }
     expect(sniffContentType(new Uint8Array(16))).toBeUndefined();
+  });
+
+  it('accepts a declared CSV only when its start is plain text (M1-32)', () => {
+    expect(matchesDeclaredType(text('ivu-fake-statement-v1\r\n'), 'text/csv')).toBe(true);
+    expect(matchesDeclaredType(text('%PDF-1.7\n'), 'text/csv')).toBe(false);
+    expect(matchesDeclaredType(Uint8Array.of(0x4d, 0x5a, 0x90, 0x00), 'text/csv')).toBe(false);
+    expect(matchesDeclaredType(Uint8Array.of(0xef, 0xbb, 0xbf, 0x61), 'text/csv')).toBe(false);
+    expect(matchesDeclaredType(new Uint8Array(), 'text/csv')).toBe(false);
+    expect(matchesDeclaredType(text('a,b\n'), 'application/pdf')).toBe(false);
   });
 });
 
@@ -62,6 +71,7 @@ describe('object key (M1-6, D11)', () => {
   it('names a download by id and type only', () => {
     expect(downloadFileName(FILE, 'application/pdf')).toBe(`file-${FILE}.pdf`);
     expect(downloadFileName(FILE, 'image/jpeg')).toBe(`file-${FILE}.jpg`);
+    expect(downloadFileName(FILE, 'text/csv')).toBe(`file-${FILE}.csv`);
   });
 });
 

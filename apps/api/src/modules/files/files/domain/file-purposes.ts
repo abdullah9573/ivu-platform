@@ -164,6 +164,19 @@ export const FILE_PURPOSES: Readonly<Record<FilePurpose, FilePurposeDefinition>>
     maxBytes: 20 * MIB,
     uploadPermissions: ['franchise.lifecycle.activate'],
   },
+  // A payment provider's statement file (FINF-05, task 32): plain CSV text
+  // in the provider's format, parsed by the finance module's StatementParser
+  // only once the file is available (clean scan). Small: the import reads it
+  // in the request, under the parser's row cap.
+  'finance.provider_statement': {
+    module: 'finance',
+    classification: 'confidential',
+    retentionCategory: 'finance_provider_statement',
+    contentTypes: ['text/csv'],
+    maxBytes: 1 * MIB,
+    // hq_finance_officer (HQ), who imports statements.
+    uploadPermissions: ['finance.reconciliation.manage'],
+  },
 };
 
 /** The definition of a purpose (every contract value has one). */

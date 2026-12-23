@@ -87,6 +87,14 @@
       "approver": "owner",
       "pullRequest": 93,
       "dataSha256": "626fbe341981d1c93e6a979108159e4d04770d3884478ee1c45fa490169d2f27"
+    },
+    {
+      "id": "m1-32-reconciliation",
+      "summary": "Milestone 1 task 32: new permissions finance.reconciliation.manage (import provider statements, run the matching, request adjustments) for hq_finance_officer and finance.reconciliation.approve (post runs, decide adjustments, close runs; never the requester) for hq_finance_approver. Statement files are uploaded through finance routes, so both roles keep finance codes only. Pending the owner's approval on the pull request.",
+      "preparedBy": "lead_agent",
+      "approver": "owner",
+      "pullRequest": 95,
+      "dataSha256": "41caf8609125aa282cf6aa24ee5e04ff18f8ccd510f181746721a353d4df4fce"
     }
   ],
   "permissions": [
@@ -483,6 +491,16 @@
     {
       "code": "admissions.catalog_entry.publish",
       "description": "Publish or withdraw the tenant's catalog entries, which the public catalog shows; franchise_admin only, never counsellors (task 22, OPS-10, owner decision on PR #76).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.reconciliation.manage",
+      "description": "Import a provider statement, run its matching against payments and request adjustments of differences; HQ finance officer (task 32, FINF-05).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.reconciliation.approve",
+      "description": "Post a reconciliation run (provider fees and payouts), approve or reject its adjustments and close it; never the requester (task 32, FINF-05, D16).",
       "isSensitive": false
     },
     {
@@ -1269,7 +1287,8 @@
         "finance.award.request",
         "finance.invoice.read",
         "finance.settlement.read",
-        "finance.procurement.read"
+        "finance.procurement.read",
+        "finance.reconciliation.manage"
       ],
       "grants": [],
       "removes": []
@@ -1300,7 +1319,8 @@
         "finance.invoice.read",
         "finance.credit_note.approve",
         "finance.settlement.read",
-        "finance.procurement.read"
+        "finance.procurement.read",
+        "finance.reconciliation.approve"
       ],
       "grants": [],
       "removes": []
