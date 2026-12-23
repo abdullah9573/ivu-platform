@@ -11,12 +11,14 @@ import {
   SafeguardingCaseGrantSchema,
   SafeguardingCasePageSchema,
   SafeguardingCaseParamsSchema,
+  SafeguardingEligibleOfficersSchema,
   SafeguardingNoteCreatedSchema,
   type CurrentSafeguardingDesignation,
   type SafeguardingAssignmentPage,
   type SafeguardingCaseDetail,
   type SafeguardingCaseGrant,
   type SafeguardingCasePage,
+  type SafeguardingEligibleOfficers,
   type SafeguardingNoteCreated,
 } from '@ivu/contracts';
 import { createZodDto } from 'nestjs-zod';
@@ -45,6 +47,7 @@ import {
   closeCase,
   designateOfficers,
   grantCase,
+  listEligibleOfficers,
   listLeadCases,
   listOfficerCases,
   readDesignation,
@@ -223,6 +226,28 @@ export class SafeguardingAssignmentsController {
       limit: query.limit,
       ...(query.cursor === undefined ? {} : { beforeId: decodeIdCursor(query.cursor) }),
     });
+  }
+
+  @Get(':caseId/eligible-officers')
+  @RequirePermission('safeguarding.case.assign', HQ_TENANT_OBJECT)
+  @Header('Cache-Control', 'no-store')
+  @ApiRoute({
+    summary: 'The officers who may take a case (conflicted people left out without a reason)',
+    status: 200,
+    response: SafeguardingEligibleOfficersSchema,
+    errors: [403, 404, 503],
+  })
+  async eligible(
+    @Param() params: SafeguardingCaseParamsDto,
+    @CurrentPrincipal() principal: Principal | undefined,
+    @CurrentAuthorization() authorization: RequestAuthorization | undefined,
+  ): Promise<SafeguardingEligibleOfficers> {
+    return listEligibleOfficers(
+      this.api.writer,
+      this.keyStore,
+      safeguardingCaller(principal, authorization),
+      params.caseId,
+    );
   }
 
   @Post(':caseId/grants')

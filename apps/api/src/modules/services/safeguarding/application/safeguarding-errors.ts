@@ -22,7 +22,7 @@ const REFUSALS: Readonly<
   'services.case_not_found': { status: 404, code: 'not_found' },
   'services.case_closed': { status: 409, code: 'services.case_closed' },
   'services.version_conflict': { status: 409, code: 'services.version_conflict' },
-  'services.already_assigned': { status: 409, code: 'services.already_assigned' },
+  'services.case_note_limit': { status: 409, code: 'services.case_note_limit' },
   'services.assignee_invalid': { status: 422, code: 'services.assignee_invalid' },
   'services.designation_invalid': { status: 422, code: 'services.designation_invalid' },
   'services.outcome_invalid': { status: 422, code: 'services.outcome_invalid' },

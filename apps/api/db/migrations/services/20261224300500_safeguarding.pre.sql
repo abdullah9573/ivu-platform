@@ -703,46 +703,99 @@ REVOKE ALL ON FUNCTION services.grant_case_access(uuid, uuid, uuid, text, text, 
 -- The report (franchise staff; definer)
 -- ---------------------------------------------------------------------------
 
--- The per-person limit: fewer than 5 reports by this reporter on this
--- tenant in 24 hours (the reporter index of kind T leads with the tenant,
--- so the count is an index range). Its owner only.
-CREATE FUNCTION services.report_allowed(p_tenant_id uuid, p_reporter_index bytea)
-  RETURNS boolean
+-- Report attempts (T, the reporting tenant): one row per attempt that
+-- passed the caller check, written by the pre-check in its own committed
+-- transaction, so an attempt refused later (an invalid subject, a failed
+-- write) still counts toward the per-person limit. The reporter's HMAC and
+-- a time only (security review of task 45).
+CREATE TABLE services.report_attempts (
+  tenant_id uuid NOT NULL,
+  id uuid NOT NULL DEFAULT app.uuidv7(),
+  reporter_index bytea NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  PRIMARY KEY (tenant_id, id),
+  CONSTRAINT report_attempts_index_size CHECK (pg_catalog.length(reporter_index) = 32)
+);
+COMMENT ON TABLE services.report_attempts IS
+  'Safeguarding report attempts per reporter HMAC, for the per-person limit (task 45); written only by fn_services_safeguarding.';
+COMMENT ON COLUMN services.report_attempts.tenant_id IS 'class=internal';
+COMMENT ON COLUMN services.report_attempts.id IS 'class=internal';
+COMMENT ON COLUMN services.report_attempts.reporter_index IS 'class=sensitive';
+COMMENT ON COLUMN services.report_attempts.created_at IS 'class=internal';
+CREATE INDEX report_attempts_reporter_idx
+  ON services.report_attempts (tenant_id, reporter_index, created_at);
+CREATE TRIGGER append_only_row BEFORE UPDATE ON services.report_attempts
+  FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+ALTER TABLE services.report_attempts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE services.report_attempts FORCE ROW LEVEL SECURITY;
+CREATE POLICY safeguarding_select ON services.report_attempts FOR SELECT
+  TO fn_services_safeguarding
+  USING (true);
+CREATE POLICY safeguarding_insert ON services.report_attempts FOR INSERT
+  TO fn_services_safeguarding
+  WITH CHECK (true);
+
+-- The attempts of one reporter on one tenant in the last 24 hours (an
+-- index range: the index leads with the tenant). Its owner only.
+CREATE FUNCTION services.recent_report_attempts(p_tenant_id uuid, p_reporter_index bytea)
+  RETURNS bigint
   LANGUAGE sql
   STABLE
   SET search_path = pg_catalog, pg_temp
-  RETURN (SELECT pg_catalog.count(*) FROM sensitive.case_notes n
-           WHERE n.tenant_id = p_tenant_id AND n.kind = 'report'
-             AND n.reporter_index = p_reporter_index
-             AND n.created_at > pg_catalog.now() - interval '24 hours') < 5;
-COMMENT ON FUNCTION services.report_allowed(uuid, bytea) IS
-  'Whether a reporter may report again on a tenant (5 per 24 hours; task 45); its owner only.';
-REVOKE ALL ON FUNCTION services.report_allowed(uuid, bytea) FROM PUBLIC;
+  RETURN (SELECT pg_catalog.count(*) FROM services.report_attempts a
+           WHERE a.tenant_id = p_tenant_id AND a.reporter_index = p_reporter_index
+             AND a.created_at > pg_catalog.now() - interval '24 hours');
+COMMENT ON FUNCTION services.recent_report_attempts(uuid, bytea) IS
+  'Report attempts of one reporter on one tenant in 24 hours (task 45); its owner only.';
+REVOKE ALL ON FUNCTION services.recent_report_attempts(uuid, bytea) FROM PUBLIC;
 
--- The API's cheap check before it makes a case key: the same limit for the
--- caller on a tenant where they may report. The locked recount in
--- services.report_safeguarding_concern() stays the gate.
-CREATE FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea)
-  RETURNS boolean
+-- The API's check before it makes a case key, in its own transaction:
+-- the caller may report on the tenant, has made fewer than 5 attempts there
+-- in 24 hours (this attempt is then recorded and counts, whatever happens
+-- next), and the named subject is a person related to the tenant (staff or
+-- linked, of the tenant, an ancestor or a descendant: core
+-- .person_related_to_tenant()). Answers `ok`, `limit` or `invalid`; an
+-- unknown and an unrelated subject get the same `invalid`. The checks in
+-- services.report_safeguarding_concern() stay the gate.
+-- TODO(M1-14): count by the HMAC at its stored key version once the key
+-- store rotates its HMAC key.
+CREATE FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea,
+                                                     p_subject_person_id uuid)
+  RETURNS text
   LANGUAGE plpgsql
-  STABLE
+  VOLATILE
   SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
 AS $fn$
 BEGIN
   PERFORM services.assert_safeguarding_caller(p_tenant_id, 'safeguarding.report.create');
-  RETURN services.report_allowed(p_tenant_id, p_reporter_index);
+  IF p_reporter_index IS NULL OR pg_catalog.length(p_reporter_index) <> 32 THEN
+    RETURN 'invalid';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    73868535, pg_catalog.hashtext(pg_catalog.encode(p_reporter_index, 'hex')));
+  IF services.recent_report_attempts(p_tenant_id, p_reporter_index) >= 5 THEN
+    RETURN 'limit';
+  END IF;
+  INSERT INTO services.report_attempts (tenant_id, reporter_index)
+  VALUES (p_tenant_id, p_reporter_index);
+  IF p_subject_person_id IS NOT NULL
+     AND NOT core.person_related_to_tenant(p_subject_person_id, p_tenant_id) THEN
+    RETURN 'invalid';
+  END IF;
+  RETURN 'ok';
 END
 $fn$;
-COMMENT ON FUNCTION services.safeguarding_report_allowed(uuid, bytea) IS
-  'Whether the caller may report again on the tenant (task 45): the cheap check before a case key is made.';
+COMMENT ON FUNCTION services.safeguarding_report_allowed(uuid, bytea, uuid) IS
+  'The check before a case key is made (task 45): records the attempt and answers ok, limit or invalid.';
 
 -- The reporter's session reports a concern on a tenant in their scope where
 -- they hold `safeguarding.report.create` (their verified membership). The
 -- API has made the case key and encrypted the text and the reporter's id
--- under it, and computed the reporter's HMAC. At most 5 reports per person
--- and tenant in 24 hours (advisory key 35 keyed by the HMAC), so one person
--- cannot flood the officers. The routing: the current
+-- under it, and computed the reporter's HMAC, after the pre-check recorded
+-- the attempt. At most 5 attempts per person and tenant in 24 hours
+-- (advisory key 35 keyed by the HMAC), so one person cannot flood the
+-- officers; a call without a recorded attempt is refused too. The routing: the current
 -- designation's officer, unless the report is about them, they reported it
 -- or they no longer handle cases; then the named alternate under the same
 -- rules; when neither can take it, the case waits unassigned for a lead
@@ -779,13 +832,15 @@ BEGIN
   END IF;
   PERFORM pg_catalog.pg_advisory_xact_lock(
     73868535, pg_catalog.hashtext(pg_catalog.encode(p_reporter_index, 'hex')));
-  IF NOT services.report_allowed(p_tenant_id, p_reporter_index) THEN
+  IF services.recent_report_attempts(p_tenant_id, p_reporter_index) NOT BETWEEN 1 AND 5 THEN
     RAISE EXCEPTION 'services.report_limit: too many reports from one person'
       USING ERRCODE = 'check_violation';
   END IF;
-  -- D9: the named subject must be a person core knows (a mistyped id would
-  -- route the case to its real subject and miss their legal hold).
-  IF p_subject_person_id IS NOT NULL AND NOT core.person_exists(p_subject_person_id) THEN
+  -- D9: the named subject must be a person related to the tenant (a
+  -- mistyped id would route the case to its real subject and miss their
+  -- legal hold).
+  IF p_subject_person_id IS NOT NULL
+     AND NOT core.person_related_to_tenant(p_subject_person_id, p_tenant_id) THEN
     RAISE EXCEPTION 'services.report_invalid: unknown subject'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
@@ -1152,12 +1207,133 @@ $fn$;
 COMMENT ON FUNCTION services.lead_safeguarding_cases(integer, uuid, uuid) IS
   'The safeguarding lead''s routing queue: cases and current assignees, IDs and codes only (task 45); audited.';
 
--- A lead gives an open case to an officer: `reassign` ends every other
--- current grant, `add` keeps them. Never to the lead themself (also the
--- CHECK and the guard), never to the case's subject, only to a current
--- officer. Every ended and new grant is audited; the new officer is alerted.
+-- A case as a lead may route it: found, and not about the lead (a case
+-- about the lead answers as an unknown case, so a refusal never says who
+-- it is about; another lead routes it). Its owner only.
+CREATE FUNCTION services.lead_case(p_ticket_id uuid)
+  RETURNS services.tickets
+  LANGUAGE plpgsql
+  STABLE
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_ticket services.tickets;
+BEGIN
+  PERFORM services.assert_safeguarding_caller(app.hq_tenant_id(), 'safeguarding.case.assign');
+  SELECT t.* INTO v_ticket
+    FROM services.tickets t
+   WHERE t.id = p_ticket_id
+     AND NOT EXISTS (SELECT 1 FROM sensitive.case_notes n
+                      WHERE n.tenant_id = t.tenant_id AND n.ticket_id = t.id
+                        AND n.kind = 'report' AND n.subject_person_id = app.person_id());
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'services.case_not_found: no such case'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  RETURN v_ticket;
+END
+$fn$;
+COMMENT ON FUNCTION services.lead_case(uuid) IS
+  'A case a lead may route, or not found (task 45); its owner only.';
+REVOKE ALL ON FUNCTION services.lead_case(uuid) FROM PUBLIC;
+
+-- Whether one officer may take one case: a current officer, not the lead,
+-- not the case's subject, not already assigned, and not its reporter (the
+-- assignee's reporter HMAC, computed by the API at the key version of the
+-- report: another version fails closed). Its owner only.
+CREATE FUNCTION services.officer_eligible(p_ticket services.tickets, p_person_id uuid,
+                                          p_assignee_index bytea,
+                                          p_assignee_key_version integer)
+  RETURNS boolean
+  LANGUAGE sql
+  STABLE
+  SET search_path = pg_catalog, pg_temp
+  RETURN p_person_id IS NOT NULL AND p_person_id IS DISTINCT FROM app.person_id()
+    AND p_assignee_index IS NOT NULL
+    AND EXISTS (SELECT 1 FROM core.current_safeguarding_officers() AS o (person_id)
+                 WHERE o.person_id = p_person_id)
+    AND NOT EXISTS (SELECT 1 FROM sensitive.case_access a
+                     WHERE a.tenant_id = p_ticket.tenant_id AND a.ticket_id = p_ticket.id
+                       AND a.person_id = p_person_id AND a.ended_at IS NULL)
+    AND EXISTS (SELECT 1 FROM sensitive.case_notes n
+                 WHERE n.tenant_id = p_ticket.tenant_id AND n.ticket_id = p_ticket.id
+                   AND n.kind = 'report'
+                   AND n.subject_person_id IS DISTINCT FROM p_person_id
+                   AND n.reporter_index_key_version = p_assignee_key_version
+                   AND n.reporter_index <> p_assignee_index);
+COMMENT ON FUNCTION services.officer_eligible(services.tickets, uuid, bytea, integer) IS
+  'Whether an officer may take a case: current, not the lead, subject, reporter or an assignee (task 45); its owner only.';
+REVOKE ALL ON FUNCTION services.officer_eligible(services.tickets, uuid, bytea, integer)
+  FROM PUBLIC;
+
+-- The lead's first step to list the officers who may take a case: every
+-- current officer but the lead and the current assignees. The API then
+-- computes each one's reporter HMAC and asks eligible_case_officers().
+CREATE FUNCTION services.case_officer_candidates(p_ticket_id uuid)
+  RETURNS SETOF uuid
+  LANGUAGE plpgsql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_ticket services.tickets;
+BEGIN
+  v_ticket := services.lead_case(p_ticket_id);
+  RETURN QUERY
+    SELECT o.person_id FROM core.current_safeguarding_officers() AS o (person_id)
+     WHERE o.person_id IS DISTINCT FROM app.person_id()
+       AND NOT EXISTS (SELECT 1 FROM sensitive.case_access a
+                        WHERE a.tenant_id = v_ticket.tenant_id AND a.ticket_id = v_ticket.id
+                          AND a.person_id = o.person_id AND a.ended_at IS NULL)
+     ORDER BY o.person_id
+     LIMIT 100;
+END
+$fn$;
+COMMENT ON FUNCTION services.case_officer_candidates(uuid) IS
+  'The current officers a lead might give a case to, before the conflict checks (task 45).';
+
+-- The officers who may take a case, from the candidates with their
+-- reporter HMACs: conflicted people (the subject, the reporter) are left
+-- out silently, so the list never says why. The grant accepts no one else.
+CREATE FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[],
+                                                p_assignee_indexes bytea[],
+                                                p_key_version integer)
+  RETURNS SETOF uuid
+  LANGUAGE plpgsql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_ticket services.tickets;
+BEGIN
+  v_ticket := services.lead_case(p_ticket_id);
+  IF pg_catalog.cardinality(p_person_ids) IS DISTINCT FROM pg_catalog.cardinality(p_assignee_indexes)
+     OR pg_catalog.cardinality(p_person_ids) > 100 THEN
+    RAISE EXCEPTION 'services.grant_invalid: one HMAC per candidate, at most 100'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  RETURN QUERY
+    SELECT c.person_id
+      FROM ROWS FROM (pg_catalog.unnest(p_person_ids), pg_catalog.unnest(p_assignee_indexes))
+             AS c (person_id, assignee_index)
+     WHERE services.officer_eligible(v_ticket, c.person_id, c.assignee_index, p_key_version)
+     ORDER BY c.person_id;
+END
+$fn$;
+COMMENT ON FUNCTION services.eligible_case_officers(uuid, uuid[], bytea[], integer) IS
+  'The officers who may take a case; conflicted people are left out silently (task 45).';
+
+-- A lead gives an open case to an eligible officer: `reassign` ends every
+-- other current grant, `add` keeps them. Never to the lead themself (also
+-- the CHECK and the guard); anyone else who is not eligible (unknown, not an
+-- officer, already assigned, the subject, the reporter) gets one and the
+-- same refusal, which the API audits in a transaction of its own. Every
+-- ended and new grant is audited; the new officer is alerted.
 CREATE FUNCTION services.grant_safeguarding_case(p_ticket_id uuid, p_person_id uuid,
                                                  p_mode text, p_assignee_index bytea,
+                                                 p_assignee_key_version integer,
                                                  p_correlation_id uuid)
   RETURNS uuid
   LANGUAGE plpgsql
@@ -1166,32 +1342,19 @@ CREATE FUNCTION services.grant_safeguarding_case(p_ticket_id uuid, p_person_id u
   SET search_path = pg_catalog, pg_temp
 AS $fn$
 DECLARE
-  v_me uuid;
+  v_me uuid := app.person_id();
   v_ticket services.tickets;
-  v_subject uuid;
-  v_reporter_index bytea;
   v_ended record;
 BEGIN
-  v_me := services.assert_safeguarding_caller(app.hq_tenant_id(), 'safeguarding.case.assign');
   IF p_mode IS NULL OR p_mode NOT IN ('reassign', 'add') THEN
     RAISE EXCEPTION 'services.grant_invalid: unknown mode'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
-  SELECT t.* INTO v_ticket FROM services.tickets t WHERE t.id = p_ticket_id FOR UPDATE;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'services.case_not_found: no such case'
-      USING ERRCODE = 'no_data_found';
-  END IF;
-  SELECT n.subject_person_id, n.reporter_index INTO v_subject, v_reporter_index
-    FROM sensitive.case_notes n
-   WHERE n.tenant_id = v_ticket.tenant_id AND n.ticket_id = v_ticket.id AND n.kind = 'report';
-  -- Conflict of interest: a lead never routes a case about themself; it
-  -- answers as an unknown case, so the refusal does not say who it is
-  -- about. Another lead routes it.
-  IF v_me IS NOT DISTINCT FROM v_subject THEN
-    RAISE EXCEPTION 'services.case_not_found: no such case'
-      USING ERRCODE = 'no_data_found';
-  END IF;
+  v_ticket := services.lead_case(p_ticket_id);
+  PERFORM 1 FROM services.tickets t
+   WHERE t.tenant_id = v_ticket.tenant_id AND t.id = v_ticket.id FOR UPDATE;
+  -- Again under the row lock, as a new statement (a fresh snapshot).
+  v_ticket := services.lead_case(p_ticket_id);
   IF v_ticket.status <> 'open' THEN
     RAISE EXCEPTION 'services.case_closed: the case is closed'
       USING ERRCODE = 'check_violation';
@@ -1200,18 +1363,9 @@ BEGIN
     RAISE EXCEPTION 'services.self_grant: nobody grants case access to themself'
       USING ERRCODE = '42501';
   END IF;
-  -- Never to the subject, never to the reporter (matched by the assignee's
-  -- reporter HMAC, which the API computes), only to a current officer.
-  IF p_person_id IS NOT DISTINCT FROM v_subject
-     OR p_assignee_index IS NULL OR p_assignee_index = v_reporter_index
-     OR NOT core.person_holds_safeguarding_handle(p_person_id) THEN
+  IF NOT services.officer_eligible(v_ticket, p_person_id, p_assignee_index,
+                                   p_assignee_key_version) THEN
     RAISE EXCEPTION 'services.assignee_invalid: the person cannot take this case'
-      USING ERRCODE = 'check_violation';
-  END IF;
-  IF EXISTS (SELECT 1 FROM sensitive.case_access a
-              WHERE a.tenant_id = v_ticket.tenant_id AND a.ticket_id = v_ticket.id
-                AND a.person_id = p_person_id AND a.ended_at IS NULL) THEN
-    RAISE EXCEPTION 'services.already_assigned: the person already has the case'
       USING ERRCODE = 'check_violation';
   END IF;
   IF p_mode = 'reassign' THEN
@@ -1237,8 +1391,44 @@ BEGIN
                                     p_correlation_id);
 END
 $fn$;
-COMMENT ON FUNCTION services.grant_safeguarding_case(uuid, uuid, text, bytea, uuid) IS
-  'A safeguarding lead reassigns a case or adds an officer, never themself or the subject (task 45); audited.';
+COMMENT ON FUNCTION services.grant_safeguarding_case(uuid, uuid, text, bytea, integer, uuid) IS
+  'A safeguarding lead reassigns a case or adds an eligible officer (task 45); audited.';
+
+-- A refused assignment leaves a durable trace: the grant's own transaction
+-- rolls back, so the API records the refusal here in a transaction of its
+-- own (the lead, the case when the lead may route it, a fixed reason; no
+-- assignee, so the event says nothing about who was refused).
+CREATE FUNCTION services.record_refused_assignment(p_ticket_id uuid, p_correlation_id uuid)
+  RETURNS void
+  LANGUAGE plpgsql
+  VOLATILE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_me uuid;
+  v_ticket uuid;
+  v_tenant uuid;
+BEGIN
+  v_me := services.assert_safeguarding_caller(app.hq_tenant_id(), 'safeguarding.case.assign');
+  SELECT t.id, t.tenant_id INTO v_ticket, v_tenant
+    FROM services.tickets t
+   WHERE t.id = p_ticket_id
+     AND NOT EXISTS (SELECT 1 FROM sensitive.case_notes n
+                      WHERE n.tenant_id = t.tenant_id AND n.ticket_id = t.id
+                        AND n.kind = 'report' AND n.subject_person_id = v_me);
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, severity, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, correlation_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'admin',
+          'services.safeguarding_case.assignment_refused', 'denied', 'assignee_ineligible',
+          'medium', 'person', v_me,
+          CASE WHEN v_ticket IS NULL THEN NULL ELSE 'services.ticket' END, v_ticket, v_tenant,
+          p_correlation_id);
+END
+$fn$;
+COMMENT ON FUNCTION services.record_refused_assignment(uuid, uuid) IS
+  'Audits a refused safeguarding assignment in its own transaction (task 45): the lead and the case only.';
 
 -- The lead names the designated officer and the alternate (Q-37): two
 -- different current officers, neither of them the lead.
@@ -1337,8 +1527,9 @@ GRANT USAGE ON SCHEMA services, sensitive, app, audit TO fn_services_safeguardin
 GRANT EXECUTE ON FUNCTION app.person_id(), app.tenant_ids(), app.hq_tenant_id(), app.uuidv7()
   TO fn_services_safeguarding;
 GRANT SELECT ON services.tickets, services.ticket_events, services.safeguarding_designations,
-  services.case_alerts, sensitive.case_notes, sensitive.case_access
+  services.case_alerts, services.report_attempts, sensitive.case_notes, sensitive.case_access
   TO fn_services_safeguarding;
+GRANT INSERT (tenant_id, reporter_index) ON services.report_attempts TO fn_services_safeguarding;
 GRANT INSERT (tenant_id, kind, priority, dek_id) ON services.tickets TO fn_services_safeguarding;
 GRANT UPDATE (status, outcome, closed_by, row_version) ON services.tickets
   TO fn_services_safeguarding;
@@ -1380,6 +1571,7 @@ CREATE POLICY events_insert_safeguarding ON audit.events FOR INSERT TO fn_servic
                                    'services.safeguarding_case.unassigned',
                                    'services.safeguarding_case.access_granted',
                                    'services.safeguarding_case.access_ended',
+                                   'services.safeguarding_case.assignment_refused',
                                    'services.safeguarding_case.note_added',
                                    'services.safeguarding_case.closed',
                                    'services.safeguarding.designated'))
@@ -1400,24 +1592,30 @@ REVOKE ALL ON FUNCTION services.guard_ticket_delete(), services.guard_case_recor
   services.add_safeguarding_note(uuid, bytea, uuid),
   services.close_safeguarding_case(uuid, text, integer, uuid),
   services.lead_safeguarding_cases(integer, uuid, uuid),
-  services.grant_safeguarding_case(uuid, uuid, text, bytea, uuid),
+  services.grant_safeguarding_case(uuid, uuid, text, bytea, integer, uuid),
   services.designate_safeguarding_officers(uuid, uuid, uuid),
   services.current_safeguarding_designation(),
   services.safeguarding_case_alert(uuid),
-  services.safeguarding_report_allowed(uuid, bytea)
+  services.safeguarding_report_allowed(uuid, bytea, uuid),
+  services.case_officer_candidates(uuid),
+  services.eligible_case_officers(uuid, uuid[], bytea[], integer),
+  services.record_refused_assignment(uuid, uuid)
   FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION
   services.report_safeguarding_concern(uuid, text, uuid, bytea, integer, bytea, bytea, uuid,
                                        uuid),
   services.own_safeguarding_report(uuid, uuid, bytea, uuid),
-  services.safeguarding_report_allowed(uuid, bytea),
+  services.safeguarding_report_allowed(uuid, bytea, uuid),
   services.officer_safeguarding_cases(integer, uuid, uuid),
   services.officer_safeguarding_case(uuid, uuid),
   services.officer_case_key(uuid),
   services.add_safeguarding_note(uuid, bytea, uuid),
   services.close_safeguarding_case(uuid, text, integer, uuid),
   services.lead_safeguarding_cases(integer, uuid, uuid),
-  services.grant_safeguarding_case(uuid, uuid, text, bytea, uuid),
+  services.grant_safeguarding_case(uuid, uuid, text, bytea, integer, uuid),
+  services.case_officer_candidates(uuid),
+  services.eligible_case_officers(uuid, uuid[], bytea[], integer),
+  services.record_refused_assignment(uuid, uuid),
   services.designate_safeguarding_officers(uuid, uuid, uuid),
   services.current_safeguarding_designation()
   TO app_api;
@@ -1433,8 +1631,15 @@ ALTER FUNCTION services.audit_safeguarding(text, text, text, text, text, uuid, t
 ALTER FUNCTION services.assert_safeguarding_caller(uuid, text) OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.audit_reporter_event(text, text, text, text, uuid, uuid, uuid, bytea, uuid)
   OWNER TO fn_services_safeguarding;
-ALTER FUNCTION services.report_allowed(uuid, bytea) OWNER TO fn_services_safeguarding;
-ALTER FUNCTION services.safeguarding_report_allowed(uuid, bytea)
+ALTER FUNCTION services.recent_report_attempts(uuid, bytea) OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.lead_case(uuid) OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.officer_eligible(services.tickets, uuid, bytea, integer)
+  OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.case_officer_candidates(uuid) OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.eligible_case_officers(uuid, uuid[], bytea[], integer)
+  OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.record_refused_assignment(uuid, uuid) OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.safeguarding_report_allowed(uuid, bytea, uuid)
   OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.grant_case_access(uuid, uuid, uuid, text, text, uuid)
   OWNER TO fn_services_safeguarding;
@@ -1454,7 +1659,7 @@ ALTER FUNCTION services.close_safeguarding_case(uuid, text, integer, uuid)
   OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.lead_safeguarding_cases(integer, uuid, uuid)
   OWNER TO fn_services_safeguarding;
-ALTER FUNCTION services.grant_safeguarding_case(uuid, uuid, text, bytea, uuid)
+ALTER FUNCTION services.grant_safeguarding_case(uuid, uuid, text, bytea, integer, uuid)
   OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.designate_safeguarding_officers(uuid, uuid, uuid)
   OWNER TO fn_services_safeguarding;

@@ -33,6 +33,7 @@ import {
   closeCase,
   designateOfficers,
   grantCase,
+  listEligibleOfficers,
   listLeadCases,
   listOfficerCases,
   readDesignation,
@@ -431,7 +432,7 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
       (tx) =>
         tx.execute(
           sql`SELECT services.grant_safeguarding_case(${caseId}::uuid, ${thirdOfficer.personId}::uuid,
-                                                      'add', ${reporterHmac}::bytea, NULL)`,
+                                                      'add', ${reporterHmac}::bytea, 1, NULL)`,
         ),
     ).then(
       () => 'granted',
@@ -472,10 +473,38 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     expect((await auditOf(granted.body.id)).map((row) => [row.action, row.reason_code])).toEqual([
       ['services.safeguarding_case.access_granted', 'reassigned'],
     ]);
+    // An assignee already on the case gets the one generic refusal.
     expect(await problemOf(grant(lead, caseId, thirdOfficer.personId, 'add'))).toEqual({
-      status: 409,
-      code: 'services.already_assigned',
+      status: 422,
+      code: 'services.assignee_invalid',
     });
+  });
+
+  it('lists only eligible officers and refuses every other assignee alike, with a durable audit', async () => {
+    const caseId = (await report(reporter, { subjectPersonId: alternate.personId })).body.id;
+    const caller = await callerOf(lead);
+
+    // The subject (the alternate) and the assignee (the officer) are left out.
+    expect(await listEligibleOfficers(api.writer, keyStore, caller, caseId)).toEqual({
+      caseId,
+      personIds: [thirdOfficer.personId],
+    });
+    const refusals = [
+      await problemOf(grant(lead, caseId, alternate.personId, 'add')),
+      await problemOf(grant(lead, caseId, randomUUID(), 'add')),
+      await problemOf(grant(lead, caseId, colleague.personId, 'add')),
+    ];
+    expect(refusals).toEqual(
+      Array.from({ length: 3 }, () => ({ status: 422, code: 'services.assignee_invalid' })),
+    );
+    // Each refusal survives the grant's rollback, naming the lead and the case only.
+    const refused = (await auditOf(caseId)).filter(
+      (row) => row.action === 'services.safeguarding_case.assignment_refused',
+    );
+    expect(refused).toHaveLength(3);
+    expect(refused.every((row) => row.actor_id === lead.personId && row.details === null)).toBe(
+      true,
+    );
   });
 
   it("keeps a case about a lead out of that lead's queue and reach; another lead routes it", async () => {
@@ -650,13 +679,24 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     // The refused report does not vanish: operations hear of it (tenant only).
     expect(alerts.at(-1)).toMatchObject({ code: 'safeguarding-report-limit', subject: franchise });
     expect(JSON.stringify(alerts)).not.toContain(floodReporter.personId);
-    // An unknown subject is refused, so the routing never misses the real one.
-    expect(await problemOf(report(reporter, { subjectPersonId: randomUUID() }))).toEqual({
-      status: 422,
-      code: 'services.report_invalid',
-    });
+    // An unknown subject and a person unrelated to the tenant get the same
+    // refusal, before any case key is made.
+    const stranger = await registerFakePerson(api, keyStore, fakeEmail('stranger'));
+    const createDataKey = vi.spyOn(keyStore, 'createDataKey');
+    for (const subjectPersonId of [randomUUID(), stranger.personId]) {
+      expect(await problemOf(report(reporter, { subjectPersonId }))).toEqual({
+        status: 422,
+        code: 'services.report_invalid',
+      });
+    }
+    expect(createDataKey).not.toHaveBeenCalled();
+    createDataKey.mockRestore();
+    // Refused attempts count toward the limit: 2 refused + 3 accepted, then 429.
+    for (let index = 0; index < 3; index += 1) await report(reporter);
+    expect((await problemOf(report(reporter))).status).toBe(429);
     // The database's size cap holds even past the contract's 4000 characters.
-    await expect(report(reporter, { description: '\u{1F600}'.repeat(6000) })).rejects.toThrow();
+    const other = await member(franchise, 'counsellor', 'long-text');
+    await expect(report(other, { description: '\u{1F600}'.repeat(6000) })).rejects.toThrow();
   });
 
   it('lets the assigned officer add notes and close the case; a closed case takes no note', async () => {
@@ -708,6 +748,35 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
         )
       ).status,
     ).toBe(404);
+  });
+
+  it('refuses a note past the per-case cap with a fixed 409', async () => {
+    const caseId = (await report(reporter)).body.id;
+    const client = await connect(MIGRATOR_ROLE, DB);
+    try {
+      await client.query('BEGIN');
+      await client.query('SET ROLE fn_services_safeguarding');
+      await client.query(
+        `INSERT INTO sensitive.case_notes (tenant_id, ticket_id, kind, author_person_id, body_enc)
+         SELECT $1, $2, 'note', $3, '\\x49564501'::bytea || pg_catalog.decode(repeat('00', 28), 'hex')
+           FROM generate_series(1, 999)`,
+        [franchise, caseId, officer.personId],
+      );
+      await client.query('COMMIT');
+    } finally {
+      await client.end();
+    }
+    expect(
+      await problemOf(
+        addCaseNote(
+          api.writer,
+          keyStore,
+          { caller: await callerOf(officer), idempotency: idem('POST /v1/notes') },
+          caseId,
+          'One note too many.',
+        ),
+      ),
+    ).toEqual({ status: 409, code: 'services.case_note_limit' });
   });
 
   it('never deletes a case while it is open or under a legal hold, nor its records before it', async () => {

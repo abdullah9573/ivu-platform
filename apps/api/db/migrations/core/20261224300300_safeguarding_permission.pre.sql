@@ -26,14 +26,19 @@
 --     current safeguarding officer (standard grant of a role holding
 --     safeguarding.case.handle on HQ): the routing and assignment rule.
 --
---   core.person_exists(person): whether a person id names a person, so a
---     report's subject is validated on insert (D9 loose references).
+--   core.person_related_to_tenant(person, tenant): whether a person has a
+--     current staff membership or person link on the reporting tenant, one
+--     of its ancestors (HQ staff) or one of its descendants (its centres),
+--     so a report's subject is validated on insert (D9) and a reporter
+--     cannot probe for persons elsewhere.
+--   core.current_safeguarding_officers(): every person who currently
+--     handles cases (standard grant on HQ), the lead's list of officers.
 --
 -- core.safeguarding_officer_address(person) gives the email job the
 -- encrypted address of a current safeguarding officer, and nothing for
 -- anyone else (the pattern of core.hq_access_alert_address(), task 57).
 --
--- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: definers owned by the NOLOGIN fn_core_identity (D3); the three checks are executable only by fn_services_safeguarding and the address read only by app_worker, as FUNCTION_GRANTS lists
+-- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: definers owned by the NOLOGIN fn_core_identity (D3); the four checks are executable only by fn_services_safeguarding and the address read only by app_worker, as FUNCTION_GRANTS lists
 
 CREATE FUNCTION core.caller_holds_safeguarding_permission(p_tenant_id uuid,
                                                           p_permission_code text)
@@ -72,15 +77,50 @@ CREATE FUNCTION core.person_holds_safeguarding_handle(p_person_id uuid)
 COMMENT ON FUNCTION core.person_holds_safeguarding_handle(uuid) IS
   'Whether a person is a current HQ safeguarding officer through a standard grant (Milestone 1 task 45, OPS-09).';
 
-CREATE FUNCTION core.person_exists(p_person_id uuid)
+CREATE FUNCTION core.person_related_to_tenant(p_person_id uuid, p_tenant_id uuid)
   RETURNS boolean
   LANGUAGE sql
   STABLE
   SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
-  RETURN EXISTS (SELECT 1 FROM core.persons p WHERE p.id = p_person_id);
-COMMENT ON FUNCTION core.person_exists(uuid) IS
-  'Whether a person id names a person (the safeguarding subject check, Milestone 1 task 45).';
+  RETURN p_person_id IS NOT NULL AND p_tenant_id IS NOT NULL AND (
+    EXISTS (SELECT 1 FROM core.memberships m
+             WHERE m.person_id = p_person_id AND m.status = 'active'
+               AND m.valid_from <= pg_catalog.now()
+               AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now())
+               AND EXISTS (SELECT 1 FROM core.tenant_closure c
+                            WHERE (c.ancestor_id = m.tenant_id AND c.descendant_id = p_tenant_id)
+                               OR (c.ancestor_id = p_tenant_id AND c.descendant_id = m.tenant_id)))
+    OR EXISTS (SELECT 1 FROM core.person_tenant_links l
+                WHERE l.person_id = p_person_id
+                  AND l.valid_from <= pg_catalog.now()
+                  AND (l.valid_to IS NULL OR l.valid_to > pg_catalog.now())
+                  AND EXISTS (SELECT 1 FROM core.tenant_closure c
+                               WHERE (c.ancestor_id = l.tenant_id
+                                      AND c.descendant_id = p_tenant_id)
+                                  OR (c.ancestor_id = p_tenant_id
+                                      AND c.descendant_id = l.tenant_id))));
+COMMENT ON FUNCTION core.person_related_to_tenant(uuid, uuid) IS
+  'Whether a person is staff of, or linked to, a tenant, its ancestors or its descendants (the safeguarding subject check, Milestone 1 task 45).';
+
+CREATE FUNCTION core.current_safeguarding_officers()
+  RETURNS SETOF uuid
+  LANGUAGE plpgsql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  RETURN QUERY
+    SELECT DISTINCT m.person_id
+      FROM core.memberships m
+     WHERE m.tenant_id = app.hq_tenant_id() AND m.status = 'active'
+       AND core.holds_standard_permission(m.person_id, app.hq_tenant_id(),
+                                          'safeguarding.case.handle');
+END
+$fn$;
+COMMENT ON FUNCTION core.current_safeguarding_officers() IS
+  'Every current HQ safeguarding officer through a standard grant (Milestone 1 task 45, OPS-09).';
 
 CREATE FUNCTION core.safeguarding_officer_address(p_person_id uuid)
   RETURNS TABLE (dek_id_out uuid, email_enc_out bytea)
@@ -102,12 +142,13 @@ COMMENT ON FUNCTION core.safeguarding_officer_address(uuid) IS
 
 -- Privileges first: the ACL moves with the ownership.
 REVOKE ALL ON FUNCTION core.caller_holds_safeguarding_permission(uuid, text),
-  core.person_holds_safeguarding_handle(uuid), core.person_exists(uuid),
-  core.safeguarding_officer_address(uuid)
+  core.person_holds_safeguarding_handle(uuid), core.person_related_to_tenant(uuid, uuid),
+  core.current_safeguarding_officers(), core.safeguarding_officer_address(uuid)
   FROM PUBLIC;
 GRANT USAGE ON SCHEMA core TO fn_services_safeguarding;
 GRANT EXECUTE ON FUNCTION core.caller_holds_safeguarding_permission(uuid, text),
-  core.person_holds_safeguarding_handle(uuid), core.person_exists(uuid)
+  core.person_holds_safeguarding_handle(uuid), core.person_related_to_tenant(uuid, uuid),
+  core.current_safeguarding_officers()
   TO fn_services_safeguarding;
 GRANT EXECUTE ON FUNCTION core.safeguarding_officer_address(uuid) TO app_worker;
 
@@ -116,6 +157,7 @@ GRANT EXECUTE ON FUNCTION core.safeguarding_officer_address(uuid) TO app_worker;
 GRANT CREATE ON SCHEMA core TO fn_core_identity;
 ALTER FUNCTION core.caller_holds_safeguarding_permission(uuid, text) OWNER TO fn_core_identity;
 ALTER FUNCTION core.person_holds_safeguarding_handle(uuid) OWNER TO fn_core_identity;
-ALTER FUNCTION core.person_exists(uuid) OWNER TO fn_core_identity;
+ALTER FUNCTION core.person_related_to_tenant(uuid, uuid) OWNER TO fn_core_identity;
+ALTER FUNCTION core.current_safeguarding_officers() OWNER TO fn_core_identity;
 ALTER FUNCTION core.safeguarding_officer_address(uuid) OWNER TO fn_core_identity;
 REVOKE CREATE ON SCHEMA core FROM fn_core_identity;

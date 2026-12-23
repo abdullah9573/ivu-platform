@@ -25,7 +25,10 @@ import { PageQuerySchema, pageSchema } from '../common/pagination.js';
 //   queue: IDs, status and assignees, never content
 //   (`safeguarding.case.assign`).
 // - POST /v1/safeguarding-case-assignments/{caseId}/grants  reassign or add
-//   an officer, never oneself (step-up).
+//   an eligible officer, never oneself (step-up); any other assignee gets
+//   one 422 `services.assignee_invalid`.
+// - GET  /v1/safeguarding-case-assignments/{caseId}/eligible-officers  the
+//   officers who may take the case.
 // - GET  /v1/safeguarding-designations/current      the designated officer
 //   and the named alternate.
 // - POST /v1/safeguarding-designations              name them (step-up).
@@ -151,6 +154,15 @@ export const SafeguardingAssignmentPageSchema = pageSchema(SafeguardingAssignmen
 /** Query of the two case lists (newest first, keyset pages). */
 export const ListSafeguardingCasesQuerySchema = PageQuerySchema;
 
+/**
+ * The officers a lead may give a case to (GET .../{caseId}/eligible-officers):
+ * conflicted people are left out without a reason.
+ */
+export const SafeguardingEligibleOfficersSchema = z.strictObject({
+  caseId: UUID,
+  personIds: z.array(UUID).max(100),
+});
+
 /** Body of POST /v1/safeguarding-case-assignments/{caseId}/grants. */
 export const GrantSafeguardingCaseRequestSchema = z.strictObject({
   /** A current HQ safeguarding officer: never the lead, never the case's subject. */
@@ -218,6 +230,8 @@ export type SafeguardingAssignmentSummary = z.infer<typeof SafeguardingAssignmen
 export type SafeguardingAssignmentPage = z.infer<typeof SafeguardingAssignmentPageSchema>;
 /** Query of the case lists. */
 export type ListSafeguardingCasesQuery = z.infer<typeof ListSafeguardingCasesQuerySchema>;
+/** The officers a lead may give a case to. */
+export type SafeguardingEligibleOfficers = z.infer<typeof SafeguardingEligibleOfficersSchema>;
 /** Body of a grant. */
 export type GrantSafeguardingCaseRequest = z.infer<typeof GrantSafeguardingCaseRequestSchema>;
 /** Answer of a grant. */

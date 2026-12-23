@@ -173,6 +173,7 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/retention-rules',
       // The safeguarding route for HQ officers and leads (Milestone 1 task 45).
       '/v1/safeguarding-case-assignments',
+      '/v1/safeguarding-case-assignments/{caseId}/eligible-officers',
       '/v1/safeguarding-case-assignments/{caseId}/grants',
       '/v1/safeguarding-cases',
       '/v1/safeguarding-cases/{caseId}',

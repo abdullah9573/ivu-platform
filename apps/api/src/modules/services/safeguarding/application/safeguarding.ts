@@ -1,4 +1,10 @@
-import { ConflictException, HttpException, HttpStatus, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  HttpException,
+  HttpStatus,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import type {
   CurrentSafeguardingDesignation,
   SafeguardingAssignmentPage,
@@ -7,6 +13,7 @@ import type {
   SafeguardingCaseNote,
   SafeguardingCasePage,
   SafeguardingCaseStatus,
+  SafeguardingEligibleOfficers,
   SafeguardingNoteCreated,
   SafeguardingOutcome,
   SafeguardingPriority,
@@ -118,20 +125,25 @@ async function reporterIndex(keyStore: PersonalDataKeyStore, personId: string) {
   return keyStore.blindIndex('safeguarding_reporter', reporterIndexValue(personId));
 }
 
-/** True while the caller may report again on the tenant (5 a day, task 45). */
-async function reportAllowed(
+/**
+ * The pre-check in its own committed transaction (task 45 review): records
+ * the attempt, so a refusal later still counts toward the limit, and checks
+ * the subject is a person related to the tenant. `ok`, `limit` or `invalid`.
+ */
+async function reportPrecheck(
   db: Database,
   context: TransactionContext,
   tenantId: string,
   index: Buffer,
-): Promise<boolean> {
+  subjectPersonId: string | undefined,
+): Promise<string> {
   return mapped(() =>
     withTransactionContext(db, context, async (tx) => {
-      const result = await tx.execute<{ allowed: boolean }>(
-        sql`SELECT services.safeguarding_report_allowed(${tenantId}::uuid,
-                                                        ${index}::bytea) AS allowed`,
+      const result = await tx.execute<{ verdict: string }>(
+        sql`SELECT services.safeguarding_report_allowed(${tenantId}::uuid, ${index}::bytea,
+                                                        ${subjectPersonId ?? null}::uuid) AS verdict`,
       );
-      return result.rows[0]?.allowed === true;
+      return result.rows[0]?.verdict ?? 'invalid';
     }),
   );
 }
@@ -234,8 +246,12 @@ export async function reportConcern(
   // A replay makes no data key (the franchise pattern, task 19 review API4),
   // nor does a request over the per-person limit (security review of task 45).
   const replay = await keyUsed(db, context, tenantId, caller.personId, write.idempotency.key);
-  if (!replay && !(await reportAllowed(db, context, tenantId, index.hmac))) {
-    limitReached(alert, tenantId);
+  if (!replay) {
+    // Every input is checked, and the attempt counted, before a key exists.
+    const verdict = await reportPrecheck(db, context, tenantId, index.hmac, input.subjectPersonId);
+    if (verdict === 'limit') limitReached(alert, tenantId);
+    if (verdict !== 'ok')
+      throw new UnprocessableEntityException({ code: 'services.report_invalid' });
   }
   let envelopes: { dekId: string; body: Uint8Array; reporter: Uint8Array } | null = null;
   if (!replay) {
@@ -565,7 +581,50 @@ export async function listLeadCases(
   );
 }
 
-/** A lead reassigns a case or adds an officer (never themself, never the subject). */
+/**
+ * The officers a lead may give a case to: the current officers but the lead
+ * and the assignees, less anyone conflicted (the subject, the reporter),
+ * left out silently by the database. The reporter is matched by each
+ * candidate's reporter HMAC, computed here; the list never says why someone
+ * is missing.
+ */
+export async function listEligibleOfficers(
+  db: Database,
+  keyStore: PersonalDataKeyStore,
+  caller: SafeguardingCaller,
+  caseId: string,
+): Promise<SafeguardingEligibleOfficers> {
+  const context = hqContext(caller);
+  const candidates = await mapped(() =>
+    withTransactionContext(db, context, async (tx) => {
+      const result = await tx.execute<{ person_id: string }>(
+        sql`SELECT c::text AS person_id FROM services.case_officer_candidates(${caseId}::uuid) c`,
+      );
+      return result.rows.map((row) => row.person_id);
+    }),
+  );
+  const indexes = await Promise.all(candidates.map((id) => reporterIndex(keyStore, id)));
+  const keyVersion = indexes[0]?.keyVersion ?? 1;
+  const eligible = await mapped(() =>
+    withTransactionContext(db, context, async (tx) => {
+      const result = await tx.execute<{ person_id: string }>(
+        sql`SELECT e::text AS person_id
+              FROM services.eligible_case_officers(
+                     ${caseId}::uuid, ${sql.param(candidates)}::uuid[],
+                     ${sql.param(indexes.map((index) => index.hmac))}::bytea[],
+                     ${keyVersion}::integer) e`,
+      );
+      return result.rows.map((row) => row.person_id);
+    }),
+  );
+  return { caseId, personIds: eligible };
+}
+
+/**
+ * A lead reassigns a case or adds an eligible officer (never themself). Any
+ * ineligible assignee gets one refusal (422 `services.assignee_invalid`),
+ * which is audited in a transaction of its own, since the grant's rolls back.
+ */
 export async function grantCase(
   db: Database,
   keyStore: PersonalDataKeyStore,
@@ -574,28 +633,49 @@ export async function grantCase(
   grant: { readonly personId: string; readonly mode: 'reassign' | 'add' },
 ): Promise<SafeguardingOutcomeOf<SafeguardingCaseGrant>> {
   const { caller } = write;
+  const context = hqContext(caller);
   // The assignee's reporter HMAC: a case never goes to the person who reported it.
   const assignee = await reporterIndex(keyStore, grant.personId);
-  const outcome = await mapped(() =>
-    executeIdempotent(
-      db,
-      hqContext(caller),
-      { ...write.idempotency, tenantId: HQ_TENANT_ID, principalId: caller.personId },
-      async (tx) => {
-        const result = await tx.execute<{ access_id: string }>(
-          sql`SELECT services.grant_safeguarding_case(${caseId}::uuid, ${grant.personId}::uuid,
-                                                      ${grant.mode}, ${assignee.hmac}::bytea,
-                                                      ${correlation()}::uuid)::text AS access_id`,
-        );
-        const accessId = result.rows[0]!.access_id;
-        return {
-          result: { statusCode: 201, resourceType: 'services.case_access', resourceId: accessId },
-          value: accessId,
-        };
-      },
-      { keySchema: 'services' },
-    ),
-  );
+  let outcome: IdempotentOutcome<string>;
+  try {
+    outcome = await mapped(() =>
+      executeIdempotent(
+        db,
+        context,
+        { ...write.idempotency, tenantId: HQ_TENANT_ID, principalId: caller.personId },
+        async (tx) => {
+          const result = await tx.execute<{ access_id: string }>(
+            sql`SELECT services.grant_safeguarding_case(
+                         ${caseId}::uuid, ${grant.personId}::uuid, ${grant.mode},
+                         ${assignee.hmac}::bytea, ${assignee.keyVersion}::integer,
+                         ${correlation()}::uuid)::text AS access_id`,
+          );
+          const accessId = result.rows[0]!.access_id;
+          return {
+            result: {
+              statusCode: 201,
+              resourceType: 'services.case_access',
+              resourceId: accessId,
+            },
+            value: accessId,
+          };
+        },
+        { keySchema: 'services' },
+      ),
+    );
+  } catch (error) {
+    if (
+      error instanceof UnprocessableEntityException &&
+      (error.getResponse() as { code?: unknown }).code === 'services.assignee_invalid'
+    ) {
+      await withTransactionContext(db, context, (tx) =>
+        tx.execute(
+          sql`SELECT services.record_refused_assignment(${caseId}::uuid, ${correlation()}::uuid)`,
+        ),
+      );
+    }
+    throw error;
+  }
   const accessId = outcome.replayed ? outcome.result.resourceId : outcome.value;
   if (accessId === null) throw new ConflictException({ code: 'services.retry' });
   return { outcome, body: { id: accessId, caseId, personId: grant.personId } };

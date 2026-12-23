@@ -9,6 +9,7 @@ export {
   closeCase,
   designateOfficers,
   grantCase,
+  listEligibleOfficers,
   listLeadCases,
   listOfficerCases,
   readDesignation,
