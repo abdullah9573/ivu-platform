@@ -23,6 +23,11 @@ const REFUSALS: Readonly<
     status: 403,
     code: 'admissions.eligibility_self_decision',
   },
+  // Two different HQ officers approve an exception (owner decision 2026-12-24).
+  'admissions.eligibility_second_approver_required': {
+    status: 403,
+    code: 'admissions.eligibility_second_approver_required',
+  },
   'admissions.application_not_open': { status: 409, code: 'admissions.application_not_open' },
   'admissions.eligibility_rule_missing': {
     status: 409,

@@ -176,6 +176,7 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
   let directorB: FakePerson;
   let directorC: FakePerson;
   let officer: FakePerson;
+  let officerB: FakePerson;
   let franchiseA: string;
   let franchiseB: string;
   let counsellorA: FakePerson;
@@ -576,6 +577,7 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
     directorB = await hqHolder('franchise_director');
     directorC = await hqHolder('franchise_director');
     officer = await hqHolder('admissions_officer');
+    officerB = await hqHolder('admissions_officer');
 
     authorizationXp = randomUUID();
     const sync = await connect('app_refdata_sync', DB);
@@ -984,17 +986,38 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
       );
       const hqView = await readHqEligibility(api.reader, await callerOf(officer), app.id);
       expect(hqView.allowedActions).toEqual(['decide_exception', 'confirm_identity']);
-      const approved = await decide(officer, app.id, {
+      // Two different HQ officers approve (owner decision 2026-12-24).
+      const first = await decide(officer, app.id, {
+        decision: 'approve',
+        reasonCode: 'meets_program_intent',
+      });
+      expect(first.eligibility.outcome).toBe('exception_first_approval');
+      expect(first.eligibility.decisions.at(-1)?.programAuthorizationId).toBeNull();
+      expect(first.eligibility.offerBlockers).toContain('eligibility_not_positive');
+      const waiting = await listEligibilityExceptions(api.reader, await callerOf(officerB), {
+        limit: 100,
+      });
+      expect(waiting.items).toContainEqual(
+        expect.objectContaining({ applicationId: app.id, firstApprovedBy: officer.personId }),
+      );
+      // The same officer twice is refused.
+      expect(
+        await problemOf(
+          decide(officer, app.id, { decision: 'approve', reasonCode: 'meets_program_intent' }),
+        ),
+      ).toEqual({ status: 403, code: 'admissions.eligibility_second_approver_required' });
+      const approved = await decide(officerB, app.id, {
         decision: 'approve',
         reasonCode: 'meets_program_intent',
       });
       expect(approved.eligibility.decisions.map((d) => [d.outcome, d.decidedByKind])).toEqual([
         ['not_eligible', 'rule'],
         ['exception_requested', 'person'],
+        ['exception_first_approval', 'person'],
         ['exception_approved', 'person'],
       ]);
       expect(approved.eligibility.decisions.at(-1)).toMatchObject({
-        decidedBy: officer.personId,
+        decidedBy: officerB.personId,
         reasonCode: 'meets_program_intent',
         programAuthorizationId: authorizationXp,
         ruleVersionId: RULE_IN_FORCE,
@@ -1088,6 +1111,23 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
       ).toEqual({ status: 409, code: 'admissions.eligibility_decided' });
     });
 
+    it('lets the second officer refuse after a first approval: the chain ends not eligible', async () => {
+      const app = await borderline('second-refuses');
+      await requestException(counsellorA, app.id);
+      await decide(officer, app.id, { decision: 'approve', reasonCode: 'meets_program_intent' });
+      const refused = await decide(officerB, app.id, {
+        decision: 'refuse',
+        reasonCode: 'does_not_meet_criteria',
+      });
+      expect(refused.eligibility.decisions.map((d) => d.outcome)).toEqual([
+        'not_eligible',
+        'exception_requested',
+        'exception_first_approval',
+        'not_eligible',
+      ]);
+      expect(refused.eligibility.offerBlockers).toContain('eligibility_not_positive');
+    });
+
     it('refuses an exception decision when none was requested', async () => {
       const app = await borderline('no-request');
       expect(
@@ -1111,13 +1151,31 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
             `INSERT INTO admissions.eligibility_decisions (application_id, sequence_no,
                rule_version_id, outcome, decided_by_kind, decided_by, acting_tenant_id,
                reason_code, program_authorization_id)
-             VALUES ($1, 3, $2, 'exception_approved', 'person', $3, $4, 'meets_program_intent',
+             VALUES ($1, 3, $2, 'exception_first_approval', 'person', $3, $4,
+                     'meets_program_intent', NULL)`,
+            [app.id, RULE_IN_FORCE, counsellorA.personId, HQ_TENANT_ID],
+          );
+        }),
+      );
+      expect(failure.message).toContain('admissions.eligibility_self_decision');
+      // Nor may the requester complete an approval another officer began.
+      await decide(officer, app.id, { decision: 'approve', reasonCode: 'meets_program_intent' });
+      const second = await failureOf(
+        asTableOwner(['admissions.eligibility_decisions'], async (client) => {
+          await client.query(`SELECT set_config('app.person_id', $1, true)`, [
+            counsellorA.personId,
+          ]);
+          await client.query(
+            `INSERT INTO admissions.eligibility_decisions (application_id, sequence_no,
+               rule_version_id, outcome, decided_by_kind, decided_by, acting_tenant_id,
+               reason_code, program_authorization_id)
+             VALUES ($1, 4, $2, 'exception_approved', 'person', $3, $4, 'meets_program_intent',
                      $5)`,
             [app.id, RULE_IN_FORCE, counsellorA.personId, HQ_TENANT_ID, authorizationXp],
           );
         }),
       );
-      expect(failure.message).toContain('admissions.eligibility_self_decision');
+      expect(second.message).toContain('admissions.eligibility_self_decision');
       // A counsellor who applies to their own franchise never acts on it.
       const own = await submittedBy(counsellorC, franchiseC);
       expect(

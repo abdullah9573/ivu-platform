@@ -587,9 +587,12 @@ async function hqStep(
 }
 
 /**
- * The HQ admissions officer approves or refuses an open exception request
- * (Q-16), never their own; an approval passes the gate first and keeps its
- * authorization.
+ * An HQ admissions officer approves or refuses an open exception request
+ * (Q-16), never their own. An approval needs two different officers (owner
+ * decision 2026-12-24): the first is recorded as `exception_first_approval`,
+ * the second completes it; the database chooses the step and refuses the
+ * same officer twice. Every approval passes the gate first; the completed
+ * one keeps its authorization.
  */
 export async function decideEligibilityException(
   db: Database,
@@ -607,7 +610,7 @@ export async function decideEligibilityException(
     write,
     applicationId,
     approve
-      ? 'admissions.eligibility.exception_approved'
+      ? 'admissions.eligibility.exception_approval_given'
       : 'admissions.eligibility.exception_refused',
     body.reasonCode,
     async (tx) => {
@@ -651,7 +654,8 @@ export async function confirmApplicantIdentity(
 
 /**
  * The open exception requests (the latest decision of the application is
- * `exception_requested`), oldest first in keyset pages by the request's id.
+ * `exception_requested` or `exception_first_approval`), oldest first in
+ * keyset pages by the request's id.
  * A request the caller made never reaches them as decidable, but is listed:
  * the view's actions leave `decide_exception` out.
  */
@@ -676,21 +680,25 @@ export async function listEligibilityExceptions(
         | 'other_circumstances';
       requested_by: string;
       requested_at: string | Date;
+      first_approved_by: string | null;
     }>(
       sql`SELECT d.id::text AS request_id, a.id::text AS application_id, a.application_number,
                  a.handling_tenant_id::text, a.program_version_id::text,
                  d.rule_version_id::text, p.reason_code AS rule_reason_code,
                  d.reason_code AS request_reason_code, d.decided_by::text AS requested_by,
-                 d.created_at AS requested_at
+                 d.created_at AS requested_at, f.decided_by::text AS first_approved_by
             FROM admissions.eligibility_decisions d
             JOIN admissions.applications a ON a.id = d.application_id
             JOIN admissions.eligibility_decisions p ON p.id = d.follows_decision_id
+            LEFT JOIN admissions.eligibility_decisions f
+              ON f.follows_decision_id = d.id AND f.outcome = 'exception_first_approval'
            WHERE d.outcome = 'exception_requested'
              AND a.status IN ('submitted', 'under_review', 'waitlisted')
              AND a.person_id <> ${caller.personId}::uuid
              AND NOT EXISTS (SELECT 1 FROM admissions.eligibility_decisions n
                               WHERE n.application_id = d.application_id
-                                AND n.sequence_no > d.sequence_no)
+                                AND n.sequence_no > d.sequence_no
+                                AND n.outcome <> 'exception_first_approval')
              ${query.afterId === undefined ? sql`` : sql`AND d.id > ${query.afterId}::uuid`}
            ORDER BY d.id
            LIMIT ${query.limit + 1}`,
@@ -708,6 +716,7 @@ export async function listEligibilityExceptions(
         requestReasonCode: row.request_reason_code,
         requestedBy: row.requested_by,
         requestedAt: iso(row.requested_at),
+        firstApprovedBy: row.first_approved_by,
       })),
       nextCursor:
         result.rows.length > query.limit && last !== undefined

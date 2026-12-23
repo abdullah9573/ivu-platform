@@ -24,7 +24,9 @@ import { ApplicationStatusSchema } from './applications.js';
 // - GET  /eligibility-exceptions           the open exception requests.
 // - GET  /applications/{id}/eligibility    the same view as above.
 // - POST /applications/{id}/eligibility/exception-decision approve or refuse
-//   (step-up; never the requester).
+//   (step-up; never the requester). An approval needs two different
+//   officers: the first is recorded, the second completes it; a refusal by
+//   either ends it (owner decision 2026-12-24).
 // - POST /applications/{id}/identity-confirmations the identity check, with
 //   its method (Decisions 51; `admissions.identity.confirm`).
 // - GET  /applications/{id}/documents/{documentId}/download (audited; an
@@ -46,11 +48,17 @@ export const EligibilityFindingSchema = z.enum([
 /** How a check was verified: an upload, or the accessible alternative (CMS-ADM-02). */
 export const EligibilityCheckMethodSchema = z.enum(['document', 'video_call', 'post']);
 
-/** A decision's outcome (data model 2.6); a refused exception is a person's `not_eligible`. */
+/**
+ * A decision's outcome (data model 2.6); a refused exception is a person's
+ * `not_eligible`. An approval needs two different HQ officers: the first is
+ * `exception_first_approval`, the second completes it as
+ * `exception_approved` (owner decision 2026-12-24).
+ */
 export const EligibilityOutcomeSchema = z.enum([
   'eligible',
   'not_eligible',
   'exception_requested',
+  'exception_first_approval',
   'exception_approved',
 ]);
 
@@ -252,6 +260,8 @@ export const EligibilityExceptionSummarySchema = z.strictObject({
   requestReasonCode: ExceptionRequestReasonSchema,
   requestedBy: UUID,
   requestedAt: z.iso.datetime(),
+  /** The officer who approved first, while a second approval is awaited; else null. */
+  firstApprovedBy: UUID.nullable(),
 });
 
 /** A page of the HQ queue, oldest request first. */

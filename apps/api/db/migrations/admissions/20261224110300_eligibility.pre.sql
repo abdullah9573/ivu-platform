@@ -18,11 +18,13 @@
 --      approved equivalence workflow (CMS-ADM-06, Decisions 21, task 56),
 --      and once recorded the application takes no further finding (sticky).
 --   3. After a rule's `not_eligible`, the counsellor may request an
---      exception (a reason code); only the HQ admissions officer
---      (`admissions.eligibility_exception.decide` on HQ) approves it
---      (exception_approved) or refuses it (a person's not_eligible), never
---      the requester. Every decision carries a reason code. Any other step
---      is refused: the chain is final (appeals are task 27).
+--      exception (a reason code); only HQ admissions officers
+--      (`admissions.eligibility_exception.decide` on HQ) decide it: two
+--      different officers approve it (exception_first_approval, then
+--      exception_approved; owner decision 2026-12-24), and either refuses
+--      it (a person's not_eligible); never the requester. Every decision
+--      carries a reason code. Any other step is refused: the chain is
+--      final (appeals are task 27).
 --   4. The HQ admissions officer (`admissions.identity.confirm`) confirms the
 --      applicant's identity by document check, video call or in person,
 --      with the method (Decisions 51); an offer needs it
@@ -105,7 +107,8 @@ CREATE TABLE admissions.eligibility_decisions (
   -- the exception steps that follow it.
   rule_version_id uuid NOT NULL,
   outcome text NOT NULL CONSTRAINT eligibility_decisions_outcome_known
-    CHECK (outcome IN ('eligible', 'not_eligible', 'exception_requested', 'exception_approved')),
+    CHECK (outcome IN ('eligible', 'not_eligible', 'exception_requested',
+                       'exception_first_approval', 'exception_approved')),
   decided_by_kind text NOT NULL CONSTRAINT eligibility_decisions_kind_known
     CHECK (decided_by_kind IN ('rule', 'person')),
   -- The person who ran the rule or decided, and the tenant whose role they
@@ -129,7 +132,8 @@ CREATE TABLE admissions.eligibility_decisions (
     (decided_by_kind = 'rule' AND outcome IN ('eligible', 'not_eligible') AND sequence_no = 1
      AND check_ids IS NOT NULL)
     OR (decided_by_kind = 'person'
-        AND outcome IN ('exception_requested', 'exception_approved', 'not_eligible')
+        AND outcome IN ('exception_requested', 'exception_first_approval', 'exception_approved',
+                        'not_eligible')
         AND sequence_no > 1 AND check_ids IS NULL)),
   CONSTRAINT eligibility_decisions_positive_authorized CHECK (
     (outcome IN ('eligible', 'exception_approved')) = (program_authorization_id IS NOT NULL))
@@ -211,8 +215,12 @@ CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON admissions.identity_confi
 -- Each decision follows the application's latest one by exactly one step:
 --   (none)                      -> rule: eligible | not_eligible
 --   rule: not_eligible          -> person: exception_requested
---   person: exception_requested -> person: exception_approved | not_eligible
---                                  (never the requester)
+--   person: exception_requested -> person: exception_first_approval | not_eligible
+--                                  (an HQ officer, never the requester)
+--   person: exception_first_approval -> person: exception_approved | not_eligible
+--                                  (a second HQ officer: never the requester
+--                                  nor the first approver; owner decision
+--                                  2026-12-24 on PR #103)
 -- Anything after eligible, exception_approved or a person's not_eligible is
 -- refused: `not_eligible` is never overridden locally (OPS-03) and the
 -- chain ends there (appeals: task 27). The decider is always the signed-in
@@ -224,6 +232,7 @@ AS $fn$
 DECLARE
   v_me uuid := app.person_id();
   v_last admissions.eligibility_decisions%ROWTYPE;
+  v_requester uuid;
 BEGIN
   IF v_me IS NULL OR NEW.decided_by IS DISTINCT FROM v_me THEN
     RAISE EXCEPTION 'admissions.permission_denied: a decision is the signed-in caller''s'
@@ -253,11 +262,29 @@ BEGIN
           USING ERRCODE = 'check_violation';
       END IF;
     ELSIF v_last.outcome = 'exception_requested' THEN
-      IF NEW.outcome NOT IN ('exception_approved', 'not_eligible') THEN
-        RAISE EXCEPTION 'admissions.eligibility_step_invalid: an exception request is approved or refused'
+      IF NEW.outcome NOT IN ('exception_first_approval', 'not_eligible') THEN
+        RAISE EXCEPTION 'admissions.eligibility_step_invalid: an exception request is approved first or refused'
           USING ERRCODE = 'check_violation';
       END IF;
       IF v_last.decided_by = v_me THEN
+        RAISE EXCEPTION 'admissions.eligibility_self_decision: the requester never decides the exception'
+          USING ERRCODE = '42501';
+      END IF;
+    ELSIF v_last.outcome = 'exception_first_approval' THEN
+      -- Two different HQ officers approve (owner decision 2026-12-24): the
+      -- second step is never the first approver's nor the requester's.
+      IF NEW.outcome NOT IN ('exception_approved', 'not_eligible') THEN
+        RAISE EXCEPTION 'admissions.eligibility_step_invalid: a first approval is completed or refused'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      SELECT d.decided_by INTO v_requester
+        FROM admissions.eligibility_decisions d
+       WHERE d.id = v_last.follows_decision_id;
+      IF v_last.decided_by = v_me THEN
+        RAISE EXCEPTION 'admissions.eligibility_second_approver_required: a second, different officer completes the approval'
+          USING ERRCODE = '42501';
+      END IF;
+      IF v_requester IS NOT DISTINCT FROM v_me THEN
         RAISE EXCEPTION 'admissions.eligibility_self_decision: the requester never decides the exception'
           USING ERRCODE = '42501';
       END IF;
@@ -274,7 +301,7 @@ BEGIN
 END
 $fn$;
 COMMENT ON FUNCTION admissions.guard_eligibility_decision() IS
-  'The eligibility decision chain: the rule first, exceptions only as HQ steps, never by the requester (task 26, OPS-03, D8).';
+  'The eligibility decision chain: the rule first, exceptions only as HQ steps by two different officers, never by the requester (task 26, OPS-03, D8).';
 -- A trigger function: triggers run it without an EXECUTE check.
 REVOKE ALL ON FUNCTION admissions.guard_eligibility_decision() FROM PUBLIC;
 CREATE TRIGGER guard_decision BEFORE INSERT ON admissions.eligibility_decisions
@@ -737,6 +764,8 @@ CREATE FUNCTION admissions.decide_eligibility_exception(p_application_id uuid, p
 AS $fn$
 DECLARE
   v_app admissions.applications%ROWTYPE;
+  v_last text;
+  v_outcome text;
   v_id uuid;
 BEGIN
   v_app := admissions.eligibility_application(p_application_id);
@@ -754,20 +783,27 @@ BEGIN
     RAISE EXCEPTION 'admissions.gate_required: an approval keeps the gate''s authorization'
       USING ERRCODE = 'check_violation';
   END IF;
+  -- An approval is first recorded, then completed by a second officer
+  -- (owner decision 2026-12-24); the guard keeps who may take each step.
+  SELECT d.outcome INTO v_last FROM admissions.eligibility_decisions d
+   WHERE d.application_id = v_app.id ORDER BY d.sequence_no DESC LIMIT 1;
+  v_outcome := CASE
+    WHEN NOT p_approve THEN 'not_eligible'
+    WHEN v_last = 'exception_first_approval' THEN 'exception_approved'
+    ELSE 'exception_first_approval' END;
   INSERT INTO admissions.eligibility_decisions (application_id, sequence_no, rule_version_id,
                                                 outcome, decided_by_kind, decided_by,
                                                 acting_tenant_id, reason_code,
                                                 program_authorization_id)
-  VALUES (v_app.id, 2, '00000000-0000-0000-0000-000000000000',
-          CASE WHEN p_approve THEN 'exception_approved' ELSE 'not_eligible' END, 'person',
+  VALUES (v_app.id, 2, '00000000-0000-0000-0000-000000000000', v_outcome, 'person',
           app.person_id(), app.hq_tenant_id(), p_reason_code,
-          CASE WHEN p_approve THEN p_program_authorization_id END)
+          CASE WHEN v_outcome = 'exception_approved' THEN p_program_authorization_id END)
   RETURNING id INTO v_id;
   RETURN v_id;
 END
 $fn$;
 COMMENT ON FUNCTION admissions.decide_eligibility_exception(uuid, boolean, text, uuid) IS
-  'The HQ admissions officer approves or refuses an exception request, never their own (CMS-ADM-03, Q-16; task 26).';
+  'An HQ admissions officer approves (first, then a second officer completes) or refuses an exception request, never their own (CMS-ADM-03, Q-16; task 26).';
 
 -- The HQ admissions officer records an identity confirmation with its
 -- method (Decisions 51): a document check names the application's identity

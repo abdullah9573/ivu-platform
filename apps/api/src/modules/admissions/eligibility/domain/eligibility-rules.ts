@@ -28,7 +28,8 @@ export type EligibilityViewer = 'counsellor' | 'hq_officer';
  * What the viewer may do now (the screens show only these; the database
  * refuses the rest anyway). The counsellor records findings and runs the
  * rule until it has decided, then may request an exception after the rule's
- * not_eligible; the HQ officer decides an open request (never their own)
+ * not_eligible; HQ officers decide an open request (two different ones
+ * approve; never the requester, never the first approver twice)
  * and confirms identities while the application is open.
  */
 export function allowedEligibilityActions(input: {
@@ -51,7 +52,14 @@ export function allowedEligibilityActions(input: {
     }
     return actions;
   }
-  if (last?.outcome === 'exception_requested' && last.decidedBy !== input.viewerId) {
+  // Two different officers approve (owner decision 2026-12-24): never the
+  // requester, and the first approver never takes the second step.
+  const requester = input.decisions.find((d) => d.outcome === 'exception_requested')?.decidedBy;
+  if (
+    (last?.outcome === 'exception_requested' || last?.outcome === 'exception_first_approval') &&
+    last.decidedBy !== input.viewerId &&
+    requester !== input.viewerId
+  ) {
     actions.push('decide_exception');
   }
   actions.push('confirm_identity');

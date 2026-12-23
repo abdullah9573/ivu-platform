@@ -69,6 +69,18 @@ describe('eligibility actions (task 26)', () => {
       'confirm_identity',
     ]);
     expect(actions('hq_officer', [ruleNo])).toEqual(['confirm_identity']);
+    // Two different officers approve (owner decision 2026-12-24).
+    const firstApproval: DecisionFacts = {
+      outcome: 'exception_first_approval',
+      decidedByKind: 'person',
+      decidedBy: OFFICER,
+    };
+    expect(actions('hq_officer', [ruleNo, requested, firstApproval])).toEqual(['confirm_identity']);
+    expect(
+      actions('hq_officer', [ruleNo, requested, firstApproval], {
+        viewerId: '019b2a00-0000-7000-8000-000000000004',
+      }),
+    ).toEqual(['decide_exception', 'confirm_identity']);
     expect(actions('hq_officer', [ruleNo, { ...requested, decidedBy: OFFICER }])).toEqual([
       'confirm_identity',
     ]);

@@ -1080,6 +1080,8 @@ CREATE FUNCTION admissions.decide_eligibility_exception(p_application_id uuid, p
     AS $$
 DECLARE
   v_app admissions.applications%ROWTYPE;
+  v_last text;
+  v_outcome text;
   v_id uuid;
 BEGIN
   v_app := admissions.eligibility_application(p_application_id);
@@ -1097,14 +1099,21 @@ BEGIN
     RAISE EXCEPTION 'admissions.gate_required: an approval keeps the gate''s authorization'
       USING ERRCODE = 'check_violation';
   END IF;
+  -- An approval is first recorded, then completed by a second officer
+  -- (owner decision 2026-12-24); the guard keeps who may take each step.
+  SELECT d.outcome INTO v_last FROM admissions.eligibility_decisions d
+   WHERE d.application_id = v_app.id ORDER BY d.sequence_no DESC LIMIT 1;
+  v_outcome := CASE
+    WHEN NOT p_approve THEN 'not_eligible'
+    WHEN v_last = 'exception_first_approval' THEN 'exception_approved'
+    ELSE 'exception_first_approval' END;
   INSERT INTO admissions.eligibility_decisions (application_id, sequence_no, rule_version_id,
                                                 outcome, decided_by_kind, decided_by,
                                                 acting_tenant_id, reason_code,
                                                 program_authorization_id)
-  VALUES (v_app.id, 2, '00000000-0000-0000-0000-000000000000',
-          CASE WHEN p_approve THEN 'exception_approved' ELSE 'not_eligible' END, 'person',
+  VALUES (v_app.id, 2, '00000000-0000-0000-0000-000000000000', v_outcome, 'person',
           app.person_id(), app.hq_tenant_id(), p_reason_code,
-          CASE WHEN p_approve THEN p_program_authorization_id END)
+          CASE WHEN v_outcome = 'exception_approved' THEN p_program_authorization_id END)
   RETURNING id INTO v_id;
   RETURN v_id;
 END
@@ -1116,7 +1125,7 @@ ALTER FUNCTION admissions.decide_eligibility_exception(p_application_id uuid, p_
 -- Name: FUNCTION decide_eligibility_exception(p_application_id uuid, p_approve boolean, p_reason_code text, p_program_authorization_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_eligibility
 --
 
-COMMENT ON FUNCTION admissions.decide_eligibility_exception(p_application_id uuid, p_approve boolean, p_reason_code text, p_program_authorization_id uuid) IS 'The HQ admissions officer approves or refuses an exception request, never their own (CMS-ADM-03, Q-16; task 26).';
+COMMENT ON FUNCTION admissions.decide_eligibility_exception(p_application_id uuid, p_approve boolean, p_reason_code text, p_program_authorization_id uuid) IS 'An HQ admissions officer approves (first, then a second officer completes) or refuses an exception request, never their own (CMS-ADM-03, Q-16; task 26).';
 
 --
 -- Name: decide_lead_dispute(uuid, text, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
@@ -1795,6 +1804,7 @@ CREATE FUNCTION admissions.guard_eligibility_decision() RETURNS trigger
 DECLARE
   v_me uuid := app.person_id();
   v_last admissions.eligibility_decisions%ROWTYPE;
+  v_requester uuid;
 BEGIN
   IF v_me IS NULL OR NEW.decided_by IS DISTINCT FROM v_me THEN
     RAISE EXCEPTION 'admissions.permission_denied: a decision is the signed-in caller''s'
@@ -1824,11 +1834,29 @@ BEGIN
           USING ERRCODE = 'check_violation';
       END IF;
     ELSIF v_last.outcome = 'exception_requested' THEN
-      IF NEW.outcome NOT IN ('exception_approved', 'not_eligible') THEN
-        RAISE EXCEPTION 'admissions.eligibility_step_invalid: an exception request is approved or refused'
+      IF NEW.outcome NOT IN ('exception_first_approval', 'not_eligible') THEN
+        RAISE EXCEPTION 'admissions.eligibility_step_invalid: an exception request is approved first or refused'
           USING ERRCODE = 'check_violation';
       END IF;
       IF v_last.decided_by = v_me THEN
+        RAISE EXCEPTION 'admissions.eligibility_self_decision: the requester never decides the exception'
+          USING ERRCODE = '42501';
+      END IF;
+    ELSIF v_last.outcome = 'exception_first_approval' THEN
+      -- Two different HQ officers approve (owner decision 2026-12-24): the
+      -- second step is never the first approver's nor the requester's.
+      IF NEW.outcome NOT IN ('exception_approved', 'not_eligible') THEN
+        RAISE EXCEPTION 'admissions.eligibility_step_invalid: a first approval is completed or refused'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      SELECT d.decided_by INTO v_requester
+        FROM admissions.eligibility_decisions d
+       WHERE d.id = v_last.follows_decision_id;
+      IF v_last.decided_by = v_me THEN
+        RAISE EXCEPTION 'admissions.eligibility_second_approver_required: a second, different officer completes the approval'
+          USING ERRCODE = '42501';
+      END IF;
+      IF v_requester IS NOT DISTINCT FROM v_me THEN
         RAISE EXCEPTION 'admissions.eligibility_self_decision: the requester never decides the exception'
           USING ERRCODE = '42501';
       END IF;
@@ -1851,7 +1879,7 @@ ALTER FUNCTION admissions.guard_eligibility_decision() OWNER TO app_migrator;
 -- Name: FUNCTION guard_eligibility_decision(); Type: COMMENT; Schema: admissions; Owner: app_migrator
 --
 
-COMMENT ON FUNCTION admissions.guard_eligibility_decision() IS 'The eligibility decision chain: the rule first, exceptions only as HQ steps, never by the requester (task 26, OPS-03, D8).';
+COMMENT ON FUNCTION admissions.guard_eligibility_decision() IS 'The eligibility decision chain: the rule first, exceptions only as HQ steps by two different officers, never by the requester (task 26, OPS-03, D8).';
 
 --
 -- Name: guard_lead_change(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
@@ -20861,8 +20889,8 @@ CREATE TABLE admissions.eligibility_decisions (
     created_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
     CONSTRAINT eligibility_decisions_chain CHECK (((sequence_no = 1) = (follows_decision_id IS NULL))),
     CONSTRAINT eligibility_decisions_kind_known CHECK ((decided_by_kind = ANY (ARRAY['rule'::text, 'person'::text]))),
-    CONSTRAINT eligibility_decisions_kind_outcome CHECK ((((decided_by_kind = 'rule'::text) AND (outcome = ANY (ARRAY['eligible'::text, 'not_eligible'::text])) AND (sequence_no = 1) AND (check_ids IS NOT NULL)) OR ((decided_by_kind = 'person'::text) AND (outcome = ANY (ARRAY['exception_requested'::text, 'exception_approved'::text, 'not_eligible'::text])) AND (sequence_no > 1) AND (check_ids IS NULL)))),
-    CONSTRAINT eligibility_decisions_outcome_known CHECK ((outcome = ANY (ARRAY['eligible'::text, 'not_eligible'::text, 'exception_requested'::text, 'exception_approved'::text]))),
+    CONSTRAINT eligibility_decisions_kind_outcome CHECK ((((decided_by_kind = 'rule'::text) AND (outcome = ANY (ARRAY['eligible'::text, 'not_eligible'::text])) AND (sequence_no = 1) AND (check_ids IS NOT NULL)) OR ((decided_by_kind = 'person'::text) AND (outcome = ANY (ARRAY['exception_requested'::text, 'exception_first_approval'::text, 'exception_approved'::text, 'not_eligible'::text])) AND (sequence_no > 1) AND (check_ids IS NULL)))),
+    CONSTRAINT eligibility_decisions_outcome_known CHECK ((outcome = ANY (ARRAY['eligible'::text, 'not_eligible'::text, 'exception_requested'::text, 'exception_first_approval'::text, 'exception_approved'::text]))),
     CONSTRAINT eligibility_decisions_positive_authorized CHECK (((outcome = ANY (ARRAY['eligible'::text, 'exception_approved'::text])) = (program_authorization_id IS NOT NULL))),
     CONSTRAINT eligibility_decisions_reason_format CHECK ((reason_code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
     CONSTRAINT eligibility_decisions_sequence_positive CHECK ((sequence_no >= 1))
