@@ -11914,6 +11914,59 @@ ALTER FUNCTION finance.check_journal_entry_insert() OWNER TO fn_finance_ledger;
 COMMENT ON FUNCTION finance.check_journal_entry_insert() IS 'BEFORE INSERT trigger on journal entries: an open period that holds the date, locked until commit (D6).';
 
 --
+-- Name: clearing_balance_through(uuid, uuid, date); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date) RETURNS bigint
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT coalesce(sum(l.amount_minor), 0)::bigint
+    FROM finance.provider_accounts pa
+    JOIN finance.ledger_accounts la
+      ON la.tenant_id = pa.tenant_id AND la.code = 'provider_clearing.' || pa.provider
+     AND la.currency = pa.currency
+    JOIN finance.journal_lines l ON l.tenant_id = la.tenant_id AND l.account_id = la.id
+    JOIN finance.journal_entries e ON e.tenant_id = l.tenant_id AND e.id = l.entry_id
+    LEFT JOIN finance.journal_entries o
+      ON o.tenant_id = e.tenant_id AND o.id = e.reverses_entry_id
+    CROSS JOIN LATERAL (
+      SELECT CASE WHEN o.id IS NULL THEN e.source_type ELSE o.source_type END AS source_type,
+             CASE WHEN o.id IS NULL THEN e.source_id ELSE o.source_id END AS source_id,
+             CASE WHEN o.id IS NULL THEN e.kind ELSE o.kind END AS kind,
+             CASE WHEN o.id IS NULL THEN e.effective_on ELSE o.effective_on END AS effective_on
+    ) s
+   WHERE pa.tenant_id = p_tenant_id AND pa.id = p_provider_account_id
+     AND coalesce(
+           CASE
+             WHEN s.kind = 'payment' AND s.source_type = 'provider_event' THEN (
+               SELECT p.payment_date FROM finance.payments p
+                WHERE p.tenant_id = p_tenant_id AND p.provider_event_row_id = s.source_id
+                  AND p.status = 'succeeded')
+             WHEN s.source_type = 'finance.reconciliation_match' THEN (
+               SELECT st.period_end FROM finance.reconciliation_matches m
+                 JOIN finance.provider_statements st
+                   ON st.tenant_id = m.tenant_id AND st.id = m.statement_id
+                WHERE m.tenant_id = p_tenant_id AND m.id = s.source_id)
+             WHEN s.source_type = 'finance.reconciliation_adjustment' THEN (
+               SELECT st.period_end FROM finance.reconciliation_adjustments a
+                 JOIN finance.reconciliation_runs r ON r.tenant_id = a.tenant_id AND r.id = a.run_id
+                 JOIN finance.provider_statements st
+                   ON st.tenant_id = r.tenant_id AND st.id = r.statement_id
+                WHERE a.tenant_id = p_tenant_id AND a.id = s.source_id)
+           END,
+           s.effective_on) <= p_through
+$$;
+
+ALTER FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date) IS 'The provider clearing account through a statement''s last day, each posting dated by what it belongs to (FINF-05).';
+
+--
 -- Name: divide_rounded(numeric, numeric, text); Type: FUNCTION; Schema: finance; Owner: app_migrator
 --
 
@@ -12838,6 +12891,825 @@ ALTER FUNCTION finance.guard_provider_event_insert() OWNER TO app_migrator;
 COMMENT ON FUNCTION finance.guard_provider_event_insert() IS 'BEFORE INSERT trigger: provider events only from the verified webhook; times from the clock (D8).';
 
 --
+-- Name: guard_provider_statement_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_provider_statement_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'finance.immutable: provider statements are never deleted'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  PERFORM finance.lock_reconciliation(OLD.provider_account_id);
+  IF (NEW.tenant_id, NEW.id, NEW.provider_account_id, NEW.currency, NEW.statement_ref,
+      NEW.period_start, NEW.period_end, NEW.format, NEW.file_id, NEW.file_sha256,
+      NEW.line_count, NEW.imported_by, NEW.imported_at, NEW.created_xid)
+     IS DISTINCT FROM
+     (OLD.tenant_id, OLD.id, OLD.provider_account_id, OLD.currency, OLD.statement_ref,
+      OLD.period_start, OLD.period_end, OLD.format, OLD.file_id, OLD.file_sha256,
+      OLD.line_count, OLD.imported_by, OLD.imported_at, OLD.created_xid)
+     OR NOT (OLD.status = 'active' AND NEW.status = 'voided') THEN
+    RAISE EXCEPTION 'finance.status_step_invalid: a statement only moves active -> voided'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM finance.statement_voids v
+                  WHERE v.tenant_id = OLD.tenant_id AND v.statement_id = OLD.id
+                    AND v.status = 'approved')
+     OR EXISTS (SELECT 1 FROM finance.reconciliation_runs r
+                 WHERE r.tenant_id = OLD.tenant_id AND r.statement_id = OLD.id
+                   AND r.status IN ('proposed', 'posted', 'closed')) THEN
+    RAISE EXCEPTION 'finance.statement_not_voidable: only an approved void of a statement no run holds voids it'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.voided_at := pg_catalog.now();
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_provider_statement_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_provider_statement_change(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_provider_statement_change() IS 'BEFORE UPDATE OR DELETE trigger: a statement only moves active -> voided after an approved void, with no live run (FINF-05, D16).';
+
+--
+-- Name: guard_provider_statement_insert(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_provider_statement_insert() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  NEW.imported_by := finance.document_actor();
+  PERFORM finance.lock_reconciliation(NEW.provider_account_id);
+  PERFORM 1
+    FROM finance.provider_accounts a
+   WHERE a.tenant_id = NEW.tenant_id AND a.id = NEW.provider_account_id
+     AND a.currency = NEW.currency AND a.status = 'active';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'finance.statement_account_invalid: the provider account is not an active account of the book'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.status <> 'active' OR NEW.voided_at IS NOT NULL THEN
+    RAISE EXCEPTION 'finance.status_step_invalid: a statement starts active'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- One statement per day of a provider account: overlapping periods would
+  -- let the same provider movement be imported, matched and posted twice
+  -- (task 32 security review). Checked under the account's lock.
+  IF EXISTS (SELECT 1 FROM finance.provider_statements s
+              WHERE s.tenant_id = NEW.tenant_id
+                AND s.provider_account_id = NEW.provider_account_id AND s.status = 'active'
+                AND s.period_start <= NEW.period_end AND s.period_end >= NEW.period_start) THEN
+    RAISE EXCEPTION 'finance.statement_period_overlap: another statement of the account covers these days'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- Strict sequence (task 32; decision log 2026-12-23): an account's first
+  -- statement starts on its approved opening cutoff, and every other one
+  -- starts the day after an active statement of the account ends, so the
+  -- statements are contiguous from the cutoff.
+  IF finance.reconciliation_cutoff(NEW.tenant_id, NEW.provider_account_id) IS NULL THEN
+    RAISE EXCEPTION 'finance.opening_cutoff_required: approve the account''s opening cutoff first'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.period_start <> finance.reconciliation_cutoff(NEW.tenant_id, NEW.provider_account_id)
+     AND NOT EXISTS (SELECT 1 FROM finance.provider_statements s
+                      WHERE s.tenant_id = NEW.tenant_id
+                        AND s.provider_account_id = NEW.provider_account_id
+                        AND s.status = 'active' AND s.period_end = NEW.period_start - 1) THEN
+    RAISE EXCEPTION 'finance.statement_not_contiguous: a statement starts on the cutoff or the day after the previous one'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- Reconciliation moves forward: days before a posted statement are never
+  -- imported later (they could never post in order).
+  IF EXISTS (SELECT 1 FROM finance.provider_statements s
+               JOIN finance.reconciliation_runs r
+                 ON r.tenant_id = s.tenant_id AND r.statement_id = s.id
+              WHERE s.tenant_id = NEW.tenant_id
+                AND s.provider_account_id = NEW.provider_account_id AND s.status = 'active'
+                AND s.period_start > NEW.period_end AND r.status IN ('posted', 'closed')) THEN
+    RAISE EXCEPTION 'finance.statement_out_of_order: a later statement of the account is already posted'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.imported_at := pg_catalog.now();
+  NEW.created_xid := pg_catalog.pg_current_xact_id();
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_provider_statement_insert() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_provider_statement_insert(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_provider_statement_insert() IS 'BEFORE INSERT trigger: a statement of an active provider account, imported by the acting person, never overlapping another active one (FINF-05).';
+
+--
+-- Name: guard_reconciliation_adjustment_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_reconciliation_adjustment_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_actor uuid;
+  v_run record;
+  v_original record;
+  v_provider text;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'finance.immutable: reconciliation adjustments are never deleted'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  v_actor := finance.document_actor();
+  SELECT r.status, r.currency, r.provider_account_id INTO v_run
+    FROM finance.reconciliation_runs r
+   WHERE r.tenant_id = NEW.tenant_id AND r.id = NEW.run_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'finance.run_not_found: no run of the book has this id'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  PERFORM finance.lock_reconciliation(v_run.provider_account_id);
+  -- Re-read the status under the lock.
+  SELECT r.status INTO v_run.status
+    FROM finance.reconciliation_runs r
+   WHERE r.tenant_id = NEW.tenant_id AND r.id = NEW.run_id;
+  IF v_run.status <> 'posted' THEN
+    RAISE EXCEPTION 'finance.run_not_posted: adjustments belong to a posted run that is not closed'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'requested' OR NEW.journal_entry_id IS NOT NULL THEN
+      RAISE EXCEPTION 'finance.status_step_invalid: an adjustment starts as requested'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.currency <> v_run.currency THEN
+      RAISE EXCEPTION 'finance.adjustment_invalid: an adjustment is in the run''s currency'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.reverses_adjustment_id IS NOT NULL THEN
+      SELECT a.run_id, a.item_id, a.amount_minor, a.status, a.reverses_adjustment_id
+        INTO v_original
+        FROM finance.reconciliation_adjustments a
+       WHERE a.tenant_id = NEW.tenant_id AND a.id = NEW.reverses_adjustment_id;
+      IF NOT FOUND OR v_original.status <> 'approved' OR v_original.run_id <> NEW.run_id
+         OR v_original.reverses_adjustment_id IS NOT NULL
+         OR v_original.item_id IS DISTINCT FROM NEW.item_id
+         OR NEW.amount_minor <> -v_original.amount_minor OR NEW.reason_code <> 'correction' THEN
+        RAISE EXCEPTION 'finance.adjustment_invalid: a reversal undoes exactly one approved adjustment of the run'
+          USING ERRCODE = 'check_violation';
+      END IF;
+    ELSIF NEW.item_id IS NOT NULL
+          AND (NOT finance.reconciliation_item_open(NEW.tenant_id, NEW.item_id)
+               OR EXISTS (SELECT 1 FROM finance.reconciliation_adjustments a
+                           WHERE a.tenant_id = NEW.tenant_id AND a.item_id = NEW.item_id
+                             AND a.status = 'requested' AND a.reverses_adjustment_id IS NULL)) THEN
+      RAISE EXCEPTION 'finance.item_not_open: the item is settled or already has a pending adjustment'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- An item is settled by exactly its difference, in one adjustment: no
+    -- partial or arbitrary amounts (task 32 commit review).
+    IF NEW.reverses_adjustment_id IS NULL AND NEW.item_id IS NOT NULL AND NOT EXISTS (
+         SELECT 1 FROM finance.reconciliation_items i
+          WHERE i.tenant_id = NEW.tenant_id AND i.id = NEW.item_id
+            AND i.difference_minor = NEW.amount_minor) THEN
+      RAISE EXCEPTION 'finance.adjustment_invalid: an item is settled by exactly its difference'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- Zero settles only an item without a money difference (a date
+    -- difference); every other difference goes through the ledger (D6;
+    -- task 32 domain review).
+    IF NEW.amount_minor = 0 AND NEW.reverses_adjustment_id IS NULL AND (
+         NEW.item_id IS NULL OR NEW.reason_code NOT IN ('date_difference', 'duplicate_listing')
+         OR NOT EXISTS (SELECT 1 FROM finance.reconciliation_items i
+                         WHERE i.tenant_id = NEW.tenant_id AND i.id = NEW.item_id
+                           AND i.difference_minor = 0)) THEN
+      RAISE EXCEPTION 'finance.adjustment_invalid: only a date difference settles without money'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- A duplicate listing is one equal in minor units and currency to the
+    -- latest line of the same kind and provider reference that a posted or
+    -- closed run of another statement of the account already accounted for
+    -- (a match or a line item; task 32 commit and domain reviews). The day
+    -- always differs: statements of an account never overlap.
+    IF NEW.reason_code = 'duplicate_listing' AND NEW.reverses_adjustment_id IS NULL
+       AND (NEW.amount_minor <> 0 OR NOT EXISTS (
+         SELECT 1
+           FROM finance.reconciliation_items i
+           JOIN finance.statement_lines l
+             ON l.tenant_id = i.tenant_id AND l.statement_id = i.statement_id
+            AND l.line_no = i.line_no
+          CROSS JOIN LATERAL (
+            SELECT ol.amount_minor, ol.currency
+              FROM finance.statement_lines ol
+              JOIN finance.reconciliation_runs r
+                ON r.tenant_id = ol.tenant_id AND r.statement_id = ol.statement_id
+               AND r.provider_account_id = v_run.provider_account_id
+               AND r.status IN ('posted', 'closed')
+             WHERE ol.tenant_id = l.tenant_id AND ol.statement_id <> l.statement_id
+               AND ol.kind = l.kind AND ol.provider_ref = l.provider_ref
+               AND (EXISTS (SELECT 1 FROM finance.reconciliation_matches om
+                             WHERE om.tenant_id = r.tenant_id AND om.run_id = r.id
+                               AND om.line_no = ol.line_no)
+                    OR EXISTS (SELECT 1 FROM finance.reconciliation_items oi
+                                WHERE oi.tenant_id = r.tenant_id AND oi.run_id = r.id
+                                  AND oi.line_no = ol.line_no
+                                  AND oi.kind IN ('charge_mismatch', 'charge_already_reconciled',
+                                                  'line_already_reconciled')))
+             ORDER BY ol.booked_on DESC, ol.line_no DESC
+             LIMIT 1) latest
+          WHERE i.tenant_id = NEW.tenant_id AND i.id = NEW.item_id
+            AND i.kind IN ('charge_already_reconciled', 'line_already_reconciled')
+            AND latest.amount_minor = l.amount_minor AND latest.currency = l.currency)) THEN
+      RAISE EXCEPTION 'finance.adjustment_invalid: a duplicate listing equals an earlier listing'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.requested_by := v_actor;
+    NEW.requested_at := pg_catalog.now();
+    NEW.decided_by := NULL;
+    NEW.decided_at := NULL;
+    NEW.row_version := 1;
+    NEW.updated_at := NEW.requested_at;
+    RETURN NEW;
+  END IF;
+  IF OLD.status <> 'requested' THEN
+    RAISE EXCEPTION 'finance.adjustment_decided: a decided adjustment never changes'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF (NEW.tenant_id, NEW.id, NEW.run_id, NEW.item_id, NEW.amount_minor, NEW.currency,
+      NEW.reason_code, NEW.reverses_adjustment_id, NEW.requested_by, NEW.requested_at)
+     IS DISTINCT FROM
+     (OLD.tenant_id, OLD.id, OLD.run_id, OLD.item_id, OLD.amount_minor, OLD.currency,
+      OLD.reason_code, OLD.reverses_adjustment_id, OLD.requested_by, OLD.requested_at)
+     OR NEW.status NOT IN ('approved', 'rejected') THEN
+    RAISE EXCEPTION 'finance.status_step_invalid: an adjustment keeps its terms and is approved or rejected'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- Neither the requester nor the statement's importer decides (D16; task
+  -- 32 commit review), as for posting and closing the run.
+  IF v_actor = OLD.requested_by OR EXISTS (
+       SELECT 1 FROM finance.reconciliation_runs r
+         JOIN finance.provider_statements s ON s.tenant_id = r.tenant_id AND s.id = r.statement_id
+        WHERE r.tenant_id = OLD.tenant_id AND r.id = OLD.run_id AND s.imported_by = v_actor) THEN
+    RAISE EXCEPTION 'finance.self_approval: the requester or the importer cannot decide this adjustment'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.status = 'rejected' THEN
+    IF NEW.journal_entry_id IS NOT NULL THEN
+      RAISE EXCEPTION 'finance.adjustment_invalid: a rejected adjustment posts nothing'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  ELSE
+    IF OLD.reverses_adjustment_id IS NULL AND OLD.item_id IS NOT NULL
+       AND NOT finance.reconciliation_item_open(OLD.tenant_id, OLD.item_id) THEN
+      RAISE EXCEPTION 'finance.item_not_open: the item is already settled'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF OLD.amount_minor <> 0 THEN
+      SELECT a.provider INTO v_provider
+        FROM finance.provider_accounts a
+       WHERE a.tenant_id = OLD.tenant_id AND a.id = v_run.provider_account_id;
+      IF OLD.reverses_adjustment_id IS NOT NULL THEN
+        -- The ledger reversal of the original adjustment's posting.
+        IF NOT EXISTS (
+             SELECT 1 FROM finance.journal_entries e
+               JOIN finance.reconciliation_adjustments o
+                 ON o.tenant_id = e.tenant_id AND o.id = OLD.reverses_adjustment_id
+              WHERE e.tenant_id = OLD.tenant_id AND e.id = NEW.journal_entry_id
+                AND e.kind = 'reversal' AND e.reverses_entry_id = o.journal_entry_id) THEN
+          RAISE EXCEPTION 'finance.adjustment_posting_mismatch: the entry is not the reversal of the original posting'
+            USING ERRCODE = 'check_violation';
+        END IF;
+      ELSIF NOT EXISTS (
+              SELECT 1 FROM finance.journal_entries e
+               WHERE e.tenant_id = OLD.tenant_id AND e.id = NEW.journal_entry_id
+                 AND e.kind = 'adjustment' AND e.source_module = 'finance'
+                 AND e.source_type = 'finance.reconciliation_adjustment' AND e.source_id = OLD.id)
+            OR NOT finance.two_line_entry_valid(
+                     OLD.tenant_id, NEW.journal_entry_id,
+                     CASE WHEN OLD.amount_minor > 0 THEN 'provider_clearing.' || v_provider
+                          ELSE 'reconciliation_suspense.' || v_provider END,
+                     CASE WHEN OLD.amount_minor > 0 THEN 'reconciliation_suspense.' || v_provider
+                          ELSE 'provider_clearing.' || v_provider END,
+                     abs(OLD.amount_minor)) THEN
+        RAISE EXCEPTION 'finance.adjustment_posting_mismatch: the entry is not this adjustment''s posting'
+          USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
+  END IF;
+  NEW.decided_by := v_actor;
+  NEW.decided_at := pg_catalog.now();
+  NEW.row_version := OLD.row_version + 1;
+  NEW.updated_at := NEW.decided_at;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_reconciliation_adjustment_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_reconciliation_adjustment_change(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_reconciliation_adjustment_change() IS 'BEFORE trigger: adjustments requested on a posted run, approved with their own posting or rejected by a second person (FINF-05, D6, D16).';
+
+--
+-- Name: guard_reconciliation_item_insert(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_reconciliation_item_insert() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM finance.reconciliation_runs r
+                  WHERE r.tenant_id = NEW.tenant_id AND r.id = NEW.run_id
+                    AND r.status = 'proposed'
+                    AND r.created_xid = pg_catalog.pg_current_xact_id()) THEN
+    RAISE EXCEPTION 'finance.run_sealed: items are written only with their run'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_reconciliation_item_insert() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_reconciliation_item_insert(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_reconciliation_item_insert() IS 'BEFORE INSERT trigger: unmatched items only with their run (FINF-05).';
+
+--
+-- Name: guard_reconciliation_match_insert(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_reconciliation_match_insert() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_run record;
+  v_line record;
+BEGIN
+  SELECT r.status, r.created_xid, r.provider_account_id INTO v_run
+    FROM finance.reconciliation_runs r
+   WHERE r.tenant_id = NEW.tenant_id AND r.id = NEW.run_id;
+  IF NOT FOUND OR v_run.status <> 'proposed'
+     OR v_run.created_xid <> pg_catalog.pg_current_xact_id() THEN
+    RAISE EXCEPTION 'finance.run_sealed: matches are written only with their run'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  SELECT l.kind, l.provider_ref, l.amount_minor, l.currency, l.booked_on INTO v_line
+    FROM finance.statement_lines l
+   WHERE l.tenant_id = NEW.tenant_id AND l.statement_id = NEW.statement_id
+     AND l.line_no = NEW.line_no;
+  IF NEW.matched_type = 'payment' THEN
+    IF v_line.kind <> 'charge' OR NOT EXISTS (
+         SELECT 1 FROM finance.payments p
+          WHERE p.tenant_id = NEW.tenant_id AND p.id = NEW.payment_id
+            AND p.provider_account_id = v_run.provider_account_id AND p.status = 'succeeded'
+            AND p.provider_payment_ref = v_line.provider_ref
+            AND p.amount_minor = v_line.amount_minor AND p.currency = v_line.currency
+            AND p.payment_date = v_line.booked_on) THEN
+      RAISE EXCEPTION 'finance.match_inexact: a charge matches only its payment exactly'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  ELSIF v_line.kind <> NEW.matched_type THEN
+    RAISE EXCEPTION 'finance.match_inexact: the line is not of this kind'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.matched_by := 'rule';
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_reconciliation_match_insert() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_reconciliation_match_insert(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_reconciliation_match_insert() IS 'BEFORE INSERT trigger: rule matches only with their run, a charge only to its exact payment (FINF-05).';
+
+--
+-- Name: guard_reconciliation_opening_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_reconciliation_opening_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_actor uuid;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'finance.immutable: opening cutoffs are never deleted'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  v_actor := finance.document_actor();
+  PERFORM finance.lock_reconciliation(NEW.provider_account_id);
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'requested'
+       OR finance.reconciliation_cutoff(NEW.tenant_id, NEW.provider_account_id) IS NOT NULL
+       OR EXISTS (SELECT 1 FROM finance.provider_statements s
+                   WHERE s.tenant_id = NEW.tenant_id
+                     AND s.provider_account_id = NEW.provider_account_id) THEN
+      RAISE EXCEPTION 'finance.opening_cutoff_set: the account already has its opening cutoff'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    PERFORM finance.require_cutoff_before_payments(NEW);
+    NEW.requested_by := v_actor;
+    NEW.requested_at := pg_catalog.now();
+    NEW.decided_by := NULL;
+    NEW.decided_at := NULL;
+    RETURN NEW;
+  END IF;
+  IF OLD.status <> 'requested'
+     OR (NEW.tenant_id, NEW.id, NEW.provider_account_id, NEW.cutoff_date, NEW.requested_by,
+         NEW.requested_at)
+        IS DISTINCT FROM
+        (OLD.tenant_id, OLD.id, OLD.provider_account_id, OLD.cutoff_date, OLD.requested_by,
+         OLD.requested_at)
+     OR NEW.status NOT IN ('approved', 'rejected') THEN
+    RAISE EXCEPTION 'finance.status_step_invalid: a cutoff keeps its terms and is approved or rejected once'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_actor = OLD.requested_by THEN
+    RAISE EXCEPTION 'finance.self_approval: the requester cannot decide this cutoff'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.status = 'approved' THEN
+    PERFORM finance.require_cutoff_before_payments(NEW);
+  END IF;
+  NEW.decided_by := v_actor;
+  NEW.decided_at := pg_catalog.now();
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_reconciliation_opening_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_reconciliation_opening_change(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_reconciliation_opening_change() IS 'BEFORE trigger: an account''s opening cutoff, requested once before its first statement and decided by a second person (FINF-05, D16).';
+
+--
+-- Name: guard_reconciliation_run_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_reconciliation_run_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_actor uuid;
+  v_statement record;
+  v_provider text;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'finance.immutable: reconciliation runs are never deleted'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  v_actor := finance.document_actor();
+  PERFORM finance.lock_reconciliation(NEW.provider_account_id);
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'proposed' THEN
+      RAISE EXCEPTION 'finance.status_step_invalid: a run starts as proposed'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM finance.provider_statements s
+                    WHERE s.tenant_id = NEW.tenant_id AND s.id = NEW.statement_id
+                      AND s.status = 'active') THEN
+      RAISE EXCEPTION 'finance.statement_voided: a voided statement is never reconciled'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- Strict sequence: a run is proposed only for the account's first
+    -- statement (on the cutoff) or when the previous statement's run is
+    -- posted or closed, so two proposals never race (task 32 commit review).
+    IF NOT EXISTS (
+         SELECT 1 FROM finance.provider_statements s
+          WHERE s.tenant_id = NEW.tenant_id AND s.id = NEW.statement_id
+            AND (s.period_start = finance.reconciliation_cutoff(s.tenant_id, s.provider_account_id)
+                 OR EXISTS (
+                   SELECT 1 FROM finance.provider_statements p
+                     JOIN finance.reconciliation_runs pr
+                       ON pr.tenant_id = p.tenant_id AND pr.statement_id = p.id
+                    WHERE p.tenant_id = s.tenant_id
+                      AND p.provider_account_id = s.provider_account_id
+                      AND p.status = 'active' AND p.period_end = s.period_start - 1
+                      AND pr.status IN ('posted', 'closed')))) THEN
+      RAISE EXCEPTION 'finance.statement_out_of_order: the previous statement of the account is not posted'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.requested_by := v_actor;
+    NEW.requested_at := pg_catalog.now();
+    NEW.approved_by := NULL;
+    NEW.approved_at := NULL;
+    NEW.closed_by := NULL;
+    NEW.closed_at := NULL;
+    NEW.clearing_balance_minor := NULL;
+    NEW.out_of_balance := NULL;
+    NEW.created_xid := pg_catalog.pg_current_xact_id();
+    NEW.row_version := 1;
+    NEW.updated_at := NEW.requested_at;
+    RETURN NEW;
+  END IF;
+  IF (NEW.tenant_id, NEW.id, NEW.statement_id, NEW.provider_account_id, NEW.currency,
+      NEW.requested_by, NEW.requested_at, NEW.created_xid)
+     IS DISTINCT FROM
+     (OLD.tenant_id, OLD.id, OLD.statement_id, OLD.provider_account_id, OLD.currency,
+      OLD.requested_by, OLD.requested_at, OLD.created_xid) THEN
+    RAISE EXCEPTION 'finance.immutable: only the status of a run changes'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  SELECT s.period_start, s.period_end, s.imported_by, s.status INTO v_statement
+    FROM finance.provider_statements s
+   WHERE s.tenant_id = OLD.tenant_id AND s.id = OLD.statement_id;
+  SELECT a.provider INTO v_provider
+    FROM finance.provider_accounts a
+   WHERE a.tenant_id = OLD.tenant_id AND a.id = OLD.provider_account_id;
+  IF OLD.status = 'proposed' AND NEW.status = 'superseded' THEN
+    NEW.approved_by := NULL;
+    NEW.approved_at := NULL;
+    NEW.closed_by := NULL;
+    NEW.closed_at := NULL;
+    NEW.clearing_balance_minor := NULL;
+    NEW.out_of_balance := NULL;
+  ELSIF OLD.status = 'proposed' AND NEW.status = 'posted' THEN
+    IF v_statement.status <> 'active' THEN
+      RAISE EXCEPTION 'finance.statement_voided: a voided statement is never reconciled'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- Statements of one account post in period order without gaps (task 32
+    -- commit review): every earlier active statement is posted, the one
+    -- before ends the day before this one starts, and no later one is
+    -- posted. So each payment and listing is decided by one statement at a
+    -- time, and the late-payment queue looks only at posted days.
+    IF EXISTS (SELECT 1 FROM finance.provider_statements s
+                 JOIN finance.reconciliation_runs r
+                   ON r.tenant_id = s.tenant_id AND r.statement_id = s.id
+                WHERE s.tenant_id = OLD.tenant_id
+                  AND s.provider_account_id = OLD.provider_account_id
+                  AND s.status = 'active' AND s.period_start > v_statement.period_end
+                  AND r.status IN ('posted', 'closed'))
+       OR (EXISTS (SELECT 1 FROM finance.provider_statements s
+                    WHERE s.tenant_id = OLD.tenant_id
+                      AND s.provider_account_id = OLD.provider_account_id
+                      AND s.status = 'active' AND s.period_end < v_statement.period_start)
+           AND NOT EXISTS (
+             SELECT 1 FROM finance.provider_statements s
+               JOIN finance.reconciliation_runs r
+                 ON r.tenant_id = s.tenant_id AND r.statement_id = s.id
+              WHERE s.tenant_id = OLD.tenant_id
+                AND s.provider_account_id = OLD.provider_account_id
+                AND s.status = 'active' AND s.period_end = v_statement.period_start - 1
+                AND r.status IN ('posted', 'closed'))) THEN
+      RAISE EXCEPTION 'finance.statement_out_of_order: statements of an account post in period order without gaps'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF EXISTS (SELECT 1 FROM finance.statement_voids v
+                WHERE v.tenant_id = OLD.tenant_id AND v.statement_id = OLD.statement_id
+                  AND v.status = 'requested') THEN
+      RAISE EXCEPTION 'finance.statement_void_pending: decide the statement''s void first'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF v_actor = OLD.requested_by OR v_actor = v_statement.imported_by THEN
+      RAISE EXCEPTION 'finance.self_approval: the requester or the importer cannot post this run'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF NOT finance.run_postings_valid(OLD.tenant_id, OLD.id, v_provider) THEN
+      RAISE EXCEPTION 'finance.run_posting_mismatch: a fee or payout of the run is not posted'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- A payment is reconciled by one run only: matched, or held as an item,
+    -- by one posted or closed run (task 32 domain review).
+    IF EXISTS (
+         SELECT 1
+           FROM (SELECT m.payment_id FROM finance.reconciliation_matches m
+                  WHERE m.tenant_id = OLD.tenant_id AND m.run_id = OLD.id
+                    AND m.payment_id IS NOT NULL
+                 UNION
+                 SELECT i.payment_id FROM finance.reconciliation_items i
+                  WHERE i.tenant_id = OLD.tenant_id AND i.run_id = OLD.id
+                    AND i.payment_id IS NOT NULL
+                    AND i.kind <> 'charge_already_reconciled') mine
+           JOIN finance.reconciliation_runs r
+             ON r.tenant_id = OLD.tenant_id AND r.id <> OLD.id
+            AND r.status IN ('posted', 'closed')
+          WHERE EXISTS (SELECT 1 FROM finance.reconciliation_matches o
+                         WHERE o.tenant_id = r.tenant_id AND o.run_id = r.id
+                           AND o.payment_id = mine.payment_id)
+             OR EXISTS (SELECT 1 FROM finance.reconciliation_items o
+                         WHERE o.tenant_id = r.tenant_id AND o.run_id = r.id
+                           AND o.payment_id = mine.payment_id
+                           AND o.kind <> 'charge_already_reconciled')) THEN
+      RAISE EXCEPTION 'finance.payment_already_reconciled: a matched payment is reconciled by another run'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- A fee or payout is posted by one run only: the same kind and provider
+    -- reference of the account already posted by another run is refused
+    -- (task 32 security review).
+    IF EXISTS (
+         SELECT 1 FROM finance.reconciliation_matches m
+           JOIN finance.statement_lines l
+             ON l.tenant_id = m.tenant_id AND l.statement_id = m.statement_id
+            AND l.line_no = m.line_no
+           JOIN finance.statement_lines ol
+             ON ol.tenant_id = l.tenant_id AND ol.kind = l.kind
+            AND ol.provider_ref = l.provider_ref AND ol.statement_id <> l.statement_id
+           JOIN finance.reconciliation_matches om
+             ON om.tenant_id = ol.tenant_id AND om.statement_id = ol.statement_id
+            AND om.line_no = ol.line_no
+           JOIN finance.reconciliation_runs r ON r.tenant_id = om.tenant_id AND r.id = om.run_id
+          WHERE m.tenant_id = OLD.tenant_id AND m.run_id = OLD.id
+            AND m.matched_type IN ('fee', 'payout')
+            AND r.provider_account_id = OLD.provider_account_id
+            AND r.status IN ('posted', 'closed')) THEN
+      RAISE EXCEPTION 'finance.line_already_reconciled: a fee or payout of the run is posted by another run'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.approved_by := v_actor;
+    NEW.approved_at := pg_catalog.now();
+    NEW.closed_by := NULL;
+    NEW.closed_at := NULL;
+    NEW.clearing_balance_minor :=
+      finance.clearing_balance_through(OLD.tenant_id, OLD.provider_account_id,
+                                       v_statement.period_end);
+    -- The alert (FINF-05): after a payout the clearing account must net to
+    -- zero.
+    NEW.out_of_balance := NEW.clearing_balance_minor <> 0 AND EXISTS (
+      SELECT 1 FROM finance.statement_lines l
+       WHERE l.tenant_id = OLD.tenant_id AND l.statement_id = OLD.statement_id
+         AND l.kind = 'payout');
+  ELSIF OLD.status = 'posted' AND NEW.status = 'closed' THEN
+    IF v_actor = OLD.requested_by OR v_actor = v_statement.imported_by THEN
+      RAISE EXCEPTION 'finance.self_approval: the requester or the importer cannot close this run'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF EXISTS (SELECT 1 FROM finance.reconciliation_items i
+                WHERE i.tenant_id = OLD.tenant_id AND i.run_id = OLD.id
+                  AND finance.reconciliation_item_open(i.tenant_id, i.id))
+       OR EXISTS (SELECT 1 FROM finance.reconciliation_adjustments a
+                   WHERE a.tenant_id = OLD.tenant_id AND a.run_id = OLD.id
+                     AND a.status = 'requested') THEN
+      RAISE EXCEPTION 'finance.run_items_open: an item or adjustment of the run is still open'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- Without a payout the provider still holds the money: the balance
+    -- carries to the next statement, whose payout must net it to zero.
+    IF finance.clearing_balance_through(OLD.tenant_id, OLD.provider_account_id,
+                                        v_statement.period_end) <> 0
+       AND EXISTS (SELECT 1 FROM finance.statement_lines l
+                    WHERE l.tenant_id = OLD.tenant_id AND l.statement_id = OLD.statement_id
+                      AND l.kind = 'payout') THEN
+      RAISE EXCEPTION 'finance.clearing_not_zero: the provider clearing account does not net to zero'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.approved_by := OLD.approved_by;
+    NEW.approved_at := OLD.approved_at;
+    NEW.clearing_balance_minor := OLD.clearing_balance_minor;
+    NEW.out_of_balance := OLD.out_of_balance;
+    NEW.closed_by := v_actor;
+    NEW.closed_at := pg_catalog.now();
+  ELSE
+    RAISE EXCEPTION 'finance.status_step_invalid: run % -> % is not allowed', OLD.status, NEW.status
+      USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.row_version := OLD.row_version + 1;
+  NEW.updated_at := pg_catalog.now();
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_reconciliation_run_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_reconciliation_run_change(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_reconciliation_run_change() IS 'BEFORE trigger: run steps proposed -> superseded or posted (second person, postings checked) -> closed (second person, nothing open, clearing zero) (FINF-05, D16).';
+
+--
+-- Name: guard_statement_line_insert(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_statement_line_insert() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_statement record;
+BEGIN
+  SELECT s.currency, s.period_start, s.period_end, s.created_xid INTO v_statement
+    FROM finance.provider_statements s
+   WHERE s.tenant_id = NEW.tenant_id AND s.id = NEW.statement_id;
+  IF NOT FOUND OR v_statement.created_xid <> pg_catalog.pg_current_xact_id() THEN
+    RAISE EXCEPTION 'finance.statement_sealed: lines are written only with their statement'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.currency <> v_statement.currency
+     OR NEW.booked_on NOT BETWEEN v_statement.period_start AND v_statement.period_end THEN
+    RAISE EXCEPTION 'finance.statement_line_invalid: a line is in the statement''s currency and days'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_statement_line_insert() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_statement_line_insert(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_statement_line_insert() IS 'BEFORE INSERT trigger: statement lines only with their statement, in its currency and days (FINF-05).';
+
+--
+-- Name: guard_statement_void_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_statement_void_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_actor uuid;
+  v_statement record;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'finance.immutable: statement voids are never deleted'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  v_actor := finance.document_actor();
+  SELECT s.provider_account_id, s.imported_by, s.status INTO v_statement
+    FROM finance.provider_statements s
+   WHERE s.tenant_id = NEW.tenant_id AND s.id = NEW.statement_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'finance.statement_not_found: no statement of the book has this id'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  PERFORM finance.lock_reconciliation(v_statement.provider_account_id);
+  -- A rejection always goes through, so a request is never stuck; a
+  -- request or approval needs an active statement no run has posted.
+  IF (TG_OP = 'INSERT' OR NEW.status = 'approved') AND (v_statement.status <> 'active' OR EXISTS (
+       SELECT 1 FROM finance.reconciliation_runs r
+        WHERE r.tenant_id = NEW.tenant_id AND r.statement_id = NEW.statement_id
+          AND r.status IN ('posted', 'closed'))) THEN
+    RAISE EXCEPTION 'finance.statement_not_voidable: the statement is voided or a run has posted it'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'requested' THEN
+      RAISE EXCEPTION 'finance.status_step_invalid: a void starts as requested'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.requested_by := v_actor;
+    NEW.requested_at := pg_catalog.now();
+    NEW.decided_by := NULL;
+    NEW.decided_at := NULL;
+    RETURN NEW;
+  END IF;
+  IF OLD.status <> 'requested'
+     OR (NEW.tenant_id, NEW.id, NEW.statement_id, NEW.reason_code, NEW.requested_by,
+         NEW.requested_at)
+        IS DISTINCT FROM
+        (OLD.tenant_id, OLD.id, OLD.statement_id, OLD.reason_code, OLD.requested_by,
+         OLD.requested_at)
+     OR NEW.status NOT IN ('approved', 'rejected') THEN
+    RAISE EXCEPTION 'finance.status_step_invalid: a void keeps its terms and is approved or rejected once'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_actor = OLD.requested_by OR v_actor = v_statement.imported_by THEN
+    RAISE EXCEPTION 'finance.self_approval: the requester or the importer cannot decide this void'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  NEW.decided_by := v_actor;
+  NEW.decided_at := pg_catalog.now();
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_statement_void_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_statement_void_change(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_statement_void_change() IS 'BEFORE trigger: statement voids requested for an unposted statement, decided by a second person, never the importer (FINF-05, D16).';
+
+--
 -- Name: guard_student_award_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
 --
 
@@ -13489,6 +14361,23 @@ ALTER FUNCTION finance.lock_book_periods(p_tenant_id uuid) OWNER TO fn_finance_l
 COMMENT ON FUNCTION finance.lock_book_periods(p_tenant_id uuid) IS 'Takes the per-book period lock (advisory key 16, task 17 review B1); helper of the period functions.';
 
 --
+-- Name: lock_reconciliation(uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.lock_reconciliation(p_provider_account_id uuid) RETURNS void
+    LANGUAGE sql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN pg_advisory_xact_lock(73868528, hashtext((p_provider_account_id)::text));
+
+ALTER FUNCTION finance.lock_reconciliation(p_provider_account_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION lock_reconciliation(p_provider_account_id uuid); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.lock_reconciliation(p_provider_account_id uuid) IS 'Takes the transaction-level reconciliation lock of one provider account (advisory class 28).';
+
+--
 -- Name: lookup_provider_account(text, text); Type: FUNCTION; Schema: finance; Owner: fn_finance_webhooks
 --
 
@@ -13949,6 +14838,259 @@ ALTER FUNCTION finance.purge_expired_idempotency_keys(p_limit integer) OWNER TO 
 COMMENT ON FUNCTION finance.purge_expired_idempotency_keys(p_limit integer) IS 'Retention purge of finance.idempotency_keys (OBX-6): deletes up to p_limit expired rows.';
 
 --
+-- Name: reconciliation_openings; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.reconciliation_openings (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    provider_account_id uuid NOT NULL,
+    cutoff_date date NOT NULL,
+    status text DEFAULT 'requested'::text NOT NULL,
+    requested_by uuid NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    decided_by uuid,
+    decided_at timestamp with time zone,
+    CONSTRAINT reconciliation_openings_cutoff_range CHECK (((cutoff_date >= '2000-01-01'::date) AND (cutoff_date < '2200-01-01'::date))),
+    CONSTRAINT reconciliation_openings_status_known CHECK ((status = ANY (ARRAY['requested'::text, 'approved'::text, 'rejected'::text]))),
+    CONSTRAINT reconciliation_openings_two_people CHECK (((status = 'requested'::text) OR ((decided_by IS NOT NULL) AND (decided_at IS NOT NULL) AND (decided_by <> requested_by))))
+);
+
+ALTER TABLE ONLY finance.reconciliation_openings FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.reconciliation_openings OWNER TO app_migrator;
+
+--
+-- Name: TABLE reconciliation_openings; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.reconciliation_openings IS 'The two-person opening cutoff of a provider account''s reconciliation (FINF-05, D16).';
+
+--
+-- Name: COLUMN reconciliation_openings.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_openings.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_openings.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_openings.id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_openings.provider_account_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_openings.provider_account_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_openings.cutoff_date; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_openings.cutoff_date IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_openings.status; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_openings.status IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_openings.requested_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_openings.requested_by IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_openings.requested_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_openings.requested_at IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_openings.decided_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_openings.decided_by IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_openings.decided_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_openings.decided_at IS 'class=internal';
+
+--
+-- Name: reconciliation_cutoff(uuid, uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.reconciliation_cutoff(p_tenant_id uuid, p_provider_account_id uuid) RETURNS date
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (SELECT o.cutoff_date FROM finance.reconciliation_openings o WHERE ((o.tenant_id = reconciliation_cutoff.p_tenant_id) AND (o.provider_account_id = reconciliation_cutoff.p_provider_account_id) AND (o.status = 'approved'::text)));
+
+ALTER FUNCTION finance.reconciliation_cutoff(p_tenant_id uuid, p_provider_account_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION reconciliation_cutoff(p_tenant_id uuid, p_provider_account_id uuid); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.reconciliation_cutoff(p_tenant_id uuid, p_provider_account_id uuid) IS 'The approved opening cutoff of a provider account''s reconciliation, or NULL (FINF-05).';
+
+--
+-- Name: reconciliation_adjustments; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.reconciliation_adjustments (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    run_id uuid NOT NULL,
+    item_id uuid,
+    amount_minor bigint NOT NULL,
+    currency text NOT NULL,
+    reason_code text NOT NULL,
+    reverses_adjustment_id uuid,
+    status text DEFAULT 'requested'::text NOT NULL,
+    requested_by uuid NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    decided_by uuid,
+    decided_at timestamp with time zone,
+    journal_entry_id uuid,
+    row_version integer DEFAULT 1 NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT reconciliation_adjustments_amount_range CHECK ((abs(amount_minor) < '1000000000000000'::bigint)),
+    CONSTRAINT reconciliation_adjustments_currency_format CHECK ((currency ~ '^[A-Z]{3}$'::text)),
+    CONSTRAINT reconciliation_adjustments_entry_fields CHECK (((journal_entry_id IS NOT NULL) = ((status = 'approved'::text) AND (amount_minor <> 0)))),
+    CONSTRAINT reconciliation_adjustments_reason_known CHECK ((reason_code = ANY (ARRAY['unrecorded_payment'::text, 'amount_difference'::text, 'date_difference'::text, 'missing_from_statement'::text, 'provider_refund'::text, 'provider_dispute'::text, 'provider_error'::text, 'duplicate_listing'::text, 'correction'::text]))),
+    CONSTRAINT reconciliation_adjustments_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT reconciliation_adjustments_status_known CHECK ((status = ANY (ARRAY['requested'::text, 'approved'::text, 'rejected'::text]))),
+    CONSTRAINT reconciliation_adjustments_two_people CHECK (((status = 'requested'::text) OR ((decided_by IS NOT NULL) AND (decided_at IS NOT NULL) AND (decided_by <> requested_by))))
+);
+
+ALTER TABLE ONLY finance.reconciliation_adjustments FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.reconciliation_adjustments OWNER TO app_migrator;
+
+--
+-- Name: TABLE reconciliation_adjustments; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.reconciliation_adjustments IS 'Reconciliation adjustments: requested by one person, approved and posted by a second; reversed, never edited (FINF-05, D6, D16).';
+
+--
+-- Name: COLUMN reconciliation_adjustments.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_adjustments.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_adjustments.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_adjustments.id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_adjustments.run_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_adjustments.run_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_adjustments.item_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_adjustments.item_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_adjustments.amount_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_adjustments.amount_minor IS 'class=confidential';
+
+--
+-- Name: COLUMN reconciliation_adjustments.currency; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_adjustments.currency IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_adjustments.reason_code; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_adjustments.reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_adjustments.reverses_adjustment_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_adjustments.reverses_adjustment_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_adjustments.status; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_adjustments.status IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_adjustments.requested_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_adjustments.requested_by IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_adjustments.requested_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_adjustments.requested_at IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_adjustments.decided_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_adjustments.decided_by IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_adjustments.decided_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_adjustments.decided_at IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_adjustments.journal_entry_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_adjustments.journal_entry_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_adjustments.row_version; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_adjustments.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_adjustments.updated_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_adjustments.updated_at IS 'class=internal';
+
+--
+-- Name: reconciliation_item_open(uuid, uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.reconciliation_item_open(p_tenant_id uuid, p_item_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (NOT (EXISTS (SELECT 1 FROM finance.reconciliation_adjustments a WHERE ((a.tenant_id = reconciliation_item_open.p_tenant_id) AND (a.item_id = reconciliation_item_open.p_item_id) AND (a.status = 'approved'::text) AND (a.reverses_adjustment_id IS NULL) AND (NOT (EXISTS (SELECT 1 FROM finance.reconciliation_adjustments r WHERE ((r.tenant_id = a.tenant_id) AND (r.reverses_adjustment_id = a.id) AND (r.status = 'approved'::text)))))))));
+
+ALTER FUNCTION finance.reconciliation_item_open(p_tenant_id uuid, p_item_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION reconciliation_item_open(p_tenant_id uuid, p_item_id uuid); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.reconciliation_item_open(p_tenant_id uuid, p_item_id uuid) IS 'True while a reconciliation item has no approved, unreversed adjustment (FINF-05).';
+
+--
 -- Name: record_checkout_opened(uuid, text, text, timestamp with time zone); Type: FUNCTION; Schema: finance; Owner: fn_finance_payments
 --
 
@@ -14048,6 +15190,33 @@ ALTER FUNCTION finance.require_book_in_scope(p_tenant_id uuid) OWNER TO fn_finan
 COMMENT ON FUNCTION finance.require_book_in_scope(p_tenant_id uuid) IS 'Refuses a book outside the caller''s tenant scope (D3 rule 4); helper of the ledger functions.';
 
 --
+-- Name: require_cutoff_before_payments(finance.reconciliation_openings); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.require_cutoff_before_payments(p_opening finance.reconciliation_openings) RETURNS void
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM finance.payments p
+              WHERE p.tenant_id = p_opening.tenant_id
+                AND p.provider_account_id = p_opening.provider_account_id
+                AND p.status = 'succeeded' AND p.payment_date < p_opening.cutoff_date) THEN
+    RAISE EXCEPTION 'finance.opening_cutoff_after_payments: the cutoff is later than the account''s first payment'
+      USING ERRCODE = 'check_violation';
+  END IF;
+END
+$$;
+
+ALTER FUNCTION finance.require_cutoff_before_payments(p_opening finance.reconciliation_openings) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION require_cutoff_before_payments(p_opening finance.reconciliation_openings); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.require_cutoff_before_payments(p_opening finance.reconciliation_openings) IS 'Refuses an opening cutoff later than the account''s first succeeded payment (FINF-05).';
+
+--
 -- Name: require_payment_webhook(); Type: FUNCTION; Schema: finance; Owner: app_migrator
 --
 
@@ -14102,6 +15271,341 @@ ALTER FUNCTION finance.reverse_journal_entry(p_tenant_id uuid, p_entry_id uuid, 
 --
 
 COMMENT ON FUNCTION finance.reverse_journal_entry(p_tenant_id uuid, p_entry_id uuid, p_idempotency_key text, p_effective_on date, p_reason_code text, p_correlation_id uuid) IS 'Reverses one journal entry with a new entry of negated lines; never an edit (D6, D8).';
+
+--
+-- Name: two_line_entry_valid(uuid, uuid, text, text, bigint); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (((SELECT count(*) AS count FROM finance.journal_lines l WHERE ((l.tenant_id = two_line_entry_valid.p_tenant_id) AND (l.entry_id = two_line_entry_valid.p_entry_id))) = 2) AND ((SELECT count(*) AS count FROM (finance.journal_lines l JOIN finance.ledger_accounts a ON (((a.tenant_id = l.tenant_id) AND (a.id = l.account_id)))) WHERE ((l.tenant_id = two_line_entry_valid.p_tenant_id) AND (l.entry_id = two_line_entry_valid.p_entry_id) AND (((a.code = two_line_entry_valid.p_debit_code) AND (l.amount_minor = two_line_entry_valid.p_amount_minor)) OR ((a.code = two_line_entry_valid.p_credit_code) AND (l.amount_minor = (- two_line_entry_valid.p_amount_minor)))))) = 2));
+
+ALTER FUNCTION finance.two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint) IS 'True when an entry moves exactly the amount from one named account to another (D6).';
+
+--
+-- Name: journal_entries; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.journal_entries (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    period_id uuid NOT NULL,
+    effective_on date NOT NULL,
+    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
+    kind text NOT NULL,
+    description text,
+    reason_code text,
+    source_module text,
+    source_type text,
+    source_id uuid,
+    idempotency_key text NOT NULL,
+    request_hash bytea NOT NULL,
+    reverses_entry_id uuid,
+    created_xid xid8 DEFAULT pg_current_xact_id() NOT NULL,
+    posted_by_type text NOT NULL,
+    posted_by uuid,
+    CONSTRAINT journal_entries_description_shape CHECK ((((char_length(description) >= 1) AND (char_length(description) <= 500)) AND (description !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT journal_entries_effective_range CHECK (((effective_on >= '2000-01-01'::date) AND (effective_on < '2200-01-01'::date))),
+    CONSTRAINT journal_entries_hash_size CHECK ((length(request_hash) = 32)),
+    CONSTRAINT journal_entries_key_format CHECK ((idempotency_key ~ '^[A-Za-z0-9_.:-]{8,128}$'::text)),
+    CONSTRAINT journal_entries_kind_known CHECK ((kind = ANY (ARRAY['invoice'::text, 'payment'::text, 'allocation'::text, 'refund'::text, 'dispute'::text, 'credit_note'::text, 'revenue_recognition'::text, 'settlement'::text, 'fx'::text, 'payout'::text, 'adjustment'::text, 'reversal'::text]))),
+    CONSTRAINT journal_entries_posted_by_present CHECK (((posted_by_type = 'system'::text) = (posted_by IS NULL))),
+    CONSTRAINT journal_entries_posted_by_type_known CHECK ((posted_by_type = ANY (ARRAY['person'::text, 'service'::text, 'system'::text]))),
+    CONSTRAINT journal_entries_reason_code_format CHECK ((reason_code ~ '^[a-z0-9][a-z0-9_.:-]{0,63}$'::text)),
+    CONSTRAINT journal_entries_reversal_fields CHECK ((((kind = 'reversal'::text) = (reverses_entry_id IS NOT NULL)) AND ((kind <> 'reversal'::text) OR (reason_code IS NOT NULL)))),
+    CONSTRAINT journal_entries_source_fields CHECK ((((source_type IS NULL) = (source_id IS NULL)) AND ((source_type IS NULL) OR (source_module IS NOT NULL)))),
+    CONSTRAINT journal_entries_source_module_format CHECK ((source_module ~ '^[a-z][a-z0-9_]{0,31}$'::text)),
+    CONSTRAINT journal_entries_source_type_format CHECK ((source_type ~ '^[a-z][a-z0-9_.]{0,63}$'::text))
+);
+
+ALTER TABLE ONLY finance.journal_entries FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.journal_entries OWNER TO app_migrator;
+
+--
+-- Name: TABLE journal_entries; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.journal_entries IS 'Append-only journal entries; sealed at commit; corrections are reversal entries (D6, D8).';
+
+--
+-- Name: COLUMN journal_entries.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.id IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.period_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.period_id IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.effective_on; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.effective_on IS 'class=confidential';
+
+--
+-- Name: COLUMN journal_entries.recorded_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.recorded_at IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.kind; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.kind IS 'class=confidential';
+
+--
+-- Name: COLUMN journal_entries.description; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.description IS 'class=confidential';
+
+--
+-- Name: COLUMN journal_entries.reason_code; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.reason_code IS 'class=confidential';
+
+--
+-- Name: COLUMN journal_entries.source_module; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.source_module IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.source_type; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.source_type IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.source_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.source_id IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.idempotency_key; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.idempotency_key IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.request_hash; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.request_hash IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.reverses_entry_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.reverses_entry_id IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.created_xid; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.created_xid IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.posted_by_type; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.posted_by_type IS 'class=internal';
+
+--
+-- Name: COLUMN journal_entries.posted_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.journal_entries.posted_by IS 'class=internal';
+
+--
+-- Name: reconciliation_matches; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.reconciliation_matches (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    run_id uuid NOT NULL,
+    statement_id uuid NOT NULL,
+    line_no integer NOT NULL,
+    matched_type text NOT NULL,
+    payment_id uuid,
+    matched_by text DEFAULT 'rule'::text NOT NULL,
+    CONSTRAINT reconciliation_matches_by_known CHECK ((matched_by = 'rule'::text)),
+    CONSTRAINT reconciliation_matches_payment_fields CHECK (((matched_type = 'payment'::text) = (payment_id IS NOT NULL))),
+    CONSTRAINT reconciliation_matches_type_known CHECK ((matched_type = ANY (ARRAY['payment'::text, 'fee'::text, 'payout'::text])))
+);
+
+ALTER TABLE ONLY finance.reconciliation_matches FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.reconciliation_matches OWNER TO app_migrator;
+
+--
+-- Name: TABLE reconciliation_matches; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.reconciliation_matches IS 'Statement lines matched by rule: a charge to its payment, a fee or payout to its posting (FINF-05).';
+
+--
+-- Name: COLUMN reconciliation_matches.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_matches.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_matches.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_matches.id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_matches.run_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_matches.run_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_matches.statement_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_matches.statement_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_matches.line_no; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_matches.line_no IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_matches.matched_type; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_matches.matched_type IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_matches.payment_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_matches.payment_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_matches.matched_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_matches.matched_by IS 'class=internal';
+
+--
+-- Name: statement_lines; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.statement_lines (
+    tenant_id uuid NOT NULL,
+    statement_id uuid NOT NULL,
+    line_no integer NOT NULL,
+    kind text NOT NULL,
+    provider_ref text NOT NULL,
+    amount_minor bigint NOT NULL,
+    currency text NOT NULL,
+    booked_on date NOT NULL,
+    CONSTRAINT statement_lines_amount_range CHECK (((amount_minor > 0) AND (amount_minor < '1000000000000000'::bigint))),
+    CONSTRAINT statement_lines_kind_known CHECK ((kind = ANY (ARRAY['charge'::text, 'refund'::text, 'fee'::text, 'payout'::text, 'dispute'::text]))),
+    CONSTRAINT statement_lines_no_range CHECK (((line_no >= 1) AND (line_no <= 5000))),
+    CONSTRAINT statement_lines_ref_format CHECK ((provider_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'::text))
+);
+
+ALTER TABLE ONLY finance.statement_lines FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.statement_lines OWNER TO app_migrator;
+
+--
+-- Name: TABLE statement_lines; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.statement_lines IS 'Lines of an imported provider statement; written only with the statement (FINF-05).';
+
+--
+-- Name: COLUMN statement_lines.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_lines.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN statement_lines.statement_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_lines.statement_id IS 'class=internal';
+
+--
+-- Name: COLUMN statement_lines.line_no; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_lines.line_no IS 'class=internal';
+
+--
+-- Name: COLUMN statement_lines.kind; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_lines.kind IS 'class=internal';
+
+--
+-- Name: COLUMN statement_lines.provider_ref; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_lines.provider_ref IS 'class=internal';
+
+--
+-- Name: COLUMN statement_lines.amount_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_lines.amount_minor IS 'class=confidential';
+
+--
+-- Name: COLUMN statement_lines.currency; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_lines.currency IS 'class=internal';
+
+--
+-- Name: COLUMN statement_lines.booked_on; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_lines.booked_on IS 'class=internal';
+
+--
+-- Name: run_postings_valid(uuid, uuid, text); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.run_postings_valid(p_tenant_id uuid, p_run_id uuid, p_provider text) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (NOT (EXISTS (SELECT 1 FROM (finance.reconciliation_matches m JOIN finance.statement_lines l ON (((l.tenant_id = m.tenant_id) AND (l.statement_id = m.statement_id) AND (l.line_no = m.line_no)))) WHERE ((m.tenant_id = run_postings_valid.p_tenant_id) AND (m.run_id = run_postings_valid.p_run_id) AND (m.matched_type = ANY (ARRAY['fee'::text, 'payout'::text])) AND (NOT (EXISTS (SELECT 1 FROM finance.journal_entries e WHERE ((e.tenant_id = m.tenant_id) AND (e.source_module = 'finance'::text) AND (e.source_type = 'finance.reconciliation_match'::text) AND (e.source_id = m.id) AND (e.kind = CASE m.matched_type WHEN 'fee'::text THEN 'adjustment'::text ELSE 'payout'::text END) AND finance.two_line_entry_valid(e.tenant_id, e.id, CASE m.matched_type WHEN 'fee'::text THEN ('provider_fees.'::text || run_postings_valid.p_provider) ELSE ('bank.payouts.'::text || run_postings_valid.p_provider) END, ('provider_clearing.'::text || run_postings_valid.p_provider), l.amount_minor)))))))));
+
+ALTER FUNCTION finance.run_postings_valid(p_tenant_id uuid, p_run_id uuid, p_provider text) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION run_postings_valid(p_tenant_id uuid, p_run_id uuid, p_provider text); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.run_postings_valid(p_tenant_id uuid, p_run_id uuid, p_provider text) IS 'True when every fee and payout match of a run has its own posting against provider clearing (D6).';
 
 --
 -- Name: set_accounting_period_status(uuid, uuid, text, text, uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
@@ -14178,23 +15682,6 @@ ALTER FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_i
 --
 
 COMMENT ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) IS 'Moves an accounting period open -> closing -> closed; closing writes closing balances (D6).';
-
---
--- Name: two_line_entry_valid(uuid, uuid, text, text, bigint); Type: FUNCTION; Schema: finance; Owner: app_migrator
---
-
-CREATE FUNCTION finance.two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint) RETURNS boolean
-    LANGUAGE sql STABLE
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN (((SELECT count(*) AS count FROM finance.journal_lines l WHERE ((l.tenant_id = two_line_entry_valid.p_tenant_id) AND (l.entry_id = two_line_entry_valid.p_entry_id))) = 2) AND ((SELECT count(*) AS count FROM (finance.journal_lines l JOIN finance.ledger_accounts a ON (((a.tenant_id = l.tenant_id) AND (a.id = l.account_id)))) WHERE ((l.tenant_id = two_line_entry_valid.p_tenant_id) AND (l.entry_id = two_line_entry_valid.p_entry_id) AND (((a.code = two_line_entry_valid.p_debit_code) AND (l.amount_minor = two_line_entry_valid.p_amount_minor)) OR ((a.code = two_line_entry_valid.p_credit_code) AND (l.amount_minor = (- two_line_entry_valid.p_amount_minor)))))) = 2));
-
-ALTER FUNCTION finance.two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint) OWNER TO app_migrator;
-
---
--- Name: FUNCTION two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint); Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON FUNCTION finance.two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint) IS 'True when an entry moves exactly the amount from one named account to another (D6).';
 
 --
 -- Name: write_journal_entry(uuid, text, date, text, text, text, text, text, uuid, uuid, uuid[], text[], bigint[], text[], uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
@@ -20554,7 +22041,7 @@ END || (tenant_id)::text) || '/files/'::text) || (id)::text)) STORED NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT files_available_needs_clean_version CHECK (((status <> 'available'::text) OR ((scan_status = 'clean'::text) AND (s3_version_id IS NOT NULL) AND (scanned_at IS NOT NULL)))),
     CONSTRAINT files_classification_known CHECK ((classification = ANY (ARRAY['public'::text, 'internal'::text, 'confidential'::text, 'sensitive'::text]))),
-    CONSTRAINT files_content_type_known CHECK ((content_type = ANY (ARRAY['application/pdf'::text, 'image/png'::text, 'image/jpeg'::text]))),
+    CONSTRAINT files_content_type_allowed CHECK ((content_type = ANY (ARRAY['application/pdf'::text, 'image/png'::text, 'image/jpeg'::text, 'text/csv'::text]))),
     CONSTRAINT files_infected_is_rejected CHECK (((scan_status <> 'infected'::text) OR ((status = 'rejected'::text) AND (rejection_reason = 'infected'::text)))),
     CONSTRAINT files_module_format CHECK ((module ~ '^[a-z][a-z0-9_]{0,31}$'::text)),
     CONSTRAINT files_purpose_format CHECK ((purpose ~ '^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]{0,62}$'::text)),
@@ -24039,154 +25526,6 @@ COMMENT ON COLUMN finance.invoice_installments.due_on IS 'class=confidential';
 COMMENT ON COLUMN finance.invoice_installments.amount_minor IS 'class=confidential';
 
 --
--- Name: journal_entries; Type: TABLE; Schema: finance; Owner: app_migrator
---
-
-CREATE TABLE finance.journal_entries (
-    tenant_id uuid NOT NULL,
-    id uuid DEFAULT app.uuidv7() NOT NULL,
-    period_id uuid NOT NULL,
-    effective_on date NOT NULL,
-    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
-    kind text NOT NULL,
-    description text,
-    reason_code text,
-    source_module text,
-    source_type text,
-    source_id uuid,
-    idempotency_key text NOT NULL,
-    request_hash bytea NOT NULL,
-    reverses_entry_id uuid,
-    created_xid xid8 DEFAULT pg_current_xact_id() NOT NULL,
-    posted_by_type text NOT NULL,
-    posted_by uuid,
-    CONSTRAINT journal_entries_description_shape CHECK ((((char_length(description) >= 1) AND (char_length(description) <= 500)) AND (description !~ '[[:cntrl:]]'::text))),
-    CONSTRAINT journal_entries_effective_range CHECK (((effective_on >= '2000-01-01'::date) AND (effective_on < '2200-01-01'::date))),
-    CONSTRAINT journal_entries_hash_size CHECK ((length(request_hash) = 32)),
-    CONSTRAINT journal_entries_key_format CHECK ((idempotency_key ~ '^[A-Za-z0-9_.:-]{8,128}$'::text)),
-    CONSTRAINT journal_entries_kind_known CHECK ((kind = ANY (ARRAY['invoice'::text, 'payment'::text, 'allocation'::text, 'refund'::text, 'dispute'::text, 'credit_note'::text, 'revenue_recognition'::text, 'settlement'::text, 'fx'::text, 'payout'::text, 'adjustment'::text, 'reversal'::text]))),
-    CONSTRAINT journal_entries_posted_by_present CHECK (((posted_by_type = 'system'::text) = (posted_by IS NULL))),
-    CONSTRAINT journal_entries_posted_by_type_known CHECK ((posted_by_type = ANY (ARRAY['person'::text, 'service'::text, 'system'::text]))),
-    CONSTRAINT journal_entries_reason_code_format CHECK ((reason_code ~ '^[a-z0-9][a-z0-9_.:-]{0,63}$'::text)),
-    CONSTRAINT journal_entries_reversal_fields CHECK ((((kind = 'reversal'::text) = (reverses_entry_id IS NOT NULL)) AND ((kind <> 'reversal'::text) OR (reason_code IS NOT NULL)))),
-    CONSTRAINT journal_entries_source_fields CHECK ((((source_type IS NULL) = (source_id IS NULL)) AND ((source_type IS NULL) OR (source_module IS NOT NULL)))),
-    CONSTRAINT journal_entries_source_module_format CHECK ((source_module ~ '^[a-z][a-z0-9_]{0,31}$'::text)),
-    CONSTRAINT journal_entries_source_type_format CHECK ((source_type ~ '^[a-z][a-z0-9_.]{0,63}$'::text))
-);
-
-ALTER TABLE ONLY finance.journal_entries FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE finance.journal_entries OWNER TO app_migrator;
-
---
--- Name: TABLE journal_entries; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON TABLE finance.journal_entries IS 'Append-only journal entries; sealed at commit; corrections are reversal entries (D6, D8).';
-
---
--- Name: COLUMN journal_entries.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.journal_entries.tenant_id IS 'class=internal';
-
---
--- Name: COLUMN journal_entries.id; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.journal_entries.id IS 'class=internal';
-
---
--- Name: COLUMN journal_entries.period_id; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.journal_entries.period_id IS 'class=internal';
-
---
--- Name: COLUMN journal_entries.effective_on; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.journal_entries.effective_on IS 'class=confidential';
-
---
--- Name: COLUMN journal_entries.recorded_at; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.journal_entries.recorded_at IS 'class=internal';
-
---
--- Name: COLUMN journal_entries.kind; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.journal_entries.kind IS 'class=confidential';
-
---
--- Name: COLUMN journal_entries.description; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.journal_entries.description IS 'class=confidential';
-
---
--- Name: COLUMN journal_entries.reason_code; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.journal_entries.reason_code IS 'class=confidential';
-
---
--- Name: COLUMN journal_entries.source_module; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.journal_entries.source_module IS 'class=internal';
-
---
--- Name: COLUMN journal_entries.source_type; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.journal_entries.source_type IS 'class=internal';
-
---
--- Name: COLUMN journal_entries.source_id; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.journal_entries.source_id IS 'class=internal';
-
---
--- Name: COLUMN journal_entries.idempotency_key; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.journal_entries.idempotency_key IS 'class=internal';
-
---
--- Name: COLUMN journal_entries.request_hash; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.journal_entries.request_hash IS 'class=internal';
-
---
--- Name: COLUMN journal_entries.reverses_entry_id; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.journal_entries.reverses_entry_id IS 'class=internal';
-
---
--- Name: COLUMN journal_entries.created_xid; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.journal_entries.created_xid IS 'class=internal';
-
---
--- Name: COLUMN journal_entries.posted_by_type; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.journal_entries.posted_by_type IS 'class=internal';
-
---
--- Name: COLUMN journal_entries.posted_by; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.journal_entries.posted_by IS 'class=internal';
-
---
 -- Name: payments; Type: TABLE; Schema: finance; Owner: app_migrator
 --
 
@@ -24542,6 +25881,442 @@ COMMENT ON COLUMN finance.provider_events.processed_at IS 'class=internal';
 --
 
 COMMENT ON COLUMN finance.provider_events.result IS 'class=internal';
+
+--
+-- Name: provider_statements; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.provider_statements (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    provider_account_id uuid NOT NULL,
+    currency text NOT NULL,
+    statement_ref text NOT NULL,
+    period_start date NOT NULL,
+    period_end date NOT NULL,
+    format text NOT NULL,
+    file_id uuid NOT NULL,
+    file_sha256 bytea NOT NULL,
+    line_count integer NOT NULL,
+    status text DEFAULT 'active'::text NOT NULL,
+    voided_at timestamp with time zone,
+    imported_by uuid NOT NULL,
+    imported_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_xid xid8 DEFAULT pg_current_xact_id() NOT NULL,
+    CONSTRAINT provider_statements_currency_format CHECK ((currency ~ '^[A-Z]{3}$'::text)),
+    CONSTRAINT provider_statements_format_format CHECK ((format ~ '^[a-z][a-z0-9-]{1,63}$'::text)),
+    CONSTRAINT provider_statements_line_count_range CHECK (((line_count >= 0) AND (line_count <= 5000))),
+    CONSTRAINT provider_statements_period_order CHECK (((period_start <= period_end) AND ((period_end - period_start) <= 92) AND (period_start >= '2000-01-01'::date) AND (period_end < '2200-01-01'::date))),
+    CONSTRAINT provider_statements_ref_format CHECK ((statement_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'::text)),
+    CONSTRAINT provider_statements_sha_length CHECK ((octet_length(file_sha256) = 32)),
+    CONSTRAINT provider_statements_status_known CHECK ((status = ANY (ARRAY['active'::text, 'voided'::text]))),
+    CONSTRAINT provider_statements_voided_fields CHECK (((status = 'voided'::text) = (voided_at IS NOT NULL)))
+);
+
+ALTER TABLE ONLY finance.provider_statements FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.provider_statements OWNER TO app_migrator;
+
+--
+-- Name: TABLE provider_statements; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.provider_statements IS 'Imported provider statements (FINF-05): once per statement reference and file among active ones; voided only after a two-person void.';
+
+--
+-- Name: COLUMN provider_statements.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_statements.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN provider_statements.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_statements.id IS 'class=internal';
+
+--
+-- Name: COLUMN provider_statements.provider_account_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_statements.provider_account_id IS 'class=internal';
+
+--
+-- Name: COLUMN provider_statements.currency; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_statements.currency IS 'class=internal';
+
+--
+-- Name: COLUMN provider_statements.statement_ref; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_statements.statement_ref IS 'class=internal';
+
+--
+-- Name: COLUMN provider_statements.period_start; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_statements.period_start IS 'class=internal';
+
+--
+-- Name: COLUMN provider_statements.period_end; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_statements.period_end IS 'class=internal';
+
+--
+-- Name: COLUMN provider_statements.format; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_statements.format IS 'class=internal';
+
+--
+-- Name: COLUMN provider_statements.file_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_statements.file_id IS 'class=internal';
+
+--
+-- Name: COLUMN provider_statements.file_sha256; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_statements.file_sha256 IS 'class=internal';
+
+--
+-- Name: COLUMN provider_statements.line_count; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_statements.line_count IS 'class=internal';
+
+--
+-- Name: COLUMN provider_statements.status; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_statements.status IS 'class=internal';
+
+--
+-- Name: COLUMN provider_statements.voided_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_statements.voided_at IS 'class=internal';
+
+--
+-- Name: COLUMN provider_statements.imported_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_statements.imported_by IS 'class=internal';
+
+--
+-- Name: COLUMN provider_statements.imported_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_statements.imported_at IS 'class=internal';
+
+--
+-- Name: COLUMN provider_statements.created_xid; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.provider_statements.created_xid IS 'class=internal';
+
+--
+-- Name: reconciliation_items; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.reconciliation_items (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    run_id uuid NOT NULL,
+    statement_id uuid NOT NULL,
+    kind text NOT NULL,
+    line_no integer,
+    payment_id uuid,
+    difference_minor bigint NOT NULL,
+    CONSTRAINT reconciliation_items_difference_range CHECK ((abs(difference_minor) < '1000000000000000'::bigint)),
+    CONSTRAINT reconciliation_items_kind_known CHECK ((kind = ANY (ARRAY['charge_not_found'::text, 'charge_mismatch'::text, 'charge_already_reconciled'::text, 'line_unsupported'::text, 'line_already_reconciled'::text, 'payment_not_on_statement'::text, 'payment_recorded_late'::text, 'opening_payment'::text]))),
+    CONSTRAINT reconciliation_items_subject CHECK ((((kind = ANY (ARRAY['payment_not_on_statement'::text, 'payment_recorded_late'::text, 'opening_payment'::text])) = (line_no IS NULL)) AND ((kind = ANY (ARRAY['payment_not_on_statement'::text, 'payment_recorded_late'::text, 'opening_payment'::text, 'charge_mismatch'::text, 'charge_already_reconciled'::text])) = (payment_id IS NOT NULL))))
+);
+
+ALTER TABLE ONLY finance.reconciliation_items FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.reconciliation_items OWNER TO app_migrator;
+
+--
+-- Name: TABLE reconciliation_items; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.reconciliation_items IS 'The unmatched queue of a run: lines without an exact match and payments missing from the statement (FINF-05).';
+
+--
+-- Name: COLUMN reconciliation_items.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_items.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_items.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_items.id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_items.run_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_items.run_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_items.statement_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_items.statement_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_items.kind; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_items.kind IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_items.line_no; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_items.line_no IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_items.payment_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_items.payment_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_items.difference_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_items.difference_minor IS 'class=confidential';
+
+--
+-- Name: reconciliation_runs; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.reconciliation_runs (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    statement_id uuid NOT NULL,
+    provider_account_id uuid NOT NULL,
+    currency text NOT NULL,
+    status text DEFAULT 'proposed'::text NOT NULL,
+    requested_by uuid NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    approved_by uuid,
+    approved_at timestamp with time zone,
+    closed_by uuid,
+    closed_at timestamp with time zone,
+    clearing_balance_minor bigint,
+    out_of_balance boolean,
+    created_xid xid8 DEFAULT pg_current_xact_id() NOT NULL,
+    row_version integer DEFAULT 1 NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT reconciliation_runs_closed_fields CHECK ((((status = 'closed'::text) = (closed_by IS NOT NULL)) AND ((status = 'closed'::text) = (closed_at IS NOT NULL)) AND ((closed_by IS NULL) OR (closed_by <> requested_by)))),
+    CONSTRAINT reconciliation_runs_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT reconciliation_runs_status_known CHECK ((status = ANY (ARRAY['proposed'::text, 'superseded'::text, 'posted'::text, 'closed'::text]))),
+    CONSTRAINT reconciliation_runs_two_people CHECK (((status = ANY (ARRAY['proposed'::text, 'superseded'::text])) OR ((approved_by IS NOT NULL) AND (approved_at IS NOT NULL) AND (approved_by <> requested_by) AND (clearing_balance_minor IS NOT NULL) AND (out_of_balance IS NOT NULL))))
+);
+
+ALTER TABLE ONLY finance.reconciliation_runs FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.reconciliation_runs OWNER TO app_migrator;
+
+--
+-- Name: TABLE reconciliation_runs; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.reconciliation_runs IS 'Reconciliation runs of a statement: proposed -> superseded, or posted by a second person -> closed (FINF-05, D16).';
+
+--
+-- Name: COLUMN reconciliation_runs.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.statement_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.statement_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.provider_account_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.provider_account_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.currency; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.currency IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.status; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.status IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.requested_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.requested_by IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.requested_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.requested_at IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.approved_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.approved_by IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.approved_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.approved_at IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.closed_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.closed_by IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.closed_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.closed_at IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.clearing_balance_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.clearing_balance_minor IS 'class=confidential';
+
+--
+-- Name: COLUMN reconciliation_runs.out_of_balance; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.out_of_balance IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.created_xid; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.created_xid IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.row_version; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.updated_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.updated_at IS 'class=internal';
+
+--
+-- Name: statement_voids; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.statement_voids (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    statement_id uuid NOT NULL,
+    reason_code text NOT NULL,
+    status text DEFAULT 'requested'::text NOT NULL,
+    requested_by uuid NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    decided_by uuid,
+    decided_at timestamp with time zone,
+    CONSTRAINT statement_voids_reason_known CHECK ((reason_code = ANY (ARRAY['wrong_period'::text, 'wrong_file'::text, 'wrong_account'::text, 'duplicate'::text, 'other'::text]))),
+    CONSTRAINT statement_voids_status_known CHECK ((status = ANY (ARRAY['requested'::text, 'approved'::text, 'rejected'::text]))),
+    CONSTRAINT statement_voids_two_people CHECK (((status = 'requested'::text) OR ((decided_by IS NOT NULL) AND (decided_at IS NOT NULL) AND (decided_by <> requested_by))))
+);
+
+ALTER TABLE ONLY finance.statement_voids FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.statement_voids OWNER TO app_migrator;
+
+--
+-- Name: TABLE statement_voids; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.statement_voids IS 'Two-person voids of wrong statements that no run posted (FINF-05, D16).';
+
+--
+-- Name: COLUMN statement_voids.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_voids.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN statement_voids.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_voids.id IS 'class=internal';
+
+--
+-- Name: COLUMN statement_voids.statement_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_voids.statement_id IS 'class=internal';
+
+--
+-- Name: COLUMN statement_voids.reason_code; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_voids.reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN statement_voids.status; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_voids.status IS 'class=internal';
+
+--
+-- Name: COLUMN statement_voids.requested_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_voids.requested_by IS 'class=internal';
+
+--
+-- Name: COLUMN statement_voids.requested_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_voids.requested_at IS 'class=internal';
+
+--
+-- Name: COLUMN statement_voids.decided_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_voids.decided_by IS 'class=internal';
+
+--
+-- Name: COLUMN statement_voids.decided_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_voids.decided_at IS 'class=internal';
 
 --
 -- Name: status_history; Type: TABLE; Schema: finance; Owner: app_migrator
@@ -30969,6 +32744,111 @@ ALTER TABLE ONLY finance.provider_events
     ADD CONSTRAINT provider_events_pkey PRIMARY KEY (tenant_id, id);
 
 --
+-- Name: provider_statements provider_statements_account_key; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.provider_statements
+    ADD CONSTRAINT provider_statements_account_key UNIQUE (tenant_id, id, provider_account_id, currency);
+
+--
+-- Name: provider_statements provider_statements_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.provider_statements
+    ADD CONSTRAINT provider_statements_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: reconciliation_adjustments reconciliation_adjustments_one_entry; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_adjustments
+    ADD CONSTRAINT reconciliation_adjustments_one_entry UNIQUE (tenant_id, journal_entry_id);
+
+--
+-- Name: reconciliation_adjustments reconciliation_adjustments_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_adjustments
+    ADD CONSTRAINT reconciliation_adjustments_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: reconciliation_items reconciliation_items_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_items
+    ADD CONSTRAINT reconciliation_items_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: reconciliation_items reconciliation_items_run_key; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_items
+    ADD CONSTRAINT reconciliation_items_run_key UNIQUE (tenant_id, id, run_id);
+
+--
+-- Name: reconciliation_matches reconciliation_matches_line_once; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_matches
+    ADD CONSTRAINT reconciliation_matches_line_once UNIQUE (tenant_id, run_id, line_no);
+
+--
+-- Name: reconciliation_matches reconciliation_matches_payment_once; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_matches
+    ADD CONSTRAINT reconciliation_matches_payment_once UNIQUE (tenant_id, run_id, payment_id);
+
+--
+-- Name: reconciliation_matches reconciliation_matches_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_matches
+    ADD CONSTRAINT reconciliation_matches_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: reconciliation_openings reconciliation_openings_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_openings
+    ADD CONSTRAINT reconciliation_openings_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: reconciliation_runs reconciliation_runs_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_runs
+    ADD CONSTRAINT reconciliation_runs_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: reconciliation_runs reconciliation_runs_statement_key; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_runs
+    ADD CONSTRAINT reconciliation_runs_statement_key UNIQUE (tenant_id, id, statement_id);
+
+--
+-- Name: statement_lines statement_lines_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.statement_lines
+    ADD CONSTRAINT statement_lines_pkey PRIMARY KEY (tenant_id, statement_id, line_no);
+
+--
+-- Name: statement_lines statement_lines_ref_once; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.statement_lines
+    ADD CONSTRAINT statement_lines_ref_once UNIQUE (tenant_id, statement_id, kind, provider_ref);
+
+--
+-- Name: statement_voids statement_voids_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.statement_voids
+    ADD CONSTRAINT statement_voids_pkey PRIMARY KEY (tenant_id, id);
+
+--
 -- Name: status_history status_history_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
 --
 
@@ -32110,6 +33990,12 @@ CREATE INDEX payment_allocations_invoice_idx ON finance.payment_allocations USIN
 CREATE INDEX payment_allocations_payment_idx ON finance.payment_allocations USING btree (tenant_id, payment_id, currency);
 
 --
+-- Name: payments_account_date_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX payments_account_date_idx ON finance.payments USING btree (tenant_id, provider_account_id, payment_date);
+
+--
 -- Name: payments_event_idx; Type: INDEX; Schema: finance; Owner: app_migrator
 --
 
@@ -32132,6 +34018,108 @@ CREATE INDEX payments_session_idx ON finance.payments USING btree (tenant_id, ch
 --
 
 CREATE UNIQUE INDEX provider_accounts_one_active ON finance.provider_accounts USING btree (tenant_id, provider, currency) WHERE (status = 'active'::text);
+
+--
+-- Name: provider_statements_file_once; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX provider_statements_file_once ON finance.provider_statements USING btree (tenant_id, provider_account_id, file_sha256) WHERE (status = 'active'::text);
+
+--
+-- Name: provider_statements_period_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX provider_statements_period_idx ON finance.provider_statements USING btree (tenant_id, provider_account_id, period_start);
+
+--
+-- Name: provider_statements_ref_once; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX provider_statements_ref_once ON finance.provider_statements USING btree (tenant_id, provider_account_id, statement_ref) WHERE (status = 'active'::text);
+
+--
+-- Name: reconciliation_adjustments_item_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX reconciliation_adjustments_item_idx ON finance.reconciliation_adjustments USING btree (tenant_id, item_id, run_id);
+
+--
+-- Name: reconciliation_adjustments_reversal_once; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX reconciliation_adjustments_reversal_once ON finance.reconciliation_adjustments USING btree (tenant_id, reverses_adjustment_id) WHERE (status <> 'rejected'::text);
+
+--
+-- Name: reconciliation_adjustments_run_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX reconciliation_adjustments_run_idx ON finance.reconciliation_adjustments USING btree (tenant_id, run_id);
+
+--
+-- Name: reconciliation_items_line_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX reconciliation_items_line_idx ON finance.reconciliation_items USING btree (tenant_id, statement_id, line_no);
+
+--
+-- Name: reconciliation_items_payment_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX reconciliation_items_payment_idx ON finance.reconciliation_items USING btree (tenant_id, payment_id);
+
+--
+-- Name: reconciliation_items_run_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX reconciliation_items_run_idx ON finance.reconciliation_items USING btree (tenant_id, run_id, id);
+
+--
+-- Name: reconciliation_matches_line_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX reconciliation_matches_line_idx ON finance.reconciliation_matches USING btree (tenant_id, statement_id, line_no);
+
+--
+-- Name: reconciliation_matches_payment_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX reconciliation_matches_payment_idx ON finance.reconciliation_matches USING btree (tenant_id, payment_id);
+
+--
+-- Name: reconciliation_openings_one_approved; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX reconciliation_openings_one_approved ON finance.reconciliation_openings USING btree (tenant_id, provider_account_id) WHERE (status = 'approved'::text);
+
+--
+-- Name: reconciliation_openings_one_open; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX reconciliation_openings_one_open ON finance.reconciliation_openings USING btree (tenant_id, provider_account_id) WHERE (status = 'requested'::text);
+
+--
+-- Name: reconciliation_runs_account_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX reconciliation_runs_account_idx ON finance.reconciliation_runs USING btree (tenant_id, provider_account_id, status);
+
+--
+-- Name: reconciliation_runs_one_live; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX reconciliation_runs_one_live ON finance.reconciliation_runs USING btree (tenant_id, statement_id) WHERE (status <> 'superseded'::text);
+
+--
+-- Name: statement_lines_ref_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX statement_lines_ref_idx ON finance.statement_lines USING btree (tenant_id, kind, provider_ref);
+
+--
+-- Name: statement_voids_one_open; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX statement_voids_one_open ON finance.statement_voids USING btree (tenant_id, statement_id) WHERE (status = 'requested'::text);
 
 --
 -- Name: status_history_entity_idx; Type: INDEX; Schema: finance; Owner: app_migrator
@@ -33316,6 +35304,24 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.provider_accou
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.provider_events FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: reconciliation_items append_only_row; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.reconciliation_items FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: reconciliation_matches append_only_row; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.reconciliation_matches FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: statement_lines append_only_row; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.statement_lines FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: status_history append_only_row; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
@@ -33386,6 +35392,36 @@ CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON finance.invoice
 --
 
 CREATE TRIGGER guard_change BEFORE DELETE OR UPDATE ON finance.ledger_accounts FOR EACH ROW EXECUTE FUNCTION finance.guard_ledger_account_change();
+
+--
+-- Name: provider_statements guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE DELETE OR UPDATE ON finance.provider_statements FOR EACH ROW EXECUTE FUNCTION finance.guard_provider_statement_change();
+
+--
+-- Name: reconciliation_adjustments guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON finance.reconciliation_adjustments FOR EACH ROW EXECUTE FUNCTION finance.guard_reconciliation_adjustment_change();
+
+--
+-- Name: reconciliation_openings guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON finance.reconciliation_openings FOR EACH ROW EXECUTE FUNCTION finance.guard_reconciliation_opening_change();
+
+--
+-- Name: reconciliation_runs guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON finance.reconciliation_runs FOR EACH ROW EXECUTE FUNCTION finance.guard_reconciliation_run_change();
+
+--
+-- Name: statement_voids guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON finance.statement_voids FOR EACH ROW EXECUTE FUNCTION finance.guard_statement_void_change();
 
 --
 -- Name: student_awards guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
@@ -33470,6 +35506,30 @@ CREATE TRIGGER guard_insert BEFORE INSERT ON finance.payments FOR EACH ROW EXECU
 --
 
 CREATE TRIGGER guard_insert BEFORE INSERT ON finance.provider_events FOR EACH ROW EXECUTE FUNCTION finance.guard_provider_event_insert();
+
+--
+-- Name: provider_statements guard_insert; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_insert BEFORE INSERT ON finance.provider_statements FOR EACH ROW EXECUTE FUNCTION finance.guard_provider_statement_insert();
+
+--
+-- Name: reconciliation_items guard_insert; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_insert BEFORE INSERT ON finance.reconciliation_items FOR EACH ROW EXECUTE FUNCTION finance.guard_reconciliation_item_insert();
+
+--
+-- Name: reconciliation_matches guard_insert; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_insert BEFORE INSERT ON finance.reconciliation_matches FOR EACH ROW EXECUTE FUNCTION finance.guard_reconciliation_match_insert();
+
+--
+-- Name: statement_lines guard_insert; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_insert BEFORE INSERT ON finance.statement_lines FOR EACH ROW EXECUTE FUNCTION finance.guard_statement_line_insert();
 
 --
 -- Name: journal_lines lines_same_tx; Type: TRIGGER; Schema: finance; Owner: app_migrator
@@ -33640,6 +35700,54 @@ CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.provider_accounts FOR EACH
 CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.provider_events FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: provider_statements no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.provider_statements FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: reconciliation_adjustments no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.reconciliation_adjustments FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: reconciliation_items no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.reconciliation_items FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: reconciliation_matches no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.reconciliation_matches FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: reconciliation_openings no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.reconciliation_openings FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: reconciliation_runs no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.reconciliation_runs FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: statement_lines no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.statement_lines FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: statement_voids no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.statement_voids FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: status_history no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
@@ -33704,6 +35812,36 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON finance.tax_rate_versions 
 --
 
 CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON finance.checkout_sessions FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: provider_statements refuse_tenant_key_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON finance.provider_statements FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: reconciliation_adjustments refuse_tenant_key_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON finance.reconciliation_adjustments FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: reconciliation_openings refuse_tenant_key_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON finance.reconciliation_openings FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: reconciliation_runs refuse_tenant_key_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON finance.reconciliation_runs FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: statement_voids refuse_tenant_key_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON finance.statement_voids FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
 
 --
 -- Name: agreement_approvals append_only_row; Type: TRIGGER; Schema: franchise; Owner: app_migrator
@@ -35224,6 +37362,111 @@ ALTER TABLE ONLY finance.provider_account_keys
 
 ALTER TABLE ONLY finance.provider_events
     ADD CONSTRAINT provider_events_tenant_id_provider_account_id_fkey FOREIGN KEY (tenant_id, provider_account_id) REFERENCES finance.provider_accounts(tenant_id, id);
+
+--
+-- Name: provider_statements provider_statements_tenant_id_provider_account_id_currency_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.provider_statements
+    ADD CONSTRAINT provider_statements_tenant_id_provider_account_id_currency_fkey FOREIGN KEY (tenant_id, provider_account_id, currency) REFERENCES finance.provider_accounts(tenant_id, id, currency);
+
+--
+-- Name: reconciliation_adjustments reconciliation_adjustments_tenant_id_item_id_run_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_adjustments
+    ADD CONSTRAINT reconciliation_adjustments_tenant_id_item_id_run_id_fkey FOREIGN KEY (tenant_id, item_id, run_id) REFERENCES finance.reconciliation_items(tenant_id, id, run_id);
+
+--
+-- Name: reconciliation_adjustments reconciliation_adjustments_tenant_id_journal_entry_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_adjustments
+    ADD CONSTRAINT reconciliation_adjustments_tenant_id_journal_entry_id_fkey FOREIGN KEY (tenant_id, journal_entry_id) REFERENCES finance.journal_entries(tenant_id, id);
+
+--
+-- Name: reconciliation_adjustments reconciliation_adjustments_tenant_id_reverses_adjustment_i_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_adjustments
+    ADD CONSTRAINT reconciliation_adjustments_tenant_id_reverses_adjustment_i_fkey FOREIGN KEY (tenant_id, reverses_adjustment_id) REFERENCES finance.reconciliation_adjustments(tenant_id, id);
+
+--
+-- Name: reconciliation_adjustments reconciliation_adjustments_tenant_id_run_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_adjustments
+    ADD CONSTRAINT reconciliation_adjustments_tenant_id_run_id_fkey FOREIGN KEY (tenant_id, run_id) REFERENCES finance.reconciliation_runs(tenant_id, id);
+
+--
+-- Name: reconciliation_items reconciliation_items_tenant_id_payment_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_items
+    ADD CONSTRAINT reconciliation_items_tenant_id_payment_id_fkey FOREIGN KEY (tenant_id, payment_id) REFERENCES finance.payments(tenant_id, id);
+
+--
+-- Name: reconciliation_items reconciliation_items_tenant_id_run_id_statement_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_items
+    ADD CONSTRAINT reconciliation_items_tenant_id_run_id_statement_id_fkey FOREIGN KEY (tenant_id, run_id, statement_id) REFERENCES finance.reconciliation_runs(tenant_id, id, statement_id);
+
+--
+-- Name: reconciliation_items reconciliation_items_tenant_id_statement_id_line_no_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_items
+    ADD CONSTRAINT reconciliation_items_tenant_id_statement_id_line_no_fkey FOREIGN KEY (tenant_id, statement_id, line_no) REFERENCES finance.statement_lines(tenant_id, statement_id, line_no);
+
+--
+-- Name: reconciliation_matches reconciliation_matches_tenant_id_payment_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_matches
+    ADD CONSTRAINT reconciliation_matches_tenant_id_payment_id_fkey FOREIGN KEY (tenant_id, payment_id) REFERENCES finance.payments(tenant_id, id);
+
+--
+-- Name: reconciliation_matches reconciliation_matches_tenant_id_run_id_statement_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_matches
+    ADD CONSTRAINT reconciliation_matches_tenant_id_run_id_statement_id_fkey FOREIGN KEY (tenant_id, run_id, statement_id) REFERENCES finance.reconciliation_runs(tenant_id, id, statement_id);
+
+--
+-- Name: reconciliation_matches reconciliation_matches_tenant_id_statement_id_line_no_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_matches
+    ADD CONSTRAINT reconciliation_matches_tenant_id_statement_id_line_no_fkey FOREIGN KEY (tenant_id, statement_id, line_no) REFERENCES finance.statement_lines(tenant_id, statement_id, line_no);
+
+--
+-- Name: reconciliation_openings reconciliation_openings_tenant_id_provider_account_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_openings
+    ADD CONSTRAINT reconciliation_openings_tenant_id_provider_account_id_fkey FOREIGN KEY (tenant_id, provider_account_id) REFERENCES finance.provider_accounts(tenant_id, id);
+
+--
+-- Name: reconciliation_runs reconciliation_runs_tenant_id_statement_id_provider_accoun_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_runs
+    ADD CONSTRAINT reconciliation_runs_tenant_id_statement_id_provider_accoun_fkey FOREIGN KEY (tenant_id, statement_id, provider_account_id, currency) REFERENCES finance.provider_statements(tenant_id, id, provider_account_id, currency);
+
+--
+-- Name: statement_lines statement_lines_tenant_id_statement_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.statement_lines
+    ADD CONSTRAINT statement_lines_tenant_id_statement_id_fkey FOREIGN KEY (tenant_id, statement_id) REFERENCES finance.provider_statements(tenant_id, id);
+
+--
+-- Name: statement_voids statement_voids_tenant_id_statement_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.statement_voids
+    ADD CONSTRAINT statement_voids_tenant_id_statement_id_fkey FOREIGN KEY (tenant_id, statement_id) REFERENCES finance.provider_statements(tenant_id, id);
 
 --
 -- Name: student_awards student_awards_fee_tenant_id_fee_schedule_version_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
@@ -37661,6 +39904,180 @@ CREATE POLICY provider_events_insert ON finance.provider_events FOR INSERT TO ap
 --
 
 CREATE POLICY provider_events_select ON finance.provider_events FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: provider_statements; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.provider_statements ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: provider_statements provider_statements_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY provider_statements_insert ON finance.provider_statements FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: provider_statements provider_statements_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY provider_statements_select ON finance.provider_statements FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: provider_statements provider_statements_update; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY provider_statements_update ON finance.provider_statements FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: reconciliation_adjustments; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.reconciliation_adjustments ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: reconciliation_adjustments reconciliation_adjustments_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY reconciliation_adjustments_insert ON finance.reconciliation_adjustments FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: reconciliation_adjustments reconciliation_adjustments_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY reconciliation_adjustments_select ON finance.reconciliation_adjustments FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: reconciliation_adjustments reconciliation_adjustments_update; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY reconciliation_adjustments_update ON finance.reconciliation_adjustments FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: reconciliation_items; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.reconciliation_items ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: reconciliation_items reconciliation_items_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY reconciliation_items_insert ON finance.reconciliation_items FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: reconciliation_items reconciliation_items_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY reconciliation_items_select ON finance.reconciliation_items FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: reconciliation_matches; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.reconciliation_matches ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: reconciliation_matches reconciliation_matches_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY reconciliation_matches_insert ON finance.reconciliation_matches FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: reconciliation_matches reconciliation_matches_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY reconciliation_matches_select ON finance.reconciliation_matches FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: reconciliation_openings; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.reconciliation_openings ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: reconciliation_openings reconciliation_openings_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY reconciliation_openings_insert ON finance.reconciliation_openings FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: reconciliation_openings reconciliation_openings_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY reconciliation_openings_select ON finance.reconciliation_openings FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: reconciliation_openings reconciliation_openings_update; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY reconciliation_openings_update ON finance.reconciliation_openings FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: reconciliation_runs; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.reconciliation_runs ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: reconciliation_runs reconciliation_runs_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY reconciliation_runs_insert ON finance.reconciliation_runs FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: reconciliation_runs reconciliation_runs_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY reconciliation_runs_select ON finance.reconciliation_runs FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: reconciliation_runs reconciliation_runs_update; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY reconciliation_runs_update ON finance.reconciliation_runs FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: statement_lines; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.statement_lines ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: statement_lines statement_lines_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY statement_lines_insert ON finance.statement_lines FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: statement_lines statement_lines_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY statement_lines_select ON finance.statement_lines FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: statement_voids; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.statement_voids ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: statement_voids statement_voids_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY statement_voids_insert ON finance.statement_voids FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: statement_voids statement_voids_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY statement_voids_select ON finance.statement_voids FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: statement_voids statement_voids_update; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY statement_voids_update ON finance.statement_voids FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: status_history; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -41539,6 +43956,13 @@ GRANT ALL ON FUNCTION finance.check_invoice_issue(p_new finance.invoices) TO app
 REVOKE ALL ON FUNCTION finance.check_journal_entry_insert() FROM PUBLIC;
 
 --
+-- Name: FUNCTION clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date) TO app_api;
+
+--
 -- Name: FUNCTION divide_rounded(p_numerator numeric, p_denominator numeric, p_mode text); Type: ACL; Schema: finance; Owner: app_migrator
 --
 
@@ -41653,6 +44077,60 @@ REVOKE ALL ON FUNCTION finance.guard_payment_insert() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION finance.guard_provider_event_insert() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_provider_statement_change(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_provider_statement_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_provider_statement_insert(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_provider_statement_insert() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_reconciliation_adjustment_change(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_reconciliation_adjustment_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_reconciliation_item_insert(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_reconciliation_item_insert() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_reconciliation_match_insert(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_reconciliation_match_insert() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_reconciliation_opening_change(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_reconciliation_opening_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_reconciliation_run_change(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_reconciliation_run_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_statement_line_insert(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_statement_line_insert() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_statement_void_change(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_statement_void_change() FROM PUBLIC;
 
 --
 -- Name: FUNCTION guard_student_award_change(); Type: ACL; Schema: finance; Owner: app_migrator
@@ -41989,6 +44467,13 @@ REVOKE ALL ON FUNCTION finance.lines_same_tx() FROM PUBLIC;
 REVOKE ALL ON FUNCTION finance.lock_book_periods(p_tenant_id uuid) FROM PUBLIC;
 
 --
+-- Name: FUNCTION lock_reconciliation(p_provider_account_id uuid); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.lock_reconciliation(p_provider_account_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.lock_reconciliation(p_provider_account_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION lookup_provider_account(p_provider text, p_account_ref text); Type: ACL; Schema: finance; Owner: fn_finance_webhooks
 --
 
@@ -42097,6 +44582,110 @@ REVOKE ALL ON FUNCTION finance.purge_expired_idempotency_keys(p_limit integer) F
 GRANT ALL ON FUNCTION finance.purge_expired_idempotency_keys(p_limit integer) TO app_worker;
 
 --
+-- Name: TABLE reconciliation_openings; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.reconciliation_openings TO app_api;
+
+--
+-- Name: COLUMN reconciliation_openings.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.reconciliation_openings TO app_api;
+
+--
+-- Name: COLUMN reconciliation_openings.provider_account_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(provider_account_id) ON TABLE finance.reconciliation_openings TO app_api;
+
+--
+-- Name: COLUMN reconciliation_openings.cutoff_date; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(cutoff_date) ON TABLE finance.reconciliation_openings TO app_api;
+
+--
+-- Name: COLUMN reconciliation_openings.status; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE finance.reconciliation_openings TO app_api;
+
+--
+-- Name: FUNCTION reconciliation_cutoff(p_tenant_id uuid, p_provider_account_id uuid); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.reconciliation_cutoff(p_tenant_id uuid, p_provider_account_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.reconciliation_cutoff(p_tenant_id uuid, p_provider_account_id uuid) TO app_api;
+
+--
+-- Name: TABLE reconciliation_adjustments; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.reconciliation_adjustments TO app_api;
+
+--
+-- Name: COLUMN reconciliation_adjustments.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.reconciliation_adjustments TO app_api;
+
+--
+-- Name: COLUMN reconciliation_adjustments.run_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(run_id) ON TABLE finance.reconciliation_adjustments TO app_api;
+
+--
+-- Name: COLUMN reconciliation_adjustments.item_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(item_id) ON TABLE finance.reconciliation_adjustments TO app_api;
+
+--
+-- Name: COLUMN reconciliation_adjustments.amount_minor; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(amount_minor) ON TABLE finance.reconciliation_adjustments TO app_api;
+
+--
+-- Name: COLUMN reconciliation_adjustments.currency; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(currency) ON TABLE finance.reconciliation_adjustments TO app_api;
+
+--
+-- Name: COLUMN reconciliation_adjustments.reason_code; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(reason_code) ON TABLE finance.reconciliation_adjustments TO app_api;
+
+--
+-- Name: COLUMN reconciliation_adjustments.reverses_adjustment_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(reverses_adjustment_id) ON TABLE finance.reconciliation_adjustments TO app_api;
+
+--
+-- Name: COLUMN reconciliation_adjustments.status; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE finance.reconciliation_adjustments TO app_api;
+
+--
+-- Name: COLUMN reconciliation_adjustments.journal_entry_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(journal_entry_id) ON TABLE finance.reconciliation_adjustments TO app_api;
+
+--
+-- Name: FUNCTION reconciliation_item_open(p_tenant_id uuid, p_item_id uuid); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.reconciliation_item_open(p_tenant_id uuid, p_item_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.reconciliation_item_open(p_tenant_id uuid, p_item_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION record_checkout_opened(p_session_id uuid, p_provider_session_ref text, p_checkout_url text, p_expires_at timestamp with time zone); Type: ACL; Schema: finance; Owner: fn_finance_payments
 --
 
@@ -42116,6 +44705,13 @@ REVOKE ALL ON FUNCTION finance.record_document_status() FROM PUBLIC;
 REVOKE ALL ON FUNCTION finance.require_book_in_scope(p_tenant_id uuid) FROM PUBLIC;
 
 --
+-- Name: FUNCTION require_cutoff_before_payments(p_opening finance.reconciliation_openings); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.require_cutoff_before_payments(p_opening finance.reconciliation_openings) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.require_cutoff_before_payments(p_opening finance.reconciliation_openings) TO app_api;
+
+--
 -- Name: FUNCTION require_payment_webhook(); Type: ACL; Schema: finance; Owner: app_migrator
 --
 
@@ -42131,19 +44727,214 @@ GRANT ALL ON FUNCTION finance.reverse_journal_entry(p_tenant_id uuid, p_entry_id
 GRANT ALL ON FUNCTION finance.reverse_journal_entry(p_tenant_id uuid, p_entry_id uuid, p_idempotency_key text, p_effective_on date, p_reason_code text, p_correlation_id uuid) TO app_worker;
 
 --
+-- Name: FUNCTION two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint) TO app_api;
+
+--
+-- Name: TABLE journal_entries; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.journal_entries TO app_api;
+GRANT SELECT ON TABLE finance.journal_entries TO app_worker;
+GRANT SELECT ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.period_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(period_id) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.effective_on; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(effective_on) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.kind; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(kind) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.description; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(description) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.reason_code; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(reason_code) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.source_module; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(source_module) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.source_type; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(source_type) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.source_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(source_id) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.idempotency_key; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(idempotency_key) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.request_hash; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(request_hash) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.reverses_entry_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(reverses_entry_id) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.posted_by_type; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(posted_by_type) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: COLUMN journal_entries.posted_by; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(posted_by) ON TABLE finance.journal_entries TO fn_finance_ledger;
+
+--
+-- Name: TABLE reconciliation_matches; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.reconciliation_matches TO app_api;
+
+--
+-- Name: COLUMN reconciliation_matches.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.reconciliation_matches TO app_api;
+
+--
+-- Name: COLUMN reconciliation_matches.run_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(run_id) ON TABLE finance.reconciliation_matches TO app_api;
+
+--
+-- Name: COLUMN reconciliation_matches.statement_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(statement_id) ON TABLE finance.reconciliation_matches TO app_api;
+
+--
+-- Name: COLUMN reconciliation_matches.line_no; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(line_no) ON TABLE finance.reconciliation_matches TO app_api;
+
+--
+-- Name: COLUMN reconciliation_matches.matched_type; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(matched_type) ON TABLE finance.reconciliation_matches TO app_api;
+
+--
+-- Name: COLUMN reconciliation_matches.payment_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(payment_id) ON TABLE finance.reconciliation_matches TO app_api;
+
+--
+-- Name: TABLE statement_lines; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.statement_lines TO app_api;
+
+--
+-- Name: COLUMN statement_lines.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.statement_lines TO app_api;
+
+--
+-- Name: COLUMN statement_lines.statement_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(statement_id) ON TABLE finance.statement_lines TO app_api;
+
+--
+-- Name: COLUMN statement_lines.line_no; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(line_no) ON TABLE finance.statement_lines TO app_api;
+
+--
+-- Name: COLUMN statement_lines.kind; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(kind) ON TABLE finance.statement_lines TO app_api;
+
+--
+-- Name: COLUMN statement_lines.provider_ref; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(provider_ref) ON TABLE finance.statement_lines TO app_api;
+
+--
+-- Name: COLUMN statement_lines.amount_minor; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(amount_minor) ON TABLE finance.statement_lines TO app_api;
+
+--
+-- Name: COLUMN statement_lines.currency; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(currency) ON TABLE finance.statement_lines TO app_api;
+
+--
+-- Name: COLUMN statement_lines.booked_on; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(booked_on) ON TABLE finance.statement_lines TO app_api;
+
+--
+-- Name: FUNCTION run_postings_valid(p_tenant_id uuid, p_run_id uuid, p_provider text); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.run_postings_valid(p_tenant_id uuid, p_run_id uuid, p_provider text) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.run_postings_valid(p_tenant_id uuid, p_run_id uuid, p_provider text) TO app_api;
+
+--
 -- Name: FUNCTION set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
 --
 
 REVOKE ALL ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) TO app_api;
 GRANT ALL ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) TO app_worker;
-
---
--- Name: FUNCTION two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint); Type: ACL; Schema: finance; Owner: app_migrator
---
-
-REVOKE ALL ON FUNCTION finance.two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint) FROM PUBLIC;
-GRANT ALL ON FUNCTION finance.two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint) TO app_api;
 
 --
 -- Name: FUNCTION write_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_reason_code text, p_source_module text, p_source_type text, p_source_id uuid, p_reverses_entry_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
@@ -45251,98 +48042,6 @@ GRANT INSERT(due_on) ON TABLE finance.invoice_installments TO app_api;
 GRANT INSERT(amount_minor) ON TABLE finance.invoice_installments TO app_api;
 
 --
--- Name: TABLE journal_entries; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE finance.journal_entries TO app_api;
-GRANT SELECT ON TABLE finance.journal_entries TO app_worker;
-GRANT SELECT ON TABLE finance.journal_entries TO fn_finance_ledger;
-
---
--- Name: COLUMN journal_entries.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(tenant_id) ON TABLE finance.journal_entries TO fn_finance_ledger;
-
---
--- Name: COLUMN journal_entries.period_id; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(period_id) ON TABLE finance.journal_entries TO fn_finance_ledger;
-
---
--- Name: COLUMN journal_entries.effective_on; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(effective_on) ON TABLE finance.journal_entries TO fn_finance_ledger;
-
---
--- Name: COLUMN journal_entries.kind; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(kind) ON TABLE finance.journal_entries TO fn_finance_ledger;
-
---
--- Name: COLUMN journal_entries.description; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(description) ON TABLE finance.journal_entries TO fn_finance_ledger;
-
---
--- Name: COLUMN journal_entries.reason_code; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(reason_code) ON TABLE finance.journal_entries TO fn_finance_ledger;
-
---
--- Name: COLUMN journal_entries.source_module; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(source_module) ON TABLE finance.journal_entries TO fn_finance_ledger;
-
---
--- Name: COLUMN journal_entries.source_type; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(source_type) ON TABLE finance.journal_entries TO fn_finance_ledger;
-
---
--- Name: COLUMN journal_entries.source_id; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(source_id) ON TABLE finance.journal_entries TO fn_finance_ledger;
-
---
--- Name: COLUMN journal_entries.idempotency_key; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(idempotency_key) ON TABLE finance.journal_entries TO fn_finance_ledger;
-
---
--- Name: COLUMN journal_entries.request_hash; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(request_hash) ON TABLE finance.journal_entries TO fn_finance_ledger;
-
---
--- Name: COLUMN journal_entries.reverses_entry_id; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(reverses_entry_id) ON TABLE finance.journal_entries TO fn_finance_ledger;
-
---
--- Name: COLUMN journal_entries.posted_by_type; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(posted_by_type) ON TABLE finance.journal_entries TO fn_finance_ledger;
-
---
--- Name: COLUMN journal_entries.posted_by; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(posted_by) ON TABLE finance.journal_entries TO fn_finance_ledger;
-
---
 -- Name: TABLE payments; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
@@ -45524,6 +48223,192 @@ GRANT INSERT(payload_sha256) ON TABLE finance.provider_events TO app_api;
 --
 
 GRANT INSERT(result) ON TABLE finance.provider_events TO app_api;
+
+--
+-- Name: TABLE provider_statements; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.provider_statements TO app_api;
+
+--
+-- Name: COLUMN provider_statements.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.provider_statements TO app_api;
+
+--
+-- Name: COLUMN provider_statements.provider_account_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(provider_account_id) ON TABLE finance.provider_statements TO app_api;
+
+--
+-- Name: COLUMN provider_statements.currency; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(currency) ON TABLE finance.provider_statements TO app_api;
+
+--
+-- Name: COLUMN provider_statements.statement_ref; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(statement_ref) ON TABLE finance.provider_statements TO app_api;
+
+--
+-- Name: COLUMN provider_statements.period_start; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(period_start) ON TABLE finance.provider_statements TO app_api;
+
+--
+-- Name: COLUMN provider_statements.period_end; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(period_end) ON TABLE finance.provider_statements TO app_api;
+
+--
+-- Name: COLUMN provider_statements.format; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(format) ON TABLE finance.provider_statements TO app_api;
+
+--
+-- Name: COLUMN provider_statements.file_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(file_id) ON TABLE finance.provider_statements TO app_api;
+
+--
+-- Name: COLUMN provider_statements.file_sha256; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(file_sha256) ON TABLE finance.provider_statements TO app_api;
+
+--
+-- Name: COLUMN provider_statements.line_count; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(line_count) ON TABLE finance.provider_statements TO app_api;
+
+--
+-- Name: COLUMN provider_statements.status; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE finance.provider_statements TO app_api;
+
+--
+-- Name: TABLE reconciliation_items; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.reconciliation_items TO app_api;
+
+--
+-- Name: COLUMN reconciliation_items.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.reconciliation_items TO app_api;
+
+--
+-- Name: COLUMN reconciliation_items.run_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(run_id) ON TABLE finance.reconciliation_items TO app_api;
+
+--
+-- Name: COLUMN reconciliation_items.statement_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(statement_id) ON TABLE finance.reconciliation_items TO app_api;
+
+--
+-- Name: COLUMN reconciliation_items.kind; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(kind) ON TABLE finance.reconciliation_items TO app_api;
+
+--
+-- Name: COLUMN reconciliation_items.line_no; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(line_no) ON TABLE finance.reconciliation_items TO app_api;
+
+--
+-- Name: COLUMN reconciliation_items.payment_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(payment_id) ON TABLE finance.reconciliation_items TO app_api;
+
+--
+-- Name: COLUMN reconciliation_items.difference_minor; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(difference_minor) ON TABLE finance.reconciliation_items TO app_api;
+
+--
+-- Name: TABLE reconciliation_runs; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.reconciliation_runs TO app_api;
+
+--
+-- Name: COLUMN reconciliation_runs.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.reconciliation_runs TO app_api;
+
+--
+-- Name: COLUMN reconciliation_runs.statement_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(statement_id) ON TABLE finance.reconciliation_runs TO app_api;
+
+--
+-- Name: COLUMN reconciliation_runs.provider_account_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(provider_account_id) ON TABLE finance.reconciliation_runs TO app_api;
+
+--
+-- Name: COLUMN reconciliation_runs.currency; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(currency) ON TABLE finance.reconciliation_runs TO app_api;
+
+--
+-- Name: COLUMN reconciliation_runs.status; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE finance.reconciliation_runs TO app_api;
+
+--
+-- Name: TABLE statement_voids; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.statement_voids TO app_api;
+
+--
+-- Name: COLUMN statement_voids.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.statement_voids TO app_api;
+
+--
+-- Name: COLUMN statement_voids.statement_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(statement_id) ON TABLE finance.statement_voids TO app_api;
+
+--
+-- Name: COLUMN statement_voids.reason_code; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(reason_code) ON TABLE finance.statement_voids TO app_api;
+
+--
+-- Name: COLUMN statement_voids.status; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE finance.statement_voids TO app_api;
 
 --
 -- Name: TABLE status_history; Type: ACL; Schema: finance; Owner: app_migrator

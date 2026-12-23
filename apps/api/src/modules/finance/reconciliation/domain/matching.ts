@@ -1,0 +1,230 @@
+import type { ReconciliationItemKind } from '@ivu/contracts';
+import type { StatementLineKind } from './statement-parser.js';
+
+// The matching rules of a reconciliation run (Milestone 1 task 32; FINF-05;
+// database design D6 "Reconciliation"). Pure: the run reads the statement's
+// lines and the provider account's payments, and this decides, with no
+// tolerance and no guessing (money is exact, D5):
+//
+// - a charge matches the payment with its provider reference only when the
+//   minor units, the currency and the payment date (the provider's capture
+//   day in the book's zone, task 31) are all equal; the same reference
+//   with any other value is a mismatch; no such payment is "not found"; a
+//   payment another posted run already reconciled is "already reconciled":
+//   if a provider line already listed it there (a match or a line item),
+//   this listing is compared with the latest such listing: equal in minor
+//   units and currency (the day always differs, statements never overlap),
+//   it is a duplicate without money; otherwise its difference is the
+//   change in minor units; if that run only held it as missing (never
+//   listed), the provider shows the money now (+ the line's amount);
+// - a fee and a payout match by rule: the run posts them when a second
+//   person approves it (Dr provider fees or the payout bank account / Cr
+//   provider clearing), unless another posted run already posted the same
+//   kind and reference ("already reconciled": never posted twice);
+// - a refund or dispute line waits in the queue until the refund and
+//   dispute work (task 54, Phase 2) can match it;
+// - a payment of the account dated inside the statement's days that no
+//   line matched and no other run reconciled is "not on statement"; one
+//   dated before them (on or after the cutoff) that no posted run ever
+//   matched or held is "recorded late" (its webhook came after its own
+//   statement's run);
+// - a payment dated before the account's opening cutoff that no posted
+//   run reconciled is an "opening payment" (its webhook came late: a cutoff
+//   is never later than the account's first payment);
+// - a duplicate listing (equal to the latest earlier one) has no money difference
+//   and is settled by two people without money (`duplicate_listing`; the
+//   database checks the equality again); a changed one goes through the
+//   ledger.
+//
+// Each item carries what it does to provider clearing if the statement is
+// right: + the provider holds more than the ledger says, - less.
+
+/** One statement line as the run reads it. */
+export interface MatchLine {
+  readonly lineNo: number;
+  readonly kind: StatementLineKind;
+  readonly providerRef: string;
+  readonly amountMinor: bigint;
+  readonly currency: string;
+  readonly bookedOn: string;
+  /**
+   * For a fee or payout: the latest line of the same kind and reference
+   * that a posted or closed run of another statement of the account already
+   * accounted for (posted, or queued as a relisting), or null.
+   */
+  readonly earlierListing?: EarlierListing | null;
+}
+
+/** An earlier provider listing of the same movement. */
+export interface EarlierListing {
+  readonly amountMinor: bigint;
+  readonly currency: string;
+  readonly bookedOn: string;
+}
+
+/**
+ * Equal in minor units and currency. The day is not compared: statements of
+ * an account never overlap, so a relisting is always on another day.
+ */
+function sameListing(line: MatchLine, earlier: EarlierListing): boolean {
+  return line.amountMinor === earlier.amountMinor && line.currency === earlier.currency;
+}
+
+/** The change a relisting brings: 0 when equal, else the change in minor units. */
+function relistingDifference(line: MatchLine, earlier: EarlierListing): bigint {
+  if (sameListing(line, earlier) || line.currency !== earlier.currency) return 0n;
+  return line.amountMinor - earlier.amountMinor;
+}
+
+/** One succeeded payment of the provider account. */
+export interface MatchPayment {
+  readonly id: string;
+  readonly providerRef: string;
+  readonly amountMinor: bigint;
+  readonly currency: string;
+  readonly paymentDate: string;
+  /** True when a posted or closed run of another statement matched it or holds it as an item. */
+  readonly reconciledElsewhere: boolean;
+  /**
+   * The latest provider line of another posted run that already listed
+   * it (a match, a mismatch or an already-reconciled item), or null when
+   * such a run only holds it as missing from its statement.
+   */
+  readonly earlierListing?: EarlierListing | null;
+}
+
+/** A rule match of one line. */
+export interface LineMatch {
+  readonly lineNo: number;
+  readonly matchedType: 'payment' | 'fee' | 'payout';
+  readonly paymentId: string | null;
+}
+
+/** One entry of the unmatched queue. */
+export interface MatchItem {
+  readonly kind: ReconciliationItemKind;
+  readonly lineNo: number | null;
+  readonly paymentId: string | null;
+  readonly differenceMinor: bigint;
+}
+
+/** What one run found. */
+export interface MatchResult {
+  readonly matches: readonly LineMatch[];
+  readonly items: readonly MatchItem[];
+}
+
+/** Matches a statement's lines to the account's payments (see above). */
+export function matchStatement(input: {
+  /** The account's approved opening cutoff, `YYYY-MM-DD`. */
+  readonly openingCutoff?: string | null;
+  readonly periodStart: string;
+  readonly periodEnd: string;
+  readonly lines: readonly MatchLine[];
+  readonly payments: readonly MatchPayment[];
+}): MatchResult {
+  const byRef = new Map(input.payments.map((payment) => [payment.providerRef, payment]));
+  const matches: LineMatch[] = [];
+  const items: MatchItem[] = [];
+  const matchedPayments = new Set<string>();
+
+  for (const line of input.lines) {
+    switch (line.kind) {
+      case 'fee':
+      case 'payout':
+        if (line.earlierListing !== undefined && line.earlierListing !== null) {
+          // Never posted twice: the queue decides (task 32 security review).
+          // Equal to the posted listing: no new money; changed: the change
+          // takes from provider clearing.
+          items.push({
+            kind: 'line_already_reconciled',
+            lineNo: line.lineNo,
+            paymentId: null,
+            differenceMinor: -relistingDifference(line, line.earlierListing),
+          });
+        } else {
+          matches.push({ lineNo: line.lineNo, matchedType: line.kind, paymentId: null });
+        }
+        break;
+      case 'refund':
+      case 'dispute':
+        items.push({
+          kind: 'line_unsupported',
+          lineNo: line.lineNo,
+          paymentId: null,
+          differenceMinor: -line.amountMinor,
+        });
+        break;
+      case 'charge': {
+        const payment = byRef.get(line.providerRef);
+        if (payment === undefined) {
+          items.push({
+            kind: 'charge_not_found',
+            lineNo: line.lineNo,
+            paymentId: null,
+            differenceMinor: line.amountMinor,
+          });
+        } else if (payment.reconciledElsewhere) {
+          items.push({
+            kind: 'charge_already_reconciled',
+            lineNo: line.lineNo,
+            paymentId: payment.id,
+            // Listed before: compared with that listing. Only held as
+            // missing before: the provider shows the money now.
+            differenceMinor:
+              payment.earlierListing !== undefined && payment.earlierListing !== null
+                ? relistingDifference(line, payment.earlierListing)
+                : line.amountMinor,
+          });
+        } else if (
+          payment.amountMinor !== line.amountMinor ||
+          payment.currency !== line.currency ||
+          payment.paymentDate !== line.bookedOn
+        ) {
+          // Counted as seen: the mismatch item stands for the payment too.
+          matchedPayments.add(payment.id);
+          items.push({
+            kind: 'charge_mismatch',
+            lineNo: line.lineNo,
+            paymentId: payment.id,
+            differenceMinor:
+              payment.currency === line.currency ? line.amountMinor - payment.amountMinor : 0n,
+          });
+        } else {
+          matchedPayments.add(payment.id);
+          matches.push({ lineNo: line.lineNo, matchedType: 'payment', paymentId: payment.id });
+        }
+        break;
+      }
+    }
+  }
+
+  for (const payment of input.payments) {
+    if (payment.reconciledElsewhere || matchedPayments.has(payment.id)) continue;
+    if (payment.paymentDate >= input.periodStart && payment.paymentDate <= input.periodEnd) {
+      items.push({
+        kind: 'payment_not_on_statement',
+        lineNo: null,
+        paymentId: payment.id,
+        differenceMinor: -payment.amountMinor,
+      });
+    } else if (payment.paymentDate < input.periodStart) {
+      // Before the opening cutoff (first statement): an opening item to
+      // settle through the ledger. Otherwise dated before this statement and
+      // never reconciled (a webhook that arrived after its statement's run):
+      // queued here, never lost.
+      items.push({
+        kind:
+          input.openingCutoff !== undefined &&
+          input.openingCutoff !== null &&
+          payment.paymentDate < input.openingCutoff
+            ? 'opening_payment'
+            : 'payment_recorded_late',
+        lineNo: null,
+        paymentId: payment.id,
+        differenceMinor: -payment.amountMinor,
+      });
+    }
+  }
+  return { matches, items };
+}

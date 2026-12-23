@@ -26,6 +26,7 @@ export const FilePurposeSchema = z.enum([
   'franchise.teach_out_plan',
   'franchise.teach_out_funding',
   'admissions.identity_document',
+  'finance.provider_statement',
 ]);
 
 /**
@@ -42,7 +43,13 @@ export const SelfFilePurposeSchema = z.enum([
 ]);
 
 /** The types an upload may declare; the server checks the real bytes against it. */
-export const FileContentTypeSchema = z.enum(['application/pdf', 'image/png', 'image/jpeg']);
+export const FileContentTypeSchema = z.enum([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  // Plain CSV text: provider statements only (Milestone 1 task 32).
+  'text/csv',
+]);
 
 /** The largest size any purpose allows (100 MiB); each purpose has its own, lower limit. */
 export const MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024;

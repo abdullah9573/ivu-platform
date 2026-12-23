@@ -25,6 +25,8 @@ export function downloadFileName(fileId: string, contentType: string): string {
         ? 'png'
         : contentType === 'image/jpeg'
           ? 'jpg'
-          : 'bin';
+          : contentType === 'text/csv'
+            ? 'csv'
+            : 'bin';
   return `file-${fileId}.${extension}`;
 }
