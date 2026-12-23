@@ -11,10 +11,16 @@ import {
 } from './applications/api/staff-applications.controller.js';
 import { CatalogEntriesController } from './catalog/api/catalog-entries.controller.js';
 import { PublicCatalogController } from './catalog/api/public-catalog.controller.js';
+import type { ObjectStorage } from '../files/index.js';
 import { DuplicatePersonsController } from './duplicate-persons/api/duplicate-persons.controller.js';
+import {
+  HqEligibilityController,
+  TenantEligibilityController,
+} from './eligibility/api/eligibility.controller.js';
 import {
   ADMISSIONS_ALERT_SINK,
   ADMISSIONS_APPLICANT_CLIENT_IDS,
+  ADMISSIONS_FILE_STORAGE,
   ADMISSIONS_KEY_STORE,
 } from './leads/api/admissions-tokens.js';
 import { LeadDisputesController } from './leads/api/lead-disputes.controller.js';
@@ -31,6 +37,11 @@ export interface AdmissionsModuleOptions {
    * only they may use the applicant's application routes (Decisions 13, task 24).
    */
   readonly applicantClientIds: readonly string[];
+  /**
+   * The files storage (the files module's), from which staff downloads of
+   * application documents are presigned (task 26).
+   */
+  readonly fileStorage: ObjectStorage;
 }
 
 /**
@@ -39,7 +50,8 @@ export interface AdmissionsModuleOptions {
  * OPS-02), the tenants' catalog entries with the public program catalog
  * (Milestone 1 task 22, CMS-ADM-01), and applications with their documents
  * (Milestone 1 task 24, CMS-ADM-02), and the HQ queue of duplicate
- * persons found at submission (Milestone 1 task 25). It uses the API's database clients
+ * persons found at submission (Milestone 1 task 25), and eligibility decisions
+ * with identity confirmations (Milestone 1 task 26). It uses the API's database clients
  * from DatabaseModule (global).
  */
 @Module({})
@@ -56,11 +68,14 @@ export class AdmissionsModule {
         TenantApplicationsController,
         ApplicationReassignmentController,
         DuplicatePersonsController,
+        TenantEligibilityController,
+        HqEligibilityController,
       ],
       providers: [
         { provide: ADMISSIONS_KEY_STORE, useValue: options.keyStore },
         { provide: ADMISSIONS_ALERT_SINK, useValue: options.alert ?? loggingAlertSink() },
         { provide: ADMISSIONS_APPLICANT_CLIENT_IDS, useValue: options.applicantClientIds },
+        { provide: ADMISSIONS_FILE_STORAGE, useValue: options.fileStorage },
       ],
     };
   }

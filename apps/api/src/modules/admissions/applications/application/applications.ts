@@ -1298,10 +1298,10 @@ export async function readTenantApplication(
     status: summary.status,
     formAnswers: await decryptAnswers(keyStore, caller.personId, row),
     privacyNoticeVersionId: row.policy_version_id,
-    // Staff never read the applicant's uploads here: the files stay with
-    // their uploader until the document check of task 26, whose reader must
-    // check again that each file is the applicant's own upload of the
-    // document's purpose (TODO(M1-26)).
+    // Staff never read the applicant's uploads here: they download each
+    // document through the eligibility routes (task 26), whose definer
+    // checks again that the file is the applicant's own clean upload of the
+    // document's purpose, and audits the link.
     documents: toDocuments(documents, new Map()),
     history: toHistory(history),
     submittedAt: summary.submittedAt,

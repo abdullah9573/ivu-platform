@@ -307,6 +307,37 @@ export const curriculumFileSchema = z.strictObject({
       ),
     }),
   ),
+  /**
+   * Eligibility rules per program version (Milestone 1 task 26, CMS-ADM-03):
+   * versioned on their own, so a new rule version may follow a program
+   * version that already exists. Optional so a file written before them
+   * stays valid (and keeps its approval hash).
+   */
+  eligibilityRules: z
+    .array(
+      z.strictObject({
+        id,
+        /** The program version the rule is for. */
+        programVersion: versionRef,
+        versionNo: positive,
+        status: versionStatus,
+        effectiveFrom: date,
+        approval: approvalRef,
+        /** The checks an applicant must pass; the counsellor verifies each. */
+        checks: z
+          .array(
+            z.strictObject({
+              code: z.string().regex(/^[a-z][a-z0-9_]{0,39}$/, 'check code'),
+              kind: z.enum(['academic', 'language', 'experience', 'other']),
+              /** The document kind that evidences it when verified from an upload. */
+              evidence: z.enum(['transcript', 'english_test', 'other']),
+            }),
+          )
+          .min(1)
+          .max(20),
+      }),
+    )
+    .optional(),
 });
 
 // ---------------------------------------------------------------------------
