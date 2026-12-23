@@ -175,6 +175,7 @@ async function receiptCase(
   db: Database,
   keyStore: PersonalDataKeyStore,
   context: TransactionContext,
+  tenantId: string,
   token: string | null,
   index: Buffer,
 ): Promise<string | null> {
@@ -183,7 +184,8 @@ async function receiptCase(
   return mapped(() =>
     withTransactionContext(db, context, async (tx) => {
       const result = await tx.execute<{ ticket_id: string | null }>(
-        sql`SELECT services.report_receipt_case(${receipt.hmac}::bytea, ${index}::bytea)::text
+        sql`SELECT services.report_receipt_case(${tenantId}::uuid, ${receipt.hmac}::bytea,
+                                                ${index}::bytea)::text
                    AS ticket_id`,
       );
       return result.rows[0]?.ticket_id ?? null;
@@ -362,7 +364,10 @@ export async function reportConcern(
     ),
   );
   const ticketId = outcome.replayed
-    ? await receiptCase(db, keyStore, context, outcome.result.resourceId, index.hmac)
+    ? outcome.result.resourceType === 'services.ticket'
+      ? // A key stored before the receipt tokens (at most 24 hours old).
+        outcome.result.resourceId
+      : await receiptCase(db, keyStore, context, tenantId, outcome.result.resourceId, index.hmac)
     : outcome.value.ticketId;
   if (ticketId === null) throw new ConflictException({ code: 'services.retry' });
   if (!outcome.replayed && outcome.value.firstOverLimit) {
@@ -585,7 +590,7 @@ export async function readOfficerCase(
       );
       // The same transaction as the audited case read (hardening).
       const unverified = await tx.execute<{ subject: string | null }>(
-        sql`SELECT services.officer_case_unverified_subject(${caseId}::uuid)::text AS subject`,
+        sql`SELECT services.officer_case_unverified_subject(${caseId}::uuid, ${correlation()}::uuid)::text AS subject`,
       );
       return { rows: result.rows, unverified: unverified.rows[0]?.subject ?? null };
     }),
@@ -733,7 +738,7 @@ export async function listLeadCases(
       const result = await tx.execute<AssignmentRow>(
         sql`SELECT tenant_id_out::text AS tenant_id_out, ticket_id_out::text AS ticket_id_out,
                    priority_out, status_out, created_at_out, assignees_out::text[] AS assignees_out
-              FROM services.lead_safeguarding_cases(${page.limit + 1}::integer,
+              FROM services.lead_safeguarding_cases_v2(${page.limit + 1}::integer,
                                                     ${page.beforeId ?? null}::uuid,
                                                     ${correlation()}::uuid)`,
       );
@@ -774,7 +779,7 @@ export async function listEligibleOfficers(
   const candidates = await mapped(() =>
     withTransactionContext(db, context, async (tx) => {
       const result = await tx.execute<{ person_id: string }>(
-        sql`SELECT c::text AS person_id FROM services.case_officer_candidates(${caseId}::uuid) c`,
+        sql`SELECT c::text AS person_id FROM services.case_officer_candidates_v2(${caseId}::uuid) c`,
       );
       return result.rows.map((row) => row.person_id);
     }),
@@ -790,7 +795,7 @@ export async function listEligibleOfficers(
     withTransactionContext(db, context, async (tx) => {
       const result = await tx.execute<{ person_id: string }>(
         sql`SELECT e::text AS person_id
-              FROM services.eligible_case_officers(
+              FROM services.eligible_case_officers_v2(
                      ${caseId}::uuid, ${sql.param(candidates)}::uuid[],
                      ${sql.param(indexes.map((index) => index.hmac))}::bytea[],
                      ${keyVersion}::integer, ${correlation()}::uuid) e`,
@@ -826,7 +831,7 @@ export async function grantCase(
         { ...write.idempotency, tenantId: HQ_TENANT_ID, principalId: caller.personId },
         async (tx) => {
           const result = await tx.execute<{ access_id: string }>(
-            sql`SELECT services.grant_safeguarding_case(
+            sql`SELECT services.grant_safeguarding_case_v2(
                          ${caseId}::uuid, ${grant.personId}::uuid, ${grant.mode},
                          ${assignee.hmac}::bytea, ${assignee.keyVersion}::integer,
                          ${correlation()}::uuid)::text AS access_id`,
@@ -851,7 +856,7 @@ export async function grantCase(
     ) {
       await withTransactionContext(db, context, (tx) =>
         tx.execute(
-          sql`SELECT services.record_refused_assignment(${caseId}::uuid, ${correlation()}::uuid)`,
+          sql`SELECT services.record_refused_assignment_v2(${caseId}::uuid, ${correlation()}::uuid)`,
         ),
       );
     }

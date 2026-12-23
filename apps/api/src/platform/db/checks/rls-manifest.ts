@@ -4011,13 +4011,20 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'services.safeguarding_report_precheck(uuid, bytea, uuid, text, uuid)': ['app_api'],
   'services.own_new_case(uuid, uuid, bytea)': [],
   'services.issue_report_receipt(uuid, uuid, bytea, bytea)': ['app_api'],
-  'services.report_receipt_case(bytea, bytea)': ['app_api'],
+  'services.report_receipt_case(uuid, bytea, bytea)': ['app_api'],
   'services.guard_unverified_subject_access()': [],
   'services.guard_hardening_record_delete()': [],
   'services.blur_report_key_times()': [],
+  'services.lead_case_v2(uuid)': [],
+  'services.officer_eligible_v2(services.tickets, uuid, bytea, integer)': [],
+  'services.case_officer_candidates_v2(uuid)': ['app_api'],
+  'services.eligible_case_officers_v2(uuid, uuid[], bytea[], integer, uuid)': ['app_api'],
+  'services.grant_safeguarding_case_v2(uuid, uuid, text, bytea, integer, uuid)': ['app_api'],
+  'services.record_refused_assignment_v2(uuid, uuid)': ['app_api'],
+  'services.lead_safeguarding_cases_v2(integer, uuid, uuid)': ['app_api'],
   'services.guard_ticket_delete_unverified()': [],
   'services.record_unverified_subject(uuid, uuid, bytea, uuid)': ['app_api'],
-  'services.officer_case_unverified_subject(uuid)': ['app_api'],
+  'services.officer_case_unverified_subject(uuid, uuid)': ['app_api'],
 };
 
 /**

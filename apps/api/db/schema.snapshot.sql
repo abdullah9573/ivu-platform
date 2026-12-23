@@ -21815,6 +21815,37 @@ ALTER FUNCTION services.case_officer_candidates(p_ticket_id uuid) OWNER TO fn_se
 COMMENT ON FUNCTION services.case_officer_candidates(p_ticket_id uuid) IS 'The current officers a lead might give a case to, before the conflict checks (task 45).';
 
 --
+-- Name: case_officer_candidates_v2(uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.case_officer_candidates_v2(p_ticket_id uuid) RETURNS SETOF uuid
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_ticket services.tickets;
+BEGIN
+  v_ticket := services.lead_case_v2(p_ticket_id);
+  RETURN QUERY
+    SELECT o.person_id FROM core.current_safeguarding_officers() AS o (person_id)
+     WHERE o.person_id IS DISTINCT FROM app.person_id()
+       AND NOT EXISTS (SELECT 1 FROM sensitive.case_access a
+                        WHERE a.tenant_id = v_ticket.tenant_id AND a.ticket_id = v_ticket.id
+                          AND a.person_id = o.person_id AND a.ended_at IS NULL)
+     ORDER BY o.person_id
+     LIMIT 100;
+END
+$$;
+
+ALTER FUNCTION services.case_officer_candidates_v2(p_ticket_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION case_officer_candidates_v2(p_ticket_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.case_officer_candidates_v2(p_ticket_id uuid) IS 'The current officers a lead might give a case to, never on a case about the lead (task 45 hardening).';
+
+--
 -- Name: close_safeguarding_case(uuid, text, integer, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -21987,6 +22018,57 @@ ALTER FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person_ids uu
 COMMENT ON FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) IS 'The officers who may take a case; conflicted people are left out silently; rate-limited and audited (task 45).';
 
 --
+-- Name: eligible_case_officers_v2(uuid, uuid[], bytea[], integer, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.eligible_case_officers_v2(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) RETURNS SETOF uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_ticket services.tickets;
+BEGIN
+  v_ticket := services.lead_case_v2(p_ticket_id);
+  IF pg_catalog.cardinality(p_person_ids) IS DISTINCT FROM pg_catalog.cardinality(p_assignee_indexes)
+     OR pg_catalog.cardinality(p_person_ids) > 100 THEN
+    RAISE EXCEPTION 'services.grant_invalid: one HMAC per candidate, at most 100'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  -- One read of one lead at a time (advisory key 36, keyed by the lead), so
+  -- parallel requests cannot all pass the count before any inserts; the
+  -- count is a new statement after the lock (a fresh snapshot).
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    73868536, pg_catalog.hashtext(app.person_id()::text));
+  IF (SELECT pg_catalog.count(*) FROM services.eligible_officer_reads r
+       WHERE r.tenant_id = app.hq_tenant_id() AND r.lead_person_id = app.person_id()
+         AND r.created_at > pg_catalog.now() - interval '1 hour') >= 30 THEN
+    RAISE EXCEPTION 'services.eligibility_read_limit: too many reads of eligible officers'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  INSERT INTO services.eligible_officer_reads (tenant_id, lead_person_id, ticket_id)
+  VALUES (app.hq_tenant_id(), app.person_id(), v_ticket.id);
+  PERFORM services.audit_safeguarding(
+    'data_access', 'services.safeguarding_case.eligible_officers_read', 'lead', 'medium',
+    'person', app.person_id(), 'services.ticket', v_ticket.id, v_ticket.tenant_id,
+    p_correlation_id);
+  RETURN QUERY
+    SELECT c.person_id
+      FROM ROWS FROM (pg_catalog.unnest(p_person_ids), pg_catalog.unnest(p_assignee_indexes))
+             AS c (person_id, assignee_index)
+     WHERE services.officer_eligible_v2(v_ticket, c.person_id, c.assignee_index, p_key_version)
+     ORDER BY c.person_id;
+END
+$$;
+
+ALTER FUNCTION services.eligible_case_officers_v2(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION eligible_case_officers_v2(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.eligible_case_officers_v2(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) IS 'The officers who may take a case, the unverified subject left out too; rate-limited and audited (task 45 hardening).';
+
+--
 -- Name: grant_case_access(uuid, uuid, uuid, text, text, boolean, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -22109,6 +22191,73 @@ ALTER FUNCTION services.grant_safeguarding_case(p_ticket_id uuid, p_person_id uu
 --
 
 COMMENT ON FUNCTION services.grant_safeguarding_case(p_ticket_id uuid, p_person_id uuid, p_mode text, p_assignee_index bytea, p_assignee_key_version integer, p_correlation_id uuid) IS 'A safeguarding lead reassigns a case or adds an eligible officer (task 45); audited.';
+
+--
+-- Name: grant_safeguarding_case_v2(uuid, uuid, text, bytea, integer, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.grant_safeguarding_case_v2(p_ticket_id uuid, p_person_id uuid, p_mode text, p_assignee_index bytea, p_assignee_key_version integer, p_correlation_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_ticket services.tickets;
+  v_ended record;
+BEGIN
+  IF p_mode IS NULL OR p_mode NOT IN ('reassign', 'add') THEN
+    RAISE EXCEPTION 'services.grant_invalid: unknown mode'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  v_ticket := services.lead_case_v2(p_ticket_id);
+  PERFORM 1 FROM services.tickets t
+   WHERE t.tenant_id = v_ticket.tenant_id AND t.id = v_ticket.id FOR UPDATE;
+  -- Again under the row lock, as a new statement (a fresh snapshot).
+  v_ticket := services.lead_case_v2(p_ticket_id);
+  IF v_ticket.status <> 'open' THEN
+    RAISE EXCEPTION 'services.case_closed: the case is closed'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_person_id IS NULL OR p_person_id = v_me THEN
+    RAISE EXCEPTION 'services.self_grant: nobody grants case access to themself'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NOT services.officer_eligible_v2(v_ticket, p_person_id, p_assignee_index,
+                                   p_assignee_key_version) THEN
+    RAISE EXCEPTION 'services.assignee_invalid: the person cannot take this case'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_mode = 'reassign' THEN
+    FOR v_ended IN
+      UPDATE sensitive.case_access a
+         SET ended_at = pg_catalog.now(), ended_by = v_me, end_reason = 'reassigned'
+       WHERE a.tenant_id = v_ticket.tenant_id AND a.ticket_id = v_ticket.id
+         AND a.ended_at IS NULL
+      RETURNING a.id, a.person_id
+    LOOP
+      INSERT INTO services.ticket_events (tenant_id, ticket_id, event, person_id, actor_type,
+                                          actor_id, reason_code)
+      VALUES (v_ticket.tenant_id, v_ticket.id, 'access_ended', v_ended.person_id, 'person', v_me,
+              'reassigned');
+      PERFORM services.audit_safeguarding(
+        'admin', 'services.safeguarding_case.access_ended', 'reassigned', 'medium', 'person',
+        v_me, 'services.case_access', v_ended.id, v_ticket.tenant_id, p_correlation_id);
+    END LOOP;
+  END IF;
+  RETURN services.grant_case_access(v_ticket.tenant_id, v_ticket.id, p_person_id, 'assigned',
+                                    CASE WHEN p_mode = 'reassign' THEN 'reassigned'
+                                         ELSE 'additional' END,
+                                    true, p_correlation_id);
+END
+$$;
+
+ALTER FUNCTION services.grant_safeguarding_case_v2(p_ticket_id uuid, p_person_id uuid, p_mode text, p_assignee_index bytea, p_assignee_key_version integer, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION grant_safeguarding_case_v2(p_ticket_id uuid, p_person_id uuid, p_mode text, p_assignee_index bytea, p_assignee_key_version integer, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.grant_safeguarding_case_v2(p_ticket_id uuid, p_person_id uuid, p_mode text, p_assignee_index bytea, p_assignee_key_version integer, p_correlation_id uuid) IS 'A lead reassigns a case or adds an eligible officer; never a case about the lead or to its unverified subject (task 45 hardening).';
 
 --
 -- Name: guard_case_access_change(); Type: FUNCTION; Schema: services; Owner: app_migrator
@@ -22336,9 +22485,12 @@ CREATE FUNCTION services.guard_unverified_subject_access() RETURNS trigger
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
+  -- Neither the grantee nor the caller (a lead granting or ending access)
+  -- may be the case's unverified subject.
   IF EXISTS (SELECT 1 FROM sensitive.case_unverified_subjects u
               WHERE u.tenant_id = NEW.tenant_id AND u.ticket_id = NEW.ticket_id
-                AND u.subject_person_id = NEW.person_id) THEN
+                AND (u.subject_person_id = NEW.person_id
+                     OR u.subject_person_id = app.person_id())) THEN
     RAISE EXCEPTION 'services.assignee_invalid: the person cannot take this case'
       USING ERRCODE = 'check_violation';
   END IF;
@@ -22416,6 +22568,43 @@ ALTER FUNCTION services.lead_case(p_ticket_id uuid) OWNER TO fn_services_safegua
 COMMENT ON FUNCTION services.lead_case(p_ticket_id uuid) IS 'A case a lead may route, or not found (task 45); its owner only.';
 
 --
+-- Name: lead_case_v2(uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.lead_case_v2(p_ticket_id uuid) RETURNS services.tickets
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_ticket services.tickets;
+BEGIN
+  PERFORM services.assert_safeguarding_caller(app.hq_tenant_id(), 'safeguarding.case.assign');
+  SELECT t.* INTO v_ticket
+    FROM services.tickets t
+   WHERE t.id = p_ticket_id
+     AND NOT EXISTS (SELECT 1 FROM sensitive.case_notes n
+                      WHERE n.tenant_id = t.tenant_id AND n.ticket_id = t.id
+                        AND n.kind = 'report' AND n.subject_person_id = app.person_id())
+     AND NOT EXISTS (SELECT 1 FROM sensitive.case_unverified_subjects u
+                      WHERE u.tenant_id = t.tenant_id AND u.ticket_id = t.id
+                        AND u.subject_person_id = app.person_id());
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'services.case_not_found: no such case'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  RETURN v_ticket;
+END
+$$;
+
+ALTER FUNCTION services.lead_case_v2(p_ticket_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION lead_case_v2(p_ticket_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.lead_case_v2(p_ticket_id uuid) IS 'A case a lead may route: not about the lead, routed or unverified subject (task 45 hardening); its owner only.';
+
+--
 -- Name: lead_safeguarding_cases(integer, uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -22458,6 +22647,53 @@ ALTER FUNCTION services.lead_safeguarding_cases(p_limit integer, p_before_id uui
 --
 
 COMMENT ON FUNCTION services.lead_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) IS 'The safeguarding lead''s routing queue: cases and current assignees, IDs and codes only (task 45); audited.';
+
+--
+-- Name: lead_safeguarding_cases_v2(integer, uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.lead_safeguarding_cases_v2(p_limit integer, p_before_id uuid, p_correlation_id uuid) RETURNS TABLE(tenant_id_out uuid, ticket_id_out uuid, priority_out text, status_out text, created_at_out timestamp with time zone, assignees_out uuid[])
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid;
+BEGIN
+  v_me := services.assert_safeguarding_caller(app.hq_tenant_id(), 'safeguarding.case.assign');
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 101 THEN
+    RAISE EXCEPTION 'services.page_invalid: the page size is 1 to 101'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  PERFORM services.audit_safeguarding(
+    'data_access', 'services.safeguarding_case.listed', 'lead', 'info', 'person', v_me,
+    NULL, NULL, NULL, p_correlation_id);
+  RETURN QUERY
+    SELECT t.tenant_id, t.id, t.priority, t.status, t.created_at,
+           COALESCE((SELECT pg_catalog.array_agg(a.person_id ORDER BY a.person_id)
+                       FROM sensitive.case_access a
+                      WHERE a.tenant_id = t.tenant_id AND a.ticket_id = t.id
+                        AND a.ended_at IS NULL), ARRAY[]::uuid[])
+      FROM services.tickets t
+     WHERE (p_before_id IS NULL OR t.id < p_before_id)
+       -- A case about the lead is left out; another lead routes it.
+       AND NOT EXISTS (SELECT 1 FROM sensitive.case_notes n
+                        WHERE n.tenant_id = t.tenant_id AND n.ticket_id = t.id
+                          AND n.kind = 'report' AND n.subject_person_id = v_me)
+       AND NOT EXISTS (SELECT 1 FROM sensitive.case_unverified_subjects u
+                        WHERE u.tenant_id = t.tenant_id AND u.ticket_id = t.id
+                          AND u.subject_person_id = v_me)
+     ORDER BY t.id DESC
+     LIMIT p_limit;
+END
+$$;
+
+ALTER FUNCTION services.lead_safeguarding_cases_v2(p_limit integer, p_before_id uuid, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION lead_safeguarding_cases_v2(p_limit integer, p_before_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.lead_safeguarding_cases_v2(p_limit integer, p_before_id uuid, p_correlation_id uuid) IS 'The lead''s routing queue, without cases about the lead, routed or unverified (task 45 hardening); audited.';
 
 --
 -- Name: my_own_report(uuid, bytea, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
@@ -22659,30 +22895,36 @@ ALTER FUNCTION services.officer_case_key(p_ticket_id uuid) OWNER TO fn_services_
 COMMENT ON FUNCTION services.officer_case_key(p_ticket_id uuid) IS 'The data key id of an open case assigned to the caller, to encrypt a note (task 45).';
 
 --
--- Name: officer_case_unverified_subject(uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+-- Name: officer_case_unverified_subject(uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
 --
 
-CREATE FUNCTION services.officer_case_unverified_subject(p_ticket_id uuid) RETURNS uuid
-    LANGUAGE plpgsql STABLE SECURITY DEFINER
+CREATE FUNCTION services.officer_case_unverified_subject(p_ticket_id uuid, p_correlation_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 DECLARE
   v_ticket services.tickets;
+  v_subject uuid;
 BEGIN
   v_ticket := services.assigned_case(p_ticket_id);
-  RETURN (SELECT u.subject_person_id FROM sensitive.case_unverified_subjects u
-           WHERE u.tenant_id = v_ticket.tenant_id AND u.ticket_id = v_ticket.id
-             AND u.subject_person_id IS DISTINCT FROM app.person_id());
+  SELECT u.subject_person_id INTO v_subject FROM sensitive.case_unverified_subjects u
+   WHERE u.tenant_id = v_ticket.tenant_id AND u.ticket_id = v_ticket.id
+     AND u.subject_person_id IS DISTINCT FROM app.person_id();
+  -- A sensitive read of its own (D15): audited, whatever the caller does next.
+  PERFORM services.audit_safeguarding(
+    'data_access', 'services.safeguarding_case.read', 'unverified_subject', 'medium', 'person',
+    app.person_id(), 'services.ticket', v_ticket.id, v_ticket.tenant_id, p_correlation_id);
+  RETURN v_subject;
 END
 $$;
 
-ALTER FUNCTION services.officer_case_unverified_subject(p_ticket_id uuid) OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.officer_case_unverified_subject(p_ticket_id uuid, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
 
 --
--- Name: FUNCTION officer_case_unverified_subject(p_ticket_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+-- Name: FUNCTION officer_case_unverified_subject(p_ticket_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
 --
 
-COMMENT ON FUNCTION services.officer_case_unverified_subject(p_ticket_id uuid) IS 'The unverified subject of a case assigned to the caller (task 45 hardening).';
+COMMENT ON FUNCTION services.officer_case_unverified_subject(p_ticket_id uuid, p_correlation_id uuid) IS 'The unverified subject of a case assigned to the caller (task 45 hardening).';
 
 --
 -- Name: case_access; Type: TABLE; Schema: sensitive; Owner: app_migrator
@@ -22900,6 +23142,68 @@ ALTER FUNCTION services.officer_eligible(p_ticket services.tickets, p_person_id 
 --
 
 COMMENT ON FUNCTION services.officer_eligible(p_ticket services.tickets, p_person_id uuid, p_assignee_index bytea, p_assignee_key_version integer) IS 'Whether an officer may take a case: current, not the lead, subject, reporter or an assignee (task 45); its owner only.';
+
+--
+-- Name: case_unverified_subjects; Type: TABLE; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TABLE sensitive.case_unverified_subjects (
+    tenant_id uuid NOT NULL,
+    ticket_id uuid NOT NULL,
+    subject_person_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE ONLY sensitive.case_unverified_subjects FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE sensitive.case_unverified_subjects OWNER TO app_migrator;
+
+--
+-- Name: TABLE case_unverified_subjects; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON TABLE sensitive.case_unverified_subjects IS 'The unverified subject of a high-priority report past the limit (task 45 hardening, D15): owned by services; read only by the assigned officer.';
+
+--
+-- Name: COLUMN case_unverified_subjects.tenant_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_unverified_subjects.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN case_unverified_subjects.ticket_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_unverified_subjects.ticket_id IS 'class=internal';
+
+--
+-- Name: COLUMN case_unverified_subjects.subject_person_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_unverified_subjects.subject_person_id IS 'class=sensitive';
+
+--
+-- Name: COLUMN case_unverified_subjects.created_at; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_unverified_subjects.created_at IS 'class=internal';
+
+--
+-- Name: officer_eligible_v2(services.tickets, uuid, bytea, integer); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.officer_eligible_v2(p_ticket services.tickets, p_person_id uuid, p_assignee_index bytea, p_assignee_key_version integer) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_person_id IS NOT NULL) AND (p_person_id IS DISTINCT FROM app.person_id()) AND (p_assignee_index IS NOT NULL) AND (EXISTS (SELECT 1 FROM core.current_safeguarding_officers() o(person_id) WHERE (o.person_id = officer_eligible_v2.p_person_id))) AND (NOT (EXISTS (SELECT 1 FROM sensitive.case_access a WHERE ((a.tenant_id = (officer_eligible_v2.p_ticket).tenant_id) AND (a.ticket_id = (officer_eligible_v2.p_ticket).id) AND (a.person_id = officer_eligible_v2.p_person_id) AND (a.ended_at IS NULL))))) AND (EXISTS (SELECT 1 FROM sensitive.case_notes n WHERE ((n.tenant_id = (officer_eligible_v2.p_ticket).tenant_id) AND (n.ticket_id = (officer_eligible_v2.p_ticket).id) AND (n.kind = 'report'::text) AND (n.subject_person_id IS DISTINCT FROM officer_eligible_v2.p_person_id) AND (n.reporter_index_key_version = officer_eligible_v2.p_assignee_key_version) AND (n.reporter_index <> officer_eligible_v2.p_assignee_index)))) AND (NOT (EXISTS (SELECT 1 FROM sensitive.case_unverified_subjects u WHERE ((u.tenant_id = (officer_eligible_v2.p_ticket).tenant_id) AND (u.ticket_id = (officer_eligible_v2.p_ticket).id) AND (u.subject_person_id = officer_eligible_v2.p_person_id))))));
+
+ALTER FUNCTION services.officer_eligible_v2(p_ticket services.tickets, p_person_id uuid, p_assignee_index bytea, p_assignee_key_version integer) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION officer_eligible_v2(p_ticket services.tickets, p_person_id uuid, p_assignee_index bytea, p_assignee_key_version integer); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.officer_eligible_v2(p_ticket services.tickets, p_person_id uuid, p_assignee_index bytea, p_assignee_key_version integer) IS 'Whether an officer may take a case, never its unverified subject either (task 45 hardening); its owner only.';
 
 --
 -- Name: officer_safeguarding_case(uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
@@ -23174,6 +23478,48 @@ ALTER FUNCTION services.record_refused_assignment(p_ticket_id uuid, p_correlatio
 COMMENT ON FUNCTION services.record_refused_assignment(p_ticket_id uuid, p_correlation_id uuid) IS 'Audits a refused safeguarding assignment in its own transaction (task 45): the lead and the case only.';
 
 --
+-- Name: record_refused_assignment_v2(uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.record_refused_assignment_v2(p_ticket_id uuid, p_correlation_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid;
+  v_ticket uuid;
+  v_tenant uuid;
+BEGIN
+  v_me := services.assert_safeguarding_caller(app.hq_tenant_id(), 'safeguarding.case.assign');
+  SELECT t.id, t.tenant_id INTO v_ticket, v_tenant
+    FROM services.tickets t
+   WHERE t.id = p_ticket_id
+     AND NOT EXISTS (SELECT 1 FROM sensitive.case_notes n
+                      WHERE n.tenant_id = t.tenant_id AND n.ticket_id = t.id
+                        AND n.kind = 'report' AND n.subject_person_id = v_me)
+     AND NOT EXISTS (SELECT 1 FROM sensitive.case_unverified_subjects u
+                      WHERE u.tenant_id = t.tenant_id AND u.ticket_id = t.id
+                        AND u.subject_person_id = v_me);
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, severity, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, correlation_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'admin',
+          'services.safeguarding_case.assignment_refused', 'denied', 'assignee_ineligible',
+          'medium', 'person', v_me,
+          CASE WHEN v_ticket IS NULL THEN NULL ELSE 'services.ticket' END, v_ticket, v_tenant,
+          p_correlation_id);
+END
+$$;
+
+ALTER FUNCTION services.record_refused_assignment_v2(p_ticket_id uuid, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION record_refused_assignment_v2(p_ticket_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.record_refused_assignment_v2(p_ticket_id uuid, p_correlation_id uuid) IS 'Audits a refused assignment; a case about the lead, routed or unverified, has no target (task 45 hardening).';
+
+--
 -- Name: record_unverified_subject(uuid, uuid, bytea, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -23255,21 +23601,21 @@ COMMENT ON COLUMN sensitive.report_receipts.reporter_index IS 'class=sensitive';
 COMMENT ON COLUMN sensitive.report_receipts.created_at IS 'class=internal';
 
 --
--- Name: report_receipt_case(bytea, bytea); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+-- Name: report_receipt_case(uuid, bytea, bytea); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
 --
 
-CREATE FUNCTION services.report_receipt_case(p_receipt_index bytea, p_reporter_index bytea) RETURNS uuid
+CREATE FUNCTION services.report_receipt_case(p_tenant_id uuid, p_receipt_index bytea, p_reporter_index bytea) RETURNS uuid
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN (SELECT r.ticket_id FROM sensitive.report_receipts r WHERE ((app.person_id() IS NOT NULL) AND (r.receipt_index = report_receipt_case.p_receipt_index) AND (r.reporter_index = report_receipt_case.p_reporter_index)) LIMIT 1);
+    RETURN (SELECT r.ticket_id FROM sensitive.report_receipts r WHERE ((app.person_id() IS NOT NULL) AND (r.tenant_id = report_receipt_case.p_tenant_id) AND (r.receipt_index = report_receipt_case.p_receipt_index) AND (r.reporter_index = report_receipt_case.p_reporter_index)) LIMIT 1);
 
-ALTER FUNCTION services.report_receipt_case(p_receipt_index bytea, p_reporter_index bytea) OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.report_receipt_case(p_tenant_id uuid, p_receipt_index bytea, p_reporter_index bytea) OWNER TO fn_services_safeguarding;
 
 --
--- Name: FUNCTION report_receipt_case(p_receipt_index bytea, p_reporter_index bytea); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+-- Name: FUNCTION report_receipt_case(p_tenant_id uuid, p_receipt_index bytea, p_reporter_index bytea); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
 --
 
-COMMENT ON FUNCTION services.report_receipt_case(p_receipt_index bytea, p_reporter_index bytea) IS 'The case of a receipt token, for the reporter with this HMAC only (task 45 hardening).';
+COMMENT ON FUNCTION services.report_receipt_case(p_tenant_id uuid, p_receipt_index bytea, p_reporter_index bytea) IS 'The case of a receipt token, for the reporter with this HMAC only (task 45 hardening).';
 
 --
 -- Name: report_safeguarding_concern(uuid, text, uuid, bytea, integer, bytea, bytea, uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
@@ -23528,10 +23874,12 @@ BEGIN
       'admin', 'services.safeguarding_report.over_limit', 'high_priority', 'high', 'system',
       NULL, NULL, NULL, p_tenant_id, p_correlation_id);
   END IF;
-  -- Past 20 unrelated-subject attempts today, the subject never changes
-  -- the answer (no refusal, nothing counted): a related subject is still
-  -- routed as usual, so the case never goes to the person it is about, and
-  -- an unrelated one is kept unverified; the reporter sees the same 201.
+  -- Past 20 unrelated-subject attempts today (only reachable past the
+  -- daily limit, where the answer is the same 201 either way), no further
+  -- unrelated-subject row is written: this only bounds the growth of
+  -- services.invalid_subject_attempts. The attempt itself still counts. A
+  -- related subject is still routed away from; an unrelated one is kept
+  -- unverified.
   IF p_subject_person_id IS NOT NULL
      AND (SELECT pg_catalog.count(*) FROM services.invalid_subject_attempts a
            WHERE a.tenant_id = p_tenant_id AND a.reporter_index = p_reporter_index
@@ -36162,51 +36510,6 @@ CREATE TABLE schema_migrations.applied (
 ALTER TABLE schema_migrations.applied OWNER TO app_migrator;
 
 --
--- Name: case_unverified_subjects; Type: TABLE; Schema: sensitive; Owner: app_migrator
---
-
-CREATE TABLE sensitive.case_unverified_subjects (
-    tenant_id uuid NOT NULL,
-    ticket_id uuid NOT NULL,
-    subject_person_id uuid NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
-);
-
-ALTER TABLE ONLY sensitive.case_unverified_subjects FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE sensitive.case_unverified_subjects OWNER TO app_migrator;
-
---
--- Name: TABLE case_unverified_subjects; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON TABLE sensitive.case_unverified_subjects IS 'The unverified subject of a high-priority report past the limit (task 45 hardening, D15): owned by services; read only by the assigned officer.';
-
---
--- Name: COLUMN case_unverified_subjects.tenant_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.case_unverified_subjects.tenant_id IS 'class=internal';
-
---
--- Name: COLUMN case_unverified_subjects.ticket_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.case_unverified_subjects.ticket_id IS 'class=internal';
-
---
--- Name: COLUMN case_unverified_subjects.subject_person_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.case_unverified_subjects.subject_person_id IS 'class=sensitive';
-
---
--- Name: COLUMN case_unverified_subjects.created_at; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.case_unverified_subjects.created_at IS 'class=internal';
-
---
 -- Name: case_alerts; Type: TABLE; Schema: services; Owner: app_migrator
 --
 
@@ -42631,7 +42934,7 @@ CREATE TRIGGER guard_delete BEFORE DELETE ON sensitive.report_receipts FOR EACH 
 -- Name: case_access guard_unverified_subject; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
 --
 
-CREATE TRIGGER guard_unverified_subject BEFORE INSERT ON sensitive.case_access FOR EACH ROW EXECUTE FUNCTION services.guard_unverified_subject_access();
+CREATE TRIGGER guard_unverified_subject BEFORE INSERT OR UPDATE ON sensitive.case_access FOR EACH ROW EXECUTE FUNCTION services.guard_unverified_subject_access();
 
 --
 -- Name: case_access keep_tenant_key; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
@@ -52845,6 +53148,13 @@ REVOKE ALL ON FUNCTION services.case_officer_candidates(p_ticket_id uuid) FROM P
 GRANT ALL ON FUNCTION services.case_officer_candidates(p_ticket_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION case_officer_candidates_v2(p_ticket_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.case_officer_candidates_v2(p_ticket_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.case_officer_candidates_v2(p_ticket_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION close_safeguarding_case(p_ticket_id uuid, p_outcome text, p_row_version integer, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -52873,6 +53183,13 @@ REVOKE ALL ON FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_perso
 GRANT ALL ON FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION eligible_case_officers_v2(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.eligible_case_officers_v2(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.eligible_case_officers_v2(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION grant_case_access(p_tenant_id uuid, p_ticket_id uuid, p_person_id uuid, p_kind text, p_reason text, p_alert boolean, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -52884,6 +53201,13 @@ REVOKE ALL ON FUNCTION services.grant_case_access(p_tenant_id uuid, p_ticket_id 
 
 REVOKE ALL ON FUNCTION services.grant_safeguarding_case(p_ticket_id uuid, p_person_id uuid, p_mode text, p_assignee_index bytea, p_assignee_key_version integer, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION services.grant_safeguarding_case(p_ticket_id uuid, p_person_id uuid, p_mode text, p_assignee_index bytea, p_assignee_key_version integer, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION grant_safeguarding_case_v2(p_ticket_id uuid, p_person_id uuid, p_mode text, p_assignee_index bytea, p_assignee_key_version integer, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.grant_safeguarding_case_v2(p_ticket_id uuid, p_person_id uuid, p_mode text, p_assignee_index bytea, p_assignee_key_version integer, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.grant_safeguarding_case_v2(p_ticket_id uuid, p_person_id uuid, p_mode text, p_assignee_index bytea, p_assignee_key_version integer, p_correlation_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION guard_case_access_change(); Type: ACL; Schema: services; Owner: app_migrator
@@ -52941,11 +53265,24 @@ GRANT ALL ON FUNCTION services.issue_report_receipt(p_tenant_id uuid, p_ticket_i
 REVOKE ALL ON FUNCTION services.lead_case(p_ticket_id uuid) FROM PUBLIC;
 
 --
+-- Name: FUNCTION lead_case_v2(p_ticket_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.lead_case_v2(p_ticket_id uuid) FROM PUBLIC;
+
+--
 -- Name: FUNCTION lead_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
 --
 
 REVOKE ALL ON FUNCTION services.lead_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION services.lead_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION lead_safeguarding_cases_v2(p_limit integer, p_before_id uuid, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.lead_safeguarding_cases_v2(p_limit integer, p_before_id uuid, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.lead_safeguarding_cases_v2(p_limit integer, p_before_id uuid, p_correlation_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION my_own_report(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
@@ -53041,11 +53378,11 @@ REVOKE ALL ON FUNCTION services.officer_case_key(p_ticket_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION services.officer_case_key(p_ticket_id uuid) TO app_api;
 
 --
--- Name: FUNCTION officer_case_unverified_subject(p_ticket_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+-- Name: FUNCTION officer_case_unverified_subject(p_ticket_id uuid, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
 --
 
-REVOKE ALL ON FUNCTION services.officer_case_unverified_subject(p_ticket_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION services.officer_case_unverified_subject(p_ticket_id uuid) TO app_api;
+REVOKE ALL ON FUNCTION services.officer_case_unverified_subject(p_ticket_id uuid, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.officer_case_unverified_subject(p_ticket_id uuid, p_correlation_id uuid) TO app_api;
 
 --
 -- Name: TABLE case_access; Type: ACL; Schema: sensitive; Owner: app_migrator
@@ -53174,6 +53511,36 @@ GRANT INSERT(body_enc) ON TABLE sensitive.case_notes TO fn_services_safeguarding
 REVOKE ALL ON FUNCTION services.officer_eligible(p_ticket services.tickets, p_person_id uuid, p_assignee_index bytea, p_assignee_key_version integer) FROM PUBLIC;
 
 --
+-- Name: TABLE case_unverified_subjects; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE sensitive.case_unverified_subjects TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_unverified_subjects.tenant_id; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE sensitive.case_unverified_subjects TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_unverified_subjects.ticket_id; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(ticket_id) ON TABLE sensitive.case_unverified_subjects TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_unverified_subjects.subject_person_id; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(subject_person_id) ON TABLE sensitive.case_unverified_subjects TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION officer_eligible_v2(p_ticket services.tickets, p_person_id uuid, p_assignee_index bytea, p_assignee_key_version integer); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.officer_eligible_v2(p_ticket services.tickets, p_person_id uuid, p_assignee_index bytea, p_assignee_key_version integer) FROM PUBLIC;
+
+--
 -- Name: FUNCTION officer_safeguarding_case(p_ticket_id uuid, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -53239,6 +53606,13 @@ REVOKE ALL ON FUNCTION services.record_refused_assignment(p_ticket_id uuid, p_co
 GRANT ALL ON FUNCTION services.record_refused_assignment(p_ticket_id uuid, p_correlation_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION record_refused_assignment_v2(p_ticket_id uuid, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.record_refused_assignment_v2(p_ticket_id uuid, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.record_refused_assignment_v2(p_ticket_id uuid, p_correlation_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION record_unverified_subject(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_subject_person_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -53276,11 +53650,11 @@ GRANT INSERT(ticket_id) ON TABLE sensitive.report_receipts TO fn_services_safegu
 GRANT INSERT(reporter_index) ON TABLE sensitive.report_receipts TO fn_services_safeguarding;
 
 --
--- Name: FUNCTION report_receipt_case(p_receipt_index bytea, p_reporter_index bytea); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+-- Name: FUNCTION report_receipt_case(p_tenant_id uuid, p_receipt_index bytea, p_reporter_index bytea); Type: ACL; Schema: services; Owner: fn_services_safeguarding
 --
 
-REVOKE ALL ON FUNCTION services.report_receipt_case(p_receipt_index bytea, p_reporter_index bytea) FROM PUBLIC;
-GRANT ALL ON FUNCTION services.report_receipt_case(p_receipt_index bytea, p_reporter_index bytea) TO app_api;
+REVOKE ALL ON FUNCTION services.report_receipt_case(p_tenant_id uuid, p_receipt_index bytea, p_reporter_index bytea) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.report_receipt_case(p_tenant_id uuid, p_receipt_index bytea, p_reporter_index bytea) TO app_api;
 
 --
 -- Name: FUNCTION report_safeguarding_concern(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
@@ -59119,30 +59493,6 @@ GRANT SELECT ON TABLE ref.languages TO app_api;
 GRANT SELECT ON TABLE ref.languages TO app_api_hq;
 GRANT SELECT ON TABLE ref.languages TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE ref.languages TO app_refdata_sync;
-
---
--- Name: TABLE case_unverified_subjects; Type: ACL; Schema: sensitive; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE sensitive.case_unverified_subjects TO fn_services_safeguarding;
-
---
--- Name: COLUMN case_unverified_subjects.tenant_id; Type: ACL; Schema: sensitive; Owner: app_migrator
---
-
-GRANT INSERT(tenant_id) ON TABLE sensitive.case_unverified_subjects TO fn_services_safeguarding;
-
---
--- Name: COLUMN case_unverified_subjects.ticket_id; Type: ACL; Schema: sensitive; Owner: app_migrator
---
-
-GRANT INSERT(ticket_id) ON TABLE sensitive.case_unverified_subjects TO fn_services_safeguarding;
-
---
--- Name: COLUMN case_unverified_subjects.subject_person_id; Type: ACL; Schema: sensitive; Owner: app_migrator
---
-
-GRANT INSERT(subject_person_id) ON TABLE sensitive.case_unverified_subjects TO fn_services_safeguarding;
 
 --
 -- Name: TABLE case_alerts; Type: ACL; Schema: services; Owner: app_migrator

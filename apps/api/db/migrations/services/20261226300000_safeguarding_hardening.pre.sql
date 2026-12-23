@@ -199,10 +199,12 @@ BEGIN
       'admin', 'services.safeguarding_report.over_limit', 'high_priority', 'high', 'system',
       NULL, NULL, NULL, p_tenant_id, p_correlation_id);
   END IF;
-  -- Past 20 unrelated-subject attempts today, the subject never changes
-  -- the answer (no refusal, nothing counted): a related subject is still
-  -- routed as usual, so the case never goes to the person it is about, and
-  -- an unrelated one is kept unverified; the reporter sees the same 201.
+  -- Past 20 unrelated-subject attempts today (only reachable past the
+  -- daily limit, where the answer is the same 201 either way), no further
+  -- unrelated-subject row is written: this only bounds the growth of
+  -- services.invalid_subject_attempts. The attempt itself still counts. A
+  -- related subject is still routed away from; an unrelated one is kept
+  -- unverified.
   IF p_subject_person_id IS NOT NULL
      AND (SELECT pg_catalog.count(*) FROM services.invalid_subject_attempts a
            WHERE a.tenant_id = p_tenant_id AND a.reporter_index = p_reporter_index
@@ -271,17 +273,19 @@ COMMENT ON FUNCTION services.issue_report_receipt(uuid, uuid, bytea, bytea) IS
 
 -- The case behind a receipt token, for a replay: only with the reporter's
 -- HMAC; NULL otherwise.
-CREATE FUNCTION services.report_receipt_case(p_receipt_index bytea, p_reporter_index bytea)
+CREATE FUNCTION services.report_receipt_case(p_tenant_id uuid, p_receipt_index bytea,
+                                             p_reporter_index bytea)
   RETURNS uuid
   LANGUAGE sql
   STABLE
   SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
   RETURN (SELECT r.ticket_id FROM sensitive.report_receipts r
-           WHERE app.person_id() IS NOT NULL AND r.receipt_index = p_receipt_index
+           WHERE app.person_id() IS NOT NULL AND r.tenant_id = p_tenant_id
+             AND r.receipt_index = p_receipt_index
              AND r.reporter_index = p_reporter_index
            LIMIT 1);
-COMMENT ON FUNCTION services.report_receipt_case(bytea, bytea) IS
+COMMENT ON FUNCTION services.report_receipt_case(uuid, bytea, bytea) IS
   'The case of a receipt token, for the reporter with this HMAC only (task 45 hardening).';
 
 -- The unverified subject of a report just made, in its own transaction.
@@ -307,25 +311,32 @@ $fn$;
 COMMENT ON FUNCTION services.record_unverified_subject(uuid, uuid, bytea, uuid) IS
   'Stores the unverified subject of a report just made by the caller (task 45 hardening).';
 
--- The unverified subject of a case assigned to the caller, or NULL; the
--- case read in the same transaction writes the audit event.
-CREATE FUNCTION services.officer_case_unverified_subject(p_ticket_id uuid)
+-- The unverified subject of a case assigned to the caller (never the
+-- caller themself), or NULL; audited.
+CREATE FUNCTION services.officer_case_unverified_subject(p_ticket_id uuid,
+                                                         p_correlation_id uuid)
   RETURNS uuid
   LANGUAGE plpgsql
-  STABLE
+  VOLATILE
   SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
 AS $fn$
 DECLARE
   v_ticket services.tickets;
+  v_subject uuid;
 BEGIN
   v_ticket := services.assigned_case(p_ticket_id);
-  RETURN (SELECT u.subject_person_id FROM sensitive.case_unverified_subjects u
-           WHERE u.tenant_id = v_ticket.tenant_id AND u.ticket_id = v_ticket.id
-             AND u.subject_person_id IS DISTINCT FROM app.person_id());
+  SELECT u.subject_person_id INTO v_subject FROM sensitive.case_unverified_subjects u
+   WHERE u.tenant_id = v_ticket.tenant_id AND u.ticket_id = v_ticket.id
+     AND u.subject_person_id IS DISTINCT FROM app.person_id();
+  -- A sensitive read of its own (D15): audited, whatever the caller does next.
+  PERFORM services.audit_safeguarding(
+    'data_access', 'services.safeguarding_case.read', 'unverified_subject', 'medium', 'person',
+    app.person_id(), 'services.ticket', v_ticket.id, v_ticket.tenant_id, p_correlation_id);
+  RETURN v_subject;
 END
 $fn$;
-COMMENT ON FUNCTION services.officer_case_unverified_subject(uuid) IS
+COMMENT ON FUNCTION services.officer_case_unverified_subject(uuid, uuid) IS
   'The unverified subject of a case assigned to the caller (task 45 hardening).';
 
 -- ---------------------------------------------------------------------------
@@ -358,6 +369,282 @@ CREATE TRIGGER blur_report_times BEFORE INSERT ON services.idempotency_keys
   FOR EACH ROW EXECUTE FUNCTION services.blur_report_key_times();
 
 -- ---------------------------------------------------------------------------
+-- The lead paths, aware of the unverified subject
+-- ---------------------------------------------------------------------------
+
+-- The merged lead definers know only the routed subject. These copies add
+-- the unverified one (security review): a lead never sees, routes or is
+-- told about a case whose unverified subject they are (a lead appointed
+-- after the report included), and the eligible-officer list and the grant
+-- agree that the unverified subject can never take the case. The API calls
+-- these; the merged ones stay executable but unused.
+
+CREATE FUNCTION services.lead_case_v2(p_ticket_id uuid)
+  RETURNS services.tickets
+  LANGUAGE plpgsql
+  STABLE
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_ticket services.tickets;
+BEGIN
+  PERFORM services.assert_safeguarding_caller(app.hq_tenant_id(), 'safeguarding.case.assign');
+  SELECT t.* INTO v_ticket
+    FROM services.tickets t
+   WHERE t.id = p_ticket_id
+     AND NOT EXISTS (SELECT 1 FROM sensitive.case_notes n
+                      WHERE n.tenant_id = t.tenant_id AND n.ticket_id = t.id
+                        AND n.kind = 'report' AND n.subject_person_id = app.person_id())
+     AND NOT EXISTS (SELECT 1 FROM sensitive.case_unverified_subjects u
+                      WHERE u.tenant_id = t.tenant_id AND u.ticket_id = t.id
+                        AND u.subject_person_id = app.person_id());
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'services.case_not_found: no such case'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  RETURN v_ticket;
+END
+$fn$;
+
+CREATE FUNCTION services.officer_eligible_v2(p_ticket services.tickets, p_person_id uuid,
+                                          p_assignee_index bytea,
+                                          p_assignee_key_version integer)
+  RETURNS boolean
+  LANGUAGE sql
+  STABLE
+  SET search_path = pg_catalog, pg_temp
+  RETURN p_person_id IS NOT NULL AND p_person_id IS DISTINCT FROM app.person_id()
+    AND p_assignee_index IS NOT NULL
+    AND EXISTS (SELECT 1 FROM core.current_safeguarding_officers() AS o (person_id)
+                 WHERE o.person_id = p_person_id)
+    AND NOT EXISTS (SELECT 1 FROM sensitive.case_access a
+                     WHERE a.tenant_id = p_ticket.tenant_id AND a.ticket_id = p_ticket.id
+                       AND a.person_id = p_person_id AND a.ended_at IS NULL)
+    AND EXISTS (SELECT 1 FROM sensitive.case_notes n
+                 WHERE n.tenant_id = p_ticket.tenant_id AND n.ticket_id = p_ticket.id
+                   AND n.kind = 'report'
+                   AND n.subject_person_id IS DISTINCT FROM p_person_id
+                   AND n.reporter_index_key_version = p_assignee_key_version
+                   AND n.reporter_index <> p_assignee_index)
+    AND NOT EXISTS (SELECT 1 FROM sensitive.case_unverified_subjects u
+                     WHERE u.tenant_id = p_ticket.tenant_id AND u.ticket_id = p_ticket.id
+                       AND u.subject_person_id = p_person_id);
+
+CREATE FUNCTION services.case_officer_candidates_v2(p_ticket_id uuid)
+  RETURNS SETOF uuid
+  LANGUAGE plpgsql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_ticket services.tickets;
+BEGIN
+  v_ticket := services.lead_case_v2(p_ticket_id);
+  RETURN QUERY
+    SELECT o.person_id FROM core.current_safeguarding_officers() AS o (person_id)
+     WHERE o.person_id IS DISTINCT FROM app.person_id()
+       AND NOT EXISTS (SELECT 1 FROM sensitive.case_access a
+                        WHERE a.tenant_id = v_ticket.tenant_id AND a.ticket_id = v_ticket.id
+                          AND a.person_id = o.person_id AND a.ended_at IS NULL)
+     ORDER BY o.person_id
+     LIMIT 100;
+END
+$fn$;
+
+CREATE FUNCTION services.eligible_case_officers_v2(p_ticket_id uuid, p_person_ids uuid[],
+                                                p_assignee_indexes bytea[],
+                                                p_key_version integer, p_correlation_id uuid)
+  RETURNS SETOF uuid
+  LANGUAGE plpgsql
+  VOLATILE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_ticket services.tickets;
+BEGIN
+  v_ticket := services.lead_case_v2(p_ticket_id);
+  IF pg_catalog.cardinality(p_person_ids) IS DISTINCT FROM pg_catalog.cardinality(p_assignee_indexes)
+     OR pg_catalog.cardinality(p_person_ids) > 100 THEN
+    RAISE EXCEPTION 'services.grant_invalid: one HMAC per candidate, at most 100'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  -- One read of one lead at a time (advisory key 36, keyed by the lead), so
+  -- parallel requests cannot all pass the count before any inserts; the
+  -- count is a new statement after the lock (a fresh snapshot).
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    73868536, pg_catalog.hashtext(app.person_id()::text));
+  IF (SELECT pg_catalog.count(*) FROM services.eligible_officer_reads r
+       WHERE r.tenant_id = app.hq_tenant_id() AND r.lead_person_id = app.person_id()
+         AND r.created_at > pg_catalog.now() - interval '1 hour') >= 30 THEN
+    RAISE EXCEPTION 'services.eligibility_read_limit: too many reads of eligible officers'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  INSERT INTO services.eligible_officer_reads (tenant_id, lead_person_id, ticket_id)
+  VALUES (app.hq_tenant_id(), app.person_id(), v_ticket.id);
+  PERFORM services.audit_safeguarding(
+    'data_access', 'services.safeguarding_case.eligible_officers_read', 'lead', 'medium',
+    'person', app.person_id(), 'services.ticket', v_ticket.id, v_ticket.tenant_id,
+    p_correlation_id);
+  RETURN QUERY
+    SELECT c.person_id
+      FROM ROWS FROM (pg_catalog.unnest(p_person_ids), pg_catalog.unnest(p_assignee_indexes))
+             AS c (person_id, assignee_index)
+     WHERE services.officer_eligible_v2(v_ticket, c.person_id, c.assignee_index, p_key_version)
+     ORDER BY c.person_id;
+END
+$fn$;
+
+CREATE FUNCTION services.grant_safeguarding_case_v2(p_ticket_id uuid, p_person_id uuid,
+                                                 p_mode text, p_assignee_index bytea,
+                                                 p_assignee_key_version integer,
+                                                 p_correlation_id uuid)
+  RETURNS uuid
+  LANGUAGE plpgsql
+  VOLATILE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_me uuid := app.person_id();
+  v_ticket services.tickets;
+  v_ended record;
+BEGIN
+  IF p_mode IS NULL OR p_mode NOT IN ('reassign', 'add') THEN
+    RAISE EXCEPTION 'services.grant_invalid: unknown mode'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  v_ticket := services.lead_case_v2(p_ticket_id);
+  PERFORM 1 FROM services.tickets t
+   WHERE t.tenant_id = v_ticket.tenant_id AND t.id = v_ticket.id FOR UPDATE;
+  -- Again under the row lock, as a new statement (a fresh snapshot).
+  v_ticket := services.lead_case_v2(p_ticket_id);
+  IF v_ticket.status <> 'open' THEN
+    RAISE EXCEPTION 'services.case_closed: the case is closed'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_person_id IS NULL OR p_person_id = v_me THEN
+    RAISE EXCEPTION 'services.self_grant: nobody grants case access to themself'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NOT services.officer_eligible_v2(v_ticket, p_person_id, p_assignee_index,
+                                   p_assignee_key_version) THEN
+    RAISE EXCEPTION 'services.assignee_invalid: the person cannot take this case'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_mode = 'reassign' THEN
+    FOR v_ended IN
+      UPDATE sensitive.case_access a
+         SET ended_at = pg_catalog.now(), ended_by = v_me, end_reason = 'reassigned'
+       WHERE a.tenant_id = v_ticket.tenant_id AND a.ticket_id = v_ticket.id
+         AND a.ended_at IS NULL
+      RETURNING a.id, a.person_id
+    LOOP
+      INSERT INTO services.ticket_events (tenant_id, ticket_id, event, person_id, actor_type,
+                                          actor_id, reason_code)
+      VALUES (v_ticket.tenant_id, v_ticket.id, 'access_ended', v_ended.person_id, 'person', v_me,
+              'reassigned');
+      PERFORM services.audit_safeguarding(
+        'admin', 'services.safeguarding_case.access_ended', 'reassigned', 'medium', 'person',
+        v_me, 'services.case_access', v_ended.id, v_ticket.tenant_id, p_correlation_id);
+    END LOOP;
+  END IF;
+  RETURN services.grant_case_access(v_ticket.tenant_id, v_ticket.id, p_person_id, 'assigned',
+                                    CASE WHEN p_mode = 'reassign' THEN 'reassigned'
+                                         ELSE 'additional' END,
+                                    true, p_correlation_id);
+END
+$fn$;
+
+CREATE FUNCTION services.record_refused_assignment_v2(p_ticket_id uuid, p_correlation_id uuid)
+  RETURNS void
+  LANGUAGE plpgsql
+  VOLATILE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_me uuid;
+  v_ticket uuid;
+  v_tenant uuid;
+BEGIN
+  v_me := services.assert_safeguarding_caller(app.hq_tenant_id(), 'safeguarding.case.assign');
+  SELECT t.id, t.tenant_id INTO v_ticket, v_tenant
+    FROM services.tickets t
+   WHERE t.id = p_ticket_id
+     AND NOT EXISTS (SELECT 1 FROM sensitive.case_notes n
+                      WHERE n.tenant_id = t.tenant_id AND n.ticket_id = t.id
+                        AND n.kind = 'report' AND n.subject_person_id = v_me)
+     AND NOT EXISTS (SELECT 1 FROM sensitive.case_unverified_subjects u
+                      WHERE u.tenant_id = t.tenant_id AND u.ticket_id = t.id
+                        AND u.subject_person_id = v_me);
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, severity, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, correlation_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'admin',
+          'services.safeguarding_case.assignment_refused', 'denied', 'assignee_ineligible',
+          'medium', 'person', v_me,
+          CASE WHEN v_ticket IS NULL THEN NULL ELSE 'services.ticket' END, v_ticket, v_tenant,
+          p_correlation_id);
+END
+$fn$;
+
+CREATE FUNCTION services.lead_safeguarding_cases_v2(p_limit integer, p_before_id uuid,
+                                                 p_correlation_id uuid)
+  RETURNS TABLE (tenant_id_out uuid, ticket_id_out uuid, priority_out text, status_out text,
+                 created_at_out timestamptz, assignees_out uuid[])
+  LANGUAGE plpgsql
+  VOLATILE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_me uuid;
+BEGIN
+  v_me := services.assert_safeguarding_caller(app.hq_tenant_id(), 'safeguarding.case.assign');
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 101 THEN
+    RAISE EXCEPTION 'services.page_invalid: the page size is 1 to 101'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  PERFORM services.audit_safeguarding(
+    'data_access', 'services.safeguarding_case.listed', 'lead', 'info', 'person', v_me,
+    NULL, NULL, NULL, p_correlation_id);
+  RETURN QUERY
+    SELECT t.tenant_id, t.id, t.priority, t.status, t.created_at,
+           COALESCE((SELECT pg_catalog.array_agg(a.person_id ORDER BY a.person_id)
+                       FROM sensitive.case_access a
+                      WHERE a.tenant_id = t.tenant_id AND a.ticket_id = t.id
+                        AND a.ended_at IS NULL), ARRAY[]::uuid[])
+      FROM services.tickets t
+     WHERE (p_before_id IS NULL OR t.id < p_before_id)
+       -- A case about the lead is left out; another lead routes it.
+       AND NOT EXISTS (SELECT 1 FROM sensitive.case_notes n
+                        WHERE n.tenant_id = t.tenant_id AND n.ticket_id = t.id
+                          AND n.kind = 'report' AND n.subject_person_id = v_me)
+       AND NOT EXISTS (SELECT 1 FROM sensitive.case_unverified_subjects u
+                        WHERE u.tenant_id = t.tenant_id AND u.ticket_id = t.id
+                          AND u.subject_person_id = v_me)
+     ORDER BY t.id DESC
+     LIMIT p_limit;
+END
+$fn$;
+COMMENT ON FUNCTION services.lead_case_v2(uuid) IS
+  'A case a lead may route: not about the lead, routed or unverified subject (task 45 hardening); its owner only.';
+COMMENT ON FUNCTION services.officer_eligible_v2(services.tickets, uuid, bytea, integer) IS
+  'Whether an officer may take a case, never its unverified subject either (task 45 hardening); its owner only.';
+COMMENT ON FUNCTION services.case_officer_candidates_v2(uuid) IS
+  'The current officers a lead might give a case to, never on a case about the lead (task 45 hardening).';
+COMMENT ON FUNCTION services.eligible_case_officers_v2(uuid, uuid[], bytea[], integer, uuid) IS
+  'The officers who may take a case, the unverified subject left out too; rate-limited and audited (task 45 hardening).';
+COMMENT ON FUNCTION services.grant_safeguarding_case_v2(uuid, uuid, text, bytea, integer, uuid) IS
+  'A lead reassigns a case or adds an eligible officer; never a case about the lead or to its unverified subject (task 45 hardening).';
+COMMENT ON FUNCTION services.record_refused_assignment_v2(uuid, uuid) IS
+  'Audits a refused assignment; a case about the lead, routed or unverified, has no target (task 45 hardening).';
+COMMENT ON FUNCTION services.lead_safeguarding_cases_v2(integer, uuid, uuid) IS
+  'The lead''s routing queue, without cases about the lead, routed or unverified (task 45 hardening); audited.';
+
+-- ---------------------------------------------------------------------------
 -- Guards for the unverified subject
 -- ---------------------------------------------------------------------------
 
@@ -370,9 +657,12 @@ CREATE FUNCTION services.guard_unverified_subject_access() RETURNS trigger
   SET search_path = pg_catalog, pg_temp
 AS $fn$
 BEGIN
+  -- Neither the grantee nor the caller (a lead granting or ending access)
+  -- may be the case's unverified subject.
   IF EXISTS (SELECT 1 FROM sensitive.case_unverified_subjects u
               WHERE u.tenant_id = NEW.tenant_id AND u.ticket_id = NEW.ticket_id
-                AND u.subject_person_id = NEW.person_id) THEN
+                AND (u.subject_person_id = NEW.person_id
+                     OR u.subject_person_id = app.person_id())) THEN
     RAISE EXCEPTION 'services.assignee_invalid: the person cannot take this case'
       USING ERRCODE = 'check_violation';
   END IF;
@@ -382,7 +672,7 @@ $fn$;
 COMMENT ON FUNCTION services.guard_unverified_subject_access() IS
   'Refuses case access for the unverified subject of the case (task 45 hardening).';
 REVOKE ALL ON FUNCTION services.guard_unverified_subject_access() FROM PUBLIC;
-CREATE TRIGGER guard_unverified_subject BEFORE INSERT ON sensitive.case_access
+CREATE TRIGGER guard_unverified_subject BEFORE INSERT OR UPDATE ON sensitive.case_access
   FOR EACH ROW EXECUTE FUNCTION services.guard_unverified_subject_access();
 
 -- A case is never deleted while a legal hold covers its unverified subject
@@ -426,15 +716,32 @@ GRANT INSERT (tenant_id, ticket_id, subject_person_id) ON sensitive.case_unverif
 -- Privileges first: the ACL moves with the ownership.
 REVOKE ALL ON FUNCTION services.safeguarding_report_precheck(uuid, bytea, uuid, text, uuid),
   services.issue_report_receipt(uuid, uuid, bytea, bytea),
-  services.report_receipt_case(bytea, bytea),
+  services.report_receipt_case(uuid, bytea, bytea),
   services.record_unverified_subject(uuid, uuid, bytea, uuid),
-  services.officer_case_unverified_subject(uuid)
+  services.officer_case_unverified_subject(uuid, uuid)
   FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION services.safeguarding_report_precheck(uuid, bytea, uuid, text, uuid),
   services.issue_report_receipt(uuid, uuid, bytea, bytea),
-  services.report_receipt_case(bytea, bytea),
+  services.report_receipt_case(uuid, bytea, bytea),
   services.record_unverified_subject(uuid, uuid, bytea, uuid),
-  services.officer_case_unverified_subject(uuid)
+  services.officer_case_unverified_subject(uuid, uuid)
+  TO app_api;
+
+REVOKE ALL ON FUNCTION
+  services.lead_case_v2(uuid),
+  services.officer_eligible_v2(services.tickets, uuid, bytea, integer),
+  services.case_officer_candidates_v2(uuid),
+  services.eligible_case_officers_v2(uuid, uuid[], bytea[], integer, uuid),
+  services.grant_safeguarding_case_v2(uuid, uuid, text, bytea, integer, uuid),
+  services.record_refused_assignment_v2(uuid, uuid),
+  services.lead_safeguarding_cases_v2(integer, uuid, uuid)
+  FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION
+  services.case_officer_candidates_v2(uuid),
+  services.eligible_case_officers_v2(uuid, uuid[], bytea[], integer, uuid),
+  services.grant_safeguarding_case_v2(uuid, uuid, text, bytea, integer, uuid),
+  services.record_refused_assignment_v2(uuid, uuid),
+  services.lead_safeguarding_cases_v2(integer, uuid, uuid)
   TO app_api;
 
 -- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
@@ -445,10 +752,17 @@ ALTER FUNCTION services.safeguarding_report_precheck(uuid, bytea, uuid, text, uu
 ALTER FUNCTION services.own_new_case(uuid, uuid, bytea) OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.issue_report_receipt(uuid, uuid, bytea, bytea)
   OWNER TO fn_services_safeguarding;
-ALTER FUNCTION services.report_receipt_case(bytea, bytea) OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.report_receipt_case(uuid, bytea, bytea) OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.record_unverified_subject(uuid, uuid, bytea, uuid)
   OWNER TO fn_services_safeguarding;
-ALTER FUNCTION services.officer_case_unverified_subject(uuid) OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.officer_case_unverified_subject(uuid, uuid) OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.lead_case_v2(uuid) OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.officer_eligible_v2(services.tickets, uuid, bytea, integer) OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.case_officer_candidates_v2(uuid) OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.eligible_case_officers_v2(uuid, uuid[], bytea[], integer, uuid) OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.grant_safeguarding_case_v2(uuid, uuid, text, bytea, integer, uuid) OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.record_refused_assignment_v2(uuid, uuid) OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.lead_safeguarding_cases_v2(integer, uuid, uuid) OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.guard_unverified_subject_access() OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.guard_hardening_record_delete() OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.guard_ticket_delete_unverified() OWNER TO fn_services_safeguarding;

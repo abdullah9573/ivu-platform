@@ -599,9 +599,11 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     await read(officer, caseId);
 
     const events = await auditOf(caseId);
-    expect(events.filter((row) => row.action === 'services.safeguarding_case.read')).toHaveLength(
-      2,
-    );
+    expect(
+      events.filter(
+        (row) => row.action === 'services.safeguarding_case.read' && row.reason_code === 'officer',
+      ),
+    ).toHaveLength(2);
     expect(events.map((row) => row.action)).toEqual(
       expect.arrayContaining([
         'services.safeguarding_case.reported',
@@ -905,10 +907,55 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
       requestedBy: seeded.runbookA.personId,
       approvedBy: seeded.runbookB.personId,
     });
+    // The list and the grant agree: the unverified subject is never eligible.
+    expect(
+      (await listEligibleOfficers(api.writer, keyStore, await callerOf(lead), caseId)).personIds,
+    ).not.toContain(later.personId);
     expect(await problemOf(grant(lead, caseId, later.personId, 'add'))).toEqual({
       status: 422,
       code: 'services.assignee_invalid',
     });
+  });
+
+  it('keeps a case out of the reach of a lead appointed later who is its unverified subject', async () => {
+    for (let index = 0; index < 5; index += 1) await report(reporter);
+    const laterLead = await registerFakePerson(api, keyStore, fakeEmail('later-lead'));
+    const caseId = (
+      await report(reporter, { priority: 'high', subjectPersonId: laterLead.personId })
+    ).body.id;
+    const membershipId = randomUUID();
+    await asOwnerRole(DB, 'fn_core_memberships', (client) =>
+      client.query(
+        `INSERT INTO core.memberships (tenant_id, id, person_id, kind, origin, valid_from)
+         VALUES ($1, $2, $3, 'staff', 'seed', now() - interval '1 day')`,
+        [HQ_TENANT_ID, membershipId, laterLead.personId],
+      ),
+    );
+    await bootstrapGrant(DB, {
+      tenantId: HQ_TENANT_ID,
+      membershipId,
+      roleCode: 'safeguarding_lead',
+      requestedBy: seeded.runbookA.personId,
+      approvedBy: seeded.runbookB.personId,
+    });
+    const caller = await callerOf(laterLead);
+    expect(
+      (await listLeadCases(api.writer, caller, { limit: 100 })).items.map((item) => item.id),
+    ).not.toContain(caseId);
+    expect(await problemOf(grant(laterLead, caseId, thirdOfficer.personId, 'add'))).toEqual({
+      status: 404,
+      code: undefined,
+    });
+    expect(await problemOf(listEligibleOfficers(api.writer, keyStore, caller, caseId))).toEqual({
+      status: 404,
+      code: undefined,
+    });
+    // Another lead still routes it.
+    expect(
+      (await listLeadCases(api.writer, await callerOf(lead), { limit: 100 })).items.map(
+        (item) => item.id,
+      ),
+    ).toContain(caseId);
   });
 
   it('never refuses a high-priority report for the limit, but counts and audits it', async () => {
