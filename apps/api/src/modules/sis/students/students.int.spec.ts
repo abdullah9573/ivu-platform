@@ -1264,6 +1264,23 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
               directorB.personId,
             ],
           );
+          // The applicant is also linked to the franchise's own counsellor:
+          // a linked person is never told of the hold.
+          await client.query(
+            `INSERT INTO admissions.duplicate_person_flags (tenant_id, id, person_id,
+               other_person_id, application_id, status, proposed_by, proposed_at, decided_by,
+               decided_at)
+             VALUES ($1, $2, $3, $4, $5, 'linked', $6, now(), $7, now())`,
+            [
+              HQ_TENANT_ID,
+              randomUUID(),
+              app.applicant.personId,
+              counsellorA.personId,
+              app.id,
+              officer.personId,
+              directorB.personId,
+            ],
+          );
           await client.query('ALTER TABLE admissions.duplicate_person_flags ENABLE TRIGGER USER');
         },
       );
@@ -1305,17 +1322,16 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
           facts,
         ),
       ).toEqual({ kind: 'waiting', code: 'checks_not_passed' });
-      // HQ and the counsellor are told it is held, never why.
+      // HQ is told it is held, never why; the franchise's only counsellor is
+      // a person linked to the applicant, so the franchise is not told.
       expect(
-        (
-          await ownerRows<{ audience: string }>(
-            ['sis.enrollment_alerts'],
-            `SELECT audience FROM sis.enrollment_alerts WHERE application_id = $1
-              ORDER BY audience`,
-            [app.id],
-          )
-        ).map((row) => row.audience),
-      ).toEqual(['franchise', 'hq']);
+        await ownerRows<{ audience: string; recipient: string }>(
+          ['sis.enrollment_alerts'],
+          `SELECT audience, recipient_person_id::text AS recipient FROM sis.enrollment_alerts
+            WHERE application_id = $1 ORDER BY audience`,
+          [app.id],
+        ),
+      ).toEqual([{ audience: 'hq', recipient: officer.personId }]);
       // The history the franchise reads has the neutral reason only, and it
       // reads neither when the student first enrolled nor the record's time.
       const franchiseView = await as(
@@ -1650,7 +1666,7 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
         await failureText(
           asTableOwner(['sis.students'], (client) =>
             client.query(
-              `UPDATE sis.students SET student_number = 'S2099-0000001' WHERE student_id = $1`,
+              `UPDATE sis.students SET student_number = 'S000000001' WHERE student_id = $1`,
               [app.applicant.personId],
             ),
           ),
