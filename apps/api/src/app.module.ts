@@ -15,6 +15,7 @@ import { IdentityModule } from './modules/identity/index.js';
 import { NotificationsModule } from './modules/notifications/index.js';
 import { PrivacyModule } from './modules/privacy/index.js';
 import { SecurityModule } from './modules/security/index.js';
+import { ServicesModule } from './modules/services/index.js';
 import { SisModule } from './modules/sis/index.js';
 import { TenancyModule } from './modules/tenancy/index.js';
 import {
@@ -224,6 +225,12 @@ export class AppModule {
         // Data-subject requests, legal holds and retention (Milestone 1 task
         // 46), with the same key store (exports decrypt, erasure destroys).
         PrivacyModule.forRoot({ keyStore }),
+        // The safeguarding report route (Milestone 1 task 45, go-live gate
+        // (b)), with the same key store (case envelopes and reporter HMACs).
+        ServicesModule.forRoot({
+          keyStore,
+          ...(options.alert === undefined ? {} : { alert: options.alert }),
+        }),
       ],
       providers: [
         // Registered first, so it checks the body last, after the

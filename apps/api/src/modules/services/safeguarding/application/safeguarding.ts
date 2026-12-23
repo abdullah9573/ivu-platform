@@ -1,0 +1,662 @@
+import { ConflictException, NotFoundException } from '@nestjs/common';
+import type {
+  CurrentSafeguardingDesignation,
+  SafeguardingAssignmentPage,
+  SafeguardingCaseDetail,
+  SafeguardingCaseGrant,
+  SafeguardingCaseNote,
+  SafeguardingCasePage,
+  SafeguardingCaseStatus,
+  SafeguardingNoteCreated,
+  SafeguardingOutcome,
+  SafeguardingPriority,
+  SafeguardingReportReceipt,
+} from '@ivu/contracts';
+import { sql } from 'drizzle-orm';
+import {
+  HQ_TENANT_ID,
+  encodeIdCursor,
+  executeIdempotent,
+  getCorrelationId,
+  personKeyId,
+  storedCiphertext,
+  withTransactionContext,
+  type AlertSink,
+  type ContextTransaction,
+  type Database,
+  type DecryptPrincipal,
+  type IdempotencyRequest,
+  type IdempotentOutcome,
+  type PersonalDataKeyStore,
+  type TransactionContext,
+} from '../../../../platform/index.js';
+import {
+  CaseEnvelopeError,
+  reporterFromPlaintext,
+  reporterIndexValue,
+  reporterPlaintext,
+} from '../domain/case-envelopes.js';
+import { mapped } from './safeguarding-errors.js';
+
+// The safeguarding report route (Milestone 1 task 45, go-live gate (b);
+// SRS OPS-09, REG-04, CMS-SVC-02; database design D9, D14, D15; migration
+// 20261224300500; decision log 2026-12-24).
+//
+// Every read and write is one call to a definer of fn_services_safeguarding,
+// the separate sensitive role, which checks the caller's permission and
+// assignment again and writes the audit event in the same transaction. This
+// file only builds the envelopes and decrypts them: the report text, each
+// note and the reporter's id are encrypted under the case's own data key
+// before they reach the database, and decrypted only for the assigned
+// officer. The services module keeps its own idempotency keys (D9).
+
+/** The caller as the policy guard established it. */
+export interface SafeguardingCaller {
+  readonly personId: string;
+  readonly tenantIds: readonly string[];
+}
+
+/** A state-changing request: the caller and the interceptor's idempotency request. */
+export interface SafeguardingWrite {
+  readonly caller: SafeguardingCaller;
+  readonly idempotency: IdempotencyRequest;
+}
+
+/** A step taken or replayed, with its answer. */
+export interface SafeguardingOutcomeOf<B> {
+  readonly outcome: IdempotentOutcome<unknown>;
+  readonly body: B;
+}
+
+/** A page request of the two case lists. */
+export interface CasePageRequest {
+  readonly limit: number;
+  readonly beforeId?: string;
+}
+
+/** The transaction context on one tenant of the caller's scope (404 otherwise). */
+function tenantContext(caller: SafeguardingCaller, tenantId: string): TransactionContext {
+  if (!caller.tenantIds.includes(tenantId)) throw new NotFoundException();
+  return { tenantIds: [tenantId], personId: caller.personId, scopeAll: false };
+}
+
+/** The HQ context of the officer and lead routes. */
+function hqContext(caller: SafeguardingCaller): TransactionContext {
+  return tenantContext(caller, HQ_TENANT_ID);
+}
+
+function principalOf(caller: SafeguardingCaller): DecryptPrincipal {
+  return { kind: 'person', id: caller.personId };
+}
+
+function correlation(): string | null {
+  return getCorrelationId() ?? null;
+}
+
+function iso(value: Date | string): string {
+  return new Date(value).toISOString();
+}
+
+function isoOrNull(value: Date | string | null): string | null {
+  return value === null ? null : iso(value);
+}
+
+/** The caller's reporter HMAC (purpose `safeguarding_reporter`). */
+async function reporterIndex(keyStore: PersonalDataKeyStore, personId: string) {
+  return keyStore.blindIndex('safeguarding_reporter', reporterIndexValue(personId));
+}
+
+/** True when the caller already used this key on this tenant: the request is a replay. */
+async function keyUsed(
+  db: Database,
+  context: TransactionContext,
+  tenantId: string,
+  personId: string,
+  key: string,
+): Promise<boolean> {
+  return withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{ used: boolean }>(
+      sql`SELECT EXISTS (SELECT 1 FROM services.idempotency_keys k
+                          WHERE k.tenant_id = ${tenantId}::uuid
+                            AND k.principal_id = ${personId}::uuid
+                            AND k.key = ${key}) AS used`,
+    );
+    return result.rows[0]?.used === true;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// The reporter
+// ---------------------------------------------------------------------------
+
+/** What a report holds once validated by its contract. */
+export interface ReportInput {
+  readonly priority: SafeguardingPriority;
+  readonly description: string;
+  readonly subjectPersonId?: string;
+}
+
+interface ReportRow extends Record<string, unknown> {
+  ticket_id_out: string;
+  priority_out: SafeguardingPriority;
+  status_out: SafeguardingCaseStatus;
+  created_at_out: Date | string;
+}
+
+async function ownReport(
+  tx: ContextTransaction,
+  tenantId: string,
+  reportId: string,
+  index: Buffer,
+): Promise<SafeguardingReportReceipt> {
+  const result = await tx.execute<ReportRow>(
+    sql`SELECT ticket_id_out::text AS ticket_id_out, priority_out, status_out, created_at_out
+          FROM services.own_safeguarding_report(${tenantId}::uuid, ${reportId}::uuid,
+                                                ${index}::bytea, ${correlation()}::uuid)`,
+  );
+  const row = result.rows[0];
+  if (row === undefined) throw new NotFoundException();
+  return {
+    id: row.ticket_id_out,
+    tenantId,
+    priority: row.priority_out,
+    status: row.status_out,
+    createdAt: iso(row.created_at_out),
+  };
+}
+
+/**
+ * A franchise staff member reports a concern on a tenant where they hold
+ * `safeguarding.report.create`. The case key is made, and the text and the
+ * reporter encrypted under it, before the definer stores and routes the case
+ * in one transaction with the idempotency key. When no designated officer
+ * could take it, the case waits for a lead and an operational alert is
+ * raised (IDs only).
+ */
+export async function reportConcern(
+  db: Database,
+  keyStore: PersonalDataKeyStore,
+  alert: AlertSink,
+  write: SafeguardingWrite,
+  tenantId: string,
+  input: ReportInput,
+): Promise<SafeguardingOutcomeOf<SafeguardingReportReceipt>> {
+  const { caller } = write;
+  const context = tenantContext(caller, tenantId);
+  const index = await reporterIndex(keyStore, caller.personId);
+  // A replay makes no data key (the franchise pattern, task 19 review API4).
+  const replay = await keyUsed(db, context, tenantId, caller.personId, write.idempotency.key);
+  let envelopes: { dekId: string; body: Uint8Array; reporter: Uint8Array } | null = null;
+  if (!replay) {
+    // TODO(M1-14): wrap the case key with the KMS key of the counselling and
+    // safeguarding data class (D15), not the person data class.
+    const dekId = await keyStore.createDataKey();
+    const keyId = personKeyId(dekId);
+    envelopes = {
+      dekId,
+      body: (await keyStore.encrypt(keyId, Buffer.from(input.description, 'utf8'))).bytes,
+      reporter: (await keyStore.encrypt(keyId, reporterPlaintext(caller.personId))).bytes,
+    };
+  }
+  const outcome = await mapped(() =>
+    executeIdempotent(
+      db,
+      context,
+      { ...write.idempotency, tenantId, principalId: caller.personId },
+      async (tx) => {
+        // The key was not stored when we looked, but is now: the client retries.
+        if (envelopes === null) throw new ConflictException({ code: 'services.retry' });
+        const result = await tx.execute<{ ticket_id_out: string; assigned_out: boolean }>(
+          sql`SELECT ticket_id_out::text AS ticket_id_out, assigned_out
+                FROM services.report_safeguarding_concern(
+                       ${tenantId}::uuid, ${input.priority},
+                       ${input.subjectPersonId ?? null}::uuid, ${index.hmac}::bytea,
+                       ${index.keyVersion}::integer, ${Buffer.from(envelopes.reporter)}::bytea,
+                       ${Buffer.from(envelopes.body)}::bytea, ${envelopes.dekId}::uuid,
+                       ${correlation()}::uuid)`,
+        );
+        const row = result.rows[0]!;
+        return {
+          result: {
+            statusCode: 201,
+            resourceType: 'services.ticket',
+            resourceId: row.ticket_id_out,
+          },
+          value: { ticketId: row.ticket_id_out, assigned: row.assigned_out },
+        };
+      },
+      { keySchema: 'services' },
+    ),
+  );
+  const ticketId = outcome.replayed ? outcome.result.resourceId : outcome.value.ticketId;
+  if (ticketId === null) throw new ConflictException({ code: 'services.retry' });
+  if (!outcome.replayed && !outcome.value.assigned) {
+    // OPS-09: a report no officer could take must reach a lead at once.
+    alert({
+      source: 'services',
+      code: 'safeguarding-case-unassigned',
+      subject: ticketId,
+      message: 'a safeguarding case has no designated officer; a safeguarding lead must assign it',
+    });
+  }
+  const body = await mapped(() =>
+    withTransactionContext(db, context, (tx) => ownReport(tx, tenantId, ticketId, index.hmac)),
+  );
+  return { outcome, body };
+}
+
+/** The reporter's own report: its status only. Anyone else's is not found. */
+export async function readOwnReport(
+  db: Database,
+  keyStore: PersonalDataKeyStore,
+  caller: SafeguardingCaller,
+  tenantId: string,
+  reportId: string,
+): Promise<SafeguardingReportReceipt> {
+  const context = tenantContext(caller, tenantId);
+  const index = await reporterIndex(keyStore, caller.personId);
+  return mapped(() =>
+    withTransactionContext(db, context, (tx) => ownReport(tx, tenantId, reportId, index.hmac)),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The officer
+// ---------------------------------------------------------------------------
+
+interface CaseSummaryRow extends Record<string, unknown> {
+  tenant_id_out: string;
+  ticket_id_out: string;
+  priority_out: SafeguardingPriority;
+  status_out: SafeguardingCaseStatus;
+  created_at_out: Date | string;
+  row_version_out: number | string;
+}
+
+/** The officer's own cases, newest first, in keyset pages (audited). */
+export async function listOfficerCases(
+  db: Database,
+  caller: SafeguardingCaller,
+  page: CasePageRequest,
+): Promise<SafeguardingCasePage> {
+  return mapped(() =>
+    withTransactionContext(db, hqContext(caller), async (tx) => {
+      const result = await tx.execute<CaseSummaryRow>(
+        sql`SELECT tenant_id_out::text AS tenant_id_out, ticket_id_out::text AS ticket_id_out,
+                   priority_out, status_out, created_at_out, row_version_out
+              FROM services.officer_safeguarding_cases(${page.limit + 1}::integer,
+                                                       ${page.beforeId ?? null}::uuid,
+                                                       ${correlation()}::uuid)`,
+      );
+      const rows = result.rows.slice(0, page.limit);
+      const last = rows.at(-1);
+      return {
+        items: rows.map((row) => ({
+          id: row.ticket_id_out,
+          tenantId: row.tenant_id_out,
+          priority: row.priority_out,
+          status: row.status_out,
+          createdAt: iso(row.created_at_out),
+          rowVersion: Number(row.row_version_out),
+        })),
+        nextCursor:
+          result.rows.length > page.limit && last !== undefined
+            ? encodeIdCursor(last.ticket_id_out)
+            : null,
+      };
+    }),
+  );
+}
+
+interface CaseNoteRow extends Record<string, unknown> {
+  tenant_id_out: string;
+  priority_out: SafeguardingPriority;
+  status_out: SafeguardingCaseStatus;
+  outcome_out: SafeguardingOutcome | null;
+  created_at_out: Date | string;
+  closed_at_out: Date | string | null;
+  row_version_out: number | string;
+  dek_id_out: string;
+  note_id_out: string;
+  note_kind_out: 'report' | 'note';
+  author_person_id_out: string | null;
+  subject_person_id_out: string | null;
+  reporter_enc_out: Buffer | null;
+  body_enc_out: Buffer;
+  note_created_at_out: Date | string;
+}
+
+/**
+ * One case assigned to the caller, with every note decrypted for them. The
+ * definer writes the read's audit event before it returns the envelopes.
+ */
+export async function readOfficerCase(
+  db: Database,
+  keyStore: PersonalDataKeyStore,
+  caller: SafeguardingCaller,
+  caseId: string,
+): Promise<SafeguardingCaseDetail> {
+  const rows = await mapped(() =>
+    withTransactionContext(db, hqContext(caller), async (tx) => {
+      const result = await tx.execute<CaseNoteRow>(
+        sql`SELECT tenant_id_out::text AS tenant_id_out, priority_out, status_out, outcome_out,
+                   created_at_out, closed_at_out, row_version_out, dek_id_out::text AS dek_id_out,
+                   note_id_out::text AS note_id_out, note_kind_out,
+                   author_person_id_out::text AS author_person_id_out,
+                   subject_person_id_out::text AS subject_person_id_out, reporter_enc_out,
+                   body_enc_out, note_created_at_out
+              FROM services.officer_safeguarding_case(${caseId}::uuid, ${correlation()}::uuid)`,
+      );
+      return result.rows;
+    }),
+  );
+  const first = rows[0];
+  if (first === undefined) throw new NotFoundException();
+  const principal = principalOf(caller);
+  const decrypt = async (bytes: Buffer): Promise<Buffer> =>
+    keyStore.decrypt(principal, storedCiphertext(first.dek_id_out, bytes));
+  const report = rows.find((row) => row.note_kind_out === 'report');
+  if (report?.reporter_enc_out === null || report?.reporter_enc_out === undefined) {
+    throw new CaseEnvelopeError('services.report_missing');
+  }
+  const notes: SafeguardingCaseNote[] = [];
+  for (const row of rows) {
+    notes.push({
+      id: row.note_id_out,
+      kind: row.note_kind_out,
+      authorPersonId: row.author_person_id_out,
+      text: (await decrypt(row.body_enc_out)).toString('utf8'),
+      createdAt: iso(row.note_created_at_out),
+    });
+  }
+  return {
+    id: caseId,
+    tenantId: first.tenant_id_out,
+    priority: first.priority_out,
+    status: first.status_out,
+    createdAt: iso(first.created_at_out),
+    rowVersion: Number(first.row_version_out),
+    outcome: first.outcome_out,
+    closedAt: isoOrNull(first.closed_at_out),
+    subjectPersonId: report.subject_person_id_out,
+    reporterPersonId: reporterFromPlaintext(await decrypt(report.reporter_enc_out)),
+    notes,
+  };
+}
+
+/** An assigned officer's note on an open case, encrypted under the case key. */
+export async function addCaseNote(
+  db: Database,
+  keyStore: PersonalDataKeyStore,
+  write: SafeguardingWrite,
+  caseId: string,
+  text: string,
+): Promise<SafeguardingOutcomeOf<SafeguardingNoteCreated>> {
+  const { caller } = write;
+  const context = hqContext(caller);
+  const dekId = await mapped(() =>
+    withTransactionContext(db, context, async (tx) => {
+      const result = await tx.execute<{ dek_id: string | null }>(
+        sql`SELECT services.officer_case_key(${caseId}::uuid)::text AS dek_id`,
+      );
+      return result.rows[0]?.dek_id ?? null;
+    }),
+  );
+  if (dekId === null) throw new NotFoundException();
+  const body = (await keyStore.encrypt(personKeyId(dekId), Buffer.from(text, 'utf8'))).bytes;
+  const outcome = await mapped(() =>
+    executeIdempotent(
+      db,
+      context,
+      { ...write.idempotency, tenantId: HQ_TENANT_ID, principalId: caller.personId },
+      async (tx) => {
+        const result = await tx.execute<{ note_id: string }>(
+          sql`SELECT services.add_safeguarding_note(${caseId}::uuid, ${Buffer.from(body)}::bytea,
+                                                    ${correlation()}::uuid)::text AS note_id`,
+        );
+        const noteId = result.rows[0]!.note_id;
+        return {
+          result: { statusCode: 201, resourceType: 'services.case_note', resourceId: noteId },
+          value: noteId,
+        };
+      },
+      { keySchema: 'services' },
+    ),
+  );
+  const noteId = outcome.replayed ? outcome.result.resourceId : outcome.value;
+  if (noteId === null) throw new ConflictException({ code: 'services.retry' });
+  return { outcome, body: { id: noteId, caseId } };
+}
+
+/** The officer closes an assigned open case with an outcome code. */
+export async function closeCase(
+  db: Database,
+  keyStore: PersonalDataKeyStore,
+  write: SafeguardingWrite,
+  caseId: string,
+  closure: { readonly outcome: SafeguardingOutcome; readonly rowVersion: number },
+): Promise<SafeguardingOutcomeOf<SafeguardingCaseDetail>> {
+  const { caller } = write;
+  const outcome = await mapped(() =>
+    executeIdempotent(
+      db,
+      hqContext(caller),
+      { ...write.idempotency, tenantId: HQ_TENANT_ID, principalId: caller.personId },
+      async (tx) => {
+        await tx.execute(
+          sql`SELECT services.close_safeguarding_case(${caseId}::uuid, ${closure.outcome},
+                                                      ${closure.rowVersion}::integer,
+                                                      ${correlation()}::uuid)`,
+        );
+        return {
+          result: { statusCode: 200, resourceType: 'services.ticket', resourceId: caseId },
+          value: caseId,
+        };
+      },
+      { keySchema: 'services' },
+    ),
+  );
+  return { outcome, body: await readOfficerCase(db, keyStore, caller, caseId) };
+}
+
+// ---------------------------------------------------------------------------
+// The lead
+// ---------------------------------------------------------------------------
+
+interface AssignmentRow extends Record<string, unknown> {
+  tenant_id_out: string;
+  ticket_id_out: string;
+  priority_out: SafeguardingPriority;
+  status_out: SafeguardingCaseStatus;
+  created_at_out: Date | string;
+  assignees_out: string[] | string;
+}
+
+/** Postgres returns a uuid[] as an array or, through some drivers, as its text form. */
+function uuidArray(value: string[] | string): string[] {
+  if (Array.isArray(value)) return value;
+  const inner = value.replace(/^\{|\}$/g, '');
+  return inner === '' ? [] : inner.split(',');
+}
+
+/** The lead's routing queue: IDs, status and current assignees, never content (audited). */
+export async function listLeadCases(
+  db: Database,
+  caller: SafeguardingCaller,
+  page: CasePageRequest,
+): Promise<SafeguardingAssignmentPage> {
+  return mapped(() =>
+    withTransactionContext(db, hqContext(caller), async (tx) => {
+      const result = await tx.execute<AssignmentRow>(
+        sql`SELECT tenant_id_out::text AS tenant_id_out, ticket_id_out::text AS ticket_id_out,
+                   priority_out, status_out, created_at_out, assignees_out::text[] AS assignees_out
+              FROM services.lead_safeguarding_cases(${page.limit + 1}::integer,
+                                                    ${page.beforeId ?? null}::uuid,
+                                                    ${correlation()}::uuid)`,
+      );
+      const rows = result.rows.slice(0, page.limit);
+      const last = rows.at(-1);
+      return {
+        items: rows.map((row) => ({
+          id: row.ticket_id_out,
+          tenantId: row.tenant_id_out,
+          priority: row.priority_out,
+          status: row.status_out,
+          createdAt: iso(row.created_at_out),
+          assigneePersonIds: uuidArray(row.assignees_out),
+        })),
+        nextCursor:
+          result.rows.length > page.limit && last !== undefined
+            ? encodeIdCursor(last.ticket_id_out)
+            : null,
+      };
+    }),
+  );
+}
+
+/** A lead reassigns a case or adds an officer (never themself, never the subject). */
+export async function grantCase(
+  db: Database,
+  write: SafeguardingWrite,
+  caseId: string,
+  grant: { readonly personId: string; readonly mode: 'reassign' | 'add' },
+): Promise<SafeguardingOutcomeOf<SafeguardingCaseGrant>> {
+  const { caller } = write;
+  const outcome = await mapped(() =>
+    executeIdempotent(
+      db,
+      hqContext(caller),
+      { ...write.idempotency, tenantId: HQ_TENANT_ID, principalId: caller.personId },
+      async (tx) => {
+        const result = await tx.execute<{ access_id: string }>(
+          sql`SELECT services.grant_safeguarding_case(${caseId}::uuid, ${grant.personId}::uuid,
+                                                      ${grant.mode},
+                                                      ${correlation()}::uuid)::text AS access_id`,
+        );
+        const accessId = result.rows[0]!.access_id;
+        return {
+          result: { statusCode: 201, resourceType: 'services.case_access', resourceId: accessId },
+          value: accessId,
+        };
+      },
+      { keySchema: 'services' },
+    ),
+  );
+  const accessId = outcome.replayed ? outcome.result.resourceId : outcome.value;
+  if (accessId === null) throw new ConflictException({ code: 'services.retry' });
+  return { outcome, body: { id: accessId, caseId, personId: grant.personId } };
+}
+
+interface DesignationRow extends Record<string, unknown> {
+  id_out: string;
+  officer_person_id_out: string;
+  alternate_person_id_out: string;
+  designated_by_out: string;
+  created_at_out: Date | string;
+}
+
+async function currentDesignation(tx: ContextTransaction): Promise<CurrentSafeguardingDesignation> {
+  const result = await tx.execute<DesignationRow>(
+    sql`SELECT id_out::text AS id_out, officer_person_id_out::text AS officer_person_id_out,
+               alternate_person_id_out::text AS alternate_person_id_out,
+               designated_by_out::text AS designated_by_out, created_at_out
+          FROM services.current_safeguarding_designation()`,
+  );
+  const row = result.rows[0];
+  return {
+    designation:
+      row === undefined
+        ? null
+        : {
+            id: row.id_out,
+            officerPersonId: row.officer_person_id_out,
+            alternatePersonId: row.alternate_person_id_out,
+            designatedBy: row.designated_by_out,
+            createdAt: iso(row.created_at_out),
+          },
+  };
+}
+
+/** The current designated officer and alternate. */
+export async function readDesignation(
+  db: Database,
+  caller: SafeguardingCaller,
+): Promise<CurrentSafeguardingDesignation> {
+  return mapped(() => withTransactionContext(db, hqContext(caller), currentDesignation));
+}
+
+/** A lead names the designated officer and the alternate (Q-37). */
+export async function designateOfficers(
+  db: Database,
+  write: SafeguardingWrite,
+  designation: { readonly officerPersonId: string; readonly alternatePersonId: string },
+): Promise<SafeguardingOutcomeOf<CurrentSafeguardingDesignation>> {
+  const { caller } = write;
+  const context = hqContext(caller);
+  const outcome = await mapped(() =>
+    executeIdempotent(
+      db,
+      context,
+      { ...write.idempotency, tenantId: HQ_TENANT_ID, principalId: caller.personId },
+      async (tx) => {
+        const result = await tx.execute<{ id: string }>(
+          sql`SELECT services.designate_safeguarding_officers(
+                       ${designation.officerPersonId}::uuid, ${designation.alternatePersonId}::uuid,
+                       ${correlation()}::uuid)::text AS id`,
+        );
+        const id = result.rows[0]!.id;
+        return {
+          result: {
+            statusCode: 201,
+            resourceType: 'services.safeguarding_designation',
+            resourceId: id,
+          },
+          value: id,
+        };
+      },
+      { keySchema: 'services' },
+    ),
+  );
+  return {
+    outcome,
+    body: await mapped(() => withTransactionContext(db, context, currentDesignation)),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The alert job (worker)
+// ---------------------------------------------------------------------------
+
+/** One safeguarding case alert, as the email job reads it (IDs only). */
+export interface SafeguardingCaseAlert {
+  readonly alertId: string;
+  readonly caseId: string;
+  readonly recipientPersonId: string;
+  /** True while the recipient still has the case and still handles cases. */
+  readonly recipientCurrent: boolean;
+}
+
+/** Reads a safeguarding case alert through its definer; undefined for an unknown alert. */
+export async function readSafeguardingCaseAlert(
+  tx: ContextTransaction,
+  alertId: string,
+): Promise<SafeguardingCaseAlert | undefined> {
+  const result = await tx.execute<{
+    ticket_id_out: string;
+    recipient_person_id_out: string;
+    recipient_current_out: boolean;
+  }>(
+    sql`SELECT ticket_id_out::text AS ticket_id_out,
+               recipient_person_id_out::text AS recipient_person_id_out, recipient_current_out
+          FROM services.safeguarding_case_alert(${alertId}::uuid)`,
+  );
+  const row = result.rows[0];
+  return row === undefined
+    ? undefined
+    : {
+        alertId,
+        caseId: row.ticket_id_out,
+        recipientPersonId: row.recipient_person_id_out,
+        recipientCurrent: row.recipient_current_out,
+      };
+}

@@ -24,6 +24,7 @@ import {
   BULK_EXPORT_REQUESTED_TRIGGER,
 } from './triggers/application/hq-access-alerts.js';
 import { ROLE_GRANTED_TRIGGER } from './triggers/application/role-granted.js';
+import { SAFEGUARDING_CASE_ASSIGNED_TRIGGER } from './triggers/application/safeguarding-case-assigned.js';
 
 // The notifications module's jobs in the worker (Milestone 1 task 7;
 // module-jobs.ts): one tenant job queue `notifications` (tenant-fair, API-7),
@@ -58,6 +59,9 @@ export const NOTIFICATION_TRIGGERS: readonly NotificationTrigger[] = [
   // ended break-glass grant and each bulk export request (TEN-05, Q-6).
   BREAK_GLASS_REVIEW_DUE_TRIGGER,
   BULK_EXPORT_REQUESTED_TRIGGER,
+  // Milestone 1 task 45: the officer a safeguarding case is routed or
+  // assigned to hears "new case, sign in" with its id (OPS-09).
+  SAFEGUARDING_CASE_ASSIGNED_TRIGGER,
 ];
 
 /** What the notification jobs need from the app shell. */

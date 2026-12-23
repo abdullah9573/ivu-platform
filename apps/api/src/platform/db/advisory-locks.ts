@@ -192,6 +192,13 @@ export const ADVISORY_LOCK_KEYS = {
    * never forks (OPS-03; Milestone 1 task 26). Transaction-level.
    */
   applicationEligibility: 33,
+  /**
+   * services.report_safeguarding_concern(): a keyed lock class, one lock per
+   * reporter (hashtext of their HMAC). The reports of one person are counted
+   * one at a time, so the per-person limit holds under parallel requests
+   * (Milestone 1 task 45). Transaction-level.
+   */
+  safeguardingReports: 35,
 } as const;
 
 /**
@@ -320,3 +327,12 @@ export const PUBLIC_CATALOG_LISTING_LOCK_CLASS = 73_868_532;
  * harmless.
  */
 export const APPLICATION_ELIGIBILITY_LOCK_CLASS = 73_868_533;
+
+/**
+ * First key of the safeguarding report lock class (key 35): the IVU
+ * namespace digits followed by 35. The second key is hashtext(the hex of the
+ * reporter's HMAC); two reporters sharing a hash only wait for each other,
+ * which is harmless (services.report_safeguarding_concern(), Milestone 1
+ * task 45: the per-person report limit).
+ */
+export const SAFEGUARDING_REPORT_LOCK_CLASS = 73_868_535;

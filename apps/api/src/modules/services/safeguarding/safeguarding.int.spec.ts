@@ -1,0 +1,693 @@
+import { randomUUID } from 'node:crypto';
+import { HttpException } from '@nestjs/common';
+import { sql } from 'drizzle-orm';
+import type pg from 'pg';
+import {
+  HQ_TENANT_ID,
+  idempotencyRequestHash,
+  loadCallerAccess,
+  withTransactionContext,
+  type DatabaseClients,
+  type IdempotencyRequest,
+  type OperationalAlert,
+} from '../../../platform/index.js';
+import { checkCrossTenantIsolation } from '../../../platform/db/testing/cross-tenant-kit.js';
+import {
+  asOwnerRole,
+  bootstrapGrant,
+  createNetworkTenant,
+  fakeEmail,
+  registerFakePerson,
+  seedOperator,
+  seedTestCountry,
+  type FakePerson,
+  type SeededOperator,
+} from '../../../platform/db/testing/identity-fixtures.js';
+import { connect, createTestClients } from '../../../platform/db/testing/test-database.js';
+import { MIGRATOR_ROLE } from '../../../platform/db/roles.js';
+import { LocalKeyStore } from '../../../platform/key-store/testing/local-key-store.js';
+import { NOTIFICATION_TRIGGERS } from '../../notifications/index.js';
+import { placeLegalHold } from '../../privacy/index.js';
+import {
+  addCaseNote,
+  closeCase,
+  designateOfficers,
+  grantCase,
+  listLeadCases,
+  listOfficerCases,
+  readDesignation,
+  readOfficerCase,
+  readOwnReport,
+  readSafeguardingCaseAlert,
+  reportConcern,
+  type SafeguardingCaller,
+} from '../index.js';
+
+// The safeguarding report route against the real database (Milestone 1 task
+// 45 "Tests", go-live gate (b); SRS OPS-09, REG-04; migration
+// 20261224300500). Every rule is the database's: the definers of the
+// separate sensitive role check the permission and the assignment again,
+// the guards and CHECKs hold the access rules for any writer.
+// scratch_safeguarding is used only by this file.
+
+const DB = 'scratch_safeguarding';
+
+const REPORT_ROUTE = 'POST /v1/tenants/{tenantId}/safeguarding-reports';
+
+function idem(route: string, body: unknown = {}): IdempotencyRequest {
+  return {
+    key: `test-${randomUUID()}`,
+    route,
+    requestHash: idempotencyRequestHash({ method: 'POST', route, body }),
+  };
+}
+
+async function problemOf(call: Promise<unknown>): Promise<{ status: number; code: unknown }> {
+  try {
+    await call;
+  } catch (error) {
+    if (error instanceof HttpException) {
+      const body = error.getResponse() as { code?: unknown };
+      return { status: error.getStatus(), code: body.code };
+    }
+    throw error;
+  }
+  throw new Error('expected the call to fail');
+}
+
+/**
+ * Runs `work` as the separate sensitive role (test-only, like asOwnerRole():
+ * past the definers' own checks, still under its policies, CHECKs and guards).
+ */
+async function asSafeguardingOwner<T>(work: (client: pg.Client) => Promise<T>): Promise<T> {
+  const client = await connect(MIGRATOR_ROLE, DB);
+  try {
+    await client.query('BEGIN');
+    await client.query('SET ROLE fn_services_safeguarding');
+    const result = await work(client);
+    await client.query('ROLLBACK');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    await client.end();
+  }
+}
+
+/** The notifications trigger of the case alert (the email and in-app job). */
+function alertTrigger() {
+  const trigger = NOTIFICATION_TRIGGERS.find((candidate) =>
+    candidate.eventTypes.includes('services.safeguarding_case.assigned'),
+  );
+  if (trigger === undefined) throw new Error('the case alert trigger is not registered');
+  return trigger;
+}
+
+/** The SQLSTATE of a database error, however deep the driver wrapped it. */
+function sqlStateOf(error: unknown): string {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current instanceof Error; depth += 1) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) return code;
+    current = current.cause;
+  }
+  return 'error';
+}
+
+describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
+  const keyStore = new LocalKeyStore({ nodeEnv: 'test' });
+  const alerts: OperationalAlert[] = [];
+  const alert = (raised: OperationalAlert): void => {
+    alerts.push(raised);
+  };
+  let api: DatabaseClients;
+  let worker: DatabaseClients;
+  let owner: pg.Client;
+  let seeded: SeededOperator;
+  let franchise: string;
+  let otherFranchise: string;
+  let reporter: FakePerson;
+  let colleague: FakePerson;
+  let floodReporter: FakePerson;
+  let otherReporter: FakePerson;
+  let officer: FakePerson;
+  let alternate: FakePerson;
+  let thirdOfficer: FakePerson;
+  let lead: FakePerson;
+  let privacyOfficer: FakePerson;
+
+  async function member(tenantId: string, roleCode: string, label: string): Promise<FakePerson> {
+    const person = await registerFakePerson(api, keyStore, fakeEmail(label));
+    const membershipId = randomUUID();
+    await asOwnerRole(DB, 'fn_core_memberships', (client) =>
+      client.query(
+        `INSERT INTO core.memberships (tenant_id, id, person_id, kind, origin, valid_from)
+         VALUES ($1, $2, $3, 'staff', 'seed', now() - interval '1 day')`,
+        [tenantId, membershipId, person.personId],
+      ),
+    );
+    await bootstrapGrant(DB, {
+      tenantId,
+      membershipId,
+      roleCode,
+      requestedBy: seeded.runbookA.personId,
+      approvedBy: seeded.runbookB.personId,
+    });
+    return person;
+  }
+
+  async function callerOf(person: FakePerson): Promise<SafeguardingCaller> {
+    const access = await loadCallerAccess(api.writer, person.personId);
+    return { personId: person.personId, tenantIds: access.tenantIds };
+  }
+
+  async function report(
+    by: FakePerson,
+    options: {
+      readonly tenantId?: string;
+      readonly subjectPersonId?: string;
+      readonly description?: string;
+      readonly idempotency?: IdempotencyRequest;
+    } = {},
+  ) {
+    const body = {
+      priority: 'high' as const,
+      description: options.description ?? 'Example concern about a learner at an example centre.',
+      ...(options.subjectPersonId === undefined
+        ? {}
+        : { subjectPersonId: options.subjectPersonId }),
+    };
+    return reportConcern(
+      api.writer,
+      keyStore,
+      alert,
+      { caller: await callerOf(by), idempotency: options.idempotency ?? idem(REPORT_ROUTE, body) },
+      options.tenantId ?? franchise,
+      body,
+    );
+  }
+
+  async function read(by: FakePerson, caseId: string) {
+    return readOfficerCase(api.writer, keyStore, await callerOf(by), caseId);
+  }
+
+  async function grant(by: FakePerson, caseId: string, personId: string, mode: 'reassign' | 'add') {
+    return grantCase(
+      api.writer,
+      { caller: await callerOf(by), idempotency: idem('POST /v1/grants', { personId, mode }) },
+      caseId,
+      { personId, mode },
+    );
+  }
+
+  async function auditOf(targetId: string) {
+    const sealer = await connect('app_audit_sealer', DB);
+    try {
+      const { rows } = await sealer.query<{
+        tenant_id: string;
+        action: string;
+        reason_code: string | null;
+        actor_id: string | null;
+        details: Buffer | null;
+        subject_person_id: string | null;
+      }>(
+        `SELECT tenant_id::text, action, reason_code, actor_id::text, details,
+                subject_person_id::text
+           FROM audit.events WHERE target_id = $1 ORDER BY occurred_at, id`,
+        [targetId],
+      );
+      return rows;
+    } finally {
+      await sealer.end();
+    }
+  }
+
+  async function alertsOf(caseId: string) {
+    return asSafeguardingOwner(async (client) => {
+      const { rows } = await client.query<{ id: string; recipient: string }>(
+        `SELECT id::text, recipient_person_id::text AS recipient FROM services.case_alerts
+          WHERE ticket_id = $1 ORDER BY created_at, id`,
+        [caseId],
+      );
+      return rows;
+    });
+  }
+
+  async function outboxOf(alertIds: readonly string[]) {
+    const relay = await connect('app_outbox_relay', DB);
+    try {
+      const { rows } = await relay.query<{ tenant_id: string; payload: Record<string, unknown> }>(
+        `SELECT tenant_id::text, payload FROM core.outbox
+          WHERE event_type = 'services.safeguarding_case.assigned'
+            AND aggregate_id = ANY ($1::uuid[])`,
+        [alertIds],
+      );
+      return rows;
+    } finally {
+      await relay.end();
+    }
+  }
+
+  beforeAll(async () => {
+    await seedTestCountry(DB);
+    api = createTestClients('app_api', DB);
+    worker = createTestClients('app_worker', DB);
+    owner = await connect(MIGRATOR_ROLE, DB);
+    seeded = await seedOperator(DB, api, keyStore);
+    franchise = await createNetworkTenant(DB, 'franchise', HQ_TENANT_ID, 'Example Franchise');
+    otherFranchise = await createNetworkTenant(DB, 'franchise', HQ_TENANT_ID, 'Example Other');
+    colleague = await member(franchise, 'franchise_admin', 'colleague');
+    floodReporter = await member(franchise, 'counsellor', 'flood-reporter');
+    otherReporter = await member(otherFranchise, 'counsellor', 'other-reporter');
+    officer = await member(HQ_TENANT_ID, 'safeguarding_officer', 'officer');
+    alternate = await member(HQ_TENANT_ID, 'safeguarding_officer', 'alternate');
+    thirdOfficer = await member(HQ_TENANT_ID, 'safeguarding_officer', 'third-officer');
+    lead = await member(HQ_TENANT_ID, 'safeguarding_lead', 'lead');
+    privacyOfficer = await member(HQ_TENANT_ID, 'privacy_officer', 'privacy-officer');
+  });
+
+  // Each test reports as a new counsellor, so the per-person limit (5 a
+  // day) is only ever reached by the flood test.
+  beforeEach(async () => {
+    reporter = await member(franchise, 'counsellor', 'reporter');
+  });
+
+  afterAll(async () => {
+    await owner?.end();
+    await worker?.close();
+    await api?.close();
+  });
+
+  it('keeps a report with no designated officer for a lead, alerts operations, and lets a lead route it', async () => {
+    const reported = await report(reporter);
+    const caseId = reported.body.id;
+
+    expect(reported.body).toMatchObject({ tenantId: franchise, status: 'open', priority: 'high' });
+    expect(alerts).toEqual([
+      expect.objectContaining({ code: 'safeguarding-case-unassigned', subject: caseId }),
+    ]);
+    // The alert names the case only.
+    expect(JSON.stringify(alerts)).not.toContain(reporter.personId);
+    const queue = await listLeadCases(api.writer, await callerOf(lead), { limit: 100 });
+    expect(queue.items.find((item) => item.id === caseId)?.assigneePersonIds).toEqual([]);
+
+    await grant(lead, caseId, officer.personId, 'add');
+    expect((await read(officer, caseId)).notes[0]?.text).toContain('Example concern');
+  });
+
+  it('names the designated officer and the alternate: two current officers, never the lead', async () => {
+    const caller = await callerOf(lead);
+    const designate = (officerPersonId: string, alternatePersonId: string) =>
+      designateOfficers(
+        api.writer,
+        {
+          caller,
+          idempotency: idem('POST /v1/safeguarding-designations', {
+            officerPersonId,
+            alternatePersonId,
+          }),
+        },
+        { officerPersonId, alternatePersonId },
+      );
+
+    expect(await problemOf(designate(officer.personId, lead.personId))).toEqual({
+      status: 422,
+      code: 'services.designation_invalid',
+    });
+    expect(await problemOf(designate(officer.personId, colleague.personId))).toEqual({
+      status: 422,
+      code: 'services.designation_invalid',
+    });
+    // An officer cannot name the officers (no assign permission).
+    expect(
+      await problemOf(
+        designateOfficers(
+          api.writer,
+          { caller: await callerOf(officer), idempotency: idem('POST /v1/d') },
+          { officerPersonId: alternate.personId, alternatePersonId: thirdOfficer.personId },
+        ),
+      ),
+    ).toEqual({ status: 403, code: 'services.permission_denied' });
+
+    const designated = await designate(officer.personId, alternate.personId);
+    expect(designated.body.designation).toMatchObject({
+      officerPersonId: officer.personId,
+      alternatePersonId: alternate.personId,
+      designatedBy: lead.personId,
+    });
+    expect((await readDesignation(api.writer, caller)).designation?.id).toBe(
+      designated.body.designation?.id,
+    );
+  });
+
+  it('sends a report only to the designated officer: another officer, the franchise, HQ staff and the lead get nothing', async () => {
+    const reported = await report(reporter, { subjectPersonId: colleague.personId });
+    const caseId = reported.body.id;
+
+    const detail = await read(officer, caseId);
+    expect(detail).toMatchObject({
+      id: caseId,
+      tenantId: franchise,
+      status: 'open',
+      subjectPersonId: colleague.personId,
+      reporterPersonId: reporter.personId,
+    });
+    expect(detail.notes).toEqual([
+      expect.objectContaining({
+        kind: 'report',
+        authorPersonId: null,
+        text: 'Example concern about a learner at an example centre.',
+      }),
+    ]);
+    expect(
+      (await listOfficerCases(api.writer, await callerOf(officer), { limit: 100 })).items.map(
+        (item) => item.id,
+      ),
+    ).toContain(caseId);
+
+    // Another officer, the alternate (not needed here) and the lead: 404 or 403.
+    expect(await problemOf(read(thirdOfficer, caseId))).toEqual({ status: 404, code: undefined });
+    expect(await problemOf(read(alternate, caseId))).toEqual({ status: 404, code: undefined });
+    expect((await problemOf(read(lead, caseId))).status).toBe(403);
+    // HQ staff without the role, and the franchise (not even the HQ scope).
+    expect((await problemOf(read(seeded.operator, caseId))).status).toBe(403);
+    expect((await problemOf(read(colleague, caseId))).status).toBe(404);
+    expect(
+      (await listOfficerCases(api.writer, await callerOf(thirdOfficer), { limit: 100 })).items.map(
+        (item) => item.id,
+      ),
+    ).not.toContain(caseId);
+    // No login role reads the case tables directly, the franchise included.
+    for (const table of ['services.tickets', 'sensitive.case_notes', 'sensitive.case_access']) {
+      const failure = await withTransactionContext(
+        api.writer,
+        { tenantIds: [franchise], personId: colleague.personId, scopeAll: false },
+        (tx) => tx.execute(sql.raw(`SELECT 1 FROM ${table}`)),
+      ).then(
+        () => 'read',
+        (error: unknown) => sqlStateOf(error),
+      );
+      expect({ table, failure }).toEqual({ table, failure: '42501' });
+    }
+  });
+
+  it('routes a report about the designated officer to the named alternate', async () => {
+    const reported = await report(reporter, { subjectPersonId: officer.personId });
+    const caseId = reported.body.id;
+
+    expect((await read(alternate, caseId)).subjectPersonId).toBe(officer.personId);
+    expect(await problemOf(read(officer, caseId))).toEqual({ status: 404, code: undefined });
+    expect((await alertsOf(caseId)).map((row) => row.recipient)).toEqual([alternate.personId]);
+    // A lead can never hand the case to its subject.
+    expect(await problemOf(grant(lead, caseId, officer.personId, 'add'))).toEqual({
+      status: 422,
+      code: 'services.assignee_invalid',
+    });
+  });
+
+  it('refuses a self-grant of case access, from the route and from any writer', async () => {
+    const caseId = (await report(reporter)).body.id;
+
+    expect(await problemOf(grant(lead, caseId, lead.personId, 'add'))).toEqual({
+      status: 403,
+      code: 'services.self_grant',
+    });
+    // An officer may not assign at all, themself included.
+    expect(
+      (await problemOf(grant(thirdOfficer, caseId, thirdOfficer.personId, 'add'))).status,
+    ).toBe(403);
+    // The CHECK holds for the owner role too: granted_by is never the grantee.
+    const raw = await asSafeguardingOwner((client) =>
+      client
+        .query(
+          `INSERT INTO sensitive.case_access (tenant_id, ticket_id, person_id, grant_kind,
+                                              granted_by, reason_code)
+           VALUES ($1, $2, $3, 'assigned', $3, 'additional')`,
+          [franchise, caseId, lead.personId],
+        )
+        .then(
+          () => 'inserted',
+          (error: unknown) => (error as { code?: string }).code,
+        ),
+    );
+    expect(raw).not.toBe('inserted');
+  });
+
+  it('reassigns a case: the old officer loses it, the new one is alerted once; every grant is audited', async () => {
+    const caseId = (await report(reporter)).body.id;
+    const granted = await grant(lead, caseId, thirdOfficer.personId, 'reassign');
+
+    expect(await problemOf(read(officer, caseId))).toEqual({ status: 404, code: undefined });
+    expect((await read(thirdOfficer, caseId)).id).toBe(caseId);
+    expect((await alertsOf(caseId)).map((row) => row.recipient)).toEqual([
+      officer.personId,
+      thirdOfficer.personId,
+    ]);
+    const queue = await listLeadCases(api.writer, await callerOf(lead), { limit: 100 });
+    expect(queue.items.find((item) => item.id === caseId)?.assigneePersonIds).toEqual([
+      thirdOfficer.personId,
+    ]);
+    expect((await auditOf(granted.body.id)).map((row) => [row.action, row.reason_code])).toEqual([
+      ['services.safeguarding_case.access_granted', 'reassigned'],
+    ]);
+    expect(await problemOf(grant(lead, caseId, thirdOfficer.personId, 'add'))).toEqual({
+      status: 409,
+      code: 'services.already_assigned',
+    });
+  });
+
+  it('audits every read on the HQ stream, with codes and IDs only', async () => {
+    const caseId = (await report(reporter)).body.id;
+    await read(officer, caseId);
+    await read(officer, caseId);
+
+    const events = await auditOf(caseId);
+    expect(events.filter((row) => row.action === 'services.safeguarding_case.read')).toHaveLength(
+      2,
+    );
+    expect(events.map((row) => row.action)).toEqual(
+      expect.arrayContaining([
+        'services.safeguarding_case.reported',
+        'services.safeguarding_report.read',
+      ]),
+    );
+    for (const row of events) {
+      expect(row.tenant_id).toBe(HQ_TENANT_ID);
+      expect(row.details).toBeNull();
+      expect(row.subject_person_id).toBeNull();
+    }
+  });
+
+  it('shows the reporter only the status of their own report, and never shows the reporter to the subject', async () => {
+    const mine = (await report(reporter, { subjectPersonId: colleague.personId })).body;
+    const theirs = (await report(otherReporter, { tenantId: otherFranchise })).body;
+
+    expect(
+      await readOwnReport(api.writer, keyStore, await callerOf(reporter), franchise, mine.id),
+    ).toEqual(mine);
+    // Another reporter's case, on another tenant or the same one: not found.
+    expect(
+      (
+        await problemOf(
+          readOwnReport(api.writer, keyStore, await callerOf(reporter), otherFranchise, theirs.id),
+        )
+      ).status,
+    ).toBe(404);
+    // The subject (a colleague who also may report) cannot open the case as
+    // a report of theirs, nor as a case.
+    expect(
+      (
+        await problemOf(
+          readOwnReport(api.writer, keyStore, await callerOf(colleague), franchise, mine.id),
+        )
+      ).status,
+    ).toBe(404);
+    expect((await problemOf(read(colleague, mine.id))).status).toBe(404);
+    // The reporter is never stored in the clear: only an envelope and an HMAC.
+    const stored = await asSafeguardingOwner(async (client) => {
+      const { rows } = await client.query<{ row: string }>(
+        `SELECT row_to_json(n)::text AS row FROM sensitive.case_notes n WHERE n.ticket_id = $1`,
+        [mine.id],
+      );
+      const events = await client.query<{ row: string }>(
+        `SELECT row_to_json(e)::text AS row FROM services.ticket_events e WHERE e.ticket_id = $1`,
+        [mine.id],
+      );
+      return [...rows, ...events.rows].map((row) => row.row).join('\n');
+    });
+    expect(stored).not.toContain(reporter.personId);
+    expect(stored).not.toContain('Example concern');
+  });
+
+  it('fires the alert once per report with the case id only, and a replay adds nothing', async () => {
+    const body = { priority: 'high' as const, description: 'Example concern for the replay.' };
+    const idempotency = idem(REPORT_ROUTE, body);
+    const first = await report(reporter, { description: body.description, idempotency });
+    const again = await report(reporter, { description: body.description, idempotency });
+
+    expect(again.outcome.replayed).toBe(true);
+    expect(again.body.id).toBe(first.body.id);
+    const rows = await alertsOf(first.body.id);
+    expect(rows.map((row) => row.recipient)).toEqual([officer.personId]);
+    const events = await outboxOf(rows.map((row) => row.id));
+    expect(events).toEqual([{ tenant_id: HQ_TENANT_ID, payload: { alert_id: rows[0]!.id } }]);
+
+    // The email job's source: the case id as the only value.
+    const source = await withTransactionContext(
+      worker.writer,
+      { tenantIds: [HQ_TENANT_ID], personId: null, scopeAll: false },
+      (tx) => alertTrigger().load(tx, rows[0]!.id),
+    );
+    expect(source).toMatchObject({
+      tenantId: HQ_TENANT_ID,
+      recipient: { kind: 'subject', personId: officer.personId },
+      active: true,
+      variables: { caseId: first.body.id },
+    });
+    const alertRow = await withTransactionContext(
+      worker.writer,
+      { tenantIds: [HQ_TENANT_ID], personId: null, scopeAll: false },
+      (tx) => readSafeguardingCaseAlert(tx, rows[0]!.id),
+    );
+    expect(alertRow?.recipientCurrent).toBe(true);
+  });
+
+  it('refuses a flood from one person and an over-long text', async () => {
+    for (let index = 0; index < 5; index += 1) {
+      await report(floodReporter, { description: `Example concern number ${index}.` });
+    }
+    expect(await problemOf(report(floodReporter))).toEqual({
+      status: 429,
+      code: 'services.safeguarding_report_limit',
+    });
+    // The database's size cap holds even past the contract's 4000 characters.
+    await expect(report(reporter, { description: '\u{1F600}'.repeat(6000) })).rejects.toThrow();
+  });
+
+  it('lets the assigned officer add notes and close the case; a closed case takes no note', async () => {
+    const caseId = (await report(reporter)).body.id;
+    const caller = await callerOf(officer);
+    await addCaseNote(
+      api.writer,
+      keyStore,
+      { caller, idempotency: idem('POST /v1/notes', { text: 'Example follow-up.' }) },
+      caseId,
+      'Example follow-up.',
+    );
+    const before = await read(officer, caseId);
+    expect(before.notes.map((note) => [note.kind, note.authorPersonId])).toEqual([
+      ['report', null],
+      ['note', officer.personId],
+    ]);
+
+    const closed = await closeCase(
+      api.writer,
+      keyStore,
+      { caller, idempotency: idem('POST /v1/closure') },
+      caseId,
+      { outcome: 'support_provided', rowVersion: before.rowVersion },
+    );
+    expect(closed.body).toMatchObject({ status: 'closed', outcome: 'support_provided' });
+    expect(
+      await problemOf(
+        addCaseNote(
+          api.writer,
+          keyStore,
+          { caller, idempotency: idem('POST /v1/notes', { text: 'Late note.' }) },
+          caseId,
+          'Late note.',
+        ),
+      ),
+    ).toEqual({ status: 409, code: 'services.case_closed' });
+    // A second officer cannot close or note someone else's case.
+    expect(
+      (
+        await problemOf(
+          closeCase(
+            api.writer,
+            keyStore,
+            { caller: await callerOf(alternate), idempotency: idem('POST /v1/closure') },
+            caseId,
+            { outcome: 'no_further_action', rowVersion: closed.body.rowVersion },
+          ),
+        )
+      ).status,
+    ).toBe(404);
+  });
+
+  it('never deletes a case while it is open or under a legal hold, nor its records before it', async () => {
+    const openCase = (await report(reporter)).body.id;
+    const heldCase = (await report(reporter, { subjectPersonId: colleague.personId })).body.id;
+    const caller = await callerOf(officer);
+    const held = await read(officer, heldCase);
+    await closeCase(
+      api.writer,
+      keyStore,
+      { caller, idempotency: idem('POST /v1/closure') },
+      heldCase,
+      { outcome: 'no_further_action', rowVersion: held.rowVersion },
+    );
+    const holdBody = {
+      scopeType: 'person' as const,
+      scopeId: colleague.personId,
+      reasonCode: 'litigation',
+      caseReference: 'EX-2027/045',
+    };
+    await placeLegalHold(api.writer, {
+      caller: await callerOf(privacyOfficer),
+      idempotency: idem('POST /v1/legal-holds', holdBody),
+      body: holdBody,
+    });
+
+    const attempt = async (statement: string, id: string): Promise<string> => {
+      await owner.query('BEGIN');
+      try {
+        for (const table of ['services.tickets', 'sensitive.case_notes']) {
+          await owner.query(`ALTER TABLE ${table} NO FORCE ROW LEVEL SECURITY`);
+        }
+        await owner.query(statement, [id]);
+        return 'deleted';
+      } catch (error) {
+        return /(services\.[a-z_]+):/.exec((error as Error).message)?.[1] ?? 'error';
+      } finally {
+        await owner.query('ROLLBACK');
+      }
+    };
+    expect(await attempt('DELETE FROM services.tickets WHERE id = $1', openCase)).toBe(
+      'services.case_not_deletable',
+    );
+    expect(await attempt('DELETE FROM services.tickets WHERE id = $1', heldCase)).toBe(
+      'services.case_not_deletable',
+    );
+    expect(await attempt('DELETE FROM sensitive.case_notes WHERE ticket_id = $1', heldCase)).toBe(
+      'services.case_not_deletable',
+    );
+    // Notes are append-only: no update for any role.
+    expect(
+      await attempt("UPDATE sensitive.case_notes SET kind = 'note' WHERE ticket_id = $1", heldCase),
+    ).toBe('error');
+  });
+
+  it('keeps every case table behind the tenant wall for every login role', async () => {
+    await report(otherReporter, { tenantId: otherFranchise });
+    for (const [table, updateColumn] of [
+      ['services.tickets', 'status'],
+      ['services.ticket_events', 'event'],
+      ['sensitive.case_notes', 'kind'],
+      ['sensitive.case_access', 'end_reason'],
+      ['services.idempotency_keys', 'route'],
+    ] as const) {
+      const violations = await checkCrossTenantIsolation({
+        database: DB,
+        table,
+        tenantColumn: 'tenant_id',
+        own: franchise,
+        other: otherFranchise,
+        updateColumn,
+        readers: [],
+      });
+      expect({ table, violations }).toEqual({ table, violations: [] });
+    }
+  });
+});

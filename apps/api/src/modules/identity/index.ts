@@ -88,5 +88,6 @@ export type {
 export {
   readHqAccessAlert,
   readHqAccessAlertAddress,
+  readSafeguardingOfficerAddress,
 } from './notices/application/notification-reads.js';
 export type { HqAccessAlertNotice } from './notices/application/notification-reads.js';

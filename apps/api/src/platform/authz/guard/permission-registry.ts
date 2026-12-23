@@ -190,6 +190,14 @@ export const PERMISSION_REGISTRY = {
   // on the HQ object; the database checks each code again.
   'admissions.eligibility_exception.decide': role,
   'admissions.identity.confirm': role,
+  // The safeguarding route (Milestone 1 task 45, OPS-09, REG-04; codes and
+  // holders from the role catalog, task 65, approved on PR #61): franchise
+  // staff report on their tenant; the HQ safeguarding officer handles the
+  // cases assigned to them and the HQ safeguarding lead routes cases, both
+  // on the HQ object. The database checks each code again.
+  'safeguarding.report.create': role,
+  'safeguarding.case.handle': role,
+  'safeguarding.case.assign': role,
 } as const satisfies Readonly<Record<string, PermissionDefinition>>;
 
 /** A permission code a route may declare. */
