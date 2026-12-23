@@ -1,4 +1,4 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ConflictException, HttpException, HttpStatus, NotFoundException } from '@nestjs/common';
 import type {
   CurrentSafeguardingDesignation,
   SafeguardingAssignmentPage,
@@ -36,7 +36,7 @@ import {
   reporterIndexValue,
   reporterPlaintext,
 } from '../domain/case-envelopes.js';
-import { mapped } from './safeguarding-errors.js';
+import { mapped, safeguardingProblem } from './safeguarding-errors.js';
 
 // The safeguarding report route (Milestone 1 task 45, go-live gate (b);
 // SRS OPS-09, REG-04, CMS-SVC-02; database design D9, D14, D15; migration
@@ -49,6 +49,18 @@ import { mapped } from './safeguarding-errors.js';
 // note and the reporter's id are encrypted under the case's own data key
 // before they reach the database, and decrypted only for the assigned
 // officer. The services module keeps its own idempotency keys (D9).
+
+/** mapped() for the report write, which also alerts when the locked recount refuses it. */
+async function mappedReport<T>(alert: AlertSink, tenantId: string, work: () => Promise<T>) {
+  try {
+    return await work();
+  } catch (error) {
+    const problem = safeguardingProblem(error);
+    if (problem instanceof HttpException && problem.getStatus() === 429)
+      limitReached(alert, tenantId);
+    throw problem;
+  }
+}
 
 /** The caller as the policy guard established it. */
 export interface SafeguardingCaller {
@@ -104,6 +116,41 @@ function isoOrNull(value: Date | string | null): string | null {
 /** The caller's reporter HMAC (purpose `safeguarding_reporter`). */
 async function reporterIndex(keyStore: PersonalDataKeyStore, personId: string) {
   return keyStore.blindIndex('safeguarding_reporter', reporterIndexValue(personId));
+}
+
+/** True while the caller may report again on the tenant (5 a day, task 45). */
+async function reportAllowed(
+  db: Database,
+  context: TransactionContext,
+  tenantId: string,
+  index: Buffer,
+): Promise<boolean> {
+  return mapped(() =>
+    withTransactionContext(db, context, async (tx) => {
+      const result = await tx.execute<{ allowed: boolean }>(
+        sql`SELECT services.safeguarding_report_allowed(${tenantId}::uuid,
+                                                        ${index}::bytea) AS allowed`,
+      );
+      return result.rows[0]?.allowed === true;
+    }),
+  );
+}
+
+/**
+ * A refused report must not vanish silently (OPS-09): operations hear of it
+ * at once, with the tenant id only, and the reporter gets 429.
+ */
+function limitReached(alert: AlertSink, tenantId: string): never {
+  alert({
+    source: 'services',
+    code: 'safeguarding-report-limit',
+    subject: tenantId,
+    message: 'a safeguarding report was refused by the per-person limit; a lead should follow up',
+  });
+  throw new HttpException(
+    { code: 'services.safeguarding_report_limit' },
+    HttpStatus.TOO_MANY_REQUESTS,
+  );
 }
 
 /** True when the caller already used this key on this tenant: the request is a replay. */
@@ -184,8 +231,12 @@ export async function reportConcern(
   const { caller } = write;
   const context = tenantContext(caller, tenantId);
   const index = await reporterIndex(keyStore, caller.personId);
-  // A replay makes no data key (the franchise pattern, task 19 review API4).
+  // A replay makes no data key (the franchise pattern, task 19 review API4),
+  // nor does a request over the per-person limit (security review of task 45).
   const replay = await keyUsed(db, context, tenantId, caller.personId, write.idempotency.key);
+  if (!replay && !(await reportAllowed(db, context, tenantId, index.hmac))) {
+    limitReached(alert, tenantId);
+  }
   let envelopes: { dekId: string; body: Uint8Array; reporter: Uint8Array } | null = null;
   if (!replay) {
     // TODO(M1-14): wrap the case key with the KMS key of the counselling and
@@ -198,7 +249,7 @@ export async function reportConcern(
       reporter: (await keyStore.encrypt(keyId, reporterPlaintext(caller.personId))).bytes,
     };
   }
-  const outcome = await mapped(() =>
+  const outcome = await mappedReport(alert, tenantId, () =>
     executeIdempotent(
       db,
       context,
@@ -517,11 +568,14 @@ export async function listLeadCases(
 /** A lead reassigns a case or adds an officer (never themself, never the subject). */
 export async function grantCase(
   db: Database,
+  keyStore: PersonalDataKeyStore,
   write: SafeguardingWrite,
   caseId: string,
   grant: { readonly personId: string; readonly mode: 'reassign' | 'add' },
 ): Promise<SafeguardingOutcomeOf<SafeguardingCaseGrant>> {
   const { caller } = write;
+  // The assignee's reporter HMAC: a case never goes to the person who reported it.
+  const assignee = await reporterIndex(keyStore, grant.personId);
   const outcome = await mapped(() =>
     executeIdempotent(
       db,
@@ -530,7 +584,7 @@ export async function grantCase(
       async (tx) => {
         const result = await tx.execute<{ access_id: string }>(
           sql`SELECT services.grant_safeguarding_case(${caseId}::uuid, ${grant.personId}::uuid,
-                                                      ${grant.mode},
+                                                      ${grant.mode}, ${assignee.hmac}::bytea,
                                                       ${correlation()}::uuid)::text AS access_id`,
         );
         const accessId = result.rows[0]!.access_id;

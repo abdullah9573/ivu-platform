@@ -3725,6 +3725,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // worker the alert read and the idempotency purge.
   'core.caller_holds_safeguarding_permission(uuid, text)': [SAFEGUARDING_OWNER],
   'core.person_holds_safeguarding_handle(uuid)': [SAFEGUARDING_OWNER],
+  'core.person_exists(uuid)': [SAFEGUARDING_OWNER],
   'core.safeguarding_officer_address(uuid)': ['app_worker'],
   'privacy.case_on_hold(uuid, uuid)': [SAFEGUARDING_OWNER],
   'services.purge_expired_idempotency_keys(integer)': ['app_worker'],
@@ -3734,6 +3735,9 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'services.guard_case_record_delete()': [],
   'services.audit_safeguarding(text, text, text, text, text, uuid, text, uuid, uuid, uuid)': [],
   'services.assert_safeguarding_caller(uuid, text)': [],
+  'services.audit_reporter_event(text, text, text, text, uuid, uuid, uuid, bytea, uuid)': [],
+  'services.report_allowed(uuid, bytea)': [],
+  'services.safeguarding_report_allowed(uuid, bytea)': ['app_api'],
   'services.grant_case_access(uuid, uuid, uuid, text, text, uuid)': [],
   'services.assigned_case(uuid)': [],
   'services.report_safeguarding_concern(uuid, text, uuid, bytea, integer, bytea, bytea, uuid, uuid)':
@@ -3745,7 +3749,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'services.add_safeguarding_note(uuid, bytea, uuid)': ['app_api'],
   'services.close_safeguarding_case(uuid, text, integer, uuid)': ['app_api'],
   'services.lead_safeguarding_cases(integer, uuid, uuid)': ['app_api'],
-  'services.grant_safeguarding_case(uuid, uuid, text, uuid)': ['app_api'],
+  'services.grant_safeguarding_case(uuid, uuid, text, bytea, uuid)': ['app_api'],
   'services.designate_safeguarding_officers(uuid, uuid, uuid)': ['app_api'],
   'services.current_safeguarding_designation()': ['app_api'],
   'services.safeguarding_case_alert(uuid)': ['app_worker'],

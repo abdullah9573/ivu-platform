@@ -200,7 +200,10 @@ export class SafeguardingCasesController {
 /** The safeguarding lead's routing routes: IDs, status and assignees, never content. */
 @Controller('safeguarding-case-assignments')
 export class SafeguardingAssignmentsController {
-  constructor(@Inject(API_DATABASE) private readonly api: DatabaseClients) {}
+  constructor(
+    @Inject(API_DATABASE) private readonly api: DatabaseClients,
+    @Inject(SERVICES_KEY_STORE) private readonly keyStore: PersonalDataKeyStore,
+  ) {}
 
   @Get()
   @RequirePermission('safeguarding.case.assign', HQ_TENANT_OBJECT)
@@ -243,6 +246,7 @@ export class SafeguardingAssignmentsController {
   ): Promise<IdempotentResponse<SafeguardingCaseGrant>> {
     const granted = await grantCase(
       this.api.writer,
+      this.keyStore,
       {
         caller: safeguardingCaller(principal, authorization),
         idempotency: idempotencyOf(idempotency),

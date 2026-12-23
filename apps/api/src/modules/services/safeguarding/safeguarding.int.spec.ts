@@ -135,6 +135,7 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
   let alternate: FakePerson;
   let thirdOfficer: FakePerson;
   let lead: FakePerson;
+  let secondLead: FakePerson;
   let privacyOfficer: FakePerson;
 
   async function member(tenantId: string, roleCode: string, label: string): Promise<FakePerson> {
@@ -195,6 +196,7 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
   async function grant(by: FakePerson, caseId: string, personId: string, mode: 'reassign' | 'add') {
     return grantCase(
       api.writer,
+      keyStore,
       { caller: await callerOf(by), idempotency: idem('POST /v1/grants', { personId, mode }) },
       caseId,
       { personId, mode },
@@ -264,6 +266,7 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     alternate = await member(HQ_TENANT_ID, 'safeguarding_officer', 'alternate');
     thirdOfficer = await member(HQ_TENANT_ID, 'safeguarding_officer', 'third-officer');
     lead = await member(HQ_TENANT_ID, 'safeguarding_lead', 'lead');
+    secondLead = await member(HQ_TENANT_ID, 'safeguarding_lead', 'second-lead');
     privacyOfficer = await member(HQ_TENANT_ID, 'privacy_officer', 'privacy-officer');
   });
 
@@ -417,6 +420,24 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     expect(
       (await problemOf(grant(thirdOfficer, caseId, thirdOfficer.personId, 'add'))).status,
     ).toBe(403);
+    // Never to the reporter: the definer compares the assignee's reporter
+    // HMAC (here an officer id paired with the reporter's own HMAC).
+    const reporterHmac = (
+      await keyStore.blindIndex('safeguarding_reporter', reporter.personId.toLowerCase())
+    ).hmac;
+    const asReporter = await withTransactionContext(
+      api.writer,
+      { tenantIds: [HQ_TENANT_ID], personId: lead.personId, scopeAll: false },
+      (tx) =>
+        tx.execute(
+          sql`SELECT services.grant_safeguarding_case(${caseId}::uuid, ${thirdOfficer.personId}::uuid,
+                                                      'add', ${reporterHmac}::bytea, NULL)`,
+        ),
+    ).then(
+      () => 'granted',
+      (error: unknown) => /(services\.[a-z_]+):/.exec(String((error as Error).cause ?? error))?.[1],
+    );
+    expect(asReporter).toBe('services.assignee_invalid');
     // The CHECK holds for the owner role too: granted_by is never the grantee.
     const raw = await asSafeguardingOwner((client) =>
       client
@@ -457,6 +478,61 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     });
   });
 
+  it("keeps a case about a lead out of that lead's queue and reach; another lead routes it", async () => {
+    const caseId = (await report(reporter, { subjectPersonId: lead.personId })).body.id;
+
+    const own = await listLeadCases(api.writer, await callerOf(lead), { limit: 100 });
+    expect(own.items.map((item) => item.id)).not.toContain(caseId);
+    // The same answer as an unknown case: the refusal does not say who it is about.
+    expect(await problemOf(grant(lead, caseId, thirdOfficer.personId, 'add'))).toEqual({
+      status: 404,
+      code: undefined,
+    });
+    expect(await problemOf(grant(lead, randomUUID(), thirdOfficer.personId, 'add'))).toEqual({
+      status: 404,
+      code: undefined,
+    });
+
+    const other = await listLeadCases(api.writer, await callerOf(secondLead), { limit: 100 });
+    expect(other.items.map((item) => item.id)).toContain(caseId);
+    await grant(secondLead, caseId, thirdOfficer.personId, 'add');
+    expect((await read(thirdOfficer, caseId)).subjectPersonId).toBe(lead.personId);
+  });
+
+  it('refuses a note or a closure by an officer whose grant a reassignment ended', async () => {
+    const caseId = (await report(reporter)).body.id;
+    const before = await read(officer, caseId);
+    await grant(lead, caseId, alternate.personId, 'reassign');
+    const caller = await callerOf(officer);
+
+    expect(
+      (
+        await problemOf(
+          addCaseNote(
+            api.writer,
+            keyStore,
+            { caller, idempotency: idem('POST /v1/notes', { text: 'Stale note.' }) },
+            caseId,
+            'Stale note.',
+          ),
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await problemOf(
+          closeCase(
+            api.writer,
+            keyStore,
+            { caller, idempotency: idem('POST /v1/closure') },
+            caseId,
+            { outcome: 'no_further_action', rowVersion: before.rowVersion },
+          ),
+        )
+      ).status,
+    ).toBe(404);
+  });
+
   it('audits every read on the HQ stream, with codes and IDs only', async () => {
     const caseId = (await report(reporter)).body.id;
     await read(officer, caseId);
@@ -474,8 +550,18 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     );
     for (const row of events) {
       expect(row.tenant_id).toBe(HQ_TENANT_ID);
-      expect(row.details).toBeNull();
       expect(row.subject_person_id).toBeNull();
+      // The reporter is never a clear audit column: their own events name
+      // no actor and carry the reporter only as an envelope (details).
+      expect(row.actor_id).not.toBe(reporter.personId);
+      const reporterEvent = [
+        'services.safeguarding_case.reported',
+        'services.safeguarding_report.read',
+      ].includes(row.action);
+      expect({ action: row.action, details: row.details !== null }).toEqual({
+        action: row.action,
+        details: reporterEvent,
+      });
     }
   });
 
@@ -560,6 +646,14 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     expect(await problemOf(report(floodReporter))).toEqual({
       status: 429,
       code: 'services.safeguarding_report_limit',
+    });
+    // The refused report does not vanish: operations hear of it (tenant only).
+    expect(alerts.at(-1)).toMatchObject({ code: 'safeguarding-report-limit', subject: franchise });
+    expect(JSON.stringify(alerts)).not.toContain(floodReporter.personId);
+    // An unknown subject is refused, so the routing never misses the real one.
+    expect(await problemOf(report(reporter, { subjectPersonId: randomUUID() }))).toEqual({
+      status: 422,
+      code: 'services.report_invalid',
     });
     // The database's size cap holds even past the contract's 4000 characters.
     await expect(report(reporter, { description: '\u{1F600}'.repeat(6000) })).rejects.toThrow();
