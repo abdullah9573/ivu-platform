@@ -2972,6 +2972,36 @@ const SERVICES_TABLES: readonly ManifestTable[] = [
     },
   },
   {
+    table: 'services.invalid_subject_attempts',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
+    columnGrants: { [SAFEGUARDING_OWNER]: columns('INSERT', ['tenant_id', 'reporter_index']) },
+  },
+  {
+    table: 'sensitive.report_receipts',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [SAFEGUARDING_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'receipt_index',
+        'ticket_id',
+        'reporter_index',
+      ]),
+    },
+  },
+  {
+    table: 'sensitive.case_unverified_subjects',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [SAFEGUARDING_OWNER]: columns('INSERT', ['tenant_id', 'ticket_id', 'subject_person_id']),
+    },
+  },
+  {
     table: 'services.safeguarding_designations',
     kind: 'T',
     scopeColumns: ['tenant_id'],
@@ -4367,6 +4397,24 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'services.designate_safeguarding_officers(uuid, uuid, uuid)': ['app_api'],
   'services.current_safeguarding_designation()': ['app_api'],
   'services.safeguarding_case_alert(uuid)': ['app_worker'],
+  // Hardening of the safeguarding route (task 45 follow-up, 20261226300000).
+  'services.safeguarding_report_precheck(uuid, bytea, uuid, text, uuid)': ['app_api'],
+  'services.own_new_case(uuid, uuid, bytea)': [],
+  'services.issue_report_receipt(uuid, uuid, bytea, bytea)': ['app_api'],
+  'services.report_receipt_case(uuid, bytea, bytea)': ['app_api'],
+  'services.guard_unverified_subject_access()': [],
+  'services.guard_hardening_record_delete()': [],
+  'services.blur_report_key_times()': [],
+  'services.lead_case_v2(uuid)': [],
+  'services.officer_eligible_v2(services.tickets, uuid, bytea, integer)': [],
+  'services.case_officer_candidates_v2(uuid)': ['app_api'],
+  'services.eligible_case_officers_v2(uuid, uuid[], bytea[], integer, uuid)': ['app_api'],
+  'services.grant_safeguarding_case_v2(uuid, uuid, text, bytea, integer, uuid)': ['app_api'],
+  'services.record_refused_assignment_v2(uuid, uuid)': ['app_api'],
+  'services.lead_safeguarding_cases_v2(integer, uuid, uuid)': ['app_api'],
+  'services.guard_ticket_delete_unverified()': [],
+  'services.record_unverified_subject(uuid, uuid, bytea, uuid)': ['app_api'],
+  'services.officer_case_unverified_subject(uuid, uuid)': ['app_api'],
   // The helpdesk (Milestone 1 task 55): core answers the helpdesk codes and
   // the routing questions to the helpdesk owner only; the guards, helpers
   // and the deletion guards run as that owner; the API calls the steps and
