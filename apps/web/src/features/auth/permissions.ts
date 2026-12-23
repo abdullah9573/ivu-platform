@@ -126,6 +126,8 @@ export const CATALOG_CODES = [
   'finance.procurement.approve',
   'sis.enrolment.change_own',
   'sis.transfer.accept',
+  // Checking teach-out funding evidence, HQ finance only (owner decision 2026-12-23).
+  'franchise.funding.check',
 ] as const;
 
 /**

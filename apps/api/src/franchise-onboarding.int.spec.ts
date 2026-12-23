@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { FilePurpose, OnboardingTaskCode, SubmitFundingCheckRequest } from '@ivu/contracts';
+import { NotFoundException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import type pg from 'pg';
 import {
@@ -67,8 +68,9 @@ import {
 //
 // - activation is refused while any precondition is missing: the country,
 //   the signed agreement, the checklist, a verified domain, an approved
-//   teach-out plan and its funding (a shortfall, or evidence checked by the
-//   person who submitted it); the approver never prepared the onboarding;
+//   teach-out plan and its funding (a shortfall, or evidence not checked by
+//   HQ finance, owner decision 2026-12-23); the approver never prepared the
+//   onboarding;
 // - a term start or a rise in enrolment above 20% opens one re-check, and a
 //   shortfall blocks new enrolment only;
 // - no enrolment before go-live; a suspension stops recruiting and
@@ -109,6 +111,8 @@ describe('franchise onboarding and activation (M1-21)', () => {
   let directorA: FakePerson;
   let directorB: FakePerson;
   let directorC: FakePerson;
+  /** HQ finance, who check funding evidence (owner decision 2026-12-23). */
+  let financeA: FakePerson;
   let tenantCounter = 0;
   /** What the fake DNS answers, by record name. */
   const txt = new Map<string, string[][]>();
@@ -448,7 +452,7 @@ describe('franchise onboarding and activation (M1-21)', () => {
 
   async function funded(tenantId: string, planId: string): Promise<void> {
     const check = await submitFunding(tenantId, planId, '5000000');
-    await decide(tenantId, planId, check, directorB);
+    await decide(tenantId, planId, check, financeA);
   }
 
   async function activate(tenantId: string, by: FakePerson = directorA) {
@@ -500,6 +504,7 @@ describe('franchise onboarding and activation (M1-21)', () => {
     directorA = await hqHolder('franchise_director');
     directorB = await hqHolder('franchise_director');
     directorC = await hqHolder('franchise_director');
+    financeA = await hqHolder('hq_finance_approver');
     // The test countries and their launch policies (REG-01), as the
     // reference-data sync writes them.
     const sync = await connect('app_refdata_sync', DB);
@@ -642,29 +647,33 @@ describe('franchise onboarding and activation (M1-21)', () => {
       // Funding below max(term cost, six months of delivery cost) is a shortfall.
       const low = await submitFunding(tenantId, draft.id, '4999999');
       expect(low.requiredMinor).toBe('5000000');
-      // The submitter never checks it (Decisions 37).
-      await expect(decide(tenantId, draft.id, low, directorA)).rejects.toMatchObject({
-        response: { code: 'franchise.approver_is_preparer' },
-      });
-      const shortfall = await decide(tenantId, draft.id, low, directorB);
+      // HQ finance checks it, never a franchise director: neither the
+      // submitter nor another director (Decisions 37, owner decision
+      // 2026-12-23); the database refuses them past the route's guard.
+      for (const director of [directorA, directorB]) {
+        await expect(decide(tenantId, draft.id, low, director)).rejects.toMatchObject({
+          response: { code: 'franchise.permission_denied' },
+        });
+      }
+      const shortfall = await decide(tenantId, draft.id, low, financeA);
       expect(shortfall.onboarding.funded).toBe(false);
       expect(
         shortfall.onboarding.teachOutPlans[0]!.fundingChecks.find((check) => check.id === low.id),
-      ).toMatchObject({ status: 'shortfall', checkedBy: directorB.personId });
+      ).toMatchObject({ status: 'shortfall', checkedBy: financeA.personId });
       await expect(activate(tenantId)).rejects.toMatchObject({
         response: { code: 'franchise.activation_teach_out_unfunded' },
       });
       // Rejected evidence funds nothing either.
       const rejected = await submitFunding(tenantId, draft.id, '9000000');
       expect(
-        (await decide(tenantId, draft.id, rejected, directorB, 'evidence_rejected')).onboarding
+        (await decide(tenantId, draft.id, rejected, financeA, 'evidence_rejected')).onboarding
           .funded,
       ).toBe(false);
 
       const enough = await submitFunding(tenantId, draft.id, '5000000');
-      // Read as B, the checker: only the requester rule is left for B; A,
+      // Read as the finance checker: only the requester rule is left; A,
       // who prepared, may request.
-      expect((await decide(tenantId, draft.id, enough, directorB)).onboarding).toMatchObject({
+      expect((await decide(tenantId, draft.id, enough, financeA)).onboarding).toMatchObject({
         funded: true,
         activationBlockers: ['franchise.activation_requester_is_checker'],
       });
@@ -672,8 +681,8 @@ describe('franchise onboarding and activation (M1-21)', () => {
         (await readOnboarding(api.writer, await callerOf(directorA), tenantId)).activationBlockers,
       ).toEqual([]);
 
-      // B checked the funding and approved the plan: B never requests
-      // ("funding evidence checked by the requester").
+      // B approved the plan: B never requests (the requester rule covers
+      // plan approvers and funding checkers).
       await expect(activate(tenantId, directorB)).rejects.toMatchObject({
         response: { code: 'franchise.activation_requester_is_checker' },
       });
@@ -795,7 +804,7 @@ describe('franchise onboarding and activation (M1-21)', () => {
       const first = await plan(tenantId);
       const pending = await submitFunding(tenantId, first, '5000000');
       await plan(tenantId);
-      await expect(decide(tenantId, first, pending, directorB)).rejects.toMatchObject({
+      await expect(decide(tenantId, first, pending, financeA)).rejects.toMatchObject({
         response: { code: 'franchise.teach_out_plan_closed' },
       });
     });
@@ -1000,10 +1009,10 @@ describe('franchise onboarding and activation (M1-21)', () => {
       const planId = await plan(tenantId);
       const check = await submitFunding(tenantId, planId, '100');
       const failure = await failureOf(
-        withTransactionContext(api.writer, await contextOf(directorB), (tx) =>
+        withTransactionContext(api.writer, await contextOf(financeA), (tx) =>
           tx.execute(
             sql`UPDATE franchise.teach_out_funding_checks
-                   SET status = 'sufficient', checked_by = ${directorB.personId}::uuid,
+                   SET status = 'sufficient', checked_by = ${financeA.personId}::uuid,
                        checked_at = now(), check_reason_code = 'forced'
                  WHERE tenant_id = ${tenantId}::uuid AND id = ${check.id}::uuid`,
           ),
@@ -1168,7 +1177,7 @@ describe('franchise onboarding and activation (M1-21)', () => {
         reason: 'term_start',
         recheckId: recheck.id,
       });
-      await decide(tenantId, planId, low, directorB);
+      await decide(tenantId, planId, low, financeA);
       const refusal = await withTransactionContext(api.writer, await contextOf(directorA), (tx) =>
         teachOutRefusal(tx, tenantId),
       );
@@ -1252,8 +1261,8 @@ describe('franchise onboarding and activation (M1-21)', () => {
       });
       await funded(tenantId, planId);
       // Separation of duties over the current plan (commit security
-      // review): B approved the plan and decided its funding, so B never
-      // requests; A prepared it and submitted the funding, so A never approves.
+      // review): B approved the plan, so B never requests; A prepared it
+      // and submitted the funding, so A never approves.
       await expect(reinstate(directorB)).rejects.toMatchObject({
         response: { code: 'franchise.activation_requester_is_checker' },
       });
@@ -1572,6 +1581,31 @@ describe('franchise onboarding and activation (M1-21)', () => {
         ),
       );
       expect(failure.code).toBe('42501');
+    });
+
+    it('shows HQ finance the funding review of a franchise below HQ, never to franchise staff (owner decision 2026-12-23)', async () => {
+      const tenantId = await onboardingFranchise();
+      const other = await onboardingFranchise();
+      const planId = await plan(tenantId);
+      const submitted = await submitFunding(tenantId, planId, '5000000');
+      // The funding-review route's service, on the read pool as the route
+      // runs it: HQ finance sees the submitted amounts to check them.
+      const view = await readOnboarding(api.reader, await callerOf(financeA), tenantId);
+      expect(
+        view.teachOutPlans.flatMap((item) => item.fundingChecks).map((check) => check.id),
+      ).toEqual([submitted.id]);
+      expect(view.teachOutPlans[0]!.fundingChecks[0]).toMatchObject({
+        amountMinor: '5000000',
+        status: 'submitted',
+      });
+      // Staff of another franchise, and of the franchise itself, hold no HQ
+      // scope: 404 (TEN-01, rule "Tenant in the path").
+      for (const tenant of [other, tenantId]) {
+        const staff = await createFakeStaffPerson(api, await contextOf(operator), keyStore, tenant);
+        await expect(
+          readOnboarding(api.reader, await callerOf(staff), tenantId),
+        ).rejects.toBeInstanceOf(NotFoundException);
+      }
     });
   });
 });

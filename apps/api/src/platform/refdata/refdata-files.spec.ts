@@ -243,12 +243,18 @@ describe('reference-data files (task 1, Q-13)', () => {
     expect(holders('finance.fee.manage')).toEqual(['finance_officer', 'hq_finance_officer']);
     // Option A (owner decision on PR #62, DM-2): both HQ finance roles reach
     // the franchise books below HQ, and only with finance codes, so their
-    // reach below HQ is finance only.
-    for (const code of ['hq_finance_officer', 'hq_finance_approver']) {
+    // reach below HQ is finance only. The one exception is the approver's
+    // check of a franchise's teach-out funding evidence (owner decision
+    // 2026-12-23 "A", Decisions 37), a financial check made on the franchise.
+    const nonFinance: Record<string, string[]> = {
+      hq_finance_officer: [],
+      hq_finance_approver: ['franchise.funding.check'],
+    };
+    for (const [code, allowed] of Object.entries(nonFinance)) {
       expect(role(code)).toMatchObject({ scopeLevel: 'hq', inheritsDown: true, requiresMfa: true });
       expect(
         role(code).permissions.filter((permission) => !permission.startsWith('finance.')),
-      ).toEqual([]);
+      ).toEqual(allowed);
     }
     // Franchise finance roles stay in their own franchise.
     for (const code of ['finance_officer', 'finance_approver']) {
