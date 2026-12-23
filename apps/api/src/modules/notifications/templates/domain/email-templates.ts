@@ -115,4 +115,162 @@ export const EMAIL_TEMPLATES: Readonly<Record<string, EmailTemplateContent>> = {
       'This message was sent by IVU. Replies to this address are not read.\n',
     variables: ['exportId', 'subjectCount', 'tenantCount'],
   },
+  // Admissions decisions and offers to the applicant (Milestone 1 task 27,
+  // CMS-ADM-04; migration 20261224200500): one message per transition, the
+  // application number only; the reasons stay behind the sign-in.
+  [templateKey('admissions.offer_issued', 1, 'en')]: {
+    code: 'admissions.offer_issued',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'You have an offer from IVU',
+    text:
+      'Hello,\n\n' +
+      'You have an offer of a place for application {{applicationNumber}}. ' +
+      'Please accept or decline it before it expires.\n\n' +
+      'Sign in to IVU to see the details.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['applicationNumber'],
+  },
+  [templateKey('admissions.offer_accepted', 1, 'en')]: {
+    code: 'admissions.offer_accepted',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'You accepted your IVU offer',
+    text:
+      'Hello,\n\n' +
+      'You accepted the offer for application {{applicationNumber}}. ' +
+      'We will tell you about the next steps.\n\n' +
+      'Sign in to IVU to see the details.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['applicationNumber'],
+  },
+  [templateKey('admissions.offer_declined', 1, 'en')]: {
+    code: 'admissions.offer_declined',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'You declined your IVU offer',
+    text:
+      'Hello,\n\n' +
+      'You declined the offer for application {{applicationNumber}}. This application is now ' +
+      'closed. You may apply again for a later intake.\n\n' +
+      'Sign in to IVU to see the details.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['applicationNumber'],
+  },
+  [templateKey('admissions.offer_expired', 1, 'en')]: {
+    code: 'admissions.offer_expired',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'Your IVU offer has expired',
+    text:
+      'Hello,\n\n' +
+      'The offer for application {{applicationNumber}} expired before it was answered.\n\n' +
+      'Sign in to IVU to see the details.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['applicationNumber'],
+  },
+  [templateKey('admissions.offer_withdrawn', 1, 'en')]: {
+    code: 'admissions.offer_withdrawn',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'Your IVU offer was withdrawn',
+    text:
+      'Hello,\n\n' +
+      'The offer for application {{applicationNumber}} was withdrawn. The reason is shown ' +
+      'when you sign in.\n\n' +
+      'Sign in to IVU to see the details.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['applicationNumber'],
+  },
+  [templateKey('admissions.condition_decided', 1, 'en')]: {
+    code: 'admissions.condition_decided',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'A condition of your IVU offer was reviewed',
+    text:
+      'Hello,\n\n' +
+      'A condition of the offer for application {{applicationNumber}} was reviewed. The result ' +
+      'is shown when you sign in.\n\n' +
+      'Sign in to IVU to see the details.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['applicationNumber'],
+  },
+  [templateKey('admissions.application_under_review', 1, 'en')]: {
+    code: 'admissions.application_under_review',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'Your IVU application is under review',
+    text:
+      'Hello,\n\n' +
+      'Application {{applicationNumber}} is under review. We will tell you when a decision is ' +
+      'made.\n\n' +
+      'Sign in to IVU to see the details.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['applicationNumber'],
+  },
+  [templateKey('admissions.application_waitlisted', 1, 'en')]: {
+    code: 'admissions.application_waitlisted',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'Your IVU application is on the waiting list',
+    text:
+      'Hello,\n\n' +
+      'Application {{applicationNumber}} is on the waiting list. We will tell you when a ' +
+      'decision is made.\n\n' +
+      'Sign in to IVU to see the details.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['applicationNumber'],
+  },
+  [templateKey('admissions.application_rejected', 1, 'en')]: {
+    code: 'admissions.application_rejected',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'A decision on your IVU application',
+    text:
+      'Hello,\n\n' +
+      'A decision was made on application {{applicationNumber}}: we cannot offer you a place. ' +
+      'The reason is shown when you sign in. You may appeal within 30 days.\n\n' +
+      'Sign in to IVU to see the details.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['applicationNumber'],
+  },
+  [templateKey('admissions.appeal_received', 1, 'en')]: {
+    code: 'admissions.appeal_received',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'We received your IVU appeal',
+    text:
+      'Hello,\n\n' +
+      'We received your appeal for application {{applicationNumber}}. A member of the IVU ' +
+      'admissions team who took no part in the decision will review it.\n\n' +
+      'Sign in to IVU to see the details.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['applicationNumber'],
+  },
+  [templateKey('admissions.appeal_upheld', 1, 'en')]: {
+    code: 'admissions.appeal_upheld',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'Your IVU appeal was upheld',
+    text:
+      'Hello,\n\n' +
+      'Your appeal for application {{applicationNumber}} was upheld. Your application is under ' +
+      'review again.\n\n' +
+      'Sign in to IVU to see the details.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['applicationNumber'],
+  },
+  [templateKey('admissions.appeal_dismissed', 1, 'en')]: {
+    code: 'admissions.appeal_dismissed',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'A decision on your IVU appeal',
+    text:
+      'Hello,\n\n' +
+      'Your appeal for application {{applicationNumber}} was not upheld. The reason is shown ' +
+      'when you sign in.\n\n' +
+      'Sign in to IVU to see the details.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['applicationNumber'],
+  },
 };

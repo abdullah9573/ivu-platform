@@ -53,6 +53,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/applications/{applicationId}/eligibility/exception-decision',
       '/v1/applications/{applicationId}/identity-confirmations',
       '/v1/applications/{applicationId}/identity-documents/{documentId}/download',
+      // An application's offers for the HQ admissions officer (Milestone 1 task 27).
+      '/v1/applications/{applicationId}/offers',
       // Applications: HQ reassignment (Milestone 1 task 24).
       '/v1/applications/{applicationId}/reassign',
       '/v1/auth/backchannel-logout',
@@ -66,6 +68,9 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/data-exports/{exportId}',
       '/v1/data-exports/{exportId}/approve',
       '/v1/data-exports/{exportId}/reject',
+      // Appeals of rejections for HQ (Milestone 1 task 27).
+      '/v1/decision-appeals',
+      '/v1/decision-appeals/{appealId}/decision',
       // The HQ duplicate-person queue (Milestone 1 task 25).
       '/v1/duplicate-persons',
       '/v1/duplicate-persons/{flagId}',
@@ -115,8 +120,13 @@ describe('OpenAPI document (task 14)', () => {
       // The applicant's own applications (Milestone 1 task 24).
       '/v1/me/applications',
       '/v1/me/applications/{applicationId}',
+      // The applicant's appeal (Milestone 1 task 27).
+      '/v1/me/applications/{applicationId}/appeals',
       '/v1/me/applications/{applicationId}/documents',
       '/v1/me/applications/{applicationId}/documents/{documentId}',
+      // The applicant's offers (Milestone 1 task 27).
+      '/v1/me/applications/{applicationId}/offers',
+      '/v1/me/applications/{applicationId}/offers/{offerId}/response',
       '/v1/me/applications/{applicationId}/privacy-notice',
       '/v1/me/applications/{applicationId}/submit',
       '/v1/me/applications/{applicationId}/withdraw',
@@ -180,12 +190,18 @@ describe('OpenAPI document (task 14)', () => {
       // The handling tenant's applications (Milestone 1 task 24).
       '/v1/tenants/{tenantId}/applications',
       '/v1/tenants/{tenantId}/applications/{applicationId}',
+      // The counsellor's decisions (Milestone 1 task 27).
+      '/v1/tenants/{tenantId}/applications/{applicationId}/decisions',
       // The counsellor's eligibility routes (Milestone 1 task 26).
       '/v1/tenants/{tenantId}/applications/{applicationId}/documents/{documentId}/download',
       '/v1/tenants/{tenantId}/applications/{applicationId}/eligibility',
       '/v1/tenants/{tenantId}/applications/{applicationId}/eligibility/checks',
       '/v1/tenants/{tenantId}/applications/{applicationId}/eligibility/evaluate',
       '/v1/tenants/{tenantId}/applications/{applicationId}/eligibility/exception-request',
+      // The counsellor's offers (Milestone 1 task 27).
+      '/v1/tenants/{tenantId}/applications/{applicationId}/offers',
+      '/v1/tenants/{tenantId}/applications/{applicationId}/offers/{offerId}/conditions/{conditionId}/decision',
+      '/v1/tenants/{tenantId}/applications/{applicationId}/offers/{offerId}/withdrawal',
       // Catalog entries (Milestone 1 task 22).
       '/v1/tenants/{tenantId}/catalog-entries',
       '/v1/tenants/{tenantId}/catalog-entries/{entryId}',

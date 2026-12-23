@@ -87,7 +87,9 @@ describe('application rules (M1-24)', () => {
     ]);
     expect(allowedApplicantActions('draft', true)).toContain('submit');
     expect(allowedApplicantActions('submitted', true)).toEqual(['withdraw']);
-    expect(allowedApplicantActions('offer_made', true)).toEqual([]);
+    // A live offer is answered, not withdrawn; an ended one may be (task 27).
+    expect(allowedApplicantActions('offer_made', true, true)).toEqual([]);
+    expect(allowedApplicantActions('offer_made', true, false)).toEqual(['withdraw']);
     expect(allowedApplicantActions('withdrawn', true)).toEqual([]);
   });
 

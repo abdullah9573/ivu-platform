@@ -24,6 +24,7 @@ import {
   BULK_EXPORT_REQUESTED_TRIGGER,
 } from './triggers/application/hq-access-alerts.js';
 import { ROLE_GRANTED_TRIGGER } from './triggers/application/role-granted.js';
+import { ADMISSIONS_NOTICE_TRIGGERS } from './triggers/application/admissions-notices.js';
 
 // The notifications module's jobs in the worker (Milestone 1 task 7;
 // module-jobs.ts): one tenant job queue `notifications` (tenant-fair, API-7),
@@ -58,6 +59,9 @@ export const NOTIFICATION_TRIGGERS: readonly NotificationTrigger[] = [
   // ended break-glass grant and each bulk export request (TEN-05, Q-6).
   BREAK_GLASS_REVIEW_DUE_TRIGGER,
   BULK_EXPORT_REQUESTED_TRIGGER,
+  // Milestone 1 task 27: the applicant hears of each offer, decision and
+  // appeal transition (CMS-ADM-04).
+  ...(ADMISSIONS_NOTICE_TRIGGERS as readonly NotificationTrigger[]),
 ];
 
 /** What the notification jobs need from the app shell. */

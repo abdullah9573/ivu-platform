@@ -1,4 +1,6 @@
 import type pg from 'pg';
+import { publishApplicantNotices } from './offers/application/applicant-notices.js';
+import { expireOffers } from './offers/application/offers.js';
 import type {
   AlertSink,
   ModuleJobSet,
@@ -29,6 +31,12 @@ import type {
 // publishing or withdrawing transaction, and this idempotent repair adds
 // entries published before the read model existed (the backfill) and
 // removes listings whose window has ended.
+// `admissions-offer-expiry` expires issued offers whose response window has
+// passed (Milestone 1 task 27, CMS-ADM-04; admissions.expire_offers(), each
+// expiry audited as a system event), and `admissions-applicant-notices`
+// publishes each queued applicant notice as a core outbox event in its own
+// transaction (D9), so task 7's triggers tell the applicant of every offer,
+// decision and appeal transition.
 
 /** The tenant job queue of the admissions module (no event jobs yet). */
 export const ADMISSIONS_QUEUE = 'admissions';
@@ -278,6 +286,20 @@ export function admissionsJobSet(keyStore?: PersonalDataKeyStore): ModuleJobSet 
           everyMs: 5 * 60 * 1000,
           run: async () => {
             await reconcileCatalogListings(context.pool);
+          },
+        },
+        {
+          name: 'admissions-offer-expiry',
+          everyMs: 5 * 60 * 1000,
+          run: async () => {
+            await expireOffers(context.db);
+          },
+        },
+        {
+          name: 'admissions-applicant-notices',
+          everyMs: 60 * 1000,
+          run: async () => {
+            await publishApplicantNotices(context.db);
           },
         },
         {
