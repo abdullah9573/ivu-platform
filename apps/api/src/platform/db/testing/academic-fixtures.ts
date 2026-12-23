@@ -2,10 +2,11 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 // Fixtures for the academic scope (database design D4; Milestone 1 task 8).
-// sis.student_tenant_links and app.scope_students arrive with the sis
-// module; until then tests create them in a scratch database from here,
-// as a subset of 02 D4 and 03 §2.7 (the columns the policies read), and
-// build kind S and M tables from db/templates/student-keyed-table.sql.
+// sis.student_tenant_links and app.scope_students exist since Milestone 1
+// task 28 (migration 20261225000100). Tests that load many links by hand in
+// a scratch database (a copy of the migrated one) loosen the real table
+// there first, and build kind S and M tables from
+// db/templates/student-keyed-table.sql.
 
 /** A deterministic fake tenant id for fixture number `n`. */
 export function fixtureTenantId(n: number): string {
@@ -18,47 +19,20 @@ export function fixtureStudentId(n: number): string {
 }
 
 /**
- * The link table, its own RLS (franchise or self), and the D4 scope view,
- * as the sis module will create them. Run as app_migrator in a scratch
- * database; the `sis` schema exists since Milestone 1 task 22 (academic
- * structure), so the fixture only adds to it. FORCE binds the owner too, so a
- * test loads its rows between `NO FORCE` and `FORCE` (app roles have no
- * write grant here, 02 D4).
+ * Lets a scratch database load student links by position, `(student_id,
+ * tenant_id, valid_from, valid_to)`, without student records or sources:
+ * the links' foreign key to sis.students is dropped and the reason and
+ * source get defaults. The policies, the scope view and the grants stay as
+ * migrated. Run as app_migrator in a scratch database only, never in `ivu`;
+ * FORCE binds the owner too, so a test loads its rows between `NO FORCE`
+ * and `FORCE` (app roles have no write grant, 02 D4).
  */
 export const STUDENT_SCOPE_FIXTURE_SQL = `
-  CREATE SCHEMA IF NOT EXISTS sis;
-  CREATE TABLE sis.student_tenant_links (
-    student_id uuid NOT NULL, tenant_id uuid NOT NULL,
-    valid_from timestamptz NOT NULL, valid_to timestamptz,
-    PRIMARY KEY (student_id, tenant_id, valid_from));
-  CREATE INDEX student_tenant_links_scope_idx
-    ON sis.student_tenant_links (tenant_id, student_id) INCLUDE (valid_from, valid_to);
-  COMMENT ON COLUMN sis.student_tenant_links.student_id IS 'class=internal';
-  COMMENT ON COLUMN sis.student_tenant_links.tenant_id IS 'class=internal';
-  COMMENT ON COLUMN sis.student_tenant_links.valid_from IS 'class=internal';
-  COMMENT ON COLUMN sis.student_tenant_links.valid_to IS 'class=internal';
-
-  CREATE VIEW app.scope_students WITH (security_invoker = true) AS
-    SELECT (SELECT app.person_id()) AS student_id
-     WHERE (SELECT app.person_id()) IS NOT NULL
-    UNION ALL
-    SELECT l.student_id
-      FROM sis.student_tenant_links l
-     WHERE l.tenant_id = ANY ((SELECT app.tenant_ids())::uuid[])
-       AND l.valid_from <= now()
-       AND (l.valid_to IS NULL OR l.valid_to > now());
-
-  ALTER TABLE sis.student_tenant_links ENABLE ROW LEVEL SECURITY;
-  ALTER TABLE sis.student_tenant_links FORCE ROW LEVEL SECURITY;
-  CREATE POLICY links_select ON sis.student_tenant_links FOR SELECT TO app_api
-    USING (tenant_id = ANY ((SELECT app.tenant_ids())::uuid[])
-           OR student_id = (SELECT app.person_id()));
-  CREATE POLICY links_hq_select ON sis.student_tenant_links FOR SELECT TO app_api_hq
-    USING ((SELECT app.scope_all()));
-
-  GRANT USAGE ON SCHEMA sis TO app_api, app_api_hq;
-  GRANT SELECT ON sis.student_tenant_links TO app_api, app_api_hq;
-  GRANT SELECT ON app.scope_students TO app_api, app_api_hq;
+  ALTER TABLE sis.student_tenant_links
+    DROP CONSTRAINT student_tenant_links_student_id_fkey,
+    ALTER COLUMN reason SET DEFAULT 'delivering',
+    ALTER COLUMN source_type SET DEFAULT 'program_enrollment',
+    ALTER COLUMN source_id SET DEFAULT pg_catalog.gen_random_uuid();
 `;
 
 /** The student-keyed table template (db/templates/student-keyed-table.sql). */

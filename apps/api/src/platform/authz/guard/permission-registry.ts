@@ -71,7 +71,15 @@ export const PERMISSION_REGISTRY = {
   // The starter catalog (db/migrations/core/20261219001200_role_catalog.pre.sql).
   'classroom.session.join': role,
   'assessment.attempt.submit': role,
-  'sis.record.read_own': role,
+  // The signed-in student's own record (GET /v1/students/me) and the own
+  // emergency contact (GET and PUT /v1/me/emergency-contact; owner decision
+  // 2026-12-21 on PR #55: no separate code): a self rule since Milestone 1
+  // task 28 (CMS-SIS-01). It is also the catalog code of the `student` self
+  // role, which GET /v1/me reports for menus. The routes name no person: the
+  // academic policy answers self scope only (404 without a record), and the
+  // contact definer writes the caller's own row only, never the email
+  // (IDN-12).
+  'sis.record.read_own': { self: true, requiresGlobalScope: false },
   'admissions.application.write_own': role,
   'admissions.lead.manage': role,
   // Publishing and withdrawing catalog entries (Milestone 1 task 22, OPS-10):

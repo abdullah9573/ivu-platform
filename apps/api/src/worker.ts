@@ -10,6 +10,7 @@ import { NestFactory } from '@nestjs/core';
 import { Logger } from 'nestjs-pino';
 import { workerFileJobs } from './modules/files/index.js';
 import { admissionsJobSet } from './modules/admissions/index.js';
+import { sisJobSet } from './modules/sis/index.js';
 import { franchiseJobSet } from './modules/franchise/index.js';
 import { hqAccessJobSet } from './modules/identity/index.js';
 import { helpdeskJobSet } from './modules/services/index.js';
@@ -68,6 +69,8 @@ function moduleJobs(
       // The repair of stale applicant person links and the deferred shred
       // of converted leads after a legal hold (task 24).
       admissionsJobSet(keyStore),
+      // The enrollment sweep and the student person-link repair (task 28).
+      sisJobSet(),
       // The break-glass review opening and the export expiry (task 57).
       hqAccessJobSet(),
       // The routing of sensitive helpdesk cases that wait for a specialist (task 55).

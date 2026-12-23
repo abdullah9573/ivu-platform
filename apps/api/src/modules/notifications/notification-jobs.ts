@@ -25,6 +25,7 @@ import {
 } from './triggers/application/hq-access-alerts.js';
 import { ROLE_GRANTED_TRIGGER } from './triggers/application/role-granted.js';
 import { SAFEGUARDING_CASE_ASSIGNED_TRIGGER } from './triggers/application/safeguarding-case-assigned.js';
+import { ENROLLMENT_ON_HOLD_TRIGGERS } from './triggers/application/enrollment-on-hold.js';
 import { ADMISSIONS_NOTICE_TRIGGERS } from './triggers/application/admissions-notices.js';
 
 // The notifications module's jobs in the worker (Milestone 1 task 7;
@@ -66,6 +67,9 @@ export const NOTIFICATION_TRIGGERS: readonly NotificationTrigger[] = [
   // Milestone 1 task 27: the applicant hears of each offer, decision and
   // appeal transition (CMS-ADM-04).
   ...(ADMISSIONS_NOTICE_TRIGGERS as readonly NotificationTrigger[]),
+  // Milestone 1 task 28: the handling franchise's counsellors and HQ's
+  // admissions officers hear that an accepted applicant is not enrolled yet.
+  ...(ENROLLMENT_ON_HOLD_TRIGGERS as readonly NotificationTrigger[]),
 ];
 
 /** What the notification jobs need from the app shell. */
