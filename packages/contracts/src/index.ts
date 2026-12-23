@@ -24,6 +24,15 @@ export {
   type MeMembership,
   type MeResponse,
 } from './identity/me.js';
+// The person's own emergency contact (Milestone 1 task 28).
+export {
+  EmergencyContactSchema,
+  OwnEmergencyContactSchema,
+  SetEmergencyContactRequestSchema,
+  type EmergencyContact,
+  type OwnEmergencyContact,
+  type SetEmergencyContactRequest,
+} from './identity/emergency-contact.js';
 export {
   AcceptedInvitationSchema,
   AcceptInvitationRequestSchema,
@@ -838,6 +847,20 @@ export {
   type CourseOfferingPage,
   type SectionPage,
 } from './sis/academic-structure.js';
+// The student record (Milestone 1 task 28).
+export {
+  StudentNumberSchema,
+  ProgramEnrollmentStatusSchema,
+  EnrolledProgramSchema,
+  EnrolledCohortSchema,
+  OwnProgramEnrollmentSchema,
+  OwnStudentRecordSchema,
+  type ProgramEnrollmentStatus,
+  type EnrolledProgram,
+  type EnrolledCohort,
+  type OwnProgramEnrollment,
+  type OwnStudentRecord,
+} from './sis/students.js';
 // Program catalog: staff catalog entries and the public catalog (Milestone 1 task 22).
 export {
   CatalogDeliveryModeSchema,

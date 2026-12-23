@@ -247,6 +247,22 @@ export const OUTBOX_EVENT_SCHEMAS: Readonly<Record<string, OutboxEventSchema>> =
     aggregateType: 'services.case_alert',
     fields: { alert_id: 'uuid' },
   },
+  // An accepted applicant is not enrolled yet (Milestone 1 task 28, owner
+  // decision 2026-12-24): the worker publishes each sis.enrollment_alerts
+  // row on its tenant, one event type per audience (each has its own
+  // template); the notification job re-reads the alert, never the payload.
+  'sis.enrollment_alert.franchise@1': {
+    eventType: 'sis.enrollment_alert.franchise',
+    schemaVersion: 1,
+    aggregateType: 'sis.enrollment_alert',
+    fields: { alert_id: 'uuid' },
+  },
+  'sis.enrollment_alert.hq@1': {
+    eventType: 'sis.enrollment_alert.hq',
+    schemaVersion: 1,
+    aggregateType: 'sis.enrollment_alert',
+    fields: { alert_id: 'uuid' },
+  },
   // The uploader said a file's upload is done (Milestone 1 task 6): written
   // by the complete route in the same transaction; the worker's verification
   // job re-reads the file row and checks the object itself.

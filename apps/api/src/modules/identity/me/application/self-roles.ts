@@ -16,9 +16,12 @@ import { withTransactionContext, type Database } from '../../../../platform/inde
 //   applicant self routes (`franchise.self.apply`, `core.self.upload_file`:
 //   applicant client only, milestone Decisions 13), so a newly signed-up
 //   person can start an application before any application row exists.
-// - `student`: while the person has a student record.
-//   TODO(M1-28): add the `student` rule once `sis.students` exists (task 28
-//   creates the student record); until then no person gets it.
+// - `student`: while the person has a student record (sis.students,
+//   Milestone 1 task 28), whatever client they signed in through: the
+//   record is created only from an accepted application and never ends, so
+//   a student keeps their self-scope codes under a suspended or closed
+//   franchise (FMS-08, REG-06). The fact comes from the sis module's
+//   check, read in the person's own self scope.
 //
 // Every route still checks its own rule; these codes only build menus.
 
@@ -31,12 +34,15 @@ export interface SelfRoleFacts {
   readonly clientId: string;
   /** The registration clients (config AUTH_REGISTRATION_CLIENT_IDS). */
   readonly applicantClientIds: readonly string[];
+  /** Whether the person has a student record (server side). */
+  readonly isStudent?: boolean;
 }
 
 /** The self-scope roles that apply to the caller now. */
 export function selfRolesOf(facts: SelfRoleFacts): SelfRole[] {
   const roles: SelfRole[] = [];
   if (facts.applicantClientIds.includes(facts.clientId)) roles.push('applicant');
+  if (facts.isStudent === true) roles.push('student');
   return roles;
 }
 

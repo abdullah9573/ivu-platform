@@ -32,13 +32,8 @@ const FUTURE = fixtureStudentId(4); // linked to A from next year
 const BOTH_ROLES = <T>(value: T) => ({ app_api: value, app_api_hq: value });
 
 const ENTRIES: ManifestTable[] = [
-  // The fixture link table, as the sis module will list it.
-  {
-    table: 'sis.student_tenant_links',
-    kind: 'S',
-    scopeColumns: ['student_id', 'tenant_id'],
-    grants: BOTH_ROLES(['SELECT'] as const),
-  },
+  // sis.student_tenant_links is the real, migrated table (task 28), listed
+  // in RLS_MANIFEST.
   {
     table: 'integrations.attempts',
     kind: 'S',

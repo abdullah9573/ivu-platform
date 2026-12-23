@@ -20,6 +20,12 @@ export {
   registerPerson,
   UnverifiedEmailError,
 } from './persons/application/persons.js';
+// The person's own emergency contact (Milestone 1 task 28, CMS-SIS-01).
+export {
+  readOwnEmergencyContact,
+  setOwnEmergencyContact,
+} from './profile/application/emergency-contact.js';
+export type { OwnProfileWrite } from './profile/application/emergency-contact.js';
 export type {
   CreateStaffPersonInput,
   PersonalData,
