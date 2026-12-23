@@ -599,9 +599,11 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     await read(officer, caseId);
 
     const events = await auditOf(caseId);
-    expect(events.filter((row) => row.action === 'services.safeguarding_case.read')).toHaveLength(
-      2,
-    );
+    expect(
+      events.filter(
+        (row) => row.action === 'services.safeguarding_case.read' && row.reason_code === 'officer',
+      ),
+    ).toHaveLength(2);
     expect(events.map((row) => row.action)).toEqual(
       expect.arrayContaining([
         'services.safeguarding_case.reported',
@@ -674,6 +676,27 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
 
     expect(again.outcome.replayed).toBe(true);
     expect(again.body.id).toBe(first.body.id);
+    // The idempotency row names a receipt token, never the case (hardening).
+    await owner.query('BEGIN');
+    try {
+      await owner.query('ALTER TABLE services.idempotency_keys NO FORCE ROW LEVEL SECURITY');
+      const { rows: keys } = await owner.query<{ resource_type: string; resource_id: string }>(
+        `SELECT resource_type, resource_id::text FROM services.idempotency_keys WHERE key = $1`,
+        [idempotency.key],
+      );
+      expect(keys).toHaveLength(1);
+      expect(keys[0]!.resource_type).toBe('services.report_receipt');
+      expect(keys[0]!.resource_id).not.toBe(first.body.id);
+      // No timestamp joins the key to the case: its times are rounded to the hour.
+      const { rows: times } = await owner.query<{ blurred: boolean }>(
+        `SELECT k.created_at = date_trunc('hour', k.created_at) AS blurred
+           FROM services.idempotency_keys k WHERE k.key = $1`,
+        [idempotency.key],
+      );
+      expect(times[0]!.blurred).toBe(true);
+    } finally {
+      await owner.query('ROLLBACK');
+    }
     const rows = await alertsOf(first.body.id);
     expect(rows.map((row) => row.recipient)).toEqual([officer.personId]);
     const events = await outboxOf(rows.map((row) => row.id));
@@ -795,6 +818,144 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     const again = (await report(reporter, { priority: 'high' })).body.id;
     expect(await recipients(again)).toEqual([]);
     expect((await read(officer, again)).overLimit).toBe(true);
+  });
+
+  it('past the limit never refuses a high-priority report for its subject: an unrelated one is kept unverified', async () => {
+    for (let index = 0; index < 5; index += 1) await report(reporter);
+    const stranger = await registerFakePerson(api, keyStore, fakeEmail('unrelated-subject'));
+    const unrelated = await report(reporter, {
+      priority: 'high',
+      subjectPersonId: stranger.personId,
+    });
+    const related = await report(reporter, {
+      priority: 'high',
+      subjectPersonId: colleague.personId,
+    });
+    // The same answer whether or not the person is related: no probe.
+    expect(Object.keys(unrelated.body).sort()).toEqual(Object.keys(related.body).sort());
+    expect(unrelated.body.status).toBe('open');
+    const unrelatedCase = await read(officer, unrelated.body.id);
+    expect(unrelatedCase).toMatchObject({
+      subjectPersonId: null,
+      unverifiedSubjectPersonId: stranger.personId,
+    });
+    expect(await read(officer, related.body.id)).toMatchObject({
+      subjectPersonId: colleague.personId,
+      unverifiedSubjectPersonId: null,
+    });
+  });
+
+  it('after 20 unrelated-subject attempts a day stops checking subjects: same answer for anyone named', async () => {
+    const stranger = await registerFakePerson(api, keyStore, fakeEmail('probe-subject'));
+    const outcomes: number[] = [];
+    for (let index = 0; index < 20; index += 1) {
+      outcomes.push(
+        await report(reporter, { priority: 'high', subjectPersonId: stranger.personId }).then(
+          () => 201,
+          (error: HttpException) => error.getStatus(),
+        ),
+      );
+    }
+    // Under the limit an unrelated subject is refused (422); past it, kept unverified.
+    expect(outcomes.slice(0, 5)).toEqual([422, 422, 422, 422, 422]);
+    expect(outcomes.slice(5).every((status) => status === 201)).toBe(true);
+    // Past the cap a related and an unrelated subject get the same answer;
+    // the related one is still routed, the unrelated one kept unverified.
+    const unrelated = await report(reporter, {
+      priority: 'high',
+      subjectPersonId: stranger.personId,
+    });
+    const related = await report(reporter, {
+      priority: 'high',
+      subjectPersonId: colleague.personId,
+    });
+    expect(Object.keys(unrelated.body).sort()).toEqual(Object.keys(related.body).sort());
+    // A related subject is still routed: the case never reaches its subject.
+    expect(await read(officer, related.body.id)).toMatchObject({
+      subjectPersonId: colleague.personId,
+      unverifiedSubjectPersonId: null,
+    });
+    const aboutOfficer = await report(reporter, {
+      priority: 'high',
+      subjectPersonId: officer.personId,
+    });
+    expect(await problemOf(read(officer, aboutOfficer.body.id))).toEqual({
+      status: 404,
+      code: undefined,
+    });
+    expect((await read(alternate, aboutOfficer.body.id)).subjectPersonId).toBe(officer.personId);
+  });
+
+  it('never gives an unverified subject access to their case, even once they handle cases', async () => {
+    for (let index = 0; index < 5; index += 1) await report(reporter);
+    const later = await registerFakePerson(api, keyStore, fakeEmail('later-officer'));
+    const caseId = (await report(reporter, { priority: 'high', subjectPersonId: later.personId }))
+      .body.id;
+    // The person joins HQ as a safeguarding officer afterwards.
+    const membershipId = randomUUID();
+    await asOwnerRole(DB, 'fn_core_memberships', (client) =>
+      client.query(
+        `INSERT INTO core.memberships (tenant_id, id, person_id, kind, origin, valid_from)
+         VALUES ($1, $2, $3, 'staff', 'seed', now() - interval '1 day')`,
+        [HQ_TENANT_ID, membershipId, later.personId],
+      ),
+    );
+    await bootstrapGrant(DB, {
+      tenantId: HQ_TENANT_ID,
+      membershipId,
+      roleCode: 'safeguarding_officer',
+      requestedBy: seeded.runbookA.personId,
+      approvedBy: seeded.runbookB.personId,
+    });
+    // The list and the grant agree: the unverified subject is never eligible.
+    expect(
+      (await listEligibleOfficers(api.writer, keyStore, await callerOf(lead), caseId)).personIds,
+    ).not.toContain(later.personId);
+    expect(await problemOf(grant(lead, caseId, later.personId, 'add'))).toEqual({
+      status: 422,
+      code: 'services.assignee_invalid',
+    });
+  });
+
+  it('keeps a case out of the reach of a lead appointed later who is its unverified subject', async () => {
+    for (let index = 0; index < 5; index += 1) await report(reporter);
+    const laterLead = await registerFakePerson(api, keyStore, fakeEmail('later-lead'));
+    const caseId = (
+      await report(reporter, { priority: 'high', subjectPersonId: laterLead.personId })
+    ).body.id;
+    const membershipId = randomUUID();
+    await asOwnerRole(DB, 'fn_core_memberships', (client) =>
+      client.query(
+        `INSERT INTO core.memberships (tenant_id, id, person_id, kind, origin, valid_from)
+         VALUES ($1, $2, $3, 'staff', 'seed', now() - interval '1 day')`,
+        [HQ_TENANT_ID, membershipId, laterLead.personId],
+      ),
+    );
+    await bootstrapGrant(DB, {
+      tenantId: HQ_TENANT_ID,
+      membershipId,
+      roleCode: 'safeguarding_lead',
+      requestedBy: seeded.runbookA.personId,
+      approvedBy: seeded.runbookB.personId,
+    });
+    const caller = await callerOf(laterLead);
+    expect(
+      (await listLeadCases(api.writer, caller, { limit: 100 })).items.map((item) => item.id),
+    ).not.toContain(caseId);
+    expect(await problemOf(grant(laterLead, caseId, thirdOfficer.personId, 'add'))).toEqual({
+      status: 404,
+      code: undefined,
+    });
+    expect(await problemOf(listEligibleOfficers(api.writer, keyStore, caller, caseId))).toEqual({
+      status: 404,
+      code: undefined,
+    });
+    // Another lead still routes it.
+    expect(
+      (await listLeadCases(api.writer, await callerOf(lead), { limit: 100 })).items.map(
+        (item) => item.id,
+      ),
+    ).toContain(caseId);
   });
 
   it('never refuses a high-priority report for the limit, but counts and audits it', async () => {
