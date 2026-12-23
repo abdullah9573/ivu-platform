@@ -332,7 +332,9 @@ export const PUBLIC_CATALOG_LISTING_LOCK_CLASS = 73_868_532;
  * First key of the application-eligibility lock class (key 33): the IVU
  * namespace digits followed by 33. The second key is hashtext(application
  * id); two applications sharing a hash only wait for each other, which is
- * harmless.
+ * harmless. Since Milestone 1 task 27 the offer, waitlist and appeal
+ * definers take it too (admissions.offers_application()), so an offer never
+ * races an eligibility or identity step of the same application.
  */
 export const APPLICATION_ELIGIBILITY_LOCK_CLASS = 73_868_533;
 

@@ -52,7 +52,9 @@ export const EligibilityCheckMethodSchema = z.enum(['document', 'video_call', 'p
  * A decision's outcome (data model 2.6); a refused exception is a person's
  * `not_eligible`. An approval needs two different HQ officers: the first is
  * `exception_first_approval`, the second completes it as
- * `exception_approved` (owner decision 2026-12-24).
+ * `exception_approved` (owner decision 2026-12-24). `appeal_upheld`: an HQ
+ * admissions officer upheld the appeal of a rejection that rested on
+ * `not_eligible` (task 27, Q-16, Decisions 50).
  */
 export const EligibilityOutcomeSchema = z.enum([
   'eligible',
@@ -60,6 +62,7 @@ export const EligibilityOutcomeSchema = z.enum([
   'exception_requested',
   'exception_first_approval',
   'exception_approved',
+  'appeal_upheld',
 ]);
 
 /** The rule's reasons, and the reasons a person may give. */
@@ -78,6 +81,8 @@ export const EligibilityReasonCodeSchema = z.enum([
   // The HQ officer's refusal.
   'does_not_meet_criteria',
   'insufficient_evidence',
+  // An upheld appeal of the rejection (task 27).
+  'appeal_upheld',
 ]);
 
 /** Why the counsellor asks HQ for an exception. */
@@ -103,7 +108,7 @@ export const IdentityNotConfirmedReasonSchema = z.enum([
   'other_concern',
 ]);
 
-/** What still stands between the application and an offer (task 27 reads it too). */
+/** What still stands between the application and an offer (task 27 refuses an offer while any is left). */
 export const OfferBlockerSchema = z.enum(['eligibility_not_positive', 'identity_not_confirmed']);
 
 /** What the caller may do now; screens show only these. */

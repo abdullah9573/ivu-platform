@@ -275,8 +275,12 @@ export async function reportConcern(
       async (tx) => {
         // The key was not stored when we looked, but is now: the client retries.
         if (envelopes === null) throw new ConflictException({ code: 'services.retry' });
-        const result = await tx.execute<{ ticket_id_out: string; assigned_out: boolean }>(
-          sql`SELECT ticket_id_out::text AS ticket_id_out, assigned_out
+        const result = await tx.execute<{
+          ticket_id_out: string;
+          assigned_out: boolean;
+          over_limit_out: boolean;
+        }>(
+          sql`SELECT ticket_id_out::text AS ticket_id_out, assigned_out, over_limit_out
                 FROM services.report_safeguarding_concern(
                        ${tenantId}::uuid, ${input.priority},
                        ${input.subjectPersonId ?? null}::uuid, ${index.hmac}::bytea,
@@ -291,7 +295,11 @@ export async function reportConcern(
             resourceType: 'services.ticket',
             resourceId: row.ticket_id_out,
           },
-          value: { ticketId: row.ticket_id_out, assigned: row.assigned_out },
+          value: {
+            ticketId: row.ticket_id_out,
+            assigned: row.assigned_out,
+            overLimit: row.over_limit_out,
+          },
         };
       },
       { keySchema: 'services' },
@@ -299,6 +307,16 @@ export async function reportConcern(
   );
   const ticketId = outcome.replayed ? outcome.result.resourceId : outcome.value.ticketId;
   if (ticketId === null) throw new ConflictException({ code: 'services.retry' });
+  if (!outcome.replayed && outcome.value.overLimit) {
+    // A high-priority report past the limit is accepted (owner decision
+    // 2026-12-24) and operations hear of it at once, the tenant only.
+    alert({
+      source: 'services',
+      code: 'safeguarding-report-over-limit',
+      subject: tenantId,
+      message: 'a high-priority safeguarding report past the per-person limit was accepted',
+    });
+  }
   if (!outcome.replayed && !outcome.value.assigned) {
     // OPS-09: a report no officer could take must reach a lead at once.
     alert({
@@ -388,6 +406,7 @@ interface CaseSummaryRow extends Record<string, unknown> {
   status_out: SafeguardingCaseStatus;
   created_at_out: Date | string;
   row_version_out: number | string;
+  over_limit_out: boolean;
 }
 
 /** The officer's own cases, newest first, in keyset pages (audited). */
@@ -400,7 +419,7 @@ export async function listOfficerCases(
     withTransactionContext(db, hqContext(caller), async (tx) => {
       const result = await tx.execute<CaseSummaryRow>(
         sql`SELECT tenant_id_out::text AS tenant_id_out, ticket_id_out::text AS ticket_id_out,
-                   priority_out, status_out, created_at_out, row_version_out
+                   priority_out, status_out, created_at_out, row_version_out, over_limit_out
               FROM services.officer_safeguarding_cases(${page.limit + 1}::integer,
                                                        ${page.beforeId ?? null}::uuid,
                                                        ${correlation()}::uuid)`,
@@ -415,6 +434,7 @@ export async function listOfficerCases(
           status: row.status_out,
           createdAt: iso(row.created_at_out),
           rowVersion: Number(row.row_version_out),
+          overLimit: row.over_limit_out,
         })),
         nextCursor:
           result.rows.length > page.limit && last !== undefined
@@ -441,6 +461,7 @@ interface CaseNoteRow extends Record<string, unknown> {
   reporter_enc_out: Buffer | null;
   body_enc_out: Buffer;
   note_created_at_out: Date | string;
+  over_limit_out: boolean;
 }
 
 /**
@@ -461,7 +482,7 @@ export async function readOfficerCase(
                    note_id_out::text AS note_id_out, note_kind_out,
                    author_person_id_out::text AS author_person_id_out,
                    subject_person_id_out::text AS subject_person_id_out, reporter_enc_out,
-                   body_enc_out, note_created_at_out
+                   body_enc_out, note_created_at_out, over_limit_out
               FROM services.officer_safeguarding_case(${caseId}::uuid, ${correlation()}::uuid)`,
       );
       return result.rows;
@@ -493,6 +514,7 @@ export async function readOfficerCase(
     status: first.status_out,
     createdAt: iso(first.created_at_out),
     rowVersion: Number(first.row_version_out),
+    overLimit: first.over_limit_out,
     outcome: first.outcome_out,
     closedAt: isoOrNull(first.closed_at_out),
     subjectPersonId: report.subject_person_id_out,

@@ -25,6 +25,11 @@ import {
 } from './leads/api/admissions-tokens.js';
 import { LeadDisputesController } from './leads/api/lead-disputes.controller.js';
 import { LeadsController } from './leads/api/leads.controller.js';
+import {
+  ApplicantOffersController,
+  HqAppealsController,
+  TenantOffersController,
+} from './offers/api/offers.controller.js';
 
 /** Options of the admissions module. */
 export interface AdmissionsModuleOptions {
@@ -70,6 +75,9 @@ export class AdmissionsModule {
         DuplicatePersonsController,
         TenantEligibilityController,
         HqEligibilityController,
+        TenantOffersController,
+        ApplicantOffersController,
+        HqAppealsController,
       ],
       providers: [
         { provide: ADMISSIONS_KEY_STORE, useValue: options.keyStore },

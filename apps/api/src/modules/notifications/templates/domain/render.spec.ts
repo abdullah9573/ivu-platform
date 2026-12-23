@@ -40,6 +40,13 @@ const SAFEGUARDING_TEMPLATE_MIGRATION = fileURLToPath(
   ),
 );
 
+const ADMISSIONS_TEMPLATE_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261224200500_admissions_notice_templates.pre.sql',
+    import.meta.url,
+  ),
+);
+
 const FIXTURE: EmailTemplateContent = {
   code: 'fixture.notice',
   versionNo: 1,
@@ -91,6 +98,19 @@ describe('email templates (data model 2.15, M1-7)', () => {
     // IDs and counts only: never the grantee, the requester or the data.
     expect(review.variables).toEqual(['reviewId']);
     expect(bulk.variables).toEqual(['exportId', 'subjectCount', 'tenantCount']);
+  });
+
+  it('pins the applicant admissions texts by their hashes (M1-27)', async () => {
+    const sql = await readFile(ADMISSIONS_TEMPLATE_MIGRATION, 'utf8');
+    const admissions = Object.values(EMAIL_TEMPLATES).filter((t) =>
+      t.code.startsWith('admissions.'),
+    );
+    expect(admissions).toHaveLength(12);
+    for (const template of admissions) {
+      expect(sql).toContain(`'\\x${templateContentHash(template).toString('hex')}'::bytea`);
+      // The application number only: the reasons stay behind the sign-in.
+      expect(template.variables).toEqual(['applicationNumber']);
+    }
   });
 
   it('pins the safeguarding case alert by its hash and names the case id only (M1-45)', async () => {

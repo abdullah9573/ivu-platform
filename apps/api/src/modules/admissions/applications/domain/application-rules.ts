@@ -88,7 +88,11 @@ export function purposeForKind(
   return kind === 'id' ? 'admissions.identity_document' : 'admissions.evidence';
 }
 
-/** Statuses from which the applicant may still withdraw (the database guard has the same list). */
+/**
+ * Statuses from which the applicant may still withdraw (the database guard
+ * has the same list, and since Milestone 1 task 27 also `offer_made` once
+ * no offer is live: a live offer is declined instead).
+ */
 const WITHDRAWABLE: readonly ApplicationStatus[] = [
   'draft',
   'submitted',
@@ -100,13 +104,16 @@ const WITHDRAWABLE: readonly ApplicationStatus[] = [
 export function allowedApplicantActions(
   status: ApplicationStatus,
   privacyNoticeAccepted: boolean,
+  liveOffer = false,
 ): ApplicationAction[] {
   const actions: ApplicationAction[] = [];
   if (status === 'draft') {
     actions.push('edit', 'accept_privacy_notice');
     if (privacyNoticeAccepted) actions.push('submit');
   }
-  if (WITHDRAWABLE.includes(status)) actions.push('withdraw');
+  if (WITHDRAWABLE.includes(status) || (status === 'offer_made' && !liveOffer)) {
+    actions.push('withdraw');
+  }
   return actions;
 }
 

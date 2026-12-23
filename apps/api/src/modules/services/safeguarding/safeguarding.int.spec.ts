@@ -730,6 +730,26 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     await expect(report(other, { description: '\u{1F600}'.repeat(6000) })).rejects.toThrow();
   });
 
+  it('accepts every high-priority report past the limit, flags it and alerts the officer once', async () => {
+    for (let index = 0; index < 5; index += 1) await report(reporter);
+    const alertsBefore = alerts.length;
+    const urgent = [];
+    for (let index = 0; index < 10; index += 1) {
+      urgent.push((await report(reporter, { priority: 'high' })).body.id);
+    }
+    // All stored and routed, all flagged.
+    for (const caseId of urgent) expect((await read(officer, caseId)).overLimit).toBe(true);
+    // One combined officer alert for the reporter's over-limit run.
+    const officerAlerts = (await Promise.all(urgent.map(alertsOf))).flat();
+    expect(officerAlerts).toHaveLength(1);
+    // Operations hear of each, with the tenant only.
+    const ops = alerts
+      .slice(alertsBefore)
+      .filter((raised) => raised.code === 'safeguarding-report-over-limit');
+    expect(ops).toHaveLength(10);
+    expect(ops.every((raised) => raised.subject === franchise)).toBe(true);
+  });
+
   it('never refuses a high-priority report for the limit, but counts and audits it', async () => {
     for (let index = 0; index < 5; index += 1) await report(reporter);
     expect((await problemOf(report(reporter))).status).toBe(429);

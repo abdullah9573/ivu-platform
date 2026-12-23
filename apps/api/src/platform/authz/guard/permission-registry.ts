@@ -204,6 +204,8 @@ export const PERMISSION_REGISTRY = {
   'safeguarding.self.report': { self: true, requiresGlobalScope: false },
   'safeguarding.case.handle': role,
   'safeguarding.case.assign': role,
+  // Milestone 1 task 27: HQ decides appeals of rejections (Q-16, Decisions 50).
+  'admissions.appeal.decide': role,
 } as const satisfies Readonly<Record<string, PermissionDefinition>>;
 
 /** A permission code a route may declare. */

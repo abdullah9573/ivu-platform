@@ -37,6 +37,13 @@ const SAFEGUARDING_MIGRATION = fileURLToPath(
   ),
 );
 
+const ADMISSIONS_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261224200500_admissions_notice_templates.pre.sql',
+    import.meta.url,
+  ),
+);
+
 const FIXTURE: InAppTemplateContent = {
   code: 'fixture.notice',
   versionNo: 1,
@@ -71,6 +78,7 @@ describe('in-app templates (M1-59)', () => {
     const sql =
       (await readFile(MIGRATION, 'utf8')) +
       (await readFile(HQ_ACCESS_MIGRATION, 'utf8')) +
+      (await readFile(ADMISSIONS_MIGRATION, 'utf8')) +
       (await readFile(SAFEGUARDING_MIGRATION, 'utf8'));
     for (const template of Object.values(IN_APP_TEMPLATES)) {
       expect(sql).toContain(`'\\x${inAppContentHash(template).toString('hex')}'::bytea`);

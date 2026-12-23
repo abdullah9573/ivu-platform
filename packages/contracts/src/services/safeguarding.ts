@@ -99,6 +99,11 @@ export const SafeguardingCaseSummarySchema = z.strictObject({
   status: SafeguardingCaseStatusSchema,
   createdAt: z.iso.datetime(),
   rowVersion: z.int().min(1),
+  /**
+   * A high-priority report past its reporter's daily limit: accepted, but
+   * only the reporter's first such case of the day alerted the officer.
+   */
+  overLimit: z.boolean(),
 });
 
 /** A page of the officer's cases. */

@@ -116,6 +116,12 @@ const ADMISSIONS_SUBMIT_OWNER = 'fn_admissions_submit';
  * eligibility decisions and identity confirmations (Milestone 1 task 26).
  */
 const ADMISSIONS_ELIGIBILITY_OWNER = 'fn_admissions_eligibility';
+/**
+ * Owner of the offer, waitlist and appeal definers, the only writer of
+ * application decisions, offers, conditions, appeals and applicant notices
+ * (Milestone 1 task 27).
+ */
+const ADMISSIONS_OFFERS_OWNER = 'fn_admissions_offers';
 /** Every function owner of the identity write paths (task 12). */
 const IDENTITY_FUNCTION_OWNERS = [
   MEMBERSHIPS_OWNER,
@@ -1468,6 +1474,8 @@ const CATALOG_TABLES: readonly ManifestTable[] = [
       // The eligibility gate reads the market of an application's entry
       // (Milestone 1 task 26).
       [ADMISSIONS_ELIGIBILITY_OWNER]: columns('SELECT', ['id', 'country_code', 'delivery_mode']),
+      // And of the offer, acceptance and appeal steps (task 27).
+      [ADMISSIONS_OFFERS_OWNER]: columns('SELECT', ['id', 'country_code', 'delivery_mode']),
     },
   },
   // The public catalog read model (task 22c, option A of PR #87): published
@@ -1788,6 +1796,17 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         'actor_id',
         'correlation_id',
       ]),
+      // Offer and appeal rows (task 27).
+      [ADMISSIONS_OFFERS_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'entity_type',
+        'entity_id',
+        'from_status',
+        'to_status',
+        'reason_code',
+        'actor_type',
+        'actor_id',
+      ]),
     },
   },
   {
@@ -1812,8 +1831,12 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       [PERSON_LINKS_OWNER]: ['SELECT'],
       // The eligibility definers read submitted applications (task 26).
       [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'],
+      // The offer definers read them too (task 27).
+      [ADMISSIONS_OFFERS_OWNER]: ['SELECT'],
     },
     columnGrants: {
+      // The offer, waitlist and appeal steps change the status (task 27).
+      [ADMISSIONS_OFFERS_OWNER]: columns('UPDATE', ['status']),
       app_api: {
         ...columns('INSERT', ['person_id', 'catalog_entry_id']),
         answers_dek_id: ['INSERT', 'UPDATE'],
@@ -1902,6 +1925,8 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       app_api: ['SELECT', 'DELETE'],
       app_api_hq: ['SELECT'],
       [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'],
+      // An offer condition names one of the application's documents (task 27).
+      [ADMISSIONS_OFFERS_OWNER]: ['SELECT'],
     },
     columnGrants: {
       app_api: columns('INSERT', ['application_id', 'kind', 'file_id', 'file_purpose']),
@@ -1918,6 +1943,8 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       app_api: ['SELECT'],
       app_api_hq: ['SELECT'],
       [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'],
+      // The appeal's independence and foreign-credential checks (task 27).
+      [ADMISSIONS_OFFERS_OWNER]: ['SELECT'],
     },
     columnGrants: {
       [ADMISSIONS_ELIGIBILITY_OWNER]: columns('INSERT', [
@@ -1940,8 +1967,21 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       app_api: ['SELECT'],
       app_api_hq: ['SELECT'],
       [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'],
+      [ADMISSIONS_OFFERS_OWNER]: ['SELECT'],
     },
     columnGrants: {
+      // An upheld appeal records `appeal_upheld` (task 27).
+      [ADMISSIONS_OFFERS_OWNER]: columns('INSERT', [
+        'application_id',
+        'sequence_no',
+        'rule_version_id',
+        'outcome',
+        'decided_by_kind',
+        'decided_by',
+        'acting_tenant_id',
+        'reason_code',
+        'program_authorization_id',
+      ]),
       [ADMISSIONS_ELIGIBILITY_OWNER]: columns('INSERT', [
         'application_id',
         'sequence_no',
@@ -1964,6 +2004,7 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       app_api: ['SELECT'],
       app_api_hq: ['SELECT'],
       [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'],
+      [ADMISSIONS_OFFERS_OWNER]: ['SELECT'],
     },
     columnGrants: {
       [ADMISSIONS_ELIGIBILITY_OWNER]: columns('INSERT', [
@@ -1974,6 +2015,113 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         'document_id',
         'confirmed_by',
       ]),
+    },
+  },
+  // Offers, waitlisting and appeals (Milestone 1 task 27; data model 2.6;
+  // kind H children of applications): readable as the application is;
+  // written only by the offer definers (fn_admissions_offers).
+  {
+    table: 'admissions.application_decisions',
+    kind: 'H',
+    scopeColumns: ['application_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [ADMISSIONS_OFFERS_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      [ADMISSIONS_OFFERS_OWNER]: columns('INSERT', [
+        'application_id',
+        'from_status',
+        'to_status',
+        'reason_code',
+        'decided_by',
+        'acting_tenant_id',
+      ]),
+    },
+  },
+  {
+    table: 'admissions.offers',
+    kind: 'H',
+    scopeColumns: ['application_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [ADMISSIONS_OFFERS_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      [ADMISSIONS_OFFERS_OWNER]: {
+        ...columns('INSERT', [
+          'application_id',
+          'kind',
+          'response_days',
+          'expires_at',
+          'issued_by',
+          'issued_for_tenant_id',
+          'program_authorization_id',
+        ]),
+        ...columns('UPDATE', [
+          'status',
+          'decided_by',
+          'withdrawal_reason_code',
+          'accepted_authorization_id',
+        ]),
+      },
+    },
+  },
+  {
+    table: 'admissions.offer_conditions',
+    kind: 'H',
+    scopeColumns: ['offer_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [ADMISSIONS_OFFERS_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      [ADMISSIONS_OFFERS_OWNER]: {
+        ...columns('INSERT', ['offer_id', 'code']),
+        ...columns('UPDATE', ['status', 'method', 'document_id', 'decided_by', 'decided_at']),
+      },
+    },
+  },
+  {
+    table: 'admissions.decision_appeals',
+    kind: 'H',
+    scopeColumns: ['application_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [ADMISSIONS_OFFERS_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      [ADMISSIONS_OFFERS_OWNER]: {
+        ...columns('INSERT', ['application_id', 'decision_id', 'grounds_code', 'filed_by']),
+        // The first of two officers upholding an eligibility appeal (owner
+        // decision 2026-12-24).
+        ...columns('UPDATE', [
+          'status',
+          'decided_by',
+          'decided_at',
+          'outcome_reason_code',
+          'first_upheld_by',
+          'first_upheld_reason_code',
+        ]),
+      },
+    },
+  },
+  // The applicant's notices (task 27): only the owner reads and writes them;
+  // the worker and the notification trigger use its definers.
+  {
+    table: 'admissions.applicant_notices',
+    kind: 'H',
+    scopeColumns: ['application_id', 'tenant_id', 'person_id'],
+    grants: { [ADMISSIONS_OFFERS_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [ADMISSIONS_OFFERS_OWNER]: {
+        ...columns('INSERT', ['application_id', 'tenant_id', 'person_id', 'kind', 'subject_id']),
+        ...columns('UPDATE', ['published_at']),
+      },
     },
   },
   {
@@ -2450,7 +2598,7 @@ const SERVICES_TABLES: readonly ManifestTable[] = [
     grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
     columnGrants: {
       [SAFEGUARDING_OWNER]: columnPrivileges([
-        ['INSERT', ['tenant_id', 'kind', 'priority', 'dek_id']],
+        ['INSERT', ['tenant_id', 'kind', 'priority', 'dek_id', 'over_limit']],
         ['UPDATE', ['status', 'outcome', 'closed_by', 'row_version']],
       ]),
     },
@@ -3172,6 +3320,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     PRIVACY_REQUESTS_OWNER,
     ADMISSIONS_ELIGIBILITY_OWNER,
     SAFEGUARDING_OWNER,
+    ADMISSIONS_OFFERS_OWNER,
   ],
   'app.tenant_ids()': [
     ...ALL_LOGIN_ROLES,
@@ -3185,6 +3334,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     PRIVACY_REQUESTS_OWNER,
     ADMISSIONS_ELIGIBILITY_OWNER,
     SAFEGUARDING_OWNER,
+    ADMISSIONS_OFFERS_OWNER,
   ],
   'app.person_id()': [
     ...ALL_LOGIN_ROLES,
@@ -3200,6 +3350,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     PRIVACY_REQUESTS_OWNER,
     ADMISSIONS_ELIGIBILITY_OWNER,
     SAFEGUARDING_OWNER,
+    ADMISSIONS_OFFERS_OWNER,
   ],
   'app.scope_all()': [
     ...ALL_LOGIN_ROLES,
@@ -3221,6 +3372,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     PRIVACY_REQUESTS_OWNER,
     ADMISSIONS_ELIGIBILITY_OWNER,
     SAFEGUARDING_OWNER,
+    ADMISSIONS_OFFERS_OWNER,
   ],
   // The acting service principal (task 13): every login role, as policies need it.
   'app.service_principal_id()': [...ALL_LOGIN_ROLES, LEDGER_OWNER],
@@ -3741,7 +3893,33 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.decide_eligibility_exception(uuid, boolean, text, uuid)': ['app_api'],
   'admissions.confirm_applicant_identity(uuid, text, text, text, uuid)': ['app_api'],
   'admissions.staff_document_file(uuid, uuid)': ['app_api'],
-  'admissions.offer_blockers(uuid)': ['app_api'],
+  'admissions.offer_blockers(uuid)': ['app_api', ADMISSIONS_OFFERS_OWNER],
+  // Offers, waitlisting and appeals (Milestone 1 task 27): core answers the
+  // caller's offer permission to the offer owner only; the guards and the
+  // timeline are trigger functions; the owner-only helpers run as that
+  // owner; the API calls the steps, the worker the expiry and the notices.
+  'core.caller_holds_offer_permission(uuid, text)': [ADMISSIONS_OFFERS_OWNER],
+  'admissions.guard_offer_change()': [],
+  'admissions.guard_offer_condition_change()': [],
+  'admissions.guard_decision_appeal_change()': [],
+  'admissions.record_offer_status()': [],
+  'admissions.offers_application(uuid)': [],
+  'admissions.assert_offer_counsellor(admissions.applications)': [],
+  'admissions.has_live_offer(uuid)': [],
+  'admissions.queue_applicant_notice(admissions.applications, text, uuid)': [],
+  'admissions.offer_application_id(uuid)': [],
+  'admissions.application_gate_facts(uuid)': ['app_api'],
+  'admissions.decide_application(uuid, text, text)': ['app_api'],
+  'admissions.issue_offer(uuid, text[], integer, uuid)': ['app_api'],
+  'admissions.withdraw_offer(uuid, text)': ['app_api'],
+  'admissions.decide_offer_condition(uuid, text, text, uuid)': ['app_api'],
+  'admissions.respond_to_offer(uuid, boolean, uuid)': ['app_api'],
+  'admissions.file_appeal(uuid, text)': ['app_api'],
+  'admissions.decide_appeal(uuid, boolean, text, uuid)': ['app_api'],
+  'admissions.expire_offers(integer)': ['app_worker'],
+  'admissions.pending_applicant_notices(integer)': ['app_worker'],
+  'admissions.mark_applicant_notice_published(uuid)': ['app_worker'],
+  'admissions.applicant_notice(uuid)': ['app_worker'],
   // The safeguarding route (Milestone 1 task 45): core answers the caller's
   // safeguarding permission and whether a person is a current officer to the
   // safeguarding owner only, and the officer's address to the email job; the
@@ -3772,7 +3950,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'services.case_officer_candidates(uuid)': ['app_api'],
   'services.eligible_case_officers(uuid, uuid[], bytea[], integer, uuid)': ['app_api'],
   'services.record_refused_assignment(uuid, uuid)': ['app_api'],
-  'services.grant_case_access(uuid, uuid, uuid, text, text, uuid)': [],
+  'services.grant_case_access(uuid, uuid, uuid, text, text, boolean, uuid)': [],
   'services.assigned_case(uuid)': [],
   'services.report_safeguarding_concern(uuid, text, uuid, bytea, integer, bytea, bytea, uuid, uuid)':
     ['app_api'],

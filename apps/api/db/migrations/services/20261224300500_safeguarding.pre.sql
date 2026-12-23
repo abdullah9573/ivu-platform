@@ -87,6 +87,10 @@ CREATE TABLE services.tickets (
   -- The case's data key: every envelope in sensitive.case_notes of this
   -- case is under it (D15; the sensitive data-class key wraps it with task 14).
   dek_id uuid NOT NULL,
+  -- A high-priority report past the reporter's daily limit (never refused,
+  -- owner decision 2026-12-24): stored and routed, but only the first such
+  -- case of a reporter in 24 hours alerts the officer (one combined alert).
+  over_limit boolean NOT NULL DEFAULT false,
   -- The officer's outcome code when closing; never free text.
   outcome text,
   closed_by uuid,
@@ -115,6 +119,7 @@ COMMENT ON COLUMN services.tickets.kind IS 'class=internal';
 COMMENT ON COLUMN services.tickets.priority IS 'class=confidential';
 COMMENT ON COLUMN services.tickets.status IS 'class=internal';
 COMMENT ON COLUMN services.tickets.dek_id IS 'class=internal';
+COMMENT ON COLUMN services.tickets.over_limit IS 'class=internal';
 COMMENT ON COLUMN services.tickets.outcome IS 'class=confidential';
 COMMENT ON COLUMN services.tickets.closed_by IS 'class=internal';
 COMMENT ON COLUMN services.tickets.closed_at IS 'class=internal';
@@ -435,6 +440,7 @@ BEGIN
     RETURN NEW;
   END IF;
   IF NEW.kind IS DISTINCT FROM OLD.kind OR NEW.priority IS DISTINCT FROM OLD.priority
+     OR NEW.over_limit IS DISTINCT FROM OLD.over_limit
      OR NEW.dek_id IS DISTINCT FROM OLD.dek_id OR NEW.created_at IS DISTINCT FROM OLD.created_at
   THEN
     RAISE EXCEPTION 'services.case_transition_invalid: a case keeps what was reported'
@@ -691,7 +697,7 @@ REVOKE ALL ON FUNCTION services.assert_safeguarding_caller(uuid, text) FROM PUBL
 -- in-app notice: "new case, sign in", the case id only).
 CREATE FUNCTION services.grant_case_access(p_tenant_id uuid, p_ticket_id uuid,
                                            p_person_id uuid, p_kind text, p_reason text,
-                                           p_correlation_id uuid)
+                                           p_alert boolean, p_correlation_id uuid)
   RETURNS uuid
   LANGUAGE plpgsql
   VOLATILE
@@ -717,10 +723,15 @@ BEGIN
     CASE WHEN p_kind = 'assigned' THEN 'person' ELSE 'system' END,
     CASE WHEN p_kind = 'assigned' THEN v_me END,
     'services.case_access', v_access, p_tenant_id, p_correlation_id);
-  INSERT INTO services.case_alerts (tenant_id, ticket_tenant_id, ticket_id, recipient_person_id)
-  VALUES (app.hq_tenant_id(), p_tenant_id, p_ticket_id, p_person_id)
-  ON CONFLICT DO NOTHING
-  RETURNING id INTO v_alert;
+  -- No alert when the caller says so: a later high-priority case of a
+  -- reporter past the limit, whose first over-limit case already alerted.
+  IF p_alert THEN
+    INSERT INTO services.case_alerts (tenant_id, ticket_tenant_id, ticket_id,
+                                      recipient_person_id)
+    VALUES (app.hq_tenant_id(), p_tenant_id, p_ticket_id, p_person_id)
+    ON CONFLICT DO NOTHING
+    RETURNING id INTO v_alert;
+  END IF;
   IF v_alert IS NOT NULL THEN
     INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
                              aggregate_type, aggregate_id, payload, correlation_id)
@@ -731,9 +742,9 @@ BEGIN
   RETURN v_access;
 END
 $fn$;
-COMMENT ON FUNCTION services.grant_case_access(uuid, uuid, uuid, text, text, uuid) IS
+COMMENT ON FUNCTION services.grant_case_access(uuid, uuid, uuid, text, text, boolean, uuid) IS
   'One safeguarding case access grant with its timeline, audit and once-only alert (task 45); its owner only.';
-REVOKE ALL ON FUNCTION services.grant_case_access(uuid, uuid, uuid, text, text, uuid)
+REVOKE ALL ON FUNCTION services.grant_case_access(uuid, uuid, uuid, text, text, boolean, uuid)
   FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------
@@ -855,7 +866,7 @@ CREATE FUNCTION services.report_safeguarding_concern(p_tenant_id uuid, p_priorit
                                                      p_reporter_index_key_version integer,
                                                      p_reporter_enc bytea, p_body_enc bytea,
                                                      p_dek_id uuid, p_correlation_id uuid)
-  RETURNS TABLE (ticket_id_out uuid, assigned_out boolean)
+  RETURNS TABLE (ticket_id_out uuid, assigned_out boolean, over_limit_out boolean)
   LANGUAGE plpgsql
   VOLATILE
   SECURITY DEFINER
@@ -868,6 +879,8 @@ DECLARE
   v_alternate uuid;
   v_recipient uuid;
   v_reason text;
+  v_over boolean;
+  v_alert boolean;
 BEGIN
   v_me := services.assert_safeguarding_caller(p_tenant_id, 'safeguarding.report.create');
   IF p_priority IS NULL OR p_priority NOT IN ('high', 'standard') THEN
@@ -901,8 +914,19 @@ BEGIN
     RAISE EXCEPTION 'services.report_invalid: unknown subject'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
-  INSERT INTO services.tickets (tenant_id, kind, priority, dek_id)
-  VALUES (p_tenant_id, 'safeguarding', p_priority, p_dek_id)
+  -- Past the limit (only a high-priority report gets here): stored and
+  -- routed, flagged, and only the reporter's first over-limit case of the
+  -- 24 hours alerts the officer, all under advisory key 35.
+  v_over := services.recent_report_attempts(p_tenant_id, p_reporter_index) > 5;
+  v_alert := NOT v_over OR NOT EXISTS (
+    SELECT 1 FROM services.tickets t
+      JOIN sensitive.case_notes n
+        ON n.tenant_id = t.tenant_id AND n.ticket_id = t.id AND n.kind = 'report'
+     WHERE t.tenant_id = p_tenant_id AND t.over_limit
+       AND n.reporter_index = p_reporter_index
+       AND t.created_at > pg_catalog.now() - interval '24 hours');
+  INSERT INTO services.tickets (tenant_id, kind, priority, dek_id, over_limit)
+  VALUES (p_tenant_id, 'safeguarding', p_priority, p_dek_id, v_over)
   RETURNING id INTO v_ticket;
   INSERT INTO sensitive.case_notes (tenant_id, ticket_id, kind, subject_person_id,
                                     reporter_index, reporter_index_key_version, reporter_enc,
@@ -941,10 +965,11 @@ BEGIN
       'system', NULL, 'services.ticket', v_ticket, p_tenant_id, p_correlation_id);
   ELSE
     PERFORM services.grant_case_access(p_tenant_id, v_ticket, v_recipient, 'automatic',
-                                       v_reason, p_correlation_id);
+                                       v_reason, v_alert, p_correlation_id);
   END IF;
   ticket_id_out := v_ticket;
   assigned_out := v_recipient IS NOT NULL;
+  over_limit_out := v_over;
   RETURN NEXT;
 END
 $fn$;
@@ -1041,7 +1066,7 @@ REVOKE ALL ON FUNCTION services.assigned_case(uuid) FROM PUBLIC;
 CREATE FUNCTION services.officer_safeguarding_cases(p_limit integer, p_before_id uuid,
                                                     p_correlation_id uuid)
   RETURNS TABLE (tenant_id_out uuid, ticket_id_out uuid, priority_out text, status_out text,
-                 created_at_out timestamptz, row_version_out integer)
+                 created_at_out timestamptz, row_version_out integer, over_limit_out boolean)
   LANGUAGE plpgsql
   VOLATILE
   SECURITY DEFINER
@@ -1059,7 +1084,7 @@ BEGIN
     'data_access', 'services.safeguarding_case.listed', 'officer', 'info', 'person', v_me,
     NULL, NULL, NULL, p_correlation_id);
   RETURN QUERY
-    SELECT t.tenant_id, t.id, t.priority, t.status, t.created_at, t.row_version
+    SELECT t.tenant_id, t.id, t.priority, t.status, t.created_at, t.row_version, t.over_limit
       FROM services.tickets t
      WHERE EXISTS (SELECT 1 FROM sensitive.case_access a
                     WHERE a.tenant_id = t.tenant_id AND a.ticket_id = t.id
@@ -1081,7 +1106,7 @@ CREATE FUNCTION services.officer_safeguarding_case(p_ticket_id uuid, p_correlati
                  row_version_out integer, dek_id_out uuid, note_id_out uuid,
                  note_kind_out text, author_person_id_out uuid,
                  subject_person_id_out uuid, reporter_enc_out bytea, body_enc_out bytea,
-                 note_created_at_out timestamptz)
+                 note_created_at_out timestamptz, over_limit_out boolean)
   LANGUAGE plpgsql
   VOLATILE
   SECURITY DEFINER
@@ -1098,7 +1123,7 @@ BEGIN
     SELECT v_ticket.tenant_id, v_ticket.priority, v_ticket.status, v_ticket.outcome,
            v_ticket.created_at, v_ticket.closed_at, v_ticket.row_version, v_ticket.dek_id,
            n.id, n.kind, n.author_person_id, n.subject_person_id, n.reporter_enc, n.body_enc,
-           n.created_at
+           n.created_at, v_ticket.over_limit
       FROM sensitive.case_notes n
      WHERE n.tenant_id = v_ticket.tenant_id AND n.ticket_id = v_ticket.id
      ORDER BY n.created_at, n.id
@@ -1496,7 +1521,7 @@ BEGIN
   RETURN services.grant_case_access(v_ticket.tenant_id, v_ticket.id, p_person_id, 'assigned',
                                     CASE WHEN p_mode = 'reassign' THEN 'reassigned'
                                          ELSE 'additional' END,
-                                    p_correlation_id);
+                                    true, p_correlation_id);
 END
 $fn$;
 COMMENT ON FUNCTION services.grant_safeguarding_case(uuid, uuid, text, bytea, integer, uuid) IS
@@ -1647,7 +1672,8 @@ CREATE POLICY safeguarding_applicant_select ON admissions.applications FOR SELEC
   USING (person_id = app.person_id());
 GRANT SELECT, INSERT (tenant_id, lead_person_id, ticket_id) ON services.eligible_officer_reads
   TO fn_services_safeguarding;
-GRANT INSERT (tenant_id, kind, priority, dek_id) ON services.tickets TO fn_services_safeguarding;
+GRANT INSERT (tenant_id, kind, priority, dek_id, over_limit) ON services.tickets
+  TO fn_services_safeguarding;
 GRANT UPDATE (status, outcome, closed_by, row_version) ON services.tickets
   TO fn_services_safeguarding;
 GRANT INSERT (tenant_id, ticket_id, event, person_id, actor_type, actor_id, reason_code)
@@ -1765,7 +1791,7 @@ ALTER FUNCTION services.eligible_case_officers(uuid, uuid[], bytea[], integer, u
 ALTER FUNCTION services.record_refused_assignment(uuid, uuid) OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.safeguarding_report_allowed(uuid, bytea, uuid, text, uuid)
   OWNER TO fn_services_safeguarding;
-ALTER FUNCTION services.grant_case_access(uuid, uuid, uuid, text, text, uuid)
+ALTER FUNCTION services.grant_case_access(uuid, uuid, uuid, text, text, boolean, uuid)
   OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.assigned_case(uuid) OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.report_safeguarding_concern(uuid, text, uuid, bytea, integer, bytea,

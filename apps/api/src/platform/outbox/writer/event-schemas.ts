@@ -28,6 +28,29 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CODE = /^[A-Za-z0-9_.:+/-]{1,128}$/;
 
 /**
+ * The kinds of message an applicant gets about offers, decisions and appeals
+ * (Milestone 1 task 27, CMS-ADM-04): one outbox event type each,
+ * `admissions.applicant_notice.<kind>`.
+ */
+export const APPLICANT_NOTICE_KINDS = [
+  'offer_issued',
+  'offer_accepted',
+  'offer_declined',
+  'offer_expired',
+  'offer_withdrawn',
+  'condition_decided',
+  'application_under_review',
+  'application_waitlisted',
+  'application_rejected',
+  'appeal_received',
+  'appeal_upheld',
+  'appeal_dismissed',
+] as const;
+
+/** One kind of applicant notice. */
+export type ApplicantNoticeKind = (typeof APPLICANT_NOTICE_KINDS)[number];
+
+/**
  * Every event type a module may write, keyed `<event type>@<version>`. The
  * tenant-tree events are written by the database trigger
  * core.outbox_tenant_tree_change() (migration 20261219000400) and are listed
@@ -232,7 +255,21 @@ export const OUTBOX_EVENT_SCHEMAS: Readonly<Record<string, OutboxEventSchema>> =
     schemaVersion: 1,
     aggregateType: 'core.file',
     fields: { file_id: 'uuid' },
-  },
+  }, // An applicant must hear of an offer, decision or appeal step (Milestone 1
+  // task 27): the worker publishes each admissions.applicant_notices row
+  // once committed (admissions-applicant-notices); the email job re-reads
+  // the notice, never the payload alone.
+  ...Object.fromEntries(
+    APPLICANT_NOTICE_KINDS.map((kind) => [
+      `admissions.applicant_notice.${kind}@1`,
+      {
+        eventType: `admissions.applicant_notice.${kind}`,
+        schemaVersion: 1,
+        aggregateType: 'admissions.applicant_notice',
+        fields: { notice_id: 'uuid' },
+      },
+    ]),
+  ),
 };
 
 /** Error codes of payload validation; messages never echo a value (TOP-8). */
