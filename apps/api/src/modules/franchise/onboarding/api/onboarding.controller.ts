@@ -53,9 +53,12 @@ import type { DomainVerifier } from '../domain/domain-verifier.js';
 // A franchise's onboarding (Milestone 1 task 21; FMS-07, OPS-05, REG-06,
 // HEF-12). Every onboarding route checks `franchise.lifecycle.activate`
 // (franchise_director, HQ, inherits down) on the franchise tenant in the
-// path (404 outside the caller's subtree, rule "Tenant in the path"); the
-// database keeps writes to callers whose scope holds HQ. Approving a plan
-// and deciding funding need a fresh second-factor sign-in. Staff checks
+// path (404 outside the caller's subtree, rule "Tenant in the path"),
+// except checking funding evidence and its read, which check
+// `franchise.funding.check` (hq_finance_approver: HQ finance checks the
+// funding, owner decision 2026-12-23); the database keeps writes to
+// callers whose scope holds HQ. Approving a plan and deciding funding need
+// a fresh second-factor sign-in. Staff checks
 // check `core.membership.manage` on the tenant (the franchise's staff
 // admins and HQ staff admins, OPS-05). State-changing routes need an
 // Idempotency-Key.
@@ -137,6 +140,28 @@ export class OnboardingController {
     errors: [403, 404, 503],
   })
   read(
+    @Param() params: OnboardingTenantParamsDto,
+    @CurrentPrincipal() principal: Principal | undefined,
+    @CurrentAuthorization() authorization: RequestAuthorization | undefined,
+  ): Promise<Onboarding> {
+    return readOnboarding(
+      this.api.reader,
+      onboardingCallerOf(principal, authorization),
+      params.tenantId,
+    );
+  }
+
+  @Get('funding-review')
+  @RequirePermission('franchise.funding.check', TENANT)
+  @Header('Cache-Control', 'no-store')
+  @ApiRoute({
+    summary:
+      'The same onboarding view for HQ finance, who check the teach-out funding evidence (Decisions 37)',
+    status: 200,
+    response: OnboardingSchema,
+    errors: [403, 404, 503],
+  })
+  readForFundingReview(
     @Param() params: OnboardingTenantParamsDto,
     @CurrentPrincipal() principal: Principal | undefined,
     @CurrentAuthorization() authorization: RequestAuthorization | undefined,
@@ -336,11 +361,11 @@ export class OnboardingController {
   @Idempotent()
   @BodyLimit(SMALL_BODY_BYTES)
   @RequireStepUp()
-  @RequirePermission('franchise.lifecycle.activate', TENANT)
+  @RequirePermission('franchise.funding.check', TENANT)
   @Header('Cache-Control', 'no-store')
   @ApiRoute({
     summary:
-      'Check submitted funding evidence as another HQ person: sufficient, shortfall or evidence rejected',
+      'Check submitted funding evidence as HQ finance, never the submitter: sufficient, shortfall or evidence rejected',
     status: 200,
     response: OnboardingSchema,
     errors: [403, 404, 409, 503],
