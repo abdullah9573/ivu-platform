@@ -6928,13 +6928,30 @@ ALTER FUNCTION core.caller_holds_safeguarding_permission(p_tenant_id uuid, p_per
 COMMENT ON FUNCTION core.caller_holds_safeguarding_permission(p_tenant_id uuid, p_permission_code text) IS 'The signed-in caller holds one of the three safeguarding permissions (report on the tenant; handle or assign on HQ through a standard grant; Milestone 1 task 45).';
 
 --
+-- Name: holds_own_tenant_permission(uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.holds_own_tenant_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_person_id IS NOT NULL) AND (p_tenant_id IS NOT NULL) AND (EXISTS (SELECT 1 FROM (((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles r ON ((r.id = g.role_id))) JOIN core.role_permissions rp ON (((rp.role_id = g.role_id) AND (rp.permission_code = holds_own_tenant_permission.p_permission_code)))) WHERE ((m.person_id = holds_own_tenant_permission.p_person_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.tenant_id = holds_own_tenant_permission.p_tenant_id) AND (g.status = 'approved'::text) AND (g.kind <> 'break_glass'::text) AND (g.revoked_at IS NULL) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (r.status = 'active'::text) AND (NOT ((r.scope_level <> 'self'::text) AND core.privileged_grants_suspended(holds_own_tenant_permission.p_person_id)))))));
+
+ALTER FUNCTION core.holds_own_tenant_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION holds_own_tenant_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.holds_own_tenant_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) IS 'A standard grant of a permission on the tenant itself, never inherited (Milestone 1 task 55); its owner only.';
+
+--
 -- Name: caller_holds_ticket_permission(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
 CREATE FUNCTION core.caller_holds_ticket_permission(p_tenant_id uuid, p_permission_code text) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN ((p_tenant_id IS NOT NULL) AND (app.person_id() IS NOT NULL) AND CASE p_permission_code WHEN 'services.ticket.create'::text THEN core.has_permission(app.person_id(), p_tenant_id, p_permission_code) WHEN 'services.ticket.manage'::text THEN core.holds_standard_permission(app.person_id(), p_tenant_id, p_permission_code) WHEN 'services.sensitive_case.handle'::text THEN ((p_tenant_id = app.hq_tenant_id()) AND core.holds_standard_permission(app.person_id(), p_tenant_id, p_permission_code)) ELSE false END);
+    RETURN ((p_tenant_id IS NOT NULL) AND (app.person_id() IS NOT NULL) AND CASE p_permission_code WHEN 'services.ticket.create'::text THEN core.has_permission(app.person_id(), p_tenant_id, p_permission_code) WHEN 'services.ticket.manage'::text THEN core.holds_own_tenant_permission(app.person_id(), p_tenant_id, p_permission_code) WHEN 'services.sensitive_case.handle'::text THEN ((p_tenant_id = app.hq_tenant_id()) AND core.holds_standard_permission(app.person_id(), p_tenant_id, p_permission_code)) ELSE false END);
 
 ALTER FUNCTION core.caller_holds_ticket_permission(p_tenant_id uuid, p_permission_code text) OWNER TO fn_core_identity;
 
@@ -9953,7 +9970,7 @@ COMMENT ON FUNCTION core.person_holds_sensitive_case_handle(p_person_id uuid) IS
 CREATE FUNCTION core.person_holds_ticket_manage(p_person_id uuid, p_tenant_id uuid) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN ((p_person_id IS NOT NULL) AND (p_tenant_id IS NOT NULL) AND core.holds_standard_permission(p_person_id, p_tenant_id, 'services.ticket.manage'::text));
+    RETURN ((p_person_id IS NOT NULL) AND (p_tenant_id IS NOT NULL) AND core.holds_own_tenant_permission(p_person_id, p_tenant_id, 'services.ticket.manage'::text));
 
 ALTER FUNCTION core.person_holds_ticket_manage(p_person_id uuid, p_tenant_id uuid) OWNER TO fn_core_identity;
 
@@ -9961,7 +9978,7 @@ ALTER FUNCTION core.person_holds_ticket_manage(p_person_id uuid, p_tenant_id uui
 -- Name: FUNCTION person_holds_ticket_manage(p_person_id uuid, p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
 --
 
-COMMENT ON FUNCTION core.person_holds_ticket_manage(p_person_id uuid, p_tenant_id uuid) IS 'Whether a person works a tenant''s helpdesk queue through a standard grant (Milestone 1 task 55).';
+COMMENT ON FUNCTION core.person_holds_ticket_manage(p_person_id uuid, p_tenant_id uuid) IS 'Whether a person works a tenant''s helpdesk queue through a standard grant on that tenant itself (Milestone 1 task 55).';
 
 --
 -- Name: person_record_for_privacy(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -51295,6 +51312,12 @@ GRANT ALL ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_
 
 REVOKE ALL ON FUNCTION core.caller_holds_safeguarding_permission(p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.caller_holds_safeguarding_permission(p_tenant_id uuid, p_permission_code text) TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION holds_own_tenant_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.holds_own_tenant_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
 
 --
 -- Name: FUNCTION caller_holds_ticket_permission(p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity

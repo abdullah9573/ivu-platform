@@ -4099,6 +4099,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // the routing questions to the helpdesk owner only; the guards, helpers
   // and the deletion guards run as that owner; the API calls the steps and
   // reads, the worker the routing of waiting sensitive cases.
+  // No grant: only the helpdesk checks of its owner call it.
+  'core.holds_own_tenant_permission(uuid, uuid, text)': [],
   'core.caller_holds_ticket_permission(uuid, text)': [HELPDESK_OWNER],
   'core.person_holds_ticket_manage(uuid, uuid)': [HELPDESK_OWNER],
   'core.person_holds_sensitive_case_handle(uuid)': [HELPDESK_OWNER],

@@ -17,9 +17,16 @@
 --                                     comes from this verified membership).
 --     services.ticket.manage          a standard grant (never break-glass,
 --                                     never while a suspected-takeover
---                                     removal is pending) on the tenant:
+--                                     removal is pending) held ON the tenant
+--                                     itself, never inherited from above
+--                                     (core.holds_own_tenant_permission()):
 --                                     the franchise's support_agent, or the
---                                     HQ support agent on the HQ tenant.
+--                                     HQ support agent on the HQ tenant. An
+--                                     HQ agent's role inherits down, so
+--                                     without this it could work a
+--                                     franchise's queue through the
+--                                     franchise seat and skip the routing
+--                                     to HQ (need to know, commit review).
 --     services.sensitive_case.handle  on the HQ tenant only, standard grant.
 --   core.person_holds_ticket_manage(person, tenant): whether a person may be
 --     given a ticket of that tenant's queue (the assignment rule).
@@ -41,6 +48,38 @@
 --
 -- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: definers owned by the NOLOGIN fn_core_identity and fn_core_grants (D3); executable only by fn_services_helpdesk, as FUNCTION_GRANTS lists
 
+-- core.holds_standard_permission() without inheritance: the grant's own
+-- tenant is the tenant asked about. Its owner only (the two helpdesk
+-- checks below call it).
+CREATE FUNCTION core.holds_own_tenant_permission(p_person_id uuid, p_tenant_id uuid,
+                                                 p_permission_code text)
+  RETURNS boolean
+  LANGUAGE sql
+  STABLE
+  SET search_path = pg_catalog, pg_temp
+  RETURN p_person_id IS NOT NULL AND p_tenant_id IS NOT NULL AND EXISTS (
+    SELECT 1
+      FROM core.role_grants g
+      JOIN core.memberships m ON m.tenant_id = g.tenant_id AND m.id = g.membership_id
+      JOIN core.roles r ON r.id = g.role_id
+      JOIN core.role_permissions rp
+        ON rp.role_id = g.role_id AND rp.permission_code = p_permission_code
+     WHERE m.person_id = p_person_id
+       AND m.status = 'active'
+       AND m.valid_from <= pg_catalog.now()
+       AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now())
+       AND g.tenant_id = p_tenant_id
+       AND g.status = 'approved'
+       AND g.kind <> 'break_glass'
+       AND g.revoked_at IS NULL
+       AND g.valid_from <= pg_catalog.now()
+       AND (g.valid_to IS NULL OR g.valid_to > pg_catalog.now())
+       AND g.scope_object_id IS NULL
+       AND r.status = 'active'
+       AND NOT (r.scope_level <> 'self' AND core.privileged_grants_suspended(p_person_id)));
+COMMENT ON FUNCTION core.holds_own_tenant_permission(uuid, uuid, text) IS
+  'A standard grant of a permission on the tenant itself, never inherited (Milestone 1 task 55); its owner only.';
+
 CREATE FUNCTION core.caller_holds_ticket_permission(p_tenant_id uuid, p_permission_code text)
   RETURNS boolean
   LANGUAGE sql
@@ -53,8 +92,8 @@ CREATE FUNCTION core.caller_holds_ticket_permission(p_tenant_id uuid, p_permissi
           WHEN 'services.ticket.create'
             THEN core.has_permission(app.person_id(), p_tenant_id, p_permission_code)
           WHEN 'services.ticket.manage'
-            THEN core.holds_standard_permission(app.person_id(), p_tenant_id,
-                                                p_permission_code)
+            THEN core.holds_own_tenant_permission(app.person_id(), p_tenant_id,
+                                                  p_permission_code)
           WHEN 'services.sensitive_case.handle'
             THEN p_tenant_id = app.hq_tenant_id()
                  AND core.holds_standard_permission(app.person_id(), p_tenant_id,
@@ -71,9 +110,9 @@ CREATE FUNCTION core.person_holds_ticket_manage(p_person_id uuid, p_tenant_id uu
   SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
   RETURN p_person_id IS NOT NULL AND p_tenant_id IS NOT NULL
-    AND core.holds_standard_permission(p_person_id, p_tenant_id, 'services.ticket.manage');
+    AND core.holds_own_tenant_permission(p_person_id, p_tenant_id, 'services.ticket.manage');
 COMMENT ON FUNCTION core.person_holds_ticket_manage(uuid, uuid) IS
-  'Whether a person works a tenant''s helpdesk queue through a standard grant (Milestone 1 task 55).';
+  'Whether a person works a tenant''s helpdesk queue through a standard grant on that tenant itself (Milestone 1 task 55).';
 
 CREATE FUNCTION core.person_holds_sensitive_case_handle(p_person_id uuid)
   RETURNS boolean
@@ -149,7 +188,8 @@ COMMENT ON FUNCTION core.ticket_handling_tenant(uuid) IS
   'The nearest franchise at or above a tenant, or HQ: whose support agents handle its tickets (Milestone 1 task 55).';
 
 -- Privileges first: the ACL moves with the ownership.
-REVOKE ALL ON FUNCTION core.caller_holds_ticket_permission(uuid, text),
+REVOKE ALL ON FUNCTION core.holds_own_tenant_permission(uuid, uuid, text),
+  core.caller_holds_ticket_permission(uuid, text),
   core.person_holds_ticket_manage(uuid, uuid), core.person_holds_sensitive_case_handle(uuid),
   core.current_support_specialists(), core.applicant_may_open_ticket(),
   core.tenant_subtree(uuid), core.ticket_handling_tenant(uuid)
@@ -164,6 +204,7 @@ GRANT EXECUTE ON FUNCTION core.caller_holds_ticket_permission(uuid, text),
 -- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
 -- only for the hand-over and revoked right after.
 GRANT CREATE ON SCHEMA core TO fn_core_identity;
+ALTER FUNCTION core.holds_own_tenant_permission(uuid, uuid, text) OWNER TO fn_core_identity;
 ALTER FUNCTION core.caller_holds_ticket_permission(uuid, text) OWNER TO fn_core_identity;
 ALTER FUNCTION core.person_holds_ticket_manage(uuid, uuid) OWNER TO fn_core_identity;
 ALTER FUNCTION core.person_holds_sensitive_case_handle(uuid) OWNER TO fn_core_identity;

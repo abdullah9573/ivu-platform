@@ -366,6 +366,50 @@ describe('the helpdesk (Milestone 1 task 55, CMS-SVC-02)', () => {
     expect(await queue(otherAgent, agentSeat(otherFranchise))).toContain(elsewhere);
     // HQ's queue holds none of them until one is referred.
     expect(await queue(hqAgent, agentSeat(HQ_TENANT_ID))).not.toContain(own);
+    // The HQ agent's role inherits down, so the franchise is in their scope,
+    // but only a grant on the franchise itself works its queue: list, read
+    // and write through the franchise seat are refused (need to know).
+    expect((await callerOf(hqAgent)).tenantIds).toContain(franchise);
+    expect(await problemOf(queue(hqAgent, agentSeat(franchise)))).toEqual({
+      status: 403,
+      code: 'services.permission_denied',
+    });
+    expect(await problemOf(read(hqAgent, agentSeat(franchise), own))).toEqual({
+      status: 403,
+      code: 'services.permission_denied',
+    });
+    expect(
+      await problemOf(
+        addStaffMessage(
+          api.writer,
+          keyStore,
+          await staffWrite(
+            hqAgent,
+            'POST /v1/tenants/{tenantId}/support-tickets/{ticketId}/messages',
+          ),
+          agentSeat(franchise),
+          own,
+          'Example reply through the wrong seat.',
+        ),
+      ),
+    ).toEqual({ status: 403, code: 'services.permission_denied' });
+    expect(
+      (
+        await problemOf(
+          assignTicket(
+            api.writer,
+            keyStore,
+            await staffWrite(
+              hqAgent,
+              'POST /v1/tenants/{tenantId}/support-tickets/{ticketId}/assignment',
+            ),
+            franchise,
+            own,
+            { assigneePersonId: null, rowVersion: 1 },
+          ),
+        )
+      ).status,
+    ).toBe(403);
 
     // Reply, assign, refer to HQ: the franchise no longer works it.
     await addStaffMessage(
@@ -390,6 +434,22 @@ describe('the helpdesk (Milestone 1 task 55, CMS-SVC-02)', () => {
           franchise,
           own,
           { assigneePersonId: otherAgent.personId, rowVersion: detail.rowVersion },
+        ),
+      ),
+    ).toEqual({ status: 422, code: 'services.assignee_invalid' });
+    // Nor is an HQ agent (whose role only inherits down) a franchise assignee.
+    expect(
+      await problemOf(
+        assignTicket(
+          api.writer,
+          keyStore,
+          await staffWrite(
+            agent,
+            'POST /v1/tenants/{tenantId}/support-tickets/{ticketId}/assignment',
+          ),
+          franchise,
+          own,
+          { assigneePersonId: hqAgent.personId, rowVersion: detail.rowVersion },
         ),
       ),
     ).toEqual({ status: 422, code: 'services.assignee_invalid' });
