@@ -30,6 +30,12 @@ const HQ_ACCESS_MIGRATION = fileURLToPath(
   ),
 );
 
+const ENROLLMENT_ALERT_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261225000600_enrollment_alert_templates.pre.sql',
+    import.meta.url,
+  ),
+);
 const SAFEGUARDING_MIGRATION = fileURLToPath(
   new URL(
     '../../../../../db/migrations/notifications/20261224300600_safeguarding_templates.pre.sql',
@@ -79,7 +85,8 @@ describe('in-app templates (M1-59)', () => {
       (await readFile(MIGRATION, 'utf8')) +
       (await readFile(HQ_ACCESS_MIGRATION, 'utf8')) +
       (await readFile(ADMISSIONS_MIGRATION, 'utf8')) +
-      (await readFile(SAFEGUARDING_MIGRATION, 'utf8'));
+      (await readFile(SAFEGUARDING_MIGRATION, 'utf8')) +
+      (await readFile(ENROLLMENT_ALERT_MIGRATION, 'utf8'));
     for (const template of Object.values(IN_APP_TEMPLATES)) {
       expect(sql).toContain(`'\\x${inAppContentHash(template).toString('hex')}'::bytea`);
     }

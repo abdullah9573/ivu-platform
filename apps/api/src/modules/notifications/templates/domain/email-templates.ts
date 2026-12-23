@@ -289,4 +289,35 @@ export const EMAIL_TEMPLATES: Readonly<Record<string, EmailTemplateContent>> = {
       'This message was sent by IVU. Replies to this address are not read.\n',
     variables: ['applicationNumber'],
   },
+  // An accepted applicant could not be enrolled yet (Milestone 1 task 28;
+  // owner decision 2026-12-24; migration 20261225000600): to the handling
+  // franchise's counsellors and to HQ admissions officers. The application
+  // number only, never why (a duplicate-person review is HQ's knowledge,
+  // task 25; a gate refusal is in the audit log).
+  [templateKey('sis.enrollment_on_hold_franchise', 1, 'en')]: {
+    code: 'sis.enrollment_on_hold_franchise',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'IVU: an accepted applicant is not enrolled yet',
+    text:
+      'Hello,\n\n' +
+      'The applicant of application {{applicationNumber}} accepted their offer, but IVU could ' +
+      'not enrol them yet. HQ admissions has been told.\n\n' +
+      'Sign in to the IVU staff portal to see the application.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['applicationNumber'],
+  },
+  [templateKey('sis.enrollment_on_hold_hq', 1, 'en')]: {
+    code: 'sis.enrollment_on_hold_hq',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'IVU: an accepted applicant is not enrolled yet',
+    text:
+      'Hello,\n\n' +
+      'The applicant of application {{applicationNumber}} accepted their offer, but IVU could ' +
+      'not enrol them yet.\n\n' +
+      'Sign in to the IVU staff portal to see what is needed.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['applicationNumber'],
+  },
 };
