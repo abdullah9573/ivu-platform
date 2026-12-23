@@ -1760,6 +1760,14 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       },
     },
   },
+  // The duplicate-person sweep's cursor (one row, kind G, IDs only).
+  {
+    table: 'admissions.duplicate_person_sweep',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [DEDUPE_OWNER]: ['SELECT'] },
+    columnGrants: { [DEDUPE_OWNER]: columns('UPDATE', ['last_application_id', 'updated_at']) },
+  },
   {
     table: 'admissions.duplicate_person_events',
     kind: 'T',
@@ -3211,12 +3219,12 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.person_has_live_application(uuid)': [DEDUPE_OWNER],
   'core.refuse_person_unerase()': [],
   // The match runs only as its owner; the worker repeats it for every open
-  // application, one keyset page per call.
+  // application, one page after the saved cursor per call.
   'admissions.match_duplicate_person(uuid, uuid, uuid)': [],
   // A trigger function: no reassignment away from a legal hold.
   'admissions.guard_application_reassignment_hold()': [],
   'admissions.flag_duplicate_persons(uuid, uuid)': ['app_api'],
-  'admissions.flag_open_duplicate_persons(uuid, integer)': ['app_worker'],
+  'admissions.flag_open_duplicate_persons(integer)': ['app_worker'],
   'admissions.decide_duplicate_person(uuid, text, integer, uuid)': ['app_api'],
   'privacy.person_on_hold(uuid)': [DEDUPE_OWNER, IDENTITY_OWNER],
   // The worker clears the fingerprints of withdrawn, unheld applicants.

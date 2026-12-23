@@ -906,42 +906,51 @@ ALTER FUNCTION admissions.flag_duplicate_persons(p_application_id uuid, p_correl
 COMMENT ON FUNCTION admissions.flag_duplicate_persons(p_application_id uuid, p_correlation_id uuid) IS 'Flags to HQ the persons whose identity HMAC matches the submitting applicant''s (task 25); returns nothing.';
 
 --
--- Name: flag_open_duplicate_persons(uuid, integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
+-- Name: flag_open_duplicate_persons(integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
 --
 
-CREATE FUNCTION admissions.flag_open_duplicate_persons(p_after uuid, p_limit integer) RETURNS TABLE(raised integer, last_id uuid)
+CREATE FUNCTION admissions.flag_open_duplicate_persons(p_limit integer) RETURNS TABLE(raised integer, page_size integer)
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 DECLARE
+  v_after uuid;
+  v_last uuid;
   v_app record;
 BEGIN
   IF p_limit IS NULL OR p_limit < 1 OR p_limit > 1000 THEN
     RAISE EXCEPTION 'admissions.sweep_limit: the batch size is 1 to 1000'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
+  SELECT w.last_application_id INTO v_after
+    FROM admissions.duplicate_person_sweep w WHERE w.id FOR UPDATE;
   raised := 0;
-  last_id := NULL;
+  page_size := 0;
   FOR v_app IN
     SELECT a.id, a.person_id FROM admissions.applications a
-     WHERE p_after IS NULL OR a.id > p_after
+     WHERE v_after IS NULL OR a.id > v_after
      ORDER BY a.id
      LIMIT p_limit
   LOOP
     raised := raised + admissions.match_duplicate_person(v_app.person_id, v_app.id, NULL);
-    last_id := v_app.id;
+    page_size := page_size + 1;
+    v_last := v_app.id;
   END LOOP;
+  -- An empty page wraps the cursor to the start.
+  UPDATE admissions.duplicate_person_sweep w
+     SET last_application_id = v_last, updated_at = pg_catalog.now()
+   WHERE w.id;
   RETURN NEXT;
 END
 $$;
 
-ALTER FUNCTION admissions.flag_open_duplicate_persons(p_after uuid, p_limit integer) OWNER TO fn_admissions_dedupe;
+ALTER FUNCTION admissions.flag_open_duplicate_persons(p_limit integer) OWNER TO fn_admissions_dedupe;
 
 --
--- Name: FUNCTION flag_open_duplicate_persons(p_after uuid, p_limit integer); Type: COMMENT; Schema: admissions; Owner: fn_admissions_dedupe
+-- Name: FUNCTION flag_open_duplicate_persons(p_limit integer); Type: COMMENT; Schema: admissions; Owner: fn_admissions_dedupe
 --
 
-COMMENT ON FUNCTION admissions.flag_open_duplicate_persons(p_after uuid, p_limit integer) IS 'Worker repair: matches again one keyset page of open applications (task 25); returns the flags raised and the page cursor.';
+COMMENT ON FUNCTION admissions.flag_open_duplicate_persons(p_limit integer) IS 'Worker repair: matches again the next page of open applications after the saved cursor (task 25); returns the flags raised and the page size.';
 
 --
 -- Name: guard_application_change(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
@@ -5887,6 +5896,8 @@ CREATE FUNCTION core.index_applicant_identity(p_application_id uuid, p_hmac byte
 DECLARE
   v_me uuid := app.person_id();
   v_status text;
+  v_key_version integer;
+  v_held boolean;
 BEGIN
   IF v_me IS NULL THEN
     RAISE EXCEPTION 'core.identity_index_not_allowed: only the signed-in applicant'
@@ -5897,12 +5908,12 @@ BEGIN
     RAISE EXCEPTION 'core.identity_index_invalid: a 32-byte HMAC and its key version'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
+  -- The holds lock 24 first, held to commit (a hold placed meanwhile is
+  -- seen or waits); its answer is used only after the application check,
+  -- so the error never depends on a hold.
+  v_held := privacy.person_on_hold(v_me);
   -- Only at or after a submission of the caller's own (task 25: "set at
-  -- submission"). A legal hold does not stop it: a hold stops destruction,
-  -- not creation (coordinator decision 2026-12-23), so a held applicant's
-  -- fingerprint is stored and only matching and linking wait for the
-  -- release. Then the person row (an erasure, which locks it too, either
-  -- went before, and the status says so, or waits).
+  -- submission").
   PERFORM 1 FROM admissions.applications a
    WHERE a.id = p_application_id AND a.person_id = v_me
      AND a.status NOT IN ('draft', 'withdrawn');
@@ -5910,8 +5921,17 @@ BEGIN
     RAISE EXCEPTION 'core.identity_index_not_allowed: no submitted application of the caller'
       USING ERRCODE = 'insufficient_privilege';
   END IF;
-  SELECT p.status INTO v_status FROM core.persons p WHERE p.id = v_me FOR UPDATE;
+  -- Then the person row (an erasure, which locks it too, either went
+  -- before, and the status says so, or waits).
+  SELECT p.status, p.identity_hmac_key_version INTO v_status, v_key_version
+    FROM core.persons p WHERE p.id = v_me FOR UPDATE;
   IF NOT FOUND OR v_status <> 'active' THEN
+    RETURN;
+  END IF;
+  -- A hold stops destruction, not creation (coordinator decisions
+  -- 2026-12-23): under a hold only a first fingerprint is stored; an
+  -- existing one is never replaced, so a held record stays as it was.
+  IF v_held AND v_key_version IS NOT NULL THEN
     RETURN;
   END IF;
   -- Written on every call (the owner reads no HMAC: its column grants are
@@ -17610,6 +17630,43 @@ COMMENT ON COLUMN admissions.duplicate_person_flags.created_at IS 'class=interna
 COMMENT ON COLUMN admissions.duplicate_person_flags.updated_at IS 'class=internal';
 
 --
+-- Name: duplicate_person_sweep; Type: TABLE; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TABLE admissions.duplicate_person_sweep (
+    id boolean DEFAULT true NOT NULL,
+    last_application_id uuid,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT duplicate_person_sweep_one_row CHECK (id)
+);
+
+ALTER TABLE admissions.duplicate_person_sweep OWNER TO app_migrator;
+
+--
+-- Name: TABLE duplicate_person_sweep; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON TABLE admissions.duplicate_person_sweep IS 'Cursor of the duplicate-person sweep (task 25): one row, IDs only, written only by fn_admissions_dedupe.';
+
+--
+-- Name: COLUMN duplicate_person_sweep.id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_sweep.id IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_sweep.last_application_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_sweep.last_application_id IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_sweep.updated_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_sweep.updated_at IS 'class=internal';
+
+--
 -- Name: idempotency_keys; Type: TABLE; Schema: admissions; Owner: app_migrator
 --
 
@@ -28734,6 +28791,13 @@ ALTER TABLE ONLY admissions.duplicate_person_flags
     ADD CONSTRAINT duplicate_person_flags_pkey PRIMARY KEY (tenant_id, id);
 
 --
+-- Name: duplicate_person_sweep duplicate_person_sweep_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.duplicate_person_sweep
+    ADD CONSTRAINT duplicate_person_sweep_pkey PRIMARY KEY (id);
+
+--
 -- Name: idempotency_keys idempotency_keys_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
 --
 
@@ -37648,11 +37712,11 @@ REVOKE ALL ON FUNCTION admissions.flag_duplicate_persons(p_application_id uuid, 
 GRANT ALL ON FUNCTION admissions.flag_duplicate_persons(p_application_id uuid, p_correlation_id uuid) TO app_api;
 
 --
--- Name: FUNCTION flag_open_duplicate_persons(p_after uuid, p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_dedupe
+-- Name: FUNCTION flag_open_duplicate_persons(p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_dedupe
 --
 
-REVOKE ALL ON FUNCTION admissions.flag_open_duplicate_persons(p_after uuid, p_limit integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION admissions.flag_open_duplicate_persons(p_after uuid, p_limit integer) TO app_worker;
+REVOKE ALL ON FUNCTION admissions.flag_open_duplicate_persons(p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.flag_open_duplicate_persons(p_limit integer) TO app_worker;
 
 --
 -- Name: FUNCTION guard_application_change(); Type: ACL; Schema: admissions; Owner: app_migrator
@@ -41366,6 +41430,24 @@ GRANT UPDATE(row_version) ON TABLE admissions.duplicate_person_flags TO fn_admis
 --
 
 GRANT UPDATE(updated_at) ON TABLE admissions.duplicate_person_flags TO fn_admissions_dedupe;
+
+--
+-- Name: TABLE duplicate_person_sweep; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE admissions.duplicate_person_sweep TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_person_sweep.last_application_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(last_application_id) ON TABLE admissions.duplicate_person_sweep TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_person_sweep.updated_at; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE admissions.duplicate_person_sweep TO fn_admissions_dedupe;
 
 --
 -- Name: TABLE idempotency_keys; Type: ACL; Schema: admissions; Owner: app_migrator

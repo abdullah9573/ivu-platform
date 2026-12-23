@@ -421,46 +421,74 @@ $fn$;
 COMMENT ON FUNCTION admissions.flag_duplicate_persons(uuid, uuid) IS
   'Flags to HQ the persons whose identity HMAC matches the submitting applicant''s (task 25); returns nothing.';
 
+-- The sweep's cursor (kind G, one row): the last open application the
+-- worker matched, so each run continues where the last one stopped and
+-- every application is reached in turn (coordinator finding on PR #100).
+-- Written only by admissions.flag_open_duplicate_persons().
+CREATE TABLE admissions.duplicate_person_sweep (
+  -- Always true: a boolean key allows exactly one row.
+  id boolean PRIMARY KEY DEFAULT true CONSTRAINT duplicate_person_sweep_one_row CHECK (id),
+  -- NULL: the next page starts from the first open application.
+  last_application_id uuid,
+  updated_at timestamptz NOT NULL DEFAULT pg_catalog.now()
+);
+COMMENT ON TABLE admissions.duplicate_person_sweep IS
+  'Cursor of the duplicate-person sweep (task 25): one row, IDs only, written only by fn_admissions_dedupe.';
+COMMENT ON COLUMN admissions.duplicate_person_sweep.id IS 'class=internal';
+COMMENT ON COLUMN admissions.duplicate_person_sweep.last_application_id IS 'class=internal';
+COMMENT ON COLUMN admissions.duplicate_person_sweep.updated_at IS 'class=internal';
+INSERT INTO admissions.duplicate_person_sweep (id, last_application_id) VALUES (true, NULL);
+
 -- The worker's repair: the submission's own flag step runs after the
 -- submission committed and may fail (its error never reaches the
 -- applicant), and a held person is matched only once the hold is released
 -- (a hold stops destruction, not creation: their fingerprint is stored, only
--- matching and linking wait). So the worker pages through every open
--- application (submitted, under review, waitlisted) in id order, at most
--- p_limit (1 to 1000) per call, each call its own transaction, and matches
--- again. Matching is idempotent (one flag per pair, a pair flagged before is
--- skipped). Returns the flags raised and the last application id of the
--- page (NULL when the page was empty), the next call's cursor.
-CREATE FUNCTION admissions.flag_open_duplicate_persons(p_after uuid, p_limit integer)
-  RETURNS TABLE (raised integer, last_id uuid)
+-- matching and linking wait). So each call matches one page of at most
+-- p_limit (1 to 1000) open applications (submitted, under review,
+-- waitlisted) after the saved cursor, in id order, and saves the new
+-- cursor; an empty page sets it back to the start (the pass is complete).
+-- The cursor row is locked first, so two runs never take the same page.
+-- Matching is idempotent (one flag per pair, a pair flagged before is
+-- skipped). Returns the flags raised and the page size (0: the pass ended).
+CREATE FUNCTION admissions.flag_open_duplicate_persons(p_limit integer)
+  RETURNS TABLE (raised integer, page_size integer)
   LANGUAGE plpgsql
   VOLATILE
   SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
 AS $fn$
 DECLARE
+  v_after uuid;
+  v_last uuid;
   v_app record;
 BEGIN
   IF p_limit IS NULL OR p_limit < 1 OR p_limit > 1000 THEN
     RAISE EXCEPTION 'admissions.sweep_limit: the batch size is 1 to 1000'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
+  SELECT w.last_application_id INTO v_after
+    FROM admissions.duplicate_person_sweep w WHERE w.id FOR UPDATE;
   raised := 0;
-  last_id := NULL;
+  page_size := 0;
   FOR v_app IN
     SELECT a.id, a.person_id FROM admissions.applications a
-     WHERE p_after IS NULL OR a.id > p_after
+     WHERE v_after IS NULL OR a.id > v_after
      ORDER BY a.id
      LIMIT p_limit
   LOOP
     raised := raised + admissions.match_duplicate_person(v_app.person_id, v_app.id, NULL);
-    last_id := v_app.id;
+    page_size := page_size + 1;
+    v_last := v_app.id;
   END LOOP;
+  -- An empty page wraps the cursor to the start.
+  UPDATE admissions.duplicate_person_sweep w
+     SET last_application_id = v_last, updated_at = pg_catalog.now()
+   WHERE w.id;
   RETURN NEXT;
 END
 $fn$;
-COMMENT ON FUNCTION admissions.flag_open_duplicate_persons(uuid, integer) IS
-  'Worker repair: matches again one keyset page of open applications (task 25); returns the flags raised and the page cursor.';
+COMMENT ON FUNCTION admissions.flag_open_duplicate_persons(integer) IS
+  'Worker repair: matches again the next page of open applications after the saved cursor (task 25); returns the flags raised and the page size.';
 
 -- ---------------------------------------------------------------------------
 -- HQ decisions (definer, owner fn_admissions_dedupe)
@@ -630,6 +658,8 @@ GRANT UPDATE (status, proposed_by, proposed_at, decided_by, decided_at, row_vers
   ON admissions.duplicate_person_flags TO fn_admissions_dedupe;
 GRANT INSERT (tenant_id, flag_id, from_status, to_status, actor_type, actor_id)
   ON admissions.duplicate_person_events TO fn_admissions_dedupe;
+GRANT SELECT, UPDATE (last_application_id, updated_at) ON admissions.duplicate_person_sweep
+  TO fn_admissions_dedupe;
 
 -- The source read (02 D3): the identity HMAC of active persons only, never
 -- a name; the HMAC key stays outside the database (PG-10).
@@ -648,8 +678,8 @@ CREATE POLICY events_insert_duplicate_person ON audit.events FOR INSERT TO fn_ad
 REVOKE ALL ON FUNCTION admissions.flag_duplicate_persons(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION admissions.decide_duplicate_person(uuid, text, integer, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION admissions.flag_duplicate_persons(uuid, uuid) TO app_api;
-REVOKE ALL ON FUNCTION admissions.flag_open_duplicate_persons(uuid, integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION admissions.flag_open_duplicate_persons(uuid, integer) TO app_worker;
+REVOKE ALL ON FUNCTION admissions.flag_open_duplicate_persons(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION admissions.flag_open_duplicate_persons(integer) TO app_worker;
 GRANT EXECUTE ON FUNCTION admissions.decide_duplicate_person(uuid, text, integer, uuid) TO app_api;
 
 -- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
@@ -657,7 +687,7 @@ GRANT EXECUTE ON FUNCTION admissions.decide_duplicate_person(uuid, text, integer
 GRANT CREATE ON SCHEMA admissions TO fn_admissions_dedupe;
 ALTER FUNCTION admissions.match_duplicate_person(uuid, uuid, uuid) OWNER TO fn_admissions_dedupe;
 ALTER FUNCTION admissions.flag_duplicate_persons(uuid, uuid) OWNER TO fn_admissions_dedupe;
-ALTER FUNCTION admissions.flag_open_duplicate_persons(uuid, integer) OWNER TO fn_admissions_dedupe;
+ALTER FUNCTION admissions.flag_open_duplicate_persons(integer) OWNER TO fn_admissions_dedupe;
 ALTER FUNCTION admissions.decide_duplicate_person(uuid, text, integer, uuid)
   OWNER TO fn_admissions_dedupe;
 REVOKE CREATE ON SCHEMA admissions FROM fn_admissions_dedupe;

@@ -59,31 +59,45 @@ export async function reconcileApplicantLinks(
 export const DUPLICATE_SWEEP_BATCH = 100;
 
 /** At most this many pages of open applications per sweep run. */
-const MAX_SWEEP_PAGES = 100;
+export const MAX_SWEEP_PAGES = 100;
+
+/** What one sweep run did. */
+export interface DuplicateSweepResult {
+  readonly raised: number;
+  /** True when the run stopped at the page cap; the next run continues from the saved cursor. */
+  readonly capped: boolean;
+}
 
 /**
- * Matches again every open application, one keyset page per transaction
- * (admissions.flag_open_duplicate_persons(), Milestone 1 task 25), so a flag
- * the submission's own step missed, or one that waited for a legal hold's
- * release, is raised; returns how many.
+ * Matches again the open applications page by page, each page its own
+ * transaction, from the cursor the database keeps between runs
+ * (admissions.flag_open_duplicate_persons(), Milestone 1 task 25), until an
+ * empty page ends the pass (the cursor then starts over) or the page cap is
+ * reached; so a flag the submission's own step missed, or one that waited
+ * for a legal hold's release, is raised, and every application is reached
+ * in turn however many there are. Alerts when a run ends at the cap.
  */
 export async function flagOpenDuplicatePersons(
   pool: Pick<pg.Pool, 'query'>,
+  alert?: AlertSink,
   batchSize = DUPLICATE_SWEEP_BATCH,
-): Promise<number> {
-  let total = 0;
-  let after: string | null = null;
-  for (let page = 0; page < MAX_SWEEP_PAGES; page += 1) {
-    const result: pg.QueryResult<{ raised: number; last_id: string | null }> = await pool.query(
-      'SELECT raised, last_id::text FROM admissions.flag_open_duplicate_persons($1::uuid, $2::int)',
-      [after, batchSize],
+  maxPages = MAX_SWEEP_PAGES,
+): Promise<DuplicateSweepResult> {
+  let raised = 0;
+  for (let page = 0; page < maxPages; page += 1) {
+    const result: pg.QueryResult<{ raised: number; page_size: number }> = await pool.query(
+      'SELECT raised, page_size FROM admissions.flag_open_duplicate_persons($1::int)',
+      [batchSize],
     );
-    const row = result.rows[0];
-    total += Number(row?.raised ?? 0);
-    if (row?.last_id == null) break;
-    after = row.last_id;
+    raised += Number(result.rows[0]?.raised ?? 0);
+    if (Number(result.rows[0]?.page_size ?? 0) === 0) return { raised, capped: false };
   }
-  return total;
+  alert?.({
+    source: 'admissions',
+    code: 'duplicate-person-sweep-capped',
+    message: `the duplicate-person sweep stopped at ${maxPages} pages; it continues on the next run`,
+  });
+  return { raised, capped: true };
 }
 
 /**
@@ -226,9 +240,12 @@ export function admissionsJobSet(keyStore?: PersonalDataKeyStore): ModuleJobSet 
           run: async () => {
             // Each step on its own: one failing never stops the other.
             let failed = false;
-            for (const sweep of [unindexWithdrawnApplicants, flagOpenDuplicatePersons]) {
+            for (const sweep of [
+              () => unindexWithdrawnApplicants(context.pool),
+              () => flagOpenDuplicatePersons(context.pool, context.alert),
+            ]) {
               try {
-                await sweep(context.pool);
+                await sweep();
               } catch {
                 failed = true;
               }
