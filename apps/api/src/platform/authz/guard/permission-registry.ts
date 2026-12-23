@@ -102,6 +102,11 @@ export const PERMISSION_REGISTRY = {
   // checked on the fixed HQ object; the database refuses the preparer, the
   // requester and the subject.
   'core.data_export.approve': role,
+  // The independent review of ended break-glass grants (Milestone 1 task 57,
+  // TEN-05; role-catalog data since task 65: security_auditor), checked on
+  // the fixed HQ object; the database refuses the grantee, the requester and
+  // the approvers of the grant.
+  'core.break_glass.review': role,
   'audit.event.read': role,
   'core.access_review.read': role,
   'core.membership.manage': role,
@@ -168,6 +173,10 @@ export const PERMISSION_REGISTRY = {
   // keeps the second person apart from the requester (D16).
   'finance.reconciliation.manage': role,
   'finance.reconciliation.approve': role,
+  // The HQ duplicate-person queue (Milestone 1 task 25): admissions_officer,
+  // role-catalog data since Milestone 1 task 1 (no catalog change), checked
+  // on the HQ object; the database checks it again with the two-person rule.
+  'admissions.duplicate_person.review': role,
 } as const satisfies Readonly<Record<string, PermissionDefinition>>;
 
 /** A permission code a route may declare. */

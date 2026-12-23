@@ -34,6 +34,7 @@ import {
   type SeededOperator,
 } from './platform/db/testing/identity-fixtures.js';
 import {
+  connect,
   createTestClients,
   databaseInfo,
   retryAppConnectionOpening,
@@ -41,6 +42,8 @@ import {
 } from './platform/db/testing/test-database.js';
 import { valkeyApiInfo } from './platform/jobs/testing/valkey-container.js';
 import { LocalKeyStore } from './platform/key-store/testing/local-key-store.js';
+import { MIGRATOR_ROLE } from './platform/db/roles.js';
+import { requestDataExport } from './modules/identity/index.js';
 import {
   AuthzTupleSync,
   HQ_TENANT_ID,
@@ -97,6 +100,10 @@ describe('staff administration and provisioning (Milestone 1 task 3 "Done when")
   let privacyOfficer: Member;
   let removalTargets: Member[];
   let otherStaffAdmin: Member;
+  // Milestone 1 task 57: security auditors and an export requester.
+  let auditorA: Member;
+  let auditorB: Member;
+  let financeOfficer: Member;
 
   /** A staff access token at the real time; `stale` signs in an hour ago (no fresh step-up). */
   function staffToken(
@@ -230,6 +237,9 @@ describe('staff administration and provisioning (Milestone 1 task 3 "Done when")
       await hqHolder('privacy_officer', 'removal-target-officer'),
     ];
     otherStaffAdmin = await hqHolder('hq_staff_admin', 'other-staff-admin');
+    auditorA = await hqHolder('security_auditor', 'auditor-a');
+    auditorB = await hqHolder('security_auditor', 'auditor-b');
+    financeOfficer = await hqHolder('hq_finance_officer', 'finance-officer');
 
     // OpenFGA from core: the drift repair writes every expected tuple.
     await new AuthzTupleSync({
@@ -1089,6 +1099,229 @@ describe('staff administration and provisioning (Milestone 1 task 3 "Done when")
         );
         expect(response.statusCode).toBe(400);
       }
+    });
+  });
+
+  describe('HQ emergency access review and export approvals (Milestone 1 task 57)', () => {
+    const HQ_STEP_UP = { securityKey: true } as const;
+
+    /**
+     * Opens the review of a break-glass grant that ended an hour ago, its
+     * second approver auditorB. The past window is written with the
+     * role-grant guards off (test-only, this scratch copy).
+     */
+    async function endedBreakGlassReview(): Promise<string> {
+      const grantee = await member(franchiseA, 'responder');
+      const owner = await connect(MIGRATOR_ROLE, DB);
+      let grantId: string;
+      try {
+        await owner.query('BEGIN');
+        await owner.query('ALTER TABLE core.role_grants DISABLE TRIGGER role_grants_guard');
+        await owner.query('ALTER TABLE core.role_grants DISABLE TRIGGER role_grants_catalog_guard');
+        await owner.query('SET ROLE fn_core_grants');
+        const { rows } = await owner.query<{ id: string }>(
+          `INSERT INTO core.role_grants (tenant_id, membership_id, role_id, valid_from, valid_to,
+                                         requested_by, kind, purpose, status, approved_by,
+                                         approved_at, second_approver_id)
+           SELECT $1, $2, r.id, now() - interval '2 hours', now() - interval '1 hour', $3,
+                  'break_glass', 'Example incident response', 'approved', $4,
+                  now() - interval '2 hours', $5
+             FROM core.roles r WHERE r.code = 'counsellor'
+           RETURNING id::text`,
+          [
+            franchiseA,
+            grantee.membershipId,
+            seeded.runbookA.personId,
+            seeded.runbookB.personId,
+            auditorB.personId,
+          ],
+        );
+        grantId = rows[0]!.id;
+        await owner.query('RESET ROLE');
+        await owner.query('ALTER TABLE core.role_grants ENABLE TRIGGER role_grants_guard');
+        await owner.query('ALTER TABLE core.role_grants ENABLE TRIGGER role_grants_catalog_guard');
+        await owner.query('COMMIT');
+      } catch (error) {
+        await owner.query('ROLLBACK');
+        throw error;
+      } finally {
+        await owner.end();
+      }
+      const workerClient = await connect('app_worker', DB);
+      try {
+        await workerClient.query('SELECT * FROM core.open_break_glass_reviews(1000)');
+      } finally {
+        await workerClient.end();
+      }
+      return asOwnerRole(DB, 'fn_core_identity', async (client) => {
+        const { rows } = await client.query<{ id: string }>(
+          'SELECT id::text FROM core.break_glass_reviews WHERE grant_id = $1',
+          [grantId],
+        );
+        return rows[0]!.id;
+      });
+    }
+
+    async function financeExport(subjectCount = 10): Promise<string> {
+      const access = await loadCallerAccess(api.writer, financeOfficer.personId);
+      return withTransactionContext(
+        api.writer,
+        staffContext(financeOfficer.personId, access.tenantIds),
+        (tx) =>
+          requestDataExport(tx, {
+            tenantId: HQ_TENANT_ID,
+            kind: 'finance_report',
+            purposeCode: 'monthly_report',
+            subjectCount,
+            tenantCount: 1,
+            rowCount: subjectCount,
+            containsPersonalData: true,
+          }),
+      );
+    }
+
+    it('answers 404 to a franchise administrator on every route (TEN-01)', async () => {
+      const token = await staffToken(adminA, HQ_STEP_UP);
+      const someone = randomUUID();
+      const routes: [method: 'GET' | 'POST', url: string, body?: unknown][] = [
+        ['GET', '/v1/break-glass-reviews'],
+        ['GET', `/v1/break-glass-reviews/${someone}`],
+        ['POST', `/v1/break-glass-reviews/${someone}/record`, { outcome: 'justified' }],
+        ['GET', '/v1/data-exports'],
+        ['GET', `/v1/data-exports/${someone}`],
+        ['POST', `/v1/data-exports/${someone}/approve`],
+        ['POST', `/v1/data-exports/${someone}/reject`],
+      ];
+      for (const [method, url, body] of routes) {
+        const response = await call(method, url, token, body);
+        expect({ url, status: response.statusCode }).toEqual({ url, status: 404 });
+      }
+    });
+
+    it('records a review only with a fresh security key, by an independent auditor, once (TEN-05)', async () => {
+      const reviewId = await endedBreakGlassReview();
+      const url = `/v1/break-glass-reviews/${reviewId}/record`;
+      const body = { outcome: 'not_justified', findingCode: 'purpose_exceeded' };
+
+      for (const options of [{}, { ...HQ_STEP_UP, stale: true }]) {
+        const refused = await call('POST', url, await staffToken(auditorA, options), body);
+        expect(refused.statusCode).toBe(401);
+      }
+      // The grant's second approver holds security_auditor but never reviews it.
+      const approver = await call('POST', url, await staffToken(auditorB, HQ_STEP_UP), body);
+      expect(approver.statusCode).toBe(403);
+      expect(approver.json()).toMatchObject({ code: 'identity.review_by_approver' });
+      // Nor does someone without the review permission.
+      expect(
+        (await call('POST', url, await staffToken(privacyOfficer, HQ_STEP_UP), body)).statusCode,
+      ).toBe(403);
+
+      const key = `review-${randomUUID()}`;
+      const recorded = await call('POST', url, await staffToken(auditorA, HQ_STEP_UP), body, key);
+      expect(recorded.statusCode).toBe(200);
+      expect(recorded.json()).toMatchObject({
+        id: reviewId,
+        status: 'reviewed',
+        outcome: 'not_justified',
+        reviewedBy: auditorA.personId,
+        purpose: 'Example incident response',
+      });
+      const replay = await call('POST', url, await staffToken(auditorA, HQ_STEP_UP), body, key);
+      expect(replay.statusCode).toBe(200);
+      expect(replay.json()).toMatchObject({ id: reviewId, reviewedBy: auditorA.personId });
+      const again = await call('POST', url, await staffToken(auditorA, HQ_STEP_UP), body);
+      expect(again.statusCode).toBe(409);
+      expect(again.json()).toMatchObject({ code: 'identity.review_not_pending' });
+      // A finding code is required when the use was not justified (API-1).
+      expect(
+        (
+          await call('POST', url, await staffToken(auditorA, HQ_STEP_UP), {
+            outcome: 'not_justified',
+          })
+        ).statusCode,
+      ).toBe(400);
+    });
+
+    it('lists reviews by status a page at a time', async () => {
+      await endedBreakGlassReview();
+      await endedBreakGlassReview();
+      const token = await staffToken(auditorA, HQ_STEP_UP);
+      const first = await call('GET', '/v1/break-glass-reviews?status=pending&limit=1', token);
+      expect(first.statusCode).toBe(200);
+      const page = first.json<{ items: { status: string }[]; nextCursor: string | null }>();
+      expect(page.items).toHaveLength(1);
+      expect(page.items[0]!.status).toBe('pending');
+      expect(page.nextCursor).not.toBeNull();
+    });
+
+    it('approves an export only as a second person with a fresh security key, once (TEN-05)', async () => {
+      const exportId = await financeExport(501);
+      const approveUrl = `/v1/data-exports/${exportId}/approve`;
+
+      for (const options of [{}, { ...HQ_STEP_UP, stale: true }]) {
+        const refused = await call('POST', approveUrl, await staffToken(privacyOfficer, options));
+        expect(refused.statusCode).toBe(401);
+      }
+      // The requester holds no approving role: the route itself refuses.
+      expect(
+        (await call('POST', approveUrl, await staffToken(financeOfficer, HQ_STEP_UP))).statusCode,
+      ).toBe(403);
+      const read = await call(
+        'GET',
+        `/v1/data-exports/${exportId}`,
+        await staffToken(privacyOfficer, HQ_STEP_UP),
+      );
+      expect(read.json()).toMatchObject({ status: 'requested', isBulk: true, subjectCount: 501 });
+
+      const key = `export-${randomUUID()}`;
+      const approved = await call(
+        'POST',
+        approveUrl,
+        await staffToken(privacyOfficer, HQ_STEP_UP),
+        undefined,
+        key,
+      );
+      expect(approved.statusCode).toBe(200);
+      expect(approved.json()).toMatchObject({
+        status: 'approved',
+        decidedBy: privacyOfficer.personId,
+      });
+      const replay = await call(
+        'POST',
+        approveUrl,
+        await staffToken(privacyOfficer, HQ_STEP_UP),
+        undefined,
+        key,
+      );
+      expect(replay.statusCode).toBe(200);
+      const again = await call(
+        'POST',
+        `/v1/data-exports/${exportId}/reject`,
+        await staffToken(auditorA, HQ_STEP_UP),
+      );
+      expect(again.statusCode).toBe(409);
+      expect(again.json()).toMatchObject({ code: 'identity.export_not_pending' });
+    });
+
+    it('rejects an export and lists exports a page at a time', async () => {
+      const exportId = await financeExport();
+      await financeExport();
+      const rejected = await call(
+        'POST',
+        `/v1/data-exports/${exportId}/reject`,
+        await staffToken(auditorA, HQ_STEP_UP),
+      );
+      expect(rejected.statusCode).toBe(200);
+      expect(rejected.json()).toMatchObject({ status: 'rejected', decidedBy: auditorA.personId });
+
+      const first = await call(
+        'GET',
+        '/v1/data-exports?limit=1',
+        await staffToken(auditorA, HQ_STEP_UP),
+      );
+      const page = first.json<{ items: unknown[]; nextCursor: string | null }>();
+      expect(page.items).toHaveLength(1);
+      expect(page.nextCursor).not.toBeNull();
     });
   });
 });

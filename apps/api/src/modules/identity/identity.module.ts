@@ -11,6 +11,8 @@ import { InvitationAcceptanceController } from './memberships/api/invitation-acc
 import { StaffMembershipsController } from './memberships/api/staff-memberships.controller.js';
 import { StaffOffboardingController } from './offboarding/api/staff-offboarding.controller.js';
 import { PrivilegedRemovalsController } from './privileged-removal/api/privileged-removals.controller.js';
+import { BreakGlassReviewsController } from './hq-access/api/break-glass-reviews.controller.js';
+import { DataExportsController } from './hq-access/api/data-exports.controller.js';
 import { RegistrationController } from './persons/api/registration.controller.js';
 import { StaffRoleGrantsController } from './role-grants/api/staff-role-grants.controller.js';
 import { BackchannelLogoutController } from './sessions/api/backchannel-logout.controller.js';
@@ -41,7 +43,9 @@ export interface IdentityModuleOptions {
  * routes under /v1/tenants/{tenantId} (Milestone 1 task 3),
  * self-registration and invitation acceptance (Milestone 1 task 2), and the
  * two-person removal of HQ privileged holders under /v1/privileged-removals
- * (Milestone 1 task 4). It uses
+ * (Milestone 1 task 4), and the break-glass reviews and export approvals
+ * under /v1/break-glass-reviews and /v1/data-exports (Milestone 1 task 57).
+ * It uses
  * the API's database clients (DatabaseModule, global), the logout token
  * verifier and the identity store (AuthModule, global).
  */
@@ -57,6 +61,8 @@ export class IdentityModule {
         StaffRoleGrantsController,
         StaffOffboardingController,
         PrivilegedRemovalsController,
+        BreakGlassReviewsController,
+        DataExportsController,
         RegistrationController,
         InvitationAcceptanceController,
       ],

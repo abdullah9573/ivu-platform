@@ -109,8 +109,9 @@ export async function registerPerson(
     givenName: input.givenName,
     familyName: input.familyName,
   });
-  // TODO(M1-25): duplicate-person detection fills identity_hmac with the
-  // admissions module (decision log 2026-12-19, review D4).
+  // No identity HMAC yet: it needs the birth date, which only an
+  // application gives; the submission sets it (indexOwnIdentity(), task 25;
+  // decision log 2026-12-19, review D4).
   const result = await tx.execute<{ id: string }>(
     sql`SELECT core.register_person(${input.issuer}, ${input.subject}, NULL, NULL,
                                     ${pii.dekId}::uuid, ${pii.givenName}, ${pii.familyName},
@@ -143,7 +144,8 @@ export async function createStaffPerson(
   input: CreateStaffPersonInput,
 ): Promise<{ readonly personId: string; readonly membershipId: string }> {
   const pii = await encryptPersonalData(keyStore, input);
-  // TODO(M1-25): identity_hmac comes with duplicate detection (review D4).
+  // Staff get no identity HMAC: duplicate detection covers applicants, whose
+  // submission gives the birth date (task 25, review D4).
   const result = await tx.execute<{ person_id: string; membership_id: string }>(
     sql`SELECT new_person_id::text AS person_id, new_membership_id::text AS membership_id
           FROM core.create_staff_person(${input.tenantId}::uuid, ${input.kind},

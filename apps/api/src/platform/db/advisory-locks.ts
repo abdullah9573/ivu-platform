@@ -160,6 +160,21 @@ export const ADVISORY_LOCK_KEYS = {
    * Milestone 1 task 32). Transaction-level.
    */
   providerReconciliation: 28,
+  /**
+   * admissions.flag_duplicate_persons() and admissions.decide_duplicate_person():
+   * a keyed lock class, one lock per person, taken in sorted person order.
+   * The duplicate-person flags of one person are raised and decided one at
+   * a time (Milestone 1 task 25). Always taken after the privacy holds
+   * lock (24), never before it. Transaction-level.
+   */
+  duplicatePersons: 29,
+  /**
+   * core.request_data_export(): a keyed lock class, one lock per requester.
+   * One person's export requests are counted and inserted one at a time, so
+   * parallel requests cannot pass the rate limit together (TEN-05;
+   * Milestone 1 task 57). Transaction-level.
+   */
+  dataExportRequests: 31,
 } as const;
 
 /**
@@ -254,7 +269,6 @@ export const PERSON_APPLICATION_LOCK_CLASS = 73_868_526;
  * applications sharing a hash only wait for each other, which is harmless.
  */
 export const APPLICANT_LINK_LOCK_CLASS = 73_868_527;
-
 /**
  * First key of the provider reconciliation lock class (key 28): the IVU
  * namespace digits followed by 28. The second key is hashtext(provider
@@ -262,3 +276,15 @@ export const APPLICANT_LINK_LOCK_CLASS = 73_868_527;
  * harmless.
  */
 export const PROVIDER_RECONCILIATION_LOCK_CLASS = 73_868_528;
+/**
+ * First key of the duplicate-person lock class (key 29): the IVU namespace
+ * digits followed by 29. The second key is hashtext(person id); two persons
+ * sharing a hash only wait for each other, which is harmless.
+ */
+export const DUPLICATE_PERSON_LOCK_CLASS = 73_868_529;
+/**
+ * First key of the data-export request lock class (key 31): the IVU
+ * namespace digits followed by 31. The second key is hashtext(requester
+ * id); two people sharing a hash only wait for each other, which is harmless.
+ */
+export const DATA_EXPORT_REQUEST_LOCK_CLASS = 73_868_531;

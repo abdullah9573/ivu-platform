@@ -306,10 +306,22 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
     scopeColumns: ['id'],
     grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [MEMBERSHIPS_OWNER]: ['INSERT'] },
     // The erasure step of a data-subject request (Milestone 1 task 46,
-    // core.erase_person_identity(), migration 20261223110200).
+    // core.erase_person_identity(), migration 20261223110200), which also
+    // sets an applicant's identity HMAC (Milestone 1 task 25,
+    // core.index_applicant_identity(), migration 20261223180100); the
+    // duplicate-person match reads the HMACs of active persons (task 25,
+    // admissions.flag_duplicate_persons(), migration 20261223180200).
     columnGrants: {
+      [DEDUPE_OWNER]: columns('SELECT', [
+        'id',
+        'status',
+        'identity_hmac',
+        'identity_hmac_key_version',
+      ]),
       [IDENTITY_OWNER]: columnPrivileges([
-        ['SELECT', ['id', 'status', 'created_at', 'row_version']],
+        // The key version finds fingerprinted persons for the worker's
+        // clean-up (core.unindex_withdrawn_applicants(), task 25).
+        ['SELECT', ['id', 'status', 'created_at', 'row_version', 'identity_hmac_key_version']],
         [
           'UPDATE',
           [
@@ -486,6 +498,48 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
   },
   {
     table: 'core.privileged_removal_alerts',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
+  },
+  // HQ emergency access review and bulk-export limits (Milestone 1 task
+  // 57): break-glass reviews, restricted exports and their security-auditor
+  // alerts, written and read only through fn_core_identity functions.
+  {
+    table: 'core.break_glass_reviews',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: {
+      [IDENTITY_OWNER]: columns('UPDATE', [
+        'status',
+        'outcome',
+        'finding_code',
+        'reviewed_by',
+        'reviewed_at',
+      ]),
+    },
+  },
+  {
+    table: 'core.data_exports',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: {
+      [IDENTITY_OWNER]: columns('UPDATE', [
+        'status',
+        'expires_at',
+        'decided_by',
+        'decided_at',
+        'released_at',
+        'released_subject_count',
+        'released_tenant_count',
+        'released_row_count',
+      ]),
+    },
+  },
+  {
+    table: 'core.hq_access_alerts',
     kind: 'G',
     scopeColumns: [],
     grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
@@ -1716,8 +1770,60 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         'application_number',
       ]),
       [DEDUPE_OWNER]: columns('UPDATE', ['handling_tenant_id']),
-      // The legal-hold check resolves a converted lead to its person.
-      fn_privacy_requests: columns('SELECT', ['id', 'person_id']),
+      // The legal-hold check resolves a converted lead to its person
+      // and, for the duplicate-person match (task 25), a person to the
+      // tenants handling their live applications.
+      fn_privacy_requests: columns('SELECT', ['id', 'person_id', 'handling_tenant_id', 'status']),
+      // The identity HMAC is set only for a live application of the caller
+      // (core.index_applicant_identity(), task 25).
+      [IDENTITY_OWNER]: columns('SELECT', ['id', 'person_id', 'status']),
+    },
+  },
+  // Duplicate-person detection (Milestone 1 task 25): the HQ queue and its
+  // timeline, IDs only, written only by fn_admissions_dedupe's definers and
+  // the flag's status trigger.
+  {
+    table: 'admissions.duplicate_person_flags',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [DEDUPE_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [DEDUPE_OWNER]: {
+        ...columns('INSERT', ['tenant_id', 'person_id', 'other_person_id', 'application_id']),
+        ...columns('UPDATE', [
+          'status',
+          'proposed_by',
+          'proposed_at',
+          'decided_by',
+          'decided_at',
+          'row_version',
+          'updated_at',
+        ]),
+      },
+    },
+  },
+  // The duplicate-person sweep's cursor (one row, kind G, IDs only).
+  {
+    table: 'admissions.duplicate_person_sweep',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [DEDUPE_OWNER]: ['SELECT'] },
+    columnGrants: { [DEDUPE_OWNER]: columns('UPDATE', ['last_application_id', 'updated_at']) },
+  },
+  {
+    table: 'admissions.duplicate_person_events',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'] },
+    columnGrants: {
+      [DEDUPE_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'flag_id',
+        'from_status',
+        'to_status',
+        'actor_type',
+        'actor_id',
+      ]),
     },
   },
   {
@@ -3040,6 +3146,24 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.is_eligible_removal_approver(uuid)': ['fn_core_identity'],
   'core.removal_approver_conflicted(uuid)': ['fn_core_identity'],
   'core.privileged_removal_unanswered(uuid)': ['app_worker'],
+  // HQ emergency access review and bulk-export limits (Milestone 1 task 57,
+  // migration 20261223170000): reviews and export decisions on app_api; the
+  // shared checks only inside the fn_core_identity functions; the sweep and
+  // the alert email's reads for the worker.
+  'core.holds_standard_permission(uuid, uuid, text)': [IDENTITY_OWNER],
+  'core.current_security_auditors()': [IDENTITY_OWNER],
+  'core.break_glass_review_refusal(uuid, uuid)': [IDENTITY_OWNER],
+  'core.data_export_permission(text)': [IDENTITY_OWNER],
+  'core.record_break_glass_review(uuid, text, text)': ['app_api'],
+  'core.break_glass_reviews_view(uuid, uuid, text, integer)': ['app_api'],
+  'core.request_data_export(uuid, text, text, bigint, bigint, bigint, boolean)': ['app_api'],
+  'core.decide_data_export(uuid, boolean)': ['app_api'],
+  'core.release_data_export(uuid, bigint, bigint, bigint)': ['app_api'],
+  'core.data_exports_view(uuid, uuid, text, integer)': ['app_api'],
+  'core.open_break_glass_reviews(integer)': ['app_worker'],
+  'core.expire_data_exports(integer)': ['app_worker'],
+  'core.hq_access_alert(uuid)': ['app_worker'],
+  'core.hq_access_alert_address(uuid)': ['app_worker'],
   // A trigger function: no decision on a request past its end by the clock
   // at the write (migration 20261222000100).
   'core.privileged_removal_expiry_guard()': [],
@@ -3280,6 +3404,28 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.mark_lead_key_destroyed(uuid, uuid)': ['app_worker'],
   'admissions.person_lead_keys_pending(uuid)': ['app_api'],
   'privacy.lead_on_hold(uuid, uuid)': ['app_api', ADMISSIONS_SUBMIT_OWNER],
+  // Duplicate-person detection (Milestone 1 task 25): core sets and clears
+  // the applicant's own identity HMAC; admissions flags matches and HQ
+  // decides them (definers of fn_admissions_dedupe); the flag's guard and
+  // timeline are trigger functions; privacy answers the hold check to the
+  // dedupe owner only.
+  'core.index_applicant_identity(uuid, bytea, integer)': ['app_api'],
+  'core.unindex_applicant_identity()': ['app_api'],
+  'admissions.guard_duplicate_person_flag()': [],
+  'admissions.record_duplicate_person_status()': [],
+  'core.person_has_live_application(uuid)': [DEDUPE_OWNER],
+  'core.refuse_person_unerase()': [],
+  // The match runs only as its owner; the worker repeats it for every open
+  // application, one page after the saved cursor per call.
+  'admissions.match_duplicate_person(uuid, uuid, uuid)': [],
+  // A trigger function: no reassignment away from a legal hold.
+  'admissions.guard_application_reassignment_hold()': [],
+  'admissions.flag_duplicate_persons(uuid, uuid)': ['app_api'],
+  'admissions.flag_open_duplicate_persons(integer)': ['app_worker'],
+  'admissions.decide_duplicate_person(uuid, text, integer, uuid)': ['app_api'],
+  'privacy.person_on_hold(uuid)': [DEDUPE_OWNER, IDENTITY_OWNER],
+  // The worker clears the fingerprints of withdrawn, unheld applicants.
+  'core.unindex_withdrawn_applicants(integer)': ['app_worker'],
 };
 
 /**

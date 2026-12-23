@@ -26,6 +26,13 @@ const REMOVAL_TEMPLATE_MIGRATION = fileURLToPath(
   ),
 );
 
+const HQ_ACCESS_TEMPLATE_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261223170100_hq_access_templates.pre.sql',
+    import.meta.url,
+  ),
+);
+
 const FIXTURE: EmailTemplateContent = {
   code: 'fixture.notice',
   versionNo: 1,
@@ -65,6 +72,18 @@ describe('email templates (data model 2.15, M1-7)', () => {
     expect(sql).toContain(`'\\x${templateContentHash(template).toString('hex')}'::bytea`);
     // IDs only: the notice never names who is removed or who asked.
     expect(template.variables).toEqual(['requestId', 'recentRequests', 'namesApprover']);
+  });
+
+  it('pins the break-glass review and bulk-export alert texts by their hashes (M1-57)', async () => {
+    const sql = await readFile(HQ_ACCESS_TEMPLATE_MIGRATION, 'utf8');
+    const review = EMAIL_TEMPLATES[templateKey('identity.break_glass_review_due', 1, 'en')]!;
+    const bulk = EMAIL_TEMPLATES[templateKey('identity.bulk_export_requested', 1, 'en')]!;
+
+    expect(sql).toContain(`'\\x${templateContentHash(review).toString('hex')}'::bytea`);
+    expect(sql).toContain(`'\\x${templateContentHash(bulk).toString('hex')}'::bytea`);
+    // IDs and counts only: never the grantee, the requester or the data.
+    expect(review.variables).toEqual(['reviewId']);
+    expect(bulk.variables).toEqual(['exportId', 'subjectCount', 'tenantCount']);
   });
 
   it('changes the hash when the text changes, so a new text needs a new version', () => {
