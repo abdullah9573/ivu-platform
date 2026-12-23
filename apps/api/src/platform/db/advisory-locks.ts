@@ -211,6 +211,13 @@ export const ADVISORY_LOCK_KEYS = {
    */
   eligibleOfficerReads: 36,
   /**
+   * services.helpdesk_lock_person(): a keyed lock class, not a single lock.
+   * The new tickets and messages of one person are counted and recorded one
+   * at a time, so parallel requests never pass the per-person limits
+   * (Milestone 1 task 55).
+   */
+  helpdeskPerson: 50,
+  /**
    * The student record of one person (sis.enroll_accepted_application(),
    * core.link_student(); Milestone 1 task 28): a keyed lock class, one lock
    * per person. Two accepted applications of one person never race their
@@ -368,6 +375,15 @@ export const SAFEGUARDING_REPORT_LOCK_CLASS = 73_868_535;
  * (services.eligible_case_officers(), Milestone 1 task 45).
  */
 export const ELIGIBLE_OFFICER_READ_LOCK_CLASS = 73_868_536;
+
+/**
+ * First key of the helpdesk person lock class (key 50): the IVU namespace
+ * digits followed by 50. The second key is hashtext(person id); two people
+ * sharing a hash only wait for each other, which is harmless
+ * (services.helpdesk_lock_person(), Milestone 1 task 55: the per-person
+ * limits on new tickets and messages).
+ */
+export const HELPDESK_PERSON_LOCK_CLASS = 73_868_550;
 
 /**
  * First key of the student-record lock class (key 37): the IVU namespace

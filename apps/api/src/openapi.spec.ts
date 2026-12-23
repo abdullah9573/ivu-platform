@@ -160,6 +160,11 @@ describe('OpenAPI document (task 14)', () => {
       // An applicant's own safeguarding reports (Milestone 1 task 45).
       '/v1/me/safeguarding-reports',
       '/v1/me/safeguarding-reports/{reportId}',
+      // The requester's own helpdesk tickets (Milestone 1 task 55).
+      '/v1/me/tickets',
+      '/v1/me/tickets/{ticketId}',
+      '/v1/me/tickets/{ticketId}/messages',
+      '/v1/me/tickets/{ticketId}/withdrawal',
       '/v1/payment-webhooks/{provider}',
       // The privacy officer's request queue (Milestone 1 task 46).
       '/v1/privacy-requests',
@@ -207,6 +212,12 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/safeguarding-designations/current',
       '/v1/sections/{sectionId}',
       '/v1/security/incidents/affected-tenants',
+      // The support specialist's sensitive cases (Milestone 1 task 55).
+      '/v1/sensitive-cases',
+      '/v1/sensitive-cases/{ticketId}',
+      '/v1/sensitive-cases/{ticketId}/closure',
+      '/v1/sensitive-cases/{ticketId}/hand-over',
+      '/v1/sensitive-cases/{ticketId}/messages',
       // The student's own record (Milestone 1 task 28).
       '/v1/students/me',
       '/v1/students/me/checkout-sessions/{sessionId}',
@@ -338,6 +349,15 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/tenants/{tenantId}/student-awards/{awardId}',
       '/v1/tenants/{tenantId}/student-awards/{awardId}/approve',
       '/v1/tenants/{tenantId}/student-awards/{awardId}/reject',
+      // A tenant's support queue (Milestone 1 task 55).
+      '/v1/tenants/{tenantId}/support-tickets',
+      '/v1/tenants/{tenantId}/support-tickets/{ticketId}',
+      '/v1/tenants/{tenantId}/support-tickets/{ticketId}/assignment',
+      '/v1/tenants/{tenantId}/support-tickets/{ticketId}/closure',
+      '/v1/tenants/{tenantId}/support-tickets/{ticketId}/messages',
+      '/v1/tenants/{tenantId}/support-tickets/{ticketId}/referral',
+      // Franchise staff open a helpdesk ticket (Milestone 1 task 55).
+      '/v1/tenants/{tenantId}/tickets',
     ]);
     await app.close();
   });
