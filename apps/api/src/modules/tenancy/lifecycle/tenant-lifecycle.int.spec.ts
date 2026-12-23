@@ -746,9 +746,9 @@ describe('franchise lifecycle (task 15, FMS-08)', () => {
   });
 
   // The milestone's "a suspended franchise's student still reads their
-  // record and enrollment" needs the sis tables.
-  // TODO(M1-28): add the student record read under a suspended franchise.
-  // TODO(M1-29): add the enrollment read under a suspended franchise.
+  // record and enrollment": the record and program enrollment read is in
+  // modules/sis/students/students.int.spec.ts (task 28).
+  // TODO(M1-29): add the course enrollment read under a suspended franchise.
   describe('student protection (FMS-08, REG-06, FINF-07)', () => {
     it('stops new recruitment and enrollment under a suspended, ended or not-live franchise', async () => {
       const cases: [TenantStatus, string | null][] = [

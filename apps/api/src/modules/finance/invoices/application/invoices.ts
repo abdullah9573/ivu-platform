@@ -344,9 +344,11 @@ export async function draftInvoice(
       );
       const currency = version.rows[0]?.currency;
       if (currency === undefined) throw notFound();
-      // TODO(M1-28): check the student against sis.student_tenant_links of
-      // the book once the student record exists; until then the student is
-      // a loose person reference chosen by the book's finance staff (D9).
+      // TODO(M1-28b): check the student against sis.student_tenant_links of
+      // the book (the student record exists since task 28; an HQ book has
+      // no links, so the rule for HQ-collected tuition, Q-8, comes first);
+      // until then the student is a loose person reference chosen by the
+      // book's finance staff (D9).
       const inserted = await tx.execute<{ id: string }>(
         sql`INSERT INTO finance.invoices (tenant_id, bill_to_person_id, fee_tenant_id,
                                           fee_schedule_version_id, currency,

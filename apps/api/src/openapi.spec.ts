@@ -135,6 +135,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/me/applications/{applicationId}/privacy-notice',
       '/v1/me/applications/{applicationId}/submit',
       '/v1/me/applications/{applicationId}/withdraw',
+      // The person's own emergency contact (Milestone 1 task 28).
+      '/v1/me/emergency-contact',
       // Self uploads and franchise applications (Milestone 1 task 19).
       '/v1/me/files',
       '/v1/me/files/{fileId}',
@@ -201,6 +203,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/safeguarding-designations/current',
       '/v1/sections/{sectionId}',
       '/v1/security/incidents/affected-tenants',
+      // The student's own record (Milestone 1 task 28).
+      '/v1/students/me',
       '/v1/students/me/checkout-sessions/{sessionId}',
       '/v1/students/me/invoices/{invoiceId}/checkout-sessions',
       '/v1/tenants',

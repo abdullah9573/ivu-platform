@@ -30,8 +30,8 @@
 --      blocks (see "Feeding eligibility"). The rule then decides as usual;
 --      after a not_met only the HQ exception route remains (task 26).
 --   5. An approved transfer credit is listed by readApprovedTransferCredits()
---      for the student record and course enrollment (tasks 28, 29), which
---      store it as sis.external_credits (no sis.students table exists yet).
+--      for course enrollment (task 29), which copies it into
+--      sis.external_credits (task 28 created the students and left it).
 --
 -- admissions.credit_transfer_requests and credit_transfer_decisions are kind
 -- H children of applications: append-only (D8), readable by whoever may read

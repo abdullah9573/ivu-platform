@@ -513,18 +513,18 @@ export interface ApprovedTransferCredit {
 /**
  * The approved transfer credit of an application, as the caller's RLS shows
  * it (HEF-02: only after the completing approval). The student record and
- * course enrollment (tasks 28, 29) read it in their own transaction and
- * store it as sis.external_credits.
+ * course enrollment (task 29) read it in their own transaction and store it
+ * as sis.external_credits.
  */
 export async function readApprovedTransferCredits(
   tx: ContextTransaction,
   applicationId: string,
 ): Promise<ApprovedTransferCredit[]> {
-  // TODO(M1-28): store these rows as sis.external_credits when the student
-  // is created and for every approval completed later (the application
-  // stays decidable while `accepted`), keeping credit_basis transfer or rpl
-  // and credit_transfer_request_id, and let course enrollment (M1-29) count
-  // them.
+  // TODO(M1-29): copy these rows into sis.external_credits (sis.students
+  // exists since task 28, which left the copy to course enrollment) for the
+  // student and for every approval completed later (the application stays
+  // decidable while `accepted`), keeping credit_basis transfer or rpl and
+  // credit_transfer_request_id, and count them in prerequisites.
   const result = await tx.execute<{
     request_id: string;
     kind: 'transfer_credit' | 'prior_learning';

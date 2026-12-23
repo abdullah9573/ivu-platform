@@ -33,6 +33,12 @@ const HQ_ACCESS_TEMPLATE_MIGRATION = fileURLToPath(
   ),
 );
 
+const ENROLLMENT_ALERT_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261225000600_enrollment_alert_templates.pre.sql',
+    import.meta.url,
+  ),
+);
 const SAFEGUARDING_TEMPLATE_MIGRATION = fileURLToPath(
   new URL(
     '../../../../../db/migrations/notifications/20261224300600_safeguarding_templates.pre.sql',
@@ -68,6 +74,17 @@ describe('email templates (data model 2.15, M1-7)', () => {
       expect(EMAIL_TEMPLATES[templateKey(template.code, template.versionNo, template.locale)]).toBe(
         template,
       );
+    }
+  });
+
+  it('pins the enrollment-on-hold alerts by their hashes and names the application only (M1-28)', async () => {
+    const sql = await readFile(ENROLLMENT_ALERT_MIGRATION, 'utf8');
+    for (const code of ['sis.enrollment_on_hold_franchise', 'sis.enrollment_on_hold_hq']) {
+      const template = EMAIL_TEMPLATES[templateKey(code, 1, 'en')]!;
+      expect(sql).toContain(`'\\x${templateContentHash(template).toString('hex')}'::bytea`);
+      // Never why: a duplicate-person review is HQ's knowledge (task 25).
+      expect(template.variables).toEqual(['applicationNumber']);
+      expect(template.text).not.toMatch(/duplicate|refus|reason/i);
     }
   });
 
