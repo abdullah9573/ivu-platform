@@ -57,7 +57,8 @@ import {
 // tenant (`admissions.application.review`, checked on the path's tenant)
 // records findings, runs the rule and requests exceptions; the HQ admissions
 // officer decides exceptions (`admissions.eligibility_exception.decide`, with
-// step-up) and confirms identities (`admissions.identity.confirm`), checked
+// step-up) and confirms identities (`admissions.identity.confirm`, with
+// step-up, as is the identity document download), checked
 // on the HQ object. The database checks every code again.
 
 /** Path of one application of a tenant. */
@@ -235,6 +236,7 @@ export class TenantEligibilityController {
       tenantId: params.tenantId,
       applicationId: params.applicationId,
       documentId: params.documentId,
+      expect: 'evidence',
       route: '/v1/tenants/:tenantId/applications/:applicationId/documents/:documentId/download',
     });
   }
@@ -320,6 +322,7 @@ export class HqEligibilityController {
   @Post('applications/:applicationId/identity-confirmations')
   @Idempotent()
   @BodyLimit(SMALL_BODY_BYTES)
+  @RequireStepUp()
   @RequirePermission('admissions.identity.confirm', HQ_TENANT_OBJECT)
   @Header('Cache-Control', 'no-store')
   @ApiRoute({
@@ -349,8 +352,7 @@ export class HqEligibilityController {
   @RequirePermission('admissions.eligibility_exception.decide', HQ_TENANT_OBJECT)
   @Header('Cache-Control', 'no-store')
   @ApiRoute({
-    summary:
-      'A short-lived download of one application document for HQ (identity documents need identity confirmation rights; audited)',
+    summary: 'A short-lived download of one academic document of an application for HQ (audited)',
     status: 200,
     response: FileDownloadSchema,
     errors: [403, 404, 409, 503],
@@ -365,7 +367,34 @@ export class HqEligibilityController {
       tenantId: null,
       applicationId: params.applicationId,
       documentId: params.documentId,
+      expect: 'evidence',
       route: '/v1/applications/:applicationId/documents/:documentId/download',
+    });
+  }
+
+  @Get('applications/:applicationId/identity-documents/:documentId/download')
+  @RequireStepUp()
+  @RequirePermission('admissions.identity.confirm', HQ_TENANT_OBJECT)
+  @Header('Cache-Control', 'no-store')
+  @ApiRoute({
+    summary:
+      "A short-lived download of the applicant's identity document for the identity check (step-up; audited)",
+    status: 200,
+    response: FileDownloadSchema,
+    errors: [403, 404, 409, 503],
+  })
+  async downloadIdentity(
+    @Param() params: HqDocumentParamsDto,
+    @CurrentPrincipal() principal: Principal | undefined,
+    @CurrentAuthorization() authorization: RequestAuthorization | undefined,
+  ): Promise<FileDownload> {
+    return issueStaffDocumentDownload(this.api.writer, this.storage, {
+      caller: leadCaller(principal, authorization),
+      tenantId: null,
+      applicationId: params.applicationId,
+      documentId: params.documentId,
+      expect: 'identity',
+      route: '/v1/applications/:applicationId/identity-documents/:documentId/download',
     });
   }
 }

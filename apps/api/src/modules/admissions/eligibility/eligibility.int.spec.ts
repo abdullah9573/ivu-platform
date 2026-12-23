@@ -720,6 +720,44 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
       });
     });
 
+    it('keeps a foreign credential: a newer finding can neither replace nor hide it', async () => {
+      const app = await submitted('foreign-sticky');
+      await finding(counsellorA, franchiseA, app.id, {
+        checkCode: 'english_level',
+        finding: 'foreign_credential',
+        method: 'document',
+        documentId: app.englishTestId,
+      });
+      expect(
+        await problemOf(
+          finding(counsellorA, franchiseA, app.id, {
+            checkCode: 'english_level',
+            finding: 'met',
+            method: 'video_call',
+          }),
+        ),
+      ).toEqual({ status: 409, code: 'admissions.foreign_credential_recorded' });
+      await finding(counsellorA, franchiseA, app.id, {
+        checkCode: 'academic_entry',
+        finding: 'met',
+        method: 'video_call',
+      });
+      // Even a newer finding slipped in past the API (as the table owner)
+      // does not hide it: any foreign-credential finding stops the rule.
+      await asTableOwner(['admissions.eligibility_checks'], (client) =>
+        client.query(
+          `INSERT INTO admissions.eligibility_checks (application_id, rule_version_id, check_code,
+             finding, method, recorded_by, recorded_for_tenant_id)
+           VALUES ($1, $2, 'english_level', 'met', 'video_call', $3, $4)`,
+          [app.id, RULE_IN_FORCE, counsellorA.personId, franchiseA],
+        ),
+      );
+      expect(await problemOf(evaluate(counsellorA, franchiseA, app.id))).toEqual({
+        status: 409,
+        code: 'admissions.equivalence_required',
+      });
+    });
+
     it('refuses an unknown check, a document of another kind and an identity document', async () => {
       const app = await submitted('kinds');
       expect(
@@ -1057,6 +1095,7 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
         tenantId: franchiseA,
         applicationId: app.id,
         documentId: app.transcriptId,
+        expect: 'evidence',
         route: '/v1/tenants/:tenantId/applications/:applicationId/documents/:documentId/download',
       });
       expect(link.url).toContain('example-version');
@@ -1074,6 +1113,7 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
             tenantId: franchiseA,
             applicationId: app.id,
             documentId: app.identityDocumentId,
+            expect: 'evidence',
             route:
               '/v1/tenants/:tenantId/applications/:applicationId/documents/:documentId/download',
           }),
@@ -1086,6 +1126,7 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
             tenantId: franchiseB,
             applicationId: app.id,
             documentId: app.transcriptId,
+            expect: 'evidence',
             route:
               '/v1/tenants/:tenantId/applications/:applicationId/documents/:documentId/download',
           }),
@@ -1101,9 +1142,36 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
         tenantId: null,
         applicationId: app.id,
         documentId: app.identityDocumentId,
-        route: '/v1/applications/:applicationId/documents/:documentId/download',
+        expect: 'identity',
+        route: '/v1/applications/:applicationId/identity-documents/:documentId/download',
       });
       expect(storage.presigned.at(-1)?.key).toMatch(/^sensitive\//);
+      // Never through the evidence route (no step-up there), and never
+      // evidence through the identity route.
+      expect(
+        await problemOf(
+          issueStaffDocumentDownload(api.writer, storage, {
+            caller: await callerOf(officer),
+            tenantId: null,
+            applicationId: app.id,
+            documentId: app.identityDocumentId,
+            expect: 'evidence',
+            route: '/v1/applications/:applicationId/documents/:documentId/download',
+          }),
+        ),
+      ).toMatchObject({ status: 404 });
+      expect(
+        await problemOf(
+          issueStaffDocumentDownload(api.writer, storage, {
+            caller: await callerOf(officer),
+            tenantId: null,
+            applicationId: app.id,
+            documentId: app.transcriptId,
+            expect: 'identity',
+            route: '/v1/applications/:applicationId/identity-documents/:documentId/download',
+          }),
+        ),
+      ).toMatchObject({ status: 404 });
       const audit = await sealer.writerPool.query(
         `SELECT reason_code FROM audit.events WHERE tenant_id = $1 AND target_id = $2
             AND action = 'admissions.application_document.download_issued'`,

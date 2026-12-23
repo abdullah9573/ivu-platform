@@ -719,8 +719,8 @@ export async function listEligibilityExceptions(
 /**
  * A presigned GET of one document of an application, for the counsellor of
  * the handling tenant (`tenantId`, academic evidence) or the HQ officer
- * (`tenantId` null; an identity document only with
- * `admissions.identity.confirm`, checked by the database). The database
+ * (`tenantId` null; an identity document only through its step-up route and
+ * with `admissions.identity.confirm`, checked by the database). The database
  * answers the object only when the file is the applicant's own clean upload
  * of the document's purpose; the read is audited before the link exists
  * (SEC-07), on the handling tenant's or HQ's stream.
@@ -733,6 +733,11 @@ export async function issueStaffDocumentDownload(
     readonly tenantId: string | null;
     readonly applicationId: string;
     readonly documentId: string;
+    /**
+     * What the route serves: academic evidence, or (the HQ route with a
+     * fresh step-up) an identity document; any other kind answers 404.
+     */
+    readonly expect: 'evidence' | 'identity';
     readonly route: string;
   },
 ): Promise<FileDownload> {
@@ -753,6 +758,9 @@ export async function issueStaffDocumentDownload(
       );
       const row = result.rows[0];
       if (row === undefined) throw new NotFoundException();
+      // An identity document is served only by its own route, which needs a
+      // fresh step-up (security review of task 26); evidence never by it.
+      if ((row.kind === 'id') !== (input.expect === 'identity')) throw new NotFoundException();
       await auditEligibility(tx, {
         tenantId: tenantId ?? HQ_TENANT_ID,
         personId: caller.personId,

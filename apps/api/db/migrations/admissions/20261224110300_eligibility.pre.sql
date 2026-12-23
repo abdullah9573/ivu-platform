@@ -15,7 +15,8 @@
 --      eligible; any not met or borderline: not_eligible). Nobody writes
 --      `eligible` by hand, so a franchise cannot override `not_eligible`.
 --      A foreign credential is never decided here: it waits for the
---      approved equivalence workflow (CMS-ADM-06, Decisions 21, task 56).
+--      approved equivalence workflow (CMS-ADM-06, Decisions 21, task 56),
+--      and once recorded no later finding replaces it (sticky).
 --   3. After a rule's `not_eligible`, the counsellor may request an
 --      exception (a reason code); only the HQ admissions officer
 --      (`admissions.eligibility_exception.decide` on HQ) approves it
@@ -547,6 +548,17 @@ BEGIN
     RAISE EXCEPTION 'admissions.eligibility_check_invalid: finding, method and document'
       USING ERRCODE = 'check_violation';
   END IF;
+  -- A foreign credential is sticky (security review of task 26): once
+  -- recorded for a check, no later finding replaces it, so a newer finding
+  -- can never hide it and skip the equivalence workflow (CMS-ADM-06).
+  -- TODO(M1-56): clear it only through an approved equivalence decision, or
+  -- an HQ-authorized correction by two people.
+  IF EXISTS (SELECT 1 FROM admissions.eligibility_checks c
+              WHERE c.application_id = v_app.id AND c.rule_version_id = v_rule.id
+                AND c.check_code = p_check_code AND c.finding = 'foreign_credential') THEN
+    RAISE EXCEPTION 'admissions.foreign_credential_recorded: a foreign credential goes to the equivalence workflow'
+      USING ERRCODE = 'check_violation';
+  END IF;
   IF p_document_id IS NOT NULL THEN
     SELECT d.kind INTO v_kind FROM admissions.application_documents d
      WHERE d.id = p_document_id AND d.application_id = v_app.id;
@@ -622,7 +634,12 @@ BEGIN
     RAISE EXCEPTION 'admissions.eligibility_checks_missing: every check needs a finding'
       USING ERRCODE = 'check_violation';
   END IF;
-  IF 'foreign_credential' = ANY (v_findings) THEN
+  -- Any foreign-credential finding for a check of the rule, not only the
+  -- latest, keeps the rule from deciding (sticky; TODO(M1-56)).
+  IF 'foreign_credential' = ANY (v_findings)
+     OR EXISTS (SELECT 1 FROM admissions.eligibility_checks c
+                 WHERE c.application_id = v_app.id AND c.rule_version_id = v_rule.id
+                   AND c.finding = 'foreign_credential') THEN
     RAISE EXCEPTION 'admissions.equivalence_required: a foreign credential needs an approved equivalence decision'
       USING ERRCODE = 'check_violation';
   END IF;

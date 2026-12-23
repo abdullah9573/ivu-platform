@@ -39,6 +39,10 @@ const REFUSALS: Readonly<
   },
   // A foreign credential waits for the equivalence workflow (CMS-ADM-06, task 56).
   'admissions.equivalence_required': { status: 409, code: 'admissions.equivalence_required' },
+  'admissions.foreign_credential_recorded': {
+    status: 409,
+    code: 'admissions.foreign_credential_recorded',
+  },
   'admissions.document_not_available': { status: 409, code: 'admissions.document_not_available' },
   'admissions.eligibility_check_unknown': {
     status: 422,
