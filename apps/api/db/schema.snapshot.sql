@@ -1858,8 +1858,11 @@ DECLARE
   v_row record;
   v_changed integer := 0;
 BEGIN
-  IF p_batch IS NULL OR p_batch < 1 OR p_batch > 1000 THEN
-    RAISE EXCEPTION 'admissions.batch_size: a batch holds 1 to 1000 rows'
+  -- Each row holds one advisory lock until commit (key 32), so a call holds
+  -- at most 2 x 200 of them and never fills the shared lock table
+  -- (security review of task 22c).
+  IF p_batch IS NULL OR p_batch < 1 OR p_batch > 200 THEN
+    RAISE EXCEPTION 'admissions.batch_size: a batch holds 1 to 200 rows'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
 
