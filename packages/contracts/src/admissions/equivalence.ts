@@ -5,7 +5,7 @@ import { EligibilityCheckMethodSchema } from './eligibility.js';
 
 // The equivalence and transfer-credit workflow (Milestone 1 task 56; SRS
 // CMS-ADM-06, HEF-02; milestone Decisions 21; data model 2.6; decision log
-// 2026-12-26). No AI decides or summarises anything here.
+// 2026-12-24). No AI decides or summarises anything here.
 //
 // The counsellor of the handling tenant (`admissions.application.review`),
 // under `/v1/tenants/{tenantId}/applications/{applicationId}`:

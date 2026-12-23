@@ -2,7 +2,7 @@
 -- task 56; SRS HEF-02 "maintain versioned credit frameworks, workload,
 -- prerequisites and approved equivalence mappings (including ECTS where
 -- applicable). No automatic equivalence between frameworks", CMS-ADM-06;
--- database design D2 kind R, D23; data model 2.5; decision log 2026-12-26).
+-- database design D2 kind R, D23; data model 2.5; decision log 2026-12-24).
 --
 -- HQ owns both (FMS-09, OPS-06, HEF-04): they come from the reviewed file
 -- apps/api/refdata/curriculum.json, written only by app_refdata_sync and

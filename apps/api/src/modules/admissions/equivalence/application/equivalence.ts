@@ -34,7 +34,7 @@ import { equivalenceProblem } from './equivalence-errors.js';
 
 // The equivalence and transfer-credit workflow (Milestone 1 task 56; SRS
 // CMS-ADM-06, HEF-02; milestone Decisions 21; migration 20261226100300;
-// decision log 2026-12-26).
+// decision log 2026-12-24).
 //
 // Every write is one definer of fn_admissions_equivalence, which checks the
 // caller's permission again in the database and keeps the walls: only HQ
@@ -521,8 +521,10 @@ export async function readApprovedTransferCredits(
   applicationId: string,
 ): Promise<ApprovedTransferCredit[]> {
   // TODO(M1-28): store these rows as sis.external_credits when the student
-  // is created (credit_basis transfer or rpl, credit_transfer_request_id
-  // kept), and let course enrollment (M1-29) count them.
+  // is created and for every approval completed later (the application
+  // stays decidable while `accepted`), keeping credit_basis transfer or rpl
+  // and credit_transfer_request_id, and let course enrollment (M1-29) count
+  // them.
   const result = await tx.execute<{
     request_id: string;
     kind: 'transfer_credit' | 'prior_learning';

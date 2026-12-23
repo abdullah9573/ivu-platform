@@ -2,7 +2,7 @@
 -- CMS-ADM-06 "route foreign credential to approved equivalence workflow",
 -- HEF-02 "no automatic equivalence between frameworks; transfer credit only
 -- after authorized academic approval"; milestone Decisions 21; data model
--- 2.6; database design D2 kind H, D3, D8, D9; decision log 2026-12-26).
+-- 2.6; database design D2 kind H, D3, D8, D9; decision log 2026-12-24).
 --
 -- Who decides (AGENTS.md section 4 "AI proposes, services decide", "no sole
 -- AI final decision"; no AI in this milestone):

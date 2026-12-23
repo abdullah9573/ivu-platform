@@ -1,6 +1,6 @@
 -- The caller's equivalence permission on one tenant, for the equivalence and
 -- transfer-credit definers (Milestone 1 task 56; SRS CMS-ADM-06, HEF-02;
--- database design D3 "SECURITY DEFINER rules"; decision log 2026-12-26).
+-- database design D3 "SECURITY DEFINER rules"; decision log 2026-12-24).
 --
 -- The equivalence routes check their permission through OpenFGA; the
 -- definers (owner fn_admissions_equivalence) check the same code again in
