@@ -187,6 +187,13 @@ const FRANCHISE_ONBOARDING_OWNER = 'fn_franchise_onboarding';
 const SAFEGUARDING_OWNER = 'fn_services_safeguarding';
 /** The NOLOGIN owner of the services idempotency purge (Milestone 1 task 45). */
 const SERVICES_RETENTION_OWNER = 'fn_services_retention';
+/**
+ * The NOLOGIN owner of the helpdesk definers (Milestone 1 task 55, D15): the
+ * only reader and writer of the helpdesk kinds of services.tickets, their
+ * history and messages, and the case access rows of the helpdesk's
+ * sensitive cases; its policies never see a safeguarding case.
+ */
+const HELPDESK_OWNER = 'fn_services_helpdesk';
 
 const auditWriterColumnGrants = Object.fromEntries(
   // fn_core_tenancy writes the tenant-tree events (D3 rule 5, task 9); the
@@ -205,6 +212,8 @@ const auditWriterColumnGrants = Object.fromEntries(
     FRANCHISE_ONBOARDING_OWNER,
     // The safeguarding definers (Milestone 1 task 45): HQ stream only.
     SAFEGUARDING_OWNER,
+    // The helpdesk definers (Milestone 1 task 55): HQ stream only.
+    HELPDESK_OWNER,
   ].map((role) => [
     role,
     Object.fromEntries(AUDIT_EVENT_WRITER_COLUMNS.map((column) => [column, ['INSERT'] as const])),
@@ -1868,6 +1877,14 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         'status',
         'submitted_at',
       ]),
+      // An applicant's ticket goes to the same tenant, or HQ (task 55).
+      [HELPDESK_OWNER]: columns('SELECT', [
+        'id',
+        'person_id',
+        'handling_tenant_id',
+        'status',
+        'submitted_at',
+      ]),
     },
   },
   // Duplicate-person detection (Milestone 1 task 25): the HQ queue and its
@@ -2599,17 +2616,104 @@ const SERVICES_TABLES: readonly ManifestTable[] = [
         'route',
         'expires_at',
       ]),
+      // The same for an applicant's new ticket (task 55).
+      [HELPDESK_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'principal_id',
+        'key',
+        'route',
+        'expires_at',
+      ]),
     },
   },
   {
     table: 'services.tickets',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
+    // Each owner's policies see only its own kinds (task 55).
+    grants: { [SAFEGUARDING_OWNER]: ['SELECT'], [HELPDESK_OWNER]: ['SELECT'] },
     columnGrants: {
       [SAFEGUARDING_OWNER]: columnPrivileges([
         ['INSERT', ['tenant_id', 'kind', 'priority', 'dek_id', 'over_limit']],
         ['UPDATE', ['status', 'outcome', 'closed_by', 'row_version']],
+      ]),
+      [HELPDESK_OWNER]: columnPrivileges([
+        [
+          'INSERT',
+          [
+            'tenant_id',
+            'kind',
+            'priority',
+            'dek_id',
+            'person_id',
+            'handling_tenant_id',
+            'sensitive',
+            'topic',
+            'about_tenant_id',
+            'related_tenant_id',
+            'related_ticket_id',
+          ],
+        ],
+        [
+          'UPDATE',
+          [
+            'status',
+            'outcome',
+            'closed_by',
+            'row_version',
+            'handling_tenant_id',
+            'sensitive',
+            'assigned_to',
+            'first_responded_at',
+          ],
+        ],
+      ]),
+    },
+  },
+  {
+    table: 'services.helpdesk_events',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [HELPDESK_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [HELPDESK_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'ticket_id',
+        'event',
+        'actor_type',
+        'actor_id',
+        'person_id',
+        'reason_code',
+      ]),
+    },
+  },
+  {
+    table: 'services.helpdesk_activity',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [HELPDESK_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [HELPDESK_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'person_id',
+        'activity',
+        'ticket_tenant_id',
+        'ticket_id',
+      ]),
+    },
+  },
+  {
+    table: 'sensitive.ticket_messages',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [HELPDESK_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [HELPDESK_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'ticket_id',
+        'author_person_id',
+        'author_role',
+        'body_enc',
       ]),
     },
   },
@@ -2697,9 +2801,17 @@ const SERVICES_TABLES: readonly ManifestTable[] = [
     table: 'sensitive.case_access',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
+    // The helpdesk's policies see only the rows of helpdesk tickets (task 55).
+    grants: { [SAFEGUARDING_OWNER]: ['SELECT'], [HELPDESK_OWNER]: ['SELECT'] },
     columnGrants: {
       [SAFEGUARDING_OWNER]: columnPrivileges([
+        [
+          'INSERT',
+          ['tenant_id', 'ticket_id', 'person_id', 'grant_kind', 'granted_by', 'reason_code'],
+        ],
+        ['UPDATE', ['ended_at', 'ended_by', 'end_reason']],
+      ]),
+      [HELPDESK_OWNER]: columnPrivileges([
         [
           'INSERT',
           ['tenant_id', 'ticket_id', 'person_id', 'grant_kind', 'granted_by', 'reason_code'],
@@ -3330,6 +3442,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     PRIVACY_REQUESTS_OWNER,
     ADMISSIONS_ELIGIBILITY_OWNER,
     SAFEGUARDING_OWNER,
+    HELPDESK_OWNER,
     ADMISSIONS_OFFERS_OWNER,
   ],
   'app.tenant_ids()': [
@@ -3344,6 +3457,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     PRIVACY_REQUESTS_OWNER,
     ADMISSIONS_ELIGIBILITY_OWNER,
     SAFEGUARDING_OWNER,
+    HELPDESK_OWNER,
     ADMISSIONS_OFFERS_OWNER,
   ],
   'app.person_id()': [
@@ -3360,6 +3474,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     PRIVACY_REQUESTS_OWNER,
     ADMISSIONS_ELIGIBILITY_OWNER,
     SAFEGUARDING_OWNER,
+    HELPDESK_OWNER,
     ADMISSIONS_OFFERS_OWNER,
   ],
   'app.scope_all()': [
@@ -3382,6 +3497,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     PRIVACY_REQUESTS_OWNER,
     ADMISSIONS_ELIGIBILITY_OWNER,
     SAFEGUARDING_OWNER,
+    HELPDESK_OWNER,
     ADMISSIONS_OFFERS_OWNER,
   ],
   // The acting service principal (task 13): every login role, as policies need it.
@@ -3942,6 +4058,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.current_safeguarding_officers()': [SAFEGUARDING_OWNER],
   'core.safeguarding_officer_address(uuid)': ['app_worker'],
   'privacy.case_on_hold(uuid, uuid)': [SAFEGUARDING_OWNER],
+  // The helpdesk's deletion guard (Milestone 1 task 55).
+  'privacy.ticket_on_hold(uuid, uuid)': [HELPDESK_OWNER],
   'services.purge_expired_idempotency_keys(integer)': ['app_worker'],
   'services.guard_ticket_change()': [],
   'services.guard_case_access_change()': [],
@@ -3977,6 +4095,52 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'services.designate_safeguarding_officers(uuid, uuid, uuid)': ['app_api'],
   'services.current_safeguarding_designation()': ['app_api'],
   'services.safeguarding_case_alert(uuid)': ['app_worker'],
+  // The helpdesk (Milestone 1 task 55): core answers the helpdesk codes and
+  // the routing questions to the helpdesk owner only; the guards, helpers
+  // and the deletion guards run as that owner; the API calls the steps and
+  // reads, the worker the routing of waiting sensitive cases.
+  'core.caller_holds_ticket_permission(uuid, text)': [HELPDESK_OWNER],
+  'core.person_holds_ticket_manage(uuid, uuid)': [HELPDESK_OWNER],
+  'core.person_holds_sensitive_case_handle(uuid)': [HELPDESK_OWNER],
+  'core.current_support_specialists()': [HELPDESK_OWNER],
+  'core.applicant_may_open_ticket()': [HELPDESK_OWNER],
+  'core.tenant_subtree(uuid)': [HELPDESK_OWNER],
+  'core.ticket_handling_tenant(uuid)': [HELPDESK_OWNER],
+  'services.guard_helpdesk_ticket_change()': [],
+  'services.helpdesk_sla(text, text)': [],
+  'services.helpdesk_topic_valid(text, text)': [],
+  'services.guard_helpdesk_ticket_delete()': [],
+  'services.guard_helpdesk_record_delete()': [],
+  'services.audit_helpdesk(text, text, text, text, uuid, uuid, uuid, uuid)': [],
+  'services.helpdesk_lock_person(uuid)': [],
+  'services.helpdesk_conflicted_person(services.tickets)': [],
+  'services.helpdesk_route(services.tickets, uuid, boolean)': [],
+  'services.helpdesk_holds_case(services.tickets, uuid)': [],
+  'services.helpdesk_staff_ticket(uuid, uuid, boolean)': [],
+  'services.helpdesk_open_plan(uuid, boolean, text, text, text, boolean, boolean, uuid)': [],
+  'services.check_open_ticket(uuid, boolean, text, text, text, boolean, boolean, uuid)': [
+    'app_api',
+  ],
+  'services.helpdesk_own_ticket(uuid, boolean)': [],
+  'services.helpdesk_add_message(services.tickets, text, bytea, uuid)': [],
+  'services.applicant_ticket_tenant()': [],
+  'services.my_ticket_tenant()': ['app_api'],
+  'services.my_ticket_key_tenant(text)': ['app_api'],
+  'services.open_ticket(uuid, boolean, text, text, text, boolean, boolean, uuid, uuid, bytea, uuid)':
+    ['app_api'],
+  'services.my_tickets(integer, uuid, uuid)': ['app_api'],
+  'services.my_ticket(uuid, uuid)': ['app_api'],
+  'services.helpdesk_ticket_key(uuid, uuid, text)': ['app_api'],
+  'services.add_my_ticket_message(uuid, bytea, uuid)': ['app_api'],
+  'services.withdraw_my_ticket(uuid, integer, uuid)': ['app_api'],
+  'services.staff_tickets(uuid, integer, uuid, uuid)': ['app_api'],
+  'services.staff_ticket(uuid, uuid, uuid)': ['app_api'],
+  'services.add_staff_message(uuid, uuid, bytea, uuid)': ['app_api'],
+  'services.assign_ticket(uuid, uuid, uuid, integer, uuid)': ['app_api'],
+  'services.refer_ticket(uuid, uuid, text, integer, uuid)': ['app_api'],
+  'services.hand_over_case(uuid, uuid, uuid)': ['app_api'],
+  'services.close_ticket(uuid, uuid, text, integer, uuid)': ['app_api'],
+  'services.route_waiting_sensitive_cases(integer)': ['app_worker'],
 };
 
 /**

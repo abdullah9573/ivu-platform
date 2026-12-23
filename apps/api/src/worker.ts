@@ -12,6 +12,7 @@ import { workerFileJobs } from './modules/files/index.js';
 import { admissionsJobSet } from './modules/admissions/index.js';
 import { franchiseJobSet } from './modules/franchise/index.js';
 import { hqAccessJobSet } from './modules/identity/index.js';
+import { helpdeskJobSet } from './modules/services/index.js';
 import { workerNotificationJobs } from './modules/notifications/index.js';
 import { privacyJobSet } from './modules/privacy/index.js';
 import {
@@ -69,6 +70,8 @@ function moduleJobs(
       admissionsJobSet(keyStore),
       // The break-glass review opening and the export expiry (task 57).
       hqAccessJobSet(),
+      // The routing of sensitive helpdesk cases that wait for a specialist (task 55).
+      helpdeskJobSet(),
     ];
   } catch (error) {
     return exitOnConfigError(error);
