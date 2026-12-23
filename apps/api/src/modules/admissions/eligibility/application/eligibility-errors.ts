@@ -48,6 +48,8 @@ const REFUSALS: Readonly<
     status: 409,
     code: 'admissions.foreign_credential_recorded',
   },
+  // The check's finding is an equivalence decision now (task 56).
+  'admissions.equivalence_settled': { status: 409, code: 'admissions.equivalence_settled' },
   'admissions.eligibility_check_limit': {
     status: 409,
     code: 'admissions.eligibility_check_limit',

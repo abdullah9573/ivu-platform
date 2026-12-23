@@ -64,6 +64,11 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/break-glass-reviews/{reviewId}/record',
       '/v1/course-offerings/{offeringId}',
       '/v1/course-offerings/{offeringId}/sections',
+      // The HQ equivalence approver's queue and decisions (Milestone 1 task 56).
+      '/v1/credit-transfer-requests',
+      '/v1/credit-transfer-requests/{requestId}',
+      '/v1/credit-transfer-requests/{requestId}/decision',
+      '/v1/credit-transfer-requests/{requestId}/document/download',
       '/v1/data-exports',
       '/v1/data-exports/{exportId}',
       '/v1/data-exports/{exportId}/approve',
@@ -207,6 +212,8 @@ describe('OpenAPI document (task 14)', () => {
       // The handling tenant's applications (Milestone 1 task 24).
       '/v1/tenants/{tenantId}/applications',
       '/v1/tenants/{tenantId}/applications/{applicationId}',
+      // The counsellor's transfer-credit requests (Milestone 1 task 56).
+      '/v1/tenants/{tenantId}/applications/{applicationId}/credit-transfer-requests',
       // The counsellor's decisions (Milestone 1 task 27).
       '/v1/tenants/{tenantId}/applications/{applicationId}/decisions',
       // The counsellor's eligibility routes (Milestone 1 task 26).
