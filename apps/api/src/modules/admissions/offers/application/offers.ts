@@ -32,7 +32,12 @@ import {
   type IdempotentOutcome,
   type TransactionContext,
 } from '../../../../platform/index.js';
-import { checkEnrollmentGate } from '../../../compliance/index.js';
+import {
+  checkEnrollmentGate,
+  DELIVERY_MODES,
+  type DeliveryMode,
+} from '../../../compliance/index.js';
+import { tryEnrollAcceptedApplication } from '../../../sis/index.js';
 import { applicantGateCode } from '../../applications/domain/application-rules.js';
 import { catalogGateRequest } from '../../catalog/domain/catalog-rules.js';
 import { readOfferBlockers } from '../../eligibility/application/eligibility.js';
@@ -56,7 +61,12 @@ import { offerProblem } from './offer-errors.js';
 // admissions officer who took no earlier decision on the application
 // (Decisions 50). The enrollment gate (task 16) runs before an offer, an
 // acceptance and an upheld appeal, in its own transactions (D9), and the
-// write keeps the authorization it allowed. Every transition queues its
+// write keeps the authorization it allowed. Once the application is
+// accepted with every condition met, the student record follows (task 28,
+// CMS-ADM-05): after an acceptance and after a condition found met, in
+// transactions of their own, sis.enroll_accepted_application() makes the
+// student once; a failure there never changes this step's answer, and the
+// worker's sis-enrollments sweep repeats it. Every transition queues its
 // applicant notice in the same transaction; the worker publishes it
 // (applicant-notices.ts). No AI reads or decides anything here (AGENTS.md
 // section 4).
@@ -584,6 +594,46 @@ export async function readOwnOffers(
 // ---------------------------------------------------------------------------
 
 /**
+ * The student record after an acceptance or a condition met (task 28): the
+ * application's gate facts as the caller may read them, then the sis step,
+ * which answers "not ready" (a condition pending, a check not passed) or
+ * creates the student once. Never fails the caller's own step.
+ */
+async function enrollWhenReady(
+  db: Database,
+  context: TransactionContext,
+  actorId: string,
+  applicationId: string,
+): Promise<void> {
+  const facts = await withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{
+      handling_tenant_id: string;
+      program_version_id: string;
+      country_code: string;
+      delivery_mode: string;
+    }>(
+      sql`SELECT f.handling_tenant_id::text, f.program_version_id::text, f.country_code,
+                 f.delivery_mode
+            FROM admissions.application_gate_facts(${applicationId}::uuid) f`,
+    );
+    return result.rows[0];
+  });
+  if (facts === undefined) return;
+  if (!(DELIVERY_MODES as readonly string[]).includes(facts.delivery_mode)) return;
+  await tryEnrollAcceptedApplication(
+    db,
+    { context, actor: { type: 'person', id: actorId } },
+    applicationId,
+    {
+      tenantId: facts.handling_tenant_id,
+      programVersionId: facts.program_version_id,
+      countryCode: facts.country_code,
+      deliveryMode: facts.delivery_mode as DeliveryMode,
+    },
+  );
+}
+
+/**
  * The gate for the application's program in its market, by its handling
  * tenant (REG-01, REG-02, HEF-01; no override, OPS-03), before an offer, an
  * acceptance or an upheld appeal. A refusal is audited by the gate; staff
@@ -836,7 +886,7 @@ export async function decideOfferCondition(
   conditionId: string,
   body: DecideOfferConditionRequest,
 ): Promise<StaffOffersOutcome> {
-  return counsellorStep(
+  const decided = await counsellorStep(
     db,
     write,
     applicationId,
@@ -857,6 +907,16 @@ export async function decideOfferCondition(
       );
     },
   );
+  // The last condition met of an accepted offer makes the student (task 28).
+  if (body.status === 'met') {
+    await enrollWhenReady(
+      db,
+      tenantContext(write.caller, write.tenantId),
+      write.caller.personId,
+      applicationId,
+    );
+  }
+  return decided;
 }
 
 /** The offer belongs to the application in the path, as the caller's RLS shows it (404 otherwise). */
@@ -946,7 +1006,7 @@ export async function respondToOffer(
       'applicant',
     );
   }
-  return applicantStep(
+  const answered = await applicantStep(
     db,
     write,
     applicationId,
@@ -962,6 +1022,12 @@ export async function respondToOffer(
     },
     now,
   );
+  // The student record (task 28), also on a replay: a retried acceptance
+  // finds the first one (CMS-ADM-05) or completes one a failure missed.
+  if (accept) {
+    await enrollWhenReady(db, context, write.caller.personId, applicationId);
+  }
+  return answered;
 }
 
 /** The applicant appeals a rejection once, within 30 days (CMS-ADM-04, Decisions 50). */

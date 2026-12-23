@@ -192,6 +192,15 @@ export const ADVISORY_LOCK_KEYS = {
    * never forks (OPS-03; Milestone 1 task 26). Transaction-level.
    */
   applicationEligibility: 33,
+  /**
+   * The student record of one person (sis.enroll_accepted_application(),
+   * core.link_student(); Milestone 1 task 28): a keyed lock class, one lock
+   * per person. Two accepted applications of one person never race their
+   * student record, and the person links are brought in line after the
+   * enrollment's commit, never beside it. Transaction-level; taken after
+   * key 33 of the application.
+   */
+  studentRecords: 37,
 } as const;
 
 /**
@@ -322,3 +331,10 @@ export const PUBLIC_CATALOG_LISTING_LOCK_CLASS = 73_868_532;
  * races an eligibility or identity step of the same application.
  */
 export const APPLICATION_ELIGIBILITY_LOCK_CLASS = 73_868_533;
+
+/**
+ * First key of the student-record lock class (key 37): the IVU namespace
+ * digits followed by 37. The second key is hashtext(person id); two persons
+ * sharing a hash only wait for each other, which is harmless.
+ */
+export const STUDENT_RECORD_LOCK_CLASS = 73_868_537;

@@ -42,6 +42,8 @@ const REFUSALS: Readonly<
   // Decisions 51: eligibility or identity not settled.
   'admissions.offer_blocked': { status: 409, code: 'admissions.offer_blocked' },
   'admissions.offer_not_open': { status: 409, code: 'admissions.offer_not_open' },
+  // Task 28: the accepted offer has become a student record.
+  'admissions.offer_enrolled': { status: 409, code: 'admissions.offer_enrolled' },
   'admissions.offer_expired': { status: 409, code: 'admissions.offer_expired' },
   'admissions.offer_limit': { status: 409, code: 'admissions.offer_limit' },
   'admissions.decision_limit': { status: 409, code: 'admissions.decision_limit' },

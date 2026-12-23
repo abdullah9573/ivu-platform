@@ -16,8 +16,9 @@ import { hqContext, scopeContext } from '../testing/tenancy-fixtures.js';
 import { connect, createTestClients } from '../testing/test-database.js';
 
 // The academic RLS policy (database design D4; threat model PG-11) on
-// fixture tables: sis.student_tenant_links and assessment.attempts exist
-// only in this scratch database until their modules are built. Milestone 0
+// the migrated sis.student_tenant_links (task 28), loaded by hand, and a
+// fixture assessment.attempts that exists only in this scratch database
+// until its module is built. Milestone 0
 // task 8 prototyped the first D4 form, an IN (subquery) over
 // app.scope_students, and found a full scan of attempts
 // (apps/api/db/explain/academic-rls-prototype.md). After the Q-10 load test

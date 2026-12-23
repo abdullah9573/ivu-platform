@@ -15,7 +15,7 @@ import { IdentityModule } from './modules/identity/index.js';
 import { NotificationsModule } from './modules/notifications/index.js';
 import { PrivacyModule } from './modules/privacy/index.js';
 import { SecurityModule } from './modules/security/index.js';
-import { SisModule } from './modules/sis/index.js';
+import { SisModule, isStudent } from './modules/sis/index.js';
 import { TenancyModule } from './modules/tenancy/index.js';
 import {
   AuthContextCache,
@@ -164,6 +164,8 @@ export class AppModule {
           applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
           // An accepted invitation shows in the person's scope at once.
           forgetCallerContext: (principal) => contexts.forget(principal),
+          // Students hold the student self-scope role (task 28).
+          isStudent,
         }),
         // A creator sees the new tenant at once (task 14 review).
         TenancyModule.forRoot({ forgetCallerContext: (principal) => contexts.forget(principal) }),

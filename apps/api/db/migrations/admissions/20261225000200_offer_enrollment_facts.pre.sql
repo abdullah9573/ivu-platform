@@ -1,0 +1,119 @@
+-- What the student record needs from admissions (Milestone 1 task 28; SRS
+-- CMS-ADM-05 "create unique student record only after accepted offer and
+-- required checks", OPS-02; database design D3 "Source reads across
+-- schemas inside definer functions", D9; decision log 2026-12-25).
+--
+-- Two new definers owned by fn_admissions_offers (the owner of the offer
+-- definers, which already reads applications, offers, conditions and the
+-- offer blockers), executable only by fn_sis_enrollment, so only the sis
+-- definers of 20261225000300 can ask:
+--
+-- - admissions.enrollment_facts(p_application_id): under the offers lock of
+--   the application (advisory key 33, taken directly rather than through
+--   admissions.offers_application(), which raises for a withdrawn
+--   application where this answers "not ready"), whether
+--   the application is ready to become a student: accepted, its accepted
+--   offer's conditions all met, the eligibility and identity blockers empty
+--   (task 26), and no unresolved duplicate-person flag of the person (task
+--   25: an open, proposed or linked flag means the person may already be a
+--   student under another record, so an HQ officer decides first). Codes
+--   and ids only; the duplicate code never leaves the sis definer.
+-- - admissions.enrollment_candidates(p_after, p_limit): one page of
+--   accepted applications in id order with their gate facts, for the
+--   worker's repair sweep.
+--
+-- No existing fn_* function is replaced (they cannot be, 20261222110300).
+--
+-- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: two read definers owned by the NOLOGIN fn_admissions_offers (D3), executable only by fn_sis_enrollment as FUNCTION_GRANTS lists; an exact column read grant and owner policy on the duplicate-person flags (ids and status only)
+
+CREATE FUNCTION admissions.enrollment_facts(p_application_id uuid)
+  RETURNS TABLE (person_id uuid, handling_tenant_id uuid, program_version_id uuid,
+                 intake_id uuid, country_code text, delivery_mode text, offer_id uuid,
+                 waiting_code text)
+  LANGUAGE plpgsql
+  VOLATILE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_app record;
+  v_offer uuid;
+  v_waiting text;
+BEGIN
+  -- The offers lock of the application (key 33): a withdrawal, a condition
+  -- decision or an eligibility step of the same application waits for the
+  -- enrollment that read these facts, and the other way round.
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868533, pg_catalog.hashtext(p_application_id::text));
+  SELECT a.person_id, a.handling_tenant_id, a.program_version_id, a.intake_id, a.status,
+         e.country_code, e.delivery_mode
+    INTO v_app
+    FROM admissions.applications a
+    JOIN admissions.catalog_entries e ON e.id = a.catalog_entry_id
+   WHERE a.id = p_application_id AND a.handling_tenant_id IS NOT NULL;
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
+  SELECT o.id INTO v_offer
+    FROM admissions.offers o
+   WHERE o.application_id = p_application_id AND o.status = 'accepted';
+  IF v_app.status <> 'accepted' OR v_offer IS NULL THEN
+    v_waiting := 'not_accepted';
+  ELSIF EXISTS (SELECT 1 FROM admissions.offer_conditions c
+                 WHERE c.offer_id = v_offer AND c.status <> 'met') THEN
+    v_waiting := 'conditions_not_met';
+  ELSIF pg_catalog.cardinality(admissions.offer_blockers(p_application_id)) > 0 THEN
+    v_waiting := 'checks_not_passed';
+  ELSIF EXISTS (SELECT 1 FROM admissions.duplicate_person_flags f
+                 WHERE f.tenant_id = app.hq_tenant_id()
+                   AND v_app.person_id IN (f.person_id, f.other_person_id)
+                   AND f.status IN ('open', 'link_proposed', 'linked')) THEN
+    v_waiting := 'duplicate_person_review';
+  END IF;
+  RETURN QUERY SELECT v_app.person_id, v_app.handling_tenant_id, v_app.program_version_id,
+                      v_app.intake_id, v_app.country_code, v_app.delivery_mode, v_offer,
+                      v_waiting;
+END
+$fn$;
+COMMENT ON FUNCTION admissions.enrollment_facts(uuid) IS
+  'Whether an application is ready to become a student (accepted, conditions met, checks passed, no duplicate review), under advisory key 33 (task 28); for fn_sis_enrollment only.';
+
+CREATE FUNCTION admissions.enrollment_candidates(p_after uuid, p_limit integer)
+  RETURNS TABLE (application_id uuid, person_id uuid, handling_tenant_id uuid,
+                 program_version_id uuid, intake_id uuid, country_code text,
+                 delivery_mode text)
+  LANGUAGE sql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+  SELECT a.id, a.person_id, a.handling_tenant_id, a.program_version_id, a.intake_id,
+         e.country_code, e.delivery_mode
+    FROM admissions.applications a
+    JOIN admissions.catalog_entries e ON e.id = a.catalog_entry_id
+   WHERE a.status = 'accepted' AND a.handling_tenant_id IS NOT NULL
+     AND (p_after IS NULL OR a.id > p_after)
+   ORDER BY a.id
+   LIMIT LEAST(GREATEST(COALESCE(p_limit, 0), 0), 500)
+$fn$;
+COMMENT ON FUNCTION admissions.enrollment_candidates(uuid, integer) IS
+  'One page of accepted applications with their gate facts, for the enrollment repair sweep (task 28); for fn_sis_enrollment only.';
+
+-- The duplicate-person flags: ids and status only, never a name or HMAC.
+GRANT SELECT (tenant_id, person_id, other_person_id, status) ON admissions.duplicate_person_flags
+  TO fn_admissions_offers;
+CREATE POLICY offers_enrollment_select ON admissions.duplicate_person_flags FOR SELECT
+  TO fn_admissions_offers USING (true);
+
+-- Privileges first: the ACL moves with the ownership.
+REVOKE ALL ON FUNCTION admissions.enrollment_facts(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION admissions.enrollment_candidates(uuid, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION admissions.enrollment_facts(uuid),
+  admissions.enrollment_candidates(uuid, integer) TO fn_sis_enrollment;
+GRANT USAGE ON SCHEMA admissions TO fn_sis_enrollment;
+
+-- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
+-- only for the hand-over and revoked right after.
+GRANT CREATE ON SCHEMA admissions TO fn_admissions_offers;
+ALTER FUNCTION admissions.enrollment_facts(uuid) OWNER TO fn_admissions_offers;
+ALTER FUNCTION admissions.enrollment_candidates(uuid, integer) OWNER TO fn_admissions_offers;
+REVOKE CREATE ON SCHEMA admissions FROM fn_admissions_offers;

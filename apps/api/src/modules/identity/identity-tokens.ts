@@ -1,4 +1,4 @@
-import type { PersonPrincipal } from '../../platform/index.js';
+import type { Database, PersonPrincipal } from '../../platform/index.js';
 
 // Injection tokens of the identity module's own settings (Milestone 1 task 2).
 
@@ -17,3 +17,13 @@ export const IDENTITY_FORGET_CALLER_CONTEXT = Symbol('IDENTITY_FORGET_CALLER_CON
 
 /** Drops the cached auth context of a person's session (AuthContextCache.forget in the app). */
 export type ForgetIdentityCallerContext = (principal: PersonPrincipal) => Promise<void>;
+
+/**
+ * Whether a person has a student record (the `student` self-scope role of
+ * GET /v1/me, Milestone 1 task 28). The app shell passes the sis module's
+ * check, so identity never imports sis (no import cycle).
+ */
+export const STUDENT_RECORD_CHECK = Symbol('STUDENT_RECORD_CHECK');
+
+/** The student-record check: reads in the person's own self scope only. */
+export type StudentRecordCheck = (db: Database, personId: string) => Promise<boolean>;

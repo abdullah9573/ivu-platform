@@ -84,6 +84,7 @@ export const SCRATCH_DATABASES = [
   'scratch_applications',
   'scratch_eligibility',
   'scratch_offers',
+  'scratch_students',
 ] as const;
 export type ScratchDatabase = (typeof SCRATCH_DATABASES)[number];
 

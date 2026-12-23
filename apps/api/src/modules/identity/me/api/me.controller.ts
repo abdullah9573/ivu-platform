@@ -29,7 +29,12 @@ import {
   type Registrant,
   type RequestAuthorization,
 } from '../../../../platform/index.js';
-import { APPLICANT_CLIENT_IDS, SELF_REGISTRATION_ENABLED } from '../../identity-tokens.js';
+import {
+  APPLICANT_CLIENT_IDS,
+  SELF_REGISTRATION_ENABLED,
+  STUDENT_RECORD_CHECK,
+  type StudentRecordCheck,
+} from '../../identity-tokens.js';
 import {
   FirstSignInSessionEndedError,
   registerOnFirstSignIn,
@@ -73,6 +78,7 @@ export class MeController {
     @Inject(IDENTITY_STORE) private readonly identities: IdentityStore,
     @Inject(SELF_REGISTRATION_ENABLED) private readonly registrationEnabled: boolean,
     @Inject(APPLICANT_CLIENT_IDS) private readonly applicantClientIds: readonly string[],
+    @Inject(STUDENT_RECORD_CHECK) private readonly isStudent: StudentRecordCheck,
   ) {}
 
   @Get()
@@ -103,7 +109,11 @@ export class MeController {
     const selfPermissions = await readSelfPermissions(
       this.api.reader,
       access.personId,
-      selfRolesOf({ clientId: principal.clientId, applicantClientIds: this.applicantClientIds }),
+      selfRolesOf({
+        clientId: principal.clientId,
+        applicantClientIds: this.applicantClientIds,
+        isStudent: await this.isStudent(this.api.reader, access.personId),
+      }),
     );
     const me = await describeMe(this.api.reader, access, selfPermissions);
     // The caller's own name only (owner decision 2026-12-19, Q-11).
