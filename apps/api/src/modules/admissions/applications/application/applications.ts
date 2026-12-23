@@ -208,6 +208,8 @@ const REFUSALS: Readonly<Record<string, { readonly status: 403 | 404 | 409 | 422
   'admissions.reassignment_blocked': { status: 409 },
   'admissions.reassign_reason_invalid': { status: 422 },
   'admissions.reassign_same_tenant': { status: 409 },
+  // A declined offer closes its intake to the person (Decisions 50, task 27).
+  'admissions.application_intake_declined': { status: 409 },
 };
 
 /** A fixed problem for a refusal of the application paths; anything else unchanged. */
@@ -419,14 +421,25 @@ export async function readOwnApplication(
   applicationId: string,
 ): Promise<Application> {
   const context = selfContext(caller);
-  const { row, documents, history } = await withTransactionContext(db, context, async (tx) => {
-    const own = await ownRow(tx, caller, applicationId);
-    return {
-      row: own,
-      documents: await documentRows(tx, applicationId),
-      history: await historyRows(tx, applicationId),
-    };
-  });
+  const { row, documents, history, liveOffer } = await withTransactionContext(
+    db,
+    context,
+    async (tx) => {
+      const own = await ownRow(tx, caller, applicationId);
+      // A live (issued or accepted) offer is answered, never withdrawn (task 27).
+      const live = await tx.execute<{ live: boolean }>(
+        sql`SELECT EXISTS (SELECT 1 FROM admissions.offers o
+                          WHERE o.application_id = ${applicationId}::uuid
+                            AND o.status IN ('issued', 'accepted')) AS live`,
+      );
+      return {
+        row: own,
+        documents: await documentRows(tx, applicationId),
+        history: await historyRows(tx, applicationId),
+        liveOffer: live.rows[0]?.live === true,
+      };
+    },
+  );
   const facts = await documentFacts(db, context, documents);
   const accepted = row.policy_version_id !== null;
   return {
@@ -441,7 +454,7 @@ export async function readOwnApplication(
     privacyNoticeAcceptedAt: isoOrNull(row.policy_accepted_at),
     documents: toDocuments(documents, facts),
     history: toHistory(history),
-    allowedActions: allowedApplicantActions(row.status, accepted),
+    allowedActions: allowedApplicantActions(row.status, accepted, liveOffer),
     rowVersion: Number(row.row_version),
     submittedAt: isoOrNull(row.submitted_at),
     createdAt: iso(row.created_at),

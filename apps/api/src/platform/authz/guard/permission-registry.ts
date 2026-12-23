@@ -190,6 +190,8 @@ export const PERMISSION_REGISTRY = {
   // on the HQ object; the database checks each code again.
   'admissions.eligibility_exception.decide': role,
   'admissions.identity.confirm': role,
+  // Milestone 1 task 27: HQ decides appeals of rejections (Q-16, Decisions 50).
+  'admissions.appeal.decide': role,
 } as const satisfies Readonly<Record<string, PermissionDefinition>>;
 
 /** A permission code a route may declare. */
