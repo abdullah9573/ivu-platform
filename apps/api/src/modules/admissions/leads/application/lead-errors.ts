@@ -46,6 +46,27 @@ const REFUSALS: Readonly<
   // retry answer, never one that names the hold (SEC-08).
   'admissions.lead_shred_held': { status: 409, code: 'admissions.retry' },
   'admissions.lead_shred_invalid': { status: 409, code: 'admissions.lead_status_invalid' },
+  // The HQ duplicate-person queue (task 25, migration 20261223180200). An
+  // unavailable person (erased, or under a legal hold) gets one generic
+  // code that never names a hold (SEC-08).
+  'admissions.duplicate_person_not_found': { status: 404, code: 'not_found' },
+  'admissions.duplicate_person_action_invalid': {
+    status: 422,
+    code: 'admissions.duplicate_person_action_invalid',
+  },
+  'admissions.duplicate_person_transition_invalid': {
+    status: 409,
+    code: 'admissions.duplicate_person_transition_invalid',
+  },
+  'admissions.duplicate_person_self_approval': {
+    status: 403,
+    code: 'admissions.duplicate_person_self_approval',
+  },
+  'admissions.duplicate_person_unavailable': {
+    status: 409,
+    code: 'admissions.duplicate_person_unavailable',
+  },
+  'admissions.version_conflict': { status: 409, code: 'admissions.version_conflict' },
 };
 
 /** The database refusal behind an error: its SQLSTATE, message prefix and constraint. */

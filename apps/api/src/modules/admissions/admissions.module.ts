@@ -11,6 +11,7 @@ import {
 } from './applications/api/staff-applications.controller.js';
 import { CatalogEntriesController } from './catalog/api/catalog-entries.controller.js';
 import { PublicCatalogController } from './catalog/api/public-catalog.controller.js';
+import { DuplicatePersonsController } from './duplicate-persons/api/duplicate-persons.controller.js';
 import {
   ADMISSIONS_ALERT_SINK,
   ADMISSIONS_APPLICANT_CLIENT_IDS,
@@ -37,7 +38,8 @@ export interface AdmissionsModuleOptions {
  * duplicate-lead check and the HQ dispute queue (Milestone 1 task 23,
  * OPS-02), the tenants' catalog entries with the public program catalog
  * (Milestone 1 task 22, CMS-ADM-01), and applications with their documents
- * (Milestone 1 task 24, CMS-ADM-02). It uses the API's database clients
+ * (Milestone 1 task 24, CMS-ADM-02), and the HQ queue of duplicate
+ * persons found at submission (Milestone 1 task 25). It uses the API's database clients
  * from DatabaseModule (global).
  */
 @Module({})
@@ -53,6 +55,7 @@ export class AdmissionsModule {
         ApplicantApplicationsController,
         TenantApplicationsController,
         ApplicationReassignmentController,
+        DuplicatePersonsController,
       ],
       providers: [
         { provide: ADMISSIONS_KEY_STORE, useValue: options.keyStore },

@@ -657,6 +657,114 @@ ALTER FUNCTION admissions.current_application_notice(p_country_code text) OWNER 
 COMMENT ON FUNCTION admissions.current_application_notice(p_country_code text) IS 'The current application-processing notice version for a market country (task 24).';
 
 --
+-- Name: decide_duplicate_person(uuid, text, integer, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+CREATE FUNCTION admissions.decide_duplicate_person(p_flag_id uuid, p_action text, p_row_version integer, p_correlation_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_flag record;
+  v_held boolean;
+  v_to text;
+BEGIN
+  IF v_me IS NULL OR NOT (app.hq_tenant_id() = ANY ((SELECT app.tenant_ids())::uuid[]))
+     OR NOT core.caller_holds_hq_admissions_permission('admissions.duplicate_person.review') THEN
+    RAISE EXCEPTION 'admissions.permission_denied: the caller may not review duplicate persons'
+      USING ERRCODE = '42501';
+  END IF;
+  IF p_action IS NULL OR p_action NOT IN ('keep_separate', 'propose_link', 'approve_link',
+                                          'reject_link', 'reopen') THEN
+    RAISE EXCEPTION 'admissions.duplicate_person_action_invalid: unknown action'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  SELECT f.person_id, f.other_person_id INTO v_flag
+    FROM admissions.duplicate_person_flags f
+   WHERE f.tenant_id = app.hq_tenant_id() AND f.id = p_flag_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'admissions.duplicate_person_not_found: no such flag'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  -- No officer decides a flag about themself (conflict of interest; commit
+  -- review of PR #100).
+  IF v_me IN (v_flag.person_id, v_flag.other_person_id) THEN
+    RAISE EXCEPTION 'admissions.permission_denied: an officer never decides a flag about themself'
+      USING ERRCODE = '42501';
+  END IF;
+  -- Lock order, as in admissions.match_duplicate_person(): the holds lock 24
+  -- first (the hold checks, held to commit), then key 29 for both persons in
+  -- sorted order, then the row.
+  v_held := privacy.person_on_hold(v_flag.person_id)
+            OR privacy.person_on_hold(v_flag.other_person_id);
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    73868529, pg_catalog.hashtext(LEAST(v_flag.person_id, v_flag.other_person_id)::text));
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    73868529, pg_catalog.hashtext(GREATEST(v_flag.person_id, v_flag.other_person_id)::text));
+  SELECT f.status, f.person_id, f.other_person_id, f.proposed_by, f.row_version INTO v_flag
+    FROM admissions.duplicate_person_flags f
+   WHERE f.tenant_id = app.hq_tenant_id() AND f.id = p_flag_id
+     FOR UPDATE;
+  IF v_flag.row_version <> p_row_version THEN
+    RAISE EXCEPTION 'admissions.version_conflict: the flag changed since it was read'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  v_to := CASE
+    WHEN p_action = 'keep_separate' AND v_flag.status = 'open' THEN 'kept_separate'
+    WHEN p_action = 'propose_link' AND v_flag.status = 'open' THEN 'link_proposed'
+    WHEN p_action = 'approve_link' AND v_flag.status = 'link_proposed' THEN 'linked'
+    WHEN p_action = 'reject_link' AND v_flag.status = 'link_proposed' THEN 'open'
+    WHEN p_action = 'reopen' AND v_flag.status IN ('kept_separate', 'linked') THEN 'open'
+  END;
+  IF v_to IS NULL THEN
+    RAISE EXCEPTION 'admissions.duplicate_person_transition_invalid: not an allowed step'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_action = 'approve_link' AND v_flag.proposed_by = v_me THEN
+    RAISE EXCEPTION 'admissions.duplicate_person_self_approval: a second officer approves the link'
+      USING ERRCODE = '42501';
+  END IF;
+  -- A link is made, or undone, only between active persons without a hold:
+  -- an erased person has no record left to link, and a held record stays
+  -- exactly as it was (SEC-08).
+  IF p_action IN ('propose_link', 'approve_link')
+     OR (p_action = 'reopen' AND v_flag.status = 'linked') THEN
+    IF v_held OR (SELECT pg_catalog.count(*) FROM core.persons p
+                   WHERE p.id IN (v_flag.person_id, v_flag.other_person_id)
+                     AND p.status = 'active') <> 2 THEN
+      RAISE EXCEPTION 'admissions.duplicate_person_unavailable: the persons cannot be linked now'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  UPDATE admissions.duplicate_person_flags f
+     SET status = v_to,
+         proposed_by = CASE WHEN v_to = 'link_proposed' THEN v_me
+                            WHEN v_to = 'linked' THEN f.proposed_by END,
+         proposed_at = CASE WHEN v_to = 'link_proposed' THEN pg_catalog.now()
+                            WHEN v_to = 'linked' THEN f.proposed_at END,
+         decided_by = CASE WHEN v_to IN ('kept_separate', 'linked') THEN v_me END,
+         decided_at = CASE WHEN v_to IN ('kept_separate', 'linked') THEN pg_catalog.now() END,
+         row_version = f.row_version + 1, updated_at = pg_catalog.now()
+   WHERE f.tenant_id = app.hq_tenant_id() AND f.id = p_flag_id;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, correlation_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'admin', 'admissions.duplicate_person.decided',
+          'success', p_action, 'person', v_me, 'admissions.duplicate_person_flag', p_flag_id,
+          app.hq_tenant_id(), p_correlation_id);
+END
+$$;
+
+ALTER FUNCTION admissions.decide_duplicate_person(p_flag_id uuid, p_action text, p_row_version integer, p_correlation_id uuid) OWNER TO fn_admissions_dedupe;
+
+--
+-- Name: FUNCTION decide_duplicate_person(p_flag_id uuid, p_action text, p_row_version integer, p_correlation_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+COMMENT ON FUNCTION admissions.decide_duplicate_person(p_flag_id uuid, p_action text, p_row_version integer, p_correlation_id uuid) IS 'An HQ admissions officer keeps two persons separate, or proposes, approves (a second officer), rejects or reopens a link; audited (task 25).';
+
+--
 -- Name: decide_lead_dispute(uuid, text, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
 --
 
@@ -762,6 +870,87 @@ ALTER FUNCTION admissions.decide_lead_dispute(p_dispute_id uuid, p_decision text
 --
 
 COMMENT ON FUNCTION admissions.decide_lead_dispute(p_dispute_id uuid, p_decision text, p_correlation_id uuid) IS 'HQ decides a lead dispute: which side keeps the person (the other open lead is closed as lost) or both keep it; audited (OPS-02).';
+
+--
+-- Name: flag_duplicate_persons(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+CREATE FUNCTION admissions.flag_duplicate_persons(p_application_id uuid, p_correlation_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'admissions.permission_denied: a submission is a signed-in person''s'
+      USING ERRCODE = '42501';
+  END IF;
+  -- The caller's own submitted application (the owner's policy shows open
+  -- applications only: submitted, under review, waitlisted).
+  PERFORM 1 FROM admissions.applications a
+   WHERE a.id = p_application_id AND a.person_id = v_me;
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
+  PERFORM admissions.match_duplicate_person(v_me, p_application_id, p_correlation_id);
+END
+$$;
+
+ALTER FUNCTION admissions.flag_duplicate_persons(p_application_id uuid, p_correlation_id uuid) OWNER TO fn_admissions_dedupe;
+
+--
+-- Name: FUNCTION flag_duplicate_persons(p_application_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+COMMENT ON FUNCTION admissions.flag_duplicate_persons(p_application_id uuid, p_correlation_id uuid) IS 'Flags to HQ the persons whose identity HMAC matches the submitting applicant''s (task 25); returns nothing.';
+
+--
+-- Name: flag_open_duplicate_persons(integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+CREATE FUNCTION admissions.flag_open_duplicate_persons(p_limit integer) RETURNS TABLE(raised integer, page_size integer)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_after uuid;
+  v_last uuid;
+  v_app record;
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 1000 THEN
+    RAISE EXCEPTION 'admissions.sweep_limit: the batch size is 1 to 1000'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  SELECT w.last_application_id INTO v_after
+    FROM admissions.duplicate_person_sweep w WHERE w.id FOR UPDATE;
+  raised := 0;
+  page_size := 0;
+  FOR v_app IN
+    SELECT a.id, a.person_id FROM admissions.applications a
+     WHERE v_after IS NULL OR a.id > v_after
+     ORDER BY a.id
+     LIMIT p_limit
+  LOOP
+    raised := raised + admissions.match_duplicate_person(v_app.person_id, v_app.id, NULL);
+    page_size := page_size + 1;
+    v_last := v_app.id;
+  END LOOP;
+  -- An empty page wraps the cursor to the start.
+  UPDATE admissions.duplicate_person_sweep w
+     SET last_application_id = v_last, updated_at = pg_catalog.now()
+   WHERE w.id;
+  RETURN NEXT;
+END
+$$;
+
+ALTER FUNCTION admissions.flag_open_duplicate_persons(p_limit integer) OWNER TO fn_admissions_dedupe;
+
+--
+-- Name: FUNCTION flag_open_duplicate_persons(p_limit integer); Type: COMMENT; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+COMMENT ON FUNCTION admissions.flag_open_duplicate_persons(p_limit integer) IS 'Worker repair: matches again the next page of open applications after the saved cursor (task 25); returns the flags raised and the page size.';
 
 --
 -- Name: guard_application_change(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
@@ -964,6 +1153,108 @@ ALTER FUNCTION admissions.guard_application_document_change() OWNER TO app_migra
 --
 
 COMMENT ON FUNCTION admissions.guard_application_document_change() IS 'Document guard: only the applicant attaches or removes documents of their own draft, at most 20 (task 24).';
+
+--
+-- Name: guard_application_reassignment_hold(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
+--
+
+CREATE FUNCTION admissions.guard_application_reassignment_hold() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF privacy.person_on_hold(NEW.person_id) THEN
+    RAISE EXCEPTION 'admissions.reassignment_blocked: the application cannot be reassigned now'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION admissions.guard_application_reassignment_hold() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_application_reassignment_hold(); Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION admissions.guard_application_reassignment_hold() IS 'Refuses moving an application to another handling tenant while a legal hold covers its person or handling tenant (task 25, SEC-08).';
+
+--
+-- Name: guard_duplicate_person_flag(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
+--
+
+CREATE FUNCTION admissions.guard_duplicate_person_flag() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'open' OR NEW.row_version <> 1 THEN
+      RAISE EXCEPTION 'admissions.duplicate_person_transition_invalid: a flag starts open'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF NEW.person_id IS DISTINCT FROM OLD.person_id
+     OR NEW.other_person_id IS DISTINCT FROM OLD.other_person_id
+     OR NEW.application_id IS DISTINCT FROM OLD.application_id
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'admissions.duplicate_person_transition_invalid: a flag names its persons once'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN
+    RAISE EXCEPTION 'admissions.duplicate_person_transition_invalid: every change is a step'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NOT ((OLD.status = 'open' AND NEW.status IN ('kept_separate', 'link_proposed'))
+          OR (OLD.status = 'link_proposed' AND NEW.status IN ('linked', 'open'))
+          OR (OLD.status IN ('kept_separate', 'linked') AND NEW.status = 'open')) THEN
+    RAISE EXCEPTION 'admissions.duplicate_person_transition_invalid: not an allowed step'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'admissions.permission_denied: a decision is a signed-in person''s'
+      USING ERRCODE = '42501';
+  END IF;
+  IF v_me IN (OLD.person_id, OLD.other_person_id) THEN
+    RAISE EXCEPTION 'admissions.permission_denied: an officer never decides a flag about themself'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NEW.status = 'link_proposed' AND NEW.proposed_by IS DISTINCT FROM v_me THEN
+    RAISE EXCEPTION 'admissions.permission_denied: the proposer is the caller'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NEW.status IN ('kept_separate', 'linked') AND NEW.decided_by IS DISTINCT FROM v_me THEN
+    RAISE EXCEPTION 'admissions.permission_denied: the decider is the caller'
+      USING ERRCODE = '42501';
+  END IF;
+  -- Two-person approval: the approver of a link is never its proposer.
+  IF NEW.status = 'linked' AND NEW.proposed_by IS NOT DISTINCT FROM OLD.proposed_by
+     AND OLD.proposed_by = v_me THEN
+    RAISE EXCEPTION 'admissions.duplicate_person_self_approval: a second officer approves the link'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NEW.status = 'linked' AND NEW.proposed_by IS DISTINCT FROM OLD.proposed_by THEN
+    RAISE EXCEPTION 'admissions.duplicate_person_transition_invalid: the proposal stays as made'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.row_version <> OLD.row_version + 1 THEN
+    RAISE EXCEPTION 'admissions.duplicate_person_transition_invalid: the row version steps by one'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION admissions.guard_duplicate_person_flag() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_duplicate_person_flag(); Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION admissions.guard_duplicate_person_flag() IS 'The duplicate-person flag status machine and its two-person rule (task 25, D8).';
 
 --
 -- Name: guard_lead_change(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
@@ -1224,6 +1515,91 @@ ALTER FUNCTION admissions.mark_lead_key_destroyed(p_tenant_id uuid, p_lead_id uu
 --
 
 COMMENT ON FUNCTION admissions.mark_lead_key_destroyed(p_tenant_id uuid, p_lead_id uuid) IS 'Marks a shredded lead''s key destroyed (task 24).';
+
+--
+-- Name: match_duplicate_person(uuid, uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+CREATE FUNCTION admissions.match_duplicate_person(p_person_id uuid, p_application_id uuid, p_correlation_id uuid) RETURNS integer
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_hmac bytea;
+  v_key_version integer;
+  v_room integer;
+  v_candidates uuid[] := ARRAY[]::uuid[];
+  v_other uuid;
+  v_lock uuid;
+  v_flag uuid;
+  v_raised integer := 0;
+BEGIN
+  SELECT p.identity_hmac, p.identity_hmac_key_version INTO v_hmac, v_key_version
+    FROM core.persons p
+   WHERE p.id = p_person_id AND p.status = 'active';
+  IF v_hmac IS NULL OR privacy.person_on_hold(p_person_id) THEN
+    RETURN 0;
+  END IF;
+  SELECT 5 - pg_catalog.count(*) INTO v_room
+    FROM admissions.duplicate_person_flags f
+   WHERE f.tenant_id = app.hq_tenant_id() AND f.person_id = p_person_id;
+  IF v_room <= 0 THEN
+    RETURN 0;
+  END IF;
+  FOR v_other IN
+    SELECT p.id FROM core.persons p
+     WHERE p.identity_hmac = v_hmac AND p.identity_hmac_key_version = v_key_version
+       AND p.status = 'active' AND p.id <> p_person_id
+       -- A pair flagged before (any status) is left out.
+       AND NOT EXISTS (SELECT 1 FROM admissions.duplicate_person_flags f
+                        WHERE f.tenant_id = app.hq_tenant_id()
+                          AND LEAST(f.person_id, f.other_person_id) = LEAST(p.id, p_person_id)
+                          AND GREATEST(f.person_id, f.other_person_id)
+                              = GREATEST(p.id, p_person_id))
+     ORDER BY p.id
+  LOOP
+    EXIT WHEN pg_catalog.cardinality(v_candidates) >= v_room;
+    CONTINUE WHEN privacy.person_on_hold(v_other)
+                  OR NOT core.person_has_live_application(v_other);
+    v_candidates := v_candidates || v_other;
+  END LOOP;
+  IF pg_catalog.cardinality(v_candidates) = 0 THEN
+    RETURN 0;
+  END IF;
+  -- Key 29 for every person involved, in one sorted pass.
+  FOR v_lock IN
+    SELECT DISTINCT x FROM pg_catalog.unnest(v_candidates || p_person_id) AS x ORDER BY x
+  LOOP
+    PERFORM pg_catalog.pg_advisory_xact_lock(73868529, pg_catalog.hashtext(v_lock::text));
+  END LOOP;
+  FOREACH v_other IN ARRAY v_candidates LOOP
+    v_flag := NULL;
+    INSERT INTO admissions.duplicate_person_flags (tenant_id, person_id, other_person_id,
+                                                   application_id)
+    VALUES (app.hq_tenant_id(), p_person_id, v_other, p_application_id)
+    ON CONFLICT DO NOTHING
+    RETURNING id INTO v_flag;
+    IF v_flag IS NOT NULL THEN
+      v_raised := v_raised + 1;
+      INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action,
+                                outcome, reason_code, actor_type, actor_id, target_type,
+                                target_id, target_tenant_id, correlation_id)
+      VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'admin',
+              'admissions.duplicate_person.flagged', 'success', 'identity_match', 'system', NULL,
+              'admissions.duplicate_person_flag', v_flag, app.hq_tenant_id(), p_correlation_id);
+    END IF;
+  END LOOP;
+  RETURN v_raised;
+END
+$$;
+
+ALTER FUNCTION admissions.match_duplicate_person(p_person_id uuid, p_application_id uuid, p_correlation_id uuid) OWNER TO fn_admissions_dedupe;
+
+--
+-- Name: FUNCTION match_duplicate_person(p_person_id uuid, p_application_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+COMMENT ON FUNCTION admissions.match_duplicate_person(p_person_id uuid, p_application_id uuid, p_correlation_id uuid) IS 'Flags the active, unheld persons with a live application whose identity HMAC matches one person''s (task 25); its owner only.';
 
 --
 -- Name: pending_lead_key_destructions(timestamp with time zone, uuid, integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_submit
@@ -1531,6 +1907,36 @@ ALTER FUNCTION admissions.record_catalog_entry_status() OWNER TO fn_admissions_h
 --
 
 COMMENT ON FUNCTION admissions.record_catalog_entry_status() IS 'AFTER trigger: a catalog entry status change joins admissions.status_history (D8).';
+
+--
+-- Name: record_duplicate_person_status(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
+--
+
+CREATE FUNCTION admissions.record_duplicate_person_status() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    INSERT INTO admissions.duplicate_person_events (tenant_id, flag_id, from_status, to_status,
+                                                    actor_type, actor_id)
+    VALUES (NEW.tenant_id, NEW.id, NULL, NEW.status, 'system', NULL);
+  ELSE
+    INSERT INTO admissions.duplicate_person_events (tenant_id, flag_id, from_status, to_status,
+                                                    actor_type, actor_id)
+    VALUES (NEW.tenant_id, NEW.id, OLD.status, NEW.status, 'person', app.person_id());
+  END IF;
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION admissions.record_duplicate_person_status() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION record_duplicate_person_status(); Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION admissions.record_duplicate_person_status() IS 'Writes the timeline row of every duplicate-person flag status (task 25, D8).';
 
 --
 -- Name: record_lead_status(); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
@@ -5847,6 +6253,72 @@ ALTER FUNCTION core.hq_access_alert_address(p_alert_id uuid) OWNER TO fn_core_id
 COMMENT ON FUNCTION core.hq_access_alert_address(p_alert_id uuid) IS 'Encrypted email of a current HQ access alert recipient, for the email job (Milestone 1 task 57).';
 
 --
+-- Name: index_applicant_identity(uuid, bytea, integer); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.index_applicant_identity(p_application_id uuid, p_hmac bytea, p_key_version integer) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_status text;
+  v_key_version integer;
+  v_held boolean;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.identity_index_not_allowed: only the signed-in applicant'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF p_hmac IS NULL OR pg_catalog.length(p_hmac) <> 32 OR p_key_version IS NULL
+     OR p_key_version < 1 THEN
+    RAISE EXCEPTION 'core.identity_index_invalid: a 32-byte HMAC and its key version'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  -- The holds lock 24 first, held to commit (a hold placed meanwhile is
+  -- seen or waits); its answer is used only after the application check,
+  -- so the error never depends on a hold.
+  v_held := privacy.person_on_hold(v_me);
+  -- Only at or after a submission of the caller's own (task 25: "set at
+  -- submission").
+  PERFORM 1 FROM admissions.applications a
+   WHERE a.id = p_application_id AND a.person_id = v_me
+     AND a.status NOT IN ('draft', 'withdrawn');
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'core.identity_index_not_allowed: no submitted application of the caller'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- Then the person row (an erasure, which locks it too, either went
+  -- before, and the status says so, or waits).
+  SELECT p.status, p.identity_hmac_key_version INTO v_status, v_key_version
+    FROM core.persons p WHERE p.id = v_me FOR UPDATE;
+  IF NOT FOUND OR v_status <> 'active' THEN
+    RETURN;
+  END IF;
+  -- A hold stops destruction, not creation (coordinator decisions
+  -- 2026-12-23): under a hold only a first fingerprint is stored; an
+  -- existing one is never replaced, so a held record stays as it was.
+  IF v_held AND v_key_version IS NOT NULL THEN
+    RETURN;
+  END IF;
+  -- Written on every call (the owner reads no HMAC: its column grants are
+  -- for writing only), so a replay only bumps the row version.
+  UPDATE core.persons p
+     SET identity_hmac = p_hmac, identity_hmac_key_version = p_key_version,
+         row_version = p.row_version + 1, updated_at = pg_catalog.now()
+   WHERE p.id = v_me;
+END
+$$;
+
+ALTER FUNCTION core.index_applicant_identity(p_application_id uuid, p_hmac bytea, p_key_version integer) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION index_applicant_identity(p_application_id uuid, p_hmac bytea, p_key_version integer); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.index_applicant_identity(p_application_id uuid, p_hmac bytea, p_key_version integer) IS 'Sets the signed-in applicant''s identity HMAC at submission (task 25, D14, D23): active persons with a live application only.';
+
+--
 -- Name: invite_member(uuid, text, text, bytea, integer, bytea); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
 --
 
@@ -7086,6 +7558,176 @@ ALTER FUNCTION core.overdue_suspension_reviews(p_after interval) OWNER TO fn_cor
 COMMENT ON FUNCTION core.overdue_suspension_reviews(p_after interval) IS 'Suspensions still waiting for their second-person review after the period (Decision 12, PR #47 (e)).';
 
 --
+-- Name: applications; Type: TABLE; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TABLE admissions.applications (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    person_id uuid NOT NULL,
+    catalog_entry_id uuid NOT NULL,
+    intake_id uuid NOT NULL,
+    program_version_id uuid NOT NULL,
+    handling_tenant_id uuid,
+    lead_tenant_id uuid,
+    lead_id uuid,
+    application_number text,
+    policy_version_id uuid,
+    policy_accepted_at timestamp with time zone,
+    answers_dek_id uuid,
+    form_answers_enc bytea,
+    status text DEFAULT 'draft'::text NOT NULL,
+    submitted_at timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT applications_answers_envelope CHECK (((substr(form_answers_enc, 1, 4) = '\x49564501'::bytea) AND ((length(form_answers_enc) >= 32) AND (length(form_answers_enc) <= 16384)))),
+    CONSTRAINT applications_answers_pair CHECK (((form_answers_enc IS NULL) = (answers_dek_id IS NULL))),
+    CONSTRAINT applications_draft_unsubmitted CHECK (((status <> 'draft'::text) OR (submitted_at IS NULL))),
+    CONSTRAINT applications_lead_pair CHECK (((lead_id IS NULL) = (lead_tenant_id IS NULL))),
+    CONSTRAINT applications_number_format CHECK ((application_number ~ '^A[0-9]{4}-[0-9]{7,}$'::text)),
+    CONSTRAINT applications_policy_pair CHECK (((policy_version_id IS NULL) = (policy_accepted_at IS NULL))),
+    CONSTRAINT applications_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT applications_status_known CHECK ((status = ANY (ARRAY['draft'::text, 'submitted'::text, 'under_review'::text, 'waitlisted'::text, 'offer_made'::text, 'accepted'::text, 'declined'::text, 'rejected'::text, 'withdrawn'::text]))),
+    CONSTRAINT applications_submission_set CHECK ((((submitted_at IS NULL) = (application_number IS NULL)) AND ((submitted_at IS NULL) = (handling_tenant_id IS NULL)))),
+    CONSTRAINT applications_submitted_complete CHECK (((status = ANY (ARRAY['draft'::text, 'withdrawn'::text])) OR ((submitted_at IS NOT NULL) AND (policy_version_id IS NOT NULL) AND (form_answers_enc IS NOT NULL))))
+);
+
+ALTER TABLE ONLY admissions.applications FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE admissions.applications OWNER TO app_migrator;
+
+--
+-- Name: TABLE applications; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON TABLE admissions.applications IS 'Applications (CMS-ADM-02): HQ-owned with a handling tenant (kind H); answers encrypted under the person''s key (D14).';
+
+--
+-- Name: COLUMN applications.id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.applications.id IS 'class=internal';
+
+--
+-- Name: COLUMN applications.person_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.applications.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN applications.catalog_entry_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.applications.catalog_entry_id IS 'class=internal';
+
+--
+-- Name: COLUMN applications.intake_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.applications.intake_id IS 'class=internal';
+
+--
+-- Name: COLUMN applications.program_version_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.applications.program_version_id IS 'class=internal';
+
+--
+-- Name: COLUMN applications.handling_tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.applications.handling_tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN applications.lead_tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.applications.lead_tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN applications.lead_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.applications.lead_id IS 'class=internal';
+
+--
+-- Name: COLUMN applications.application_number; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.applications.application_number IS 'class=internal';
+
+--
+-- Name: COLUMN applications.policy_version_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.applications.policy_version_id IS 'class=internal';
+
+--
+-- Name: COLUMN applications.policy_accepted_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.applications.policy_accepted_at IS 'class=internal';
+
+--
+-- Name: COLUMN applications.answers_dek_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.applications.answers_dek_id IS 'class=internal';
+
+--
+-- Name: COLUMN applications.form_answers_enc; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.applications.form_answers_enc IS 'class=pii; encrypted under the person key';
+
+--
+-- Name: COLUMN applications.status; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.applications.status IS 'class=internal';
+
+--
+-- Name: COLUMN applications.submitted_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.applications.submitted_at IS 'class=internal';
+
+--
+-- Name: COLUMN applications.row_version; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.applications.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN applications.created_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.applications.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN applications.updated_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.applications.updated_at IS 'class=internal';
+
+--
+-- Name: person_has_live_application(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.person_has_live_application(p_person_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM admissions.applications a WHERE ((a.person_id = person_has_live_application.p_person_id) AND (a.status <> ALL (ARRAY['draft'::text, 'withdrawn'::text])))));
+
+ALTER FUNCTION core.person_has_live_application(p_person_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION person_has_live_application(p_person_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.person_has_live_application(p_person_id uuid) IS 'Whether the person has a submitted, not withdrawn application (task 25 duplicate match).';
+
+--
 -- Name: person_record_for_privacy(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -8156,6 +8798,31 @@ ALTER FUNCTION core.record_staff_provisioning_refused(p_tenant_id uuid, p_member
 --
 
 COMMENT ON FUNCTION core.record_staff_provisioning_refused(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) IS 'Audit event of a refused staff provisioning (task 3).';
+
+--
+-- Name: refuse_person_unerase(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.refuse_person_unerase() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF OLD.status = 'erased' AND (NEW.status <> 'erased' OR NEW.identity_hmac IS NOT NULL) THEN
+    RAISE EXCEPTION 'core.person_erased: an erased person is never restored'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.refuse_person_unerase() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION refuse_person_unerase(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.refuse_person_unerase() IS 'Refuses any change that restores an erased person or gives them an identity HMAC (task 25, D14).';
 
 --
 -- Name: register_person(text, text, bytea, integer, uuid, bytea, bytea, bytea, bytea, integer); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
@@ -10014,6 +10681,97 @@ ALTER FUNCTION core.tenant_status_guard() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION core.tenant_status_guard() IS 'Refuses a tenant status change that is not an allowed, recorded transition (FMS-08).';
+
+--
+-- Name: unindex_applicant_identity(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.unindex_applicant_identity() RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_status text;
+BEGIN
+  -- Under a hold the fingerprint stays (SEC-08); the worker clears it after
+  -- the release (core.unindex_withdrawn_applicants()). Holds lock 24 first.
+  IF v_me IS NULL OR privacy.person_on_hold(v_me) THEN
+    RETURN;
+  END IF;
+  SELECT p.status INTO v_status FROM core.persons p WHERE p.id = v_me FOR UPDATE;
+  IF NOT FOUND OR v_status <> 'active' THEN
+    RETURN;
+  END IF;
+  PERFORM 1 FROM admissions.applications a
+   WHERE a.person_id = v_me AND a.status NOT IN ('draft', 'withdrawn');
+  IF FOUND THEN
+    RETURN;
+  END IF;
+  UPDATE core.persons p
+     SET identity_hmac = NULL, identity_hmac_key_version = NULL,
+         row_version = p.row_version + 1, updated_at = pg_catalog.now()
+   WHERE p.id = v_me;
+END
+$$;
+
+ALTER FUNCTION core.unindex_applicant_identity() OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION unindex_applicant_identity(); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.unindex_applicant_identity() IS 'Clears the signed-in person''s identity HMAC once no application of theirs is live (task 25): withdrawn applicants never match.';
+
+--
+-- Name: unindex_withdrawn_applicants(integer); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.unindex_withdrawn_applicants(p_limit integer) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_person uuid;
+  v_cleared integer := 0;
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 1000 THEN
+    RAISE EXCEPTION 'core.unindex_limit: the batch size is 1 to 1000'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  FOR v_person IN
+    SELECT p.id FROM core.persons p
+     WHERE p.status = 'active' AND p.identity_hmac_key_version IS NOT NULL
+       AND NOT core.person_has_live_application(p.id)
+       -- Held persons are left out before the limit counts (the first call
+       -- takes the holds lock 24, before any person row), so held persons
+       -- never fill every batch (security review round 3).
+       AND NOT privacy.person_on_hold(p.id)
+     ORDER BY p.id
+     LIMIT p_limit
+  LOOP
+    CONTINUE WHEN privacy.person_on_hold(v_person);
+    PERFORM 1 FROM core.persons p
+     WHERE p.id = v_person AND p.status = 'active' AND p.identity_hmac_key_version IS NOT NULL
+       FOR UPDATE;
+    CONTINUE WHEN NOT FOUND OR core.person_has_live_application(v_person);
+    UPDATE core.persons p
+       SET identity_hmac = NULL, identity_hmac_key_version = NULL,
+           row_version = p.row_version + 1, updated_at = pg_catalog.now()
+     WHERE p.id = v_person;
+    v_cleared := v_cleared + 1;
+  END LOOP;
+  RETURN v_cleared;
+END
+$$;
+
+ALTER FUNCTION core.unindex_withdrawn_applicants(p_limit integer) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION unindex_withdrawn_applicants(p_limit integer); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.unindex_withdrawn_applicants(p_limit integer) IS 'Worker clean-up: clears the identity HMAC of active, unheld persons without a live application (task 25).';
 
 --
 -- Name: write_identity_audit(uuid, text, text, text, uuid, uuid, text, text); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -16577,6 +17335,42 @@ ALTER FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) OWNER TO f
 COMMENT ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) IS 'Whether a converted lead is under an active legal hold of its person or its tenant (task 24, SEC-08).';
 
 --
+-- Name: person_on_hold(uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
+--
+
+CREATE FUNCTION privacy.person_on_hold(p_person_id uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF p_person_id IS NULL THEN
+    RETURN false;
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  -- A hold of the person, or of a tenant handling one of their submitted
+  -- applications, withdrawn ones included (the tenant rule of
+  -- privacy.lead_on_hold(), task 24: a tenant hold keeps its applicants'
+  -- records as they are).
+  RETURN EXISTS (SELECT 1 FROM privacy.legal_holds h
+                  WHERE h.tenant_id = app.hq_tenant_id() AND h.released_at IS NULL
+                    AND ((h.scope_type = 'person' AND h.scope_id = p_person_id)
+                         OR (h.scope_type = 'tenant'
+                             AND h.scope_id IN (SELECT a.handling_tenant_id
+                                                  FROM admissions.applications a
+                                                 WHERE a.person_id = p_person_id
+                                                   AND a.status <> 'draft'))));
+END
+$$;
+
+ALTER FUNCTION privacy.person_on_hold(p_person_id uuid) OWNER TO fn_privacy_requests;
+
+--
+-- Name: FUNCTION person_on_hold(p_person_id uuid); Type: COMMENT; Schema: privacy; Owner: fn_privacy_requests
+--
+
+COMMENT ON FUNCTION privacy.person_on_hold(p_person_id uuid) IS 'Whether a person is under an active legal hold (task 25: held persons never match as duplicates; SEC-08).';
+
+--
 -- Name: purge_expired_export_packages(integer); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_retention
 --
 
@@ -17127,159 +17921,6 @@ ALTER SEQUENCE admissions.application_number_seq OWNER TO app_migrator;
 COMMENT ON SEQUENCE admissions.application_number_seq IS 'Application numbers (task 24): used only by admissions.submit_application().';
 
 --
--- Name: applications; Type: TABLE; Schema: admissions; Owner: app_migrator
---
-
-CREATE TABLE admissions.applications (
-    id uuid DEFAULT app.uuidv7() NOT NULL,
-    person_id uuid NOT NULL,
-    catalog_entry_id uuid NOT NULL,
-    intake_id uuid NOT NULL,
-    program_version_id uuid NOT NULL,
-    handling_tenant_id uuid,
-    lead_tenant_id uuid,
-    lead_id uuid,
-    application_number text,
-    policy_version_id uuid,
-    policy_accepted_at timestamp with time zone,
-    answers_dek_id uuid,
-    form_answers_enc bytea,
-    status text DEFAULT 'draft'::text NOT NULL,
-    submitted_at timestamp with time zone,
-    row_version integer DEFAULT 1 NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT applications_answers_envelope CHECK (((substr(form_answers_enc, 1, 4) = '\x49564501'::bytea) AND ((length(form_answers_enc) >= 32) AND (length(form_answers_enc) <= 16384)))),
-    CONSTRAINT applications_answers_pair CHECK (((form_answers_enc IS NULL) = (answers_dek_id IS NULL))),
-    CONSTRAINT applications_draft_unsubmitted CHECK (((status <> 'draft'::text) OR (submitted_at IS NULL))),
-    CONSTRAINT applications_lead_pair CHECK (((lead_id IS NULL) = (lead_tenant_id IS NULL))),
-    CONSTRAINT applications_number_format CHECK ((application_number ~ '^A[0-9]{4}-[0-9]{7,}$'::text)),
-    CONSTRAINT applications_policy_pair CHECK (((policy_version_id IS NULL) = (policy_accepted_at IS NULL))),
-    CONSTRAINT applications_row_version_positive CHECK ((row_version > 0)),
-    CONSTRAINT applications_status_known CHECK ((status = ANY (ARRAY['draft'::text, 'submitted'::text, 'under_review'::text, 'waitlisted'::text, 'offer_made'::text, 'accepted'::text, 'declined'::text, 'rejected'::text, 'withdrawn'::text]))),
-    CONSTRAINT applications_submission_set CHECK ((((submitted_at IS NULL) = (application_number IS NULL)) AND ((submitted_at IS NULL) = (handling_tenant_id IS NULL)))),
-    CONSTRAINT applications_submitted_complete CHECK (((status = ANY (ARRAY['draft'::text, 'withdrawn'::text])) OR ((submitted_at IS NOT NULL) AND (policy_version_id IS NOT NULL) AND (form_answers_enc IS NOT NULL))))
-);
-
-ALTER TABLE ONLY admissions.applications FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE admissions.applications OWNER TO app_migrator;
-
---
--- Name: TABLE applications; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON TABLE admissions.applications IS 'Applications (CMS-ADM-02): HQ-owned with a handling tenant (kind H); answers encrypted under the person''s key (D14).';
-
---
--- Name: COLUMN applications.id; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.applications.id IS 'class=internal';
-
---
--- Name: COLUMN applications.person_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.applications.person_id IS 'class=internal';
-
---
--- Name: COLUMN applications.catalog_entry_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.applications.catalog_entry_id IS 'class=internal';
-
---
--- Name: COLUMN applications.intake_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.applications.intake_id IS 'class=internal';
-
---
--- Name: COLUMN applications.program_version_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.applications.program_version_id IS 'class=internal';
-
---
--- Name: COLUMN applications.handling_tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.applications.handling_tenant_id IS 'class=internal';
-
---
--- Name: COLUMN applications.lead_tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.applications.lead_tenant_id IS 'class=internal';
-
---
--- Name: COLUMN applications.lead_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.applications.lead_id IS 'class=internal';
-
---
--- Name: COLUMN applications.application_number; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.applications.application_number IS 'class=internal';
-
---
--- Name: COLUMN applications.policy_version_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.applications.policy_version_id IS 'class=internal';
-
---
--- Name: COLUMN applications.policy_accepted_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.applications.policy_accepted_at IS 'class=internal';
-
---
--- Name: COLUMN applications.answers_dek_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.applications.answers_dek_id IS 'class=internal';
-
---
--- Name: COLUMN applications.form_answers_enc; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.applications.form_answers_enc IS 'class=pii; encrypted under the person key';
-
---
--- Name: COLUMN applications.status; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.applications.status IS 'class=internal';
-
---
--- Name: COLUMN applications.submitted_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.applications.submitted_at IS 'class=internal';
-
---
--- Name: COLUMN applications.row_version; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.applications.row_version IS 'class=internal';
-
---
--- Name: COLUMN applications.created_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.applications.created_at IS 'class=internal';
-
---
--- Name: COLUMN applications.updated_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.applications.updated_at IS 'class=internal';
-
---
 -- Name: catalog_entries; Type: TABLE; Schema: admissions; Owner: app_migrator
 --
 
@@ -17507,6 +18148,235 @@ COMMENT ON COLUMN admissions.duplicate_checks.result IS 'class=internal';
 --
 
 COMMENT ON COLUMN admissions.duplicate_checks.dispute_id IS 'class=internal';
+
+--
+-- Name: duplicate_person_events; Type: TABLE; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TABLE admissions.duplicate_person_events (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    flag_id uuid NOT NULL,
+    from_status text,
+    to_status text NOT NULL,
+    actor_type text NOT NULL,
+    actor_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT duplicate_person_events_actor CHECK ((((actor_type = 'system'::text) AND (actor_id IS NULL) AND (from_status IS NULL)) OR ((actor_type = 'person'::text) AND (actor_id IS NOT NULL) AND (from_status IS NOT NULL)))),
+    CONSTRAINT duplicate_person_events_hq_only CHECK ((tenant_id = app.hq_tenant_id())),
+    CONSTRAINT duplicate_person_events_status_changes CHECK ((from_status IS DISTINCT FROM to_status)),
+    CONSTRAINT duplicate_person_events_status_known CHECK ((((from_status IS NULL) OR (from_status = ANY (ARRAY['open'::text, 'link_proposed'::text, 'kept_separate'::text, 'linked'::text]))) AND (to_status = ANY (ARRAY['open'::text, 'link_proposed'::text, 'kept_separate'::text, 'linked'::text]))))
+);
+
+ALTER TABLE ONLY admissions.duplicate_person_events FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE admissions.duplicate_person_events OWNER TO app_migrator;
+
+--
+-- Name: TABLE duplicate_person_events; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON TABLE admissions.duplicate_person_events IS 'Append-only timeline of each duplicate-person flag (task 25, D8): written only by its status trigger.';
+
+--
+-- Name: COLUMN duplicate_person_events.tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_events.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_events.id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_events.id IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_events.flag_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_events.flag_id IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_events.from_status; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_events.from_status IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_events.to_status; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_events.to_status IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_events.actor_type; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_events.actor_type IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_events.actor_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_events.actor_id IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_events.created_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_events.created_at IS 'class=internal';
+
+--
+-- Name: duplicate_person_flags; Type: TABLE; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TABLE admissions.duplicate_person_flags (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    person_id uuid NOT NULL,
+    other_person_id uuid NOT NULL,
+    application_id uuid NOT NULL,
+    status text DEFAULT 'open'::text NOT NULL,
+    proposed_by uuid,
+    proposed_at timestamp with time zone,
+    decided_by uuid,
+    decided_at timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT duplicate_person_flags_actors CHECK ((((status = 'open'::text) AND (proposed_by IS NULL) AND (decided_by IS NULL)) OR ((status = 'link_proposed'::text) AND (proposed_by IS NOT NULL) AND (decided_by IS NULL)) OR ((status = 'kept_separate'::text) AND (proposed_by IS NULL) AND (decided_by IS NOT NULL)) OR ((status = 'linked'::text) AND (proposed_by IS NOT NULL) AND (decided_by IS NOT NULL) AND (decided_by <> proposed_by)))),
+    CONSTRAINT duplicate_person_flags_decided_pair CHECK (((decided_by IS NULL) = (decided_at IS NULL))),
+    CONSTRAINT duplicate_person_flags_hq_only CHECK ((tenant_id = app.hq_tenant_id())),
+    CONSTRAINT duplicate_person_flags_proposed_pair CHECK (((proposed_by IS NULL) = (proposed_at IS NULL))),
+    CONSTRAINT duplicate_person_flags_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT duplicate_person_flags_status_known CHECK ((status = ANY (ARRAY['open'::text, 'link_proposed'::text, 'kept_separate'::text, 'linked'::text]))),
+    CONSTRAINT duplicate_person_flags_two_persons CHECK ((other_person_id <> person_id))
+);
+
+ALTER TABLE ONLY admissions.duplicate_person_flags FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE admissions.duplicate_person_flags OWNER TO app_migrator;
+
+--
+-- Name: TABLE duplicate_person_flags; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON TABLE admissions.duplicate_person_flags IS 'HQ queue of persons whose identity HMACs match (task 25): IDs only, written only by fn_admissions_dedupe.';
+
+--
+-- Name: COLUMN duplicate_person_flags.tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_flags.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_flags.id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_flags.id IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_flags.person_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_flags.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_flags.other_person_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_flags.other_person_id IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_flags.application_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_flags.application_id IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_flags.status; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_flags.status IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_flags.proposed_by; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_flags.proposed_by IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_flags.proposed_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_flags.proposed_at IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_flags.decided_by; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_flags.decided_by IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_flags.decided_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_flags.decided_at IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_flags.row_version; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_flags.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_flags.created_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_flags.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_flags.updated_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_flags.updated_at IS 'class=internal';
+
+--
+-- Name: duplicate_person_sweep; Type: TABLE; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TABLE admissions.duplicate_person_sweep (
+    id boolean DEFAULT true NOT NULL,
+    last_application_id uuid,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT duplicate_person_sweep_one_row CHECK (id)
+);
+
+ALTER TABLE admissions.duplicate_person_sweep OWNER TO app_migrator;
+
+--
+-- Name: TABLE duplicate_person_sweep; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON TABLE admissions.duplicate_person_sweep IS 'Cursor of the duplicate-person sweep (task 25): one row, IDs only, written only by fn_admissions_dedupe.';
+
+--
+-- Name: COLUMN duplicate_person_sweep.id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_sweep.id IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_sweep.last_application_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_sweep.last_application_id IS 'class=internal';
+
+--
+-- Name: COLUMN duplicate_person_sweep.updated_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.duplicate_person_sweep.updated_at IS 'class=internal';
 
 --
 -- Name: idempotency_keys; Type: TABLE; Schema: admissions; Owner: app_migrator
@@ -28968,6 +29838,27 @@ ALTER TABLE ONLY admissions.duplicate_checks
     ADD CONSTRAINT duplicate_checks_pkey PRIMARY KEY (tenant_id, id);
 
 --
+-- Name: duplicate_person_events duplicate_person_events_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.duplicate_person_events
+    ADD CONSTRAINT duplicate_person_events_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: duplicate_person_flags duplicate_person_flags_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.duplicate_person_flags
+    ADD CONSTRAINT duplicate_person_flags_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: duplicate_person_sweep duplicate_person_sweep_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.duplicate_person_sweep
+    ADD CONSTRAINT duplicate_person_sweep_pkey PRIMARY KEY (id);
+
+--
 -- Name: idempotency_keys idempotency_keys_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
 --
 
@@ -30683,6 +31574,24 @@ CREATE INDEX duplicate_checks_lead_idx ON admissions.duplicate_checks USING btre
 CREATE INDEX duplicate_checks_tenant_idx ON admissions.duplicate_checks USING btree (tenant_id, checked_at);
 
 --
+-- Name: duplicate_person_events_flag_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX duplicate_person_events_flag_idx ON admissions.duplicate_person_events USING btree (tenant_id, flag_id, created_at);
+
+--
+-- Name: duplicate_person_flags_pair_unique; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX duplicate_person_flags_pair_unique ON admissions.duplicate_person_flags USING btree (tenant_id, LEAST(person_id, other_person_id), GREATEST(person_id, other_person_id));
+
+--
+-- Name: duplicate_person_flags_queue_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX duplicate_person_flags_queue_idx ON admissions.duplicate_person_flags USING btree (tenant_id, status, id DESC);
+
+--
 -- Name: idempotency_keys_expiry_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
 --
 
@@ -31463,6 +32372,12 @@ CREATE INDEX intakes_session_idx ON sis.intakes USING btree (session_id);
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON admissions.duplicate_checks FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: duplicate_person_events append_only_row; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON admissions.duplicate_person_events FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: lead_dispute_links append_only_row; Type: TRIGGER; Schema: admissions; Owner: app_migrator
 --
 
@@ -31479,6 +32394,12 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON admissions.status_hist
 --
 
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON admissions.duplicate_checks FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: duplicate_person_events append_only_truncate; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON admissions.duplicate_person_events FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
 -- Name: lead_dispute_links append_only_truncate; Type: TRIGGER; Schema: admissions; Owner: app_migrator
@@ -31523,10 +32444,22 @@ CREATE TRIGGER guard_change BEFORE INSERT OR UPDATE ON admissions.applications F
 CREATE TRIGGER guard_change BEFORE INSERT OR UPDATE ON admissions.leads FOR EACH ROW EXECUTE FUNCTION admissions.guard_lead_change();
 
 --
+-- Name: duplicate_person_flags guard_flag; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_flag BEFORE INSERT OR UPDATE ON admissions.duplicate_person_flags FOR EACH ROW EXECUTE FUNCTION admissions.guard_duplicate_person_flag();
+
+--
 -- Name: catalog_entries keep_tenant_key; Type: TRIGGER; Schema: admissions; Owner: app_migrator
 --
 
 CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON admissions.catalog_entries FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: duplicate_person_flags keep_tenant_key; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON admissions.duplicate_person_flags FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
 
 --
 -- Name: lead_disputes keep_tenant_key; Type: TRIGGER; Schema: admissions; Owner: app_migrator
@@ -31539,6 +32472,12 @@ CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON admissions.lead_disputes FOR EAC
 --
 
 CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON admissions.leads FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: applications reassignment_hold; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER reassignment_hold BEFORE UPDATE OF handling_tenant_id ON admissions.applications FOR EACH ROW WHEN (((old.handling_tenant_id IS NOT NULL) AND (new.handling_tenant_id IS DISTINCT FROM old.handling_tenant_id))) EXECUTE FUNCTION admissions.guard_application_reassignment_hold();
 
 --
 -- Name: catalog_entries record_catalog_entry_status; Type: TRIGGER; Schema: admissions; Owner: app_migrator
@@ -31557,6 +32496,12 @@ CREATE TRIGGER record_catalog_entry_status_change AFTER UPDATE OF status ON admi
 --
 
 CREATE TRIGGER record_status AFTER INSERT ON admissions.applications FOR EACH ROW EXECUTE FUNCTION admissions.record_application_status();
+
+--
+-- Name: duplicate_person_flags record_status; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER record_status AFTER INSERT OR UPDATE ON admissions.duplicate_person_flags FOR EACH ROW EXECUTE FUNCTION admissions.record_duplicate_person_status();
 
 --
 -- Name: leads record_status; Type: TRIGGER; Schema: admissions; Owner: app_migrator
@@ -31911,6 +32856,12 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON core.permissions FOR EACH 
 --
 
 CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON core.roles FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: persons refuse_unerase; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER refuse_unerase BEFORE UPDATE ON core.persons FOR EACH ROW EXECUTE FUNCTION core.refuse_person_unerase();
 
 --
 -- Name: role_grants role_grants_catalog_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
@@ -33403,6 +34354,13 @@ ALTER TABLE ONLY admissions.duplicate_checks
     ADD CONSTRAINT duplicate_checks_tenant_id_lead_id_fkey FOREIGN KEY (tenant_id, lead_id) REFERENCES admissions.leads(tenant_id, id);
 
 --
+-- Name: duplicate_person_events duplicate_person_events_tenant_id_flag_id_fkey; Type: FK CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.duplicate_person_events
+    ADD CONSTRAINT duplicate_person_events_tenant_id_flag_id_fkey FOREIGN KEY (tenant_id, flag_id) REFERENCES admissions.duplicate_person_flags(tenant_id, id);
+
+--
 -- Name: lead_dispute_links lead_dispute_links_tenant_id_lead_id_fkey; Type: FK CONSTRAINT; Schema: admissions; Owner: app_migrator
 --
 
@@ -34569,6 +35527,18 @@ CREATE POLICY catalog_history_insert ON admissions.status_history FOR INSERT TO 
 CREATE POLICY dedupe_insert ON admissions.duplicate_checks FOR INSERT TO fn_admissions_dedupe WITH CHECK (true);
 
 --
+-- Name: duplicate_person_events dedupe_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY dedupe_insert ON admissions.duplicate_person_events FOR INSERT TO fn_admissions_dedupe WITH CHECK ((tenant_id = app.hq_tenant_id()));
+
+--
+-- Name: duplicate_person_flags dedupe_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY dedupe_insert ON admissions.duplicate_person_flags FOR INSERT TO fn_admissions_dedupe WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (status = 'open'::text)));
+
+--
 -- Name: lead_dispute_links dedupe_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
@@ -34593,6 +35563,12 @@ CREATE POLICY dedupe_insert ON admissions.status_history FOR INSERT TO fn_admiss
 CREATE POLICY dedupe_select ON admissions.duplicate_checks FOR SELECT TO fn_admissions_dedupe USING (true);
 
 --
+-- Name: duplicate_person_flags dedupe_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY dedupe_select ON admissions.duplicate_person_flags FOR SELECT TO fn_admissions_dedupe USING (true);
+
+--
 -- Name: lead_dispute_links dedupe_select; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
@@ -34611,6 +35587,12 @@ CREATE POLICY dedupe_select ON admissions.lead_disputes FOR SELECT TO fn_admissi
 CREATE POLICY dedupe_select ON admissions.leads FOR SELECT TO fn_admissions_dedupe USING (true);
 
 --
+-- Name: duplicate_person_flags dedupe_update; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY dedupe_update ON admissions.duplicate_person_flags FOR UPDATE TO fn_admissions_dedupe USING (true) WITH CHECK ((tenant_id = app.hq_tenant_id()));
+
+--
 -- Name: lead_disputes dedupe_update; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
@@ -34627,6 +35609,18 @@ CREATE POLICY dedupe_update ON admissions.leads FOR UPDATE TO fn_admissions_dedu
 --
 
 ALTER TABLE admissions.duplicate_checks ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: duplicate_person_events; Type: ROW SECURITY; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE admissions.duplicate_person_events ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: duplicate_person_flags; Type: ROW SECURITY; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE admissions.duplicate_person_flags ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: applications handling_select; Type: POLICY; Schema: admissions; Owner: app_migrator
@@ -34652,6 +35646,18 @@ CREATE POLICY hq_select ON admissions.applications FOR SELECT TO app_api_hq USIN
 --
 
 CREATE POLICY hq_select ON admissions.duplicate_checks FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: duplicate_person_events hq_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON admissions.duplicate_person_events FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: duplicate_person_flags hq_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON admissions.duplicate_person_flags FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
 
 --
 -- Name: lead_dispute_links hq_select; Type: POLICY; Schema: admissions; Owner: app_migrator
@@ -34719,6 +35725,12 @@ CREATE POLICY idempotency_keys_select ON admissions.idempotency_keys FOR SELECT 
 --
 
 CREATE POLICY idempotency_keys_select_self ON admissions.idempotency_keys FOR SELECT TO app_api USING (((tenant_id = app.hq_tenant_id()) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: applications identity_index_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY identity_index_select ON admissions.applications FOR SELECT TO fn_core_identity USING ((status <> 'draft'::text));
 
 --
 -- Name: lead_dispute_links; Type: ROW SECURITY; Schema: admissions; Owner: app_migrator
@@ -34870,6 +35882,18 @@ CREATE POLICY t_insert ON admissions.leads FOR INSERT TO app_api WITH CHECK ((te
 CREATE POLICY t_select ON admissions.duplicate_checks FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: duplicate_person_events t_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON admissions.duplicate_person_events FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: duplicate_person_flags t_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON admissions.duplicate_person_flags FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
 -- Name: lead_dispute_links t_select; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
@@ -34964,6 +35988,12 @@ ALTER TABLE audit.events ENABLE ROW LEVEL SECURITY;
 --
 
 CREATE POLICY events_insert_admissions_dedupe ON audit.events FOR INSERT TO fn_admissions_dedupe WITH CHECK ((((category = 'data_access'::text) AND (action = 'admissions.lead.duplicate_checked'::text) AND (tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) OR ((category = 'admin'::text) AND (action = ANY (ARRAY['admissions.lead_dispute.opened'::text, 'admissions.lead_dispute.decided'::text])) AND (tenant_id = app.hq_tenant_id())) OR ((category = 'admin'::text) AND (action = 'admissions.lead.closed_by_dispute'::text) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])))));
+
+--
+-- Name: events events_insert_duplicate_person; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_duplicate_person ON audit.events FOR INSERT TO fn_admissions_dedupe WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (category = 'admin'::text) AND (action = ANY (ARRAY['admissions.duplicate_person.flagged'::text, 'admissions.duplicate_person.decided'::text]))));
 
 --
 -- Name: events events_insert_finance_ledger; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -35726,10 +36756,22 @@ CREATE POLICY person_tenant_links_worker_select ON core.person_tenant_links FOR 
 ALTER TABLE core.persons ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: persons persons_dedupe_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY persons_dedupe_select ON core.persons FOR SELECT TO fn_admissions_dedupe USING ((status = 'active'::text));
+
+--
 -- Name: persons persons_fn_identity_erase; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
 CREATE POLICY persons_fn_identity_erase ON core.persons FOR UPDATE TO fn_core_identity USING (true) WITH CHECK (((status = 'erased'::text) AND (identity_hmac IS NULL)));
+
+--
+-- Name: persons persons_fn_identity_index; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY persons_fn_identity_index ON core.persons FOR UPDATE TO fn_core_identity USING ((status = 'active'::text)) WITH CHECK ((status = 'active'::text));
 
 --
 -- Name: persons persons_fn_identity_select; Type: POLICY; Schema: core; Owner: app_migrator
@@ -37718,6 +38760,7 @@ GRANT USAGE ON SCHEMA admissions TO fn_admissions_catalog;
 GRANT USAGE ON SCHEMA admissions TO fn_admissions_submit;
 GRANT USAGE ON SCHEMA admissions TO fn_core_person_links;
 GRANT USAGE ON SCHEMA admissions TO fn_privacy_requests;
+GRANT USAGE ON SCHEMA admissions TO fn_core_identity;
 
 --
 -- Name: SCHEMA app; Type: ACL; Schema: -; Owner: app_migrator
@@ -37864,6 +38907,7 @@ GRANT USAGE ON SCHEMA privacy TO fn_privacy_requests;
 GRANT USAGE ON SCHEMA privacy TO fn_privacy_retention;
 GRANT USAGE ON SCHEMA privacy TO fn_core_identity;
 GRANT USAGE ON SCHEMA privacy TO fn_admissions_submit;
+GRANT USAGE ON SCHEMA privacy TO fn_admissions_dedupe;
 
 --
 -- Name: SCHEMA ref; Type: ACL; Schema: -; Owner: app_migrator
@@ -37912,11 +38956,32 @@ REVOKE ALL ON FUNCTION admissions.current_application_notice(p_country_code text
 GRANT ALL ON FUNCTION admissions.current_application_notice(p_country_code text) TO app_api;
 
 --
+-- Name: FUNCTION decide_duplicate_person(p_flag_id uuid, p_action text, p_row_version integer, p_correlation_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+REVOKE ALL ON FUNCTION admissions.decide_duplicate_person(p_flag_id uuid, p_action text, p_row_version integer, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.decide_duplicate_person(p_flag_id uuid, p_action text, p_row_version integer, p_correlation_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION decide_lead_dispute(p_dispute_id uuid, p_decision text, p_correlation_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_dedupe
 --
 
 REVOKE ALL ON FUNCTION admissions.decide_lead_dispute(p_dispute_id uuid, p_decision text, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION admissions.decide_lead_dispute(p_dispute_id uuid, p_decision text, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION flag_duplicate_persons(p_application_id uuid, p_correlation_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+REVOKE ALL ON FUNCTION admissions.flag_duplicate_persons(p_application_id uuid, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.flag_duplicate_persons(p_application_id uuid, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION flag_open_duplicate_persons(p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+REVOKE ALL ON FUNCTION admissions.flag_open_duplicate_persons(p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.flag_open_duplicate_persons(p_limit integer) TO app_worker;
 
 --
 -- Name: FUNCTION guard_application_change(); Type: ACL; Schema: admissions; Owner: app_migrator
@@ -37929,6 +38994,18 @@ REVOKE ALL ON FUNCTION admissions.guard_application_change() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION admissions.guard_application_document_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_application_reassignment_hold(); Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION admissions.guard_application_reassignment_hold() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_duplicate_person_flag(); Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION admissions.guard_duplicate_person_flag() FROM PUBLIC;
 
 --
 -- Name: FUNCTION guard_lead_change(); Type: ACL; Schema: admissions; Owner: app_migrator
@@ -37948,6 +39025,12 @@ REVOKE ALL ON FUNCTION admissions.lead_dispute_decision_guard() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION admissions.mark_lead_key_destroyed(p_tenant_id uuid, p_lead_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION admissions.mark_lead_key_destroyed(p_tenant_id uuid, p_lead_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION match_duplicate_person(p_person_id uuid, p_application_id uuid, p_correlation_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_dedupe
+--
+
+REVOKE ALL ON FUNCTION admissions.match_duplicate_person(p_person_id uuid, p_application_id uuid, p_correlation_id uuid) FROM PUBLIC;
 
 --
 -- Name: FUNCTION pending_lead_key_destructions(p_after_shredded_at timestamp with time zone, p_after_id uuid, p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_submit
@@ -38009,6 +39092,12 @@ REVOKE ALL ON FUNCTION admissions.record_application_status() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION admissions.record_catalog_entry_status() FROM PUBLIC;
+
+--
+-- Name: FUNCTION record_duplicate_person_status(); Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION admissions.record_duplicate_person_status() FROM PUBLIC;
 
 --
 -- Name: FUNCTION record_lead_status(); Type: ACL; Schema: admissions; Owner: fn_admissions_dedupe
@@ -39093,6 +40182,13 @@ REVOKE ALL ON FUNCTION core.hq_access_alert_address(p_alert_id uuid) FROM PUBLIC
 GRANT ALL ON FUNCTION core.hq_access_alert_address(p_alert_id uuid) TO app_worker;
 
 --
+-- Name: FUNCTION index_applicant_identity(p_application_id uuid, p_hmac bytea, p_key_version integer); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.index_applicant_identity(p_application_id uuid, p_hmac bytea, p_key_version integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.index_applicant_identity(p_application_id uuid, p_hmac bytea, p_key_version integer) TO app_api;
+
+--
 -- Name: FUNCTION invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea); Type: ACL; Schema: core; Owner: fn_core_memberships
 --
 
@@ -39431,6 +40527,103 @@ REVOKE ALL ON FUNCTION core.overdue_suspension_reviews(p_after interval) FROM PU
 GRANT ALL ON FUNCTION core.overdue_suspension_reviews(p_after interval) TO app_worker;
 
 --
+-- Name: TABLE applications; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE admissions.applications TO app_api;
+GRANT SELECT ON TABLE admissions.applications TO app_api_hq;
+GRANT SELECT ON TABLE admissions.applications TO fn_admissions_submit;
+GRANT SELECT ON TABLE admissions.applications TO fn_admissions_dedupe;
+GRANT SELECT ON TABLE admissions.applications TO fn_core_person_links;
+
+--
+-- Name: COLUMN applications.id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE admissions.applications TO fn_privacy_requests;
+GRANT SELECT(id) ON TABLE admissions.applications TO fn_core_identity;
+
+--
+-- Name: COLUMN applications.person_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(person_id) ON TABLE admissions.applications TO app_api;
+GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_privacy_requests;
+GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_core_identity;
+
+--
+-- Name: COLUMN applications.catalog_entry_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(catalog_entry_id) ON TABLE admissions.applications TO app_api;
+
+--
+-- Name: COLUMN applications.handling_tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(handling_tenant_id) ON TABLE admissions.applications TO fn_admissions_submit;
+GRANT UPDATE(handling_tenant_id) ON TABLE admissions.applications TO fn_admissions_dedupe;
+GRANT SELECT(handling_tenant_id) ON TABLE admissions.applications TO fn_privacy_requests;
+
+--
+-- Name: COLUMN applications.lead_tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(lead_tenant_id) ON TABLE admissions.applications TO fn_admissions_submit;
+
+--
+-- Name: COLUMN applications.lead_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(lead_id) ON TABLE admissions.applications TO fn_admissions_submit;
+
+--
+-- Name: COLUMN applications.application_number; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(application_number) ON TABLE admissions.applications TO fn_admissions_submit;
+
+--
+-- Name: COLUMN applications.policy_version_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(policy_version_id) ON TABLE admissions.applications TO app_api;
+
+--
+-- Name: COLUMN applications.answers_dek_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(answers_dek_id),UPDATE(answers_dek_id) ON TABLE admissions.applications TO app_api;
+
+--
+-- Name: COLUMN applications.form_answers_enc; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(form_answers_enc),UPDATE(form_answers_enc) ON TABLE admissions.applications TO app_api;
+
+--
+-- Name: COLUMN applications.status; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE admissions.applications TO app_api;
+GRANT UPDATE(status) ON TABLE admissions.applications TO fn_admissions_submit;
+GRANT SELECT(status) ON TABLE admissions.applications TO fn_privacy_requests;
+GRANT SELECT(status) ON TABLE admissions.applications TO fn_core_identity;
+
+--
+-- Name: COLUMN applications.submitted_at; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(submitted_at) ON TABLE admissions.applications TO fn_admissions_submit;
+
+--
+-- Name: FUNCTION person_has_live_application(p_person_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.person_has_live_application(p_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.person_has_live_application(p_person_id uuid) TO fn_admissions_dedupe;
+
+--
 -- Name: FUNCTION person_record_for_privacy(p_person_id uuid, p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -39567,24 +40760,28 @@ GRANT INSERT ON TABLE core.persons TO fn_core_memberships;
 --
 
 GRANT SELECT(id) ON TABLE core.persons TO fn_core_identity;
+GRANT SELECT(id) ON TABLE core.persons TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN persons.identity_hmac; Type: ACL; Schema: core; Owner: app_migrator
 --
 
 GRANT UPDATE(identity_hmac) ON TABLE core.persons TO fn_core_identity;
+GRANT SELECT(identity_hmac) ON TABLE core.persons TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN persons.identity_hmac_key_version; Type: ACL; Schema: core; Owner: app_migrator
 --
 
-GRANT UPDATE(identity_hmac_key_version) ON TABLE core.persons TO fn_core_identity;
+GRANT SELECT(identity_hmac_key_version),UPDATE(identity_hmac_key_version) ON TABLE core.persons TO fn_core_identity;
+GRANT SELECT(identity_hmac_key_version) ON TABLE core.persons TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN persons.status; Type: ACL; Schema: core; Owner: app_migrator
 --
 
 GRANT SELECT(status),UPDATE(status) ON TABLE core.persons TO fn_core_identity;
+GRANT SELECT(status) ON TABLE core.persons TO fn_admissions_dedupe;
 
 --
 -- Name: COLUMN persons.erased_at; Type: ACL; Schema: core; Owner: app_migrator
@@ -39740,6 +40937,12 @@ GRANT ALL ON FUNCTION core.record_refdata_run(p_checksum text, p_status text, p_
 
 REVOKE ALL ON FUNCTION core.record_staff_provisioning_refused(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.record_staff_provisioning_refused(p_tenant_id uuid, p_membership_id uuid, p_reason_code text) TO app_worker;
+
+--
+-- Name: FUNCTION refuse_person_unerase(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.refuse_person_unerase() FROM PUBLIC;
 
 --
 -- Name: FUNCTION register_person(p_idp_issuer text, p_idp_subject text, p_identity_hmac bytea, p_identity_hmac_key_version integer, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_hmac_key_version integer); Type: ACL; Schema: core; Owner: fn_core_memberships
@@ -39949,6 +41152,20 @@ GRANT ALL ON FUNCTION core.tenant_parent_type_allowed(p_child_type text, p_paren
 --
 
 REVOKE ALL ON FUNCTION core.tenant_status_guard() FROM PUBLIC;
+
+--
+-- Name: FUNCTION unindex_applicant_identity(); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.unindex_applicant_identity() FROM PUBLIC;
+GRANT ALL ON FUNCTION core.unindex_applicant_identity() TO app_api;
+
+--
+-- Name: FUNCTION unindex_withdrawn_applicants(p_limit integer); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.unindex_withdrawn_applicants(p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.unindex_withdrawn_applicants(p_limit integer) TO app_worker;
 
 --
 -- Name: FUNCTION write_identity_audit(p_tenant_id uuid, p_category text, p_action text, p_target_type text, p_target_id uuid, p_subject_person_id uuid, p_reason_code text, p_outcome text); Type: ACL; Schema: core; Owner: app_migrator
@@ -41240,6 +42457,14 @@ GRANT ALL ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) TO 
 GRANT ALL ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) TO fn_admissions_submit;
 
 --
+-- Name: FUNCTION person_on_hold(p_person_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
+--
+
+REVOKE ALL ON FUNCTION privacy.person_on_hold(p_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION privacy.person_on_hold(p_person_id uuid) TO fn_admissions_dedupe;
+GRANT ALL ON FUNCTION privacy.person_on_hold(p_person_id uuid) TO fn_core_identity;
+
+--
 -- Name: FUNCTION purge_expired_export_packages(p_limit integer); Type: ACL; Schema: privacy; Owner: fn_privacy_retention
 --
 
@@ -41347,91 +42572,6 @@ GRANT INSERT(file_purpose) ON TABLE admissions.application_documents TO app_api;
 GRANT USAGE ON SEQUENCE admissions.application_number_seq TO fn_admissions_submit;
 
 --
--- Name: TABLE applications; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE admissions.applications TO app_api;
-GRANT SELECT ON TABLE admissions.applications TO app_api_hq;
-GRANT SELECT ON TABLE admissions.applications TO fn_admissions_submit;
-GRANT SELECT ON TABLE admissions.applications TO fn_admissions_dedupe;
-GRANT SELECT ON TABLE admissions.applications TO fn_core_person_links;
-
---
--- Name: COLUMN applications.id; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT SELECT(id) ON TABLE admissions.applications TO fn_privacy_requests;
-
---
--- Name: COLUMN applications.person_id; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT INSERT(person_id) ON TABLE admissions.applications TO app_api;
-GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_privacy_requests;
-
---
--- Name: COLUMN applications.catalog_entry_id; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT INSERT(catalog_entry_id) ON TABLE admissions.applications TO app_api;
-
---
--- Name: COLUMN applications.handling_tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT UPDATE(handling_tenant_id) ON TABLE admissions.applications TO fn_admissions_submit;
-GRANT UPDATE(handling_tenant_id) ON TABLE admissions.applications TO fn_admissions_dedupe;
-
---
--- Name: COLUMN applications.lead_tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT UPDATE(lead_tenant_id) ON TABLE admissions.applications TO fn_admissions_submit;
-
---
--- Name: COLUMN applications.lead_id; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT UPDATE(lead_id) ON TABLE admissions.applications TO fn_admissions_submit;
-
---
--- Name: COLUMN applications.application_number; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT UPDATE(application_number) ON TABLE admissions.applications TO fn_admissions_submit;
-
---
--- Name: COLUMN applications.policy_version_id; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT UPDATE(policy_version_id) ON TABLE admissions.applications TO app_api;
-
---
--- Name: COLUMN applications.answers_dek_id; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT INSERT(answers_dek_id),UPDATE(answers_dek_id) ON TABLE admissions.applications TO app_api;
-
---
--- Name: COLUMN applications.form_answers_enc; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT INSERT(form_answers_enc),UPDATE(form_answers_enc) ON TABLE admissions.applications TO app_api;
-
---
--- Name: COLUMN applications.status; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT UPDATE(status) ON TABLE admissions.applications TO app_api;
-GRANT UPDATE(status) ON TABLE admissions.applications TO fn_admissions_submit;
-
---
--- Name: COLUMN applications.submitted_at; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT UPDATE(submitted_at) ON TABLE admissions.applications TO fn_admissions_submit;
-
---
 -- Name: TABLE catalog_entries; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
@@ -41536,6 +42676,141 @@ GRANT INSERT(result) ON TABLE admissions.duplicate_checks TO fn_admissions_dedup
 --
 
 GRANT INSERT(dispute_id) ON TABLE admissions.duplicate_checks TO fn_admissions_dedupe;
+
+--
+-- Name: TABLE duplicate_person_events; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE admissions.duplicate_person_events TO app_api;
+GRANT SELECT ON TABLE admissions.duplicate_person_events TO app_api_hq;
+
+--
+-- Name: COLUMN duplicate_person_events.tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE admissions.duplicate_person_events TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_person_events.flag_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(flag_id) ON TABLE admissions.duplicate_person_events TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_person_events.from_status; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(from_status) ON TABLE admissions.duplicate_person_events TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_person_events.to_status; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(to_status) ON TABLE admissions.duplicate_person_events TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_person_events.actor_type; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(actor_type) ON TABLE admissions.duplicate_person_events TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_person_events.actor_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(actor_id) ON TABLE admissions.duplicate_person_events TO fn_admissions_dedupe;
+
+--
+-- Name: TABLE duplicate_person_flags; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE admissions.duplicate_person_flags TO app_api;
+GRANT SELECT ON TABLE admissions.duplicate_person_flags TO app_api_hq;
+GRANT SELECT ON TABLE admissions.duplicate_person_flags TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_person_flags.tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE admissions.duplicate_person_flags TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_person_flags.person_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(person_id) ON TABLE admissions.duplicate_person_flags TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_person_flags.other_person_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(other_person_id) ON TABLE admissions.duplicate_person_flags TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_person_flags.application_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(application_id) ON TABLE admissions.duplicate_person_flags TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_person_flags.status; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE admissions.duplicate_person_flags TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_person_flags.proposed_by; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(proposed_by) ON TABLE admissions.duplicate_person_flags TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_person_flags.proposed_at; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(proposed_at) ON TABLE admissions.duplicate_person_flags TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_person_flags.decided_by; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(decided_by) ON TABLE admissions.duplicate_person_flags TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_person_flags.decided_at; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(decided_at) ON TABLE admissions.duplicate_person_flags TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_person_flags.row_version; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(row_version) ON TABLE admissions.duplicate_person_flags TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_person_flags.updated_at; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE admissions.duplicate_person_flags TO fn_admissions_dedupe;
+
+--
+-- Name: TABLE duplicate_person_sweep; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE admissions.duplicate_person_sweep TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_person_sweep.last_application_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(last_application_id) ON TABLE admissions.duplicate_person_sweep TO fn_admissions_dedupe;
+
+--
+-- Name: COLUMN duplicate_person_sweep.updated_at; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE admissions.duplicate_person_sweep TO fn_admissions_dedupe;
 
 --
 -- Name: TABLE idempotency_keys; Type: ACL; Schema: admissions; Owner: app_migrator

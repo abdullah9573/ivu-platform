@@ -7,12 +7,16 @@ import type {
 } from '../../platform/index.js';
 
 // The admissions module's work in the worker (Milestone 1 task 24, commit
-// security review; module-jobs.ts): no event jobs, one scheduled task.
+// security review; module-jobs.ts): no event jobs, scheduled tasks only.
 // `admissions-applicant-links` closes every applicant person link whose
 // application was withdrawn or is handled by another tenant now, through
 // core.reconcile_applicant_links() (owner fn_core_person_links, the same
 // per-application lock as core.link_applicant()), so a link a failed or
 // interleaved call left behind never outlives its reason for long.
+// `admissions-duplicate-persons` matches again every open application, so a
+// duplicate-person flag the submission's own step missed, or one that
+// waited for a legal hold's release, is raised, after clearing the fingerprints of withdrawn applicants
+// a legal hold no longer covers (Milestone 1 task 25).
 // `admissions-converted-lead-shred` completes the shred of converted leads
 // whose consent was withdrawn while their person was under a legal hold,
 // once the hold is released (SEC-08; commit security review of task 24),
@@ -45,6 +49,72 @@ export async function reconcileApplicantLinks(
     if (closed < batchSize) break;
   }
   return total;
+}
+
+/**
+ * Recent applications matched per call of the duplicate-person sweep: one
+ * call holds the privacy holds lock (24) to commit, so it stays small
+ * (security review of task 25).
+ */
+export const DUPLICATE_SWEEP_BATCH = 100;
+
+/** At most this many pages of open applications per sweep run. */
+export const MAX_SWEEP_PAGES = 100;
+
+/** What one sweep run did. */
+export interface DuplicateSweepResult {
+  readonly raised: number;
+  /** True when the run stopped at the page cap; the next run continues from the saved cursor. */
+  readonly capped: boolean;
+}
+
+/**
+ * Matches again the open applications page by page, each page its own
+ * transaction, from the cursor the database keeps between runs
+ * (admissions.flag_open_duplicate_persons(), Milestone 1 task 25), until an
+ * empty page ends the pass (the cursor then starts over) or the page cap is
+ * reached; so a flag the submission's own step missed, or one that waited
+ * for a legal hold's release, is raised, and every application is reached
+ * in turn however many there are. Alerts when a run ends at the cap.
+ */
+export async function flagOpenDuplicatePersons(
+  pool: Pick<pg.Pool, 'query'>,
+  alert?: AlertSink,
+  batchSize = DUPLICATE_SWEEP_BATCH,
+  maxPages = MAX_SWEEP_PAGES,
+): Promise<DuplicateSweepResult> {
+  let raised = 0;
+  for (let page = 0; page < maxPages; page += 1) {
+    const result: pg.QueryResult<{ raised: number; page_size: number }> = await pool.query(
+      'SELECT raised, page_size FROM admissions.flag_open_duplicate_persons($1::int)',
+      [batchSize],
+    );
+    raised += Number(result.rows[0]?.raised ?? 0);
+    if (Number(result.rows[0]?.page_size ?? 0) === 0) return { raised, capped: false };
+  }
+  alert?.({
+    source: 'admissions',
+    code: 'duplicate-person-sweep-capped',
+    message: `the duplicate-person sweep stopped at ${maxPages} pages; it continues on the next run`,
+  });
+  return { raised, capped: true };
+}
+
+/**
+ * Clears the identity fingerprints of active persons with no live
+ * application and no legal hold (core.unindex_withdrawn_applicants(),
+ * Milestone 1 task 25): a withdrawal under a hold leaves the fingerprint,
+ * and this clears it after the release. Returns how many it cleared.
+ */
+export async function unindexWithdrawnApplicants(
+  pool: Pick<pg.Pool, 'query'>,
+  batchSize = DUPLICATE_SWEEP_BATCH,
+): Promise<number> {
+  const { rows } = await pool.query<{ cleared: number }>(
+    'SELECT core.unindex_withdrawn_applicants($1::int) AS cleared',
+    [batchSize],
+  );
+  return Number(rows[0]?.cleared ?? 0);
 }
 
 /** Leads shredded, or keys destroyed, per call of the deferred shred. */
@@ -162,6 +232,31 @@ export function admissionsJobSet(keyStore?: PersonalDataKeyStore): ModuleJobSet 
           everyMs: 15 * 60 * 1000,
           run: async () => {
             await reconcileApplicantLinks(context.pool);
+          },
+        },
+        {
+          name: 'admissions-duplicate-persons',
+          everyMs: 15 * 60 * 1000,
+          run: async () => {
+            // Each step on its own: one failing never stops the other.
+            let failed = false;
+            for (const sweep of [
+              () => unindexWithdrawnApplicants(context.pool),
+              () => flagOpenDuplicatePersons(context.pool, context.alert),
+            ]) {
+              try {
+                await sweep();
+              } catch {
+                failed = true;
+              }
+            }
+            if (failed) {
+              context.alert({
+                source: 'admissions',
+                code: 'duplicate-person-sweep-failed',
+                message: 'a duplicate-person sweep step failed; retried on the next run',
+              });
+            }
           },
         },
       ];
