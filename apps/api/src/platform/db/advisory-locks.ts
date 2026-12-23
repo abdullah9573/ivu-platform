@@ -176,6 +176,14 @@ export const ADVISORY_LOCK_KEYS = {
    */
   dataExportRequests: 31,
   /**
+   * admissions.refresh_public_catalog_listing(): a keyed lock class, one
+   * lock per catalog entry. The sync trigger and the worker's repair change
+   * an entry's public listing one at a time, so a repair never re-adds the
+   * listing of an entry a concurrent transaction is withdrawing (Milestone
+   * 1 task 22c). Transaction-level.
+   */
+  publicCatalogListings: 32,
+  /**
    * The eligibility definers (admissions.record_eligibility_check(),
    * evaluate_eligibility(), the exception steps, confirm_applicant_identity()
    * and the decision guard): a keyed lock class, one lock per application.
@@ -297,6 +305,14 @@ export const DUPLICATE_PERSON_LOCK_CLASS = 73_868_529;
  * id); two people sharing a hash only wait for each other, which is harmless.
  */
 export const DATA_EXPORT_REQUEST_LOCK_CLASS = 73_868_531;
+
+/**
+ * First key of the public catalog listing lock class (key 32): the IVU
+ * namespace digits followed by 32. The second key is hashtext(entry id);
+ * two entries sharing a hash only wait for each other, which is harmless.
+ */
+export const PUBLIC_CATALOG_LISTING_LOCK_CLASS = 73_868_532;
+
 /**
  * First key of the application-eligibility lock class (key 33): the IVU
  * namespace digits followed by 33. The second key is hashtext(application

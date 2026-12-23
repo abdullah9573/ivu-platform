@@ -43,6 +43,10 @@ const REFUSALS: Readonly<
     status: 409,
     code: 'admissions.foreign_credential_recorded',
   },
+  'admissions.eligibility_check_limit': {
+    status: 409,
+    code: 'admissions.eligibility_check_limit',
+  },
   'admissions.document_not_available': { status: 409, code: 'admissions.document_not_available' },
   'admissions.eligibility_check_unknown': {
     status: 422,

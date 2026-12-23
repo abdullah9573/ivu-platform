@@ -1414,6 +1414,8 @@ const SIS_TABLES: readonly ManifestTable[] = [
 const ADMISSIONS_HISTORY_OWNER = 'fn_admissions_history';
 /** The NOLOGIN owner of the public catalog readers (task 22). */
 const ADMISSIONS_CATALOG_OWNER = 'fn_admissions_catalog';
+/** The NOLOGIN owner of the public catalog read model's sync trigger and repair (task 22c). */
+const ADMISSIONS_LISTING_OWNER = 'fn_admissions_listing';
 
 /**
  * Catalog entries (Milestone 1 task 22; data model 2.6; CMS-ADM-01):
@@ -1432,6 +1434,8 @@ const CATALOG_TABLES: readonly ManifestTable[] = [
       [ADMISSIONS_CATALOG_OWNER]: ['SELECT'],
       // The submission reads the published entry a draft names (task 24).
       [ADMISSIONS_SUBMIT_OWNER]: ['SELECT'],
+      // The read model's sync reads published entries (task 22c).
+      [ADMISSIONS_LISTING_OWNER]: ['SELECT'],
     },
     columnGrants: {
       app_api: {
@@ -1449,6 +1453,30 @@ const CATALOG_TABLES: readonly ManifestTable[] = [
       // The eligibility gate reads the market of an application's entry
       // (Milestone 1 task 26).
       [ADMISSIONS_ELIGIBILITY_OWNER]: columns('SELECT', ['id', 'country_code', 'delivery_mode']),
+    },
+  },
+  // The public catalog read model (task 22c, option A of PR #87): published
+  // entries only, no personal data; app_api reads it, only the sync trigger
+  // and the repair (fn_admissions_listing) write it.
+  {
+    table: 'admissions.public_catalog_listings',
+    kind: 'G',
+    scopeColumns: [],
+    grants: {
+      app_api: ['SELECT'],
+      [ADMISSIONS_LISTING_OWNER]: ['SELECT', 'INSERT', 'DELETE'],
+    },
+    columnGrants: {
+      [ADMISSIONS_LISTING_OWNER]: columns('UPDATE', [
+        'program_version_id',
+        'intake_id',
+        'country_code',
+        'delivery_mode',
+        'program_authorization_id',
+        'published_from',
+        'published_to',
+        'synced_at',
+      ]),
     },
   },
 ];
@@ -3362,6 +3390,10 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.caller_holds_franchise_permission(uuid, text)': ['app_api'],
   'core.membership_is_callers(uuid, uuid)': ['app_api'],
   'core.current_staff_membership_ids(uuid)': [FRANCHISE_ONBOARDING_OWNER],
+  // The caller's own funding-check code on one franchise (owner decision
+  // 2026-12-23: HQ finance checks teach-out funding; a definer of
+  // fn_core_identity, for the funding-check trigger).
+  'core.caller_holds_funding_check_permission(uuid)': ['app_api'],
   'compliance.country_launch_refusal(text)': ['app_api', 'app_api_hq', 'app_worker', TENANCY_OWNER],
   'core.check_country_launch()': [],
   'franchise.teach_out_refusal(uuid)': ['app_api', 'app_api_hq', 'app_worker'],
@@ -3456,6 +3488,12 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // fn_admissions_catalog.
   'admissions.search_published_catalog_entries(text, uuid[], text[], uuid, integer)': ['app_api'],
   'admissions.published_catalog_countries()': ['app_api'],
+  // The public catalog read model (task 22c): the trigger and the copy
+  // step have no grantee (owner fn_admissions_listing); the worker runs the
+  // repair.
+  'admissions.refresh_public_catalog_listing(uuid, uuid)': [],
+  'admissions.sync_public_catalog_listing()': [],
+  'admissions.reconcile_public_catalog_listings(integer)': ['app_worker'],
   'finance.catalog_fee_items(uuid, uuid, uuid, date)': ['app_api'],
   // Data-subject requests, retention and legal holds (Milestone 1 task 46).
   // The guards are trigger functions; the privacy permission check is a

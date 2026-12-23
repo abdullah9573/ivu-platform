@@ -23,6 +23,12 @@ import type {
 // through admissions.shred_released_converted_leads(), then destroys every
 // pending lead key (also those of erasures and normal withdrawals), each in
 // its own transaction under the privacy holds lock.
+// `admissions-catalog-listings` repairs the public catalog read model
+// (Milestone 1 task 22c) through admissions.reconcile_public_catalog_listings()
+// (owner fn_admissions_listing): the sync trigger keeps it in step in the
+// publishing or withdrawing transaction, and this idempotent repair adds
+// entries published before the read model existed (the backfill) and
+// removes listings whose window has ended.
 
 /** The tenant job queue of the admissions module (no event jobs yet). */
 export const ADMISSIONS_QUEUE = 'admissions';
@@ -47,6 +53,39 @@ export async function reconcileApplicantLinks(
     const closed = rows[0]?.closed ?? 0;
     total += closed;
     if (closed < batchSize) break;
+  }
+  return total;
+}
+
+/**
+ * Listings changed per call of the catalog read-model repair (task 22c).
+ * Small, because each changed row holds an advisory lock until its call
+ * commits (security review of task 22c).
+ */
+export const CATALOG_LISTING_BATCH = 100;
+
+/** At most this many repair calls per run, so a backfill of 10,000 entries ends in one run. */
+const MAX_LISTING_BATCHES = 100;
+
+/**
+ * Repairs the public catalog read model in batches, each call its own
+ * transaction, until a call changes fewer than a batch or MAX_LISTING_BATCHES
+ * calls ran; returns how many listings changed. Running it again changes
+ * nothing (task 22c).
+ */
+export async function reconcileCatalogListings(
+  pool: Pick<pg.Pool, 'query'>,
+  batchSize = CATALOG_LISTING_BATCH,
+): Promise<number> {
+  let total = 0;
+  for (let batch = 0; batch < MAX_LISTING_BATCHES; batch += 1) {
+    const { rows } = await pool.query<{ changed: number }>(
+      'SELECT admissions.reconcile_public_catalog_listings($1::int) AS changed',
+      [batchSize],
+    );
+    const changed = Number(rows[0]?.changed ?? 0);
+    total += changed;
+    if (changed < batchSize) break;
   }
   return total;
 }
@@ -232,6 +271,13 @@ export function admissionsJobSet(keyStore?: PersonalDataKeyStore): ModuleJobSet 
           everyMs: 15 * 60 * 1000,
           run: async () => {
             await reconcileApplicantLinks(context.pool);
+          },
+        },
+        {
+          name: 'admissions-catalog-listings',
+          everyMs: 5 * 60 * 1000,
+          run: async () => {
+            await reconcileCatalogListings(context.pool);
           },
         },
         {

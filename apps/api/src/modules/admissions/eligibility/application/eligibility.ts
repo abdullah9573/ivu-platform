@@ -121,6 +121,8 @@ async function auditEligibility(
     readonly route: string;
     readonly reasonCode?: string;
     readonly category?: 'api_activity' | 'data_access';
+    /** A download names the document it served (security review of task 26). */
+    readonly documentId?: string;
   },
 ): Promise<void> {
   const correlationId = getCorrelationId();
@@ -133,7 +135,10 @@ async function auditEligibility(
     severity: 'info',
     ...(input.reasonCode === undefined ? {} : { reasonCode: input.reasonCode }),
     actor: { type: 'person', id: input.personId },
-    target: { type: 'admissions.application', id: input.applicationId },
+    target:
+      input.documentId === undefined
+        ? { type: 'admissions.application', id: input.applicationId }
+        : { type: 'admissions.application_document', id: input.documentId },
     route: input.route,
     ...(correlationId === undefined ? {} : { correlationId }),
   });
@@ -769,6 +774,7 @@ export async function issueStaffDocumentDownload(
         route: input.route,
         reasonCode: row.kind === 'id' ? 'identity_document' : 'academic_evidence',
         category: 'data_access',
+        documentId,
       });
       return row;
     }),

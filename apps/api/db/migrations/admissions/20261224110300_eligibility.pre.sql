@@ -16,7 +16,7 @@
 --      `eligible` by hand, so a franchise cannot override `not_eligible`.
 --      A foreign credential is never decided here: it waits for the
 --      approved equivalence workflow (CMS-ADM-06, Decisions 21, task 56),
---      and once recorded no later finding replaces it (sticky).
+--      and once recorded the application takes no further finding (sticky).
 --   3. After a rule's `not_eligible`, the counsellor may request an
 --      exception (a reason code); only the HQ admissions officer
 --      (`admissions.eligibility_exception.decide` on HQ) approves it
@@ -39,9 +39,10 @@
 --
 -- Staff documents: admissions.staff_document_file() answers the stored
 -- object of one document of an application to the counsellor of the
--- handling tenant or the HQ exception officer (academic evidence) and only
--- to the HQ identity officer (identity documents, the audited reader that
--- task 24 left for this task); the file must be the applicant's own clean
+-- handling tenant or, for an open application with an exception request,
+-- the HQ exception officer (academic evidence), and only to the HQ identity
+-- officer while the application is open (identity documents, the audited
+-- reader that task 24 left for this task); the file must be the applicant's own clean
 -- upload of the document's purpose. The API audits every download.
 --
 -- Squawk: sequence numbers are small bounded integers, not keys.
@@ -548,15 +549,25 @@ BEGIN
     RAISE EXCEPTION 'admissions.eligibility_check_invalid: finding, method and document'
       USING ERRCODE = 'check_violation';
   END IF;
-  -- A foreign credential is sticky (security review of task 26): once
-  -- recorded for a check, no later finding replaces it, so a newer finding
-  -- can never hide it and skip the equivalence workflow (CMS-ADM-06).
-  -- TODO(M1-56): clear it only through an approved equivalence decision, or
-  -- an HQ-authorized correction by two people.
+  -- A foreign credential is sticky and belongs to the application
+  -- (security reviews of task 26): once one is recorded, under any rule
+  -- version, no further finding is taken, so neither a newer finding nor a
+  -- newer rule version can hide it and skip the equivalence workflow
+  -- (CMS-ADM-06). TODO(M1-56): clear it only through an approved
+  -- equivalence decision, or an HQ-authorized correction by two people.
   IF EXISTS (SELECT 1 FROM admissions.eligibility_checks c
-              WHERE c.application_id = v_app.id AND c.rule_version_id = v_rule.id
-                AND c.check_code = p_check_code AND c.finding = 'foreign_credential') THEN
+              WHERE c.application_id = v_app.id AND c.finding = 'foreign_credential') THEN
     RAISE EXCEPTION 'admissions.foreign_credential_recorded: a foreign credential goes to the equivalence workflow'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- Bounded history (security review of task 26): at most 10 findings per
+  -- check and 200 per application, so the view always shows every finding
+  -- and no counsellor can grow the table without limit.
+  IF (SELECT pg_catalog.count(*) FROM admissions.eligibility_checks c
+       WHERE c.application_id = v_app.id) >= 200
+     OR (SELECT pg_catalog.count(*) FROM admissions.eligibility_checks c
+          WHERE c.application_id = v_app.id AND c.check_code = p_check_code) >= 10 THEN
+    RAISE EXCEPTION 'admissions.eligibility_check_limit: too many findings for this application'
       USING ERRCODE = 'check_violation';
   END IF;
   IF p_document_id IS NOT NULL THEN
@@ -634,12 +645,12 @@ BEGIN
     RAISE EXCEPTION 'admissions.eligibility_checks_missing: every check needs a finding'
       USING ERRCODE = 'check_violation';
   END IF;
-  -- Any foreign-credential finding for a check of the rule, not only the
-  -- latest, keeps the rule from deciding (sticky; TODO(M1-56)).
+  -- Any foreign-credential finding of the application, not only the
+  -- latest and under any rule version, keeps the rule from deciding
+  -- (sticky; TODO(M1-56)).
   IF 'foreign_credential' = ANY (v_findings)
      OR EXISTS (SELECT 1 FROM admissions.eligibility_checks c
-                 WHERE c.application_id = v_app.id AND c.rule_version_id = v_rule.id
-                   AND c.finding = 'foreign_credential') THEN
+                 WHERE c.application_id = v_app.id AND c.finding = 'foreign_credential') THEN
     RAISE EXCEPTION 'admissions.equivalence_required: a foreign credential needs an approved equivalence decision'
       USING ERRCODE = 'check_violation';
   END IF;
@@ -779,6 +790,12 @@ BEGIN
   v_app := admissions.eligibility_application(p_application_id);
   PERFORM admissions.assert_hq_officer(v_app, 'admissions.identity.confirm');
   PERFORM admissions.assert_open_for_eligibility(v_app);
+  -- Bounded history, as for findings: at most 20 confirmations.
+  IF (SELECT pg_catalog.count(*) FROM admissions.identity_confirmations c
+       WHERE c.application_id = v_app.id) >= 20 THEN
+    RAISE EXCEPTION 'admissions.eligibility_check_limit: too many identity confirmations'
+      USING ERRCODE = 'check_violation';
+  END IF;
   IF p_document_id IS NOT NULL THEN
     SELECT d.kind INTO v_kind FROM admissions.application_documents d
      WHERE d.id = p_document_id AND d.application_id = v_app.id;
@@ -834,15 +851,24 @@ BEGIN
     -- The applicant reads their own uploads through the files routes.
     RAISE EXCEPTION 'admissions.document_not_found: no such document' USING ERRCODE = 'P0002';
   END IF;
+  -- HQ reads a document only while it serves its purpose (security review
+  -- of task 26; Decisions 51 "limited access"): an identity document while
+  -- the application is open (the identity step's statuses), academic
+  -- evidence while an exception request is part of an open application.
   IF v_doc.kind = 'id' THEN
-    v_allowed := app.hq_tenant_id() = ANY (app.tenant_ids())
+    v_allowed := v_app.status IN ('submitted', 'under_review', 'waitlisted')
+      AND app.hq_tenant_id() = ANY (app.tenant_ids())
       AND core.caller_holds_admissions_permission(app.hq_tenant_id(),
                                                   'admissions.identity.confirm');
   ELSE
     v_allowed := (v_app.handling_tenant_id = ANY (app.tenant_ids())
                   AND core.caller_holds_admissions_permission(v_app.handling_tenant_id,
                                                               'admissions.application.review'))
-      OR (app.hq_tenant_id() = ANY (app.tenant_ids())
+      OR (v_app.status IN ('submitted', 'under_review', 'waitlisted')
+          AND EXISTS (SELECT 1 FROM admissions.eligibility_decisions d
+                       WHERE d.application_id = v_app.id
+                         AND d.outcome = 'exception_requested')
+          AND app.hq_tenant_id() = ANY (app.tenant_ids())
           AND core.caller_holds_admissions_permission(app.hq_tenant_id(),
                                                       'admissions.eligibility_exception.decide'));
   END IF;

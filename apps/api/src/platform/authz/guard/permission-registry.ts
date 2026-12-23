@@ -152,6 +152,12 @@ export const PERMISSION_REGISTRY = {
   'franchise.lifecycle.suspend': role,
   'franchise.lifecycle.reinstate': role,
   'franchise.lifecycle.terminate': role,
+  // Checking teach-out funding evidence (owner decision 2026-12-23;
+  // approval m1-21-funding-check-finance): hq_finance_approver, checked on
+  // the franchise tenant in the path (inherited from the HQ grant); the
+  // database checks the same code and keeps the checker apart from the
+  // submitter (Decisions 37).
+  'franchise.funding.check': role,
   // Fees, awards, invoices and credit notes (Milestone 1 task 18; apps/api/
   // refdata/role-catalog.json, approval m1-18-fees-invoices, owner approval
   // on the pull request): checked on the book in the path. The database

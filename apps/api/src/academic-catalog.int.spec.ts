@@ -37,6 +37,7 @@ import {
   readCatalogEntry,
   readPublicCatalogEntry,
   readPublicCatalogFilters,
+  reconcileCatalogListings,
   withdrawCatalogEntry,
   type CatalogWriteRequest,
   type PublicCatalogListQuery,
@@ -1105,6 +1106,234 @@ describe('academic structure, intakes and catalog (M1-22)', () => {
         (tx) => tx.execute<{ count: string }>(sql`SELECT count(*) FROM admissions.catalog_entries`),
       );
       expect(Number(rows[0]!.count)).toBe(0);
+    });
+  });
+
+  // The public catalog read model (task 22c, option A of PR #87; D3, D19).
+  describe('public catalog read model (task 22c)', () => {
+    const anonymous = { tenantIds: [], personId: null, scopeAll: false };
+
+    async function listed(entryId: string): Promise<boolean> {
+      const { rows } = await withTransactionContext(api.reader, anonymous, (tx) =>
+        tx.execute<{ count: string }>(
+          sql`SELECT count(*) FROM admissions.public_catalog_listings
+               WHERE entry_id = ${entryId}::uuid`,
+        ),
+      );
+      return Number(rows[0]!.count) === 1;
+    }
+
+    /** A new published entry of franchise XP, through the service (maker-checker). */
+    async function publishedEntry(): Promise<{ id: string; rowVersion: number }> {
+      const staff = staffOf(franchiseXp);
+      const created = await createCatalogEntry(api.writer, catalogWrite(staff, franchiseXp), {
+        intakeId: await newIntake(),
+        countryCode: 'XP',
+        deliveryMode: 'online',
+        publishedFrom: '2020-01-01T00:00:00Z',
+      });
+      expect(await listed(created.entry.id)).toBe(false);
+      const published = await publishCatalogEntry(
+        api.writer,
+        catalogWrite(staffOf(franchiseXp), franchiseXp),
+        created.entry.id,
+        { rowVersion: 1 },
+      );
+      return { id: published.entry.id, rowVersion: published.entry.rowVersion };
+    }
+
+    it('adds a listing in the publishing transaction and removes it in the withdrawing one', async () => {
+      const entry = await publishedEntry();
+      expect(await listed(entry.id)).toBe(true);
+      const { rows } = await withTransactionContext(api.reader, anonymous, (tx) =>
+        tx.execute<Record<string, string | null>>(
+          sql`SELECT tenant_id::text, program_version_id::text, country_code, delivery_mode
+                FROM admissions.public_catalog_listings WHERE entry_id = ${entry.id}::uuid`,
+        ),
+      );
+      expect(rows[0]).toEqual({
+        tenant_id: franchiseXp,
+        program_version_id: PROGRAM_VERSION,
+        country_code: 'XP',
+        delivery_mode: 'online',
+      });
+
+      // Same transaction: the withdrawal's own transaction no longer sees the
+      // listing, and a rollback keeps it.
+      const staff = staffOf(franchiseXp);
+      const rolledBack = await withTransactionContext(
+        api.writer,
+        { tenantIds: [franchiseXp], personId: staff.personId, scopeAll: false },
+        async (tx) => {
+          await tx.execute(
+            sql`UPDATE admissions.catalog_entries
+                   SET status = 'withdrawn', withdrawal_reason_code = 'error'
+                 WHERE id = ${entry.id}::uuid`,
+          );
+          const inside = await tx.execute<{ count: string }>(
+            sql`SELECT count(*) FROM admissions.public_catalog_listings
+                 WHERE entry_id = ${entry.id}::uuid`,
+          );
+          expect(Number(inside.rows[0]!.count)).toBe(0);
+          throw new Error('roll back');
+        },
+      ).catch((error: unknown) => error);
+      expect(String(rolledBack)).toContain('roll back');
+      expect(await listed(entry.id)).toBe(true);
+
+      await withdrawCatalogEntry(api.writer, catalogWrite(staff, franchiseXp), entry.id, {
+        rowVersion: entry.rowVersion,
+        reasonCode: 'no_longer_offered',
+      });
+      expect(await listed(entry.id)).toBe(false);
+      expect(await publicIds('XP')).not.toContain(entry.id);
+    });
+
+    it('holds published entries only: no draft and no ended window', async () => {
+      const draft = await createCatalogEntry(
+        api.writer,
+        catalogWrite(staffOf(franchiseXp), franchiseXp),
+        {
+          intakeId: await newIntake(),
+          countryCode: 'XP',
+          deliveryMode: 'online',
+          publishedFrom: '2020-01-01T00:00:00Z',
+        },
+      );
+      const ended = await ownerPublishedEntry(franchiseXp, 'XP', {
+        from: '2020-01-01T00:00:00Z',
+        to: '2021-01-01T00:00:00Z',
+      });
+      expect(await listed(draft.entry.id)).toBe(false);
+      expect(await listed(ended)).toBe(false);
+      const { rows } = await withTransactionContext(api.reader, anonymous, (tx) =>
+        tx.execute<{ count: string }>(
+          sql`SELECT count(*) FROM admissions.public_catalog_listings l
+               WHERE (l.published_to IS NOT NULL AND l.published_to <= now())`,
+        ),
+      );
+      expect(Number(rows[0]!.count)).toBe(0);
+    });
+
+    it('lets no tenant and no app role write the read model', async () => {
+      const entry = await publishedEntry();
+      const staff = { tenantIds: [franchiseXp], personId: randomUUID(), scopeAll: false };
+      for (const statement of [
+        sql`INSERT INTO admissions.public_catalog_listings (entry_id, tenant_id,
+              program_version_id, intake_id, country_code, delivery_mode,
+              program_authorization_id, published_from)
+            VALUES (${randomUUID()}::uuid, ${franchiseXq}::uuid, ${PROGRAM_VERSION}::uuid,
+                    ${intakeId}::uuid, 'XQ', 'online', ${randomUUID()}::uuid, now())`,
+        sql`UPDATE admissions.public_catalog_listings SET country_code = 'XQ'
+             WHERE entry_id = ${entry.id}::uuid`,
+        sql`DELETE FROM admissions.public_catalog_listings WHERE entry_id = ${entry.id}::uuid`,
+        sql`SELECT admissions.refresh_public_catalog_listing(${franchiseXp}::uuid,
+                                                            ${entry.id}::uuid)`,
+        sql`SELECT admissions.reconcile_public_catalog_listings(10)`,
+      ]) {
+        const failure = await withTransactionContext(api.writer, staff, (tx) =>
+          tx.execute(statement),
+        ).catch((error: unknown) => error);
+        expect(String((failure as Error).cause ?? failure)).toContain('permission denied');
+      }
+      const worker = createTestClients('app_worker', DB);
+      try {
+        const failure = await worker.writerPool
+          .query('DELETE FROM admissions.public_catalog_listings')
+          .catch((error: unknown) => error);
+        expect(String(failure)).toContain('permission denied');
+      } finally {
+        await worker.close();
+      }
+      expect(await listed(entry.id)).toBe(true);
+    });
+
+    it('repairs and backfills the read model idempotently (the worker)', async () => {
+      const missing = await publishedEntry();
+      const withdrawn = await publishedEntry();
+      // Drift the read model as its owner: a missing listing (an entry
+      // published before the read model existed), a changed one and the
+      // listing of a withdrawn entry.
+      const changed = await publishedEntry();
+      await withdrawCatalogEntry(
+        api.writer,
+        catalogWrite(staffOf(franchiseXp), franchiseXp),
+        withdrawn.id,
+        { rowVersion: withdrawn.rowVersion, reasonCode: 'error' },
+      );
+      const owner = await connect(MIGRATOR_ROLE, DB);
+      try {
+        await owner.query('DELETE FROM admissions.public_catalog_listings WHERE entry_id = $1', [
+          missing.id,
+        ]);
+        await owner.query(
+          `UPDATE admissions.public_catalog_listings SET delivery_mode = 'hybrid'
+            WHERE entry_id = $1`,
+          [changed.id],
+        );
+        await owner.query(
+          `INSERT INTO admissions.public_catalog_listings (entry_id, tenant_id,
+             program_version_id, intake_id, country_code, delivery_mode,
+             program_authorization_id, published_from)
+           VALUES ($1, $2, $3, $4, 'XP', 'online', $5, '2020-01-01T00:00:00Z')`,
+          [withdrawn.id, franchiseXp, PROGRAM_VERSION, intakeId, randomUUID()],
+        );
+      } finally {
+        await owner.end();
+      }
+      expect(await listed(missing.id)).toBe(false);
+      expect(await listed(withdrawn.id)).toBe(true);
+
+      const worker = createTestClients('app_worker', DB);
+      try {
+        expect(await reconcileCatalogListings(worker.writerPool, 2)).toBeGreaterThanOrEqual(3);
+        // Again: nothing left to change.
+        expect(await reconcileCatalogListings(worker.writerPool)).toBe(0);
+      } finally {
+        await worker.close();
+      }
+      expect(await listed(missing.id)).toBe(true);
+      expect(await listed(withdrawn.id)).toBe(false);
+      const { rows } = await withTransactionContext(api.reader, anonymous, (tx) =>
+        tx.execute<{ delivery_mode: string }>(
+          sql`SELECT delivery_mode FROM admissions.public_catalog_listings
+               WHERE entry_id = ${changed.id}::uuid`,
+        ),
+      );
+      expect(rows[0]?.delivery_mode).toBe('online');
+      expect(await publicIds('XP')).toEqual(expect.arrayContaining([missing.id, changed.id]));
+    });
+
+    it('searches the read model through its indexes, never the tenant table (D3 EXPLAIN rule)', async () => {
+      const client = await connect(MIGRATOR_ROLE, DB);
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL enable_seqscan = off');
+        const plan = async (where: string): Promise<string> => {
+          const { rows } = await client.query<{ 'QUERY PLAN': string }>(
+            `EXPLAIN SELECT l.entry_id FROM admissions.public_catalog_listings l
+              WHERE ${where} AND l.published_from <= now()
+                AND (l.published_to IS NULL OR l.published_to > now())
+              ORDER BY l.entry_id LIMIT 21`,
+          );
+          return rows.map((row) => row['QUERY PLAN']).join('\n');
+        };
+        for (const [where, index] of [
+          ["l.country_code = 'XP'", 'public_catalog_listings_country_idx'],
+          [
+            `l.program_version_id = ANY ('{${PROGRAM_VERSION}}'::uuid[])`,
+            'public_catalog_listings_program_idx',
+          ],
+          ["l.delivery_mode = 'hybrid'", 'public_catalog_listings_mode_idx'],
+        ] as const) {
+          const text = await plan(where);
+          expect(text).toContain(index);
+          expect(text).not.toContain('catalog_entries');
+        }
+      } finally {
+        await client.query('ROLLBACK');
+        await client.end();
+      }
     });
   });
 });

@@ -68,6 +68,11 @@ import {
 const DB = 'scratch_eligibility';
 const PROGRAM_VERSION = '019b2a01-0000-7000-8000-000000000412';
 const RULE_IN_FORCE = '019b2a01-0000-7000-8000-000000000501';
+/**
+ * The fixture EX-CERT v1, which has no fixture rule: the rule-version test
+ * gives it its own rules, so no other test sees them.
+ */
+const OTHER_VERSION = '019b2a01-0000-7000-8000-000000000402';
 const AWARDING_BODY = 'Imperial Virtual University';
 const APPLICANT_NOTICE = '019b2a03-0000-7000-8000-000000000302';
 const AREAS = [
@@ -176,6 +181,9 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
   let counsellorA: FakePerson;
   let counsellorB: FakePerson;
   let intakeId: string;
+  let otherIntakeId: string;
+  let franchiseC: string;
+  let counsellorC: FakePerson;
   let authorizationXp: string;
   let tenantCounter = 0;
 
@@ -252,7 +260,7 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
       countryCode,
     );
     await signedAgreementFor(DB, tenantId, {
-      programVersionIds: [PROGRAM_VERSION],
+      programVersionIds: [PROGRAM_VERSION, OTHER_VERSION],
       countries: [countryCode],
       exclusivity: 'non_exclusive',
     });
@@ -297,8 +305,9 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
   }
 
   const entries = new Map<string, Promise<string>>();
-  function publishedEntry(tenantId: string): Promise<string> {
-    let entry = entries.get(tenantId);
+  function publishedEntry(tenantId: string, program = PROGRAM_VERSION): Promise<string> {
+    const entryKey = `${tenantId}:${program}`;
+    let entry = entries.get(entryKey);
     if (entry === undefined) {
       entry = (async () => {
         const id = randomUUID();
@@ -309,12 +318,19 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
                created_by, published_by, published_at)
              VALUES ($1, $2, $3, $4, 'XP', 'online', '2020-01-01T00:00:00Z', 'published', $5,
                      $6, $6, now())`,
-            [tenantId, id, PROGRAM_VERSION, intakeId, randomUUID(), randomUUID()],
+            [
+              tenantId,
+              id,
+              program,
+              program === PROGRAM_VERSION ? intakeId : otherIntakeId,
+              randomUUID(),
+              randomUUID(),
+            ],
           ),
         );
         return id;
       })();
-      entries.set(tenantId, entry);
+      entries.set(entryKey, entry);
     }
     return entry;
   }
@@ -372,9 +388,13 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
   }
 
   /** A submitted application to franchise A with a transcript, an English test and an identity document. */
-  async function submitted(label: string, tenantId = franchiseA): Promise<Submitted> {
+  async function submitted(
+    label: string,
+    tenantId = franchiseA,
+    program = PROGRAM_VERSION,
+  ): Promise<Submitted> {
     const applicant = await registerFakePerson(api, keyStore, fakeEmail(label));
-    const body = { catalogEntryId: await publishedEntry(tenantId) };
+    const body = { catalogEntryId: await publishedEntry(tenantId, program) };
     const created = await createApplication(
       api.writer,
       keyStore,
@@ -423,6 +443,49 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
       NOW,
     );
     return { applicant, id, transcriptId, englishTestId, identityDocumentId };
+  }
+
+  /** A minimal submitted application of an existing person (for the own-application rule). */
+  async function submittedBy(person: FakePerson, tenantId: string): Promise<string> {
+    const body = { catalogEntryId: await publishedEntry(tenantId) };
+    const created = await createApplication(
+      api.writer,
+      keyStore,
+      write(person, 'POST /v1/me/applications', body),
+      body,
+      NOW,
+    );
+    const id = created.application.id;
+    const saved = await saveDraft(
+      api.writer,
+      keyStore,
+      write(person, 'PATCH /v1/me/applications/{applicationId}'),
+      id,
+      { formAnswers: COMPLETE, rowVersion: created.application.rowVersion },
+      NOW,
+    );
+    await acceptPrivacyNotice(
+      api.writer,
+      keyStore,
+      write(person, 'POST /v1/me/applications/{applicationId}/privacy-notice'),
+      id,
+      { noticeVersionId: APPLICANT_NOTICE, rowVersion: saved.application.rowVersion },
+    );
+    await attachDocument(
+      api.writer,
+      keyStore,
+      write(person, 'POST /v1/me/applications/{applicationId}/documents'),
+      id,
+      { kind: 'transcript', fileId: await checkedFile(person, 'admissions.evidence') },
+    );
+    await submitApplication(
+      api.writer,
+      keyStore,
+      write(person, 'POST /v1/me/applications/{applicationId}/submit'),
+      id,
+      NOW,
+    );
+    return id;
   }
 
   async function finding(
@@ -542,6 +605,20 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
            (program_authorization_id, location_type, location_ref) VALUES ($1, 'online', '*')`,
         [authorizationXp],
       );
+      const otherAuthorization = randomUUID();
+      await sync.query(
+        `INSERT INTO compliance.program_authorizations (id, program_version_id, country_code,
+           delivery_mode, awarding_body, qualification_level, recognition_notes, valid_from,
+           approved_by, approval_ref, signoffs)
+         VALUES ($1, $2, 'XP', 'online', $3, 'ce', 'Example note', '2020-01-01T00:00:00Z',
+                 'test_fixture', 'fixture', $4::jsonb)`,
+        [otherAuthorization, OTHER_VERSION, AWARDING_BODY, signoffs()],
+      );
+      await sync.query(
+        `INSERT INTO compliance.program_authorization_locations
+           (program_authorization_id, location_type, location_ref) VALUES ($1, 'online', '*')`,
+        [otherAuthorization],
+      );
       await sync.query('COMMIT');
     } catch (error) {
       await sync.query('ROLLBACK');
@@ -554,6 +631,8 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
     franchiseB = await newFranchise('XP');
     counsellorA = await counsellor(franchiseA, 'counsellor-a');
     counsellorB = await counsellor(franchiseB, 'counsellor-b');
+    franchiseC = await newFranchise('XP');
+    counsellorC = await counsellor(franchiseC, 'counsellor-c');
 
     const registrar = { personId: randomUUID(), tenantIds: [HQ_TENANT_ID] };
     const structure = () => ({ caller: registrar, idempotency: idem('POST /v1/test') });
@@ -575,6 +654,12 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
       applicationDeadline: '2099-08-01T00:00:00Z',
     });
     intakeId = intake.value.id;
+    const otherIntake = await createIntake(api.writer, structure(), {
+      programVersionId: OTHER_VERSION,
+      sessionId: session.value.id,
+      applicationDeadline: '2099-08-01T00:00:00Z',
+    });
+    otherIntakeId = otherIntake.value.id;
   }, 240_000);
 
   afterAll(async () => {
@@ -693,15 +778,15 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
     it('never decides a foreign credential: it waits for the equivalence workflow (CMS-ADM-06)', async () => {
       const app = await submitted('foreign');
       await finding(counsellorA, franchiseA, app.id, {
+        checkCode: 'english_level',
+        finding: 'met',
+        method: 'video_call',
+      });
+      await finding(counsellorA, franchiseA, app.id, {
         checkCode: 'academic_entry',
         finding: 'foreign_credential',
         method: 'document',
         documentId: app.transcriptId,
-      });
-      await finding(counsellorA, franchiseA, app.id, {
-        checkCode: 'english_level',
-        finding: 'met',
-        method: 'video_call',
       });
       expect(await problemOf(evaluate(counsellorA, franchiseA, app.id))).toEqual({
         status: 409,
@@ -737,18 +822,24 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
           }),
         ),
       ).toEqual({ status: 409, code: 'admissions.foreign_credential_recorded' });
-      await finding(counsellorA, franchiseA, app.id, {
-        checkCode: 'academic_entry',
-        finding: 'met',
-        method: 'video_call',
-      });
+      // The block belongs to the application: no finding for any check.
+      expect(
+        await problemOf(
+          finding(counsellorA, franchiseA, app.id, {
+            checkCode: 'academic_entry',
+            finding: 'met',
+            method: 'video_call',
+          }),
+        ),
+      ).toEqual({ status: 409, code: 'admissions.foreign_credential_recorded' });
       // Even a newer finding slipped in past the API (as the table owner)
       // does not hide it: any foreign-credential finding stops the rule.
       await asTableOwner(['admissions.eligibility_checks'], (client) =>
         client.query(
           `INSERT INTO admissions.eligibility_checks (application_id, rule_version_id, check_code,
              finding, method, recorded_by, recorded_for_tenant_id)
-           VALUES ($1, $2, 'english_level', 'met', 'video_call', $3, $4)`,
+           VALUES ($1, $2, 'english_level', 'met', 'video_call', $3, $4),
+                  ($1, $2, 'academic_entry', 'met', 'video_call', $3, $4)`,
           [app.id, RULE_IN_FORCE, counsellorA.personId, franchiseA],
         ),
       );
@@ -756,6 +847,26 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
         status: 409,
         code: 'admissions.equivalence_required',
       });
+    });
+
+    it('bounds the findings of one check (at most 10)', async () => {
+      const app = await submitted('limit');
+      for (let index = 0; index < 10; index += 1) {
+        await finding(counsellorA, franchiseA, app.id, {
+          checkCode: 'english_level',
+          finding: index % 2 === 0 ? 'met' : 'borderline',
+          method: 'video_call',
+        });
+      }
+      expect(
+        await problemOf(
+          finding(counsellorA, franchiseA, app.id, {
+            checkCode: 'english_level',
+            finding: 'met',
+            method: 'video_call',
+          }),
+        ),
+      ).toEqual({ status: 409, code: 'admissions.eligibility_check_limit' });
     });
 
     it('refuses an unknown check, a document of another kind and an identity document', async () => {
@@ -968,7 +1079,7 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
       });
       expect(await problemOf(requestException(counsellorA, app.id))).toEqual({
         status: 409,
-        code: 'admissions.eligibility_step_invalid',
+        code: 'admissions.eligibility_decided',
       });
       expect(
         await problemOf(
@@ -984,6 +1095,111 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
           decide(officer, app.id, { decision: 'approve', reasonCode: 'meets_program_intent' }),
         ),
       ).toEqual({ status: 409, code: 'admissions.eligibility_step_invalid' });
+    });
+
+    it('never lets the requester decide the exception (the chain guard), nor staff act on their own application', async () => {
+      const app = await borderline('self-decision');
+      await requestException(counsellorA, app.id);
+      // Past every definer, as the table owner with the requester signed in:
+      // the guard trigger still refuses the requester as decider.
+      const failure = await failureOf(
+        asTableOwner(['admissions.eligibility_decisions'], async (client) => {
+          await client.query(`SELECT set_config('app.person_id', $1, true)`, [
+            counsellorA.personId,
+          ]);
+          await client.query(
+            `INSERT INTO admissions.eligibility_decisions (application_id, sequence_no,
+               rule_version_id, outcome, decided_by_kind, decided_by, acting_tenant_id,
+               reason_code, program_authorization_id)
+             VALUES ($1, 3, $2, 'exception_approved', 'person', $3, $4, 'meets_program_intent',
+                     $5)`,
+            [app.id, RULE_IN_FORCE, counsellorA.personId, HQ_TENANT_ID, authorizationXp],
+          );
+        }),
+      );
+      expect(failure.message).toContain('admissions.eligibility_self_decision');
+      // A counsellor who applies to their own franchise never acts on it.
+      const own = await submittedBy(counsellorC, franchiseC);
+      expect(
+        await problemOf(
+          finding(counsellorC, franchiseC, own, {
+            checkCode: 'academic_entry',
+            finding: 'met',
+            method: 'video_call',
+          }),
+        ),
+      ).toEqual({ status: 403, code: 'admissions.eligibility_self_decision' });
+    });
+
+    it('applies the enrollment gate: a suspended franchise gets no positive decision', async () => {
+      // Its own franchise: the suspension below must not reach other tests.
+      const franchiseG = await newFranchise('XP');
+      const counsellorG = await counsellor(franchiseG, 'counsellor-g');
+      const toEvaluate = await submitted('gate-evaluate', franchiseG);
+      const toApprove = await submitted('gate-approve', franchiseG);
+      for (const checkCode of ['academic_entry', 'english_level']) {
+        await finding(counsellorG, franchiseG, toEvaluate.id, {
+          checkCode,
+          finding: 'met',
+          method: 'video_call',
+        });
+      }
+      await finding(counsellorG, franchiseG, toApprove.id, {
+        checkCode: 'academic_entry',
+        finding: 'met',
+        method: 'video_call',
+      });
+      await finding(counsellorG, franchiseG, toApprove.id, {
+        checkCode: 'english_level',
+        finding: 'borderline',
+        method: 'video_call',
+      });
+      await evaluateEligibility(
+        api.writer,
+        { caller: await callerOf(counsellorG), tenantId: franchiseG, idempotency: idem(EVALUATE) },
+        toApprove.id,
+      );
+      const body = { reasonCode: 'borderline_result' as const };
+      await requestEligibilityException(
+        api.writer,
+        {
+          caller: await callerOf(counsellorG),
+          tenantId: franchiseG,
+          idempotency: idem(REQUEST, body),
+        },
+        toApprove.id,
+        body,
+      );
+      await as(
+        directorC,
+        sql`SELECT core.set_tenant_status(${franchiseG}::uuid, 'suspended', 'setup_step',
+                                          'Example reason text')`,
+      );
+      const refused = await problemOf(
+        evaluateEligibility(
+          api.writer,
+          {
+            caller: await callerOf(counsellorG),
+            tenantId: franchiseG,
+            idempotency: idem(EVALUATE),
+          },
+          toEvaluate.id,
+        ),
+      );
+      expect(refused.status).toBe(409);
+      const approveRefused = await problemOf(
+        decide(officer, toApprove.id, { decision: 'approve', reasonCode: 'meets_program_intent' }),
+      );
+      expect(approveRefused.status).toBe(409);
+      // No decision was written by either refusal.
+      expect(
+        (await readHqEligibility(api.reader, await callerOf(officer), toEvaluate.id)).decisions,
+      ).toEqual([]);
+      expect(
+        (await readHqEligibility(api.reader, await callerOf(officer), toApprove.id)).decisions.map(
+          (d) => d.outcome,
+        ),
+      ).toEqual(['not_eligible', 'exception_requested']);
     });
 
     it('takes no eligibility step on a withdrawn application', async () => {
@@ -1087,6 +1303,23 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
   });
 
   describe('staff document downloads (CMS-ADM-02, Decisions 51)', () => {
+    it('serves HQ academic evidence only while an exception request is open', async () => {
+      const app = await borderline('hq-evidence');
+      const storage = fakeStorage();
+      const hqEvidence = async () =>
+        issueStaffDocumentDownload(api.writer, storage, {
+          caller: await callerOf(officer),
+          tenantId: null,
+          applicationId: app.id,
+          documentId: app.transcriptId,
+          expect: 'evidence',
+          route: '/v1/applications/:applicationId/documents/:documentId/download',
+        });
+      expect(await problemOf(hqEvidence())).toMatchObject({ status: 404 });
+      await requestException(counsellorA, app.id);
+      expect((await hqEvidence()).url).toContain('example-version');
+    });
+
     it('serves the counsellor academic evidence, audited, and never the identity document', async () => {
       const app = await submitted('download');
       const storage = fakeStorage();
@@ -1103,7 +1336,7 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
       const audit = await sealer.writerPool.query(
         `SELECT reason_code FROM audit.events WHERE tenant_id = $1 AND target_id = $2
             AND action = 'admissions.application_document.download_issued'`,
-        [franchiseA, app.id],
+        [franchiseA, app.transcriptId],
       );
       expect(audit.rows).toEqual([{ reason_code: 'academic_evidence' }]);
       expect(
@@ -1175,9 +1408,77 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
       const audit = await sealer.writerPool.query(
         `SELECT reason_code FROM audit.events WHERE tenant_id = $1 AND target_id = $2
             AND action = 'admissions.application_document.download_issued'`,
-        [HQ_TENANT_ID, app.id],
+        [HQ_TENANT_ID, app.identityDocumentId],
       );
       expect(audit.rows).toEqual([{ reason_code: 'identity_document' }]);
+    });
+  });
+  describe('a newer rule version (security review of task 26)', () => {
+    /** Brings an approved rule for EX-CERT v1 into force (only this test uses that program). */
+    async function ruleForOther(versionNo: number, effectiveFrom: string, codes: string[]) {
+      const id = randomUUID();
+      const sync = await connect('app_refdata_sync', DB);
+      try {
+        await sync.query(
+          `INSERT INTO curriculum.eligibility_rule_versions (id, program_version_id, version_no,
+             status, effective_from, checks, approved_by, approval_ref)
+           VALUES ($1, $2, $3, 'approved', $4, $5::jsonb, 'test_fixture', 'fixture')`,
+          [
+            id,
+            OTHER_VERSION,
+            versionNo,
+            effectiveFrom,
+            JSON.stringify(
+              codes.map((code) => ({ code, kind: 'academic', evidence: 'transcript' })),
+            ),
+          ],
+        );
+      } finally {
+        await sync.end();
+      }
+      return id;
+    }
+
+    it('keeps the foreign-credential block of the application under a newer rule version', async () => {
+      await ruleForOther(1, '2020-01-01', ['academic_entry']);
+      const app = await submitted('foreign-new-rule', franchiseA, OTHER_VERSION);
+      await finding(counsellorA, franchiseA, app.id, {
+        checkCode: 'academic_entry',
+        finding: 'foreign_credential',
+        method: 'document',
+        documentId: app.transcriptId,
+      });
+      const newer = await ruleForOther(2, '2025-01-01', ['prior_study', 'english_level']);
+      const view = await readTenantEligibility(
+        api.reader,
+        await callerOf(counsellorA),
+        franchiseA,
+        app.id,
+      );
+      expect(view.rule?.id).toBe(newer);
+      expect(
+        await problemOf(
+          finding(counsellorA, franchiseA, app.id, {
+            checkCode: 'prior_study',
+            finding: 'met',
+            method: 'video_call',
+          }),
+        ),
+      ).toEqual({ status: 409, code: 'admissions.foreign_credential_recorded' });
+      // Even with findings for the new checks slipped in as the table owner.
+      await asTableOwner(['admissions.eligibility_checks'], (client) =>
+        client.query(
+          `INSERT INTO admissions.eligibility_checks (application_id, rule_version_id, check_code,
+             finding, method, recorded_by, recorded_for_tenant_id)
+           VALUES ($1, $2, 'prior_study', 'met', 'video_call', $3, $4),
+                  ($1, $2, 'english_level', 'met', 'video_call', $3, $4)`,
+          [app.id, newer, counsellorA.personId, franchiseA],
+        ),
+      );
+      expect(await problemOf(evaluate(counsellorA, franchiseA, app.id))).toEqual({
+        status: 409,
+        code: 'admissions.equivalence_required',
+      });
     });
   });
 });
