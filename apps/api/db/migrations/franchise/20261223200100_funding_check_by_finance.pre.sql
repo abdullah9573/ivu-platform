@@ -9,7 +9,7 @@
 -- new `franchise.funding.check` on the franchise instead, which the role
 -- catalog gives to hq_finance_approver only (approval
 -- m1-21-funding-check-finance), through the code-only definer
--- core.caller_holds_funding_check_permission() (20261223180000). Submission
+-- core.caller_holds_funding_check_permission() (20261223200000). Submission
 -- keeps the onboarding writer's rules. Every other rule of the function is
 -- unchanged. CREATE OR REPLACE keeps the owner, the REVOKE from PUBLIC and
 -- the trigger of 20261223100300.

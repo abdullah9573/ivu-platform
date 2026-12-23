@@ -58,7 +58,7 @@ import {
 // decision 2026-12-23) act in their own tenant scope on app_api: it holds
 // HQ and, by the franchise_director or hq_finance_approver role's
 // inheritance, every franchise below it. The database decides what may
-// change (migrations 20261223100200, 20261223100300 and 20261223180100):
+// change (migrations 20261223100200, 20261223100300 and 20261223200100):
 // only callers whose scope holds HQ write, checklist entries are
 // append-only, a domain is verified or revoked once, a teach-out plan's
 // content never changes and its preparer never approves it, a funding check
