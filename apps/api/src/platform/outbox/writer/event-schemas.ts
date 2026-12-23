@@ -237,6 +237,16 @@ export const OUTBOX_EVENT_SCHEMAS: Readonly<Record<string, OutboxEventSchema>> =
     aggregateType: 'core.hq_access_alert',
     fields: { alert_id: 'uuid', export_id: 'uuid' },
   },
+  // A safeguarding case was routed or assigned to an officer (Milestone 1
+  // task 45, OPS-09): one event per case and recipient, written by the
+  // services definers (migration 20261224300500); the email job re-reads the
+  // alert row and sends only "new case, sign in" with the case id.
+  'services.safeguarding_case.assigned@1': {
+    eventType: 'services.safeguarding_case.assigned',
+    schemaVersion: 1,
+    aggregateType: 'services.case_alert',
+    fields: { alert_id: 'uuid' },
+  },
   // The uploader said a file's upload is done (Milestone 1 task 6): written
   // by the complete route in the same transaction; the worker's verification
   // job re-reads the file row and checks the object itself.
