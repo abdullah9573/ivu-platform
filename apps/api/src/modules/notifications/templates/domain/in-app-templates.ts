@@ -121,6 +121,10 @@ export const IN_APP_AUDIENCES: Readonly<Record<string, { readonly role: string }
   // Milestone 1 task 45: safeguarding case alerts (OPS-09), only while the
   // reader is still a safeguarding officer.
   'services.safeguarding_case_assigned': { role: 'safeguarding_officer' },
+  // Milestone 1 task 28: an accepted applicant not enrolled yet, only while
+  // the reader is still a counsellor (franchise) or an admissions officer (HQ).
+  'sis.enrollment_on_hold_franchise': { role: 'counsellor' },
+  'sis.enrollment_on_hold_hq': { role: 'admissions_officer' },
 };
 
 /** Every in-app template version in code, keyed by templateKey(). */
@@ -285,6 +289,25 @@ export const IN_APP_TEMPLATES: Readonly<Record<string, InAppTemplateContent>> = 
     locale: 'en',
     title: 'Appeal not upheld',
     text: 'Your appeal was not upheld. Open the application to see the reason.',
+    variables: {},
+  },
+  // An accepted applicant could not be enrolled yet (Milestone 1 task 28,
+  // owner decision 2026-12-24): no value and no reason; the notice's
+  // subject names the alert, and the page behind it the application.
+  [templateKey('sis.enrollment_on_hold_franchise', 1, 'en')]: {
+    code: 'sis.enrollment_on_hold_franchise',
+    versionNo: 1,
+    locale: 'en',
+    title: 'An accepted applicant is not enrolled yet',
+    text: 'An applicant accepted their offer, but could not be enrolled yet. HQ admissions has been told.',
+    variables: {},
+  },
+  [templateKey('sis.enrollment_on_hold_hq', 1, 'en')]: {
+    code: 'sis.enrollment_on_hold_hq',
+    versionNo: 1,
+    locale: 'en',
+    title: 'An accepted applicant is not enrolled yet',
+    text: 'An applicant accepted their offer, but could not be enrolled yet. Open the admissions queue to see what is needed.',
     variables: {},
   },
 };
