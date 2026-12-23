@@ -12,7 +12,8 @@ import { readOwnStudentRecord } from '../application/student-records.js';
 
 // The signed-in student's own record (Milestone 1 task 28; CMS-SIS-01:
 // profile, program and cohort with scoped access, "verify student cannot
-// view another record"). A person route with the self rule `sis.self.read`:
+// view another record"). A person route with the self rule
+// `sis.record.read_own` (the student role's catalog code):
 // any signed-in, active person passes it, and the path names no student, so
 // the only record it can answer is the caller's own (self scope in the
 // database too). A person without a record gets 404. The emergency contact
@@ -29,7 +30,7 @@ export class StudentsController {
   constructor(@Inject(API_DATABASE) private readonly api: DatabaseClients) {}
 
   @Get()
-  @SelfPermission('sis.self.read')
+  @SelfPermission('sis.record.read_own')
   @Header('Cache-Control', 'no-store')
   @ApiRoute({
     summary: "The signed-in student's own record: number, programs kept for life and cohorts",

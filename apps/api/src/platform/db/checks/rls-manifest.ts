@@ -202,6 +202,9 @@ const auditWriterColumnGrants = Object.fromEntries(
     LEDGER_OWNER,
     DEDUPE_OWNER,
     FRANCHISE_ONBOARDING_OWNER,
+    // The student record and its delivering link audit themselves (task 28).
+    'fn_sis_enrollment',
+    'fn_sis_links',
   ].map((role) => [
     role,
     Object.fromEntries(AUDIT_EVENT_WRITER_COLUMNS.map((column) => [column, ['INSERT'] as const])),
@@ -3306,6 +3309,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     TENANCY_OWNER,
     ...IDENTITY_FUNCTION_OWNERS,
     FRANCHISE_ONBOARDING_OWNER,
+    SIS_ENROLLMENT_OWNER,
   ],
   'app.hq_tenant_id()': [
     ...ALL_LOGIN_ROLES,
@@ -3877,12 +3881,14 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // fn_core_person_links' and the own emergency contact
   // fn_core_self_profile's. The guards are trigger functions.
   'admissions.enrollment_facts(uuid)': [SIS_ENROLLMENT_OWNER],
-  'admissions.enrollment_candidates(uuid, integer)': [SIS_ENROLLMENT_OWNER],
+  'admissions.enrollment_candidates(uuid, integer, timestamp with time zone)': [
+    SIS_ENROLLMENT_OWNER,
+  ],
   'sis.guard_program_enrollment_change()': [],
   'sis.guard_student_link_change()': [],
   'sis.open_enrollment_link(uuid)': [SIS_ENROLLMENT_OWNER],
   'sis.enroll_accepted_application(uuid, uuid)': ['app_api', 'app_worker'],
-  'sis.pending_enrollments(uuid, integer)': ['app_worker'],
+  'sis.pending_enrollments(uuid, integer, timestamp with time zone)': ['app_worker'],
   'sis.refuse_enrolled_offer_withdrawal()': [],
   'core.link_student(uuid)': ['app_api', 'app_worker'],
   'core.reconcile_student_links(integer)': ['app_worker'],

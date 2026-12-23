@@ -66,7 +66,7 @@ BEGIN
                                               source_event_id, valid_from, valid_to)
         VALUES (v_link.tenant_id, p_student_id, 'student', p_student_id, v_link.id,
                 v_link.valid_from, v_link.valid_to)
-        ON CONFLICT DO NOTHING;
+        ON CONFLICT (source_event_id) DO NOTHING;
         IF FOUND THEN
           PERFORM core.write_identity_audit(v_link.tenant_id, 'authorization',
                                             'core.person_link.opened', 'sis.student',

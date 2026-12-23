@@ -68,10 +68,6 @@ export const PERMISSION_REGISTRY = {
   // /v1/students/me/...): the database's definers open and show checkouts
   // only for invoices billed to the caller; anyone else's answers 404.
   'finance.self.pay': { self: true, requiresGlobalScope: false },
-  // The signed-in student's own record (Milestone 1 task 28, CMS-SIS-01,
-  // GET /v1/students/me): the path names no student and the academic policy
-  // answers self scope only; a person without a record gets 404.
-  'sis.self.read': { self: true, requiresGlobalScope: false },
   // The person's own emergency contact (Milestone 1 task 28, CMS-SIS-01,
   // PUT /v1/me/emergency-contact): the definer writes the caller's own row
   // only, and never the email (IDN-12).
@@ -79,7 +75,12 @@ export const PERMISSION_REGISTRY = {
   // The starter catalog (db/migrations/core/20261219001200_role_catalog.pre.sql).
   'classroom.session.join': role,
   'assessment.attempt.submit': role,
-  'sis.record.read_own': role,
+  // The signed-in student's own record (GET /v1/students/me): a self rule
+  // since Milestone 1 task 28 (CMS-SIS-01). It is also the catalog code of
+  // the `student` self role, which GET /v1/me reports for menus; the route
+  // names no student and the academic policy answers self scope only, so a
+  // person without a record gets 404.
+  'sis.record.read_own': { self: true, requiresGlobalScope: false },
   'admissions.application.write_own': role,
   'admissions.lead.manage': role,
   // Publishing and withdrawing catalog entries (Milestone 1 task 22, OPS-10):

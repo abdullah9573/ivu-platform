@@ -65,7 +65,7 @@ export class EmergencyContactController {
     summary: "The signed-in person's own emergency contact and its row version",
     status: 200,
     response: OwnEmergencyContactSchema,
-    errors: [403, 404],
+    errors: [403, 404, 503],
   })
   async read(@CurrentPrincipal() principal: Principal | undefined): Promise<OwnEmergencyContact> {
     return readOwnEmergencyContact(this.api.writer, this.keyStore, personOf(principal));
@@ -80,7 +80,7 @@ export class EmergencyContactController {
     summary: "Set or clear the signed-in person's own emergency contact (never the email)",
     status: 200,
     response: OwnEmergencyContactSchema,
-    errors: [403, 404, 409, 422],
+    errors: [403, 404, 409, 422, 503],
   })
   async set(
     @Body() body: SetEmergencyContactDto,

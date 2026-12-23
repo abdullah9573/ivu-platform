@@ -1,4 +1,4 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import type {
   ApplicantOffersView,
   ApplicationDecisionReason,
@@ -70,6 +70,8 @@ import { offerProblem } from './offer-errors.js';
 // applicant notice in the same transaction; the worker publishes it
 // (applicant-notices.ts). No AI reads or decides anything here (AGENTS.md
 // section 4).
+
+const offersLogger = new Logger('Admissions');
 
 /** A staff member and their server-side scope (loadCallerAccess). */
 export interface OfferStaffCaller {
@@ -605,32 +607,38 @@ async function enrollWhenReady(
   actorId: string,
   applicationId: string,
 ): Promise<void> {
-  const facts = await withTransactionContext(db, context, async (tx) => {
-    const result = await tx.execute<{
-      handling_tenant_id: string;
-      program_version_id: string;
-      country_code: string;
-      delivery_mode: string;
-    }>(
-      sql`SELECT f.handling_tenant_id::text, f.program_version_id::text, f.country_code,
-                 f.delivery_mode
-            FROM admissions.application_gate_facts(${applicationId}::uuid) f`,
+  try {
+    const facts = await withTransactionContext(db, context, async (tx) => {
+      const result = await tx.execute<{
+        handling_tenant_id: string;
+        program_version_id: string;
+        country_code: string;
+        delivery_mode: string;
+      }>(
+        sql`SELECT f.handling_tenant_id::text, f.program_version_id::text, f.country_code,
+                   f.delivery_mode
+              FROM admissions.application_gate_facts(${applicationId}::uuid) f`,
+      );
+      return result.rows[0];
+    });
+    if (facts === undefined) return;
+    if (!(DELIVERY_MODES as readonly string[]).includes(facts.delivery_mode)) return;
+    await tryEnrollAcceptedApplication(
+      db,
+      { context, actor: { type: 'person', id: actorId } },
+      applicationId,
+      {
+        tenantId: facts.handling_tenant_id,
+        programVersionId: facts.program_version_id,
+        countryCode: facts.country_code,
+        deliveryMode: facts.delivery_mode as DeliveryMode,
+      },
     );
-    return result.rows[0];
-  });
-  if (facts === undefined) return;
-  if (!(DELIVERY_MODES as readonly string[]).includes(facts.delivery_mode)) return;
-  await tryEnrollAcceptedApplication(
-    db,
-    { context, actor: { type: 'person', id: actorId } },
-    applicationId,
-    {
-      tenantId: facts.handling_tenant_id,
-      programVersionId: facts.program_version_id,
-      countryCode: facts.country_code,
-      deliveryMode: facts.delivery_mode as DeliveryMode,
-    },
-  );
+  } catch {
+    // The caller's step has committed; the worker's sis-enrollments sweep
+    // repeats the enrollment (task 28).
+    offersLogger.warn({ code: 'admissions.enrollment_deferred' }, 'Enrollment deferred');
+  }
 }
 
 /**

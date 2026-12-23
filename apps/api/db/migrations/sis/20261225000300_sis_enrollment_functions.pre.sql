@@ -28,13 +28,15 @@
 --   6. the delivering link to the recruiting tenant opens through
 --      sis.open_enrollment_link() (owner fn_sis_links, the only writer of
 --      links; executable only by fn_sis_enrollment).
--- The API writes the audit event in the same transaction and then brings
--- the person links in line (core.link_student(), 20261225000400).
+-- Each definer writes its audit event in the same transaction (02 D4
+-- protected write paths): `sis.student.enrolled` on HQ's stream and
+-- `sis.student_link.opened` on the linked tenant's; the API then brings the
+-- person links in line (core.link_student(), 20261225000400).
 --
--- sis.pending_enrollments(p_after, p_limit) (owner fn_sis_enrollment;
--- app_worker) gives the worker's repair sweep one page of accepted
--- applications with a flag for those still without an enrollment whose
--- intake has not ended.
+-- sis.pending_enrollments(p_after, p_limit, p_accepted_since) (owner
+-- fn_sis_enrollment; app_worker) gives the worker's repair sweep one page of
+-- applications accepted since a time, with a flag for those still without
+-- an enrollment whose intake has not ended.
 --
 -- sis.refuse_enrolled_offer_withdrawal() (owner fn_sis_enrollment) is a
 -- trigger on admissions.offers: once the accepted offer has become a
@@ -48,7 +50,7 @@
 -- a definer owned by an fn_* role can never be replaced, so it is created
 -- once its sources exist (decision log 2026-12-25).
 --
--- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO, AUDIT_SCHEMA -- reason: nothing here names the audit schema (the text gate reads the functions' SELECT ... INTO and the trigger clause as unqualified DML in a file whose functions set search_path; every table is schema-qualified; the API writes the audit event); definers owned by the NOLOGIN fn_sis_enrollment and fn_sis_links (D3), executable only as FUNCTION_GRANTS lists; their context-function grants and the exact source read of program authorizations (kind R)
+-- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO, AUDIT_SCHEMA -- reason: the two definers insert their own audit events (codes and ids only, D12), with the audit writer column grants and one insert policy per owner limited to its own action and stream; definers owned by the NOLOGIN fn_sis_enrollment and fn_sis_links (D3), executable only as FUNCTION_GRANTS lists; their context-function grants and the exact source read of program authorizations (kind R)
 
 -- ---------------------------------------------------------------------------
 -- The delivering link of a new enrollment (owner fn_sis_links)
@@ -92,6 +94,16 @@ BEGIN
           pg_catalog.clock_timestamp(), 'delivering', 'program_enrollment',
           p_program_enrollment_id, app.person_id())
   RETURNING id INTO v_link;
+  -- The scope-defining write audits itself (02 D4), on the linked tenant's
+  -- stream: codes and ids only (D12).
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, subject_person_id)
+  VALUES (v_enrollment.enrolled_via_tenant_id, pg_catalog.now(), 1, 'authorization',
+          'sis.student_link.opened', 'success', 'delivering',
+          CASE WHEN app.person_id() IS NULL THEN 'system' ELSE 'person' END, app.person_id(),
+          'sis.student', v_enrollment.student_id, v_enrollment.enrolled_via_tenant_id,
+          v_enrollment.student_id);
   RETURN v_link;
 END
 $fn$;
@@ -136,9 +148,14 @@ BEGIN
     RETURN QUERY SELECT 'enrolled'::text, v_existing.student_id, v_existing.id, false, false;
     RETURN;
   END IF;
-  -- 2. Not ready: nothing is written.
+  -- 2. Not ready: nothing is written. A duplicate-person review is HQ's
+  -- knowledge (task 25: the franchise and the applicant never learn a match
+  -- exists): only the worker or an all-tenant HQ caller sees its code.
   IF v_facts.waiting_code IS NOT NULL THEN
-    RETURN QUERY SELECT v_facts.waiting_code, NULL::uuid, NULL::uuid, false, false;
+    RETURN QUERY SELECT CASE WHEN v_facts.waiting_code = 'duplicate_person_review'
+                              AND NOT (v_me IS NULL OR app.scope_all())
+                             THEN 'checks_not_passed' ELSE v_facts.waiting_code END,
+                        NULL::uuid, NULL::uuid, false, false;
     RETURN;
   END IF;
   -- A ready application without an authorization is a probe: the API runs
@@ -197,13 +214,23 @@ BEGIN
           'offer_accepted', CASE WHEN v_me IS NULL THEN 'system' ELSE 'person' END, v_me);
   -- 6. The delivering link (D4).
   PERFORM sis.open_enrollment_link(v_enrollment);
+  -- 7. The audit event, in the same transaction (02 D4 protected write
+  -- paths), on HQ's stream: the academic record is HQ's (FMS-09).
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, subject_person_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'academic', 'sis.student.enrolled', 'success',
+          CASE WHEN v_new_student THEN 'student_created' ELSE 'student_existing' END,
+          CASE WHEN v_me IS NULL THEN 'system' ELSE 'person' END, v_me,
+          'sis.program_enrollment', v_enrollment, v_facts.handling_tenant_id, v_facts.person_id);
   RETURN QUERY SELECT 'enrolled'::text, v_facts.person_id, v_enrollment, true, v_new_student;
 END
 $fn$;
 COMMENT ON FUNCTION sis.enroll_accepted_application(uuid, uuid) IS
   'Turns an accepted, ready application into the student record, its program enrollment, history and delivering link, once (CMS-ADM-05; task 28).';
 
-CREATE FUNCTION sis.pending_enrollments(p_after uuid, p_limit integer)
+CREATE FUNCTION sis.pending_enrollments(p_after uuid, p_limit integer,
+                                        p_accepted_since timestamptz)
   RETURNS TABLE (application_id uuid, handling_tenant_id uuid, program_version_id uuid,
                  country_code text, delivery_mode text, pending boolean)
   LANGUAGE sql
@@ -219,10 +246,10 @@ AS $fn$
                        JOIN sis.academic_sessions s ON s.id = i.session_id
                       WHERE i.id = c.intake_id
                         AND s.ends_on >= (pg_catalog.now() AT TIME ZONE 'UTC')::date)
-    FROM admissions.enrollment_candidates(p_after, p_limit) c
+    FROM admissions.enrollment_candidates(p_after, p_limit, p_accepted_since) c
    ORDER BY c.application_id
 $fn$;
-COMMENT ON FUNCTION sis.pending_enrollments(uuid, integer) IS
+COMMENT ON FUNCTION sis.pending_enrollments(uuid, integer, timestamp with time zone) IS
   'One page of accepted applications, flagged when still without an enrollment and their intake has not ended, for the worker''s repair sweep (task 28).';
 
 -- Once the accepted offer has become a student record it is not withdrawn
@@ -256,6 +283,23 @@ CREATE TRIGGER refuse_enrolled_withdrawal BEFORE UPDATE OF status ON admissions.
 GRANT USAGE ON SCHEMA app TO fn_sis_enrollment, fn_sis_links;
 GRANT EXECUTE ON FUNCTION app.person_id(), app.tenant_ids(), app.hq_tenant_id(), app.uuidv7()
   TO fn_sis_enrollment, fn_sis_links;
+GRANT EXECUTE ON FUNCTION app.scope_all() TO fn_sis_enrollment;
+-- Their audit events: the writer columns, and each owner only its own
+-- action on its own stream (D12).
+GRANT USAGE ON SCHEMA audit TO fn_sis_enrollment, fn_sis_links;
+GRANT INSERT (tenant_id, occurred_at, schema_version, category, action, outcome, reason_code,
+              severity, actor_type, actor_id, actor_session_id, auth_method, mfa_level,
+              role_grant_id, on_behalf_of_actor_id, agent_config_version_id, agent_run_id,
+              target_type, target_id, target_tenant_id, acting_scope_tenant_id, request_id,
+              correlation_id, route, context_key_id, src_ip_enc, user_agent_enc,
+              subject_person_id, details_dek_id, details)
+  ON audit.events TO fn_sis_enrollment, fn_sis_links;
+CREATE POLICY events_insert_sis_enrollment ON audit.events FOR INSERT TO fn_sis_enrollment
+  WITH CHECK (tenant_id = app.hq_tenant_id() AND category = 'academic'
+              AND action = 'sis.student.enrolled');
+CREATE POLICY events_insert_sis_links ON audit.events FOR INSERT TO fn_sis_links
+  WITH CHECK (category = 'authorization' AND action = 'sis.student_link.opened'
+              AND tenant_id = target_tenant_id);
 -- The authorization check (kind R; app roles read it too).
 GRANT USAGE ON SCHEMA compliance TO fn_sis_enrollment;
 GRANT SELECT (id, program_version_id, country_code, delivery_mode, valid_from, valid_to)
@@ -264,17 +308,17 @@ GRANT SELECT (id, program_version_id, country_code, delivery_mode, valid_from, v
 -- Privileges first: the ACL moves with the ownership.
 REVOKE ALL ON FUNCTION sis.open_enrollment_link(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION sis.enroll_accepted_application(uuid, uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION sis.pending_enrollments(uuid, integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION sis.pending_enrollments(uuid, integer, timestamp with time zone) FROM PUBLIC;
 REVOKE ALL ON FUNCTION sis.refuse_enrolled_offer_withdrawal() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION sis.open_enrollment_link(uuid) TO fn_sis_enrollment;
 GRANT EXECUTE ON FUNCTION sis.enroll_accepted_application(uuid, uuid) TO app_api, app_worker;
-GRANT EXECUTE ON FUNCTION sis.pending_enrollments(uuid, integer) TO app_worker;
+GRANT EXECUTE ON FUNCTION sis.pending_enrollments(uuid, integer, timestamp with time zone) TO app_worker;
 
 -- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
 -- only for the hand-over and revoked right after.
 GRANT CREATE ON SCHEMA sis TO fn_sis_enrollment, fn_sis_links;
 ALTER FUNCTION sis.open_enrollment_link(uuid) OWNER TO fn_sis_links;
 ALTER FUNCTION sis.enroll_accepted_application(uuid, uuid) OWNER TO fn_sis_enrollment;
-ALTER FUNCTION sis.pending_enrollments(uuid, integer) OWNER TO fn_sis_enrollment;
+ALTER FUNCTION sis.pending_enrollments(uuid, integer, timestamp with time zone) OWNER TO fn_sis_enrollment;
 ALTER FUNCTION sis.refuse_enrolled_offer_withdrawal() OWNER TO fn_sis_enrollment;
 REVOKE CREATE ON SCHEMA sis FROM fn_sis_enrollment, fn_sis_links;

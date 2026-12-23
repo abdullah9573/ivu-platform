@@ -3,7 +3,7 @@ import {
   type OwnEmergencyContact,
   type SetEmergencyContactRequest,
 } from '@ivu/contracts';
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ConflictException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import {
   HQ_TENANT_ID,
@@ -67,8 +67,8 @@ async function ownRow(db: Database, personId: string): Promise<OwnRow> {
 
 /**
  * The signed-in person's own emergency contact and the row version to send
- * with a change. A value the key store can no longer open (an erased key)
- * reads as none.
+ * with a change. A value whose key was erased reads as none; a key-store
+ * outage answers 503.
  */
 export async function readOwnEmergencyContact(
   db: Database,
@@ -86,12 +86,22 @@ export async function readOwnEmergencyContact(
       storedCiphertext(row.dek_id, row.emergency_contact_enc),
     );
   } catch (error) {
-    if (error instanceof KeyStoreError && error.message !== 'keystore.not_configured') {
+    // An erased person's key is gone: the value reads as none. Any other
+    // key-store failure is an outage, never shown as "no contact", so the
+    // person does not overwrite a contact they still have.
+    if (error instanceof KeyStoreError && error.message === 'keystore.key_unknown') {
       return { emergencyContact: null, rowVersion: row.row_version };
     }
-    throw error;
+    throw new ServiceUnavailableException();
   }
-  const parsed = EmergencyContactSchema.safeParse(JSON.parse(plain.toString('utf8')));
+  // Never JSON.parse's message: it can quote the third party's data.
+  let value: unknown;
+  try {
+    value = JSON.parse(plain.toString('utf8'));
+  } catch {
+    value = null;
+  }
+  const parsed = EmergencyContactSchema.safeParse(value);
   return {
     emergencyContact: parsed.success ? parsed.data : null,
     rowVersion: row.row_version,

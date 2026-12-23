@@ -6,9 +6,10 @@ import {
 
 // The sis module's work in the worker (Milestone 1 task 28; module-jobs.ts):
 // no event jobs, scheduled tasks only.
-// `sis-enrollments` (hourly) enrolls every accepted application whose
-// enrollment a path missed (sis.pending_enrollments(): no enrollment yet,
-// intake not ended), through the same idempotent step as the acceptance, so
+// `sis-enrollments` (hourly) enrolls every application accepted in the last
+// 400 days whose enrollment a path missed (sis.pending_enrollments(): no
+// enrollment yet, intake not ended), continuing where the last run stopped,
+// through the same idempotent step as the acceptance, so
 // a failure after the acceptance, a condition met later or a resolved
 // duplicate-person review still ends in one student record. A refusal of
 // the gate is audited each run (HEF-01); the intake's end bounds the runs.
@@ -23,12 +24,15 @@ export function sisJobSet(): ModuleJobSet {
   return {
     queueName: SIS_QUEUE,
     build: (context) => {
+      // Where the next sweep run continues (each run reads a bounded number
+      // of pages); a restarted worker starts over, which is harmless.
+      let cursor: string | null = null;
       const scheduledTasks: ScheduledTask[] = [
         {
           name: 'sis-enrollments',
           everyMs: 60 * 60 * 1000,
           run: async () => {
-            await runEnrollmentSweep(context.db);
+            cursor = (await runEnrollmentSweep(context.db, { after: cursor })).nextCursor;
           },
         },
         {

@@ -1713,10 +1713,10 @@ ALTER FUNCTION admissions.eligibility_rule_in_force(p_program_version_id uuid) O
 COMMENT ON FUNCTION admissions.eligibility_rule_in_force(p_program_version_id uuid) IS 'The approved eligibility rule version in force for a program version (CMS-ADM-03; task 26).';
 
 --
--- Name: enrollment_candidates(uuid, integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
+-- Name: enrollment_candidates(uuid, integer, timestamp with time zone); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
 --
 
-CREATE FUNCTION admissions.enrollment_candidates(p_after uuid, p_limit integer) RETURNS TABLE(application_id uuid, person_id uuid, handling_tenant_id uuid, program_version_id uuid, intake_id uuid, country_code text, delivery_mode text)
+CREATE FUNCTION admissions.enrollment_candidates(p_after uuid, p_limit integer, p_accepted_since timestamp with time zone) RETURNS TABLE(application_id uuid, person_id uuid, handling_tenant_id uuid, program_version_id uuid, intake_id uuid, country_code text, delivery_mode text)
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
@@ -1726,17 +1726,20 @@ CREATE FUNCTION admissions.enrollment_candidates(p_after uuid, p_limit integer) 
     JOIN admissions.catalog_entries e ON e.id = a.catalog_entry_id
    WHERE a.status = 'accepted' AND a.handling_tenant_id IS NOT NULL
      AND (p_after IS NULL OR a.id > p_after)
+     AND EXISTS (SELECT 1 FROM admissions.offers o
+                  WHERE o.application_id = a.id AND o.status = 'accepted'
+                    AND o.decided_at >= p_accepted_since)
    ORDER BY a.id
    LIMIT LEAST(GREATEST(COALESCE(p_limit, 0), 0), 500)
 $$;
 
-ALTER FUNCTION admissions.enrollment_candidates(p_after uuid, p_limit integer) OWNER TO fn_admissions_offers;
+ALTER FUNCTION admissions.enrollment_candidates(p_after uuid, p_limit integer, p_accepted_since timestamp with time zone) OWNER TO fn_admissions_offers;
 
 --
--- Name: FUNCTION enrollment_candidates(p_after uuid, p_limit integer); Type: COMMENT; Schema: admissions; Owner: fn_admissions_offers
+-- Name: FUNCTION enrollment_candidates(p_after uuid, p_limit integer, p_accepted_since timestamp with time zone); Type: COMMENT; Schema: admissions; Owner: fn_admissions_offers
 --
 
-COMMENT ON FUNCTION admissions.enrollment_candidates(p_after uuid, p_limit integer) IS 'One page of accepted applications with their gate facts, for the enrollment repair sweep (task 28); for fn_sis_enrollment only.';
+COMMENT ON FUNCTION admissions.enrollment_candidates(p_after uuid, p_limit integer, p_accepted_since timestamp with time zone) IS 'One page of applications accepted since a time, with their gate facts, for the enrollment repair sweep (task 28); for fn_sis_enrollment only.';
 
 --
 -- Name: enrollment_facts(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
@@ -1764,6 +1767,10 @@ BEGIN
   IF NOT FOUND THEN
     RETURN;
   END IF;
+  -- The person's duplicate-person lock (key 29, after key 33; no path takes
+  -- key 33 while it holds key 29): a match or a reopening of this person
+  -- either commits before this read or waits for the enrollment.
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868529, pg_catalog.hashtext(v_app.person_id::text));
   SELECT o.id INTO v_offer
     FROM admissions.offers o
    WHERE o.application_id = p_application_id AND o.status = 'accepted';
@@ -9124,7 +9131,7 @@ BEGIN
                                               source_event_id, valid_from, valid_to)
         VALUES (v_link.tenant_id, p_student_id, 'student', p_student_id, v_link.id,
                 v_link.valid_from, v_link.valid_to)
-        ON CONFLICT DO NOTHING;
+        ON CONFLICT (source_event_id) DO NOTHING;
         IF FOUND THEN
           PERFORM core.write_identity_audit(v_link.tenant_id, 'authorization',
                                             'core.person_link.opened', 'sis.student',
@@ -21533,9 +21540,14 @@ BEGIN
     RETURN QUERY SELECT 'enrolled'::text, v_existing.student_id, v_existing.id, false, false;
     RETURN;
   END IF;
-  -- 2. Not ready: nothing is written.
+  -- 2. Not ready: nothing is written. A duplicate-person review is HQ's
+  -- knowledge (task 25: the franchise and the applicant never learn a match
+  -- exists): only the worker or an all-tenant HQ caller sees its code.
   IF v_facts.waiting_code IS NOT NULL THEN
-    RETURN QUERY SELECT v_facts.waiting_code, NULL::uuid, NULL::uuid, false, false;
+    RETURN QUERY SELECT CASE WHEN v_facts.waiting_code = 'duplicate_person_review'
+                              AND NOT (v_me IS NULL OR app.scope_all())
+                             THEN 'checks_not_passed' ELSE v_facts.waiting_code END,
+                        NULL::uuid, NULL::uuid, false, false;
     RETURN;
   END IF;
   -- A ready application without an authorization is a probe: the API runs
@@ -21594,6 +21606,15 @@ BEGIN
           'offer_accepted', CASE WHEN v_me IS NULL THEN 'system' ELSE 'person' END, v_me);
   -- 6. The delivering link (D4).
   PERFORM sis.open_enrollment_link(v_enrollment);
+  -- 7. The audit event, in the same transaction (02 D4 protected write
+  -- paths), on HQ's stream: the academic record is HQ's (FMS-09).
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, subject_person_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'academic', 'sis.student.enrolled', 'success',
+          CASE WHEN v_new_student THEN 'student_created' ELSE 'student_existing' END,
+          CASE WHEN v_me IS NULL THEN 'system' ELSE 'person' END, v_me,
+          'sis.program_enrollment', v_enrollment, v_facts.handling_tenant_id, v_facts.person_id);
   RETURN QUERY SELECT 'enrolled'::text, v_facts.person_id, v_enrollment, true, v_new_student;
 END
 $$;
@@ -21771,6 +21792,16 @@ BEGIN
           pg_catalog.clock_timestamp(), 'delivering', 'program_enrollment',
           p_program_enrollment_id, app.person_id())
   RETURNING id INTO v_link;
+  -- The scope-defining write audits itself (02 D4), on the linked tenant's
+  -- stream: codes and ids only (D12).
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, subject_person_id)
+  VALUES (v_enrollment.enrolled_via_tenant_id, pg_catalog.now(), 1, 'authorization',
+          'sis.student_link.opened', 'success', 'delivering',
+          CASE WHEN app.person_id() IS NULL THEN 'system' ELSE 'person' END, app.person_id(),
+          'sis.student', v_enrollment.student_id, v_enrollment.enrolled_via_tenant_id,
+          v_enrollment.student_id);
   RETURN v_link;
 END
 $$;
@@ -21784,10 +21815,10 @@ ALTER FUNCTION sis.open_enrollment_link(p_program_enrollment_id uuid) OWNER TO f
 COMMENT ON FUNCTION sis.open_enrollment_link(p_program_enrollment_id uuid) IS 'Opens the delivering link of an active program enrollment to its recruiting tenant, once (D4; task 28); for fn_sis_enrollment only.';
 
 --
--- Name: pending_enrollments(uuid, integer); Type: FUNCTION; Schema: sis; Owner: fn_sis_enrollment
+-- Name: pending_enrollments(uuid, integer, timestamp with time zone); Type: FUNCTION; Schema: sis; Owner: fn_sis_enrollment
 --
 
-CREATE FUNCTION sis.pending_enrollments(p_after uuid, p_limit integer) RETURNS TABLE(application_id uuid, handling_tenant_id uuid, program_version_id uuid, country_code text, delivery_mode text, pending boolean)
+CREATE FUNCTION sis.pending_enrollments(p_after uuid, p_limit integer, p_accepted_since timestamp with time zone) RETURNS TABLE(application_id uuid, handling_tenant_id uuid, program_version_id uuid, country_code text, delivery_mode text, pending boolean)
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
@@ -21799,17 +21830,17 @@ CREATE FUNCTION sis.pending_enrollments(p_after uuid, p_limit integer) RETURNS T
                        JOIN sis.academic_sessions s ON s.id = i.session_id
                       WHERE i.id = c.intake_id
                         AND s.ends_on >= (pg_catalog.now() AT TIME ZONE 'UTC')::date)
-    FROM admissions.enrollment_candidates(p_after, p_limit) c
+    FROM admissions.enrollment_candidates(p_after, p_limit, p_accepted_since) c
    ORDER BY c.application_id
 $$;
 
-ALTER FUNCTION sis.pending_enrollments(p_after uuid, p_limit integer) OWNER TO fn_sis_enrollment;
+ALTER FUNCTION sis.pending_enrollments(p_after uuid, p_limit integer, p_accepted_since timestamp with time zone) OWNER TO fn_sis_enrollment;
 
 --
--- Name: FUNCTION pending_enrollments(p_after uuid, p_limit integer); Type: COMMENT; Schema: sis; Owner: fn_sis_enrollment
+-- Name: FUNCTION pending_enrollments(p_after uuid, p_limit integer, p_accepted_since timestamp with time zone); Type: COMMENT; Schema: sis; Owner: fn_sis_enrollment
 --
 
-COMMENT ON FUNCTION sis.pending_enrollments(p_after uuid, p_limit integer) IS 'One page of accepted applications, flagged when still without an enrollment and their intake has not ended, for the worker''s repair sweep (task 28).';
+COMMENT ON FUNCTION sis.pending_enrollments(p_after uuid, p_limit integer, p_accepted_since timestamp with time zone) IS 'One page of accepted applications, flagged when still without an enrollment and their intake has not ended, for the worker''s repair sweep (task 28).';
 
 --
 -- Name: purge_expired_idempotency_keys(integer); Type: FUNCTION; Schema: sis; Owner: fn_sis_retention
@@ -42645,7 +42676,7 @@ ALTER TABLE admissions.offers ENABLE ROW LEVEL SECURITY;
 -- Name: duplicate_person_flags offers_enrollment_select; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
-CREATE POLICY offers_enrollment_select ON admissions.duplicate_person_flags FOR SELECT TO fn_admissions_offers USING (true);
+CREATE POLICY offers_enrollment_select ON admissions.duplicate_person_flags FOR SELECT TO fn_admissions_offers USING ((tenant_id = ( SELECT app.hq_tenant_id() AS hq_tenant_id)));
 
 --
 -- Name: status_history offers_history_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
@@ -43168,6 +43199,18 @@ CREATE POLICY events_insert_self ON audit.events FOR INSERT TO app_api WITH CHEC
 --
 
 CREATE POLICY events_insert_setup_link ON audit.events FOR INSERT TO fn_core_identity WITH CHECK (((category = 'admin'::text) AND (action = 'core.staff.setup_link_requested'::text)));
+
+--
+-- Name: events events_insert_sis_enrollment; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_sis_enrollment ON audit.events FOR INSERT TO fn_sis_enrollment WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (category = 'academic'::text) AND (action = 'sis.student.enrolled'::text)));
+
+--
+-- Name: events events_insert_sis_links; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_sis_links ON audit.events FOR INSERT TO fn_sis_links WITH CHECK (((category = 'authorization'::text) AND (action = 'sis.student_link.opened'::text) AND (tenant_id = target_tenant_id)));
 
 --
 -- Name: events events_insert_teach_out_recheck; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -46236,6 +46279,8 @@ GRANT USAGE ON SCHEMA audit TO fn_core_refdata;
 GRANT USAGE ON SCHEMA audit TO fn_finance_ledger;
 GRANT USAGE ON SCHEMA audit TO fn_admissions_dedupe;
 GRANT USAGE ON SCHEMA audit TO fn_franchise_onboarding;
+GRANT USAGE ON SCHEMA audit TO fn_sis_enrollment;
+GRANT USAGE ON SCHEMA audit TO fn_sis_links;
 
 --
 -- Name: SCHEMA compliance; Type: ACL; Schema: -; Owner: app_migrator
@@ -46622,11 +46667,11 @@ REVOKE ALL ON FUNCTION admissions.eligibility_rule_in_force(p_program_version_id
 GRANT ALL ON FUNCTION admissions.eligibility_rule_in_force(p_program_version_id uuid) TO app_api;
 
 --
--- Name: FUNCTION enrollment_candidates(p_after uuid, p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
+-- Name: FUNCTION enrollment_candidates(p_after uuid, p_limit integer, p_accepted_since timestamp with time zone); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
 --
 
-REVOKE ALL ON FUNCTION admissions.enrollment_candidates(p_after uuid, p_limit integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION admissions.enrollment_candidates(p_after uuid, p_limit integer) TO fn_sis_enrollment;
+REVOKE ALL ON FUNCTION admissions.enrollment_candidates(p_after uuid, p_limit integer, p_accepted_since timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.enrollment_candidates(p_after uuid, p_limit integer, p_accepted_since timestamp with time zone) TO fn_sis_enrollment;
 
 --
 -- Name: FUNCTION enrollment_facts(p_application_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
@@ -47081,6 +47126,7 @@ GRANT ALL ON FUNCTION app.scope_all() TO fn_core_person_links;
 GRANT ALL ON FUNCTION app.scope_all() TO fn_core_grants;
 GRANT ALL ON FUNCTION app.scope_all() TO fn_core_identity;
 GRANT ALL ON FUNCTION app.scope_all() TO fn_franchise_onboarding;
+GRANT ALL ON FUNCTION app.scope_all() TO fn_sis_enrollment;
 
 --
 -- Name: FUNCTION service_principal_id(); Type: ACL; Schema: app; Owner: app_migrator
@@ -50689,11 +50735,11 @@ REVOKE ALL ON FUNCTION sis.open_enrollment_link(p_program_enrollment_id uuid) FR
 GRANT ALL ON FUNCTION sis.open_enrollment_link(p_program_enrollment_id uuid) TO fn_sis_enrollment;
 
 --
--- Name: FUNCTION pending_enrollments(p_after uuid, p_limit integer); Type: ACL; Schema: sis; Owner: fn_sis_enrollment
+-- Name: FUNCTION pending_enrollments(p_after uuid, p_limit integer, p_accepted_since timestamp with time zone); Type: ACL; Schema: sis; Owner: fn_sis_enrollment
 --
 
-REVOKE ALL ON FUNCTION sis.pending_enrollments(p_after uuid, p_limit integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION sis.pending_enrollments(p_after uuid, p_limit integer) TO app_worker;
+REVOKE ALL ON FUNCTION sis.pending_enrollments(p_after uuid, p_limit integer, p_accepted_since timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.pending_enrollments(p_after uuid, p_limit integer, p_accepted_since timestamp with time zone) TO app_worker;
 
 --
 -- Name: FUNCTION purge_expired_idempotency_keys(p_limit integer); Type: ACL; Schema: sis; Owner: fn_sis_retention
@@ -51964,6 +52010,8 @@ GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.occurred_at; Type: ACL; Schema: audit; Owner: app_migrator
@@ -51981,6 +52029,8 @@ GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.schema_version; Type: ACL; Schema: audit; Owner: app_migrator
@@ -51998,6 +52048,8 @@ GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(schema_version) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(schema_version) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.category; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52015,6 +52067,8 @@ GRANT INSERT(category) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(category) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(category) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(category) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(category) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(category) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.action; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52032,6 +52086,8 @@ GRANT INSERT(action) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(action) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(action) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(action) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(action) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(action) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.outcome; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52049,6 +52105,8 @@ GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(outcome) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(outcome) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.reason_code; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52066,6 +52124,8 @@ GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(reason_code) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(reason_code) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.severity; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52083,6 +52143,8 @@ GRANT INSERT(severity) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(severity) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(severity) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.actor_type; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52100,6 +52162,8 @@ GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(actor_type) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(actor_type) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.actor_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52117,6 +52181,8 @@ GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(actor_id) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(actor_id) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.actor_session_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52134,6 +52200,8 @@ GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.auth_method; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52151,6 +52219,8 @@ GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(auth_method) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(auth_method) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.mfa_level; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52168,6 +52238,8 @@ GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.role_grant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52185,6 +52257,8 @@ GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.on_behalf_of_actor_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52202,6 +52276,8 @@ GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.agent_config_version_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52219,6 +52295,8 @@ GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.agent_run_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52236,6 +52314,8 @@ GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.target_type; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52253,6 +52333,8 @@ GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(target_type) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(target_type) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.target_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52270,6 +52352,8 @@ GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(target_id) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(target_id) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.target_tenant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52287,6 +52371,8 @@ GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.acting_scope_tenant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52304,6 +52390,8 @@ GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.request_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52321,6 +52409,8 @@ GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(request_id) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(request_id) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.correlation_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52338,6 +52428,8 @@ GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.route; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52355,6 +52447,8 @@ GRANT INSERT(route) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(route) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(route) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(route) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(route) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(route) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.context_key_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52372,6 +52466,8 @@ GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.src_ip_enc; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52389,6 +52485,8 @@ GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.user_agent_enc; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52406,6 +52504,8 @@ GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.subject_person_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52423,6 +52523,8 @@ GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.details_dek_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52440,6 +52542,8 @@ GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: COLUMN events.details; Type: ACL; Schema: audit; Owner: app_migrator
@@ -52457,6 +52561,8 @@ GRANT INSERT(details) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(details) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(details) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(details) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(details) ON TABLE audit.events TO fn_sis_enrollment;
+GRANT INSERT(details) ON TABLE audit.events TO fn_sis_links;
 
 --
 -- Name: TABLE sealer_state; Type: ACL; Schema: audit; Owner: app_migrator

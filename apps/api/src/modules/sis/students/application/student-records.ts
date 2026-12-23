@@ -3,6 +3,7 @@ import type {
   OwnStudentRecord,
   ProgramEnrollmentStatus,
 } from '@ivu/contracts';
+import { Logger } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import {
   withTransactionContext,
@@ -16,6 +17,8 @@ import { readIntakeFacts } from '../../academic-structure/application/intake-fac
 // the student's self scope (no tenant, D4): the academic policy shows only
 // their own rows, whatever id is asked for, and a suspended or closed
 // franchise never hides them (no policy reads a tenant's status).
+
+const logger = new Logger('Sis');
 
 /** The self-scope transaction of a person: their own rows only. */
 function selfScope(personId: string): TransactionContext {
@@ -103,8 +106,12 @@ export async function readOwnStudentRecord(
   for (const row of own.enrollments) {
     const program = programs.get(row.program_version_id);
     const cohort = cohorts.get(row.intake_id);
-    // Both are history that is never deleted; a missing one is a data error.
-    if (program === undefined || cohort === undefined) continue;
+    // Both are history that is never deleted; a missing one is a data error,
+    // logged by code (the enrollment id names no person).
+    if (program === undefined || cohort === undefined) {
+      logger.error({ code: 'sis.enrollment_facts_missing', enrollmentId: row.id }, 'Data error');
+      continue;
+    }
     enrollments.push({
       id: row.id,
       status: row.status,

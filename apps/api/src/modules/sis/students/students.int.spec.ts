@@ -46,7 +46,11 @@ import {
   type ApplicantWrite,
 } from '../../admissions/index.js';
 import { readOwnEmergencyContact, setOwnEmergencyContact } from '../../identity/index.js';
-import { enrollAcceptedApplication, runEnrollmentSweep } from './application/enrollment.js';
+import {
+  enrollAcceptedApplication,
+  reconcileStudentPersonLinks,
+  runEnrollmentSweep,
+} from './application/enrollment.js';
 import { isStudent, readOwnStudentRecord } from './application/student-records.js';
 import { STUDENT_NUMBER_PATTERN } from './domain/student-rules.js';
 
@@ -168,6 +172,8 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
   let counsellorB: FakePerson;
   let intakeId: string;
   let otherIntakeId: string;
+  /** A second intake of the same program version, for a person's second program enrollment. */
+  let secondIntakeId: string;
   let authorizationXp: string;
   /** Franchise R sells in XR, whose approval the gate test withdraws. */
   let franchiseR: string;
@@ -293,8 +299,12 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
   }
 
   const entries = new Map<string, Promise<string>>();
-  function publishedEntry(tenantId: string, program = PROGRAM_VERSION): Promise<string> {
-    const entryKey = `${tenantId}:${program}`;
+  function publishedEntry(
+    tenantId: string,
+    program = PROGRAM_VERSION,
+    intake?: string,
+  ): Promise<string> {
+    const entryKey = `${tenantId}:${program}:${intake ?? ''}`;
     const country = tenantId === franchiseR ? 'XR' : 'XP';
     let entry = entries.get(entryKey);
     if (entry === undefined) {
@@ -311,7 +321,7 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
               tenantId,
               id,
               program,
-              program === PROGRAM_VERSION ? intakeId : otherIntakeId,
+              intake ?? (program === PROGRAM_VERSION ? intakeId : otherIntakeId),
               randomUUID(),
               randomUUID(),
               country,
@@ -383,9 +393,10 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
     tenantId = franchiseA,
     program = PROGRAM_VERSION,
     existing?: FakePerson,
+    intake?: string,
   ): Promise<Submitted> {
     const applicant = existing ?? (await registerFakePerson(api, keyStore, fakeEmail(label)));
-    const body = { catalogEntryId: await publishedEntry(tenantId, program) };
+    const body = { catalogEntryId: await publishedEntry(tenantId, program, intake) };
     const created = await createApplication(
       api.writer,
       keyStore,
@@ -595,6 +606,20 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
       applicationDeadline: '2099-08-01T00:00:00Z',
     });
     otherIntakeId = otherIntake.value.id;
+    const laterSession = await createSession(api.writer, structure(), calendar.value.id, {
+      sessionType: 'term',
+      code: 'T2099B',
+      name: 'Example later term 2099',
+      startsOn: '2099-10-01',
+      endsOn: '2099-12-31',
+      timezone: 'UTC',
+    });
+    const secondIntake = await createIntake(api.writer, structure(), {
+      programVersionId: PROGRAM_VERSION,
+      sessionId: laterSession.value.id,
+      applicationDeadline: '2099-08-01T00:00:00Z',
+    });
+    secondIntakeId = secondIntake.value.id;
   }, 240_000);
 
   afterAll(async () => {
@@ -634,7 +659,15 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
     tenantId = franchiseA,
     who: FakePerson = counsellorA,
   ): Promise<Submitted> {
-    const app = await submitted(label, tenantId);
+    return readyForOffer(await submitted(label, tenantId), tenantId, who);
+  }
+
+  /** Eligible by the rule and identity confirmed. */
+  async function readyForOffer(
+    app: Submitted,
+    tenantId = franchiseA,
+    who: FakePerson = counsellorA,
+  ): Promise<Submitted> {
     await finding(who, tenantId, app.id, {
       checkCode: 'academic_entry',
       finding: 'met',
@@ -884,6 +917,44 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
       const offer = (await issue(app)).view.offers[0]!;
       await respond(app, offer.id);
       expect(await studentsOf(app.applicant.personId)).toEqual([]);
+      // Only HQ's worker learns why (task 25): the applicant and the
+      // franchise see a generic code.
+      const facts = {
+        tenantId: franchiseA,
+        programVersionId: PROGRAM_VERSION,
+        countryCode: 'XP',
+        deliveryMode: 'online' as const,
+      };
+      expect(
+        await enrollAcceptedApplication(
+          api.writer,
+          { context: selfOf(app.applicant), actor: { type: 'person', id: app.applicant.personId } },
+          app.id,
+          facts,
+        ),
+      ).toEqual({ kind: 'waiting', code: 'checks_not_passed' });
+      expect(
+        await enrollAcceptedApplication(
+          api.writer,
+          {
+            context: await contextOf(counsellorA),
+            actor: { type: 'person', id: counsellorA.personId },
+          },
+          app.id,
+          facts,
+        ),
+      ).toEqual({ kind: 'waiting', code: 'checks_not_passed' });
+      expect(
+        await enrollAcceptedApplication(
+          worker.writer,
+          {
+            context: { tenantIds: [HQ_TENANT_ID], personId: null, scopeAll: false },
+            actor: { type: 'system', id: null },
+          },
+          app.id,
+          facts,
+        ),
+      ).toEqual({ kind: 'waiting', code: 'duplicate_person_review' });
 
       // An HQ officer keeps the two persons separate (two officers are not
       // needed for that; the flag's guard is lifted for the fixture write).
@@ -900,15 +971,118 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
           await client.query('ALTER TABLE admissions.duplicate_person_flags ENABLE TRIGGER USER');
         },
       );
-      const swept = await runEnrollmentSweep(worker.writer);
+      // One application per page: the sweep pages through every earlier
+      // accepted application and still reaches this one.
+      const swept = await runEnrollmentSweep(worker.writer, { batchSize: 1, maxPages: 10_000 });
       expect(swept.enrolled).toBeGreaterThanOrEqual(1);
       expect(swept.failed).toBe(0);
+      expect(swept.nextCursor).toBeNull();
       expect(await enrollmentsOf(app.id)).toHaveLength(1);
       expect(await studentsOf(app.applicant.personId)).toHaveLength(1);
       // A second run finds nothing left to do for it.
       await runEnrollmentSweep(worker.writer);
       expect(await enrollmentsOf(app.id)).toHaveLength(1);
       expect(await auditActions(app.applicant.personId, 'sis.student.enrolled')).toBe(1);
+    });
+
+    it('a second accepted application of the person keeps one student record and adds an enrollment', async () => {
+      const first = await enrolled('two-programs');
+      const number = (await studentsOf(first.applicant.personId))[0]!.student_number;
+      const second = await readyForOffer(
+        await submitted(
+          'two-programs',
+          franchiseA,
+          PROGRAM_VERSION,
+          first.applicant,
+          secondIntakeId,
+        ),
+      );
+      const offer = (await issue(second)).view.offers[0]!;
+      await respond(second, offer.id);
+      expect(await studentsOf(first.applicant.personId)).toEqual([{ student_number: number }]);
+      expect((await enrollmentsOf(second.id))[0]).toMatchObject({
+        student_id: first.applicant.personId,
+        intake_id: secondIntakeId,
+      });
+      const record = await readOwnStudentRecord(api.reader, first.applicant.personId);
+      expect(record!.enrollments.map((row) => row.cohort.intakeId)).toEqual([
+        intakeId,
+        secondIntakeId,
+      ]);
+      // One open delivering link to the franchise serves both enrollments.
+      const open = await ownerRows<{ n: number }>(
+        ['sis.student_tenant_links'],
+        `SELECT count(*)::int AS n FROM sis.student_tenant_links
+          WHERE student_id = $1 AND valid_to IS NULL`,
+        [first.applicant.personId],
+      );
+      expect(open[0]!.n).toBe(1);
+    });
+
+    it('two parallel enrollment steps of one application create one enrollment', async () => {
+      const app = await offerable('enrol-parallel');
+      const offer = (await issue(app, ['final_transcript'])).view.offers[0]!;
+      await respond(app, offer.id);
+      // The condition is found met in the record only, so both steps see a
+      // ready application at once.
+      await asTableOwner(['admissions.offer_conditions'], async (client) => {
+        await client.query('ALTER TABLE admissions.offer_conditions DISABLE TRIGGER guard_change');
+        await client.query(
+          `UPDATE admissions.offer_conditions SET status = 'met', method = 'post',
+                  decided_by = $2, decided_at = now() WHERE offer_id = $1`,
+          [offer.id, counsellorA.personId],
+        );
+        await client.query('ALTER TABLE admissions.offer_conditions ENABLE TRIGGER guard_change');
+      });
+      const facts = {
+        tenantId: franchiseA,
+        programVersionId: PROGRAM_VERSION,
+        countryCode: 'XP',
+        deliveryMode: 'online' as const,
+      };
+      const outcomes = await Promise.all([
+        enrollAcceptedApplication(
+          api.writer,
+          { context: selfOf(app.applicant), actor: { type: 'person', id: app.applicant.personId } },
+          app.id,
+          facts,
+        ),
+        enrollAcceptedApplication(
+          worker.writer,
+          {
+            context: { tenantIds: [HQ_TENANT_ID], personId: null, scopeAll: false },
+            actor: { type: 'system', id: null },
+          },
+          app.id,
+          facts,
+        ),
+      ]);
+      expect(outcomes.map((outcome) => outcome.kind)).toEqual(['enrolled', 'enrolled']);
+      expect(
+        outcomes.filter((outcome) => outcome.kind === 'enrolled' && outcome.created),
+      ).toHaveLength(1);
+      expect(await enrollmentsOf(app.id)).toHaveLength(1);
+      expect(await auditActions(app.applicant.personId, 'sis.student.enrolled')).toBe(1);
+      expect(await auditActions(app.applicant.personId, 'sis.student_link.opened')).toBe(1);
+    });
+
+    it('the worker repairs a missing student person link, once', async () => {
+      const app = await enrolled('person-link-repair');
+      await asTableOwner(['core.person_tenant_links'], (client) =>
+        client.query(
+          `DELETE FROM core.person_tenant_links WHERE person_id = $1 AND reason = 'student'`,
+          [app.applicant.personId],
+        ),
+      );
+      expect(await reconcileStudentPersonLinks(worker.writerPool)).toBeGreaterThanOrEqual(1);
+      const links = await ownerRows<{ tenant_id: string }>(
+        ['core.person_tenant_links'],
+        `SELECT tenant_id::text FROM core.person_tenant_links
+          WHERE person_id = $1 AND reason = 'student' AND valid_to IS NULL`,
+        [app.applicant.personId],
+      );
+      expect(links).toEqual([{ tenant_id: franchiseA }]);
+      expect(await reconcileStudentPersonLinks(worker.writerPool)).toBe(0);
     });
   });
 

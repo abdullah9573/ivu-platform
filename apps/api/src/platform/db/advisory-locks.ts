@@ -197,8 +197,10 @@ export const ADVISORY_LOCK_KEYS = {
    * core.link_student(); Milestone 1 task 28): a keyed lock class, one lock
    * per person. Two accepted applications of one person never race their
    * student record, and the person links are brought in line after the
-   * enrollment's commit, never beside it. Transaction-level; taken after
-   * key 33 of the application.
+   * enrollment's commit, never beside it. Transaction-level; the order is
+   * key 33 of the application, then key 29 of the person
+   * (admissions.enrollment_facts(): no duplicate-person flag lands beside
+   * the enrollment), then key 37.
    */
   studentRecords: 37,
 } as const;

@@ -3,9 +3,7 @@ import { sql } from 'drizzle-orm';
 import type pg from 'pg';
 import {
   HQ_TENANT_ID,
-  getCorrelationId,
   withTransactionContext,
-  writeAuditEvent,
   type Database,
   type TransactionContext,
 } from '../../../../platform/index.js';
@@ -38,7 +36,7 @@ import {
 //    and nothing is created;
 // 3. the definer creates the student record (once per person), the program
 //    enrollment, its history and the delivering link with the gate's
-//    authorization, and the audit event is written in the same transaction;
+//    authorization, and their audit events, in one transaction;
 // 4. the student's person links are brought in line (core.link_student()) in
 //    a core-only transaction; the worker's repair catches a failure there.
 
@@ -100,8 +98,8 @@ async function callDefiner(
   context: TransactionContext,
   applicationId: string,
   authorizationId: string | null,
-  audit?: { readonly caller: EnrollmentGateCaller; readonly tenantId: string },
 ): Promise<EnrollmentOutcome | 'gate_required'> {
+  // The definer writes its own audit events (02 D4 protected write paths).
   return withTransactionContext(db, context, async (tx) => {
     const result = await tx.execute<DefinerRow>(
       sql`SELECT r.enrollment_outcome, r.enrolled_student_id::text, r.enrollment_id::text,
@@ -109,32 +107,7 @@ async function callDefiner(
             FROM sis.enroll_accepted_application(${applicationId}::uuid,
                                                  ${authorizationId}::uuid) r`,
     );
-    const outcome = outcomeOf(result.rows[0]);
-    if (audit !== undefined && outcome !== 'gate_required' && outcome.kind === 'enrolled') {
-      if (outcome.created) {
-        const correlationId = getCorrelationId();
-        // On HQ's stream: the academic record is HQ's (FMS-09). Codes and
-        // ids only (D12).
-        await writeAuditEvent(tx, {
-          tenantId: HQ_TENANT_ID,
-          occurredAt: new Date(),
-          category: 'academic',
-          action: 'sis.student.enrolled',
-          outcome: 'success',
-          severity: 'info',
-          reasonCode: outcome.studentCreated ? 'student_created' : 'student_existing',
-          actor: audit.caller.actor,
-          target: {
-            type: 'sis.program_enrollment',
-            id: outcome.programEnrollmentId,
-            tenantId: audit.tenantId,
-          },
-          subjectPersonId: outcome.studentId,
-          ...(correlationId === undefined ? {} : { correlationId }),
-        });
-      }
-    }
-    return outcome;
+    return outcomeOf(result.rows[0]);
   });
 }
 
@@ -187,7 +160,6 @@ export async function enrollAcceptedApplication(
       caller.context,
       applicationId,
       decision.programAuthorizationId,
-      { caller, tenantId: facts.tenantId },
     );
     // A concurrent step changed the record between the probe and the write.
     outcome = written === 'gate_required' ? { kind: 'refused', code: 'sis.retry' } : written;
@@ -230,12 +202,32 @@ export const ENROLLMENT_SWEEP_BATCH = 100;
 /** At most this many pages per run, so one run stays short. */
 const MAX_SWEEP_PAGES = 50;
 
-/** What one sweep run did. */
+/**
+ * How far back the sweep looks: applications accepted in the last 400 days
+ * (an intake's session is at most a year away from its acceptance; the
+ * definer also skips intakes that have ended). An older acceptance without
+ * a student needs a person, not a retry.
+ */
+export const ENROLLMENT_SWEEP_WINDOW_MS = 400 * 24 * 60 * 60 * 1000;
+
+/** What one sweep run did, and where the next run starts. */
 export interface EnrollmentSweepResult {
   readonly enrolled: number;
   readonly waiting: number;
   readonly refused: number;
   readonly failed: number;
+  /** The last application read, or null when this run reached the end (the next starts over). */
+  readonly nextCursor: string | null;
+}
+
+/** Where a sweep run starts and how much it reads. */
+export interface EnrollmentSweepOptions {
+  /** The previous run's nextCursor; null starts from the first application. */
+  readonly after?: string | null;
+  readonly batchSize?: number;
+  readonly maxPages?: number;
+  /** The clock, so tests never depend on the real date. */
+  readonly now?: () => Date;
 }
 
 interface PendingRow extends Record<string, unknown> {
@@ -254,24 +246,30 @@ function deliveryModeOf(value: string): DeliveryMode | undefined {
 }
 
 /**
- * Enrolls every accepted application still without an enrollment whose
- * intake has not ended (sis.pending_enrollments()), page by page in
+ * Enrolls every recently accepted application still without an enrollment
+ * whose intake has not ended (sis.pending_enrollments()), page by page in
  * application order, each through enrollAcceptedApplication() as the
  * system. A step one path missed (a failure after the acceptance, a
  * condition met by someone else, a duplicate-person review resolved later)
- * is done here.
+ * is done here. A run reads at most `maxPages` pages and returns where it
+ * stopped, so the next run continues there and every application is
+ * reached in turn however many there are (security review of task 28).
  */
 export async function runEnrollmentSweep(
   db: Database,
-  batchSize = ENROLLMENT_SWEEP_BATCH,
-  maxPages = MAX_SWEEP_PAGES,
+  options: EnrollmentSweepOptions = {},
 ): Promise<EnrollmentSweepResult> {
+  const batchSize = options.batchSize ?? ENROLLMENT_SWEEP_BATCH;
+  const maxPages = options.maxPages ?? MAX_SWEEP_PAGES;
+  const since = new Date(
+    (options.now ?? (() => new Date()))().getTime() - ENROLLMENT_SWEEP_WINDOW_MS,
+  );
   const counts = { enrolled: 0, waiting: 0, refused: 0, failed: 0 };
   const caller: EnrollmentGateCaller = {
     context: WORKER_CONTEXT,
     actor: { type: 'system', id: null },
   };
-  let after: string | null = null;
+  let after: string | null = options.after ?? null;
   for (let page = 0; page < maxPages; page += 1) {
     const cursor: string | null = after;
     const rows: PendingRow[] = await withTransactionContext(
@@ -282,7 +280,8 @@ export async function runEnrollmentSweep(
           await tx.execute<PendingRow>(
             sql`SELECT p.application_id::text, p.handling_tenant_id::text,
                      p.program_version_id::text, p.country_code, p.delivery_mode, p.pending
-                FROM sis.pending_enrollments(${cursor}::uuid, ${batchSize}::integer) p`,
+                FROM sis.pending_enrollments(${cursor}::uuid, ${batchSize}::integer,
+                                             ${since.toISOString()}::timestamptz) p`,
           )
         ).rows,
     );
@@ -303,13 +302,16 @@ export async function runEnrollmentSweep(
         counts.failed += 1;
       }
     }
-    if (rows.length < batchSize) break;
+    if (rows.length < batchSize) {
+      after = null;
+      break;
+    }
     after = rows[rows.length - 1]!.application_id;
   }
   if (counts.failed > 0) {
     logger.warn({ code: 'sis.enrollment_sweep_failures', count: counts.failed }, 'Sweep failures');
   }
-  return counts;
+  return { ...counts, nextCursor: after };
 }
 
 /** Students repaired per call of the person-link repair. */

@@ -16,11 +16,14 @@
 --   offer's conditions all met, the eligibility and identity blockers empty
 --   (task 26), and no unresolved duplicate-person flag of the person (task
 --   25: an open, proposed or linked flag means the person may already be a
---   student under another record, so an HQ officer decides first). Codes
---   and ids only; the duplicate code never leaves the sis definer.
--- - admissions.enrollment_candidates(p_after, p_limit): one page of
---   accepted applications in id order with their gate facts, for the
---   worker's repair sweep.
+--   student under another record, so an HQ officer decides first; the
+--   flags of the person are read under their duplicate-person lock, key 29,
+--   so a flag raised meanwhile waits for the enrollment or is seen by it).
+--   Codes and ids only; sis.enroll_accepted_application() shows the
+--   duplicate code only to the worker or an all-tenant HQ caller.
+-- - admissions.enrollment_candidates(p_after, p_limit, p_accepted_since):
+--   one page of applications accepted since a time, in id order, with their
+--   gate facts, for the worker's repair sweep.
 --
 -- No existing fn_* function is replaced (they cannot be, 20261222110300).
 --
@@ -53,6 +56,10 @@ BEGIN
   IF NOT FOUND THEN
     RETURN;
   END IF;
+  -- The person's duplicate-person lock (key 29, after key 33; no path takes
+  -- key 33 while it holds key 29): a match or a reopening of this person
+  -- either commits before this read or waits for the enrollment.
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868529, pg_catalog.hashtext(v_app.person_id::text));
   SELECT o.id INTO v_offer
     FROM admissions.offers o
    WHERE o.application_id = p_application_id AND o.status = 'accepted';
@@ -77,7 +84,8 @@ $fn$;
 COMMENT ON FUNCTION admissions.enrollment_facts(uuid) IS
   'Whether an application is ready to become a student (accepted, conditions met, checks passed, no duplicate review), under advisory key 33 (task 28); for fn_sis_enrollment only.';
 
-CREATE FUNCTION admissions.enrollment_candidates(p_after uuid, p_limit integer)
+CREATE FUNCTION admissions.enrollment_candidates(p_after uuid, p_limit integer,
+                                                 p_accepted_since timestamptz)
   RETURNS TABLE (application_id uuid, person_id uuid, handling_tenant_id uuid,
                  program_version_id uuid, intake_id uuid, country_code text,
                  delivery_mode text)
@@ -92,28 +100,31 @@ AS $fn$
     JOIN admissions.catalog_entries e ON e.id = a.catalog_entry_id
    WHERE a.status = 'accepted' AND a.handling_tenant_id IS NOT NULL
      AND (p_after IS NULL OR a.id > p_after)
+     AND EXISTS (SELECT 1 FROM admissions.offers o
+                  WHERE o.application_id = a.id AND o.status = 'accepted'
+                    AND o.decided_at >= p_accepted_since)
    ORDER BY a.id
    LIMIT LEAST(GREATEST(COALESCE(p_limit, 0), 0), 500)
 $fn$;
-COMMENT ON FUNCTION admissions.enrollment_candidates(uuid, integer) IS
-  'One page of accepted applications with their gate facts, for the enrollment repair sweep (task 28); for fn_sis_enrollment only.';
+COMMENT ON FUNCTION admissions.enrollment_candidates(uuid, integer, timestamp with time zone) IS
+  'One page of applications accepted since a time, with their gate facts, for the enrollment repair sweep (task 28); for fn_sis_enrollment only.';
 
 -- The duplicate-person flags: ids and status only, never a name or HMAC.
 GRANT SELECT (tenant_id, person_id, other_person_id, status) ON admissions.duplicate_person_flags
   TO fn_admissions_offers;
 CREATE POLICY offers_enrollment_select ON admissions.duplicate_person_flags FOR SELECT
-  TO fn_admissions_offers USING (true);
+  TO fn_admissions_offers USING (tenant_id = (SELECT app.hq_tenant_id()));
 
 -- Privileges first: the ACL moves with the ownership.
 REVOKE ALL ON FUNCTION admissions.enrollment_facts(uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION admissions.enrollment_candidates(uuid, integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION admissions.enrollment_candidates(uuid, integer, timestamp with time zone) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION admissions.enrollment_facts(uuid),
-  admissions.enrollment_candidates(uuid, integer) TO fn_sis_enrollment;
+  admissions.enrollment_candidates(uuid, integer, timestamp with time zone) TO fn_sis_enrollment;
 GRANT USAGE ON SCHEMA admissions TO fn_sis_enrollment;
 
 -- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
 -- only for the hand-over and revoked right after.
 GRANT CREATE ON SCHEMA admissions TO fn_admissions_offers;
 ALTER FUNCTION admissions.enrollment_facts(uuid) OWNER TO fn_admissions_offers;
-ALTER FUNCTION admissions.enrollment_candidates(uuid, integer) OWNER TO fn_admissions_offers;
+ALTER FUNCTION admissions.enrollment_candidates(uuid, integer, timestamp with time zone) OWNER TO fn_admissions_offers;
 REVOKE CREATE ON SCHEMA admissions FROM fn_admissions_offers;
