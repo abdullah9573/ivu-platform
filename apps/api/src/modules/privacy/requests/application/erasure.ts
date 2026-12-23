@@ -22,6 +22,7 @@ import {
   planErasure,
   type RetentionRuleFacts,
 } from '../domain/request-rules.js';
+import { leadKeysPending, shredConvertedLeads } from '../../../admissions/index.js';
 import { requestRow } from '../infrastructure/request-store.js';
 import { openInvitationCandidates } from './invitation-candidates.js';
 import { readAfter, type PrivacyWrite, type RequestOutcome } from './requests.js';
@@ -37,7 +38,8 @@ import { readAfter, type PrivacyWrite, type RequestOutcome } from './requests.js
 // 3. Execute, right after the approval and again on resume (each step is
 //    safe to repeat): the identity record in a core-only transaction
 //    (core.erase_person_identity(), allowed only by privacy for this
-//    approved request without a hold), then the person's data key is
+//    approved request without a hold), the blind indexes and keys of leads
+//    converted from the person (admissions, task 24), then the person's data key is
 //    destroyed in the key store while the privacy holds lock is held, and
 //    each task is marked done with who and when. The identity-provider
 //    account is a manual step an officer confirms. The request completes
@@ -325,7 +327,12 @@ async function completeIfDone(
   requestId: string,
   subjectPersonId: string,
   route: string,
+  leadKeysOutstanding: boolean,
 ): Promise<void> {
+  // A lead converted from the person whose key the admissions worker has not
+  // destroyed yet keeps the request open (D14; commit security review of
+  // task 24): the next resume completes it.
+  if (leadKeysOutstanding) return;
   const pending = await tx.execute<{ n: string }>(
     sql`SELECT count(*)::text AS n FROM privacy.dsr_tasks t
          WHERE t.tenant_id = ${HQ_TENANT_ID}::uuid AND t.request_id = ${requestId}::uuid
@@ -384,8 +391,9 @@ export async function executeErasure(
       throw new ConflictException({ code: 'privacy.legal_hold_active' });
     }
     if (!state.pending.has('core_identity') && !state.pending.has('key_store')) {
+      const outstanding = await leadKeysPending(db, context, state.subject);
       await withTransactionContext(db, context, (tx) =>
-        completeIfDone(tx, caller, requestId, state.subject, ROUTE_EXECUTE),
+        completeIfDone(tx, caller, requestId, state.subject, ROUTE_EXECUTE, outstanding),
       );
       return;
     }
@@ -400,6 +408,17 @@ export async function executeErasure(
       return result.rows[0];
     });
     const dekId = erased?.dek_id ?? null;
+    // The blind indexes of leads converted from the person go with the
+    // identity record's keyed hashes (D14), in an admissions-only
+    // transaction (D9) that asks privacy again whether this approved erasure
+    // allows it; each lead's own key is then destroyed by the admissions
+    // worker task (Milestone 1 task 24).
+    if (state.pending.has('core_identity')) {
+      await shredConvertedLeads(db, context, {
+        personId: state.subject,
+        requestId,
+      });
+    }
     await withTransactionContext(db, context, async (tx) => {
       if (state.pending.has('core_identity')) {
         await markTaskDone(tx, caller, requestId, state.subject, 'core_identity', ROUTE_EXECUTE);
@@ -425,8 +444,9 @@ export async function executeErasure(
         await markTaskDone(tx, caller, requestId, state.subject, 'key_store', ROUTE_EXECUTE);
       });
     }
+    const outstanding = await leadKeysPending(db, context, state.subject);
     await withTransactionContext(db, context, (tx) =>
-      completeIfDone(tx, caller, requestId, state.subject, ROUTE_EXECUTE),
+      completeIfDone(tx, caller, requestId, state.subject, ROUTE_EXECUTE, outstanding),
     );
   } catch (error) {
     throw privacyProblem(error);
@@ -448,6 +468,14 @@ export async function confirmErasureTask(
   if (target === 'invitations' && (await openInvitationCandidates(db, caller, requestId)) > 0) {
     throw new ConflictException({ code: 'privacy.invitations_unresolved' });
   }
+  // Read in their own transactions (D9): the subject, then whether a lead
+  // converted from them still has its key.
+  const subject = await withTransactionContext(
+    db,
+    staffContext(caller),
+    async (tx) => (await requestRow(tx, requestId)).subject_person_id,
+  );
+  const outstanding = await leadKeysPending(db, staffContext(caller), subject);
   const outcome = await privacyWrite(
     db,
     {
@@ -479,7 +507,7 @@ export async function confirmErasureTask(
       }
       const route = auditRoute(request.idempotency);
       await markTaskDone(tx, caller, requestId, row.subject_person_id, target, route);
-      await completeIfDone(tx, caller, requestId, row.subject_person_id, route);
+      await completeIfDone(tx, caller, requestId, row.subject_person_id, route, outstanding);
       return requestId;
     },
   );

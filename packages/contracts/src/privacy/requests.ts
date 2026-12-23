@@ -276,6 +276,14 @@ export const PrivacyRequestSchema = z.strictObject({
   /** The export package (access requests), or null before it is prepared. */
   export: PrivacyExportSummarySchema.nullable(),
   allowedActions: z.array(PrivacyRequestActionSchema),
+  /**
+   * What keeps an approved erasure from completing now (Milestone 1 task
+   * 24): a legal hold of the subject, or a lead converted from the subject
+   * whose key is still pending destruction (also while a legal hold of the
+   * lead's franchise keeps it). Only on a single erase request
+   * that is approved; the next resume completes it once the list is empty.
+   */
+  completionBlockers: z.array(z.enum(['legal_hold', 'lead_key_destruction_pending'])).optional(),
 });
 
 /** A page of the request queue. */

@@ -9,6 +9,7 @@ import { Logger as NestLogger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Logger } from 'nestjs-pino';
 import { workerFileJobs } from './modules/files/index.js';
+import { admissionsJobSet } from './modules/admissions/index.js';
 import { franchiseJobSet } from './modules/franchise/index.js';
 import { workerNotificationJobs } from './modules/notifications/index.js';
 import { privacyJobSet } from './modules/privacy/index.js';
@@ -62,6 +63,9 @@ function moduleJobs(
       privacyJobSet(),
       // The teach-out funding re-check and the suspension review alert (task 21).
       franchiseJobSet(),
+      // The repair of stale applicant person links and the deferred shred
+      // of converted leads after a legal hold (task 24).
+      admissionsJobSet(keyStore),
     ];
   } catch (error) {
     return exitOnConfigError(error);

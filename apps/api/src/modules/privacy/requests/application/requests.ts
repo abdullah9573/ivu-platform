@@ -21,6 +21,7 @@ import {
   type IdempotencyRequest,
   type IdempotentOutcome,
 } from '../../../../platform/index.js';
+import { leadKeysPending } from '../../../admissions/index.js';
 import {
   auditPrivacy,
   auditRoute,
@@ -176,7 +177,29 @@ export async function readPrivacyRequest(
   caller: PrivacyCaller,
   requestId: string,
 ): Promise<PrivacyRequest> {
-  return withTransactionContext(db, staffContext(caller), (tx) => readRequestIn(tx, requestId));
+  const context = staffContext(caller);
+  const request = await withTransactionContext(db, context, (tx) => readRequestIn(tx, requestId));
+  if (request.kind !== 'erase' || request.status !== 'approved') return request;
+  // What keeps the approved erasure open, for the officer (task 24): a hold
+  // of the subject (privacy), a converted lead's key still pending
+  // (admissions, its own transaction, D9).
+  const held = await withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{ held: boolean }>(
+      sql`SELECT EXISTS (SELECT 1 FROM privacy.legal_holds h
+                          WHERE h.tenant_id = ${HQ_TENANT_ID}::uuid AND h.scope_type = 'person'
+                            AND h.scope_id = ${request.subjectPersonId}::uuid
+                            AND h.released_at IS NULL) AS held`,
+    );
+    return result.rows[0]?.held === true;
+  });
+  const keysPending = await leadKeysPending(db, context, request.subjectPersonId);
+  return {
+    ...request,
+    completionBlockers: [
+      ...(held ? (['legal_hold'] as const) : []),
+      ...(keysPending ? (['lead_key_destruction_pending'] as const) : []),
+    ],
+  };
 }
 
 /** The request queue, oldest first (the deadline order), optionally by status. */

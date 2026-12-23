@@ -4,6 +4,7 @@ import {
   HttpException,
   HttpStatus,
   NotFoundException,
+  ServiceUnavailableException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import type {
@@ -389,6 +390,13 @@ export async function createSelfUpload(
     readonly idempotency: IdempotencyRequest;
     readonly body: CreateSelfFileUploadRequest;
     readonly now?: () => Date;
+    /**
+     * Whether this process may take sensitive uploads (an identity
+     * document, task 24): only where the upload policy can name the
+     * sensitive class's KMS key, which comes with the AWS key setup
+     * (TODO(M1-14)); development and test only until then. Fails closed.
+     */
+    readonly sensitiveUploads?: boolean;
   },
 ): Promise<CreatedUpload> {
   const { body, caller } = input;
@@ -396,6 +404,9 @@ export async function createSelfUpload(
   const purpose = filePurpose(body.purpose);
   if (purpose.selfUpload !== true) {
     throw new ForbiddenException({ code: 'files.purpose_not_allowed' });
+  }
+  if (purpose.classification === 'sensitive' && input.sensitiveUploads !== true) {
+    throw new ServiceUnavailableException({ code: 'files.sensitive_uploads_unavailable' });
   }
   if (!purpose.contentTypes.includes(body.contentType)) {
     throw new UnprocessableEntityException({ code: 'files.type_not_allowed' });
