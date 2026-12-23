@@ -42,6 +42,10 @@ const REFUSALS: Readonly<
   'admissions.contact_rate_limited': { status: 429, code: 'admissions.contact_rate_limited' },
   'admissions.lead_daily_cap': { status: 429, code: 'admissions.lead_daily_cap' },
   'privacy.notice_not_valid': { status: 422, code: 'admissions.consent_notice_invalid' },
+  // A hold placed between the check and the shred (task 24): the generic
+  // retry answer, never one that names the hold (SEC-08).
+  'admissions.lead_shred_held': { status: 409, code: 'admissions.retry' },
+  'admissions.lead_shred_invalid': { status: 409, code: 'admissions.lead_status_invalid' },
 };
 
 /** The database refusal behind an error: its SQLSTATE, message prefix and constraint. */

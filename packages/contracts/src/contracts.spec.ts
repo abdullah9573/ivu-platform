@@ -118,6 +118,7 @@ describe('API contracts (API-4)', () => {
       'displayName',
       'memberships',
       'personId',
+      'selfPermissions',
     ]);
   });
 });

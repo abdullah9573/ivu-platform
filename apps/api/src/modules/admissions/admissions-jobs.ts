@@ -1,0 +1,180 @@
+import type pg from 'pg';
+import type {
+  AlertSink,
+  ModuleJobSet,
+  PersonalDataKeyStore,
+  ScheduledTask,
+} from '../../platform/index.js';
+
+// The admissions module's work in the worker (Milestone 1 task 24, commit
+// security review; module-jobs.ts): no event jobs, one scheduled task.
+// `admissions-applicant-links` closes every applicant person link whose
+// application was withdrawn or is handled by another tenant now, through
+// core.reconcile_applicant_links() (owner fn_core_person_links, the same
+// per-application lock as core.link_applicant()), so a link a failed or
+// interleaved call left behind never outlives its reason for long.
+// `admissions-converted-lead-shred` completes the shred of converted leads
+// whose consent was withdrawn while their person was under a legal hold,
+// once the hold is released (SEC-08; commit security review of task 24),
+// through admissions.shred_released_converted_leads(), then destroys every
+// pending lead key (also those of erasures and normal withdrawals), each in
+// its own transaction under the privacy holds lock.
+
+/** The tenant job queue of the admissions module (no event jobs yet). */
+export const ADMISSIONS_QUEUE = 'admissions';
+
+/** Links closed per call; the task repeats until a call closes fewer. */
+export const APPLICANT_LINK_BATCH = 500;
+
+/** At most this many batches per run, so one run stays short. */
+const MAX_BATCHES = 20;
+
+/** Closes stale applicant links in batches; returns how many it closed. */
+export async function reconcileApplicantLinks(
+  pool: Pick<pg.Pool, 'query'>,
+  batchSize = APPLICANT_LINK_BATCH,
+): Promise<number> {
+  let total = 0;
+  for (let batch = 0; batch < MAX_BATCHES; batch += 1) {
+    const { rows } = await pool.query<{ closed: number }>(
+      'SELECT core.reconcile_applicant_links($1::int) AS closed',
+      [batchSize],
+    );
+    const closed = rows[0]?.closed ?? 0;
+    total += closed;
+    if (closed < batchSize) break;
+  }
+  return total;
+}
+
+/** Leads shredded, or keys destroyed, per call of the deferred shred. */
+export const DEFERRED_SHRED_BATCH = 200;
+
+/** What one run of the deferred shred did. */
+export interface DeferredShredResult {
+  readonly shredded: number;
+  readonly keysDestroyed: number;
+  readonly keysFailed: number;
+}
+
+/** At most this many pages of pending keys per run. */
+const MAX_PENDING_PAGES = 50;
+
+/**
+ * Destroys one pending lead key in its own transaction: the claim takes the
+ * privacy holds lock (738685/24) and answers the key only while no hold
+ * covers the lead; the key store call and the mark follow in the same
+ * transaction, as erasure.ts does. A failure rolls back and leaves the key
+ * pending for the next run.
+ */
+async function destroyOneKey(
+  pool: pg.Pool,
+  keyStore: Pick<PersonalDataKeyStore, 'destroyDataKey'>,
+  tenantId: string,
+  leadId: string,
+): Promise<'destroyed' | 'skipped' | 'failed'> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const claimed = await client.query<{ dek_id: string | null }>(
+      'SELECT admissions.claim_lead_key_destruction($1::uuid, $2::uuid)::text AS dek_id',
+      [tenantId, leadId],
+    );
+    const dekId = claimed.rows[0]?.dek_id ?? null;
+    // Null: a hold covers it now (it waits for the release) or another run
+    // did it.
+    if (dekId !== null) {
+      await keyStore.destroyDataKey(dekId);
+      await client.query('SELECT admissions.mark_lead_key_destroyed($1::uuid, $2::uuid)', [
+        tenantId,
+        leadId,
+      ]);
+    }
+    await client.query('COMMIT');
+    return dekId === null ? 'skipped' : 'destroyed';
+  } catch {
+    await client.query('ROLLBACK').catch(() => undefined);
+    return 'failed';
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Shreds the converted leads no legal hold covers any more, then destroys
+ * every pending lead key (D14; commit security review of task 24), one per
+ * transaction (destroyOneKey()). It pages through the whole pending set on
+ * every run (keyset pages), so keys a hold covers never keep the others
+ * waiting; a failure never stops the others and raises one alert.
+ */
+export async function shredReleasedConvertedLeads(
+  pool: pg.Pool,
+  keyStore: Pick<PersonalDataKeyStore, 'destroyDataKey'>,
+  alert?: AlertSink,
+  batchSize = DEFERRED_SHRED_BATCH,
+): Promise<DeferredShredResult> {
+  const shred = await pool.query<{ shredded: number }>(
+    'SELECT admissions.shred_released_converted_leads($1::int) AS shredded',
+    [batchSize],
+  );
+  let keysDestroyed = 0;
+  let keysFailed = 0;
+  // The cursor's time stays text: a JavaScript Date would drop the
+  // microseconds and repeat the page.
+  let after: { readonly at: string; readonly id: string } | null = null;
+  for (let page = 0; page < MAX_PENDING_PAGES; page += 1) {
+    const pending: pg.QueryResult<{ tenant_id: string; lead_id: string; shredded_at: string }> =
+      await pool.query(
+        `SELECT p.tenant_id::text, p.lead_id::text, p.shredded_at::text
+           FROM admissions.pending_lead_key_destructions($1::timestamptz, $2::uuid, $3::int) p`,
+        [after?.at ?? null, after?.id ?? null, batchSize],
+      );
+    for (const row of pending.rows) {
+      const result = await destroyOneKey(pool, keyStore, row.tenant_id, row.lead_id);
+      if (result === 'destroyed') keysDestroyed += 1;
+      if (result === 'failed') keysFailed += 1;
+    }
+    const last = pending.rows.at(-1);
+    if (last === undefined || pending.rows.length < batchSize) break;
+    after = { at: last.shredded_at, id: last.lead_id };
+  }
+  if (keysFailed > 0) {
+    alert?.({
+      source: 'admissions',
+      code: 'lead-key-destruction-failed',
+      message: `${keysFailed} lead key destruction(s) failed; retried on the next run`,
+    });
+  }
+  return { shredded: Number(shred.rows[0]?.shredded ?? 0), keysDestroyed, keysFailed };
+}
+
+/**
+ * The admissions module's job set for WorkerModule.forRoot(): the link
+ * repair and, with the process's key store, the deferred lead shred.
+ */
+export function admissionsJobSet(keyStore?: PersonalDataKeyStore): ModuleJobSet {
+  return {
+    queueName: ADMISSIONS_QUEUE,
+    build: (context) => {
+      const scheduledTasks: ScheduledTask[] = [
+        {
+          name: 'admissions-applicant-links',
+          everyMs: 15 * 60 * 1000,
+          run: async () => {
+            await reconcileApplicantLinks(context.pool);
+          },
+        },
+      ];
+      if (keyStore !== undefined) {
+        scheduledTasks.push({
+          name: 'admissions-converted-lead-shred',
+          everyMs: 60 * 60 * 1000,
+          run: async () => {
+            await shredReleasedConvertedLeads(context.pool, keyStore, context.alert);
+          },
+        });
+      }
+      return { handlers: [], subscriptions: () => [], scheduledTasks };
+    },
+  };
+}

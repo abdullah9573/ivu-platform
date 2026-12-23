@@ -70,6 +70,7 @@ export type { AuthModuleOptions } from './auth/auth.module.js';
 export {
   CurrentPrincipal,
   CurrentRegistrant,
+  FirstSignInRoute,
   PersonRoute,
   PublicRoute,
   RegistrationRoute,

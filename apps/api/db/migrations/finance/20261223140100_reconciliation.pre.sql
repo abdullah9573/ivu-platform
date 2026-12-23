@@ -47,7 +47,7 @@
 -- still written only by its posting functions (fn_finance_ledger); these
 -- guards check that each run, match and adjustment names its own posting.
 -- Every reconciliation write of one provider account runs under advisory
--- lock class 26, keyed by the account, so the checks below see a stable
+-- lock class 28, keyed by the account, so the checks below see a stable
 -- picture. The writers' audit events come from the application in the same
 -- transaction (codes and ids only).
 --
@@ -487,15 +487,15 @@ CREATE INDEX reconciliation_adjustments_item_idx
 -- ---------------------------------------------------------------------------
 
 -- Every reconciliation write of one provider account runs one at a time
--- (advisory lock class 26, keyed by the account; apps/api AGENTS.md), so a
+-- (advisory lock class 28, keyed by the account; apps/api AGENTS.md), so a
 -- payment is never reconciled by two runs and a close sees a stable picture.
 CREATE FUNCTION finance.lock_reconciliation(p_provider_account_id uuid) RETURNS void
   LANGUAGE sql
   VOLATILE
   SET search_path = pg_catalog, pg_temp
-  RETURN pg_catalog.pg_advisory_xact_lock(73868526, pg_catalog.hashtext(p_provider_account_id::text));
+  RETURN pg_catalog.pg_advisory_xact_lock(73868528, pg_catalog.hashtext(p_provider_account_id::text));
 COMMENT ON FUNCTION finance.lock_reconciliation(uuid) IS
-  'Takes the transaction-level reconciliation lock of one provider account (advisory class 26).';
+  'Takes the transaction-level reconciliation lock of one provider account (advisory class 28).';
 REVOKE ALL ON FUNCTION finance.lock_reconciliation(uuid) FROM PUBLIC;
 
 -- The provider clearing account of a provider account through a statement's

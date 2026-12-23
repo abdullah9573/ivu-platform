@@ -1,5 +1,5 @@
 -- Post-deploy half of allowing provider statements as uploads (Milestone 1
--- task 32; pre-deploy half 20261223130000): the wider type check is
+-- task 32; pre-deploy half 20261223140000): the wider type check is
 -- validated, then the narrower one goes. Every existing row holds one of
 -- the three older types, so the validation finds nothing to refuse.
 ALTER TABLE core.files VALIDATE CONSTRAINT files_content_type_allowed;

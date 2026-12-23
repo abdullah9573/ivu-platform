@@ -47,6 +47,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/academic-sessions/{sessionId}',
       '/v1/academic-sessions/{sessionId}/course-offerings',
       '/v1/academic-sessions/{sessionId}/dates/{kind}',
+      // Applications: HQ reassignment (Milestone 1 task 24).
+      '/v1/applications/{applicationId}/reassign',
       '/v1/auth/backchannel-logout',
       '/v1/course-offerings/{offeringId}',
       '/v1/course-offerings/{offeringId}/sections',
@@ -86,6 +88,14 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/legal-holds/{holdId}/release-request',
       '/v1/legal-holds/{holdId}/release-request/cancel',
       '/v1/me',
+      // The applicant's own applications (Milestone 1 task 24).
+      '/v1/me/applications',
+      '/v1/me/applications/{applicationId}',
+      '/v1/me/applications/{applicationId}/documents',
+      '/v1/me/applications/{applicationId}/documents/{documentId}',
+      '/v1/me/applications/{applicationId}/privacy-notice',
+      '/v1/me/applications/{applicationId}/submit',
+      '/v1/me/applications/{applicationId}/withdraw',
       // Self uploads and franchise applications (Milestone 1 task 19).
       '/v1/me/files',
       '/v1/me/files/{fileId}',
@@ -143,6 +153,9 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/students/me/invoices/{invoiceId}/checkout-sessions',
       '/v1/tenants',
       '/v1/tenants/{id}',
+      // The handling tenant's applications (Milestone 1 task 24).
+      '/v1/tenants/{tenantId}/applications',
+      '/v1/tenants/{tenantId}/applications/{applicationId}',
       // Catalog entries (Milestone 1 task 22).
       '/v1/tenants/{tenantId}/catalog-entries',
       '/v1/tenants/{tenantId}/catalog-entries/{entryId}',

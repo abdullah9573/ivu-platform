@@ -1,7 +1,7 @@
 import { RequestMethod, type INestApplicationContext } from '@nestjs/common';
 import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants.js';
 import { DiscoveryService, MetadataScanner, Reflector } from '@nestjs/core';
-import { RouteAudienceMetadata } from '../../auth/auth.decorators.js';
+import { FirstSignInMetadata, RouteAudienceMetadata } from '../../auth/auth.decorators.js';
 import { PermissionRuleMetadata } from './permission-rules.js';
 import { permissionDefinition } from './permission-registry.js';
 
@@ -22,7 +22,21 @@ export interface RouteRuleFinding {
     | 'unknown_permission'
     | 'public_with_rule'
     | 'rule_kind_mismatch'
-    | 'global_route_without_hq_object';
+    | 'global_route_without_hq_object'
+    | 'first_sign_in_not_allowed';
+}
+
+/**
+ * The only handler that may admit a first sign-in (Milestone 1 task 37b (f)):
+ * GET /v1/me, which handles a registrant without a person itself. Any other
+ * handler would receive a caller without a person or a caller context.
+ */
+export const FIRST_SIGN_IN_HANDLERS: readonly string[] = ['MeController.me GET me'];
+
+/** The path of a controller class (`@Controller('me')`), normalised without slashes. */
+function controllerPath(controllerClass: object): string {
+  const path = Reflect.getMetadata(PATH_METADATA, controllerClass) as string | string[] | undefined;
+  return (Array.isArray(path) ? path.join(',') : (path ?? '')).replace(/^\/+|\/+$/g, '');
 }
 
 /** One route that passed, for the test's coverage count. */
@@ -58,6 +72,22 @@ export function checkRouteRules(app: INestApplicationContext): RouteRuleSummary 
         method: RequestMethod[method],
         path,
       };
+      const firstSignIn =
+        reflector.getAllAndOverride(FirstSignInMetadata, targets as never) === true;
+      if (
+        firstSignIn &&
+        // Class, handler, method and controller path, so a look-alike class
+        // elsewhere does not pass (domain review of task 37b).
+        (!FIRST_SIGN_IN_HANDLERS.includes(
+          `${controllerClass.name}.${name} ${RequestMethod[method]} ${controllerPath(controllerClass)}`,
+        ) ||
+          (audience ?? 'person') !== 'person' ||
+          rule?.kind !== 'self' ||
+          permissionDefinition(rule.permission)?.registration === true)
+      ) {
+        findings.push({ ...base, problem: 'first_sign_in_not_allowed' });
+        continue;
+      }
       if (audience === 'public') {
         // A public route has no caller to check; a rule there would be a lie.
         if (rule !== undefined) findings.push({ ...base, problem: 'public_with_rule' });

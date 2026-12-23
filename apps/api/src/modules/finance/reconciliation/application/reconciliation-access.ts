@@ -124,7 +124,7 @@ export function reconciliationRead<T>(
 }
 
 /**
- * Takes the reconciliation lock of one provider account (advisory class 26)
+ * Takes the reconciliation lock of one provider account (advisory class 28)
  * before anything else is read, so the guards' checks and ours see the same
  * picture (the guards take it again; it is re-entrant).
  */

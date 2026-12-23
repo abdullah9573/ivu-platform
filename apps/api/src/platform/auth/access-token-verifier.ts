@@ -46,6 +46,28 @@ export interface VerifiedAccessToken {
   readonly email: string | undefined;
   /** The `email_verified` claim: true only when Keycloak verified the email. */
   readonly emailVerified: boolean | undefined;
+  /**
+   * The `given_name` and `family_name` claims, present only where the realm
+   * maps them (the applicant client: the names the person typed on the
+   * Keycloak sign-up form; Milestone 1 task 37b (f)). Used only to create
+   * the person at their first sign-in; never identity evidence (Decisions
+   * 51). Personal data: never logged.
+   */
+  readonly givenName: string | undefined;
+  readonly familyName: string | undefined;
+}
+
+/**
+ * Longest name claim the verifier keeps. Keycloak's user profile allows
+ * 255 characters; a longer value is not refused (the person could not sign
+ * in at all), it is dropped, and the person then types their name in the
+ * app. The registration contract checks the value itself (1 to 100).
+ */
+const MAX_NAME_CLAIM_LENGTH = 255;
+
+/** A name claim as kept: a string of at most MAX_NAME_CLAIM_LENGTH, else nothing. */
+function nameClaim(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length <= MAX_NAME_CLAIM_LENGTH ? value : undefined;
 }
 
 /**
@@ -143,6 +165,8 @@ export class AccessTokenVerifier {
       amr,
       email,
       email_verified: emailVerified,
+      given_name: givenName,
+      family_name: familyName,
     } = payload;
     if (typeof sub !== 'string' || sub.length === 0 || typeof iat !== 'number') {
       throw new InvalidTokenError('claims');
@@ -189,6 +213,8 @@ export class AccessTokenVerifier {
       amr: (amr as string[] | undefined) ?? [],
       email,
       emailVerified,
+      givenName: nameClaim(givenName),
+      familyName: nameClaim(familyName),
     };
   }
 }

@@ -139,13 +139,27 @@ export const ADVISORY_LOCK_KEYS = {
    */
   tenantDomains: 21,
   /**
+   * admissions.guard_application_change(): a keyed lock class, not a single
+   * lock. One person's new applications are counted and inserted one at a
+   * time, so parallel requests cannot pass the 30-day cap together
+   * (Milestone 1 task 24). Transaction-level.
+   */
+  personApplications: 26,
+  /**
+   * core.link_applicant() and core.reconcile_applicant_links(): a keyed lock
+   * class, one lock per application. The person links of one application
+   * are brought in line one call at a time (Milestone 1 task 24, commit
+   * security review). Transaction-level.
+   */
+  applicantLinks: 27,
+  /**
    * finance.lock_reconciliation(): a keyed lock class, one lock per provider
    * account. Every statement import, run, posting, adjustment and close of
    * one provider account runs one at a time, so a payment is never
    * reconciled by two runs and a close sees a stable picture (FINF-05;
    * Milestone 1 task 32). Transaction-level.
    */
-  providerReconciliation: 26,
+  providerReconciliation: 28,
 } as const;
 
 /**
@@ -228,11 +242,23 @@ export const TENANT_DOMAIN_LOCK_CLASS = 73_868_521;
  * a hash only wait for each other, which is harmless.
  */
 export const EXPORT_LINK_LOCK_CLASS = 73_868_525;
+/**
+ * First key of the person-applications lock class (key 26): the IVU
+ * namespace digits followed by 26. The second key is hashtext(person id);
+ * two persons sharing a hash only wait for each other, which is harmless.
+ */
+export const PERSON_APPLICATION_LOCK_CLASS = 73_868_526;
+/**
+ * First key of the applicant-links lock class (key 27): the IVU namespace
+ * digits followed by 27. The second key is hashtext(application id); two
+ * applications sharing a hash only wait for each other, which is harmless.
+ */
+export const APPLICANT_LINK_LOCK_CLASS = 73_868_527;
 
 /**
- * First key of the provider reconciliation lock class (key 26): the IVU
- * namespace digits followed by 26. The second key is hashtext(provider
+ * First key of the provider reconciliation lock class (key 28): the IVU
+ * namespace digits followed by 28. The second key is hashtext(provider
  * account id); two accounts sharing a hash only wait for each other, which is
  * harmless.
  */
-export const PROVIDER_RECONCILIATION_LOCK_CLASS = 73_868_526;
+export const PROVIDER_RECONCILIATION_LOCK_CLASS = 73_868_528;
