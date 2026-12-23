@@ -40753,7 +40753,7 @@
                     },
                     "studentNumber": {
                       "type": "string",
-                      "pattern": "^S[0-9]{4}-[0-9]{7,}$"
+                      "pattern": "^S[0-9]{9}$"
                     },
                     "firstEnrolledAt": {
                       "type": "string",

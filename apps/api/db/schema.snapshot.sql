@@ -1782,8 +1782,6 @@ DECLARE
   v_offer uuid;
   v_waiting text;
   v_linked uuid[];
-  v_seen uuid[];
-  v_person uuid;
 BEGIN
   -- The offers lock of the application (key 33): a withdrawal, a condition
   -- decision or an eligibility step of the same application waits for the
@@ -1798,16 +1796,11 @@ BEGIN
   IF NOT FOUND THEN
     RETURN;
   END IF;
-  -- The duplicate-person locks (key 29, after key 33; no path takes key 33
-  -- while it holds key 29) of the person and of every person HQ linked to
-  -- them, in sorted order as the duplicate-person definers take them: a
-  -- match, a decision or a reopening about any of them either commits
-  -- before the reads below or waits for the enrollment.
-  v_seen := admissions.linked_persons(v_app.person_id);
-  FOREACH v_person IN ARRAY (SELECT pg_catalog.array_agg(DISTINCT p ORDER BY p)
-                               FROM pg_catalog.unnest(v_app.person_id || v_seen) p) LOOP
-    PERFORM pg_catalog.pg_advisory_xact_lock(73868529, pg_catalog.hashtext(v_person::text));
-  END LOOP;
+  -- The person's duplicate-person lock (key 29, after key 33; no path takes
+  -- key 33 while it holds key 29): a match, a decision or a reopening about
+  -- this person either commits before the reads below or waits for the
+  -- enrollment.
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868529, pg_catalog.hashtext(v_app.person_id::text));
   SELECT o.id INTO v_offer
     FROM admissions.offers o
    WHERE o.application_id = p_application_id AND o.status = 'accepted';
@@ -1818,32 +1811,19 @@ BEGIN
     v_waiting := 'conditions_not_met';
   ELSIF pg_catalog.cardinality(admissions.offer_blockers(p_application_id)) > 0 THEN
     v_waiting := 'checks_not_passed';
-  END IF;
-  -- The persons HQ linked to this one (two different officers decided they
-  -- are one human, task 25): the student record is the surviving person's
-  -- (owner decision 2026-12-24). Read again under the locks: a link made
-  -- between the first read and the locks holds the enrollment until the
-  -- next step.
-  v_linked := admissions.linked_persons(v_app.person_id);
-  IF v_waiting IS NULL AND (
-       v_linked IS DISTINCT FROM v_seen
-       -- An open or proposed flag of the person or of anyone linked to
-       -- them waits for an HQ officer.
-       OR EXISTS (SELECT 1 FROM admissions.duplicate_person_flags f
-                   WHERE f.tenant_id = app.hq_tenant_id()
-                     AND (f.person_id = ANY (v_app.person_id || v_linked)
-                          OR f.other_person_id = ANY (v_app.person_id || v_linked))
-                     AND f.status IN ('open', 'link_proposed'))
-       -- A chain of links (a linked person linked further on) is settled
-       -- by HQ first, so one human never gets two records (domain review).
-       OR EXISTS (SELECT 1 FROM admissions.duplicate_person_flags f
-                   WHERE f.tenant_id = app.hq_tenant_id() AND f.status = 'linked'
-                     AND ((f.person_id = ANY (v_linked)
-                           AND NOT f.other_person_id = ANY (v_app.person_id || v_linked))
-                          OR (f.other_person_id = ANY (v_linked)
-                              AND NOT f.person_id = ANY (v_app.person_id || v_linked))))) THEN
+  -- An open, proposed or linked flag holds the enrollment for HQ. A linked
+  -- one too: enrolling under the surviving person's record (owner decision
+  -- 2026-12-24, item 2) is suspended pending the owner, because a franchise
+  -- would learn that the person exists elsewhere (TEN-01, task 25).
+  ELSIF EXISTS (SELECT 1 FROM admissions.duplicate_person_flags f
+                 WHERE f.tenant_id = app.hq_tenant_id()
+                   AND v_app.person_id IN (f.person_id, f.other_person_id)
+                   AND f.status IN ('open', 'link_proposed', 'linked')) THEN
     v_waiting := 'duplicate_person_review';
   END IF;
+  -- The persons HQ linked to this one, so they are never told of their
+  -- own linked person's hold (sis.raise_enrollment_alert()).
+  v_linked := admissions.linked_persons(v_app.person_id);
   RETURN QUERY SELECT v_app.person_id, v_app.handling_tenant_id, v_app.program_version_id,
                       v_app.intake_id, v_app.country_code, v_app.delivery_mode, v_offer,
                       v_waiting, v_linked, v_app.application_number;
@@ -23624,11 +23604,9 @@ DECLARE
   v_starts_on date;
   v_intake_version uuid;
   v_new_student boolean := false;
-  v_seq bigint;
+  v_attempt integer;
   v_enrollment uuid;
   v_me uuid := app.person_id();
-  v_persons uuid[];
-  v_person uuid;
   v_student uuid;
 BEGIN
   IF p_application_id IS NULL THEN
@@ -23663,27 +23641,9 @@ BEGIN
     RETURN QUERY SELECT 'gate_required'::text, NULL::uuid, NULL::uuid, false, false;
     RETURN;
   END IF;
-  -- One record per human: the applicant and the persons HQ linked to them
-  -- (task 25), each under advisory key 37 in sorted order, so two
-  -- applications of one human never race their student record.
-  SELECT pg_catalog.array_agg(DISTINCT p ORDER BY p) INTO v_persons
-    FROM pg_catalog.unnest(v_facts.person_id || v_facts.linked_person_ids) p;
-  FOREACH v_person IN ARRAY v_persons LOOP
-    PERFORM pg_catalog.pg_advisory_xact_lock(73868537, pg_catalog.hashtext(v_person::text));
-  END LOOP;
-  -- Every person of the human must still be active (an erased or deceased
-  -- person's record takes no new enrollment): otherwise HQ settles it, and
-  -- the caller hears only what a duplicate review answers.
-  IF pg_catalog.cardinality(v_persons) > 1 AND EXISTS (
-       SELECT 1 FROM pg_catalog.unnest(v_persons) p
-        WHERE NOT EXISTS (SELECT 1 FROM core.persons c
-                           WHERE c.id = p AND c.status = 'active')) THEN
-    RETURN QUERY SELECT CASE WHEN (v_me IS NULL AND SESSION_USER = 'app_worker')
-                                  OR app.scope_all()
-                             THEN 'duplicate_person_review' ELSE 'checks_not_passed' END,
-                        NULL::uuid, NULL::uuid, false, false;
-    RETURN;
-  END IF;
+  -- One record per person: two applications of the same person never
+  -- race their student record (advisory key 37).
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868537, pg_catalog.hashtext(v_facts.person_id::text));
   -- The gate's authorization covers this program, market and moment
   -- (HEF-01); only a code bug reaches this refusal: the API runs the gate.
   PERFORM 1 FROM compliance.program_authorizations a
@@ -23706,37 +23666,45 @@ BEGIN
     RAISE EXCEPTION 'sis.intake_mismatch: the intake is not of the application''s program version'
       USING ERRCODE = 'check_violation';
   END IF;
-  -- 3. The student record, once per human: the surviving person is the one
-  -- of the linked persons whose record is oldest (owner decision 2026-12-24,
-  -- task 25's consolidation); with none, the applicant's own.
-  SELECT s.student_id INTO v_student
-    FROM sis.students s
-   WHERE s.student_id = ANY (v_persons)
-   ORDER BY s.first_enrolled_at, s.student_id
-   LIMIT 1;
+  -- 3. The student record, once per person (the key is the person id).
+  v_student := v_facts.person_id;
+  PERFORM 1 FROM sis.students s WHERE s.student_id = v_student;
   IF NOT FOUND THEN
-    v_student := v_facts.person_id;
-    v_seq := pg_catalog.nextval('sis.student_number_seq');
-    INSERT INTO sis.students (student_id, student_number)
-    VALUES (v_student,
-            'S' || pg_catalog.to_char(pg_catalog.clock_timestamp() AT TIME ZONE 'UTC', 'YYYY')
-                || '-' || pg_catalog.lpad(v_seq::text,
-                                          GREATEST(7, pg_catalog.length(v_seq::text)), '0'));
-    v_new_student := true;
+    -- An opaque number: `S` and nine random digits, never a year or a
+    -- sequence, so a franchise that sees an existing student's number
+    -- cannot tell it from a new one or learn when or where they first
+    -- enrolled (task 25; automated security review). The digits come from
+    -- 15 hex characters of gen_random_uuid() (56 random bits: one is the
+    -- UUID version), reduced to nine digits with a negligible bias. A
+    -- clash is tried again with new digits.
+    FOR v_attempt IN 1..20 LOOP
+      INSERT INTO sis.students (student_id, student_number)
+      VALUES (v_student,
+              'S' || pg_catalog.lpad(
+                       ((('x' || pg_catalog.substr(
+                                   pg_catalog.replace(pg_catalog.gen_random_uuid()::text, '-', ''),
+                                   1, 15))::bit(60)::bigint) % 1000000000)::text,
+                       9, '0'))
+      ON CONFLICT ON CONSTRAINT students_number_unique DO NOTHING;
+      IF FOUND THEN
+        v_new_student := true;
+        EXIT;
+      END IF;
+    END LOOP;
+    IF NOT v_new_student THEN
+      RAISE EXCEPTION 'sis.student_number_unavailable: no free student number was found'
+        USING ERRCODE = 'unique_violation';
+    END IF;
   END IF;
   -- 4. The program enrollment: version, cohort and recruiting tenant for life.
   INSERT INTO sis.program_enrollments (student_id, program_version_id, intake_id,
                                        enrolled_via_tenant_id, application_id,
-                                       program_authorization_id, started_on,
-                                       applicant_person_id)
+                                       program_authorization_id, started_on)
   VALUES (v_student, v_facts.program_version_id, v_facts.intake_id,
-          v_facts.handling_tenant_id, p_application_id, p_program_authorization_id, v_starts_on,
-          v_facts.person_id)
+          v_facts.handling_tenant_id, p_application_id, p_program_authorization_id, v_starts_on)
   RETURNING id INTO v_enrollment;
-  -- 5. The timeline (D8), with the same neutral reason for every
-  -- enrollment: the franchise reads it, and a franchise never learns that
-  -- the person is known elsewhere (task 25); the linked-person fact is only
-  -- in HQ's audit event below.
+  -- 5. The timeline (D8), with a neutral reason (task 25: the franchise
+  -- reads it and never learns that the person is known elsewhere).
   INSERT INTO sis.status_history (student_id, entity_type, entity_id, from_status, to_status,
                                   reason_code, actor_type, actor_id)
   VALUES (v_student, 'sis.program_enrollment', v_enrollment, NULL, 'active', 'offer_accepted',
@@ -23753,18 +23721,6 @@ BEGIN
           CASE WHEN v_me IS NULL THEN 'system' ELSE 'person' END, v_me,
           'sis.program_enrollment', v_enrollment, v_facts.handling_tenant_id, v_student,
           p_correlation_id);
-  -- An enrollment under the surviving person of an HQ link has its own
-  -- record: who applied, and whose student record it joined (codes and ids
-  -- only, D12).
-  IF v_student <> v_facts.person_id THEN
-    INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action,
-                              outcome, reason_code, actor_type, actor_id, target_type,
-                              target_id, target_tenant_id, subject_person_id, correlation_id)
-    VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'academic',
-            'sis.student.linked_person_enrolled', 'success', 'duplicate_person_linked',
-            CASE WHEN v_me IS NULL THEN 'system' ELSE 'person' END, v_me, 'core.person',
-            v_facts.person_id, v_facts.handling_tenant_id, v_student, p_correlation_id);
-  END IF;
   RETURN QUERY SELECT 'enrolled'::text, v_student, v_enrollment, true, v_new_student;
 END
 $$;
@@ -23823,7 +23779,6 @@ BEGIN
      OR NEW.enrolled_via_tenant_id IS DISTINCT FROM OLD.enrolled_via_tenant_id
      OR NEW.application_id IS DISTINCT FROM OLD.application_id
      OR NEW.program_authorization_id IS DISTINCT FROM OLD.program_authorization_id
-     OR NEW.applicant_person_id IS DISTINCT FROM OLD.applicant_person_id
      OR NEW.started_on IS DISTINCT FROM OLD.started_on
      OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
     RAISE EXCEPTION 'sis.enrollment_immutable: the version, cohort, recruiting tenant and source never change'
@@ -24179,35 +24134,6 @@ ALTER FUNCTION sis.refuse_enrolled_offer_withdrawal() OWNER TO fn_sis_enrollment
 --
 
 COMMENT ON FUNCTION sis.refuse_enrolled_offer_withdrawal() IS 'Refuses withdrawing an accepted offer that has become a student record (task 28).';
-
---
--- Name: refuse_reopening_joined_link(); Type: FUNCTION; Schema: sis; Owner: fn_sis_enrollment
---
-
-CREATE FUNCTION sis.refuse_reopening_joined_link() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
-BEGIN
-  IF EXISTS (SELECT 1 FROM sis.program_enrollments e
-              WHERE e.applicant_person_id <> e.student_id
-                AND ((e.applicant_person_id = OLD.person_id AND e.student_id = OLD.other_person_id)
-                     OR (e.applicant_person_id = OLD.other_person_id
-                         AND e.student_id = OLD.person_id))) THEN
-    RAISE EXCEPTION 'admissions.duplicate_person_enrolled: an enrollment joined the surviving record through this link'
-      USING ERRCODE = 'check_violation';
-  END IF;
-  RETURN NEW;
-END
-$$;
-
-ALTER FUNCTION sis.refuse_reopening_joined_link() OWNER TO fn_sis_enrollment;
-
---
--- Name: FUNCTION refuse_reopening_joined_link(); Type: COMMENT; Schema: sis; Owner: fn_sis_enrollment
---
-
-COMMENT ON FUNCTION sis.refuse_reopening_joined_link() IS 'Refuses reopening a duplicate-person link once an enrollment joined the surviving record through it (task 28).';
 
 --
 -- Name: applicant_notices; Type: TABLE; Schema: admissions; Owner: app_migrator
@@ -37603,7 +37529,6 @@ CREATE TABLE sis.program_enrollments (
     enrolled_via_tenant_id uuid NOT NULL,
     application_id uuid NOT NULL,
     program_authorization_id uuid NOT NULL,
-    applicant_person_id uuid NOT NULL,
     status text DEFAULT 'active'::text NOT NULL,
     started_on date NOT NULL,
     completed_on date,
@@ -37666,12 +37591,6 @@ COMMENT ON COLUMN sis.program_enrollments.application_id IS 'class=internal';
 --
 
 COMMENT ON COLUMN sis.program_enrollments.program_authorization_id IS 'class=internal';
-
---
--- Name: COLUMN program_enrollments.applicant_person_id; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.program_enrollments.applicant_person_id IS 'class=internal';
 
 --
 -- Name: COLUMN program_enrollments.status; Type: COMMENT; Schema: sis; Owner: app_migrator
@@ -38025,25 +37944,6 @@ COMMENT ON COLUMN sis.status_history.effective_at IS 'class=internal';
 COMMENT ON COLUMN sis.status_history.created_at IS 'class=internal';
 
 --
--- Name: student_number_seq; Type: SEQUENCE; Schema: sis; Owner: app_migrator
---
-
-CREATE SEQUENCE sis.student_number_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-ALTER SEQUENCE sis.student_number_seq OWNER TO app_migrator;
-
---
--- Name: SEQUENCE student_number_seq; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON SEQUENCE sis.student_number_seq IS 'Student numbers (task 28): used only by sis.enroll_accepted_application().';
-
---
 -- Name: students; Type: TABLE; Schema: sis; Owner: app_migrator
 --
 
@@ -38052,7 +37952,7 @@ CREATE TABLE sis.students (
     student_number text NOT NULL,
     first_enrolled_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT students_number_format CHECK ((student_number ~ '^S[0-9]{4}-[0-9]{7,}$'::text))
+    CONSTRAINT students_number_format CHECK ((student_number ~ '^S[0-9]{9}$'::text))
 );
 
 ALTER TABLE ONLY sis.students FORCE ROW LEVEL SECURITY;
@@ -41572,12 +41472,6 @@ CREATE TRIGGER record_status_change AFTER UPDATE OF status ON admissions.offers 
 --
 
 CREATE TRIGGER refuse_enrolled_withdrawal BEFORE UPDATE OF status ON admissions.offers FOR EACH ROW WHEN (((old.status = 'accepted'::text) AND (new.status = 'withdrawn'::text))) EXECUTE FUNCTION sis.refuse_enrolled_offer_withdrawal();
-
---
--- Name: duplicate_person_flags refuse_reopening_joined_link; Type: TRIGGER; Schema: admissions; Owner: app_migrator
---
-
-CREATE TRIGGER refuse_reopening_joined_link BEFORE UPDATE OF status ON admissions.duplicate_person_flags FOR EACH ROW WHEN (((old.status = 'linked'::text) AND (new.status IS DISTINCT FROM 'linked'::text))) EXECUTE FUNCTION sis.refuse_reopening_joined_link();
 
 --
 -- Name: catalog_entries sync_public_catalog_listing; Type: TRIGGER; Schema: admissions; Owner: app_migrator
@@ -46082,7 +45976,7 @@ CREATE POLICY events_insert_setup_link ON audit.events FOR INSERT TO fn_core_ide
 -- Name: events events_insert_sis_enrollment; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
-CREATE POLICY events_insert_sis_enrollment ON audit.events FOR INSERT TO fn_sis_enrollment WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (category = 'academic'::text) AND (action = ANY (ARRAY['sis.student.enrolled'::text, 'sis.student.linked_person_enrolled'::text]))));
+CREATE POLICY events_insert_sis_enrollment ON audit.events FOR INSERT TO fn_sis_enrollment WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (category = 'academic'::text) AND (action = 'sis.student.enrolled'::text)));
 
 --
 -- Name: events events_insert_sis_links; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -46827,12 +46721,6 @@ CREATE POLICY persons_hq_select ON core.persons FOR SELECT TO app_api_hq USING (
 CREATE POLICY persons_select ON core.persons FOR SELECT TO app_api USING (((id = ( SELECT app.person_id() AS person_id)) OR (id IN ( SELECT l.person_id
    FROM core.person_tenant_links l
   WHERE ((l.tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (l.valid_from <= now()) AND ((l.valid_to IS NULL) OR (l.valid_to > now())))))));
-
---
--- Name: persons persons_sis_enrollment_select; Type: POLICY; Schema: core; Owner: app_migrator
---
-
-CREATE POLICY persons_sis_enrollment_select ON core.persons FOR SELECT TO fn_sis_enrollment USING (true);
 
 --
 -- Name: privacy_erasure_candidates; Type: ROW SECURITY; Schema: core; Owner: app_migrator
@@ -49428,8 +49316,8 @@ GRANT USAGE ON SCHEMA core TO fn_franchise_onboarding;
 GRANT USAGE ON SCHEMA core TO fn_admissions_eligibility;
 GRANT USAGE ON SCHEMA core TO fn_admissions_offers;
 GRANT USAGE ON SCHEMA core TO fn_services_safeguarding;
-GRANT USAGE ON SCHEMA core TO fn_sis_enrollment;
 GRANT USAGE ON SCHEMA core TO fn_core_self_profile;
+GRANT USAGE ON SCHEMA core TO fn_sis_enrollment;
 
 --
 -- Name: SCHEMA curriculum; Type: ACL; Schema: -; Owner: app_migrator
@@ -51775,7 +51663,6 @@ GRANT INSERT ON TABLE core.persons TO fn_core_memberships;
 
 GRANT SELECT(id) ON TABLE core.persons TO fn_core_identity;
 GRANT SELECT(id) ON TABLE core.persons TO fn_admissions_dedupe;
-GRANT SELECT(id) ON TABLE core.persons TO fn_sis_enrollment;
 
 --
 -- Name: COLUMN persons.identity_hmac; Type: ACL; Schema: core; Owner: app_migrator
@@ -51797,7 +51684,6 @@ GRANT SELECT(identity_hmac_key_version) ON TABLE core.persons TO fn_admissions_d
 
 GRANT SELECT(status),UPDATE(status) ON TABLE core.persons TO fn_core_identity;
 GRANT SELECT(status) ON TABLE core.persons TO fn_admissions_dedupe;
-GRANT SELECT(status) ON TABLE core.persons TO fn_sis_enrollment;
 
 --
 -- Name: COLUMN persons.erased_at; Type: ACL; Schema: core; Owner: app_migrator
@@ -54501,12 +54387,6 @@ GRANT ALL ON FUNCTION sis.raise_enrollment_alert(p_application_id uuid) TO app_w
 --
 
 REVOKE ALL ON FUNCTION sis.refuse_enrolled_offer_withdrawal() FROM PUBLIC;
-
---
--- Name: FUNCTION refuse_reopening_joined_link(); Type: ACL; Schema: sis; Owner: fn_sis_enrollment
---
-
-REVOKE ALL ON FUNCTION sis.refuse_reopening_joined_link() FROM PUBLIC;
 
 --
 -- Name: TABLE applicant_notices; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -60920,12 +60800,6 @@ GRANT SELECT ON TABLE sis.session_types TO app_api;
 GRANT SELECT ON TABLE sis.status_history TO app_api_hq;
 GRANT SELECT ON TABLE sis.status_history TO app_api;
 GRANT INSERT ON TABLE sis.status_history TO fn_sis_enrollment;
-
---
--- Name: SEQUENCE student_number_seq; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT USAGE ON SEQUENCE sis.student_number_seq TO fn_sis_enrollment;
 
 --
 -- Name: TABLE students; Type: ACL; Schema: sis; Owner: app_migrator

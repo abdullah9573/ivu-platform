@@ -5,10 +5,11 @@ import type { DeliveryMode, EnrollmentGateRequest } from '../../../compliance/in
 // made by sis.enroll_accepted_application() (migration 20261225000300).
 
 /**
- * A student number as the server makes it: `S`, the year of creation, a
- * hyphen and at least seven digits (sis.students_number_format).
+ * A student number as the server makes it: `S` and nine random digits
+ * (sis.students_number_format). Opaque: no year and no sequence, so it
+ * says nothing about when or where the person first enrolled (task 25).
  */
-export const STUDENT_NUMBER_PATTERN = /^S[0-9]{4}-[0-9]{7,}$/;
+export const STUDENT_NUMBER_PATTERN = /^S[0-9]{9}$/;
 
 /**
  * Why an accepted application is not a student yet (the definer's waiting

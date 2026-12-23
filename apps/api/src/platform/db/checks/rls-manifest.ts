@@ -356,8 +356,6 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
         'identity_hmac',
         'identity_hmac_key_version',
       ]),
-      // Whether the persons of a human are still active (task 28).
-      [SIS_ENROLLMENT_OWNER]: columns('SELECT', ['id', 'status']),
       [IDENTITY_OWNER]: columnPrivileges([
         // The key version finds fingerprinted persons for the worker's
         // clean-up (core.unindex_withdrawn_applicants(), task 25).
@@ -1513,8 +1511,8 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
       [SIS_ENROLLMENT_OWNER]: ['SELECT', 'INSERT'],
       [SIS_LINKS_OWNER]: ['SELECT'],
     },
-    // Never applicant_person_id to app_api: who applied shows that a person
-    // HQ linked to the student exists (task 25).
+    // Column grants to app_api: the table-level grant is HQ's only (task 25
+    // privacy review).
     columnGrants: {
       app_api: columns('SELECT', [
         'id',
@@ -3415,8 +3413,6 @@ export const SEQUENCE_GRANTS: Readonly<
 > = {
   // Application numbers, made only by admissions.submit_application() (task 24).
   'admissions.application_number_seq': { [ADMISSIONS_SUBMIT_OWNER]: ['USAGE'] },
-  // Student numbers, made only by sis.enroll_accepted_application() (task 28).
-  'sis.student_number_seq': { [SIS_ENROLLMENT_OWNER]: ['USAGE'] },
 };
 
 /** Every D17 login role, for functions that policies call. */
@@ -4133,7 +4129,6 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'sis.enroll_accepted_application(uuid, uuid, uuid)': ['app_api', 'app_worker'],
   'sis.pending_enrollments(uuid, integer, timestamp with time zone)': ['app_worker'],
   'sis.refuse_enrolled_offer_withdrawal()': [],
-  'sis.refuse_reopening_joined_link()': [],
   'admissions.linked_persons(uuid)': [],
   'core.link_student(uuid)': ['app_api', 'app_worker'],
   'core.reconcile_student_links(integer)': ['app_worker'],

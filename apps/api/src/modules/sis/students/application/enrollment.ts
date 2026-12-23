@@ -36,7 +36,7 @@ import { raiseEnrollmentAlert } from './enrollment-alerts.js';
 // 2. the enrollment gate (task 16, activity `enrol`) runs for a ready
 //    application; a refusal is audited by the gate (HEF-01 "deny and log")
 //    and nothing is created;
-// 3. the definer creates the student record (once per human), the program
+// 3. the definer creates the student record (once per person), the program
 //    enrollment, its history and the delivering link with the gate's
 //    authorization, and their audit events, in one transaction;
 // 4. the student's person links are brought in line (core.link_student()) in

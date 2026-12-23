@@ -15,11 +15,12 @@
 --   the application is ready to become a student: accepted, its accepted
 --   offer's conditions all met, the eligibility and identity blockers empty
 --   (task 26), and no unresolved duplicate-person flag of the person (task
---   25: an open or proposed flag waits for an HQ officer; a linked one names
---   the persons HQ found to be the same human, whose existing student
---   record the enrollment then joins, owner decision 2026-12-24; the
---   flags of the person are read under their duplicate-person lock, key 29,
---   so a flag raised meanwhile waits for the enrollment or is seen by it).
+--   25: an open, proposed or linked flag waits for an HQ officer; enrolling
+--   a linked person under the surviving record, owner decision 2026-12-24
+--   item 2, is suspended pending the owner because it conflicts with
+--   TEN-01 and the task 25 rule; the flags of the person are read under
+--   their duplicate-person lock, key 29, so a flag raised meanwhile waits
+--   for the enrollment or is seen by it).
 --   Codes and ids only; sis.enroll_accepted_application() shows the
 --   duplicate code only to the worker or an all-tenant HQ caller.
 -- - admissions.enrollment_candidates(p_after, p_limit, p_accepted_since):
@@ -30,7 +31,8 @@
 --
 -- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: two read definers owned by the NOLOGIN fn_admissions_offers (D3), executable only by fn_sis_enrollment as FUNCTION_GRANTS lists; an exact column read grant and owner policy on the duplicate-person flags (ids and status only)
 
--- The persons HQ linked to a person, sorted (owner-only helper).
+-- The persons HQ linked to a person, sorted (owner-only helper): left out
+-- of the recipients of that person's enrollment alerts.
 CREATE FUNCTION admissions.linked_persons(p_person_id uuid) RETURNS uuid[]
   LANGUAGE sql
   STABLE
@@ -66,8 +68,6 @@ DECLARE
   v_offer uuid;
   v_waiting text;
   v_linked uuid[];
-  v_seen uuid[];
-  v_person uuid;
 BEGIN
   -- The offers lock of the application (key 33): a withdrawal, a condition
   -- decision or an eligibility step of the same application waits for the
@@ -82,16 +82,11 @@ BEGIN
   IF NOT FOUND THEN
     RETURN;
   END IF;
-  -- The duplicate-person locks (key 29, after key 33; no path takes key 33
-  -- while it holds key 29) of the person and of every person HQ linked to
-  -- them, in sorted order as the duplicate-person definers take them: a
-  -- match, a decision or a reopening about any of them either commits
-  -- before the reads below or waits for the enrollment.
-  v_seen := admissions.linked_persons(v_app.person_id);
-  FOREACH v_person IN ARRAY (SELECT pg_catalog.array_agg(DISTINCT p ORDER BY p)
-                               FROM pg_catalog.unnest(v_app.person_id || v_seen) p) LOOP
-    PERFORM pg_catalog.pg_advisory_xact_lock(73868529, pg_catalog.hashtext(v_person::text));
-  END LOOP;
+  -- The person's duplicate-person lock (key 29, after key 33; no path takes
+  -- key 33 while it holds key 29): a match, a decision or a reopening about
+  -- this person either commits before the reads below or waits for the
+  -- enrollment.
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868529, pg_catalog.hashtext(v_app.person_id::text));
   SELECT o.id INTO v_offer
     FROM admissions.offers o
    WHERE o.application_id = p_application_id AND o.status = 'accepted';
@@ -102,32 +97,19 @@ BEGIN
     v_waiting := 'conditions_not_met';
   ELSIF pg_catalog.cardinality(admissions.offer_blockers(p_application_id)) > 0 THEN
     v_waiting := 'checks_not_passed';
-  END IF;
-  -- The persons HQ linked to this one (two different officers decided they
-  -- are one human, task 25): the student record is the surviving person's
-  -- (owner decision 2026-12-24). Read again under the locks: a link made
-  -- between the first read and the locks holds the enrollment until the
-  -- next step.
-  v_linked := admissions.linked_persons(v_app.person_id);
-  IF v_waiting IS NULL AND (
-       v_linked IS DISTINCT FROM v_seen
-       -- An open or proposed flag of the person or of anyone linked to
-       -- them waits for an HQ officer.
-       OR EXISTS (SELECT 1 FROM admissions.duplicate_person_flags f
-                   WHERE f.tenant_id = app.hq_tenant_id()
-                     AND (f.person_id = ANY (v_app.person_id || v_linked)
-                          OR f.other_person_id = ANY (v_app.person_id || v_linked))
-                     AND f.status IN ('open', 'link_proposed'))
-       -- A chain of links (a linked person linked further on) is settled
-       -- by HQ first, so one human never gets two records (domain review).
-       OR EXISTS (SELECT 1 FROM admissions.duplicate_person_flags f
-                   WHERE f.tenant_id = app.hq_tenant_id() AND f.status = 'linked'
-                     AND ((f.person_id = ANY (v_linked)
-                           AND NOT f.other_person_id = ANY (v_app.person_id || v_linked))
-                          OR (f.other_person_id = ANY (v_linked)
-                              AND NOT f.person_id = ANY (v_app.person_id || v_linked))))) THEN
+  -- An open, proposed or linked flag holds the enrollment for HQ. A linked
+  -- one too: enrolling under the surviving person's record (owner decision
+  -- 2026-12-24, item 2) is suspended pending the owner, because a franchise
+  -- would learn that the person exists elsewhere (TEN-01, task 25).
+  ELSIF EXISTS (SELECT 1 FROM admissions.duplicate_person_flags f
+                 WHERE f.tenant_id = app.hq_tenant_id()
+                   AND v_app.person_id IN (f.person_id, f.other_person_id)
+                   AND f.status IN ('open', 'link_proposed', 'linked')) THEN
     v_waiting := 'duplicate_person_review';
   END IF;
+  -- The persons HQ linked to this one, so they are never told of their
+  -- own linked person's hold (sis.raise_enrollment_alert()).
+  v_linked := admissions.linked_persons(v_app.person_id);
   RETURN QUERY SELECT v_app.person_id, v_app.handling_tenant_id, v_app.program_version_id,
                       v_app.intake_id, v_app.country_code, v_app.delivery_mode, v_offer,
                       v_waiting, v_linked, v_app.application_number;

@@ -43,7 +43,6 @@ import {
   issueOffer,
   recordEligibilityCheck,
   respondToOffer,
-  decideDuplicatePerson,
   saveDraft,
   submitApplication,
   type ApplicantWrite,
@@ -1240,11 +1239,12 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
       expect(await reconcileStudentPersonLinks(worker.writerPool)).toBe(0);
     });
 
-    it('a person HQ linked to an existing student enrolls under the surviving record, audited', async () => {
+    it('holds a person HQ linked to another for HQ, as an open flag, and tells staff without the reason', async () => {
+      // Owner decision 2026-12-24 item 2 (enrol under the surviving record)
+      // is suspended pending the owner: it conflicts with TEN-01 and the
+      // task 25 rule, so a linked person waits for HQ.
       const survivor = await enrolled('linked-survivor');
       const app = await offerable('linked-newcomer');
-      // Two different HQ officers found the two persons to be one human
-      // (task 25); the flag's guard is lifted for the fixture row only.
       await asTableOwner(
         ['admissions.duplicate_person_flags', 'admissions.duplicate_person_events'],
         async (client) => {
@@ -1268,36 +1268,63 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
         },
       );
       const offer = (await issue(app)).view.offers[0]!;
-      const key = idem(RESPOND, { response: 'accept' });
-      await respond(app, offer.id, key);
-      // No second record for one human: the enrollment joins the survivor's.
+      await respond(app, offer.id);
+      // Nothing joins the survivor's record, and no record is made.
+      expect(await enrollmentsOf(app.id)).toEqual([]);
       expect(await studentsOf(app.applicant.personId)).toEqual([]);
-      expect((await enrollmentsOf(app.id))[0]).toMatchObject({
-        student_id: survivor.applicant.personId,
-      });
-      expect(await studentsOf(survivor.applicant.personId)).toHaveLength(1);
-      const history = await ownerRows<{ reason_code: string }>(
-        ['sis.status_history'],
-        `SELECT reason_code FROM sis.status_history WHERE entity_id = $1`,
-        [(await enrollmentsOf(app.id))[0]!.id],
-      );
-      // The same neutral reason as any enrollment: the franchise never learns
-      // the person is known elsewhere (task 25); only HQ's audit says so.
-      expect(history).toEqual([{ reason_code: 'offer_accepted' }]);
+      expect(
+        await ownerRows<{ n: number }>(
+          ['sis.program_enrollments'],
+          `SELECT count(*)::int AS n FROM sis.program_enrollments WHERE student_id = $1`,
+          [survivor.applicant.personId],
+        ),
+      ).toEqual([{ n: 1 }]);
+      const facts = {
+        tenantId: franchiseA,
+        programVersionId: PROGRAM_VERSION,
+        countryCode: 'XP',
+        deliveryMode: 'online' as const,
+      };
+      expect(
+        await enrollAcceptedApplication(
+          worker.writer,
+          {
+            context: { tenantIds: [HQ_TENANT_ID], personId: null, scopeAll: false },
+            actor: { type: 'system', id: null },
+          },
+          app.id,
+          facts,
+        ),
+      ).toEqual({ kind: 'waiting', code: 'duplicate_person_review' });
+      // The applicant and the franchise hear only the generic code.
+      expect(
+        await enrollAcceptedApplication(
+          api.writer,
+          { context: selfOf(app.applicant), actor: { type: 'person', id: app.applicant.personId } },
+          app.id,
+          facts,
+        ),
+      ).toEqual({ kind: 'waiting', code: 'checks_not_passed' });
+      // HQ and the counsellor are told it is held, never why.
+      expect(
+        (
+          await ownerRows<{ audience: string }>(
+            ['sis.enrollment_alerts'],
+            `SELECT audience FROM sis.enrollment_alerts WHERE application_id = $1
+              ORDER BY audience`,
+            [app.id],
+          )
+        ).map((row) => row.audience),
+      ).toEqual(['franchise', 'hq']);
+      // The history the franchise reads has the neutral reason only, and it
+      // reads neither when the student first enrolled nor the record's time.
       const franchiseView = await as(
         counsellorA,
         sql`SELECT h.reason_code FROM sis.status_history h
              WHERE h.student_id = ${survivor.applicant.personId}::uuid`,
       );
-      expect(franchiseView.map((row) => row.reason_code)).toEqual([
-        'offer_accepted',
-        'offer_accepted',
-      ]);
-      // Franchise staff read neither who applied nor when the human first
-      // enrolled.
+      expect(franchiseView.map((row) => row.reason_code)).toEqual(['offer_accepted']);
       for (const column of [
-        sql`SELECT e.applicant_person_id FROM sis.program_enrollments e
-             WHERE e.application_id = ${app.id}::uuid`,
         sql`SELECT s.first_enrolled_at FROM sis.students s
              WHERE s.student_id = ${survivor.applicant.personId}::uuid`,
         sql`SELECT s.created_at FROM sis.students s
@@ -1305,214 +1332,6 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
       ]) {
         expect(await failureText(as(counsellorA, column))).toMatch(/permission denied/);
       }
-      const { rows } = await sealer.writerPool.query<{ target_id: string }>(
-        `SELECT target_id::text FROM audit.events
-          WHERE action = 'sis.student.linked_person_enrolled' AND subject_person_id = $1`,
-        [survivor.applicant.personId],
-      );
-      expect(rows).toEqual([{ target_id: app.applicant.personId }]);
-      // The survivor reads both enrollments as their own.
-      const record = await readOwnStudentRecord(api.reader, survivor.applicant.personId);
-      expect(record!.enrollments).toHaveLength(2);
-      // A retried acceptance writes no second audit event.
-      await respond(app, offer.id, key);
-      const again = await sealer.writerPool.query(
-        `SELECT 1 FROM audit.events
-          WHERE action = 'sis.student.linked_person_enrolled' AND subject_person_id = $1`,
-        [survivor.applicant.personId],
-      );
-      expect(again.rows).toHaveLength(1);
-      // The franchise's links are the survivor's.
-      const personLinks = await ownerRows<{ person_id: string }>(
-        ['core.person_tenant_links'],
-        `SELECT person_id::text FROM core.person_tenant_links
-          WHERE reason = 'student' AND tenant_id = $1 AND person_id = ANY ($2::uuid[])`,
-        [franchiseA, [survivor.applicant.personId, app.applicant.personId]],
-      );
-      expect(personLinks).toEqual([{ person_id: survivor.applicant.personId }]);
-      // The link can no longer be reopened: the enrollment cannot move back.
-      expect(
-        await failureText(
-          asTableOwner(
-            ['admissions.duplicate_person_flags', 'admissions.duplicate_person_events'],
-            async (client) => {
-              await client.query(
-                'ALTER TABLE admissions.duplicate_person_flags DISABLE TRIGGER guard_flag',
-              );
-              await client.query(
-                `UPDATE admissions.duplicate_person_flags
-                    SET status = 'open', proposed_by = NULL, proposed_at = NULL,
-                        decided_by = NULL, decided_at = NULL
-                  WHERE person_id = $1`,
-                [app.applicant.personId],
-              );
-            },
-          ),
-        ),
-      ).toMatch(/admissions\.duplicate_person_enrolled/);
-    });
-
-    it('a linked pair with no record yet: the first gets its own, the other joins it', async () => {
-      const first = await offerable('linked-first');
-      const second = await offerable('linked-second');
-      await asTableOwner(
-        ['admissions.duplicate_person_flags', 'admissions.duplicate_person_events'],
-        async (client) => {
-          await client.query('ALTER TABLE admissions.duplicate_person_flags DISABLE TRIGGER USER');
-          await client.query(
-            `INSERT INTO admissions.duplicate_person_flags (tenant_id, id, person_id,
-               other_person_id, application_id, status, proposed_by, proposed_at, decided_by,
-               decided_at)
-             VALUES ($1, $2, $3, $4, $5, 'linked', $6, now(), $7, now())`,
-            [
-              HQ_TENANT_ID,
-              randomUUID(),
-              second.applicant.personId,
-              first.applicant.personId,
-              second.id,
-              officer.personId,
-              directorB.personId,
-            ],
-          );
-          await client.query('ALTER TABLE admissions.duplicate_person_flags ENABLE TRIGGER USER');
-        },
-      );
-      await respond(first, (await issue(first)).view.offers[0]!.id);
-      expect(await studentsOf(first.applicant.personId)).toHaveLength(1);
-      await respond(second, (await issue(second)).view.offers[0]!.id);
-      expect(await studentsOf(second.applicant.personId)).toEqual([]);
-      expect((await enrollmentsOf(second.id))[0]).toMatchObject({
-        student_id: first.applicant.personId,
-      });
-    });
-
-    it('holds a chain of links, an open flag of a linked person, or an inactive one for HQ', async () => {
-      const facts = {
-        tenantId: franchiseA,
-        programVersionId: PROGRAM_VERSION,
-        countryCode: 'XP',
-        deliveryMode: 'online' as const,
-      };
-      const worker28 = {
-        context: { tenantIds: [HQ_TENANT_ID], personId: null, scopeAll: false },
-        actor: { type: 'system' as const, id: null },
-      };
-      async function flag(a: string, b: string, applicationId: string, status: string) {
-        await asTableOwner(
-          ['admissions.duplicate_person_flags', 'admissions.duplicate_person_events'],
-          async (client) => {
-            await client.query(
-              'ALTER TABLE admissions.duplicate_person_flags DISABLE TRIGGER USER',
-            );
-            await client.query(
-              `INSERT INTO admissions.duplicate_person_flags (tenant_id, id, person_id,
-                 other_person_id, application_id, status, proposed_by, proposed_at,
-                 decided_by, decided_at)
-               VALUES ($1, $2, $3, $4, $5, $6,
-                       CASE WHEN $6 = 'open' THEN NULL ELSE $7::uuid END,
-                       CASE WHEN $6 = 'open' THEN NULL ELSE now() END,
-                       CASE WHEN $6 = 'open' THEN NULL ELSE $8::uuid END,
-                       CASE WHEN $6 = 'open' THEN NULL ELSE now() END)`,
-              [
-                HQ_TENANT_ID,
-                randomUUID(),
-                a,
-                b,
-                applicationId,
-                status,
-                officer.personId,
-                directorB.personId,
-              ],
-            );
-            await client.query('ALTER TABLE admissions.duplicate_person_flags ENABLE TRIGGER USER');
-          },
-        );
-      }
-      const third = await registerFakePerson(api, keyStore, fakeEmail('chain-third'));
-      const fourth = await registerFakePerson(api, keyStore, fakeEmail('chain-fourth'));
-      const fifth = await registerFakePerson(api, keyStore, fakeEmail('chain-fifth'));
-      // A chain: C–B linked, B–A linked; C applies.
-      const middle = await registerFakePerson(api, keyStore, fakeEmail('chain-middle'));
-      const chain = await offerable('chain-applicant');
-      await flag(chain.applicant.personId, middle.personId, chain.id, 'linked');
-      await flag(middle.personId, third.personId, chain.id, 'linked');
-      await respond(chain, (await issue(chain)).view.offers[0]!.id);
-      expect(await enrollAcceptedApplication(worker.writer, worker28, chain.id, facts)).toEqual({
-        kind: 'waiting',
-        code: 'duplicate_person_review',
-      });
-      expect(await enrollmentsOf(chain.id)).toEqual([]);
-      // A linked person with an open flag of their own.
-      const open = await offerable('linked-open');
-      await flag(open.applicant.personId, fourth.personId, open.id, 'linked');
-      await flag(fourth.personId, fifth.personId, open.id, 'open');
-      await respond(open, (await issue(open)).view.offers[0]!.id);
-      expect(await enrollAcceptedApplication(worker.writer, worker28, open.id, facts)).toEqual({
-        kind: 'waiting',
-        code: 'duplicate_person_review',
-      });
-      // An inactive linked person: the applicant hears only the generic code.
-      const gone = await registerFakePerson(api, keyStore, fakeEmail('linked-gone'));
-      const inactive = await offerable('linked-inactive');
-      await flag(inactive.applicant.personId, gone.personId, inactive.id, 'linked');
-      await asTableOwner(['core.persons'], (client) =>
-        client.query(`UPDATE core.persons SET status = 'deceased' WHERE id = $1`, [gone.personId]),
-      );
-      await respond(inactive, (await issue(inactive)).view.offers[0]!.id);
-      expect(
-        await enrollAcceptedApplication(
-          api.writer,
-          {
-            context: selfOf(inactive.applicant),
-            actor: { type: 'person', id: inactive.applicant.personId },
-          },
-          inactive.id,
-          facts,
-        ),
-      ).toEqual({ kind: 'waiting', code: 'checks_not_passed' });
-      expect(await enrollmentsOf(inactive.id)).toEqual([]);
-      expect(await studentsOf(inactive.applicant.personId)).toEqual([]);
-    });
-
-    it('answers 409 when an HQ officer reopens a link an enrollment joined through', async () => {
-      const survivor = await enrolled('reopen-survivor');
-      const app = await offerable('reopen-newcomer');
-      const flagId = randomUUID();
-      await asTableOwner(
-        ['admissions.duplicate_person_flags', 'admissions.duplicate_person_events'],
-        async (client) => {
-          await client.query('ALTER TABLE admissions.duplicate_person_flags DISABLE TRIGGER USER');
-          await client.query(
-            `INSERT INTO admissions.duplicate_person_flags (tenant_id, id, person_id,
-               other_person_id, application_id, status, proposed_by, proposed_at, decided_by,
-               decided_at)
-             VALUES ($1, $2, $3, $4, $5, 'linked', $6, now(), $7, now())`,
-            [
-              HQ_TENANT_ID,
-              flagId,
-              app.applicant.personId,
-              survivor.applicant.personId,
-              app.id,
-              directorB.personId,
-              directorC.personId,
-            ],
-          );
-          await client.query('ALTER TABLE admissions.duplicate_person_flags ENABLE TRIGGER USER');
-        },
-      );
-      await respond(app, (await issue(app)).view.offers[0]!.id);
-      expect((await enrollmentsOf(app.id))[0]!.student_id).toBe(survivor.applicant.personId);
-      expect(
-        await problemOf(
-          decideDuplicatePerson(api.writer, {
-            caller: await callerOf(officer),
-            idempotency: idem('POST /v1/duplicate-persons/:flagId/decision'),
-            flagId,
-            action: 'reopen',
-            rowVersion: 1,
-          }),
-        ),
-      ).toEqual({ status: 409, code: 'admissions.duplicate_person_enrolled' });
     });
   });
 
@@ -1651,6 +1470,58 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
       // The student sees both.
       const record = await readOwnStudentRecord(api.reader, first.applicant.personId);
       expect(record!.enrollments).toHaveLength(2);
+
+      // What franchise B reads of this returning student cannot be told
+      // apart from what it reads of a new student it enrolled (task 25): an
+      // opaque number, one enrollment, one neutral history row, one link.
+      const fresh = await readyForOffer(
+        await submitted(
+          'per-enrollment-new',
+          franchiseB,
+          PROGRAM_VERSION,
+          undefined,
+          secondIntakeId,
+        ),
+        franchiseB,
+        counsellorB2,
+      );
+      await respond(fresh, (await issue(fresh, [], franchiseB, counsellorB2)).view.offers[0]!.id);
+      const visible = async (studentId: string) => {
+        const [student] = await as(
+          counsellorB2,
+          sql`SELECT s.student_number FROM sis.students s
+               WHERE s.student_id = ${studentId}::uuid`,
+        );
+        const enrollments = await as(
+          counsellorB2,
+          sql`SELECT e.enrolled_via_tenant_id::text AS via, e.started_on::text AS started
+                FROM sis.program_enrollments e WHERE e.student_id = ${studentId}::uuid`,
+        );
+        const history = await as(
+          counsellorB2,
+          sql`SELECT h.from_status, h.to_status, h.reason_code FROM sis.status_history h
+               WHERE h.student_id = ${studentId}::uuid`,
+        );
+        const links = await as(
+          counsellorB2,
+          sql`SELECT l.tenant_id::text AS tenant, l.reason, l.source_type
+                FROM sis.student_tenant_links l WHERE l.student_id = ${studentId}::uuid`,
+        );
+        return {
+          numberShape: STUDENT_NUMBER_PATTERN.test(String(student?.student_number)),
+          enrollments,
+          history,
+          links,
+        };
+      };
+      const returning = await visible(first.applicant.personId);
+      expect(returning).toEqual(await visible(fresh.applicant.personId));
+      expect(returning).toEqual({
+        numberShape: true,
+        enrollments: [{ via: franchiseB, started: '2099-10-01' }],
+        history: [{ from_status: null, to_status: 'active', reason_code: 'offer_accepted' }],
+        links: [{ tenant: franchiseB, reason: 'delivering', source_type: 'program_enrollment' }],
+      });
     });
   });
 

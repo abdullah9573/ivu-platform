@@ -8,11 +8,11 @@ import {
 // task 28; CMS-ADM-05, CMS-SIS-01, IDN-12). Fake values only.
 
 describe('student record contracts (CMS-SIS-01)', () => {
-  it.each(['S2026-0000001', 'S2026-12345678'])('accepts the student number %s', (value) => {
+  it.each(['S000000001', 'S987654321'])('accepts the student number %s', (value) => {
     expect(StudentNumberSchema.safeParse(value).success).toBe(true);
   });
 
-  it.each(['S26-0000001', 'S2026-123456', 'X2026-0000001', 's2026-0000001'])(
+  it.each(['S2026-0000001', 'S12345678', 'X123456789', 's123456789'])(
     'refuses the student number %s',
     (value) => {
       expect(StudentNumberSchema.safeParse(value).success).toBe(false);
@@ -23,7 +23,7 @@ describe('student record contracts (CMS-SIS-01)', () => {
     expect(
       OwnStudentRecordSchema.safeParse({
         studentId: '019b2a00-0000-7000-8000-0000000000a1',
-        studentNumber: 'S2026-0000001',
+        studentNumber: 'S000000001',
         firstEnrolledAt: '2026-12-25T10:00:00.000Z',
         enrollments: [
           {

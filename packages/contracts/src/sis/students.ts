@@ -10,8 +10,8 @@ import { CivilDateSchema, InstantSchema } from './academic-structure.js';
 
 const UUID = z.uuid();
 
-/** A student number, made by the server: `S<year>-<seven or more digits>`. */
-export const StudentNumberSchema = z.string().regex(/^S[0-9]{4}-[0-9]{7,}$/);
+/** A student number, made by the server: `S` and nine random digits (opaque). */
+export const StudentNumberSchema = z.string().regex(/^S[0-9]{9}$/);
 
 /** The status of a program enrollment (sis.program_enrollments.status). */
 export const ProgramEnrollmentStatusSchema = z.enum([

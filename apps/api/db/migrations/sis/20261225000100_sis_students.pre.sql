@@ -12,8 +12,8 @@
 -- enrollment and its history; fn_sis_links for the links).
 --
 -- - sis.students: one row per person, created once from an accepted
---   application; the student number is made by the server from
---   sis.student_number_seq and never changes. No status column: a
+--   application; the student number is made by the server, opaque (`S`
+--   and nine random digits), and never changes. No status column: a
 --   student's state follows from their program enrollments (data model
 --   3.1). The key is named student_id (the person id), so the kind S
 --   checks apply as to every other student table.
@@ -34,23 +34,17 @@
 -- migration-safety: allow GRANT, AUDIT_SCHEMA -- reason: nothing here names the audit schema (the text gate reads the guard triggers' BEFORE UPDATE OR DELETE and TRUNCATE clauses as unqualified DML in a file whose functions set search_path; every table is schema-qualified); exact grants of the RLS manifest entries (app roles read under the academic policy; the NOLOGIN fn_sis_enrollment and fn_sis_links write through their definers; fn_core_person_links reads the links for the student person links)
 
 -- ---------------------------------------------------------------------------
--- Student numbers
--- ---------------------------------------------------------------------------
-
-CREATE SEQUENCE sis.student_number_seq AS bigint;
-COMMENT ON SEQUENCE sis.student_number_seq IS
-  'Student numbers (task 28): used only by sis.enroll_accepted_application().';
-
--- ---------------------------------------------------------------------------
 -- students (kind S)
 -- ---------------------------------------------------------------------------
 
 CREATE TABLE sis.students (
   -- The person (core.persons.id, loose, D9): the student_id everywhere.
   student_id uuid NOT NULL,
-  -- Made by the server at creation: S<year>-<seven or more digits>.
+  -- Made by the server at creation: `S` and nine random digits, opaque (no
+  -- year, no sequence), so it says nothing about when or where the person
+  -- first enrolled (task 25).
   student_number text NOT NULL
-    CONSTRAINT students_number_format CHECK (student_number ~ '^S[0-9]{4}-[0-9]{7,}$'),
+    CONSTRAINT students_number_format CHECK (student_number ~ '^S[0-9]{9}$'),
   first_enrolled_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   PRIMARY KEY (student_id),
@@ -130,10 +124,6 @@ CREATE TABLE sis.program_enrollments (
   application_id uuid NOT NULL,
   -- The enrollment gate's authorization at enrollment (task 16, HEF-01).
   program_authorization_id uuid NOT NULL,
-  -- The person who applied (core.persons, loose): the student, or a person
-  -- HQ linked to the student as the same human (task 25; owner decision
-  -- 2026-12-24), whose enrollment joined the surviving record.
-  applicant_person_id uuid NOT NULL,
   status text NOT NULL DEFAULT 'active' CONSTRAINT program_enrollments_status_known
     CHECK (status IN ('active', 'completed', 'withdrawn', 'transferred_out', 'dismissed')),
   -- The intake session's first day (D7: a civil date).
@@ -158,7 +148,6 @@ COMMENT ON COLUMN sis.program_enrollments.intake_id IS 'class=internal';
 COMMENT ON COLUMN sis.program_enrollments.enrolled_via_tenant_id IS 'class=internal';
 COMMENT ON COLUMN sis.program_enrollments.application_id IS 'class=internal';
 COMMENT ON COLUMN sis.program_enrollments.program_authorization_id IS 'class=internal';
-COMMENT ON COLUMN sis.program_enrollments.applicant_person_id IS 'class=internal';
 COMMENT ON COLUMN sis.program_enrollments.status IS 'class=internal';
 COMMENT ON COLUMN sis.program_enrollments.started_on IS 'class=internal';
 COMMENT ON COLUMN sis.program_enrollments.completed_on IS 'class=internal';
@@ -241,7 +230,6 @@ BEGIN
      OR NEW.enrolled_via_tenant_id IS DISTINCT FROM OLD.enrolled_via_tenant_id
      OR NEW.application_id IS DISTINCT FROM OLD.application_id
      OR NEW.program_authorization_id IS DISTINCT FROM OLD.program_authorization_id
-     OR NEW.applicant_person_id IS DISTINCT FROM OLD.applicant_person_id
      OR NEW.started_on IS DISTINCT FROM OLD.started_on
      OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
     RAISE EXCEPTION 'sis.enrollment_immutable: the version, cohort, recruiting tenant and source never change'
@@ -400,9 +388,9 @@ CREATE POLICY person_links_select ON sis.student_tenant_links FOR SELECT
 -- Grants
 -- ---------------------------------------------------------------------------
 
--- app_api (franchise staff, and the student in self scope) reads neither
--- who applied (applicant_person_id) nor when the human first enrolled
--- (first_enrolled_at, created_at): a franchise never learns that the person is known
+-- app_api (franchise staff, and the student in self scope) never reads
+-- when the person first enrolled (first_enrolled_at, created_at): a
+-- franchise never learns that the person is known
 -- or studied elsewhere (task 25; privacy review of the owner decision of
 -- 2026-12-24). HQ reads every column with all-tenant scope.
 GRANT SELECT ON sis.students, sis.student_tenant_links, sis.program_enrollments,
@@ -420,7 +408,6 @@ GRANT SELECT, INSERT ON sis.students TO fn_sis_enrollment;
 GRANT SELECT, INSERT ON sis.program_enrollments TO fn_sis_enrollment;
 GRANT INSERT ON sis.status_history TO fn_sis_enrollment;
 GRANT SELECT ON sis.intakes, sis.academic_sessions TO fn_sis_enrollment;
-GRANT USAGE ON SEQUENCE sis.student_number_seq TO fn_sis_enrollment;
 GRANT SELECT ON sis.program_enrollments TO fn_sis_links;
 GRANT SELECT, INSERT, UPDATE (valid_to) ON sis.student_tenant_links TO fn_sis_links;
 GRANT SELECT ON sis.student_tenant_links TO fn_core_person_links;

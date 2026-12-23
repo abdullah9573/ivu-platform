@@ -37,11 +37,11 @@ describe('enrollment gate request (task 16, HEF-01)', () => {
 });
 
 describe('student numbers and waiting codes', () => {
-  it.each(['S2026-0000001', 'S2026-123456789'])('accepts the server-made number %s', (value) => {
+  it.each(['S000000001', 'S123456789'])('accepts the server-made number %s', (value) => {
     expect(STUDENT_NUMBER_PATTERN.test(value)).toBe(true);
   });
 
-  it.each(['S2026-000001', '2026-0000001', 'S20260000001'])('refuses %s', (value) => {
+  it.each(['S2026-0000001', 'S12345678', 'S1234567890', '123456789'])('refuses %s', (value) => {
     expect(STUDENT_NUMBER_PATTERN.test(value)).toBe(false);
   });
 
