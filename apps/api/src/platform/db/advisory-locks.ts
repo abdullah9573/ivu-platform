@@ -189,7 +189,10 @@ export const ADVISORY_LOCK_KEYS = {
    * and the decision guard): a keyed lock class, one lock per application.
    * The eligibility writes of one application run one at a time, so a
    * finding never lands beside the rule's decision and the decision chain
-   * never forks (OPS-03; Milestone 1 task 26). Transaction-level.
+   * never forks (OPS-03; Milestone 1 task 26). The offer definers (task 27)
+   * and the equivalence definers with their decision guard (task 56) take
+   * the same lock: an equivalence result is an eligibility write.
+   * Transaction-level.
    */
   applicationEligibility: 33,
   /**

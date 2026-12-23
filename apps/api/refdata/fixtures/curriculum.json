@@ -31,6 +31,14 @@
       "approver": "test_fixture",
       "pullRequest": 103,
       "dataSha256": "e6470c2a7209be2b918824137b8767221de84399542ab0dd95b1e9d56732db19"
+    },
+    {
+      "id": "fixture-m1-56-equivalence",
+      "summary": "Fake credit framework versions and equivalence mappings (one in force, one retired, one ended) for the equivalence and transfer-credit tests (Milestone 1 task 56); development and test databases only.",
+      "preparedBy": "lead_agent",
+      "approver": "test_fixture",
+      "pullRequest": 109,
+      "dataSha256": "f2ed0396f6a9db05fe31cdd5ce37e45f018317fa0f6b77eff0639bad8b538915"
     }
   ],
   "creditTypes": [],
@@ -345,6 +353,66 @@
         { "code": "english_level", "kind": "language", "evidence": "english_test" },
         { "code": "work_experience", "kind": "experience", "evidence": "other" }
       ]
+    }
+  ],
+  "creditFrameworks": [
+    {
+      "id": "019b2a01-0000-7000-8000-000000000601",
+      "creditType": "ects",
+      "versionNo": 1,
+      "status": "approved",
+      "effectiveFrom": "2020-01-01",
+      "learningHoursPerCreditX100": 2500,
+      "fullTimeYearCreditsX100": 6000,
+      "approval": "fixture-m1-56-equivalence"
+    },
+    {
+      "id": "019b2a01-0000-7000-8000-000000000602",
+      "creditType": "us_semester_hour",
+      "versionNo": 1,
+      "status": "approved",
+      "effectiveFrom": "2020-01-01",
+      "learningHoursPerCreditX100": 4500,
+      "fullTimeYearCreditsX100": 3000,
+      "approval": "fixture-m1-56-equivalence"
+    }
+  ],
+  "equivalenceMappings": [
+    {
+      "id": "019b2a01-0000-7000-8000-000000000611",
+      "sourceInstitution": "Example Foreign College",
+      "sourceCourseCode": "FC-101",
+      "sourceFramework": { "creditType": "us_semester_hour", "version": 1 },
+      "minSourceCreditsX100": 300,
+      "targetCourse": "EX101",
+      "status": "approved",
+      "validFrom": "2020-01-01",
+      "validTo": null,
+      "approval": "fixture-m1-56-equivalence"
+    },
+    {
+      "id": "019b2a01-0000-7000-8000-000000000612",
+      "sourceInstitution": "Example Foreign College",
+      "sourceCourseCode": "FC-102",
+      "sourceFramework": { "creditType": "us_semester_hour", "version": 1 },
+      "minSourceCreditsX100": 300,
+      "targetCourse": "EX102",
+      "status": "retired",
+      "validFrom": "2020-01-01",
+      "validTo": null,
+      "approval": "fixture-m1-56-equivalence"
+    },
+    {
+      "id": "019b2a01-0000-7000-8000-000000000613",
+      "sourceInstitution": "Example Foreign College",
+      "sourceCourseCode": "FC-101",
+      "sourceFramework": { "creditType": "us_semester_hour", "version": 1 },
+      "minSourceCreditsX100": 300,
+      "targetCourse": "EX101",
+      "status": "approved",
+      "validFrom": "2020-01-01",
+      "validTo": "2021-01-01",
+      "approval": "fixture-m1-56-equivalence"
     }
   ]
 }

@@ -18,6 +18,10 @@ import {
   TenantEligibilityController,
 } from './eligibility/api/eligibility.controller.js';
 import {
+  HqCreditTransfersController,
+  TenantCreditTransfersController,
+} from './equivalence/api/equivalence.controller.js';
+import {
   ADMISSIONS_ALERT_SINK,
   ADMISSIONS_APPLICANT_CLIENT_IDS,
   ADMISSIONS_FILE_STORAGE,
@@ -56,7 +60,8 @@ export interface AdmissionsModuleOptions {
  * (Milestone 1 task 22, CMS-ADM-01), and applications with their documents
  * (Milestone 1 task 24, CMS-ADM-02), and the HQ queue of duplicate
  * persons found at submission (Milestone 1 task 25), and eligibility decisions
- * with identity confirmations (Milestone 1 task 26). It uses the API's database clients
+ * with identity confirmations (Milestone 1 task 26), and the equivalence and
+ * transfer-credit workflow (Milestone 1 task 56). It uses the API's database clients
  * from DatabaseModule (global).
  */
 @Module({})
@@ -78,6 +83,8 @@ export class AdmissionsModule {
         TenantOffersController,
         ApplicantOffersController,
         HqAppealsController,
+        TenantCreditTransfersController,
+        HqCreditTransfersController,
       ],
       providers: [
         { provide: ADMISSIONS_KEY_STORE, useValue: options.keyStore },
