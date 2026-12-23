@@ -194,6 +194,10 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/public/catalog',
       '/v1/public/catalog/filters',
       '/v1/public/catalog/{entryId}',
+      // The franchise refund rules (Milestone 1 task 54).
+      '/v1/refund-rule-versions/{versionId}',
+      '/v1/refund-rule-versions/{versionId}/decision',
+      '/v1/refund-rules/{rulesTenantId}/versions',
       '/v1/registrations',
       '/v1/retention-rules',
       // The safeguarding route for HQ officers and leads (Milestone 1 task 45).
@@ -305,6 +309,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/tenants/{tenantId}/onboarding/teach-out-plans/{planId}/approve',
       '/v1/tenants/{tenantId}/onboarding/teach-out-plans/{planId}/funding-checks',
       '/v1/tenants/{tenantId}/onboarding/teach-out-plans/{planId}/funding-checks/{checkId}/decide',
+      // Refunds (Milestone 1 task 54).
+      '/v1/tenants/{tenantId}/payments/{paymentId}/refunds',
       '/v1/tenants/{tenantId}/persons/{personId}/offboarding',
       '/v1/tenants/{tenantId}/persons/{personId}/sign-out',
       // Provider statement reconciliation (Milestone 1 task 32).
@@ -324,6 +330,10 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/tenants/{tenantId}/reconciliation-runs/{runId}/adjustments',
       '/v1/tenants/{tenantId}/reconciliation-runs/{runId}/close',
       '/v1/tenants/{tenantId}/reconciliation-runs/{runId}/post',
+      '/v1/tenants/{tenantId}/refunds',
+      '/v1/tenants/{tenantId}/refunds/{refundId}',
+      '/v1/tenants/{tenantId}/refunds/{refundId}/decision',
+      '/v1/tenants/{tenantId}/refunds/{refundId}/send',
       '/v1/tenants/{tenantId}/role-grants',
       '/v1/tenants/{tenantId}/role-grants/{grantId}',
       '/v1/tenants/{tenantId}/role-grants/{grantId}/approve',

@@ -38,6 +38,35 @@ const completed = {
 };
 
 describe('fake payment provider (Q-7)', () => {
+  it('answers a repeated refund id with the same refund (M1-54: no second refund)', async () => {
+    const request = {
+      refundId: '019b2a54-0000-7000-8000-000000000001',
+      accountRef: 'acct_example_hq',
+      configSecretRef: 'ivu/payments/fake/example',
+      paymentRef: 'fake_pi_1',
+      amountMinor: 75_000n,
+      currency: 'PKR',
+    };
+    const first = await fake().createRefund(request);
+    expect(first).toEqual({
+      providerRefundRef: 'fake_re_019b2a54000070008000000000000001',
+      status: 'succeeded',
+      completedAt: NOW,
+    });
+    expect(await fake().createRefund(request)).toEqual(first);
+    const pending = new FakePaymentProvider({
+      nodeEnv: 'test',
+      webhookSecret: SECRET,
+      toleranceSeconds: 300,
+      now: () => NOW,
+      refundOutcome: () => 'pending',
+    });
+    expect(await pending.createRefund(request)).toMatchObject({
+      status: 'pending',
+      completedAt: null,
+    });
+  });
+
   it('refuses to be built outside development and test', () => {
     expect(
       () =>
@@ -58,6 +87,7 @@ describe('fake payment provider (Q-7)', () => {
     });
     expect(none.provider).toBe('none');
     await expect(none.createCheckoutSession({} as never)).rejects.toThrow(PaymentError);
+    await expect(none.createRefund({} as never)).rejects.toThrow(PaymentError);
   });
 
   it('answers the same session for the same session id (provider idempotency)', async () => {

@@ -7761,6 +7761,23 @@ ALTER FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid
 COMMENT ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) IS 'core.has_permission() without break-glass grants (Milestone 1 task 57, TEN-05).';
 
 --
+-- Name: caller_holds_refund_permission(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_holds_refund_permission(p_tenant_id uuid, p_permission_code text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_tenant_id IS NOT NULL) AND (p_permission_code = ANY (ARRAY['finance.refund.request'::text, 'finance.refund.approve'::text, 'finance.refund_rules.manage'::text])) AND (app.person_id() IS NOT NULL) AND core.has_permission(app.person_id(), p_tenant_id, p_permission_code) AND core.holds_standard_permission(app.person_id(), p_tenant_id, p_permission_code));
+
+ALTER FUNCTION core.caller_holds_refund_permission(p_tenant_id uuid, p_permission_code text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_holds_refund_permission(p_tenant_id uuid, p_permission_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_holds_refund_permission(p_tenant_id uuid, p_permission_code text) IS 'The signed-in caller holds one of the three refund permissions on the tenant (Milestone 1 task 54).';
+
+--
 -- Name: caller_holds_safeguarding_permission(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -16778,6 +16795,60 @@ ALTER FUNCTION finance.guard_reconciliation_opening_change() OWNER TO app_migrat
 COMMENT ON FUNCTION finance.guard_reconciliation_opening_change() IS 'BEFORE trigger: an account''s opening cutoff, requested once before its first statement and decided by a second person (FINF-05, D16).';
 
 --
+-- Name: guard_reconciliation_refund_match_insert(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_reconciliation_refund_match_insert() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_run record;
+  v_line record;
+BEGIN
+  SELECT r.status, r.created_xid, r.provider_account_id INTO v_run
+    FROM finance.reconciliation_runs r
+   WHERE r.tenant_id = NEW.tenant_id AND r.id = NEW.run_id;
+  IF NOT FOUND OR v_run.status <> 'proposed'
+     OR v_run.created_xid <> pg_catalog.pg_current_xact_id() THEN
+    RAISE EXCEPTION 'finance.run_sealed: matches are written only with their run'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  PERFORM finance.lock_reconciliation(v_run.provider_account_id);
+  SELECT l.kind, l.provider_ref, l.amount_minor, l.currency, l.booked_on INTO v_line
+    FROM finance.statement_lines l
+   WHERE l.tenant_id = NEW.tenant_id AND l.statement_id = NEW.statement_id
+     AND l.line_no = NEW.line_no;
+  IF NOT FOUND OR v_line.kind <> 'refund' OR NOT EXISTS (
+       SELECT 1 FROM finance.refunds f
+        WHERE f.tenant_id = NEW.tenant_id AND f.id = NEW.refund_id
+          AND f.provider_account_id = v_run.provider_account_id AND f.status = 'succeeded'
+          AND f.provider_refund_ref = v_line.provider_ref
+          AND f.amount_minor = v_line.amount_minor AND f.currency = v_line.currency
+          AND f.refund_date = v_line.booked_on) THEN
+    RAISE EXCEPTION 'finance.match_inexact: a refund line matches only its refund exactly'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF EXISTS (SELECT 1 FROM finance.reconciliation_refund_matches m
+               JOIN finance.reconciliation_runs r ON r.tenant_id = m.tenant_id AND r.id = m.run_id
+              WHERE m.tenant_id = NEW.tenant_id AND m.refund_id = NEW.refund_id
+                AND r.id <> NEW.run_id AND r.status IN ('posted', 'closed')) THEN
+    RAISE EXCEPTION 'finance.refund_already_reconciled: another run already matched this refund'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_reconciliation_refund_match_insert() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_reconciliation_refund_match_insert(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_reconciliation_refund_match_insert() IS 'BEFORE INSERT trigger: a statement refund line matched only with its run, to its exact refund, once (FINF-05).';
+
+--
 -- Name: guard_reconciliation_run_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
 --
 
@@ -17014,6 +17085,364 @@ ALTER FUNCTION finance.guard_reconciliation_run_change() OWNER TO app_migrator;
 COMMENT ON FUNCTION finance.guard_reconciliation_run_change() IS 'BEFORE trigger: run steps proposed -> superseded or posted (second person, postings checked) -> closed (second person, nothing open, clearing zero) (FINF-05, D16).';
 
 --
+-- Name: guard_reconciliation_run_refunds(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_reconciliation_run_refunds() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM finance.lock_reconciliation(OLD.provider_account_id);
+  IF EXISTS (
+       SELECT 1 FROM finance.reconciliation_items i
+         JOIN finance.statement_lines l
+           ON l.tenant_id = i.tenant_id AND l.statement_id = i.statement_id
+          AND l.line_no = i.line_no AND l.kind = 'refund'
+         LEFT JOIN finance.refunds f
+           ON f.tenant_id = i.tenant_id AND f.provider_account_id = OLD.provider_account_id
+          AND f.provider_refund_ref = l.provider_ref AND f.status IN ('sent', 'succeeded')
+          AND f.currency = l.currency
+        WHERE i.tenant_id = OLD.tenant_id AND i.run_id = OLD.id
+          AND i.difference_minor IS DISTINCT FROM
+              CASE WHEN f.id IS NULL THEN -l.amount_minor
+                   ELSE f.amount_minor - l.amount_minor END) THEN
+    RAISE EXCEPTION 'finance.refund_changed_since_run: a refund of the run changed since the matching ran; run the matching again'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF EXISTS (
+       SELECT 1 FROM finance.reconciliation_refund_matches m
+         JOIN finance.reconciliation_refund_matches o
+           ON o.tenant_id = m.tenant_id AND o.refund_id = m.refund_id AND o.run_id <> m.run_id
+         JOIN finance.reconciliation_runs r ON r.tenant_id = o.tenant_id AND r.id = o.run_id
+        WHERE m.tenant_id = OLD.tenant_id AND m.run_id = OLD.id
+          AND r.status IN ('posted', 'closed')) THEN
+    RAISE EXCEPTION 'finance.refund_already_reconciled: another run already matched a refund of this run'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_reconciliation_run_refunds() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_reconciliation_run_refunds(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_reconciliation_run_refunds() IS 'BEFORE UPDATE trigger: a run posts only when its refund lines still stand and its refunds are matched once (task 54).';
+
+--
+-- Name: guard_refund_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_refund_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_actor uuid;
+  v_payment record;
+  v_invoice record;
+  v_rule record;
+  v_zone text;
+  v_invoices integer;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'finance.immutable: refunds are never deleted'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  v_actor := finance.document_actor();
+  IF TG_OP = 'INSERT' THEN
+    IF NOT core.caller_holds_refund_permission(NEW.tenant_id, 'finance.refund.request') THEN
+      RAISE EXCEPTION 'finance.refund_permission: the caller may not request refunds in this book'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF NEW.status <> 'requested' THEN
+      RAISE EXCEPTION 'finance.status_step_invalid: a refund starts as requested'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    SELECT p.provider_account_id, p.payer_person_id, p.currency, p.status INTO v_payment
+      FROM finance.payments p
+     WHERE p.tenant_id = NEW.tenant_id AND p.id = NEW.payment_id;
+    IF NOT FOUND OR v_payment.status <> 'succeeded' THEN
+      RAISE EXCEPTION 'finance.refund_payment_invalid: only a succeeded payment of the book is refunded'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- The original payment method only (Decisions 36): the payment's own
+    -- provider account, never one the request names.
+    IF NEW.provider_account_id IS NOT NULL
+       AND NEW.provider_account_id IS DISTINCT FROM v_payment.provider_account_id THEN
+      RAISE EXCEPTION 'finance.refund_method_invalid: a refund goes back to the original payment method only'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.provider_account_id := v_payment.provider_account_id;
+    NEW.payer_person_id := v_payment.payer_person_id;
+    NEW.currency := v_payment.currency;
+    IF v_actor = v_payment.payer_person_id THEN
+      RAISE EXCEPTION 'finance.self_approval: the payer cannot request their own refund'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    SELECT count(DISTINCT a.invoice_id), min(a.invoice_id::text)::uuid INTO v_invoices, NEW.invoice_id
+      FROM finance.payment_allocations a
+     WHERE a.tenant_id = NEW.tenant_id AND a.payment_id = NEW.payment_id;
+    IF v_invoices <> 1 THEN
+      RAISE EXCEPTION 'finance.refund_not_allocated: the payment is not allocated to one invoice'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    SELECT i.fee_tenant_id, i.issued_on INTO v_invoice
+      FROM finance.invoices i
+     WHERE i.tenant_id = NEW.tenant_id AND i.id = NEW.invoice_id
+     FOR UPDATE;
+    IF finance.invoice_has_credit_note(NEW.tenant_id, NEW.invoice_id) THEN
+      RAISE EXCEPTION 'finance.refund_credit_note_issued: an invoice with an issued credit note is not refunded'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    SELECT a.time_zone INTO v_zone
+      FROM finance.provider_accounts a
+     WHERE a.tenant_id = NEW.tenant_id AND a.id = NEW.provider_account_id;
+    IF NEW.reason_code = 'withdrawal'
+       AND NEW.withdrawn_on > pg_catalog.timezone(v_zone, pg_catalog.now())::date THEN
+      RAISE EXCEPTION 'finance.refund_withdrawal_future: the withdrawal day has not come yet'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- Whose rules: a franchise book's own; on the HQ book, the franchise
+    -- whose local tuition was billed; otherwise HQ's (HQ-direct students).
+    NEW.rules_tenant_id := CASE
+      WHEN NEW.tenant_id <> app.hq_tenant_id() THEN NEW.tenant_id
+      WHEN v_invoice.fee_tenant_id <> app.hq_tenant_id() THEN v_invoice.fee_tenant_id
+      ELSE app.hq_tenant_id() END;
+    SELECT * INTO v_rule FROM finance.refund_rule_in_force(NEW.rules_tenant_id, v_invoice.issued_on);
+    NEW.rule_version_id := v_rule.rule_version_id;
+    NEW.pre_term_refund_bp := v_rule.pre_term_refund_bp;
+    NEW.pro_rata_until_bp := v_rule.pro_rata_until_bp;
+    NEW.entitlement_minor := finance.refund_entitlement_minor(
+      NEW.tenant_id, NEW.invoice_id, NEW.reason_code, NEW.withdrawn_on, NEW.term_starts_on,
+      NEW.term_ends_on, NEW.pre_term_refund_bp, NEW.pro_rata_until_bp);
+    NEW.allowance_minor := finance.refund_allowance_minor(NEW.tenant_id, NEW.invoice_id,
+                                                          NEW.entitlement_minor, NEW.id);
+    IF NEW.amount_minor > NEW.allowance_minor THEN
+      RAISE EXCEPTION 'finance.refund_exceeds_rules: the refund is more than the refund rules allow'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.amount_minor > finance.refund_payment_left_minor(NEW.tenant_id, NEW.payment_id, NEW.id) THEN
+      RAISE EXCEPTION 'finance.refund_exceeds_payment: the refunds are more than the captured amount'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.requested_by := v_actor;
+    NEW.requested_at := pg_catalog.now();
+    NEW.decided_by := NULL;
+    NEW.decided_at := NULL;
+    NEW.provider_refund_ref := NULL;
+    NEW.completed_at := NULL;
+    NEW.refund_date := NULL;
+    NEW.journal_entry_id := NULL;
+    NEW.row_version := 1;
+    NEW.updated_at := NEW.requested_at;
+    RETURN NEW;
+  END IF;
+
+  IF (NEW.tenant_id, NEW.id, NEW.payment_id, NEW.invoice_id, NEW.provider_account_id,
+      NEW.payer_person_id, NEW.amount_minor, NEW.currency, NEW.reason_code, NEW.withdrawn_on,
+      NEW.term_starts_on, NEW.term_ends_on, NEW.rules_tenant_id, NEW.rule_version_id,
+      NEW.pre_term_refund_bp, NEW.pro_rata_until_bp, NEW.entitlement_minor,
+      NEW.allowance_minor, NEW.requested_by, NEW.requested_at)
+     IS DISTINCT FROM
+     (OLD.tenant_id, OLD.id, OLD.payment_id, OLD.invoice_id, OLD.provider_account_id,
+      OLD.payer_person_id, OLD.amount_minor, OLD.currency, OLD.reason_code, OLD.withdrawn_on,
+      OLD.term_starts_on, OLD.term_ends_on, OLD.rules_tenant_id, OLD.rule_version_id,
+      OLD.pre_term_refund_bp, OLD.pro_rata_until_bp, OLD.entitlement_minor,
+      OLD.allowance_minor, OLD.requested_by, OLD.requested_at)
+     OR (OLD.provider_refund_ref IS NOT NULL
+         AND NEW.provider_refund_ref IS DISTINCT FROM OLD.provider_refund_ref) THEN
+    RAISE EXCEPTION 'finance.immutable: only the status and the provider outcome of a refund change'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- Every step after the request: a second person (CMS-FIN-03, D16).
+  IF v_actor = OLD.requested_by OR v_actor = OLD.payer_person_id THEN
+    RAISE EXCEPTION 'finance.self_approval: the requester or the payer cannot decide this refund'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NOT core.caller_holds_refund_permission(OLD.tenant_id, 'finance.refund.approve') THEN
+    RAISE EXCEPTION 'finance.refund_permission: the caller may not approve refunds in this book'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF OLD.status = 'requested' AND NEW.status IN ('approved', 'rejected') THEN
+    IF NEW.provider_refund_ref IS NOT NULL OR NEW.journal_entry_id IS NOT NULL
+       OR NEW.refund_date IS NOT NULL OR NEW.completed_at IS NOT NULL THEN
+      RAISE EXCEPTION 'finance.status_step_invalid: a decision carries no provider outcome'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.status = 'approved' THEN
+      -- Checked again at approval: another refund may have been approved
+      -- since the request (the invoice is locked first).
+      PERFORM 1 FROM finance.invoices i
+        WHERE i.tenant_id = OLD.tenant_id AND i.id = OLD.invoice_id
+        FOR UPDATE;
+      IF finance.invoice_has_credit_note(OLD.tenant_id, OLD.invoice_id) THEN
+        RAISE EXCEPTION 'finance.refund_credit_note_issued: an invoice with an issued credit note is not refunded'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      IF OLD.amount_minor > finance.refund_allowance_minor(OLD.tenant_id, OLD.invoice_id,
+                                                           OLD.entitlement_minor, OLD.id) THEN
+        RAISE EXCEPTION 'finance.refund_exceeds_rules: the refund is more than the refund rules allow'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      IF OLD.amount_minor > finance.refund_payment_left_minor(OLD.tenant_id, OLD.payment_id,
+                                                              OLD.id) THEN
+        RAISE EXCEPTION 'finance.refund_exceeds_payment: the refunds are more than the captured amount'
+          USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
+    NEW.decided_by := v_actor;
+    NEW.decided_at := pg_catalog.now();
+  ELSIF (OLD.status = 'approved' AND NEW.status IN ('sent', 'succeeded', 'failed'))
+        OR (OLD.status = 'sent' AND NEW.status IN ('succeeded', 'failed')) THEN
+    NEW.decided_by := OLD.decided_by;
+    NEW.decided_at := OLD.decided_at;
+    -- An outcome is recorded under the account's reconciliation lock, so a
+    -- run cannot post its queue of this refund's line at the same time
+    -- (task 54 commit review).
+    IF NEW.status IN ('succeeded', 'failed') THEN
+      PERFORM finance.lock_reconciliation(OLD.provider_account_id);
+    END IF;
+    IF NEW.status = 'succeeded' THEN
+      -- The captured amount once more, at the posting (task 54 wording).
+      IF OLD.amount_minor > finance.refund_payment_left_minor(OLD.tenant_id, OLD.payment_id,
+                                                              OLD.id) THEN
+        RAISE EXCEPTION 'finance.refund_exceeds_payment: the refunds are more than the captured amount'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      IF finance.refund_line_queued(OLD.tenant_id, OLD.provider_account_id,
+                                    NEW.provider_refund_ref, true) THEN
+        RAISE EXCEPTION 'finance.refund_settled_by_reconciliation: a posted run already queued this refund line'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      IF NEW.refund_date IS NULL OR NEW.journal_entry_id IS NULL
+         OR NOT finance.refund_posting_valid(OLD.tenant_id, OLD.id, NEW.journal_entry_id,
+                                             NEW.refund_date) THEN
+        RAISE EXCEPTION 'finance.refund_posting_mismatch: the ledger entry is not this refund''s posting'
+          USING ERRCODE = 'check_violation';
+      END IF;
+    ELSIF NEW.journal_entry_id IS NOT NULL OR NEW.refund_date IS NOT NULL THEN
+      RAISE EXCEPTION 'finance.status_step_invalid: only a succeeded refund is posted'
+        USING ERRCODE = 'check_violation';
+    ELSIF NEW.status = 'failed' AND EXISTS (
+            SELECT 1 FROM finance.statement_lines l
+              JOIN finance.provider_statements st
+                ON st.tenant_id = l.tenant_id AND st.id = l.statement_id
+             WHERE l.tenant_id = OLD.tenant_id AND l.kind = 'refund'
+               AND l.provider_ref = coalesce(NEW.provider_refund_ref, OLD.provider_refund_ref)
+               AND st.provider_account_id = OLD.provider_account_id
+               AND st.status = 'active') THEN
+      -- An imported provider statement (with or without a run) shows the
+      -- money left: never freed for a second refund on a later "failed"
+      -- answer (task 54 commit reviews). The import takes the same
+      -- reconciliation lock (its guard), so the two never interleave.
+      RAISE EXCEPTION 'finance.refund_settled_by_reconciliation: an imported provider statement lists this refund'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.completed_at := CASE WHEN NEW.status IN ('succeeded', 'failed') THEN pg_catalog.now() END;
+  ELSE
+    RAISE EXCEPTION 'finance.status_step_invalid: refund % -> % is not allowed', OLD.status, NEW.status
+      USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.row_version := OLD.row_version + 1;
+  NEW.updated_at := pg_catalog.now();
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_refund_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_refund_change(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_refund_change() IS 'BEFORE trigger: refunds within the rules and the captured amount, decided and completed by a second person, posted on success (CMS-FIN-03, D16).';
+
+--
+-- Name: guard_refund_rule_version_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_refund_rule_version_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_actor uuid;
+  v_today date := pg_catalog.timezone('UTC', pg_catalog.now())::date;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'finance.immutable: refund rule versions are never deleted'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  v_actor := finance.document_actor();
+  IF NOT core.caller_holds_refund_permission(app.hq_tenant_id(), 'finance.refund_rules.manage') THEN
+    RAISE EXCEPTION 'finance.refund_rules_permission: only an HQ finance approver changes refund rules'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.tenant_id IS DISTINCT FROM app.hq_tenant_id() THEN
+      RAISE EXCEPTION 'finance.refund_rules_hq_only: refund rules are kept on the HQ tenant'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.status <> 'proposed' THEN
+      RAISE EXCEPTION 'finance.status_step_invalid: a rule version starts as proposed'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.effective_from <= v_today THEN
+      RAISE EXCEPTION 'finance.refund_rule_backdated: a rule version starts tomorrow or later'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.version_no := coalesce((SELECT max(r.version_no) FROM finance.refund_rule_versions r
+                                 WHERE r.tenant_id = NEW.tenant_id
+                                   AND r.rules_tenant_id = NEW.rules_tenant_id), 0) + 1;
+    NEW.proposed_by := v_actor;
+    NEW.proposed_at := pg_catalog.now();
+    NEW.decided_by := NULL;
+    NEW.decided_at := NULL;
+    NEW.row_version := 1;
+    NEW.updated_at := NEW.proposed_at;
+    RETURN NEW;
+  END IF;
+  IF (NEW.tenant_id, NEW.id, NEW.rules_tenant_id, NEW.version_no, NEW.effective_from,
+      NEW.pre_term_refund_bp, NEW.pro_rata_until_bp, NEW.proposed_by, NEW.proposed_at)
+     IS DISTINCT FROM
+     (OLD.tenant_id, OLD.id, OLD.rules_tenant_id, OLD.version_no, OLD.effective_from,
+      OLD.pre_term_refund_bp, OLD.pro_rata_until_bp, OLD.proposed_by, OLD.proposed_at) THEN
+    RAISE EXCEPTION 'finance.immutable: only the status of a rule version changes'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NOT (OLD.status = 'proposed' AND NEW.status IN ('approved', 'rejected')) THEN
+    RAISE EXCEPTION 'finance.status_step_invalid: rule version % -> % is not allowed',
+      OLD.status, NEW.status USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_actor = OLD.proposed_by THEN
+    RAISE EXCEPTION 'finance.self_approval: the proposer cannot decide this rule version'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.status = 'approved' AND OLD.effective_from <= v_today THEN
+    RAISE EXCEPTION 'finance.refund_rule_backdated: a rule version is approved before it starts'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.decided_by := v_actor;
+  NEW.decided_at := pg_catalog.now();
+  NEW.row_version := OLD.row_version + 1;
+  NEW.updated_at := NEW.decided_at;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_refund_rule_version_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_refund_rule_version_change(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_refund_rule_version_change() IS 'BEFORE trigger: refund rule versions proposed and decided by two different HQ finance approvers, never backdated (REG-06, Decisions 45).';
+
+--
 -- Name: guard_statement_line_insert(); Type: FUNCTION; Schema: finance; Owner: app_migrator
 --
 
@@ -17210,6 +17639,23 @@ ALTER FUNCTION finance.guard_student_award_change() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION finance.guard_student_award_change() IS 'BEFORE INSERT OR UPDATE OR DELETE trigger: requested -> approved/rejected by a second person (CMS-FIN-01, D16).';
+
+--
+-- Name: invoice_has_credit_note(uuid, uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.invoice_has_credit_note(p_tenant_id uuid, p_invoice_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM finance.credit_notes c WHERE ((c.tenant_id = invoice_has_credit_note.p_tenant_id) AND (c.invoice_id = invoice_has_credit_note.p_invoice_id) AND (c.status = 'issued'::text))));
+
+ALTER FUNCTION finance.invoice_has_credit_note(p_tenant_id uuid, p_invoice_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION invoice_has_credit_note(p_tenant_id uuid, p_invoice_id uuid); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.invoice_has_credit_note(p_tenant_id uuid, p_invoice_id uuid) IS 'True when an invoice has an issued credit note: it is then not refunded (task 54).';
 
 --
 -- Name: invoice_min_payment_minor(uuid, uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
@@ -18578,6 +19024,916 @@ ALTER FUNCTION finance.record_document_status() OWNER TO fn_finance_ledger;
 COMMENT ON FUNCTION finance.record_document_status() IS 'AFTER INSERT OR UPDATE trigger: one finance.status_history row per document status change (D8).';
 
 --
+-- Name: refund_allowance_minor(uuid, uuid, bigint, uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.refund_allowance_minor(p_tenant_id uuid, p_invoice_id uuid, p_entitlement_minor bigint, p_except_refund_id uuid) RETURNS bigint
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  WITH paid AS (
+    SELECT coalesce(sum(a.amount_minor), 0) AS minor FROM finance.payment_allocations a
+     WHERE a.tenant_id = p_tenant_id AND a.invoice_id = p_invoice_id
+  ), refunded AS (
+    SELECT coalesce(sum(r.amount_minor), 0) AS minor FROM finance.refunds r
+     WHERE r.tenant_id = p_tenant_id AND r.invoice_id = p_invoice_id
+       AND r.status NOT IN ('rejected', 'failed')
+       AND r.id IS DISTINCT FROM p_except_refund_id
+  )
+  SELECT GREATEST(0, p.minor - f.minor
+                     - GREATEST(0, finance.invoice_total_minor(p_tenant_id, p_invoice_id)
+                                   - p_entitlement_minor))::bigint
+    FROM paid p CROSS JOIN refunded f
+$$;
+
+ALTER FUNCTION finance.refund_allowance_minor(p_tenant_id uuid, p_invoice_id uuid, p_entitlement_minor bigint, p_except_refund_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION refund_allowance_minor(p_tenant_id uuid, p_invoice_id uuid, p_entitlement_minor bigint, p_except_refund_id uuid); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.refund_allowance_minor(p_tenant_id uuid, p_invoice_id uuid, p_entitlement_minor bigint, p_except_refund_id uuid) IS 'What is still refundable on an invoice under the rules: paid, less refunds, less what the student still owes (CMS-FIN-03).';
+
+--
+-- Name: refund_entitlement_minor(uuid, uuid, text, date, date, date, integer, integer); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.refund_entitlement_minor(p_tenant_id uuid, p_invoice_id uuid, p_reason_code text, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date, p_pre_term_refund_bp integer, p_pro_rata_until_bp integer) RETURNS bigint
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  WITH gross AS (
+    SELECT coalesce(sum(l.amount_minor + coalesce(t.tax_minor, 0))
+                      FILTER (WHERE l.fee_kind = 'tuition'), 0)::numeric AS tuition,
+           coalesce(sum(l.amount_minor + coalesce(t.tax_minor, 0)), 0)::numeric AS everything
+      FROM finance.invoice_lines l
+      LEFT JOIN LATERAL (
+        SELECT sum(x.tax_minor) AS tax_minor FROM finance.invoice_line_taxes x
+         WHERE x.tenant_id = l.tenant_id AND x.invoice_id = l.invoice_id
+           AND x.line_no = l.line_no) t ON true
+     WHERE l.tenant_id = p_tenant_id AND l.invoice_id = p_invoice_id
+  ), term AS (
+    SELECT (p_term_ends_on - p_term_starts_on + 1) AS days,
+           (p_withdrawn_on - p_term_starts_on + 1) AS elapsed
+  )
+  SELECT CASE
+           WHEN p_reason_code IN ('program_cancelled', 'franchise_closed') THEN g.everything
+           WHEN p_reason_code <> 'withdrawal' OR p_withdrawn_on IS NULL
+                OR p_term_starts_on IS NULL OR p_term_ends_on IS NULL
+                OR p_term_ends_on < p_term_starts_on THEN 0
+           WHEN p_withdrawn_on < p_term_starts_on
+             THEN pg_catalog.trunc(g.tuition * p_pre_term_refund_bp / 10000)
+           WHEN d.elapsed < d.days
+                AND d.elapsed::numeric * 10000 <= p_pro_rata_until_bp::numeric * d.days
+             THEN pg_catalog.trunc(g.tuition * (d.days - d.elapsed) / d.days)
+           ELSE 0
+         END::bigint
+    FROM gross g CROSS JOIN term d
+$$;
+
+ALTER FUNCTION finance.refund_entitlement_minor(p_tenant_id uuid, p_invoice_id uuid, p_reason_code text, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date, p_pre_term_refund_bp integer, p_pro_rata_until_bp integer) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION refund_entitlement_minor(p_tenant_id uuid, p_invoice_id uuid, p_reason_code text, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date, p_pre_term_refund_bp integer, p_pro_rata_until_bp integer); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.refund_entitlement_minor(p_tenant_id uuid, p_invoice_id uuid, p_reason_code text, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date, p_pre_term_refund_bp integer, p_pro_rata_until_bp integer) IS 'What the refund rules entitle the student to on an invoice, in minor units rounded toward zero (Decisions 36, REG-06).';
+
+--
+-- Name: reconciliation_items; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.reconciliation_items (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    run_id uuid NOT NULL,
+    statement_id uuid NOT NULL,
+    kind text NOT NULL,
+    line_no integer,
+    payment_id uuid,
+    difference_minor bigint NOT NULL,
+    CONSTRAINT reconciliation_items_difference_range CHECK ((abs(difference_minor) < '1000000000000000'::bigint)),
+    CONSTRAINT reconciliation_items_kind_known CHECK ((kind = ANY (ARRAY['charge_not_found'::text, 'charge_mismatch'::text, 'charge_already_reconciled'::text, 'line_unsupported'::text, 'line_already_reconciled'::text, 'payment_not_on_statement'::text, 'payment_recorded_late'::text, 'opening_payment'::text]))),
+    CONSTRAINT reconciliation_items_subject CHECK ((((kind = ANY (ARRAY['payment_not_on_statement'::text, 'payment_recorded_late'::text, 'opening_payment'::text])) = (line_no IS NULL)) AND ((kind = ANY (ARRAY['payment_not_on_statement'::text, 'payment_recorded_late'::text, 'opening_payment'::text, 'charge_mismatch'::text, 'charge_already_reconciled'::text])) = (payment_id IS NOT NULL))))
+);
+
+ALTER TABLE ONLY finance.reconciliation_items FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.reconciliation_items OWNER TO app_migrator;
+
+--
+-- Name: TABLE reconciliation_items; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.reconciliation_items IS 'The unmatched queue of a run: lines without an exact match and payments missing from the statement (FINF-05).';
+
+--
+-- Name: COLUMN reconciliation_items.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_items.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_items.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_items.id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_items.run_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_items.run_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_items.statement_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_items.statement_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_items.kind; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_items.kind IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_items.line_no; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_items.line_no IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_items.payment_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_items.payment_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_items.difference_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_items.difference_minor IS 'class=confidential';
+
+--
+-- Name: reconciliation_runs; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.reconciliation_runs (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    statement_id uuid NOT NULL,
+    provider_account_id uuid NOT NULL,
+    currency text NOT NULL,
+    status text DEFAULT 'proposed'::text NOT NULL,
+    requested_by uuid NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    approved_by uuid,
+    approved_at timestamp with time zone,
+    closed_by uuid,
+    closed_at timestamp with time zone,
+    clearing_balance_minor bigint,
+    out_of_balance boolean,
+    created_xid xid8 DEFAULT pg_current_xact_id() NOT NULL,
+    row_version integer DEFAULT 1 NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT reconciliation_runs_closed_fields CHECK ((((status = 'closed'::text) = (closed_by IS NOT NULL)) AND ((status = 'closed'::text) = (closed_at IS NOT NULL)) AND ((closed_by IS NULL) OR (closed_by <> requested_by)))),
+    CONSTRAINT reconciliation_runs_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT reconciliation_runs_status_known CHECK ((status = ANY (ARRAY['proposed'::text, 'superseded'::text, 'posted'::text, 'closed'::text]))),
+    CONSTRAINT reconciliation_runs_two_people CHECK (((status = ANY (ARRAY['proposed'::text, 'superseded'::text])) OR ((approved_by IS NOT NULL) AND (approved_at IS NOT NULL) AND (approved_by <> requested_by) AND (clearing_balance_minor IS NOT NULL) AND (out_of_balance IS NOT NULL))))
+);
+
+ALTER TABLE ONLY finance.reconciliation_runs FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.reconciliation_runs OWNER TO app_migrator;
+
+--
+-- Name: TABLE reconciliation_runs; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.reconciliation_runs IS 'Reconciliation runs of a statement: proposed -> superseded, or posted by a second person -> closed (FINF-05, D16).';
+
+--
+-- Name: COLUMN reconciliation_runs.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.statement_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.statement_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.provider_account_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.provider_account_id IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.currency; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.currency IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.status; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.status IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.requested_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.requested_by IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.requested_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.requested_at IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.approved_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.approved_by IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.approved_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.approved_at IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.closed_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.closed_by IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.closed_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.closed_at IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.clearing_balance_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.clearing_balance_minor IS 'class=confidential';
+
+--
+-- Name: COLUMN reconciliation_runs.out_of_balance; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.out_of_balance IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.created_xid; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.created_xid IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.row_version; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN reconciliation_runs.updated_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.reconciliation_runs.updated_at IS 'class=internal';
+
+--
+-- Name: statement_lines; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.statement_lines (
+    tenant_id uuid NOT NULL,
+    statement_id uuid NOT NULL,
+    line_no integer NOT NULL,
+    kind text NOT NULL,
+    provider_ref text NOT NULL,
+    amount_minor bigint NOT NULL,
+    currency text NOT NULL,
+    booked_on date NOT NULL,
+    CONSTRAINT statement_lines_amount_range CHECK (((amount_minor > 0) AND (amount_minor < '1000000000000000'::bigint))),
+    CONSTRAINT statement_lines_kind_known CHECK ((kind = ANY (ARRAY['charge'::text, 'refund'::text, 'fee'::text, 'payout'::text, 'dispute'::text]))),
+    CONSTRAINT statement_lines_no_range CHECK (((line_no >= 1) AND (line_no <= 5000))),
+    CONSTRAINT statement_lines_ref_format CHECK ((provider_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'::text))
+);
+
+ALTER TABLE ONLY finance.statement_lines FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.statement_lines OWNER TO app_migrator;
+
+--
+-- Name: TABLE statement_lines; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.statement_lines IS 'Lines of an imported provider statement; written only with the statement (FINF-05).';
+
+--
+-- Name: COLUMN statement_lines.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_lines.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN statement_lines.statement_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_lines.statement_id IS 'class=internal';
+
+--
+-- Name: COLUMN statement_lines.line_no; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_lines.line_no IS 'class=internal';
+
+--
+-- Name: COLUMN statement_lines.kind; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_lines.kind IS 'class=internal';
+
+--
+-- Name: COLUMN statement_lines.provider_ref; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_lines.provider_ref IS 'class=internal';
+
+--
+-- Name: COLUMN statement_lines.amount_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_lines.amount_minor IS 'class=confidential';
+
+--
+-- Name: COLUMN statement_lines.currency; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_lines.currency IS 'class=internal';
+
+--
+-- Name: COLUMN statement_lines.booked_on; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.statement_lines.booked_on IS 'class=internal';
+
+--
+-- Name: refund_line_queued(uuid, uuid, text, boolean); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text, p_money_only boolean) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_provider_refund_ref IS NOT NULL) AND (EXISTS (SELECT 1 FROM ((finance.reconciliation_items i JOIN finance.reconciliation_runs r ON (((r.tenant_id = i.tenant_id) AND (r.id = i.run_id)))) JOIN finance.statement_lines l ON (((l.tenant_id = i.tenant_id) AND (l.statement_id = i.statement_id) AND (l.line_no = i.line_no)))) WHERE ((i.tenant_id = refund_line_queued.p_tenant_id) AND (r.provider_account_id = refund_line_queued.p_provider_account_id) AND (r.status = ANY (ARRAY['posted'::text, 'closed'::text])) AND (l.kind = 'refund'::text) AND (l.provider_ref = refund_line_queued.p_provider_refund_ref) AND ((NOT refund_line_queued.p_money_only) OR (i.difference_minor = (- l.amount_minor)))))));
+
+ALTER FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text, p_money_only boolean) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text, p_money_only boolean); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text, p_money_only boolean) IS 'True when a posted run queued a statement refund line of this reference (task 54).';
+
+--
+-- Name: payments; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.payments (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    provider_account_id uuid NOT NULL,
+    provider_event_row_id uuid NOT NULL,
+    checkout_session_id uuid,
+    provider_payment_ref text NOT NULL,
+    payer_person_id uuid NOT NULL,
+    amount_minor bigint NOT NULL,
+    currency text NOT NULL,
+    status text NOT NULL,
+    receipt_number text,
+    captured_at timestamp with time zone NOT NULL,
+    payment_date date NOT NULL,
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
+    succeeded_at timestamp with time zone,
+    journal_entry_id uuid,
+    CONSTRAINT payments_amount_range CHECK (((amount_minor > 0) AND (amount_minor < '1000000000000000'::bigint))),
+    CONSTRAINT payments_captured_range CHECK (((captured_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (captured_at < '2200-01-01 00:00:00+00'::timestamp with time zone))),
+    CONSTRAINT payments_currency_format CHECK ((currency ~ '^[A-Z]{3}$'::text)),
+    CONSTRAINT payments_date_range CHECK (((payment_date >= '2000-01-01'::date) AND (payment_date < '2200-01-01'::date))),
+    CONSTRAINT payments_receipt_format CHECK ((receipt_number ~ '^RCT-[0-9]{4}-[0-9]{6,12}$'::text)),
+    CONSTRAINT payments_ref_format CHECK ((provider_payment_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'::text)),
+    CONSTRAINT payments_status_known CHECK ((status = ANY (ARRAY['pending'::text, 'succeeded'::text, 'failed'::text]))),
+    CONSTRAINT payments_succeeded_fields CHECK ((((status = 'succeeded'::text) = (journal_entry_id IS NOT NULL)) AND ((status = 'succeeded'::text) = (succeeded_at IS NOT NULL)) AND ((status = 'succeeded'::text) = (receipt_number IS NOT NULL))))
+);
+
+ALTER TABLE ONLY finance.payments FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.payments OWNER TO app_migrator;
+
+--
+-- Name: TABLE payments; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.payments IS 'Money received through a provider; a succeeded payment is posted in the same transaction (03 §2.11, FINF-04).';
+
+--
+-- Name: COLUMN payments.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN payments.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.id IS 'class=internal';
+
+--
+-- Name: COLUMN payments.provider_account_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.provider_account_id IS 'class=internal';
+
+--
+-- Name: COLUMN payments.provider_event_row_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.provider_event_row_id IS 'class=internal';
+
+--
+-- Name: COLUMN payments.checkout_session_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.checkout_session_id IS 'class=internal';
+
+--
+-- Name: COLUMN payments.provider_payment_ref; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.provider_payment_ref IS 'class=internal';
+
+--
+-- Name: COLUMN payments.payer_person_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.payer_person_id IS 'class=confidential';
+
+--
+-- Name: COLUMN payments.amount_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.amount_minor IS 'class=confidential';
+
+--
+-- Name: COLUMN payments.currency; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.currency IS 'class=internal';
+
+--
+-- Name: COLUMN payments.status; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.status IS 'class=internal';
+
+--
+-- Name: COLUMN payments.receipt_number; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.receipt_number IS 'class=internal';
+
+--
+-- Name: COLUMN payments.captured_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.captured_at IS 'class=internal';
+
+--
+-- Name: COLUMN payments.payment_date; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.payment_date IS 'class=internal';
+
+--
+-- Name: COLUMN payments.received_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.received_at IS 'class=internal';
+
+--
+-- Name: COLUMN payments.succeeded_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.succeeded_at IS 'class=internal';
+
+--
+-- Name: COLUMN payments.journal_entry_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.payments.journal_entry_id IS 'class=internal';
+
+--
+-- Name: refunds; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.refunds (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    payment_id uuid NOT NULL,
+    invoice_id uuid NOT NULL,
+    provider_account_id uuid NOT NULL,
+    payer_person_id uuid NOT NULL,
+    amount_minor bigint NOT NULL,
+    currency text NOT NULL,
+    reason_code text NOT NULL,
+    withdrawn_on date,
+    term_starts_on date,
+    term_ends_on date,
+    rules_tenant_id uuid NOT NULL,
+    rule_version_id uuid,
+    pre_term_refund_bp integer NOT NULL,
+    pro_rata_until_bp integer NOT NULL,
+    entitlement_minor bigint NOT NULL,
+    allowance_minor bigint NOT NULL,
+    status text DEFAULT 'requested'::text NOT NULL,
+    requested_by uuid NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    decided_by uuid,
+    decided_at timestamp with time zone,
+    provider_refund_ref text,
+    completed_at timestamp with time zone,
+    refund_date date,
+    journal_entry_id uuid,
+    row_version integer DEFAULT 1 NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT refunds_allowance_range CHECK ((allowance_minor >= 0)),
+    CONSTRAINT refunds_amount_range CHECK (((amount_minor > 0) AND (amount_minor < '1000000000000000'::bigint))),
+    CONSTRAINT refunds_currency_format CHECK ((currency ~ '^[A-Z]{3}$'::text)),
+    CONSTRAINT refunds_date_range CHECK (((refund_date >= '2000-01-01'::date) AND (refund_date < '2200-01-01'::date))),
+    CONSTRAINT refunds_entitlement_range CHECK ((entitlement_minor >= 0)),
+    CONSTRAINT refunds_pre_term_range CHECK (((pre_term_refund_bp >= 0) AND (pre_term_refund_bp <= 10000))),
+    CONSTRAINT refunds_reason_known CHECK ((reason_code = ANY (ARRAY['withdrawal'::text, 'program_cancelled'::text, 'franchise_closed'::text]))),
+    CONSTRAINT refunds_ref_format CHECK ((provider_refund_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'::text)),
+    CONSTRAINT refunds_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT refunds_sent_fields CHECK (((status <> ALL (ARRAY['sent'::text, 'succeeded'::text])) OR (provider_refund_ref IS NOT NULL))),
+    CONSTRAINT refunds_status_known CHECK ((status = ANY (ARRAY['requested'::text, 'approved'::text, 'rejected'::text, 'sent'::text, 'succeeded'::text, 'failed'::text]))),
+    CONSTRAINT refunds_succeeded_fields CHECK ((((status = 'succeeded'::text) = (journal_entry_id IS NOT NULL)) AND ((status = 'succeeded'::text) = (refund_date IS NOT NULL)) AND ((status = ANY (ARRAY['succeeded'::text, 'failed'::text])) = (completed_at IS NOT NULL)))),
+    CONSTRAINT refunds_two_people CHECK (((status = 'requested'::text) OR ((decided_by IS NOT NULL) AND (decided_at IS NOT NULL) AND (decided_by <> requested_by)))),
+    CONSTRAINT refunds_until_range CHECK (((pro_rata_until_bp >= 0) AND (pro_rata_until_bp <= 10000))),
+    CONSTRAINT refunds_withdrawal_fields CHECK ((((reason_code = 'withdrawal'::text) = ((withdrawn_on IS NOT NULL) AND (term_starts_on IS NOT NULL) AND (term_ends_on IS NOT NULL))) AND ((term_ends_on IS NULL) OR (term_ends_on >= term_starts_on)))),
+    CONSTRAINT refunds_withdrawn_range CHECK (((withdrawn_on >= '2000-01-01'::date) AND (withdrawn_on < '2200-01-01'::date))),
+    CONSTRAINT refunds_within_allowance CHECK ((amount_minor <= allowance_minor))
+);
+
+ALTER TABLE ONLY finance.refunds FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.refunds OWNER TO app_migrator;
+
+--
+-- Name: TABLE refunds; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.refunds IS 'Refunds of succeeded payments to the original payment method: requested, approved by a second person, sent, posted on success (CMS-FIN-03, FINF-04).';
+
+--
+-- Name: COLUMN refunds.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.id IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.payment_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.payment_id IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.invoice_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.invoice_id IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.provider_account_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.provider_account_id IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.payer_person_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.payer_person_id IS 'class=confidential';
+
+--
+-- Name: COLUMN refunds.amount_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.amount_minor IS 'class=confidential';
+
+--
+-- Name: COLUMN refunds.currency; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.currency IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.reason_code; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.reason_code IS 'class=confidential';
+
+--
+-- Name: COLUMN refunds.withdrawn_on; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.withdrawn_on IS 'class=confidential';
+
+--
+-- Name: COLUMN refunds.term_starts_on; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.term_starts_on IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.term_ends_on; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.term_ends_on IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.rules_tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.rules_tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.rule_version_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.rule_version_id IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.pre_term_refund_bp; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.pre_term_refund_bp IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.pro_rata_until_bp; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.pro_rata_until_bp IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.entitlement_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.entitlement_minor IS 'class=confidential';
+
+--
+-- Name: COLUMN refunds.allowance_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.allowance_minor IS 'class=confidential';
+
+--
+-- Name: COLUMN refunds.status; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.status IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.requested_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.requested_by IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.requested_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.requested_at IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.decided_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.decided_by IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.decided_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.decided_at IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.provider_refund_ref; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.provider_refund_ref IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.completed_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.completed_at IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.refund_date; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.refund_date IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.journal_entry_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.journal_entry_id IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.row_version; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN refunds.updated_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refunds.updated_at IS 'class=internal';
+
+--
+-- Name: refund_payment_left_minor(uuid, uuid, uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.refund_payment_left_minor(p_tenant_id uuid, p_payment_id uuid, p_except_refund_id uuid) RETURNS bigint
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((COALESCE((SELECT p.amount_minor FROM finance.payments p WHERE ((p.tenant_id = refund_payment_left_minor.p_tenant_id) AND (p.id = refund_payment_left_minor.p_payment_id) AND (p.status = 'succeeded'::text))), (0)::bigint))::numeric - (SELECT COALESCE(sum(r.amount_minor), (0)::numeric) AS "coalesce" FROM finance.refunds r WHERE ((r.tenant_id = refund_payment_left_minor.p_tenant_id) AND (r.payment_id = refund_payment_left_minor.p_payment_id) AND (r.status <> ALL (ARRAY['rejected'::text, 'failed'::text])) AND (r.id IS DISTINCT FROM refund_payment_left_minor.p_except_refund_id))));
+
+ALTER FUNCTION finance.refund_payment_left_minor(p_tenant_id uuid, p_payment_id uuid, p_except_refund_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION refund_payment_left_minor(p_tenant_id uuid, p_payment_id uuid, p_except_refund_id uuid); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.refund_payment_left_minor(p_tenant_id uuid, p_payment_id uuid, p_except_refund_id uuid) IS 'A payment''s captured amount less its refunds that have not failed or been rejected (CMS-FIN-03).';
+
+--
+-- Name: refund_posting_split(uuid, uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.refund_posting_split(p_tenant_id uuid, p_refund_id uuid) RETURNS TABLE(tuition_minor bigint, fee_minor bigint, tax_minor bigint)
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  WITH refund AS (
+    SELECT r.invoice_id, r.amount_minor::numeric AS amount, r.reason_code = 'withdrawal' AS tuition_only
+      FROM finance.refunds r
+     WHERE r.tenant_id = p_tenant_id AND r.id = p_refund_id
+  ), parts AS (
+    SELECT coalesce(sum(l.amount_minor) FILTER (WHERE l.fee_kind = 'tuition'), 0)::numeric AS tuition_net,
+           coalesce(sum(l.amount_minor) FILTER (WHERE l.fee_kind <> 'tuition'), 0)::numeric AS other_net,
+           coalesce(sum(t.tax_minor) FILTER (WHERE l.fee_kind = 'tuition'), 0)::numeric AS tuition_tax,
+           coalesce(sum(t.tax_minor), 0)::numeric AS all_tax
+      FROM refund x
+      JOIN finance.invoice_lines l ON l.tenant_id = p_tenant_id AND l.invoice_id = x.invoice_id
+      LEFT JOIN LATERAL (
+        SELECT sum(y.tax_minor) AS tax_minor FROM finance.invoice_line_taxes y
+         WHERE y.tenant_id = l.tenant_id AND y.invoice_id = l.invoice_id
+           AND y.line_no = l.line_no) t ON true
+  ), base AS (
+    SELECT x.amount, x.tuition_only, p.tuition_net,
+           CASE WHEN x.tuition_only THEN 0 ELSE p.other_net END AS other_net,
+           CASE WHEN x.tuition_only THEN p.tuition_tax ELSE p.all_tax END AS tax
+      FROM refund x CROSS JOIN parts p
+  ), taxed AS (
+    SELECT b.*, CASE WHEN b.tuition_net + b.other_net + b.tax = 0 THEN 0
+                     ELSE pg_catalog.trunc(b.amount * b.tax / (b.tuition_net + b.other_net + b.tax))
+                END AS tax_part
+      FROM base b
+  )
+  SELECT (CASE WHEN t.tuition_only OR t.other_net = 0 THEN t.amount - t.tax_part
+               WHEN t.tuition_net = 0 THEN 0
+               ELSE pg_catalog.trunc((t.amount - t.tax_part) * t.tuition_net
+                                     / (t.tuition_net + t.other_net)) END)::bigint,
+         (CASE WHEN t.tuition_only OR t.other_net = 0 THEN 0
+               WHEN t.tuition_net = 0 THEN t.amount - t.tax_part
+               ELSE (t.amount - t.tax_part)
+                    - pg_catalog.trunc((t.amount - t.tax_part) * t.tuition_net
+                                       / (t.tuition_net + t.other_net)) END)::bigint,
+         t.tax_part::bigint
+    FROM taxed t
+$$;
+
+ALTER FUNCTION finance.refund_posting_split(p_tenant_id uuid, p_refund_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION refund_posting_split(p_tenant_id uuid, p_refund_id uuid); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.refund_posting_split(p_tenant_id uuid, p_refund_id uuid) IS 'How a refund splits over deferred tuition revenue, fee revenue and tax payable (D6).';
+
+--
+-- Name: refund_posting_valid(uuid, uuid, uuid, date); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.refund_posting_valid(p_tenant_id uuid, p_refund_id uuid, p_entry_id uuid, p_refund_date date) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  WITH r AS (
+    SELECT f.amount_minor, a.provider
+      FROM finance.refunds f
+      JOIN finance.provider_accounts a
+        ON a.tenant_id = f.tenant_id AND a.id = f.provider_account_id
+     WHERE f.tenant_id = p_tenant_id AND f.id = p_refund_id
+  ), want AS (
+    SELECT 'provider_clearing.' || r.provider AS code, -r.amount_minor AS amount FROM r
+    UNION ALL
+    SELECT 'deferred_tuition_revenue', s.tuition_minor
+      FROM finance.refund_posting_split(p_tenant_id, p_refund_id) s WHERE s.tuition_minor <> 0
+    UNION ALL
+    SELECT 'fee_revenue', s.fee_minor
+      FROM finance.refund_posting_split(p_tenant_id, p_refund_id) s WHERE s.fee_minor <> 0
+    UNION ALL
+    SELECT 'tax_payable', s.tax_minor
+      FROM finance.refund_posting_split(p_tenant_id, p_refund_id) s WHERE s.tax_minor <> 0
+  ), have AS (
+    SELECT a.code, l.amount_minor AS amount
+      FROM finance.journal_lines l
+      JOIN finance.ledger_accounts a ON a.tenant_id = l.tenant_id AND a.id = l.account_id
+     WHERE l.tenant_id = p_tenant_id AND l.entry_id = p_entry_id
+  )
+  SELECT EXISTS (SELECT 1 FROM finance.journal_entries e
+                  WHERE e.tenant_id = p_tenant_id AND e.id = p_entry_id AND e.kind = 'refund'
+                    AND e.source_module = 'finance' AND e.source_type = 'finance.refund'
+                    AND e.source_id = p_refund_id AND e.effective_on >= p_refund_date)
+     AND (SELECT count(*) FROM have) = (SELECT count(*) FROM want)
+     AND NOT EXISTS (SELECT code, amount FROM want EXCEPT SELECT code, amount FROM have)
+$$;
+
+ALTER FUNCTION finance.refund_posting_valid(p_tenant_id uuid, p_refund_id uuid, p_entry_id uuid, p_refund_date date) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION refund_posting_valid(p_tenant_id uuid, p_refund_id uuid, p_entry_id uuid, p_refund_date date); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.refund_posting_valid(p_tenant_id uuid, p_refund_id uuid, p_entry_id uuid, p_refund_date date) IS 'True when a ledger entry is exactly a refund''s posting (D6).';
+
+--
+-- Name: refund_rule_in_force(uuid, date); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.refund_rule_in_force(p_rules_tenant_id uuid, p_on date) RETURNS TABLE(rule_version_id uuid, pre_term_refund_bp integer, pro_rata_until_bp integer)
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT v.id, v.pre_term_refund_bp, v.pro_rata_until_bp
+    FROM (SELECT r.id, r.pre_term_refund_bp, r.pro_rata_until_bp
+            FROM finance.refund_rule_versions r
+           WHERE r.tenant_id = app.hq_tenant_id() AND r.rules_tenant_id = p_rules_tenant_id
+             AND r.status = 'approved' AND r.effective_from <= p_on
+           ORDER BY r.effective_from DESC, r.version_no DESC
+           LIMIT 1) v
+  UNION ALL
+  SELECT NULL::uuid, 10000, 2500
+   WHERE NOT EXISTS (SELECT 1 FROM finance.refund_rule_versions r
+                      WHERE r.tenant_id = app.hq_tenant_id()
+                        AND r.rules_tenant_id = p_rules_tenant_id
+                        AND r.status = 'approved' AND r.effective_from <= p_on)
+$$;
+
+ALTER FUNCTION finance.refund_rule_in_force(p_rules_tenant_id uuid, p_on date) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION refund_rule_in_force(p_rules_tenant_id uuid, p_on date); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.refund_rule_in_force(p_rules_tenant_id uuid, p_on date) IS 'The refund rules of a franchise in force on a day, or the pilot default of Decisions 36 (REG-06).';
+
+--
 -- Name: require_book_in_scope(uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
 --
 
@@ -18651,6 +20007,44 @@ ALTER FUNCTION finance.require_payment_webhook() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION finance.require_payment_webhook() IS 'Refuses a payment, event or allocation write by anyone but the payment-webhooks service (02 D6).';
+
+--
+-- Name: require_refund_sender(uuid, uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.require_refund_sender(p_tenant_id uuid, p_refund_id uuid) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := finance.document_actor();
+  v_refund record;
+BEGIN
+  SELECT f.requested_by, f.payer_person_id INTO v_refund
+    FROM finance.refunds f
+   WHERE f.tenant_id = p_tenant_id AND f.id = p_refund_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'finance.refund_not_found: no refund of the book has this id'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  IF v_me = v_refund.requested_by OR v_me = v_refund.payer_person_id THEN
+    RAISE EXCEPTION 'finance.self_approval: the requester or the payer cannot send this refund'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NOT core.caller_holds_refund_permission(p_tenant_id, 'finance.refund.approve') THEN
+    RAISE EXCEPTION 'finance.refund_permission: the caller may not approve refunds in this book'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+END
+$$;
+
+ALTER FUNCTION finance.require_refund_sender(p_tenant_id uuid, p_refund_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION require_refund_sender(p_tenant_id uuid, p_refund_id uuid); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.require_refund_sender(p_tenant_id uuid, p_refund_id uuid) IS 'Refuses a caller who may not send a refund: requester, payer, or no standard approver grant (task 54).';
 
 --
 -- Name: reverse_journal_entry(uuid, uuid, text, date, text, uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
@@ -18924,83 +20318,6 @@ COMMENT ON COLUMN finance.reconciliation_matches.payment_id IS 'class=internal';
 --
 
 COMMENT ON COLUMN finance.reconciliation_matches.matched_by IS 'class=internal';
-
---
--- Name: statement_lines; Type: TABLE; Schema: finance; Owner: app_migrator
---
-
-CREATE TABLE finance.statement_lines (
-    tenant_id uuid NOT NULL,
-    statement_id uuid NOT NULL,
-    line_no integer NOT NULL,
-    kind text NOT NULL,
-    provider_ref text NOT NULL,
-    amount_minor bigint NOT NULL,
-    currency text NOT NULL,
-    booked_on date NOT NULL,
-    CONSTRAINT statement_lines_amount_range CHECK (((amount_minor > 0) AND (amount_minor < '1000000000000000'::bigint))),
-    CONSTRAINT statement_lines_kind_known CHECK ((kind = ANY (ARRAY['charge'::text, 'refund'::text, 'fee'::text, 'payout'::text, 'dispute'::text]))),
-    CONSTRAINT statement_lines_no_range CHECK (((line_no >= 1) AND (line_no <= 5000))),
-    CONSTRAINT statement_lines_ref_format CHECK ((provider_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'::text))
-);
-
-ALTER TABLE ONLY finance.statement_lines FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE finance.statement_lines OWNER TO app_migrator;
-
---
--- Name: TABLE statement_lines; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON TABLE finance.statement_lines IS 'Lines of an imported provider statement; written only with the statement (FINF-05).';
-
---
--- Name: COLUMN statement_lines.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.statement_lines.tenant_id IS 'class=internal';
-
---
--- Name: COLUMN statement_lines.statement_id; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.statement_lines.statement_id IS 'class=internal';
-
---
--- Name: COLUMN statement_lines.line_no; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.statement_lines.line_no IS 'class=internal';
-
---
--- Name: COLUMN statement_lines.kind; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.statement_lines.kind IS 'class=internal';
-
---
--- Name: COLUMN statement_lines.provider_ref; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.statement_lines.provider_ref IS 'class=internal';
-
---
--- Name: COLUMN statement_lines.amount_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.statement_lines.amount_minor IS 'class=confidential';
-
---
--- Name: COLUMN statement_lines.currency; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.statement_lines.currency IS 'class=internal';
-
---
--- Name: COLUMN statement_lines.booked_on; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.statement_lines.booked_on IS 'class=internal';
 
 --
 -- Name: run_postings_valid(uuid, uuid, text); Type: FUNCTION; Schema: finance; Owner: app_migrator
@@ -35062,143 +36379,6 @@ COMMENT ON COLUMN finance.invoice_installments.due_on IS 'class=confidential';
 COMMENT ON COLUMN finance.invoice_installments.amount_minor IS 'class=confidential';
 
 --
--- Name: payments; Type: TABLE; Schema: finance; Owner: app_migrator
---
-
-CREATE TABLE finance.payments (
-    tenant_id uuid NOT NULL,
-    id uuid DEFAULT app.uuidv7() NOT NULL,
-    provider_account_id uuid NOT NULL,
-    provider_event_row_id uuid NOT NULL,
-    checkout_session_id uuid,
-    provider_payment_ref text NOT NULL,
-    payer_person_id uuid NOT NULL,
-    amount_minor bigint NOT NULL,
-    currency text NOT NULL,
-    status text NOT NULL,
-    receipt_number text,
-    captured_at timestamp with time zone NOT NULL,
-    payment_date date NOT NULL,
-    received_at timestamp with time zone DEFAULT now() NOT NULL,
-    succeeded_at timestamp with time zone,
-    journal_entry_id uuid,
-    CONSTRAINT payments_amount_range CHECK (((amount_minor > 0) AND (amount_minor < '1000000000000000'::bigint))),
-    CONSTRAINT payments_captured_range CHECK (((captured_at >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (captured_at < '2200-01-01 00:00:00+00'::timestamp with time zone))),
-    CONSTRAINT payments_currency_format CHECK ((currency ~ '^[A-Z]{3}$'::text)),
-    CONSTRAINT payments_date_range CHECK (((payment_date >= '2000-01-01'::date) AND (payment_date < '2200-01-01'::date))),
-    CONSTRAINT payments_receipt_format CHECK ((receipt_number ~ '^RCT-[0-9]{4}-[0-9]{6,12}$'::text)),
-    CONSTRAINT payments_ref_format CHECK ((provider_payment_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'::text)),
-    CONSTRAINT payments_status_known CHECK ((status = ANY (ARRAY['pending'::text, 'succeeded'::text, 'failed'::text]))),
-    CONSTRAINT payments_succeeded_fields CHECK ((((status = 'succeeded'::text) = (journal_entry_id IS NOT NULL)) AND ((status = 'succeeded'::text) = (succeeded_at IS NOT NULL)) AND ((status = 'succeeded'::text) = (receipt_number IS NOT NULL))))
-);
-
-ALTER TABLE ONLY finance.payments FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE finance.payments OWNER TO app_migrator;
-
---
--- Name: TABLE payments; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON TABLE finance.payments IS 'Money received through a provider; a succeeded payment is posted in the same transaction (03 §2.11, FINF-04).';
-
---
--- Name: COLUMN payments.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.payments.tenant_id IS 'class=internal';
-
---
--- Name: COLUMN payments.id; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.payments.id IS 'class=internal';
-
---
--- Name: COLUMN payments.provider_account_id; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.payments.provider_account_id IS 'class=internal';
-
---
--- Name: COLUMN payments.provider_event_row_id; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.payments.provider_event_row_id IS 'class=internal';
-
---
--- Name: COLUMN payments.checkout_session_id; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.payments.checkout_session_id IS 'class=internal';
-
---
--- Name: COLUMN payments.provider_payment_ref; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.payments.provider_payment_ref IS 'class=internal';
-
---
--- Name: COLUMN payments.payer_person_id; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.payments.payer_person_id IS 'class=confidential';
-
---
--- Name: COLUMN payments.amount_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.payments.amount_minor IS 'class=confidential';
-
---
--- Name: COLUMN payments.currency; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.payments.currency IS 'class=internal';
-
---
--- Name: COLUMN payments.status; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.payments.status IS 'class=internal';
-
---
--- Name: COLUMN payments.receipt_number; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.payments.receipt_number IS 'class=internal';
-
---
--- Name: COLUMN payments.captured_at; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.payments.captured_at IS 'class=internal';
-
---
--- Name: COLUMN payments.payment_date; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.payments.payment_date IS 'class=internal';
-
---
--- Name: COLUMN payments.received_at; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.payments.received_at IS 'class=internal';
-
---
--- Name: COLUMN payments.succeeded_at; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.payments.succeeded_at IS 'class=internal';
-
---
--- Name: COLUMN payments.journal_entry_id; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.payments.journal_entry_id IS 'class=internal';
-
---
 -- Name: provider_account_keys; Type: TABLE; Schema: finance; Owner: app_migrator
 --
 
@@ -35556,220 +36736,185 @@ COMMENT ON COLUMN finance.provider_statements.imported_at IS 'class=internal';
 COMMENT ON COLUMN finance.provider_statements.created_xid IS 'class=internal';
 
 --
--- Name: reconciliation_items; Type: TABLE; Schema: finance; Owner: app_migrator
+-- Name: reconciliation_refund_matches; Type: TABLE; Schema: finance; Owner: app_migrator
 --
 
-CREATE TABLE finance.reconciliation_items (
+CREATE TABLE finance.reconciliation_refund_matches (
     tenant_id uuid NOT NULL,
     id uuid DEFAULT app.uuidv7() NOT NULL,
     run_id uuid NOT NULL,
     statement_id uuid NOT NULL,
-    kind text NOT NULL,
-    line_no integer,
-    payment_id uuid,
-    difference_minor bigint NOT NULL,
-    CONSTRAINT reconciliation_items_difference_range CHECK ((abs(difference_minor) < '1000000000000000'::bigint)),
-    CONSTRAINT reconciliation_items_kind_known CHECK ((kind = ANY (ARRAY['charge_not_found'::text, 'charge_mismatch'::text, 'charge_already_reconciled'::text, 'line_unsupported'::text, 'line_already_reconciled'::text, 'payment_not_on_statement'::text, 'payment_recorded_late'::text, 'opening_payment'::text]))),
-    CONSTRAINT reconciliation_items_subject CHECK ((((kind = ANY (ARRAY['payment_not_on_statement'::text, 'payment_recorded_late'::text, 'opening_payment'::text])) = (line_no IS NULL)) AND ((kind = ANY (ARRAY['payment_not_on_statement'::text, 'payment_recorded_late'::text, 'opening_payment'::text, 'charge_mismatch'::text, 'charge_already_reconciled'::text])) = (payment_id IS NOT NULL))))
+    line_no integer NOT NULL,
+    refund_id uuid NOT NULL
 );
 
-ALTER TABLE ONLY finance.reconciliation_items FORCE ROW LEVEL SECURITY;
+ALTER TABLE ONLY finance.reconciliation_refund_matches FORCE ROW LEVEL SECURITY;
 
-ALTER TABLE finance.reconciliation_items OWNER TO app_migrator;
-
---
--- Name: TABLE reconciliation_items; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON TABLE finance.reconciliation_items IS 'The unmatched queue of a run: lines without an exact match and payments missing from the statement (FINF-05).';
+ALTER TABLE finance.reconciliation_refund_matches OWNER TO app_migrator;
 
 --
--- Name: COLUMN reconciliation_items.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: TABLE reconciliation_refund_matches; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_items.tenant_id IS 'class=internal';
+COMMENT ON TABLE finance.reconciliation_refund_matches IS 'Statement refund lines matched by rule to their refund exactly (FINF-05, task 54).';
 
 --
--- Name: COLUMN reconciliation_items.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN reconciliation_refund_matches.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_items.id IS 'class=internal';
+COMMENT ON COLUMN finance.reconciliation_refund_matches.tenant_id IS 'class=internal';
 
 --
--- Name: COLUMN reconciliation_items.run_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN reconciliation_refund_matches.id; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_items.run_id IS 'class=internal';
+COMMENT ON COLUMN finance.reconciliation_refund_matches.id IS 'class=internal';
 
 --
--- Name: COLUMN reconciliation_items.statement_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN reconciliation_refund_matches.run_id; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_items.statement_id IS 'class=internal';
+COMMENT ON COLUMN finance.reconciliation_refund_matches.run_id IS 'class=internal';
 
 --
--- Name: COLUMN reconciliation_items.kind; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN reconciliation_refund_matches.statement_id; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_items.kind IS 'class=internal';
+COMMENT ON COLUMN finance.reconciliation_refund_matches.statement_id IS 'class=internal';
 
 --
--- Name: COLUMN reconciliation_items.line_no; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN reconciliation_refund_matches.line_no; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_items.line_no IS 'class=internal';
+COMMENT ON COLUMN finance.reconciliation_refund_matches.line_no IS 'class=internal';
 
 --
--- Name: COLUMN reconciliation_items.payment_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN reconciliation_refund_matches.refund_id; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_items.payment_id IS 'class=internal';
+COMMENT ON COLUMN finance.reconciliation_refund_matches.refund_id IS 'class=internal';
 
 --
--- Name: COLUMN reconciliation_items.difference_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: refund_rule_versions; Type: TABLE; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_items.difference_minor IS 'class=confidential';
-
---
--- Name: reconciliation_runs; Type: TABLE; Schema: finance; Owner: app_migrator
---
-
-CREATE TABLE finance.reconciliation_runs (
+CREATE TABLE finance.refund_rule_versions (
     tenant_id uuid NOT NULL,
     id uuid DEFAULT app.uuidv7() NOT NULL,
-    statement_id uuid NOT NULL,
-    provider_account_id uuid NOT NULL,
-    currency text NOT NULL,
+    rules_tenant_id uuid NOT NULL,
+    version_no integer NOT NULL,
+    effective_from date NOT NULL,
+    pre_term_refund_bp integer NOT NULL,
+    pro_rata_until_bp integer NOT NULL,
     status text DEFAULT 'proposed'::text NOT NULL,
-    requested_by uuid NOT NULL,
-    requested_at timestamp with time zone DEFAULT now() NOT NULL,
-    approved_by uuid,
-    approved_at timestamp with time zone,
-    closed_by uuid,
-    closed_at timestamp with time zone,
-    clearing_balance_minor bigint,
-    out_of_balance boolean,
-    created_xid xid8 DEFAULT pg_current_xact_id() NOT NULL,
+    proposed_by uuid NOT NULL,
+    proposed_at timestamp with time zone DEFAULT now() NOT NULL,
+    decided_by uuid,
+    decided_at timestamp with time zone,
     row_version integer DEFAULT 1 NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT reconciliation_runs_closed_fields CHECK ((((status = 'closed'::text) = (closed_by IS NOT NULL)) AND ((status = 'closed'::text) = (closed_at IS NOT NULL)) AND ((closed_by IS NULL) OR (closed_by <> requested_by)))),
-    CONSTRAINT reconciliation_runs_row_version_positive CHECK ((row_version > 0)),
-    CONSTRAINT reconciliation_runs_status_known CHECK ((status = ANY (ARRAY['proposed'::text, 'superseded'::text, 'posted'::text, 'closed'::text]))),
-    CONSTRAINT reconciliation_runs_two_people CHECK (((status = ANY (ARRAY['proposed'::text, 'superseded'::text])) OR ((approved_by IS NOT NULL) AND (approved_at IS NOT NULL) AND (approved_by <> requested_by) AND (clearing_balance_minor IS NOT NULL) AND (out_of_balance IS NOT NULL))))
+    CONSTRAINT refund_rule_versions_from_range CHECK (((effective_from >= '2000-01-01'::date) AND (effective_from < '2200-01-01'::date))),
+    CONSTRAINT refund_rule_versions_no_range CHECK (((version_no >= 1) AND (version_no <= 100000))),
+    CONSTRAINT refund_rule_versions_pre_term_range CHECK (((pre_term_refund_bp >= 0) AND (pre_term_refund_bp <= 10000))),
+    CONSTRAINT refund_rule_versions_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT refund_rule_versions_status_known CHECK ((status = ANY (ARRAY['proposed'::text, 'approved'::text, 'rejected'::text]))),
+    CONSTRAINT refund_rule_versions_two_people CHECK (((status = 'proposed'::text) OR ((decided_by IS NOT NULL) AND (decided_at IS NOT NULL) AND (decided_by <> proposed_by)))),
+    CONSTRAINT refund_rule_versions_until_range CHECK (((pro_rata_until_bp >= 0) AND (pro_rata_until_bp <= 10000)))
 );
 
-ALTER TABLE ONLY finance.reconciliation_runs FORCE ROW LEVEL SECURITY;
+ALTER TABLE ONLY finance.refund_rule_versions FORCE ROW LEVEL SECURITY;
 
-ALTER TABLE finance.reconciliation_runs OWNER TO app_migrator;
-
---
--- Name: TABLE reconciliation_runs; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON TABLE finance.reconciliation_runs IS 'Reconciliation runs of a statement: proposed -> superseded, or posted by a second person -> closed (FINF-05, D16).';
+ALTER TABLE finance.refund_rule_versions OWNER TO app_migrator;
 
 --
--- Name: COLUMN reconciliation_runs.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: TABLE refund_rule_versions; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_runs.tenant_id IS 'class=internal';
+COMMENT ON TABLE finance.refund_rule_versions IS 'Versioned refund rules of a franchise on the HQ tenant; proposed by one HQ finance approver, approved by a second (REG-06, Decisions 45).';
 
 --
--- Name: COLUMN reconciliation_runs.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN refund_rule_versions.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_runs.id IS 'class=internal';
+COMMENT ON COLUMN finance.refund_rule_versions.tenant_id IS 'class=internal';
 
 --
--- Name: COLUMN reconciliation_runs.statement_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN refund_rule_versions.id; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_runs.statement_id IS 'class=internal';
+COMMENT ON COLUMN finance.refund_rule_versions.id IS 'class=internal';
 
 --
--- Name: COLUMN reconciliation_runs.provider_account_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN refund_rule_versions.rules_tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_runs.provider_account_id IS 'class=internal';
+COMMENT ON COLUMN finance.refund_rule_versions.rules_tenant_id IS 'class=internal';
 
 --
--- Name: COLUMN reconciliation_runs.currency; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN refund_rule_versions.version_no; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_runs.currency IS 'class=internal';
+COMMENT ON COLUMN finance.refund_rule_versions.version_no IS 'class=internal';
 
 --
--- Name: COLUMN reconciliation_runs.status; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN refund_rule_versions.effective_from; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_runs.status IS 'class=internal';
+COMMENT ON COLUMN finance.refund_rule_versions.effective_from IS 'class=internal';
 
 --
--- Name: COLUMN reconciliation_runs.requested_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN refund_rule_versions.pre_term_refund_bp; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_runs.requested_by IS 'class=internal';
+COMMENT ON COLUMN finance.refund_rule_versions.pre_term_refund_bp IS 'class=internal';
 
 --
--- Name: COLUMN reconciliation_runs.requested_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN refund_rule_versions.pro_rata_until_bp; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_runs.requested_at IS 'class=internal';
+COMMENT ON COLUMN finance.refund_rule_versions.pro_rata_until_bp IS 'class=internal';
 
 --
--- Name: COLUMN reconciliation_runs.approved_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN refund_rule_versions.status; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_runs.approved_by IS 'class=internal';
+COMMENT ON COLUMN finance.refund_rule_versions.status IS 'class=internal';
 
 --
--- Name: COLUMN reconciliation_runs.approved_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN refund_rule_versions.proposed_by; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_runs.approved_at IS 'class=internal';
+COMMENT ON COLUMN finance.refund_rule_versions.proposed_by IS 'class=internal';
 
 --
--- Name: COLUMN reconciliation_runs.closed_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN refund_rule_versions.proposed_at; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_runs.closed_by IS 'class=internal';
+COMMENT ON COLUMN finance.refund_rule_versions.proposed_at IS 'class=internal';
 
 --
--- Name: COLUMN reconciliation_runs.closed_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN refund_rule_versions.decided_by; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_runs.closed_at IS 'class=internal';
+COMMENT ON COLUMN finance.refund_rule_versions.decided_by IS 'class=internal';
 
 --
--- Name: COLUMN reconciliation_runs.clearing_balance_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN refund_rule_versions.decided_at; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_runs.clearing_balance_minor IS 'class=confidential';
+COMMENT ON COLUMN finance.refund_rule_versions.decided_at IS 'class=internal';
 
 --
--- Name: COLUMN reconciliation_runs.out_of_balance; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN refund_rule_versions.row_version; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_runs.out_of_balance IS 'class=internal';
+COMMENT ON COLUMN finance.refund_rule_versions.row_version IS 'class=internal';
 
 --
--- Name: COLUMN reconciliation_runs.created_xid; Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: COLUMN refund_rule_versions.updated_at; Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON COLUMN finance.reconciliation_runs.created_xid IS 'class=internal';
-
---
--- Name: COLUMN reconciliation_runs.row_version; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.reconciliation_runs.row_version IS 'class=internal';
-
---
--- Name: COLUMN reconciliation_runs.updated_at; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.reconciliation_runs.updated_at IS 'class=internal';
+COMMENT ON COLUMN finance.refund_rule_versions.updated_at IS 'class=internal';
 
 --
 -- Name: statement_voids; Type: TABLE; Schema: finance; Owner: app_migrator
@@ -43367,6 +44512,27 @@ ALTER TABLE ONLY finance.reconciliation_openings
     ADD CONSTRAINT reconciliation_openings_pkey PRIMARY KEY (tenant_id, id);
 
 --
+-- Name: reconciliation_refund_matches reconciliation_refund_matches_line_once; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_refund_matches
+    ADD CONSTRAINT reconciliation_refund_matches_line_once UNIQUE (tenant_id, run_id, line_no);
+
+--
+-- Name: reconciliation_refund_matches reconciliation_refund_matches_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_refund_matches
+    ADD CONSTRAINT reconciliation_refund_matches_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: reconciliation_refund_matches reconciliation_refund_matches_refund_once; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_refund_matches
+    ADD CONSTRAINT reconciliation_refund_matches_refund_once UNIQUE (tenant_id, run_id, refund_id);
+
+--
 -- Name: reconciliation_runs reconciliation_runs_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
 --
 
@@ -43379,6 +44545,41 @@ ALTER TABLE ONLY finance.reconciliation_runs
 
 ALTER TABLE ONLY finance.reconciliation_runs
     ADD CONSTRAINT reconciliation_runs_statement_key UNIQUE (tenant_id, id, statement_id);
+
+--
+-- Name: refund_rule_versions refund_rule_versions_no_unique; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.refund_rule_versions
+    ADD CONSTRAINT refund_rule_versions_no_unique UNIQUE (tenant_id, rules_tenant_id, version_no);
+
+--
+-- Name: refund_rule_versions refund_rule_versions_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.refund_rule_versions
+    ADD CONSTRAINT refund_rule_versions_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: refunds refunds_one_entry; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.refunds
+    ADD CONSTRAINT refunds_one_entry UNIQUE (tenant_id, journal_entry_id);
+
+--
+-- Name: refunds refunds_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.refunds
+    ADD CONSTRAINT refunds_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: refunds refunds_ref_unique; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.refunds
+    ADD CONSTRAINT refunds_ref_unique UNIQUE (tenant_id, provider_account_id, provider_refund_ref);
 
 --
 -- Name: statement_lines statement_lines_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
@@ -44984,6 +46185,18 @@ CREATE UNIQUE INDEX reconciliation_openings_one_approved ON finance.reconciliati
 CREATE UNIQUE INDEX reconciliation_openings_one_open ON finance.reconciliation_openings USING btree (tenant_id, provider_account_id) WHERE (status = 'requested'::text);
 
 --
+-- Name: reconciliation_refund_matches_line_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX reconciliation_refund_matches_line_idx ON finance.reconciliation_refund_matches USING btree (tenant_id, statement_id, line_no);
+
+--
+-- Name: reconciliation_refund_matches_refund_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX reconciliation_refund_matches_refund_idx ON finance.reconciliation_refund_matches USING btree (tenant_id, refund_id);
+
+--
 -- Name: reconciliation_runs_account_idx; Type: INDEX; Schema: finance; Owner: app_migrator
 --
 
@@ -44994,6 +46207,36 @@ CREATE INDEX reconciliation_runs_account_idx ON finance.reconciliation_runs USIN
 --
 
 CREATE UNIQUE INDEX reconciliation_runs_one_live ON finance.reconciliation_runs USING btree (tenant_id, statement_id) WHERE (status <> 'superseded'::text);
+
+--
+-- Name: refund_rule_versions_in_force_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX refund_rule_versions_in_force_idx ON finance.refund_rule_versions USING btree (tenant_id, rules_tenant_id, effective_from) WHERE (status = 'approved'::text);
+
+--
+-- Name: refund_rule_versions_one_proposed; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX refund_rule_versions_one_proposed ON finance.refund_rule_versions USING btree (tenant_id, rules_tenant_id) WHERE (status = 'proposed'::text);
+
+--
+-- Name: refunds_invoice_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX refunds_invoice_idx ON finance.refunds USING btree (tenant_id, invoice_id);
+
+--
+-- Name: refunds_payment_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX refunds_payment_idx ON finance.refunds USING btree (tenant_id, payment_id);
+
+--
+-- Name: refunds_status_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX refunds_status_idx ON finance.refunds USING btree (tenant_id, status, id);
 
 --
 -- Name: statement_lines_ref_idx; Type: INDEX; Schema: finance; Owner: app_migrator
@@ -46544,6 +47787,12 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.reconciliation
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.reconciliation_matches FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: reconciliation_refund_matches append_only_row; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.reconciliation_refund_matches FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: statement_lines append_only_row; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
@@ -46644,6 +47893,18 @@ CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON finance.reconci
 --
 
 CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON finance.reconciliation_runs FOR EACH ROW EXECUTE FUNCTION finance.guard_reconciliation_run_change();
+
+--
+-- Name: refund_rule_versions guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON finance.refund_rule_versions FOR EACH ROW EXECUTE FUNCTION finance.guard_refund_rule_version_change();
+
+--
+-- Name: refunds guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON finance.refunds FOR EACH ROW EXECUTE FUNCTION finance.guard_refund_change();
 
 --
 -- Name: statement_voids guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
@@ -46754,10 +48015,22 @@ CREATE TRIGGER guard_insert BEFORE INSERT ON finance.reconciliation_items FOR EA
 CREATE TRIGGER guard_insert BEFORE INSERT ON finance.reconciliation_matches FOR EACH ROW EXECUTE FUNCTION finance.guard_reconciliation_match_insert();
 
 --
+-- Name: reconciliation_refund_matches guard_insert; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_insert BEFORE INSERT ON finance.reconciliation_refund_matches FOR EACH ROW EXECUTE FUNCTION finance.guard_reconciliation_refund_match_insert();
+
+--
 -- Name: statement_lines guard_insert; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
 CREATE TRIGGER guard_insert BEFORE INSERT ON finance.statement_lines FOR EACH ROW EXECUTE FUNCTION finance.guard_statement_line_insert();
+
+--
+-- Name: reconciliation_runs guard_refunds; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_refunds BEFORE UPDATE ON finance.reconciliation_runs FOR EACH ROW WHEN (((old.status = 'proposed'::text) AND (new.status = 'posted'::text))) EXECUTE FUNCTION finance.guard_reconciliation_run_refunds();
 
 --
 -- Name: journal_lines lines_same_tx; Type: TRIGGER; Schema: finance; Owner: app_migrator
@@ -46958,10 +48231,28 @@ CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.reconciliation_matches FOR
 CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.reconciliation_openings FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: reconciliation_refund_matches no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.reconciliation_refund_matches FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: reconciliation_runs no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
 CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.reconciliation_runs FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: refund_rule_versions no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.refund_rule_versions FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: refunds no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.refunds FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
 -- Name: statement_lines no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
@@ -47064,6 +48355,18 @@ CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON finance.reconciliation_
 --
 
 CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON finance.reconciliation_runs FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: refund_rule_versions refuse_tenant_key_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON finance.refund_rule_versions FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: refunds refuse_tenant_key_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON finance.refunds FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
 
 --
 -- Name: statement_voids refuse_tenant_key_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
@@ -49112,11 +50415,60 @@ ALTER TABLE ONLY finance.reconciliation_openings
     ADD CONSTRAINT reconciliation_openings_tenant_id_provider_account_id_fkey FOREIGN KEY (tenant_id, provider_account_id) REFERENCES finance.provider_accounts(tenant_id, id);
 
 --
+-- Name: reconciliation_refund_matches reconciliation_refund_matches_tenant_id_refund_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_refund_matches
+    ADD CONSTRAINT reconciliation_refund_matches_tenant_id_refund_id_fkey FOREIGN KEY (tenant_id, refund_id) REFERENCES finance.refunds(tenant_id, id);
+
+--
+-- Name: reconciliation_refund_matches reconciliation_refund_matches_tenant_id_run_id_statement_i_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_refund_matches
+    ADD CONSTRAINT reconciliation_refund_matches_tenant_id_run_id_statement_i_fkey FOREIGN KEY (tenant_id, run_id, statement_id) REFERENCES finance.reconciliation_runs(tenant_id, id, statement_id);
+
+--
+-- Name: reconciliation_refund_matches reconciliation_refund_matches_tenant_id_statement_id_line__fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.reconciliation_refund_matches
+    ADD CONSTRAINT reconciliation_refund_matches_tenant_id_statement_id_line__fkey FOREIGN KEY (tenant_id, statement_id, line_no) REFERENCES finance.statement_lines(tenant_id, statement_id, line_no);
+
+--
 -- Name: reconciliation_runs reconciliation_runs_tenant_id_statement_id_provider_accoun_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
 --
 
 ALTER TABLE ONLY finance.reconciliation_runs
     ADD CONSTRAINT reconciliation_runs_tenant_id_statement_id_provider_accoun_fkey FOREIGN KEY (tenant_id, statement_id, provider_account_id, currency) REFERENCES finance.provider_statements(tenant_id, id, provider_account_id, currency);
+
+--
+-- Name: refunds refunds_tenant_id_invoice_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.refunds
+    ADD CONSTRAINT refunds_tenant_id_invoice_id_fkey FOREIGN KEY (tenant_id, invoice_id) REFERENCES finance.invoices(tenant_id, id);
+
+--
+-- Name: refunds refunds_tenant_id_journal_entry_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.refunds
+    ADD CONSTRAINT refunds_tenant_id_journal_entry_id_fkey FOREIGN KEY (tenant_id, journal_entry_id) REFERENCES finance.journal_entries(tenant_id, id);
+
+--
+-- Name: refunds refunds_tenant_id_payment_id_currency_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.refunds
+    ADD CONSTRAINT refunds_tenant_id_payment_id_currency_fkey FOREIGN KEY (tenant_id, payment_id, currency) REFERENCES finance.payments(tenant_id, id, currency);
+
+--
+-- Name: refunds refunds_tenant_id_provider_account_id_currency_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.refunds
+    ADD CONSTRAINT refunds_tenant_id_provider_account_id_currency_fkey FOREIGN KEY (tenant_id, provider_account_id, currency) REFERENCES finance.provider_accounts(tenant_id, id, currency);
 
 --
 -- Name: statement_lines statement_lines_tenant_id_statement_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
@@ -52237,6 +53589,24 @@ CREATE POLICY reconciliation_openings_select ON finance.reconciliation_openings 
 CREATE POLICY reconciliation_openings_update ON finance.reconciliation_openings FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: reconciliation_refund_matches; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.reconciliation_refund_matches ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: reconciliation_refund_matches reconciliation_refund_matches_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY reconciliation_refund_matches_insert ON finance.reconciliation_refund_matches FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: reconciliation_refund_matches reconciliation_refund_matches_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY reconciliation_refund_matches_select ON finance.reconciliation_refund_matches FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
 -- Name: reconciliation_runs; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
 --
 
@@ -52259,6 +53629,54 @@ CREATE POLICY reconciliation_runs_select ON finance.reconciliation_runs FOR SELE
 --
 
 CREATE POLICY reconciliation_runs_update ON finance.reconciliation_runs FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: refund_rule_versions; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.refund_rule_versions ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: refund_rule_versions refund_rule_versions_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY refund_rule_versions_insert ON finance.refund_rule_versions FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: refund_rule_versions refund_rule_versions_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY refund_rule_versions_select ON finance.refund_rule_versions FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) OR (rules_tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
+-- Name: refund_rule_versions refund_rule_versions_update; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY refund_rule_versions_update ON finance.refund_rule_versions FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: refunds; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.refunds ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: refunds refunds_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY refunds_insert ON finance.refunds FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: refunds refunds_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY refunds_select ON finance.refunds FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: refunds refunds_update; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY refunds_update ON finance.refunds FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: statement_lines; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -55695,6 +57113,13 @@ REVOKE ALL ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant
 GRANT ALL ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) TO fn_core_identity;
 
 --
+-- Name: FUNCTION caller_holds_refund_permission(p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_holds_refund_permission(p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_holds_refund_permission(p_tenant_id uuid, p_permission_code text) TO app_api;
+
+--
 -- Name: FUNCTION caller_holds_safeguarding_permission(p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -57491,10 +58916,34 @@ REVOKE ALL ON FUNCTION finance.guard_reconciliation_match_insert() FROM PUBLIC;
 REVOKE ALL ON FUNCTION finance.guard_reconciliation_opening_change() FROM PUBLIC;
 
 --
+-- Name: FUNCTION guard_reconciliation_refund_match_insert(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_reconciliation_refund_match_insert() FROM PUBLIC;
+
+--
 -- Name: FUNCTION guard_reconciliation_run_change(); Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 REVOKE ALL ON FUNCTION finance.guard_reconciliation_run_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_reconciliation_run_refunds(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_reconciliation_run_refunds() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_refund_change(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_refund_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_refund_rule_version_change(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_refund_rule_version_change() FROM PUBLIC;
 
 --
 -- Name: FUNCTION guard_statement_line_insert(); Type: ACL; Schema: finance; Owner: app_migrator
@@ -57513,6 +58962,13 @@ REVOKE ALL ON FUNCTION finance.guard_statement_void_change() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION finance.guard_student_award_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION invoice_has_credit_note(p_tenant_id uuid, p_invoice_id uuid); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.invoice_has_credit_note(p_tenant_id uuid, p_invoice_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.invoice_has_credit_note(p_tenant_id uuid, p_invoice_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION invoice_min_payment_minor(p_tenant_id uuid, p_invoice_id uuid); Type: ACL; Schema: finance; Owner: app_migrator
@@ -58075,6 +59531,356 @@ GRANT ALL ON FUNCTION finance.record_checkout_opened(p_session_id uuid, p_provid
 REVOKE ALL ON FUNCTION finance.record_document_status() FROM PUBLIC;
 
 --
+-- Name: FUNCTION refund_allowance_minor(p_tenant_id uuid, p_invoice_id uuid, p_entitlement_minor bigint, p_except_refund_id uuid); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.refund_allowance_minor(p_tenant_id uuid, p_invoice_id uuid, p_entitlement_minor bigint, p_except_refund_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.refund_allowance_minor(p_tenant_id uuid, p_invoice_id uuid, p_entitlement_minor bigint, p_except_refund_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION refund_entitlement_minor(p_tenant_id uuid, p_invoice_id uuid, p_reason_code text, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date, p_pre_term_refund_bp integer, p_pro_rata_until_bp integer); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.refund_entitlement_minor(p_tenant_id uuid, p_invoice_id uuid, p_reason_code text, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date, p_pre_term_refund_bp integer, p_pro_rata_until_bp integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.refund_entitlement_minor(p_tenant_id uuid, p_invoice_id uuid, p_reason_code text, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date, p_pre_term_refund_bp integer, p_pro_rata_until_bp integer) TO app_api;
+
+--
+-- Name: TABLE reconciliation_items; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.reconciliation_items TO app_api;
+
+--
+-- Name: COLUMN reconciliation_items.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.reconciliation_items TO app_api;
+
+--
+-- Name: COLUMN reconciliation_items.run_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(run_id) ON TABLE finance.reconciliation_items TO app_api;
+
+--
+-- Name: COLUMN reconciliation_items.statement_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(statement_id) ON TABLE finance.reconciliation_items TO app_api;
+
+--
+-- Name: COLUMN reconciliation_items.kind; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(kind) ON TABLE finance.reconciliation_items TO app_api;
+
+--
+-- Name: COLUMN reconciliation_items.line_no; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(line_no) ON TABLE finance.reconciliation_items TO app_api;
+
+--
+-- Name: COLUMN reconciliation_items.payment_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(payment_id) ON TABLE finance.reconciliation_items TO app_api;
+
+--
+-- Name: COLUMN reconciliation_items.difference_minor; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(difference_minor) ON TABLE finance.reconciliation_items TO app_api;
+
+--
+-- Name: TABLE reconciliation_runs; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.reconciliation_runs TO app_api;
+
+--
+-- Name: COLUMN reconciliation_runs.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.reconciliation_runs TO app_api;
+
+--
+-- Name: COLUMN reconciliation_runs.statement_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(statement_id) ON TABLE finance.reconciliation_runs TO app_api;
+
+--
+-- Name: COLUMN reconciliation_runs.provider_account_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(provider_account_id) ON TABLE finance.reconciliation_runs TO app_api;
+
+--
+-- Name: COLUMN reconciliation_runs.currency; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(currency) ON TABLE finance.reconciliation_runs TO app_api;
+
+--
+-- Name: COLUMN reconciliation_runs.status; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE finance.reconciliation_runs TO app_api;
+
+--
+-- Name: TABLE statement_lines; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.statement_lines TO app_api;
+
+--
+-- Name: COLUMN statement_lines.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.statement_lines TO app_api;
+
+--
+-- Name: COLUMN statement_lines.statement_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(statement_id) ON TABLE finance.statement_lines TO app_api;
+
+--
+-- Name: COLUMN statement_lines.line_no; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(line_no) ON TABLE finance.statement_lines TO app_api;
+
+--
+-- Name: COLUMN statement_lines.kind; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(kind) ON TABLE finance.statement_lines TO app_api;
+
+--
+-- Name: COLUMN statement_lines.provider_ref; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(provider_ref) ON TABLE finance.statement_lines TO app_api;
+
+--
+-- Name: COLUMN statement_lines.amount_minor; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(amount_minor) ON TABLE finance.statement_lines TO app_api;
+
+--
+-- Name: COLUMN statement_lines.currency; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(currency) ON TABLE finance.statement_lines TO app_api;
+
+--
+-- Name: COLUMN statement_lines.booked_on; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(booked_on) ON TABLE finance.statement_lines TO app_api;
+
+--
+-- Name: FUNCTION refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text, p_money_only boolean); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text, p_money_only boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text, p_money_only boolean) TO app_api;
+
+--
+-- Name: TABLE payments; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.payments TO app_api;
+GRANT SELECT ON TABLE finance.payments TO fn_finance_payments;
+
+--
+-- Name: COLUMN payments.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.provider_account_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(provider_account_id) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.provider_event_row_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(provider_event_row_id) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.checkout_session_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(checkout_session_id) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.provider_payment_ref; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(provider_payment_ref) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.payer_person_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(payer_person_id) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.amount_minor; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(amount_minor) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.currency; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(currency) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.status; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(status) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.receipt_number; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(receipt_number) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.captured_at; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(captured_at) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.payment_date; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(payment_date) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: COLUMN payments.journal_entry_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(journal_entry_id) ON TABLE finance.payments TO app_api;
+
+--
+-- Name: TABLE refunds; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.refunds TO app_api;
+
+--
+-- Name: COLUMN refunds.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.refunds TO app_api;
+
+--
+-- Name: COLUMN refunds.payment_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(payment_id) ON TABLE finance.refunds TO app_api;
+
+--
+-- Name: COLUMN refunds.provider_account_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(provider_account_id) ON TABLE finance.refunds TO app_api;
+
+--
+-- Name: COLUMN refunds.amount_minor; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(amount_minor) ON TABLE finance.refunds TO app_api;
+
+--
+-- Name: COLUMN refunds.reason_code; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(reason_code) ON TABLE finance.refunds TO app_api;
+
+--
+-- Name: COLUMN refunds.withdrawn_on; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(withdrawn_on) ON TABLE finance.refunds TO app_api;
+
+--
+-- Name: COLUMN refunds.term_starts_on; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(term_starts_on) ON TABLE finance.refunds TO app_api;
+
+--
+-- Name: COLUMN refunds.term_ends_on; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(term_ends_on) ON TABLE finance.refunds TO app_api;
+
+--
+-- Name: COLUMN refunds.status; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE finance.refunds TO app_api;
+
+--
+-- Name: COLUMN refunds.provider_refund_ref; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(provider_refund_ref) ON TABLE finance.refunds TO app_api;
+
+--
+-- Name: COLUMN refunds.refund_date; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(refund_date) ON TABLE finance.refunds TO app_api;
+
+--
+-- Name: COLUMN refunds.journal_entry_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(journal_entry_id) ON TABLE finance.refunds TO app_api;
+
+--
+-- Name: FUNCTION refund_payment_left_minor(p_tenant_id uuid, p_payment_id uuid, p_except_refund_id uuid); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.refund_payment_left_minor(p_tenant_id uuid, p_payment_id uuid, p_except_refund_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.refund_payment_left_minor(p_tenant_id uuid, p_payment_id uuid, p_except_refund_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION refund_posting_split(p_tenant_id uuid, p_refund_id uuid); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.refund_posting_split(p_tenant_id uuid, p_refund_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.refund_posting_split(p_tenant_id uuid, p_refund_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION refund_posting_valid(p_tenant_id uuid, p_refund_id uuid, p_entry_id uuid, p_refund_date date); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.refund_posting_valid(p_tenant_id uuid, p_refund_id uuid, p_entry_id uuid, p_refund_date date) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.refund_posting_valid(p_tenant_id uuid, p_refund_id uuid, p_entry_id uuid, p_refund_date date) TO app_api;
+
+--
+-- Name: FUNCTION refund_rule_in_force(p_rules_tenant_id uuid, p_on date); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.refund_rule_in_force(p_rules_tenant_id uuid, p_on date) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.refund_rule_in_force(p_rules_tenant_id uuid, p_on date) TO app_api;
+
+--
 -- Name: FUNCTION require_book_in_scope(p_tenant_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
 --
 
@@ -58093,6 +59899,13 @@ GRANT ALL ON FUNCTION finance.require_cutoff_before_payments(p_opening finance.r
 
 REVOKE ALL ON FUNCTION finance.require_payment_webhook() FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.require_payment_webhook() TO app_api;
+
+--
+-- Name: FUNCTION require_refund_sender(p_tenant_id uuid, p_refund_id uuid); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.require_refund_sender(p_tenant_id uuid, p_refund_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.require_refund_sender(p_tenant_id uuid, p_refund_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION reverse_journal_entry(p_tenant_id uuid, p_entry_id uuid, p_idempotency_key text, p_effective_on date, p_reason_code text, p_correlation_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
@@ -58242,60 +60055,6 @@ GRANT INSERT(matched_type) ON TABLE finance.reconciliation_matches TO app_api;
 --
 
 GRANT INSERT(payment_id) ON TABLE finance.reconciliation_matches TO app_api;
-
---
--- Name: TABLE statement_lines; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE finance.statement_lines TO app_api;
-
---
--- Name: COLUMN statement_lines.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(tenant_id) ON TABLE finance.statement_lines TO app_api;
-
---
--- Name: COLUMN statement_lines.statement_id; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(statement_id) ON TABLE finance.statement_lines TO app_api;
-
---
--- Name: COLUMN statement_lines.line_no; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(line_no) ON TABLE finance.statement_lines TO app_api;
-
---
--- Name: COLUMN statement_lines.kind; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(kind) ON TABLE finance.statement_lines TO app_api;
-
---
--- Name: COLUMN statement_lines.provider_ref; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(provider_ref) ON TABLE finance.statement_lines TO app_api;
-
---
--- Name: COLUMN statement_lines.amount_minor; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(amount_minor) ON TABLE finance.statement_lines TO app_api;
-
---
--- Name: COLUMN statement_lines.currency; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(currency) ON TABLE finance.statement_lines TO app_api;
-
---
--- Name: COLUMN statement_lines.booked_on; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(booked_on) ON TABLE finance.statement_lines TO app_api;
 
 --
 -- Name: FUNCTION run_postings_valid(p_tenant_id uuid, p_run_id uuid, p_provider text); Type: ACL; Schema: finance; Owner: app_migrator
@@ -63404,91 +65163,6 @@ GRANT INSERT(due_on) ON TABLE finance.invoice_installments TO app_api;
 GRANT INSERT(amount_minor) ON TABLE finance.invoice_installments TO app_api;
 
 --
--- Name: TABLE payments; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE finance.payments TO app_api;
-GRANT SELECT ON TABLE finance.payments TO fn_finance_payments;
-
---
--- Name: COLUMN payments.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(tenant_id) ON TABLE finance.payments TO app_api;
-
---
--- Name: COLUMN payments.provider_account_id; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(provider_account_id) ON TABLE finance.payments TO app_api;
-
---
--- Name: COLUMN payments.provider_event_row_id; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(provider_event_row_id) ON TABLE finance.payments TO app_api;
-
---
--- Name: COLUMN payments.checkout_session_id; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(checkout_session_id) ON TABLE finance.payments TO app_api;
-
---
--- Name: COLUMN payments.provider_payment_ref; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(provider_payment_ref) ON TABLE finance.payments TO app_api;
-
---
--- Name: COLUMN payments.payer_person_id; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(payer_person_id) ON TABLE finance.payments TO app_api;
-
---
--- Name: COLUMN payments.amount_minor; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(amount_minor) ON TABLE finance.payments TO app_api;
-
---
--- Name: COLUMN payments.currency; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(currency) ON TABLE finance.payments TO app_api;
-
---
--- Name: COLUMN payments.status; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(status) ON TABLE finance.payments TO app_api;
-
---
--- Name: COLUMN payments.receipt_number; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(receipt_number) ON TABLE finance.payments TO app_api;
-
---
--- Name: COLUMN payments.captured_at; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(captured_at) ON TABLE finance.payments TO app_api;
-
---
--- Name: COLUMN payments.payment_date; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(payment_date) ON TABLE finance.payments TO app_api;
-
---
--- Name: COLUMN payments.journal_entry_id; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(journal_entry_id) ON TABLE finance.payments TO app_api;
-
---
 -- Name: TABLE provider_account_keys; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
@@ -63659,88 +65333,82 @@ GRANT INSERT(line_count) ON TABLE finance.provider_statements TO app_api;
 GRANT UPDATE(status) ON TABLE finance.provider_statements TO app_api;
 
 --
--- Name: TABLE reconciliation_items; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: TABLE reconciliation_refund_matches; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT SELECT ON TABLE finance.reconciliation_items TO app_api;
+GRANT SELECT ON TABLE finance.reconciliation_refund_matches TO app_api;
 
 --
--- Name: COLUMN reconciliation_items.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN reconciliation_refund_matches.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(tenant_id) ON TABLE finance.reconciliation_items TO app_api;
+GRANT INSERT(tenant_id) ON TABLE finance.reconciliation_refund_matches TO app_api;
 
 --
--- Name: COLUMN reconciliation_items.run_id; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN reconciliation_refund_matches.run_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(run_id) ON TABLE finance.reconciliation_items TO app_api;
+GRANT INSERT(run_id) ON TABLE finance.reconciliation_refund_matches TO app_api;
 
 --
--- Name: COLUMN reconciliation_items.statement_id; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN reconciliation_refund_matches.statement_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(statement_id) ON TABLE finance.reconciliation_items TO app_api;
+GRANT INSERT(statement_id) ON TABLE finance.reconciliation_refund_matches TO app_api;
 
 --
--- Name: COLUMN reconciliation_items.kind; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN reconciliation_refund_matches.line_no; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(kind) ON TABLE finance.reconciliation_items TO app_api;
+GRANT INSERT(line_no) ON TABLE finance.reconciliation_refund_matches TO app_api;
 
 --
--- Name: COLUMN reconciliation_items.line_no; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN reconciliation_refund_matches.refund_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(line_no) ON TABLE finance.reconciliation_items TO app_api;
+GRANT INSERT(refund_id) ON TABLE finance.reconciliation_refund_matches TO app_api;
 
 --
--- Name: COLUMN reconciliation_items.payment_id; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: TABLE refund_rule_versions; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(payment_id) ON TABLE finance.reconciliation_items TO app_api;
+GRANT SELECT ON TABLE finance.refund_rule_versions TO app_api;
 
 --
--- Name: COLUMN reconciliation_items.difference_minor; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN refund_rule_versions.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(difference_minor) ON TABLE finance.reconciliation_items TO app_api;
+GRANT INSERT(tenant_id) ON TABLE finance.refund_rule_versions TO app_api;
 
 --
--- Name: TABLE reconciliation_runs; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN refund_rule_versions.rules_tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT SELECT ON TABLE finance.reconciliation_runs TO app_api;
+GRANT INSERT(rules_tenant_id) ON TABLE finance.refund_rule_versions TO app_api;
 
 --
--- Name: COLUMN reconciliation_runs.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN refund_rule_versions.effective_from; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(tenant_id) ON TABLE finance.reconciliation_runs TO app_api;
+GRANT INSERT(effective_from) ON TABLE finance.refund_rule_versions TO app_api;
 
 --
--- Name: COLUMN reconciliation_runs.statement_id; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN refund_rule_versions.pre_term_refund_bp; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(statement_id) ON TABLE finance.reconciliation_runs TO app_api;
+GRANT INSERT(pre_term_refund_bp) ON TABLE finance.refund_rule_versions TO app_api;
 
 --
--- Name: COLUMN reconciliation_runs.provider_account_id; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN refund_rule_versions.pro_rata_until_bp; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(provider_account_id) ON TABLE finance.reconciliation_runs TO app_api;
+GRANT INSERT(pro_rata_until_bp) ON TABLE finance.refund_rule_versions TO app_api;
 
 --
--- Name: COLUMN reconciliation_runs.currency; Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: COLUMN refund_rule_versions.status; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-GRANT INSERT(currency) ON TABLE finance.reconciliation_runs TO app_api;
-
---
--- Name: COLUMN reconciliation_runs.status; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT UPDATE(status) ON TABLE finance.reconciliation_runs TO app_api;
+GRANT UPDATE(status) ON TABLE finance.refund_rule_versions TO app_api;
 
 --
 -- Name: TABLE statement_voids; Type: ACL; Schema: finance; Owner: app_migrator

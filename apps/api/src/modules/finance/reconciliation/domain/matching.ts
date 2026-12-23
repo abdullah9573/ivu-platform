@@ -21,8 +21,11 @@ import type { StatementLineKind } from './statement-parser.js';
 //   person approves it (Dr provider fees or the payout bank account / Cr
 //   provider clearing), unless another posted run already posted the same
 //   kind and reference ("already reconciled": never posted twice);
-// - a refund or dispute line waits in the queue until the refund and
-//   dispute work (task 54, Phase 2) can match it;
+// - a refund line matches the succeeded refund with its provider
+//   reference only when the minor units, the currency and the refund date
+//   (the provider's completion day in the book's zone, task 54) are all
+//   equal and no other posted run matched that refund; any other refund
+//   line, and every dispute line (Phase 2), waits in the queue;
 // - a payment of the account dated inside the statement's days that no
 //   line matched and no other run reconciled is "not on statement"; one
 //   dated before them (on or after the cutoff) that no posted run ever
@@ -93,6 +96,24 @@ export interface MatchPayment {
   readonly earlierListing?: EarlierListing | null;
 }
 
+/** One sent or succeeded refund of the provider account (task 54). */
+export interface MatchRefund {
+  readonly id: string;
+  readonly providerRef: string;
+  readonly amountMinor: bigint;
+  readonly currency: string;
+  /** The refund date once it succeeded and was posted; null while it is still sent. */
+  readonly refundDate: string | null;
+  /** True when a posted or closed run of another statement already matched it. */
+  readonly reconciledElsewhere: boolean;
+}
+
+/** A refund line matched to its refund (task 54). */
+export interface RefundMatch {
+  readonly lineNo: number;
+  readonly refundId: string;
+}
+
 /** A rule match of one line. */
 export interface LineMatch {
   readonly lineNo: number;
@@ -111,6 +132,8 @@ export interface MatchItem {
 /** What one run found. */
 export interface MatchResult {
   readonly matches: readonly LineMatch[];
+  /** Refund lines matched to their refunds (task 54). */
+  readonly refundMatches: readonly RefundMatch[];
   readonly items: readonly MatchItem[];
 }
 
@@ -122,9 +145,13 @@ export function matchStatement(input: {
   readonly periodEnd: string;
   readonly lines: readonly MatchLine[];
   readonly payments: readonly MatchPayment[];
+  /** The account's sent or succeeded refunds a refund line names (task 54). */
+  readonly refunds?: readonly MatchRefund[];
 }): MatchResult {
   const byRef = new Map(input.payments.map((payment) => [payment.providerRef, payment]));
+  const refundsByRef = new Map((input.refunds ?? []).map((refund) => [refund.providerRef, refund]));
   const matches: LineMatch[] = [];
+  const refundMatches: RefundMatch[] = [];
   const items: MatchItem[] = [];
   const matchedPayments = new Set<string>();
 
@@ -146,7 +173,39 @@ export function matchStatement(input: {
           matches.push({ lineNo: line.lineNo, matchedType: line.kind, paymentId: null });
         }
         break;
-      case 'refund':
+      case 'refund': {
+        const refund = refundsByRef.get(line.providerRef);
+        if (
+          refund !== undefined &&
+          refund.refundDate !== null &&
+          !refund.reconciledElsewhere &&
+          refund.amountMinor === line.amountMinor &&
+          refund.currency === line.currency &&
+          refund.refundDate === line.bookedOn
+        ) {
+          refundMatches.push({ lineNo: line.lineNo, refundId: refund.id });
+        } else {
+          // Settled through the queue (an adjustment), never taking a
+          // refund out of clearing twice (task 54 reviews): a line naming a
+          // sent or succeeded refund of ours differs only by the refund's
+          // amount less the line's (zero for a date difference, an equal
+          // relisting or an equal pending refund; the refund's own posting
+          // takes its amount out); a line without one takes its whole
+          // amount. The database refuses to post the run once a refund's
+          // state no longer gives the stored difference.
+          let difference = -line.amountMinor;
+          if (refund !== undefined && refund.currency === line.currency) {
+            difference = refund.amountMinor - line.amountMinor;
+          }
+          items.push({
+            kind: 'line_unsupported',
+            lineNo: line.lineNo,
+            paymentId: null,
+            differenceMinor: difference,
+          });
+        }
+        break;
+      }
       case 'dispute':
         items.push({
           kind: 'line_unsupported',
@@ -226,5 +285,5 @@ export function matchStatement(input: {
       });
     }
   }
-  return { matches, items };
+  return { matches, refundMatches, items };
 }

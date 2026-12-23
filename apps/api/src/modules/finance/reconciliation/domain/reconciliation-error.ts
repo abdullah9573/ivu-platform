@@ -46,6 +46,9 @@ export const RECONCILIATION_ERROR_STATUS = {
   'finance.payment_already_reconciled': 409,
   'finance.line_already_reconciled': 409,
   'finance.match_inexact': 500,
+  // Refund lines (task 54): run the matching again, or never twice.
+  'finance.refund_changed_since_run': 409,
+  'finance.refund_already_reconciled': 409,
   // Adjustments.
   'finance.adjustment_not_found': 404,
   'finance.adjustment_invalid': 422,
