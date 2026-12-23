@@ -442,6 +442,23 @@ export {
   type StaffApplicationSummary,
 } from './admissions/applications.js';
 export {
+  DecideDuplicatePersonRequestSchema,
+  DuplicatePersonEventSchema,
+  DuplicatePersonFlagDetailSchema,
+  DuplicatePersonFlagPageSchema,
+  DuplicatePersonFlagSchema,
+  DuplicatePersonParamsSchema,
+  DuplicatePersonStatusSchema,
+  ListDuplicatePersonsQuerySchema,
+  type DecideDuplicatePersonRequest,
+  type DuplicatePersonEvent,
+  type DuplicatePersonFlag,
+  type DuplicatePersonFlagDetail,
+  type DuplicatePersonFlagPage,
+  type DuplicatePersonStatus,
+  type ListDuplicatePersonsQuery,
+} from './admissions/duplicate-persons.js';
+export {
   AffectedTenantPageSchema,
   AffectedTenantSchema,
   AffectedTenantsQuerySchema,

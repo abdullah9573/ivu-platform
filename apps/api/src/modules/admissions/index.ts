@@ -2,7 +2,8 @@
 // consent, the duplicate-lead check and the HQ dispute queue (Milestone 1
 // task 23, OPS-02), and the tenants' catalog entries with the public program
 // catalog (Milestone 1 task 22), and applications with their documents
-// (Milestone 1 task 24). Eligibility and offers come with tasks 26 and 27. Other code imports it only through this file
+// (Milestone 1 task 24) with the HQ duplicate-person queue (Milestone 1
+// task 25). Eligibility and offers come with tasks 26 and 27. Other code imports it only through this file
 // (ADR-009).
 export { AdmissionsModule } from './admissions.module.js';
 export type { AdmissionsModuleOptions } from './admissions.module.js';
@@ -68,10 +69,22 @@ export type {
   SubmissionHooks,
 } from './applications/application/applications.js';
 export {
+  decideDuplicatePerson,
+  flagDuplicatePersons,
+  listDuplicatePersons,
+  readDuplicatePerson,
+} from './duplicate-persons/application/duplicate-persons.js';
+export type {
+  DuplicatePersonAction,
+  DuplicatePersonOutcome,
+} from './duplicate-persons/application/duplicate-persons.js';
+export {
   ADMISSIONS_QUEUE,
   APPLICANT_LINK_BATCH,
   DEFERRED_SHRED_BATCH,
   admissionsJobSet,
+  flagOpenDuplicatePersons,
+  unindexWithdrawnApplicants,
   reconcileApplicantLinks,
   shredReleasedConvertedLeads,
 } from './admissions-jobs.js';

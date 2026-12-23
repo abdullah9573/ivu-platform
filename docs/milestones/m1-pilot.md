@@ -194,7 +194,7 @@ Once this list is approved, one small pull request (`chore/repo/m1-todo-ids`) re
 
 | Marker | Where | Rename to |
 |---|---|---|
-| `TODO(M1-1)` | `apps/api/src/modules/identity/persons/application/persons.ts` (two markers, on `main`) | `TODO(M1-25)`, duplicate-person detection |
+| `TODO(M1-1)` | `apps/api/src/modules/identity/persons/application/persons.ts` (two markers, on `main`) | `TODO(M1-25)`, duplicate-person detection (resolved by task 25, 2026-12-23) |
 | `TODO(M1-2)` | `apps/api/src/modules/identity/persons/application/persons.ts` (registration route) and `apps/api/src/modules/identity/memberships/application/memberships.ts` (invitation acceptance), added by Milestone 0 task 14 (PR #27, merged) | stays `TODO(M1-2)`: task 2 is the identity endpoints task |
 
 Not a marker: `TODO(M1-12a)` in `apps/api/src/todo-comment-lint.spec.ts` is a lint-test fixture; leave it.

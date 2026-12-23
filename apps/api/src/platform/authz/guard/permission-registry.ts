@@ -172,6 +172,10 @@ export const PERMISSION_REGISTRY = {
   // The HQ queue of lead disputes (Milestone 1 task 23, OPS-02; role-catalog
   // approval m1-23-lead-disputes, pending the owner): checked on the HQ object.
   'admissions.lead_dispute.decide': role,
+  // The HQ duplicate-person queue (Milestone 1 task 25): admissions_officer,
+  // role-catalog data since Milestone 1 task 1 (no catalog change), checked
+  // on the HQ object; the database checks it again with the two-person rule.
+  'admissions.duplicate_person.review': role,
 } as const satisfies Readonly<Record<string, PermissionDefinition>>;
 
 /** A permission code a route may declare. */
