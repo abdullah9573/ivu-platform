@@ -95,6 +95,14 @@
       "approver": "owner",
       "pullRequest": 95,
       "dataSha256": "41caf8609125aa282cf6aa24ee5e04ff18f8ccd510f181746721a353d4df4fce"
+    },
+    {
+      "id": "m1-26-identity-confirmation",
+      "summary": "Milestone 1 task 26: new permission admissions.identity.confirm (confirm an applicant's identity by document check, video call or in person, with the method, and read their identity document for it; Decisions 51) for admissions_officer, HQ only. Pending the owner's approval on the pull request.",
+      "preparedBy": "lead_agent",
+      "approver": "owner",
+      "pullRequest": 999,
+      "dataSha256": "bf8fa9ddbf3cec033927a6542652155e13e2195df5fa56a654bf2e3862ee35bb"
     }
   ],
   "permissions": [
@@ -317,6 +325,11 @@
       "code": "admissions.duplicate_person.review",
       "description": "Review a flagged duplicate applicant: keep separate or link (task 25).",
       "isSensitive": false
+    },
+    {
+      "code": "admissions.identity.confirm",
+      "description": "Confirm an applicant's identity by document check, video call or in person, recorded with the method, and read their identity document for it; HQ only (task 26, CMS-ADM-02, Decisions 51).",
+      "isSensitive": true
     },
     {
       "code": "admissions.lead_dispute.decide",
@@ -1217,6 +1230,7 @@
         "admissions.appeal.decide",
         "admissions.duplicate_person.review",
         "admissions.lead_dispute.decide",
+        "admissions.identity.confirm",
         "core.file.upload",
         "core.file.read"
       ],

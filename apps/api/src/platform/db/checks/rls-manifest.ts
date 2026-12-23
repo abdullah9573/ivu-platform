@@ -111,6 +111,11 @@ const ADMISSIONS_RETENTION_OWNER = 'fn_admissions_retention';
  * task 24).
  */
 const ADMISSIONS_SUBMIT_OWNER = 'fn_admissions_submit';
+/**
+ * Owner of the eligibility definers, the only writer of eligibility checks,
+ * eligibility decisions and identity confirmations (Milestone 1 task 26).
+ */
+const ADMISSIONS_ELIGIBILITY_OWNER = 'fn_admissions_eligibility';
 /** Every function owner of the identity write paths (task 12). */
 const IDENTITY_FUNCTION_OWNERS = [
   MEMBERSHIPS_OWNER,
@@ -756,6 +761,9 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
   'curriculum.program_outcomes',
   // Subjects that group programs for catalog search (task 22b).
   'curriculum.subjects',
+  // Eligibility rules per program version (Milestone 1 task 26): the
+  // eligibility definers read the rule in force as their owner.
+  'curriculum.eligibility_rule_versions',
   'compliance.country_policies',
   'compliance.program_authorizations',
   'compliance.program_authorization_locations',
@@ -783,6 +791,9 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
       ? { fn_franchise_agreements: ['SELECT'] as const }
       : {}),
     ...(table === 'privacy.retention_rules' ? { fn_privacy_retention: ['SELECT'] as const } : {}),
+    ...(table === 'curriculum.eligibility_rule_versions'
+      ? { [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'] as const }
+      : {}),
     // The country launch gate of activation and reinstatement runs as the
     // lifecycle functions' owner (task 21 follow-up, REG-01).
     ...(table === 'compliance.country_policies' ? { [TENANCY_OWNER]: ['SELECT'] as const } : {}),
@@ -1435,6 +1446,9 @@ const CATALOG_TABLES: readonly ManifestTable[] = [
         published_to: ['INSERT', 'UPDATE'],
         ...columns('UPDATE', ['status', 'program_authorization_id', 'withdrawal_reason_code']),
       },
+      // The eligibility gate reads the market of an application's entry
+      // (Milestone 1 task 26).
+      [ADMISSIONS_ELIGIBILITY_OWNER]: columns('SELECT', ['id', 'country_code', 'delivery_mode']),
     },
   },
 ];
@@ -1753,6 +1767,8 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       [ADMISSIONS_SUBMIT_OWNER]: ['SELECT'],
       [DEDUPE_OWNER]: ['SELECT'],
       [PERSON_LINKS_OWNER]: ['SELECT'],
+      // The eligibility definers read submitted applications (task 26).
+      [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'],
     },
     columnGrants: {
       app_api: {
@@ -1830,9 +1846,82 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
     table: 'admissions.application_documents',
     kind: 'H',
     scopeColumns: ['application_id'],
-    grants: { app_api: ['SELECT', 'DELETE'], app_api_hq: ['SELECT'] },
+    grants: {
+      app_api: ['SELECT', 'DELETE'],
+      app_api_hq: ['SELECT'],
+      [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'],
+    },
     columnGrants: {
       app_api: columns('INSERT', ['application_id', 'kind', 'file_id', 'file_purpose']),
+    },
+  },
+  // Eligibility (Milestone 1 task 26; data model 2.6; kind H children of
+  // applications, append-only): readable as the application is; written
+  // only by the eligibility definers (fn_admissions_eligibility).
+  {
+    table: 'admissions.eligibility_checks',
+    kind: 'H',
+    scopeColumns: ['application_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      [ADMISSIONS_ELIGIBILITY_OWNER]: columns('INSERT', [
+        'application_id',
+        'rule_version_id',
+        'check_code',
+        'finding',
+        'method',
+        'document_id',
+        'recorded_by',
+        'recorded_for_tenant_id',
+      ]),
+    },
+  },
+  {
+    table: 'admissions.eligibility_decisions',
+    kind: 'H',
+    scopeColumns: ['application_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      [ADMISSIONS_ELIGIBILITY_OWNER]: columns('INSERT', [
+        'application_id',
+        'sequence_no',
+        'rule_version_id',
+        'outcome',
+        'decided_by_kind',
+        'decided_by',
+        'acting_tenant_id',
+        'reason_code',
+        'program_authorization_id',
+        'check_ids',
+      ]),
+    },
+  },
+  {
+    table: 'admissions.identity_confirmations',
+    kind: 'H',
+    scopeColumns: ['application_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      [ADMISSIONS_ELIGIBILITY_OWNER]: columns('INSERT', [
+        'application_id',
+        'method',
+        'result',
+        'reason_code',
+        'document_id',
+        'confirmed_by',
+      ]),
     },
   },
   {
@@ -2826,6 +2915,19 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
         'row_version',
         'updated_at',
       ]),
+      // The staff document reader of applications (Milestone 1 task 26)
+      // finds the applicant's checked upload and its pinned version.
+      [ADMISSIONS_ELIGIBILITY_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'id',
+        'purpose',
+        'uploaded_by',
+        'status',
+        'scan_status',
+        's3_key',
+        's3_version_id',
+        'content_type',
+      ]),
     },
   },
   ...NOTIFICATIONS_TABLES,
@@ -2891,6 +2993,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     FINANCE_PAYMENTS_OWNER,
     FRANCHISE_ONBOARDING_OWNER,
     PRIVACY_REQUESTS_OWNER,
+    ADMISSIONS_ELIGIBILITY_OWNER,
   ],
   'app.tenant_ids()': [
     ...ALL_LOGIN_ROLES,
@@ -2902,6 +3005,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     FRANCHISE_ONBOARDING_OWNER,
     ADMISSIONS_SUBMIT_OWNER,
     PRIVACY_REQUESTS_OWNER,
+    ADMISSIONS_ELIGIBILITY_OWNER,
   ],
   'app.person_id()': [
     ...ALL_LOGIN_ROLES,
@@ -2915,6 +3019,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     FINANCE_WEBHOOKS_OWNER,
     FINANCE_PAYMENTS_OWNER,
     PRIVACY_REQUESTS_OWNER,
+    ADMISSIONS_ELIGIBILITY_OWNER,
   ],
   'app.scope_all()': [
     ...ALL_LOGIN_ROLES,
@@ -2934,6 +3039,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     FINANCE_WEBHOOKS_OWNER,
     FRANCHISE_ONBOARDING_OWNER,
     PRIVACY_REQUESTS_OWNER,
+    ADMISSIONS_ELIGIBILITY_OWNER,
   ],
   // The acting service principal (task 13): every login role, as policies need it.
   'app.service_principal_id()': [...ALL_LOGIN_ROLES, LEDGER_OWNER],
@@ -3426,6 +3532,25 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'privacy.person_on_hold(uuid)': [DEDUPE_OWNER, IDENTITY_OWNER],
   // The worker clears the fingerprints of withdrawn, unheld applicants.
   'core.unindex_withdrawn_applicants(integer)': ['app_worker'],
+  // Eligibility (Milestone 1 task 26): core answers the caller's admissions
+  // permission to the eligibility owner only; the owner-only helpers run as
+  // that owner; the API calls the steps, the rule read, the staff document
+  // reader and the offer blockers (an invoker function under the caller's RLS).
+  'core.caller_holds_admissions_permission(uuid, text)': [ADMISSIONS_ELIGIBILITY_OWNER],
+  'admissions.guard_eligibility_decision()': [],
+  'admissions.eligibility_application(uuid)': [],
+  'admissions.assert_counsellor(admissions.applications)': [],
+  'admissions.assert_hq_officer(admissions.applications, text)': [],
+  'admissions.assert_open_for_eligibility(admissions.applications)': [],
+  'admissions.eligibility_rule_in_force(uuid)': ['app_api'],
+  'admissions.eligibility_gate_facts(uuid)': ['app_api'],
+  'admissions.record_eligibility_check(uuid, text, text, text, uuid)': ['app_api'],
+  'admissions.evaluate_eligibility(uuid, uuid)': ['app_api'],
+  'admissions.request_eligibility_exception(uuid, text)': ['app_api'],
+  'admissions.decide_eligibility_exception(uuid, boolean, text, uuid)': ['app_api'],
+  'admissions.confirm_applicant_identity(uuid, text, text, text, uuid)': ['app_api'],
+  'admissions.staff_document_file(uuid, uuid)': ['app_api'],
+  'admissions.offer_blockers(uuid)': ['app_api'],
 };
 
 /**

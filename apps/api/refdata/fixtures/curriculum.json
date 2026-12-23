@@ -23,6 +23,14 @@
       "approver": "test_fixture",
       "pullRequest": 87,
       "dataSha256": "aeacd7df61b1079e6e32502a2af17a9a94689966017f405adb468256c9c0ba14"
+    },
+    {
+      "id": "fixture-m1-26-eligibility-rules",
+      "summary": "Fake eligibility rules of the example certificate, one in force and one effective in 2099, for the eligibility tests (Milestone 1 task 26); development and test databases only.",
+      "preparedBy": "lead_agent",
+      "approver": "test_fixture",
+      "pullRequest": 999,
+      "dataSha256": "e6470c2a7209be2b918824137b8767221de84399542ab0dd95b1e9d56732db19"
     }
   ],
   "creditTypes": [],
@@ -309,6 +317,33 @@
             }
           ]
         }
+      ]
+    }
+  ],
+  "eligibilityRules": [
+    {
+      "id": "019b2a01-0000-7000-8000-000000000501",
+      "programVersion": { "code": "EX-CERT", "version": 2 },
+      "versionNo": 1,
+      "status": "approved",
+      "effectiveFrom": "2020-01-01",
+      "approval": "fixture-m1-26-eligibility-rules",
+      "checks": [
+        { "code": "academic_entry", "kind": "academic", "evidence": "transcript" },
+        { "code": "english_level", "kind": "language", "evidence": "english_test" }
+      ]
+    },
+    {
+      "id": "019b2a01-0000-7000-8000-000000000502",
+      "programVersion": { "code": "EX-CERT", "version": 2 },
+      "versionNo": 2,
+      "status": "approved",
+      "effectiveFrom": "2099-01-01",
+      "approval": "fixture-m1-26-eligibility-rules",
+      "checks": [
+        { "code": "academic_entry", "kind": "academic", "evidence": "transcript" },
+        { "code": "english_level", "kind": "language", "evidence": "english_test" },
+        { "code": "work_experience", "kind": "experience", "evidence": "other" }
       ]
     }
   ]

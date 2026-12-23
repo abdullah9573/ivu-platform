@@ -175,6 +175,15 @@ export const ADVISORY_LOCK_KEYS = {
    * Milestone 1 task 57). Transaction-level.
    */
   dataExportRequests: 31,
+  /**
+   * The eligibility definers (admissions.record_eligibility_check(),
+   * evaluate_eligibility(), the exception steps, confirm_applicant_identity()
+   * and the decision guard): a keyed lock class, one lock per application.
+   * The eligibility writes of one application run one at a time, so a
+   * finding never lands beside the rule's decision and the decision chain
+   * never forks (OPS-03; Milestone 1 task 26). Transaction-level.
+   */
+  applicationEligibility: 33,
 } as const;
 
 /**
@@ -288,3 +297,10 @@ export const DUPLICATE_PERSON_LOCK_CLASS = 73_868_529;
  * id); two people sharing a hash only wait for each other, which is harmless.
  */
 export const DATA_EXPORT_REQUEST_LOCK_CLASS = 73_868_531;
+/**
+ * First key of the application-eligibility lock class (key 33): the IVU
+ * namespace digits followed by 33. The second key is hashtext(application
+ * id); two applications sharing a hash only wait for each other, which is
+ * harmless.
+ */
+export const APPLICATION_ELIGIBILITY_LOCK_CLASS = 73_868_533;

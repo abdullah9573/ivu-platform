@@ -177,6 +177,13 @@ export const PERMISSION_REGISTRY = {
   // role-catalog data since Milestone 1 task 1 (no catalog change), checked
   // on the HQ object; the database checks it again with the two-person rule.
   'admissions.duplicate_person.review': role,
+  // Eligibility (Milestone 1 task 26; CMS-ADM-03, OPS-03, Q-16): the HQ
+  // admissions officer decides exception requests (role-catalog data since
+  // Milestone 1 task 1) and confirms identities (Decisions 51; role-catalog
+  // approval m1-26-identity-confirmation, pending the owner), both checked
+  // on the HQ object; the database checks each code again.
+  'admissions.eligibility_exception.decide': role,
+  'admissions.identity.confirm': role,
 } as const satisfies Readonly<Record<string, PermissionDefinition>>;
 
 /** A permission code a route may declare. */

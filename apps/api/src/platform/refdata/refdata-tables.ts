@@ -306,6 +306,25 @@ export const REFDATA_TABLES: readonly RefdataTable[] = [
     removal: 'never',
   },
   {
+    // Eligibility rules (Milestone 1 task 26): versioned on their own, not a
+    // child of the program version (a new rule version may follow it).
+    table: 'curriculum.eligibility_rule_versions',
+    schema: 'curriculum',
+    columns: {
+      id: 'uuid',
+      program_version_id: 'uuid',
+      version_no: 'integer',
+      status: 'text',
+      effective_from: 'date',
+      checks: 'jsonb',
+      approved_by: 'text',
+      approval_ref: 'text',
+    },
+    key: ['id'],
+    mutable: versioned,
+    removal: 'never',
+  },
+  {
     table: 'curriculum.program_version_courses',
     schema: 'curriculum',
     columns: {
