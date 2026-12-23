@@ -78,4 +78,41 @@ export const EMAIL_TEMPLATES: Readonly<Record<string, EmailTemplateContent>> = {
       'This message was sent by IVU. Replies to this address are not read.\n',
     variables: ['requestId', 'recentRequests', 'namesApprover'],
   },
+  // A break-glass grant ended: every security auditor who may review it is
+  // told (Milestone 1 task 57, TEN-05; migration 20261223170100). IDs only:
+  // never who held the access or who approved it.
+  [templateKey('identity.break_glass_review_due', 1, 'en')]: {
+    code: 'identity.break_glass_review_due',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'IVU security notice: emergency access ended and needs your review',
+    text:
+      'Hello,\n\n' +
+      'You receive this because you hold the security auditor role at IVU HQ.\n\n' +
+      'An emergency (break-glass) access grant has ended (review {{reviewId}}). It needs an ' +
+      'independent review: check that the access was used only for its stated purpose and ' +
+      'record the outcome in the IVU staff portal.\n\n' +
+      'You are told because you neither held, requested nor approved this access. ' +
+      'Nobody who did may record the review.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['reviewId'],
+  },
+  // A bulk export was requested (Milestone 1 task 57, threat model Q-6;
+  // migration 20261223170100). IDs and counts only: never who asked or the data.
+  [templateKey('identity.bulk_export_requested', 1, 'en')]: {
+    code: 'identity.bulk_export_requested',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'IVU security notice: bulk data export requested',
+    text:
+      'Hello,\n\n' +
+      'You receive this because you hold the security auditor role at IVU HQ.\n\n' +
+      'A bulk data export was requested (export {{exportId}}): data of {{subjectCount}} ' +
+      'people across {{tenantCount}} tenants. It needs the approval of a privacy officer or ' +
+      'a security auditor other than the requester within 72 hours, or it expires.\n\n' +
+      'Review the export in the IVU staff portal. If you did not expect it, contact the ' +
+      'other security auditors at once.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['exportId', 'subjectCount', 'tenantCount'],
+  },
 };
