@@ -2073,7 +2073,16 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
     columnGrants: {
       [ADMISSIONS_OFFERS_OWNER]: {
         ...columns('INSERT', ['application_id', 'decision_id', 'grounds_code', 'filed_by']),
-        ...columns('UPDATE', ['status', 'decided_by', 'decided_at', 'outcome_reason_code']),
+        // The first of two officers upholding an eligibility appeal (owner
+        // decision 2026-12-24).
+        ...columns('UPDATE', [
+          'status',
+          'decided_by',
+          'decided_at',
+          'outcome_reason_code',
+          'first_upheld_by',
+          'first_upheld_reason_code',
+        ]),
       },
     },
   },
