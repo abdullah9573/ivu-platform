@@ -5,7 +5,8 @@
 // (Milestone 1 task 24) with the HQ duplicate-person queue (Milestone 1
 // task 25), and eligibility decisions with identity confirmations (Milestone
 // 1 task 26), and offers, waitlisting and decision appeals with the
-// applicant's notices (Milestone 1 task 27). Other code imports it only
+// applicant's notices (Milestone 1 task 27), and the equivalence and
+// transfer-credit workflow (Milestone 1 task 56). Other code imports it only
 // through this file (ADR-009).
 export { AdmissionsModule } from './admissions.module.js';
 export type { AdmissionsModuleOptions } from './admissions.module.js';
@@ -98,6 +99,21 @@ export type {
   HqEligibilityWrite,
   TenantEligibilityWrite,
 } from './eligibility/application/eligibility.js';
+export {
+  createCreditTransferRequest,
+  decideCreditTransfer,
+  issueCreditTransferDocumentDownload,
+  listCreditTransferQueue,
+  listTenantCreditTransfers,
+  readApprovedTransferCredits,
+  readCreditTransferCase,
+} from './equivalence/application/equivalence.js';
+export type {
+  ApprovedTransferCredit,
+  EquivalenceCaller,
+  HqEquivalenceWrite,
+  TenantEquivalenceWrite,
+} from './equivalence/application/equivalence.js';
 export {
   decideAppeal,
   decideApplication,

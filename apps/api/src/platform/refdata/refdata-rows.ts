@@ -307,6 +307,39 @@ export function refdataRows(set: RefdataSet): RefdataRows {
     });
   }
 
+  // Credit frameworks and equivalence mappings (HEF-02; task 56), after the
+  // credit types and courses.
+  const frameworkId = new Map<string, string>();
+  for (const framework of curriculum.creditFrameworks ?? []) {
+    frameworkId.set(`${framework.creditType}@${framework.versionNo}`, framework.id);
+    add('curriculum.credit_framework_versions', {
+      id: framework.id,
+      credit_type: framework.creditType,
+      version_no: framework.versionNo,
+      status: framework.status,
+      effective_from: framework.effectiveFrom,
+      learning_hours_per_credit_x100: framework.learningHoursPerCreditX100,
+      full_time_year_credits_x100: framework.fullTimeYearCreditsX100,
+      ...approvedCurriculum(framework.approval),
+    });
+  }
+  for (const mapping of curriculum.equivalenceMappings ?? []) {
+    add('curriculum.equivalence_mappings', {
+      id: mapping.id,
+      source_institution: mapping.sourceInstitution,
+      source_course_code: mapping.sourceCourseCode,
+      source_framework_version_id: frameworkId.get(
+        `${mapping.sourceFramework.creditType}@${mapping.sourceFramework.version}`,
+      )!,
+      min_source_credits_x100: mapping.minSourceCreditsX100,
+      target_course_id: courseId.get(mapping.targetCourse)!,
+      status: mapping.status,
+      valid_from: mapping.validFrom,
+      valid_to: mapping.validTo,
+      ...approvedCurriculum(mapping.approval),
+    });
+  }
+
   // Compliance (REG-01, REG-02, HEF-01).
   const compliance = set.compliance;
   const approvedCompliance = (id: string) => approvalFields(compliance.approvals, id);

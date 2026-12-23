@@ -121,8 +121,8 @@ export async function requestStudentAward(
       );
       const currency = version.rows[0]?.currency;
       if (currency === undefined) throw notFound();
-      // TODO(M1-28): check the student against sis.student_tenant_links of
-      // the book once the student record exists (loose reference, D9).
+      // TODO(M1-28b): check the student against sis.student_tenant_links of
+      // the book, as for invoices (loose reference until then, D9).
       const inserted = await tx.execute<{ id: string }>(
         sql`INSERT INTO finance.student_awards
               (tenant_id, student_person_id, fee_tenant_id, fee_schedule_version_id, kind,

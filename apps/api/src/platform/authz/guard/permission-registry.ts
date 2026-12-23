@@ -71,7 +71,15 @@ export const PERMISSION_REGISTRY = {
   // The starter catalog (db/migrations/core/20261219001200_role_catalog.pre.sql).
   'classroom.session.join': role,
   'assessment.attempt.submit': role,
-  'sis.record.read_own': role,
+  // The signed-in student's own record (GET /v1/students/me) and the own
+  // emergency contact (GET and PUT /v1/me/emergency-contact; owner decision
+  // 2026-12-21 on PR #55: no separate code): a self rule since Milestone 1
+  // task 28 (CMS-SIS-01). It is also the catalog code of the `student` self
+  // role, which GET /v1/me reports for menus. The routes name no person: the
+  // academic policy answers self scope only (404 without a record), and the
+  // contact definer writes the caller's own row only, never the email
+  // (IDN-12).
+  'sis.record.read_own': { self: true, requiresGlobalScope: false },
   'admissions.application.write_own': role,
   'admissions.lead.manage': role,
   // Publishing and withdrawing catalog entries (Milestone 1 task 22, OPS-10):
@@ -190,6 +198,11 @@ export const PERMISSION_REGISTRY = {
   // on the HQ object; the database checks each code again.
   'admissions.eligibility_exception.decide': role,
   'admissions.identity.confirm': role,
+  // Equivalence and transfer credit (Milestone 1 task 56; CMS-ADM-06,
+  // HEF-02): the HQ equivalence approver (role-catalog data since Milestone
+  // 1 task 65, approved on PR #61; no catalog change) reads the queue and
+  // decides, checked on the HQ object; the database checks it again.
+  'admissions.equivalence.decide': role,
   // The safeguarding route (Milestone 1 task 45, OPS-09, REG-04; codes and
   // holders from the role catalog, task 65, approved on PR #61): franchise
   // staff report on their tenant; the HQ safeguarding officer handles the

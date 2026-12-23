@@ -64,6 +64,11 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/break-glass-reviews/{reviewId}/record',
       '/v1/course-offerings/{offeringId}',
       '/v1/course-offerings/{offeringId}/sections',
+      // The HQ equivalence approver's queue and decisions (Milestone 1 task 56).
+      '/v1/credit-transfer-requests',
+      '/v1/credit-transfer-requests/{requestId}',
+      '/v1/credit-transfer-requests/{requestId}/decision',
+      '/v1/credit-transfer-requests/{requestId}/document/download',
       '/v1/data-exports',
       '/v1/data-exports/{exportId}',
       '/v1/data-exports/{exportId}/approve',
@@ -131,6 +136,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/me/applications/{applicationId}/privacy-notice',
       '/v1/me/applications/{applicationId}/submit',
       '/v1/me/applications/{applicationId}/withdraw',
+      // The person's own emergency contact (Milestone 1 task 28).
+      '/v1/me/emergency-contact',
       // Self uploads and franchise applications (Milestone 1 task 19).
       '/v1/me/files',
       '/v1/me/files/{fileId}',
@@ -197,6 +204,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/safeguarding-designations/current',
       '/v1/sections/{sectionId}',
       '/v1/security/incidents/affected-tenants',
+      // The student's own record (Milestone 1 task 28).
+      '/v1/students/me',
       '/v1/students/me/checkout-sessions/{sessionId}',
       '/v1/students/me/invoices/{invoiceId}/checkout-sessions',
       '/v1/tenants',
@@ -204,6 +213,8 @@ describe('OpenAPI document (task 14)', () => {
       // The handling tenant's applications (Milestone 1 task 24).
       '/v1/tenants/{tenantId}/applications',
       '/v1/tenants/{tenantId}/applications/{applicationId}',
+      // The counsellor's transfer-credit requests (Milestone 1 task 56).
+      '/v1/tenants/{tenantId}/applications/{applicationId}/credit-transfer-requests',
       // The counsellor's decisions (Milestone 1 task 27).
       '/v1/tenants/{tenantId}/applications/{applicationId}/decisions',
       // The counsellor's eligibility routes (Milestone 1 task 26).
