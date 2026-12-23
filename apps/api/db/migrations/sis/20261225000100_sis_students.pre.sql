@@ -400,8 +400,19 @@ CREATE POLICY person_links_select ON sis.student_tenant_links FOR SELECT
 -- Grants
 -- ---------------------------------------------------------------------------
 
+-- app_api (franchise staff, and the student in self scope) reads neither
+-- who applied (applicant_person_id) nor when the human first enrolled
+-- (first_enrolled_at, created_at): a franchise never learns that the person is known
+-- or studied elsewhere (task 25; privacy review of the owner decision of
+-- 2026-12-24). HQ reads every column with all-tenant scope.
 GRANT SELECT ON sis.students, sis.student_tenant_links, sis.program_enrollments,
-  sis.status_history TO app_api, app_api_hq;
+  sis.status_history TO app_api_hq;
+GRANT SELECT ON sis.student_tenant_links, sis.status_history TO app_api;
+GRANT SELECT (student_id, student_number) ON sis.students TO app_api;
+GRANT SELECT (id, student_id, program_version_id, intake_id, enrolled_via_tenant_id,
+              application_id, program_authorization_id, status, started_on, completed_on,
+              row_version, created_at, updated_at)
+  ON sis.program_enrollments TO app_api;
 GRANT SELECT ON app.scope_students TO app_api, app_api_hq;
 
 GRANT USAGE ON SCHEMA sis TO fn_sis_enrollment, fn_sis_links, fn_core_person_links;

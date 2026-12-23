@@ -23733,12 +23733,14 @@ BEGIN
           v_facts.handling_tenant_id, p_application_id, p_program_authorization_id, v_starts_on,
           v_facts.person_id)
   RETURNING id INTO v_enrollment;
-  -- 5. The timeline (D8).
+  -- 5. The timeline (D8), with the same neutral reason for every
+  -- enrollment: the franchise reads it, and a franchise never learns that
+  -- the person is known elsewhere (task 25); the linked-person fact is only
+  -- in HQ's audit event below.
   INSERT INTO sis.status_history (student_id, entity_type, entity_id, from_status, to_status,
                                   reason_code, actor_type, actor_id)
-  VALUES (v_student, 'sis.program_enrollment', v_enrollment, NULL, 'active',
-          CASE WHEN v_student = v_facts.person_id THEN 'offer_accepted'
-               ELSE 'offer_accepted_linked_person' END, CASE WHEN v_me IS NULL THEN 'system' ELSE 'person' END, v_me);
+  VALUES (v_student, 'sis.program_enrollment', v_enrollment, NULL, 'active', 'offer_accepted',
+          CASE WHEN v_me IS NULL THEN 'system' ELSE 'person' END, v_me);
   -- 6. The delivering link (D4).
   PERFORM sis.open_enrollment_link(v_enrollment, p_correlation_id);
   -- 7. The audit event, in the same transaction (02 D4 protected write
@@ -55703,8 +55705,8 @@ GRANT INSERT(correlation_id) ON TABLE admissions.status_history TO fn_admissions
 -- Name: TABLE student_tenant_links; Type: ACL; Schema: sis; Owner: app_migrator
 --
 
-GRANT SELECT ON TABLE sis.student_tenant_links TO app_api;
 GRANT SELECT ON TABLE sis.student_tenant_links TO app_api_hq;
+GRANT SELECT ON TABLE sis.student_tenant_links TO app_api;
 GRANT SELECT,INSERT ON TABLE sis.student_tenant_links TO fn_sis_links;
 GRANT SELECT ON TABLE sis.student_tenant_links TO fn_core_person_links;
 
@@ -60763,10 +60765,87 @@ GRANT INSERT(capacity),UPDATE(capacity) ON TABLE sis.intakes TO app_api;
 -- Name: TABLE program_enrollments; Type: ACL; Schema: sis; Owner: app_migrator
 --
 
-GRANT SELECT ON TABLE sis.program_enrollments TO app_api;
 GRANT SELECT ON TABLE sis.program_enrollments TO app_api_hq;
 GRANT SELECT,INSERT ON TABLE sis.program_enrollments TO fn_sis_enrollment;
 GRANT SELECT ON TABLE sis.program_enrollments TO fn_sis_links;
+
+--
+-- Name: COLUMN program_enrollments.id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE sis.program_enrollments TO app_api;
+
+--
+-- Name: COLUMN program_enrollments.student_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(student_id) ON TABLE sis.program_enrollments TO app_api;
+
+--
+-- Name: COLUMN program_enrollments.program_version_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(program_version_id) ON TABLE sis.program_enrollments TO app_api;
+
+--
+-- Name: COLUMN program_enrollments.intake_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(intake_id) ON TABLE sis.program_enrollments TO app_api;
+
+--
+-- Name: COLUMN program_enrollments.enrolled_via_tenant_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(enrolled_via_tenant_id) ON TABLE sis.program_enrollments TO app_api;
+
+--
+-- Name: COLUMN program_enrollments.application_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(application_id) ON TABLE sis.program_enrollments TO app_api;
+
+--
+-- Name: COLUMN program_enrollments.program_authorization_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(program_authorization_id) ON TABLE sis.program_enrollments TO app_api;
+
+--
+-- Name: COLUMN program_enrollments.status; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(status) ON TABLE sis.program_enrollments TO app_api;
+
+--
+-- Name: COLUMN program_enrollments.started_on; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(started_on) ON TABLE sis.program_enrollments TO app_api;
+
+--
+-- Name: COLUMN program_enrollments.completed_on; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(completed_on) ON TABLE sis.program_enrollments TO app_api;
+
+--
+-- Name: COLUMN program_enrollments.row_version; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(row_version) ON TABLE sis.program_enrollments TO app_api;
+
+--
+-- Name: COLUMN program_enrollments.created_at; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(created_at) ON TABLE sis.program_enrollments TO app_api;
+
+--
+-- Name: COLUMN program_enrollments.updated_at; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(updated_at) ON TABLE sis.program_enrollments TO app_api;
 
 --
 -- Name: TABLE sections; Type: ACL; Schema: sis; Owner: app_migrator
@@ -60838,8 +60917,8 @@ GRANT SELECT ON TABLE sis.session_types TO app_api;
 -- Name: TABLE status_history; Type: ACL; Schema: sis; Owner: app_migrator
 --
 
-GRANT SELECT ON TABLE sis.status_history TO app_api;
 GRANT SELECT ON TABLE sis.status_history TO app_api_hq;
+GRANT SELECT ON TABLE sis.status_history TO app_api;
 GRANT INSERT ON TABLE sis.status_history TO fn_sis_enrollment;
 
 --
@@ -60852,9 +60931,20 @@ GRANT USAGE ON SEQUENCE sis.student_number_seq TO fn_sis_enrollment;
 -- Name: TABLE students; Type: ACL; Schema: sis; Owner: app_migrator
 --
 
-GRANT SELECT ON TABLE sis.students TO app_api;
 GRANT SELECT ON TABLE sis.students TO app_api_hq;
 GRANT SELECT,INSERT ON TABLE sis.students TO fn_sis_enrollment;
+
+--
+-- Name: COLUMN students.student_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(student_id) ON TABLE sis.students TO app_api;
+
+--
+-- Name: COLUMN students.student_number; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(student_number) ON TABLE sis.students TO app_api;
 
 --
 -- PostgreSQL database dump complete

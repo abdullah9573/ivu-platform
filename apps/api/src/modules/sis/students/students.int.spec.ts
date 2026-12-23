@@ -1281,7 +1281,30 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
         `SELECT reason_code FROM sis.status_history WHERE entity_id = $1`,
         [(await enrollmentsOf(app.id))[0]!.id],
       );
-      expect(history).toEqual([{ reason_code: 'offer_accepted_linked_person' }]);
+      // The same neutral reason as any enrollment: the franchise never learns
+      // the person is known elsewhere (task 25); only HQ's audit says so.
+      expect(history).toEqual([{ reason_code: 'offer_accepted' }]);
+      const franchiseView = await as(
+        counsellorA,
+        sql`SELECT h.reason_code FROM sis.status_history h
+             WHERE h.student_id = ${survivor.applicant.personId}::uuid`,
+      );
+      expect(franchiseView.map((row) => row.reason_code)).toEqual([
+        'offer_accepted',
+        'offer_accepted',
+      ]);
+      // Franchise staff read neither who applied nor when the human first
+      // enrolled.
+      for (const column of [
+        sql`SELECT e.applicant_person_id FROM sis.program_enrollments e
+             WHERE e.application_id = ${app.id}::uuid`,
+        sql`SELECT s.first_enrolled_at FROM sis.students s
+             WHERE s.student_id = ${survivor.applicant.personId}::uuid`,
+        sql`SELECT s.created_at FROM sis.students s
+             WHERE s.student_id = ${survivor.applicant.personId}::uuid`,
+      ]) {
+        expect(await failureText(as(counsellorA, column))).toMatch(/permission denied/);
+      }
       const { rows } = await sealer.writerPool.query<{ target_id: string }>(
         `SELECT target_id::text FROM audit.events
           WHERE action = 'sis.student.linked_person_enrolled' AND subject_person_id = $1`,

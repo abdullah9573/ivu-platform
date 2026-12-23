@@ -1486,7 +1486,10 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
     table: 'sis.students',
     kind: 'S',
     scopeColumns: ['student_id'],
-    grants: { ...STUDENT_READERS, [SIS_ENROLLMENT_OWNER]: ['SELECT', 'INSERT'] },
+    grants: { app_api_hq: ['SELECT'], [SIS_ENROLLMENT_OWNER]: ['SELECT', 'INSERT'] },
+    // Never first_enrolled_at or created_at to app_api: a franchise never
+    // learns the person studied elsewhere (task 25).
+    columnGrants: { app_api: columns('SELECT', ['student_id', 'student_number']) },
   },
   {
     table: 'sis.student_tenant_links',
@@ -1506,9 +1509,28 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
     kind: 'S',
     scopeColumns: ['student_id'],
     grants: {
-      ...STUDENT_READERS,
+      app_api_hq: ['SELECT'],
       [SIS_ENROLLMENT_OWNER]: ['SELECT', 'INSERT'],
       [SIS_LINKS_OWNER]: ['SELECT'],
+    },
+    // Never applicant_person_id to app_api: who applied shows that a person
+    // HQ linked to the student exists (task 25).
+    columnGrants: {
+      app_api: columns('SELECT', [
+        'id',
+        'student_id',
+        'program_version_id',
+        'intake_id',
+        'enrolled_via_tenant_id',
+        'application_id',
+        'program_authorization_id',
+        'status',
+        'started_on',
+        'completed_on',
+        'row_version',
+        'created_at',
+        'updated_at',
+      ]),
     },
   },
   {

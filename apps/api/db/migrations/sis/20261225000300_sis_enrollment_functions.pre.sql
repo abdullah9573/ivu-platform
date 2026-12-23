@@ -29,8 +29,9 @@
 --      `sis.student.linked_person_enrolled`;
 --   4. the program enrollment keeps the application's program version and
 --      intake for life and the handling tenant as enrolled_via_tenant_id;
---   5. the status history gets `active` (reason `offer_accepted`, or
---      `offer_accepted_linked_person` when it joined a survivor's record);
+--   5. the status history gets `active` (reason `offer_accepted`, the same
+--      for an enrollment that joined a survivor's record: that fact is
+--      HQ's, in its audit event only);
 --   6. the delivering link to the recruiting tenant opens through
 --      sis.open_enrollment_link() (owner fn_sis_links, the only writer of
 --      links; executable only by fn_sis_enrollment).
@@ -246,12 +247,14 @@ BEGIN
           v_facts.handling_tenant_id, p_application_id, p_program_authorization_id, v_starts_on,
           v_facts.person_id)
   RETURNING id INTO v_enrollment;
-  -- 5. The timeline (D8).
+  -- 5. The timeline (D8), with the same neutral reason for every
+  -- enrollment: the franchise reads it, and a franchise never learns that
+  -- the person is known elsewhere (task 25); the linked-person fact is only
+  -- in HQ's audit event below.
   INSERT INTO sis.status_history (student_id, entity_type, entity_id, from_status, to_status,
                                   reason_code, actor_type, actor_id)
-  VALUES (v_student, 'sis.program_enrollment', v_enrollment, NULL, 'active',
-          CASE WHEN v_student = v_facts.person_id THEN 'offer_accepted'
-               ELSE 'offer_accepted_linked_person' END, CASE WHEN v_me IS NULL THEN 'system' ELSE 'person' END, v_me);
+  VALUES (v_student, 'sis.program_enrollment', v_enrollment, NULL, 'active', 'offer_accepted',
+          CASE WHEN v_me IS NULL THEN 'system' ELSE 'person' END, v_me);
   -- 6. The delivering link (D4).
   PERFORM sis.open_enrollment_link(v_enrollment, p_correlation_id);
   -- 7. The audit event, in the same transaction (02 D4 protected write

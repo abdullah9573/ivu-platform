@@ -68,9 +68,14 @@ export async function readOwnStudentRecord(
 ): Promise<OwnStudentRecord | undefined> {
   const context = selfScope(personId);
   const own = await withTransactionContext(db, context, async (tx) => {
+    // The first enrollment the student sees of their own (app_api never
+    // reads sis.students.first_enrolled_at: franchise staff use the same
+    // role, task 25).
     const student = await tx.execute<StudentRow>(
       sql`SELECT s.student_number,
-                 (extract(epoch FROM s.first_enrolled_at) * 1000)::float8 AS first_enrolled_ms
+                 (SELECT (extract(epoch FROM min(e.created_at)) * 1000)::float8
+                    FROM sis.program_enrollments e
+                   WHERE e.student_id = s.student_id) AS first_enrolled_ms
             FROM sis.students s WHERE s.student_id = ${personId}::uuid`,
     );
     if (student.rows[0] === undefined) return undefined;
