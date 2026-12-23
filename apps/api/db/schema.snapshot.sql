@@ -4258,6 +4258,87 @@ ALTER FUNCTION core.authz_tenant_edges(p_tenant_id uuid) OWNER TO fn_core_identi
 COMMENT ON FUNCTION core.authz_tenant_edges(p_tenant_id uuid) IS 'Parent edges of the current tenant tree, for the OpenFGA tuple sync (D16, task 13).';
 
 --
+-- Name: break_glass_review_refusal(uuid, uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.break_glass_review_refusal(p_person_id uuid, p_review_id uuid) RETURNS text
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_review record;
+BEGIN
+  IF NOT core.holds_standard_permission(p_person_id, app.hq_tenant_id(),
+                                        'core.break_glass.review') THEN
+    RETURN 'core.permission_denied';
+  END IF;
+  SELECT b.grantee_person_id, b.requested_by, b.approved_by, b.second_approver_id
+    INTO v_review
+    FROM core.break_glass_reviews b WHERE b.id = p_review_id;
+  IF NOT FOUND THEN
+    RETURN 'core.review_not_found';
+  END IF;
+  IF p_person_id = v_review.grantee_person_id THEN
+    RETURN 'core.review_by_grantee';
+  END IF;
+  IF p_person_id IN (v_review.requested_by, v_review.approved_by, v_review.second_approver_id) THEN
+    RETURN 'core.review_by_approver';
+  END IF;
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION core.break_glass_review_refusal(p_person_id uuid, p_review_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION break_glass_review_refusal(p_person_id uuid, p_review_id uuid); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.break_glass_review_refusal(p_person_id uuid, p_review_id uuid) IS 'Why a person may not review a break-glass grant, or NULL (Milestone 1 task 57).';
+
+--
+-- Name: break_glass_reviews_view(uuid, uuid, text, integer); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.break_glass_reviews_view(p_review_id uuid, p_after_id uuid, p_status text, p_limit integer) RETURNS TABLE(id_out uuid, grant_tenant_id_out uuid, grant_id_out uuid, role_code_out text, purpose_out text, grantee_person_id_out uuid, requested_by_out uuid, approved_by_out uuid, second_approver_id_out uuid, valid_from_out timestamp with time zone, valid_to_out timestamp with time zone, ended_at_out timestamp with time zone, end_reason_out text, status_out text, outcome_out text, finding_code_out text, reviewed_by_out uuid, reviewed_at_out timestamp with time zone, created_at_out timestamp with time zone)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF NOT core.holds_standard_permission(v_me, app.hq_tenant_id(), 'core.break_glass.review') THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not read break-glass reviews'
+      USING ERRCODE = '42501';
+  END IF;
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 101 THEN
+    RAISE EXCEPTION 'core.page_limit: the page size is 1 to 101' USING ERRCODE = '22023';
+  END IF;
+  RETURN QUERY
+    SELECT b.id, b.grant_tenant_id, b.grant_id, r.code, g.purpose, b.grantee_person_id,
+           b.requested_by, b.approved_by, b.second_approver_id, g.valid_from, g.valid_to,
+           b.ended_at, b.end_reason, b.status, b.outcome, b.finding_code, b.reviewed_by,
+           b.reviewed_at, b.created_at
+      FROM core.break_glass_reviews b
+      JOIN core.role_grants g ON g.tenant_id = b.grant_tenant_id AND g.id = b.grant_id
+      JOIN core.roles r ON r.id = g.role_id
+     WHERE (p_review_id IS NULL OR b.id = p_review_id)
+       AND (p_after_id IS NULL OR b.id > p_after_id)
+       AND (p_status IS NULL OR b.status = p_status)
+     ORDER BY b.id
+     LIMIT p_limit;
+END
+$$;
+
+ALTER FUNCTION core.break_glass_reviews_view(p_review_id uuid, p_after_id uuid, p_status text, p_limit integer) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION break_glass_reviews_view(p_review_id uuid, p_after_id uuid, p_status text, p_limit integer); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.break_glass_reviews_view(p_review_id uuid, p_after_id uuid, p_status text, p_limit integer) IS 'Break-glass reviews for holders of core.break_glass.review on HQ (Milestone 1 task 57).';
+
+--
 -- Name: privileged_removal_requests; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -5218,6 +5299,44 @@ ALTER FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name text, p_
 COMMENT ON FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name text, p_source_type text, p_source_id uuid, p_legal_name text, p_country_code text, p_timezone text) IS 'The only way to create a tenant (D13): scope, type and parent checks under the tree lock.';
 
 --
+-- Name: current_security_auditors(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.current_security_auditors() RETURNS SETOF uuid
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+  SELECT DISTINCT m.person_id
+    FROM core.role_grants g
+    JOIN core.memberships m ON m.tenant_id = g.tenant_id AND m.id = g.membership_id
+    JOIN core.roles r ON r.id = g.role_id
+   WHERE g.tenant_id = app.hq_tenant_id()
+     AND r.code = 'security_auditor'
+     AND r.status = 'active'
+     AND m.status = 'active'
+     AND m.valid_from <= pg_catalog.now()
+     AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now())
+     AND g.status = 'approved'
+     AND g.kind <> 'break_glass'
+     AND g.revoked_at IS NULL
+     AND g.valid_from <= pg_catalog.now()
+     AND (g.valid_to IS NULL OR g.valid_to > pg_catalog.now())
+     AND g.scope_object_id IS NULL
+     AND NOT core.privileged_grants_suspended(m.person_id);
+END
+$$;
+
+ALTER FUNCTION core.current_security_auditors() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION current_security_auditors(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.current_security_auditors() IS 'Current security_auditor holders on HQ, the HQ access alert recipients (Milestone 1 task 57).';
+
+--
 -- Name: current_staff_membership_ids(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -5233,6 +5352,135 @@ ALTER FUNCTION core.current_staff_membership_ids(p_tenant_id uuid) OWNER TO fn_c
 --
 
 COMMENT ON FUNCTION core.current_staff_membership_ids(p_tenant_id uuid) IS 'Ids of the tenant''s current staff memberships (activation readiness, Milestone 1 task 21).';
+
+--
+-- Name: data_export_permission(text); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.data_export_permission(p_kind text) RETURNS text
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN CASE p_kind WHEN 'finance_report'::text THEN 'finance.report.export'::text WHEN 'tenant_offboarding'::text THEN 'core.tenant.offboard'::text ELSE NULL::text END;
+
+ALTER FUNCTION core.data_export_permission(p_kind text) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION data_export_permission(p_kind text); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.data_export_permission(p_kind text) IS 'The requester permission of each data-export kind (Milestone 1 task 57).';
+
+--
+-- Name: data_exports_view(uuid, uuid, text, integer); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.data_exports_view(p_export_id uuid, p_after_id uuid, p_status text, p_limit integer) RETURNS TABLE(id_out uuid, tenant_id_out uuid, kind_out text, purpose_code_out text, requested_by_out uuid, requested_at_out timestamp with time zone, subject_count_out bigint, tenant_count_out bigint, row_count_out bigint, contains_personal_data_out boolean, is_bulk_out boolean, status_out text, expires_at_out timestamp with time zone, decided_by_out uuid, decided_at_out timestamp with time zone, released_at_out timestamp with time zone, released_subject_count_out bigint, released_tenant_count_out bigint, released_row_count_out bigint)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_all boolean;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.permission_denied: sign in first' USING ERRCODE = '42501';
+  END IF;
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 101 THEN
+    RAISE EXCEPTION 'core.page_limit: the page size is 1 to 101' USING ERRCODE = '22023';
+  END IF;
+  v_all := core.holds_standard_permission(v_me, app.hq_tenant_id(), 'core.data_export.approve');
+  RETURN QUERY
+    SELECT d.id, d.tenant_id, d.kind, d.purpose_code, d.requested_by, d.requested_at,
+           d.subject_count, d.tenant_count, d.row_count, d.contains_personal_data, d.is_bulk,
+           CASE WHEN d.status IN ('requested', 'approved') AND d.expires_at <= pg_catalog.now()
+                THEN 'expired' ELSE d.status END,
+           d.expires_at, d.decided_by, d.decided_at, d.released_at, d.released_subject_count,
+           d.released_tenant_count, d.released_row_count
+      FROM core.data_exports d
+     WHERE (v_all OR d.requested_by = v_me)
+       AND (p_export_id IS NULL OR d.id = p_export_id)
+       AND (p_after_id IS NULL OR d.id > p_after_id)
+       AND (p_status IS NULL
+            OR (CASE WHEN d.status IN ('requested', 'approved')
+                          AND d.expires_at <= pg_catalog.now()
+                     THEN 'expired' ELSE d.status END) = p_status)
+     ORDER BY d.id
+     LIMIT p_limit;
+END
+$$;
+
+ALTER FUNCTION core.data_exports_view(p_export_id uuid, p_after_id uuid, p_status text, p_limit integer) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION data_exports_view(p_export_id uuid, p_after_id uuid, p_status text, p_limit integer); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.data_exports_view(p_export_id uuid, p_after_id uuid, p_status text, p_limit integer) IS 'Restricted exports: all for approvers, their own for requesters (Milestone 1 task 57).';
+
+--
+-- Name: decide_data_export(uuid, boolean); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.decide_data_export(p_export_id uuid, p_approve boolean) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_export record;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.sign_in_required: sign in first' USING ERRCODE = '42501';
+  END IF;
+  IF p_approve IS NULL THEN
+    RAISE EXCEPTION 'core.export_decision_invalid: approve or reject' USING ERRCODE = '22023';
+  END IF;
+  IF NOT core.holds_standard_permission(v_me, app.hq_tenant_id(), 'core.data_export.approve') THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not decide exports'
+      USING ERRCODE = '42501';
+  END IF;
+  SELECT d.id, d.status, d.requested_by, d.expires_at, d.tenant_id, d.is_bulk INTO v_export
+    FROM core.data_exports d WHERE d.id = p_export_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'core.export_not_found: no such export' USING ERRCODE = '42704';
+  END IF;
+  IF v_export.requested_by = v_me THEN
+    RAISE EXCEPTION 'core.export_approver_is_requester: the requester never decides their own export'
+      USING ERRCODE = '42501';
+  END IF;
+  IF v_export.status <> 'requested' THEN
+    RAISE EXCEPTION 'core.export_not_pending: the export is already decided'
+      USING ERRCODE = '55000';
+  END IF;
+  -- The clock at the write, after the row lock (as 20261222000100).
+  IF v_export.expires_at <= pg_catalog.clock_timestamp() THEN
+    RAISE EXCEPTION 'core.export_expired: the request has expired' USING ERRCODE = '55000';
+  END IF;
+  UPDATE core.data_exports
+     SET status = CASE WHEN p_approve THEN 'approved' ELSE 'rejected' END,
+         decided_by = v_me, decided_at = pg_catalog.now(),
+         expires_at = CASE WHEN p_approve THEN pg_catalog.now() + interval '24 hours'
+                           ELSE expires_at END
+   WHERE id = p_export_id;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, severity, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'data_access',
+          CASE WHEN p_approve THEN 'core.data_export.approved' ELSE 'core.data_export.rejected' END,
+          'success', CASE WHEN v_export.is_bulk THEN 'bulk' ELSE 'standard' END,
+          CASE WHEN v_export.is_bulk THEN 'high' ELSE 'info' END, 'person', v_me,
+          'core.data_export', p_export_id, v_export.tenant_id);
+  RETURN p_export_id;
+END
+$$;
+
+ALTER FUNCTION core.decide_data_export(p_export_id uuid, p_approve boolean) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION decide_data_export(p_export_id uuid, p_approve boolean); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.decide_data_export(p_export_id uuid, p_approve boolean) IS 'Second-person approval or rejection of a restricted export (Milestone 1 task 57, TEN-05).';
 
 --
 -- Name: drop_published_outbox_partitions(interval, integer); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -5622,6 +5870,55 @@ ALTER FUNCTION core.erased_membership_guard() OWNER TO fn_core_identity;
 COMMENT ON FUNCTION core.erased_membership_guard() IS 'Refuses a membership for an erased person (task 46, security review of PR #91).';
 
 --
+-- Name: expire_data_exports(integer); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.expire_data_exports(p_limit integer) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_hq uuid := app.hq_tenant_id();
+  v_row record;
+  v_count integer := 0;
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 1000 THEN
+    RAISE EXCEPTION 'core.expiry_limit: the batch size is 1 to 1000'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  FOR v_row IN
+    UPDATE core.data_exports d
+       SET status = 'expired'
+     WHERE d.id IN (SELECT e.id FROM core.data_exports e
+                     WHERE e.status IN ('requested', 'approved')
+                       AND e.expires_at <= pg_catalog.now()
+                     ORDER BY e.expires_at
+                     LIMIT p_limit
+                     FOR UPDATE SKIP LOCKED)
+    RETURNING d.id, d.tenant_id, d.decided_by
+  LOOP
+    INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                              reason_code, actor_type, actor_id, target_type, target_id,
+                              target_tenant_id)
+    VALUES (v_hq, pg_catalog.now(), 1, 'data_access', 'core.data_export.expired', 'success',
+            CASE WHEN v_row.decided_by IS NULL THEN 'expired_unanswered'
+                 ELSE 'expired_unreleased' END,
+            'system', NULL, 'core.data_export', v_row.id, v_row.tenant_id);
+    v_count := v_count + 1;
+  END LOOP;
+  RETURN v_count;
+END
+$$;
+
+ALTER FUNCTION core.expire_data_exports(p_limit integer) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION expire_data_exports(p_limit integer); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.expire_data_exports(p_limit integer) IS 'Worker expiry sweep of exports past their decision or production end, audited (Milestone 1 task 57).';
+
+--
 -- Name: expire_privileged_removals(integer); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -5870,6 +6167,23 @@ ALTER FUNCTION core.holds_hq_privileged_role(p_person_id uuid) OWNER TO app_migr
 COMMENT ON FUNCTION core.holds_hq_privileged_role(p_person_id uuid) IS 'True when the person holds a current grant on an HQ privileged role (Milestone 1 task 4).';
 
 --
+-- Name: holds_standard_permission(uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_person_id IS NOT NULL) AND (EXISTS (SELECT 1 FROM (((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles r ON ((r.id = g.role_id))) JOIN core.role_permissions rp ON (((rp.role_id = g.role_id) AND (rp.permission_code = holds_standard_permission.p_permission_code)))) WHERE ((m.person_id = holds_standard_permission.p_person_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.status = 'approved'::text) AND (g.kind <> 'break_glass'::text) AND (g.revoked_at IS NULL) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (r.status = 'active'::text) AND (NOT ((r.scope_level <> 'self'::text) AND core.privileged_grants_suspended(holds_standard_permission.p_person_id))) AND ((g.tenant_id = holds_standard_permission.p_tenant_id) OR (r.inherits_down AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE ((c.ancestor_id = g.tenant_id) AND (c.descendant_id = holds_standard_permission.p_tenant_id))))))))));
+
+ALTER FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) IS 'core.has_permission() without break-glass grants (Milestone 1 task 57, TEN-05).';
+
+--
 -- Name: holds_unremovable_role(uuid, uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
 --
 
@@ -5884,6 +6198,59 @@ ALTER FUNCTION core.holds_unremovable_role(p_actor_id uuid, p_target_id uuid) OW
 --
 
 COMMENT ON FUNCTION core.holds_unremovable_role(p_actor_id uuid, p_target_id uuid) IS 'Target protection (R2-S2, R3-3): the target holds a current grant the actor may not remove.';
+
+--
+-- Name: hq_access_alert(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.hq_access_alert(p_alert_id uuid) RETURNS TABLE(kind_out text, review_id_out uuid, export_id_out uuid, recipient_person_id_out uuid, recipient_current_out boolean, subject_count_out bigint, tenant_count_out bigint)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+    SELECT a.kind, a.review_id, a.export_id, a.recipient_person_id,
+           EXISTS (SELECT 1 FROM core.current_security_auditors() AS s (person_id)
+                    WHERE s.person_id = a.recipient_person_id),
+           d.subject_count, d.tenant_count
+      FROM core.hq_access_alerts a
+      LEFT JOIN core.data_exports d ON d.id = a.export_id
+     WHERE a.id = p_alert_id;
+END
+$$;
+
+ALTER FUNCTION core.hq_access_alert(p_alert_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION hq_access_alert(p_alert_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.hq_access_alert(p_alert_id uuid) IS 'Source of an HQ access alert email: kind, subject, recipient and whether they still audit (Milestone 1 task 57).';
+
+--
+-- Name: hq_access_alert_address(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.hq_access_alert_address(p_alert_id uuid) RETURNS TABLE(dek_id_out uuid, email_enc_out bytea)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+    SELECT p.dek_id, p.email_enc
+      FROM core.hq_access_alert(p_alert_id) a
+      JOIN core.person_pii p ON p.person_id = a.recipient_person_id_out
+     WHERE a.recipient_current_out;
+END
+$$;
+
+ALTER FUNCTION core.hq_access_alert_address(p_alert_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION hq_access_alert_address(p_alert_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.hq_access_alert_address(p_alert_id uuid) IS 'Encrypted email of a current HQ access alert recipient, for the email job (Milestone 1 task 57).';
 
 --
 -- Name: index_applicant_identity(uuid, bytea, integer); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -6838,6 +7205,88 @@ ALTER FUNCTION core.offboarding_write_guard() OWNER TO fn_core_identity;
 --
 
 COMMENT ON FUNCTION core.offboarding_write_guard() IS 'Binds the worker''s offboarding writes to a request consumed in the same transaction (R2-S3).';
+
+--
+-- Name: open_break_glass_reviews(integer); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.open_break_glass_reviews(p_limit integer) RETURNS TABLE(review_id_out uuid, alerts_out integer)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_hq uuid := app.hq_tenant_id();
+  v_row record;
+  v_alert uuid;
+  v_alerts integer;
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 1000 THEN
+    RAISE EXCEPTION 'core.review_limit: the batch size is 1 to 1000'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  FOR v_row IN
+    INSERT INTO core.break_glass_reviews (grant_tenant_id, grant_id, grantee_person_id,
+                                          requested_by, approved_by, second_approver_id,
+                                          ended_at, end_reason)
+    SELECT e.tenant_id, e.id, e.person_id, e.requested_by, e.approved_by, e.second_approver_id,
+           e.ended_at, e.end_reason
+      FROM (SELECT g.tenant_id, g.id, m.person_id, g.requested_by, g.approved_by,
+                   g.second_approver_id,
+                   CASE WHEN g.revoked_at IS NOT NULL AND g.revoked_at < g.valid_to
+                        THEN g.revoked_at ELSE g.valid_to END AS ended_at,
+                   CASE WHEN g.revoked_at IS NOT NULL AND g.revoked_at < g.valid_to
+                        THEN 'revoked' ELSE 'expired' END AS end_reason
+              FROM core.role_grants g
+              JOIN core.memberships m ON m.tenant_id = g.tenant_id AND m.id = g.membership_id
+             WHERE g.kind = 'break_glass'
+               -- Active once: both approvals given (break_glass_rules).
+               AND g.status IN ('approved', 'revoked')
+               AND g.second_approver_id IS NOT NULL
+               AND (g.valid_to <= pg_catalog.now()
+                    OR (g.revoked_at IS NOT NULL AND g.revoked_at <= pg_catalog.now()))
+               AND NOT EXISTS (SELECT 1 FROM core.break_glass_reviews b
+                                WHERE b.grant_tenant_id = g.tenant_id AND b.grant_id = g.id)
+             ORDER BY ended_at
+             LIMIT p_limit) e
+    ON CONFLICT ON CONSTRAINT break_glass_reviews_once DO NOTHING
+    RETURNING id, grant_tenant_id, grant_id, grantee_person_id, requested_by, approved_by,
+              second_approver_id, end_reason
+  LOOP
+    INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                              reason_code, severity, actor_type, actor_id, target_type,
+                              target_id, target_tenant_id, subject_person_id)
+    VALUES (v_hq, pg_catalog.now(), 1, 'authorization', 'core.break_glass.review_opened',
+            'success', v_row.end_reason, 'high', 'system', NULL, 'core.role_grant',
+            v_row.grant_id, v_row.grant_tenant_id, v_row.grantee_person_id);
+    v_alerts := 0;
+    FOR v_alert IN
+      INSERT INTO core.hq_access_alerts (kind, review_id, recipient_person_id)
+      SELECT 'break_glass_review', v_row.id, a.person_id
+        FROM core.current_security_auditors() AS a (person_id)
+       WHERE a.person_id NOT IN (v_row.grantee_person_id, v_row.requested_by, v_row.approved_by,
+                                 v_row.second_approver_id)
+      RETURNING id
+    LOOP
+      INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
+                               aggregate_type, aggregate_id, payload)
+      VALUES (v_hq, 'system', NULL, 'core.break_glass.review_due', 1, 'core.hq_access_alert',
+              v_alert, pg_catalog.jsonb_build_object('alert_id', v_alert, 'review_id', v_row.id));
+      v_alerts := v_alerts + 1;
+    END LOOP;
+    review_id_out := v_row.id;
+    alerts_out := v_alerts;
+    RETURN NEXT;
+  END LOOP;
+END
+$$;
+
+ALTER FUNCTION core.open_break_glass_reviews(p_limit integer) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION open_break_glass_reviews(p_limit integer); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.open_break_glass_reviews(p_limit integer) IS 'Worker: one review and one alert per security auditor for each ended break-glass grant (Milestone 1 task 57, TEN-05).';
 
 --
 -- Name: outbox_identity_change(); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -8075,6 +8524,83 @@ ALTER FUNCTION core.reconcile_applicant_links(p_limit integer) OWNER TO fn_core_
 COMMENT ON FUNCTION core.reconcile_applicant_links(p_limit integer) IS 'Closes applicant links whose application is withdrawn or handled elsewhere (task 24 repair job).';
 
 --
+-- Name: record_break_glass_review(uuid, text, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.record_break_glass_review(p_review_id uuid, p_outcome text, p_finding_code text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+  v_me uuid := app.person_id();
+  v_refusal text;
+  v_review record;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.sign_in_required: sign in first' USING ERRCODE = '42501';
+  END IF;
+  IF p_outcome IS NULL OR p_outcome NOT IN ('justified', 'not_justified') THEN
+    RAISE EXCEPTION 'core.review_outcome_invalid: the outcome is justified or not_justified'
+      USING ERRCODE = '22023';
+  END IF;
+  IF p_finding_code IS NOT NULL AND p_finding_code !~ '^[a-z][a-z0-9_]{0,63}$' THEN
+    RAISE EXCEPTION 'core.reason_invalid: the finding is a code' USING ERRCODE = '22023';
+  END IF;
+  IF p_outcome = 'not_justified' AND p_finding_code IS NULL THEN
+    RAISE EXCEPTION 'core.review_finding_required: a use that was not justified needs a finding'
+      USING ERRCODE = '22023';
+  END IF;
+  -- A finding is only for a use that was not justified, so the audit
+  -- event's reason code always tells the outcome.
+  IF p_outcome = 'justified' AND p_finding_code IS NOT NULL THEN
+    RAISE EXCEPTION 'core.review_finding_unexpected: a justified use has no finding'
+      USING ERRCODE = '22023';
+  END IF;
+  -- The row lock first: two reviewers cannot both record.
+  SELECT b.id, b.status, b.grant_id, b.grant_tenant_id, b.grantee_person_id INTO v_review
+    FROM core.break_glass_reviews b WHERE b.id = p_review_id FOR UPDATE;
+  v_refusal := core.break_glass_review_refusal(v_me, p_review_id);
+  IF v_refusal = 'core.permission_denied' THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not review break-glass access'
+      USING ERRCODE = '42501';
+  ELSIF v_refusal = 'core.review_not_found' THEN
+    RAISE EXCEPTION 'core.review_not_found: no such review' USING ERRCODE = '42704';
+  ELSIF v_refusal = 'core.review_by_grantee' THEN
+    RAISE EXCEPTION 'core.review_by_grantee: the grantee never reviews their own access'
+      USING ERRCODE = '42501';
+  ELSIF v_refusal = 'core.review_by_approver' THEN
+    RAISE EXCEPTION 'core.review_by_approver: the requester and approvers never review the grant'
+      USING ERRCODE = '42501';
+  END IF;
+  IF v_review.status <> 'pending' THEN
+    RAISE EXCEPTION 'core.review_not_pending: the review is already recorded'
+      USING ERRCODE = '55000';
+  END IF;
+  UPDATE core.break_glass_reviews
+     SET status = 'reviewed', outcome = p_outcome, finding_code = p_finding_code,
+         reviewed_by = v_me, reviewed_at = pg_catalog.now()
+   WHERE id = p_review_id;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, severity, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, subject_person_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'authorization', 'core.break_glass.reviewed',
+          'success', coalesce(p_finding_code, p_outcome),
+          CASE WHEN p_outcome = 'not_justified' THEN 'high' ELSE 'info' END, 'person', v_me,
+          'core.role_grant', v_review.grant_id, v_review.grant_tenant_id,
+          v_review.grantee_person_id);
+  RETURN p_review_id;
+END
+$_$;
+
+ALTER FUNCTION core.record_break_glass_review(p_review_id uuid, p_outcome text, p_finding_code text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION record_break_glass_review(p_review_id uuid, p_outcome text, p_finding_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.record_break_glass_review(p_review_id uuid, p_outcome text, p_finding_code text) IS 'Records the independent review of an ended break-glass grant (Milestone 1 task 57, TEN-05).';
+
+--
 -- Name: record_idp_logout(text, text, text, timestamp with time zone); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -8502,6 +9028,75 @@ ALTER FUNCTION core.reject_tenant_status_change(p_change_id uuid, p_reason_code 
 COMMENT ON FUNCTION core.reject_tenant_status_change(p_change_id uuid, p_reason_code text) IS 'Closes a pending lifecycle change without applying it (Decision 9).';
 
 --
+-- Name: release_data_export(uuid, bigint, bigint, bigint); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.release_data_export(p_export_id uuid, p_subject_count bigint, p_tenant_count bigint, p_row_count bigint) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_export record;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.sign_in_required: sign in first' USING ERRCODE = '42501';
+  END IF;
+  SELECT d.id, d.status, d.requested_by, d.expires_at, d.tenant_id, d.kind, d.subject_count,
+         d.tenant_count, d.row_count
+    INTO v_export
+    FROM core.data_exports d WHERE d.id = p_export_id FOR UPDATE;
+  -- Someone else's export is not found: nobody learns it exists.
+  IF NOT FOUND OR v_export.requested_by <> v_me THEN
+    RAISE EXCEPTION 'core.export_not_found: no such export' USING ERRCODE = '42704';
+  END IF;
+  -- The requester must still hold the kind's permission.
+  IF NOT core.holds_standard_permission(v_me, v_export.tenant_id,
+                                        core.data_export_permission(v_export.kind)) THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may no longer export'
+      USING ERRCODE = '42501';
+  END IF;
+  IF v_export.status <> 'approved' THEN
+    RAISE EXCEPTION 'core.export_not_approved: an export needs a second person''s approval first'
+      USING ERRCODE = '55000';
+  END IF;
+  IF v_export.expires_at <= pg_catalog.clock_timestamp() THEN
+    RAISE EXCEPTION 'core.export_expired: the approval has expired' USING ERRCODE = '55000';
+  END IF;
+  IF p_subject_count IS NULL OR p_tenant_count IS NULL OR p_row_count IS NULL
+     OR p_subject_count < 0 OR p_tenant_count < 1 OR p_row_count < 0 THEN
+    RAISE EXCEPTION 'core.export_size_invalid: state the people, tenants and rows'
+      USING ERRCODE = '22023';
+  END IF;
+  IF p_subject_count > v_export.subject_count OR p_tenant_count > v_export.tenant_count
+     OR p_row_count > v_export.row_count THEN
+    RAISE EXCEPTION 'core.export_larger_than_approved: the export is larger than approved'
+      USING ERRCODE = '22023';
+  END IF;
+  UPDATE core.data_exports
+     SET status = 'ready', released_at = pg_catalog.now(),
+         released_subject_count = p_subject_count, released_tenant_count = p_tenant_count,
+         released_row_count = p_row_count
+   WHERE id = p_export_id;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'data_access', 'core.data_export.released',
+          'success', v_export.kind, 'person', v_me, 'core.data_export', p_export_id,
+          v_export.tenant_id);
+  RETURN p_export_id;
+END
+$$;
+
+ALTER FUNCTION core.release_data_export(p_export_id uuid, p_subject_count bigint, p_tenant_count bigint, p_row_count bigint) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION release_data_export(p_export_id uuid, p_subject_count bigint, p_tenant_count bigint, p_row_count bigint); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.release_data_export(p_export_id uuid, p_subject_count bigint, p_tenant_count bigint, p_row_count bigint) IS 'The requester records an approved export as produced, within its approval and size (Milestone 1 task 57, TEN-05).';
+
+--
 -- Name: role_conflicts; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -8666,6 +9261,123 @@ ALTER FUNCTION core.reparent_tenant(p_tenant_id uuid, p_new_parent_id uuid, p_va
 --
 
 COMMENT ON FUNCTION core.reparent_tenant(p_tenant_id uuid, p_new_parent_id uuid, p_valid_from timestamp with time zone) IS 'The only way to move a tenant (D13): HQ scope, type and cycle checks under the tree lock.';
+
+--
+-- Name: request_data_export(uuid, text, text, bigint, bigint, bigint, boolean); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.request_data_export(p_tenant_id uuid, p_kind text, p_purpose_code text, p_subject_count bigint, p_tenant_count bigint, p_row_count bigint, p_contains_personal_data boolean) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+  v_me uuid := app.person_id();
+  v_hq uuid := app.hq_tenant_id();
+  v_permission text := core.data_export_permission(p_kind);
+  v_id uuid;
+  v_bulk boolean;
+  v_alert uuid;
+  v_alerts integer := 0;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.sign_in_required: sign in first' USING ERRCODE = '42501';
+  END IF;
+  IF v_permission IS NULL THEN
+    RAISE EXCEPTION 'core.export_kind_unknown: no such export kind' USING ERRCODE = '22023';
+  END IF;
+  IF p_purpose_code IS NULL OR p_purpose_code !~ '^[a-z][a-z0-9_]{0,63}$' THEN
+    RAISE EXCEPTION 'core.reason_invalid: a purpose code is required' USING ERRCODE = '22023';
+  END IF;
+  IF p_contains_personal_data IS NULL OR p_subject_count IS NULL OR p_tenant_count IS NULL
+     OR p_row_count IS NULL OR p_subject_count < 0 OR p_tenant_count < 1 OR p_row_count < 0 THEN
+    RAISE EXCEPTION 'core.export_size_invalid: state the people, tenants and rows'
+      USING ERRCODE = '22023';
+  END IF;
+  -- Size limits (TEN-05); the CHECKs repeat them for every writer.
+  IF p_subject_count > 50000 OR p_tenant_count > 500 OR p_row_count > 500000 THEN
+    RAISE EXCEPTION 'core.export_too_large: an export holds at most 50000 people, 500 tenants and 500000 rows'
+      USING ERRCODE = '22023';
+  END IF;
+  -- An export across tenants is HQ's, kept on the HQ tenant.
+  IF p_tenant_count > 1 AND p_tenant_id IS DISTINCT FROM v_hq THEN
+    RAISE EXCEPTION 'core.export_scope_invalid: an export across tenants is requested on HQ'
+      USING ERRCODE = '22023';
+  END IF;
+  IF p_tenant_id IS NULL OR NOT core.holds_standard_permission(v_me, p_tenant_id, v_permission) THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not request this export'
+      USING ERRCODE = '42501';
+  END IF;
+  -- One requester's requests run one at a time, so the rate limit below
+  -- cannot race. Keyed two-key form, class 73868531 (key 31,
+  -- platform/db/advisory-locks.ts).
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868531, pg_catalog.hashtext(v_me::text));
+  v_bulk := p_subject_count > 500 OR p_tenant_count > 1;
+  -- Rate limits per requester over a rolling 24 hours (TEN-05).
+  IF (SELECT count(*) FROM core.data_exports d
+       WHERE d.requested_by = v_me
+         AND d.requested_at > pg_catalog.now() - interval '24 hours') >= 10 THEN
+    RAISE EXCEPTION 'core.export_rate_limited: at most 10 export requests per 24 hours'
+      USING ERRCODE = '55000';
+  END IF;
+  IF v_bulk AND (SELECT count(*) FROM core.data_exports d
+                  WHERE d.requested_by = v_me AND d.is_bulk
+                    AND d.requested_at > pg_catalog.now() - interval '24 hours') >= 3 THEN
+    RAISE EXCEPTION 'core.export_rate_limited: at most 3 bulk export requests per 24 hours'
+      USING ERRCODE = '55000';
+  END IF;
+  IF v_bulk AND EXISTS (SELECT 1 FROM core.data_exports d
+                         WHERE d.requested_by = v_me AND d.is_bulk
+                           AND d.status IN ('requested', 'approved')
+                           AND d.expires_at > pg_catalog.now()) THEN
+    RAISE EXCEPTION 'core.export_bulk_open: finish or let expire the open bulk export first'
+      USING ERRCODE = '55000';
+  END IF;
+  INSERT INTO core.data_exports (tenant_id, kind, purpose_code, requested_by, subject_count,
+                                 tenant_count, row_count, contains_personal_data, expires_at)
+  VALUES (p_tenant_id, p_kind, p_purpose_code, v_me, p_subject_count, p_tenant_count,
+          p_row_count, p_contains_personal_data, pg_catalog.now() + interval '72 hours')
+  RETURNING id INTO v_id;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, severity, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id)
+  VALUES (v_hq, pg_catalog.now(), 1, 'data_access', 'core.data_export.requested', 'success',
+          p_purpose_code, CASE WHEN v_bulk THEN 'high' ELSE 'info' END, 'person', v_me,
+          'core.data_export', v_id, p_tenant_id);
+  -- A bulk export alerts every security auditor (threat model Q-6), never
+  -- the requester.
+  IF v_bulk THEN
+    FOR v_alert IN
+      INSERT INTO core.hq_access_alerts (kind, export_id, recipient_person_id)
+      SELECT 'bulk_export', v_id, a.person_id
+        FROM core.current_security_auditors() AS a (person_id)
+       WHERE a.person_id <> v_me
+      RETURNING id
+    LOOP
+      INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
+                               aggregate_type, aggregate_id, payload)
+      VALUES (v_hq, 'person', v_me, 'core.data_export.bulk_requested', 1, 'core.hq_access_alert',
+              v_alert, pg_catalog.jsonb_build_object('alert_id', v_alert, 'export_id', v_id));
+      v_alerts := v_alerts + 1;
+    END LOOP;
+    -- Fail closed: a bulk export nobody independent is told about is never
+    -- requested (Q-6; security review of task 57). The whole request rolls
+    -- back.
+    IF v_alerts = 0 THEN
+      RAISE EXCEPTION 'core.export_no_auditor: no independent security auditor can be told of this bulk export'
+        USING ERRCODE = '55000';
+    END IF;
+  END IF;
+  RETURN v_id;
+END
+$_$;
+
+ALTER FUNCTION core.request_data_export(p_tenant_id uuid, p_kind text, p_purpose_code text, p_subject_count bigint, p_tenant_count bigint, p_row_count bigint, p_contains_personal_data boolean) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION request_data_export(p_tenant_id uuid, p_kind text, p_purpose_code text, p_subject_count bigint, p_tenant_count bigint, p_row_count bigint, p_contains_personal_data boolean); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.request_data_export(p_tenant_id uuid, p_kind text, p_purpose_code text, p_subject_count bigint, p_tenant_count bigint, p_row_count bigint, p_contains_personal_data boolean) IS 'Asks for a restricted export, size- and rate-limited; bulk exports alert security auditors (Milestone 1 task 57, TEN-05).';
 
 --
 -- Name: request_offboarding(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -19488,6 +20200,296 @@ COMMENT ON COLUMN core.authz_sync_runs.error_code IS 'class=internal';
 COMMENT ON COLUMN core.authz_sync_runs.created_at IS 'class=internal';
 
 --
+-- Name: break_glass_reviews; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.break_glass_reviews (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    grant_tenant_id uuid NOT NULL,
+    grant_id uuid NOT NULL,
+    grantee_person_id uuid NOT NULL,
+    requested_by uuid NOT NULL,
+    approved_by uuid NOT NULL,
+    second_approver_id uuid NOT NULL,
+    ended_at timestamp with time zone NOT NULL,
+    end_reason text NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    outcome text,
+    finding_code text,
+    reviewed_by uuid,
+    reviewed_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT break_glass_reviews_end_reason_known CHECK ((end_reason = ANY (ARRAY['expired'::text, 'revoked'::text]))),
+    CONSTRAINT break_glass_reviews_finding_format CHECK ((finding_code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT break_glass_reviews_independent CHECK (((reviewed_by IS NULL) OR ((reviewed_by <> grantee_person_id) AND (reviewed_by <> requested_by) AND (reviewed_by <> approved_by) AND (reviewed_by <> second_approver_id)))),
+    CONSTRAINT break_glass_reviews_outcome_known CHECK ((outcome = ANY (ARRAY['justified'::text, 'not_justified'::text]))),
+    CONSTRAINT break_glass_reviews_recorded CHECK ((((status = 'reviewed'::text) = (reviewed_by IS NOT NULL)) AND ((reviewed_by IS NULL) = (reviewed_at IS NULL)) AND ((reviewed_by IS NULL) = (outcome IS NULL)) AND ((outcome IS DISTINCT FROM 'not_justified'::text) OR (finding_code IS NOT NULL)) AND ((outcome = 'not_justified'::text) OR (finding_code IS NULL)))),
+    CONSTRAINT break_glass_reviews_status_known CHECK ((status = ANY (ARRAY['pending'::text, 'reviewed'::text])))
+);
+
+ALTER TABLE core.break_glass_reviews OWNER TO app_migrator;
+
+--
+-- Name: TABLE break_glass_reviews; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.break_glass_reviews IS 'Independent review of each ended break-glass grant (Milestone 1 task 57, TEN-05): written only by fn_core_identity functions.';
+
+--
+-- Name: COLUMN break_glass_reviews.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.break_glass_reviews.id IS 'class=internal';
+
+--
+-- Name: COLUMN break_glass_reviews.grant_tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.break_glass_reviews.grant_tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN break_glass_reviews.grant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.break_glass_reviews.grant_id IS 'class=internal';
+
+--
+-- Name: COLUMN break_glass_reviews.grantee_person_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.break_glass_reviews.grantee_person_id IS 'class=internal';
+
+--
+-- Name: COLUMN break_glass_reviews.requested_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.break_glass_reviews.requested_by IS 'class=internal';
+
+--
+-- Name: COLUMN break_glass_reviews.approved_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.break_glass_reviews.approved_by IS 'class=internal';
+
+--
+-- Name: COLUMN break_glass_reviews.second_approver_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.break_glass_reviews.second_approver_id IS 'class=internal';
+
+--
+-- Name: COLUMN break_glass_reviews.ended_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.break_glass_reviews.ended_at IS 'class=internal';
+
+--
+-- Name: COLUMN break_glass_reviews.end_reason; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.break_glass_reviews.end_reason IS 'class=internal';
+
+--
+-- Name: COLUMN break_glass_reviews.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.break_glass_reviews.status IS 'class=internal';
+
+--
+-- Name: COLUMN break_glass_reviews.outcome; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.break_glass_reviews.outcome IS 'class=internal';
+
+--
+-- Name: COLUMN break_glass_reviews.finding_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.break_glass_reviews.finding_code IS 'class=internal';
+
+--
+-- Name: COLUMN break_glass_reviews.reviewed_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.break_glass_reviews.reviewed_by IS 'class=internal';
+
+--
+-- Name: COLUMN break_glass_reviews.reviewed_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.break_glass_reviews.reviewed_at IS 'class=internal';
+
+--
+-- Name: COLUMN break_glass_reviews.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.break_glass_reviews.created_at IS 'class=internal';
+
+--
+-- Name: data_exports; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.data_exports (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    tenant_id uuid NOT NULL,
+    kind text NOT NULL,
+    purpose_code text NOT NULL,
+    requested_by uuid NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    subject_count bigint NOT NULL,
+    tenant_count bigint NOT NULL,
+    row_count bigint NOT NULL,
+    contains_personal_data boolean NOT NULL,
+    is_bulk boolean GENERATED ALWAYS AS (((subject_count > 500) OR (tenant_count > 1))) STORED,
+    status text DEFAULT 'requested'::text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    decided_by uuid,
+    decided_at timestamp with time zone,
+    released_at timestamp with time zone,
+    released_subject_count bigint,
+    released_tenant_count bigint,
+    released_row_count bigint,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT data_exports_decided CHECK ((((decided_by IS NULL) = (decided_at IS NULL)) AND ((status <> ALL (ARRAY['approved'::text, 'rejected'::text, 'ready'::text])) OR (decided_by IS NOT NULL)) AND ((status <> 'requested'::text) OR (decided_by IS NULL)))),
+    CONSTRAINT data_exports_kind_known CHECK ((kind = ANY (ARRAY['finance_report'::text, 'tenant_offboarding'::text]))),
+    CONSTRAINT data_exports_purpose_format CHECK ((purpose_code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT data_exports_released CHECK ((((status = 'ready'::text) = (released_at IS NOT NULL)) AND ((released_at IS NULL) = (released_subject_count IS NULL)) AND ((released_at IS NULL) = (released_tenant_count IS NULL)) AND ((released_at IS NULL) = (released_row_count IS NULL)) AND ((released_at IS NULL) OR (((released_subject_count >= 0) AND (released_subject_count <= subject_count)) AND ((released_tenant_count >= 1) AND (released_tenant_count <= tenant_count)) AND ((released_row_count >= 0) AND (released_row_count <= row_count)))))),
+    CONSTRAINT data_exports_row_count_range CHECK (((row_count >= 0) AND (row_count <= 500000))),
+    CONSTRAINT data_exports_second_person CHECK (((decided_by IS NULL) OR (decided_by <> requested_by))),
+    CONSTRAINT data_exports_status_known CHECK ((status = ANY (ARRAY['requested'::text, 'approved'::text, 'rejected'::text, 'expired'::text, 'ready'::text]))),
+    CONSTRAINT data_exports_subject_count_range CHECK (((subject_count >= 0) AND (subject_count <= 50000))),
+    CONSTRAINT data_exports_tenant_count_range CHECK (((tenant_count >= 1) AND (tenant_count <= 500)))
+);
+
+ALTER TABLE core.data_exports OWNER TO app_migrator;
+
+--
+-- Name: TABLE data_exports; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.data_exports IS 'Restricted exports with a second approver (Milestone 1 task 57; TEN-05, CMS-FIN-06): written only by fn_core_identity functions.';
+
+--
+-- Name: COLUMN data_exports.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.id IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.kind; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.kind IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.purpose_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.purpose_code IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.requested_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.requested_by IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.requested_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.requested_at IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.subject_count; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.subject_count IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.tenant_count; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.tenant_count IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.row_count; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.row_count IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.contains_personal_data; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.contains_personal_data IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.is_bulk; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.is_bulk IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.status IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.expires_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.expires_at IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.decided_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.decided_by IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.decided_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.decided_at IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.released_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.released_at IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.released_subject_count; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.released_subject_count IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.released_tenant_count; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.released_tenant_count IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.released_row_count; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.released_row_count IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.created_at IS 'class=internal';
+
+--
 -- Name: files; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -19678,6 +20680,65 @@ COMMENT ON COLUMN core.files.created_at IS 'class=internal';
 --
 
 COMMENT ON COLUMN core.files.updated_at IS 'class=internal';
+
+--
+-- Name: hq_access_alerts; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.hq_access_alerts (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    kind text NOT NULL,
+    review_id uuid,
+    export_id uuid,
+    recipient_person_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT hq_access_alerts_kind_known CHECK ((kind = ANY (ARRAY['break_glass_review'::text, 'bulk_export'::text]))),
+    CONSTRAINT hq_access_alerts_subject CHECK ((((kind = 'break_glass_review'::text) = (review_id IS NOT NULL)) AND ((kind = 'bulk_export'::text) = (export_id IS NOT NULL))))
+);
+
+ALTER TABLE core.hq_access_alerts OWNER TO app_migrator;
+
+--
+-- Name: TABLE hq_access_alerts; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.hq_access_alerts IS 'One alert per security auditor and break-glass review or bulk export (Milestone 1 task 57); written only by fn_core_identity.';
+
+--
+-- Name: COLUMN hq_access_alerts.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.hq_access_alerts.id IS 'class=internal';
+
+--
+-- Name: COLUMN hq_access_alerts.kind; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.hq_access_alerts.kind IS 'class=internal';
+
+--
+-- Name: COLUMN hq_access_alerts.review_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.hq_access_alerts.review_id IS 'class=internal';
+
+--
+-- Name: COLUMN hq_access_alerts.export_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.hq_access_alerts.export_id IS 'class=internal';
+
+--
+-- Name: COLUMN hq_access_alerts.recipient_person_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.hq_access_alerts.recipient_person_id IS 'class=internal';
+
+--
+-- Name: COLUMN hq_access_alerts.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.hq_access_alerts.created_at IS 'class=internal';
 
 --
 -- Name: idempotency_keys; Type: TABLE; Schema: core; Owner: app_migrator
@@ -28938,11 +29999,53 @@ ALTER TABLE ONLY core.authz_sync_runs
     ADD CONSTRAINT authz_sync_runs_pkey PRIMARY KEY (id);
 
 --
+-- Name: break_glass_reviews break_glass_reviews_once; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.break_glass_reviews
+    ADD CONSTRAINT break_glass_reviews_once UNIQUE (grant_tenant_id, grant_id);
+
+--
+-- Name: break_glass_reviews break_glass_reviews_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.break_glass_reviews
+    ADD CONSTRAINT break_glass_reviews_pkey PRIMARY KEY (id);
+
+--
+-- Name: data_exports data_exports_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.data_exports
+    ADD CONSTRAINT data_exports_pkey PRIMARY KEY (id);
+
+--
 -- Name: files files_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
 --
 
 ALTER TABLE ONLY core.files
     ADD CONSTRAINT files_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: hq_access_alerts hq_access_alerts_export_once; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.hq_access_alerts
+    ADD CONSTRAINT hq_access_alerts_export_once UNIQUE (export_id, recipient_person_id);
+
+--
+-- Name: hq_access_alerts hq_access_alerts_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.hq_access_alerts
+    ADD CONSTRAINT hq_access_alerts_pkey PRIMARY KEY (id);
+
+--
+-- Name: hq_access_alerts hq_access_alerts_review_once; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.hq_access_alerts
+    ADD CONSTRAINT hq_access_alerts_review_once UNIQUE (review_id, recipient_person_id);
 
 --
 -- Name: idempotency_keys idempotency_keys_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
@@ -30589,6 +31692,72 @@ CREATE INDEX program_authorizations_lookup_idx ON compliance.program_authorizati
 --
 
 CREATE INDEX accounts_person_idx ON core.accounts USING btree (person_id);
+
+--
+-- Name: break_glass_reviews_approver_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX break_glass_reviews_approver_idx ON core.break_glass_reviews USING btree (approved_by);
+
+--
+-- Name: break_glass_reviews_grantee_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX break_glass_reviews_grantee_idx ON core.break_glass_reviews USING btree (grantee_person_id);
+
+--
+-- Name: break_glass_reviews_pending_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX break_glass_reviews_pending_idx ON core.break_glass_reviews USING btree (created_at) WHERE (status = 'pending'::text);
+
+--
+-- Name: break_glass_reviews_requester_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX break_glass_reviews_requester_idx ON core.break_glass_reviews USING btree (requested_by);
+
+--
+-- Name: break_glass_reviews_reviewer_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX break_glass_reviews_reviewer_idx ON core.break_glass_reviews USING btree (reviewed_by);
+
+--
+-- Name: break_glass_reviews_second_approver_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX break_glass_reviews_second_approver_idx ON core.break_glass_reviews USING btree (second_approver_id);
+
+--
+-- Name: data_exports_decider_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX data_exports_decider_idx ON core.data_exports USING btree (decided_by);
+
+--
+-- Name: data_exports_open_end_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX data_exports_open_end_idx ON core.data_exports USING btree (expires_at) WHERE (status = ANY (ARRAY['requested'::text, 'approved'::text]));
+
+--
+-- Name: data_exports_requester_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX data_exports_requester_idx ON core.data_exports USING btree (requested_by, requested_at);
+
+--
+-- Name: data_exports_tenant_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX data_exports_tenant_idx ON core.data_exports USING btree (tenant_id);
+
+--
+-- Name: hq_access_alerts_recipient_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX hq_access_alerts_recipient_idx ON core.hq_access_alerts USING btree (recipient_person_id);
 
 --
 -- Name: idempotency_keys_expiry_idx; Type: INDEX; Schema: core; Owner: app_migrator
@@ -33213,6 +34382,90 @@ ALTER TABLE ONLY core.accounts
     ADD CONSTRAINT accounts_person_id_fkey FOREIGN KEY (person_id) REFERENCES core.persons(id);
 
 --
+-- Name: break_glass_reviews break_glass_reviews_approved_by_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.break_glass_reviews
+    ADD CONSTRAINT break_glass_reviews_approved_by_fkey FOREIGN KEY (approved_by) REFERENCES core.persons(id);
+
+--
+-- Name: break_glass_reviews break_glass_reviews_grant_fk; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.break_glass_reviews
+    ADD CONSTRAINT break_glass_reviews_grant_fk FOREIGN KEY (grant_tenant_id, grant_id) REFERENCES core.role_grants(tenant_id, id);
+
+--
+-- Name: break_glass_reviews break_glass_reviews_grantee_person_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.break_glass_reviews
+    ADD CONSTRAINT break_glass_reviews_grantee_person_id_fkey FOREIGN KEY (grantee_person_id) REFERENCES core.persons(id);
+
+--
+-- Name: break_glass_reviews break_glass_reviews_requested_by_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.break_glass_reviews
+    ADD CONSTRAINT break_glass_reviews_requested_by_fkey FOREIGN KEY (requested_by) REFERENCES core.persons(id);
+
+--
+-- Name: break_glass_reviews break_glass_reviews_reviewed_by_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.break_glass_reviews
+    ADD CONSTRAINT break_glass_reviews_reviewed_by_fkey FOREIGN KEY (reviewed_by) REFERENCES core.persons(id);
+
+--
+-- Name: break_glass_reviews break_glass_reviews_second_approver_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.break_glass_reviews
+    ADD CONSTRAINT break_glass_reviews_second_approver_id_fkey FOREIGN KEY (second_approver_id) REFERENCES core.persons(id);
+
+--
+-- Name: data_exports data_exports_decided_by_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.data_exports
+    ADD CONSTRAINT data_exports_decided_by_fkey FOREIGN KEY (decided_by) REFERENCES core.persons(id);
+
+--
+-- Name: data_exports data_exports_requested_by_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.data_exports
+    ADD CONSTRAINT data_exports_requested_by_fkey FOREIGN KEY (requested_by) REFERENCES core.persons(id);
+
+--
+-- Name: data_exports data_exports_tenant_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.data_exports
+    ADD CONSTRAINT data_exports_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES core.tenants(id);
+
+--
+-- Name: hq_access_alerts hq_access_alerts_export_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.hq_access_alerts
+    ADD CONSTRAINT hq_access_alerts_export_id_fkey FOREIGN KEY (export_id) REFERENCES core.data_exports(id);
+
+--
+-- Name: hq_access_alerts hq_access_alerts_recipient_person_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.hq_access_alerts
+    ADD CONSTRAINT hq_access_alerts_recipient_person_id_fkey FOREIGN KEY (recipient_person_id) REFERENCES core.persons(id);
+
+--
+-- Name: hq_access_alerts hq_access_alerts_review_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.hq_access_alerts
+    ADD CONSTRAINT hq_access_alerts_review_id_fkey FOREIGN KEY (review_id) REFERENCES core.break_glass_reviews(id);
+
+--
 -- Name: invitations invitations_accepted_person_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
 --
 
@@ -34761,6 +36014,12 @@ CREATE POLICY events_insert_grants ON audit.events FOR INSERT TO fn_core_grants 
 CREATE POLICY events_insert_hq ON audit.events FOR INSERT TO app_api_hq WITH CHECK (( SELECT app.scope_all() AS scope_all));
 
 --
+-- Name: events events_insert_hq_access; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_hq_access ON audit.events FOR INSERT TO fn_core_identity WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (((category = 'authorization'::text) AND (action = ANY (ARRAY['core.break_glass.review_opened'::text, 'core.break_glass.reviewed'::text]))) OR ((category = 'data_access'::text) AND (action = ANY (ARRAY['core.data_export.requested'::text, 'core.data_export.approved'::text, 'core.data_export.rejected'::text, 'core.data_export.released'::text, 'core.data_export.expired'::text]))))));
+
+--
 -- Name: events events_insert_identity; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
@@ -35305,6 +36564,12 @@ CREATE POLICY outbox_insert_grants ON core.outbox FOR INSERT TO fn_core_grants W
 --
 
 CREATE POLICY outbox_insert_hq ON core.outbox FOR INSERT TO app_api_hq WITH CHECK ((( SELECT app.scope_all() AS scope_all) AND (actor_type = 'person'::text) AND (actor_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: outbox outbox_insert_hq_access; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY outbox_insert_hq_access ON core.outbox FOR INSERT TO fn_core_identity WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (aggregate_type = 'core.hq_access_alert'::text) AND (event_type = ANY (ARRAY['core.break_glass.review_due'::text, 'core.data_export.bulk_requested'::text]))));
 
 --
 -- Name: outbox outbox_insert_identity; Type: POLICY; Schema: core; Owner: app_migrator
@@ -38497,6 +39762,20 @@ REVOKE ALL ON FUNCTION core.authz_tenant_edges(p_tenant_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.authz_tenant_edges(p_tenant_id uuid) TO app_worker;
 
 --
+-- Name: FUNCTION break_glass_review_refusal(p_person_id uuid, p_review_id uuid); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.break_glass_review_refusal(p_person_id uuid, p_review_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.break_glass_review_refusal(p_person_id uuid, p_review_id uuid) TO fn_core_identity;
+
+--
+-- Name: FUNCTION break_glass_reviews_view(p_review_id uuid, p_after_id uuid, p_status text, p_limit integer); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.break_glass_reviews_view(p_review_id uuid, p_after_id uuid, p_status text, p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.break_glass_reviews_view(p_review_id uuid, p_after_id uuid, p_status text, p_limit integer) TO app_api;
+
+--
 -- Name: TABLE privileged_removal_requests; Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -38739,11 +40018,39 @@ REVOKE ALL ON FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name 
 GRANT ALL ON FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name text, p_source_type text, p_source_id uuid, p_legal_name text, p_country_code text, p_timezone text) TO app_api_hq;
 
 --
+-- Name: FUNCTION current_security_auditors(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.current_security_auditors() FROM PUBLIC;
+GRANT ALL ON FUNCTION core.current_security_auditors() TO fn_core_identity;
+
+--
 -- Name: FUNCTION current_staff_membership_ids(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
 REVOKE ALL ON FUNCTION core.current_staff_membership_ids(p_tenant_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.current_staff_membership_ids(p_tenant_id uuid) TO fn_franchise_onboarding;
+
+--
+-- Name: FUNCTION data_export_permission(p_kind text); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.data_export_permission(p_kind text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.data_export_permission(p_kind text) TO fn_core_identity;
+
+--
+-- Name: FUNCTION data_exports_view(p_export_id uuid, p_after_id uuid, p_status text, p_limit integer); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.data_exports_view(p_export_id uuid, p_after_id uuid, p_status text, p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.data_exports_view(p_export_id uuid, p_after_id uuid, p_status text, p_limit integer) TO app_api;
+
+--
+-- Name: FUNCTION decide_data_export(p_export_id uuid, p_approve boolean); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.decide_data_export(p_export_id uuid, p_approve boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.decide_data_export(p_export_id uuid, p_approve boolean) TO app_api;
 
 --
 -- Name: FUNCTION drop_published_outbox_partitions(p_keep interval, p_limit integer); Type: ACL; Schema: core; Owner: app_migrator
@@ -38778,6 +40085,13 @@ REVOKE ALL ON FUNCTION core.erased_account_guard() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION core.erased_membership_guard() FROM PUBLIC;
+
+--
+-- Name: FUNCTION expire_data_exports(p_limit integer); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.expire_data_exports(p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.expire_data_exports(p_limit integer) TO app_worker;
 
 --
 -- Name: FUNCTION expire_privileged_removals(p_limit integer); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -38839,12 +40153,33 @@ REVOKE ALL ON FUNCTION core.holds_hq_privileged_role(p_person_id uuid) FROM PUBL
 GRANT ALL ON FUNCTION core.holds_hq_privileged_role(p_person_id uuid) TO fn_core_identity;
 
 --
+-- Name: FUNCTION holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) TO fn_core_identity;
+
+--
 -- Name: FUNCTION holds_unremovable_role(p_actor_id uuid, p_target_id uuid); Type: ACL; Schema: core; Owner: app_migrator
 --
 
 REVOKE ALL ON FUNCTION core.holds_unremovable_role(p_actor_id uuid, p_target_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.holds_unremovable_role(p_actor_id uuid, p_target_id uuid) TO fn_core_memberships;
 GRANT ALL ON FUNCTION core.holds_unremovable_role(p_actor_id uuid, p_target_id uuid) TO fn_core_identity;
+
+--
+-- Name: FUNCTION hq_access_alert(p_alert_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.hq_access_alert(p_alert_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.hq_access_alert(p_alert_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION hq_access_alert_address(p_alert_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.hq_access_alert_address(p_alert_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.hq_access_alert_address(p_alert_id uuid) TO app_worker;
 
 --
 -- Name: FUNCTION index_applicant_identity(p_application_id uuid, p_hmac bytea, p_key_version integer); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -39158,6 +40493,13 @@ GRANT ALL ON FUNCTION core.offboarding_request_identities(p_request_id uuid) TO 
 --
 
 REVOKE ALL ON FUNCTION core.offboarding_write_guard() FROM PUBLIC;
+
+--
+-- Name: FUNCTION open_break_glass_reviews(p_limit integer); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.open_break_glass_reviews(p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.open_break_glass_reviews(p_limit integer) TO app_worker;
 
 --
 -- Name: FUNCTION outbox_identity_change(); Type: ACL; Schema: core; Owner: app_migrator
@@ -39555,6 +40897,13 @@ REVOKE ALL ON FUNCTION core.reconcile_applicant_links(p_limit integer) FROM PUBL
 GRANT ALL ON FUNCTION core.reconcile_applicant_links(p_limit integer) TO app_worker;
 
 --
+-- Name: FUNCTION record_break_glass_review(p_review_id uuid, p_outcome text, p_finding_code text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.record_break_glass_review(p_review_id uuid, p_outcome text, p_finding_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.record_break_glass_review(p_review_id uuid, p_outcome text, p_finding_code text) TO app_api;
+
+--
 -- Name: FUNCTION record_idp_logout(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -39626,6 +40975,13 @@ GRANT ALL ON FUNCTION core.reject_tenant_status_change(p_change_id uuid, p_reaso
 GRANT ALL ON FUNCTION core.reject_tenant_status_change(p_change_id uuid, p_reason_code text) TO app_api_hq;
 
 --
+-- Name: FUNCTION release_data_export(p_export_id uuid, p_subject_count bigint, p_tenant_count bigint, p_row_count bigint); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.release_data_export(p_export_id uuid, p_subject_count bigint, p_tenant_count bigint, p_row_count bigint) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.release_data_export(p_export_id uuid, p_subject_count bigint, p_tenant_count bigint, p_row_count bigint) TO app_api;
+
+--
 -- Name: TABLE role_conflicts; Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -39649,6 +41005,13 @@ GRANT ALL ON FUNCTION core.removal_approver_conflicted(p_person_id uuid) TO fn_c
 
 REVOKE ALL ON FUNCTION core.reparent_tenant(p_tenant_id uuid, p_new_parent_id uuid, p_valid_from timestamp with time zone) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.reparent_tenant(p_tenant_id uuid, p_new_parent_id uuid, p_valid_from timestamp with time zone) TO app_api_hq;
+
+--
+-- Name: FUNCTION request_data_export(p_tenant_id uuid, p_kind text, p_purpose_code text, p_subject_count bigint, p_tenant_count bigint, p_row_count bigint, p_contains_personal_data boolean); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.request_data_export(p_tenant_id uuid, p_kind text, p_purpose_code text, p_subject_count bigint, p_tenant_count bigint, p_row_count bigint, p_contains_personal_data boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.request_data_export(p_tenant_id uuid, p_kind text, p_purpose_code text, p_subject_count bigint, p_tenant_count bigint, p_row_count bigint, p_contains_personal_data boolean) TO app_api;
 
 --
 -- Name: FUNCTION request_offboarding(p_person_id uuid, p_reason_code text); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -42448,6 +43811,96 @@ GRANT UPDATE(updated_at) ON TABLE core.accounts TO fn_core_identity;
 GRANT SELECT,INSERT ON TABLE core.authz_sync_runs TO app_worker;
 
 --
+-- Name: TABLE break_glass_reviews; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE core.break_glass_reviews TO fn_core_identity;
+
+--
+-- Name: COLUMN break_glass_reviews.status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE core.break_glass_reviews TO fn_core_identity;
+
+--
+-- Name: COLUMN break_glass_reviews.outcome; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(outcome) ON TABLE core.break_glass_reviews TO fn_core_identity;
+
+--
+-- Name: COLUMN break_glass_reviews.finding_code; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(finding_code) ON TABLE core.break_glass_reviews TO fn_core_identity;
+
+--
+-- Name: COLUMN break_glass_reviews.reviewed_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(reviewed_by) ON TABLE core.break_glass_reviews TO fn_core_identity;
+
+--
+-- Name: COLUMN break_glass_reviews.reviewed_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(reviewed_at) ON TABLE core.break_glass_reviews TO fn_core_identity;
+
+--
+-- Name: TABLE data_exports; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE core.data_exports TO fn_core_identity;
+
+--
+-- Name: COLUMN data_exports.status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE core.data_exports TO fn_core_identity;
+
+--
+-- Name: COLUMN data_exports.expires_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(expires_at) ON TABLE core.data_exports TO fn_core_identity;
+
+--
+-- Name: COLUMN data_exports.decided_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(decided_by) ON TABLE core.data_exports TO fn_core_identity;
+
+--
+-- Name: COLUMN data_exports.decided_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(decided_at) ON TABLE core.data_exports TO fn_core_identity;
+
+--
+-- Name: COLUMN data_exports.released_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(released_at) ON TABLE core.data_exports TO fn_core_identity;
+
+--
+-- Name: COLUMN data_exports.released_subject_count; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(released_subject_count) ON TABLE core.data_exports TO fn_core_identity;
+
+--
+-- Name: COLUMN data_exports.released_tenant_count; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(released_tenant_count) ON TABLE core.data_exports TO fn_core_identity;
+
+--
+-- Name: COLUMN data_exports.released_row_count; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(released_row_count) ON TABLE core.data_exports TO fn_core_identity;
+
+--
 -- Name: TABLE files; Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -42570,6 +44023,12 @@ GRANT UPDATE(row_version) ON TABLE core.files TO app_worker;
 
 GRANT UPDATE(updated_at) ON TABLE core.files TO app_api;
 GRANT UPDATE(updated_at) ON TABLE core.files TO app_worker;
+
+--
+-- Name: TABLE hq_access_alerts; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE core.hq_access_alerts TO fn_core_identity;
 
 --
 -- Name: TABLE idempotency_keys; Type: ACL; Schema: core; Owner: app_migrator

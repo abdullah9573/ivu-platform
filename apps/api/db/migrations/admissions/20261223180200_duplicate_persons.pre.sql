@@ -5,7 +5,7 @@
 --
 -- HQ owns the one global identity of each person. When an applicant
 -- submits, the API stores their identity HMAC (core.index_applicant_identity(),
--- 20261223160100) and then asks admissions.flag_duplicate_persons() to
+-- 20261223180100) and then asks admissions.flag_duplicate_persons() to
 -- compare it with every other person's. A match is flagged, never refused:
 -- the submission goes on exactly as without one, the applicant's answer is
 -- the same, and the franchise handling the application never learns that

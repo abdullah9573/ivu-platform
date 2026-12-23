@@ -115,6 +115,9 @@ export function renderInApp(
  */
 export const IN_APP_AUDIENCES: Readonly<Record<string, { readonly role: string }>> = {
   'identity.privileged_removal_requested': { role: 'security_auditor' },
+  // Milestone 1 task 57: break-glass reviews and bulk exports (TEN-05, Q-6).
+  'identity.break_glass_review_due': { role: 'security_auditor' },
+  'identity.bulk_export_requested': { role: 'security_auditor' },
 };
 
 /** Every in-app template version in code, keyed by templateKey(). */
@@ -145,5 +148,29 @@ export const IN_APP_TEMPLATES: Readonly<Record<string, InAppTemplateContent>> = 
       'days: {{recentRequests}}. Suspected takeover of a privacy officer or security auditor: ' +
       '{{namesApprover}}.',
     variables: { requestId: 'id', recentRequests: 'count', namesApprover: 'flag' },
+  },
+  // A break-glass grant ended and needs an independent review (Milestone 1
+  // task 57, TEN-05): the review id only.
+  [templateKey('identity.break_glass_review_due', 1, 'en')]: {
+    code: 'identity.break_glass_review_due',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Emergency access ended: review needed',
+    text:
+      'An emergency (break-glass) access grant has ended (review {{reviewId}}). Check that it ' +
+      'was used only for its stated purpose and record the outcome.',
+    variables: { reviewId: 'id' },
+  },
+  // A bulk export was requested (Milestone 1 task 57, threat model Q-6): the
+  // export id and its size only.
+  [templateKey('identity.bulk_export_requested', 1, 'en')]: {
+    code: 'identity.bulk_export_requested',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Bulk data export requested',
+    text:
+      'A bulk data export was requested (export {{exportId}}): data of {{subjectCount}} people ' +
+      'across {{tenantCount}} tenants. It needs a second approver within 72 hours.',
+    variables: { exportId: 'id', subjectCount: 'count', tenantCount: 'count' },
   },
 };

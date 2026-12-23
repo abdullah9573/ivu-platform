@@ -24,7 +24,7 @@ import type { LeadCaller } from '../../leads/application/leads.js';
 
 // Duplicate-person detection and the HQ review queue (Milestone 1 task 25;
 // SRS "global student identity"; database design D3, D9, D14, D23;
-// migration 20261223160200; decision log 2026-12-23).
+// migration 20261223180200; decision log 2026-12-23).
 //
 // After a submission the applicant's own session asks the database to flag
 // every person whose identity HMAC matches theirs
