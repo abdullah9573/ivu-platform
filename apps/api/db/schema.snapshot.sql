@@ -4591,6 +4591,23 @@ ALTER FUNCTION core.caller_holds_franchise_permission(p_tenant_id uuid, p_permis
 COMMENT ON FUNCTION core.caller_holds_franchise_permission(p_tenant_id uuid, p_permission_code text) IS 'The signed-in caller holds franchise.lifecycle.activate or core.membership.manage on the tenant (onboarding, Milestone 1 task 21).';
 
 --
+-- Name: caller_holds_funding_check_permission(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_holds_funding_check_permission(p_tenant_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_tenant_id IS NOT NULL) AND (app.person_id() IS NOT NULL) AND core.has_permission(app.person_id(), p_tenant_id, 'franchise.funding.check'::text));
+
+ALTER FUNCTION core.caller_holds_funding_check_permission(p_tenant_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_holds_funding_check_permission(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_holds_funding_check_permission(p_tenant_id uuid) IS 'The signed-in caller holds franchise.funding.check on the tenant (teach-out funding checks, owner decision 2026-12-23).';
+
+--
 -- Name: holds_hq_permission(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -16850,8 +16867,23 @@ DECLARE
   v_me uuid := app.person_id();
   v_plan_status text;
 BEGIN
-  IF NOT franchise.onboarding_writer(TG_RELID, NEW.tenant_id) THEN
-    RETURN NEW;
+  -- Submitting stays with the HQ holders of `franchise.lifecycle.activate`
+  -- (the onboarding route's code); checking is HQ finance's
+  -- `franchise.funding.check` (owner decision 2026-12-23). The two codes
+  -- sit in conflicting roles (franchise_director, hq_finance_approver), and
+  -- the checker is never the submitter (below), so four eyes hold twice.
+  IF TG_OP = 'INSERT' THEN
+    IF NOT franchise.onboarding_writer(TG_RELID, NEW.tenant_id) THEN
+      RETURN NEW;
+    END IF;
+  ELSE
+    IF NOT franchise.agreement_writer(TG_RELID, NEW.tenant_id) THEN
+      RETURN NEW;
+    END IF;
+    IF NOT core.caller_holds_funding_check_permission(NEW.tenant_id) THEN
+      RAISE EXCEPTION 'franchise.permission_denied: the caller may not check teach-out funding'
+        USING ERRCODE = '42501';
+    END IF;
   END IF;
   IF TG_OP = 'INSERT' THEN
     IF NEW.status <> 'submitted' OR NEW.submitted_by IS DISTINCT FROM v_me
@@ -16926,7 +16958,7 @@ ALTER FUNCTION franchise.check_funding_check() OWNER TO app_migrator;
 -- Name: FUNCTION check_funding_check(); Type: COMMENT; Schema: franchise; Owner: app_migrator
 --
 
-COMMENT ON FUNCTION franchise.check_funding_check() IS 'Row trigger before writes: HQ submits funding evidence; another HQ person checks it (HEF-12, Decisions 37).';
+COMMENT ON FUNCTION franchise.check_funding_check() IS 'Row trigger before writes: an HQ holder of franchise.lifecycle.activate submits funding evidence; another HQ person holding franchise.funding.check (HQ finance) checks it (HEF-12, Decisions 37, owner decision 2026-12-23).';
 
 --
 -- Name: check_onboarding_task(); Type: FUNCTION; Schema: franchise; Owner: app_migrator
@@ -42310,6 +42342,13 @@ GRANT ALL ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_
 
 REVOKE ALL ON FUNCTION core.caller_holds_franchise_permission(p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.caller_holds_franchise_permission(p_tenant_id uuid, p_permission_code text) TO app_api;
+
+--
+-- Name: FUNCTION caller_holds_funding_check_permission(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_holds_funding_check_permission(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_holds_funding_check_permission(p_tenant_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION holds_hq_permission(p_person_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity

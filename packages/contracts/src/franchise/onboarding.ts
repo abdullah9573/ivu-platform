@@ -11,7 +11,10 @@ import { FranchiseReasonCodeSchema } from './applications.js';
 // onboarding of a contracted franchise under `/v1/tenants/{tenantId}/
 // onboarding`: the FMS-07 checklist and the HEF items that gate the pilot,
 // the franchise's authorized domains (verified by a DNS TXT record), and the
-// teach-out plan with its funding. The franchise's staff admins record
+// teach-out plan with its funding. HQ finance (hq_finance_approver:
+// `franchise.funding.check`) checks the funding evidence and reads the same
+// view at `.../onboarding/funding-review` (owner decision 2026-12-23).
+// The franchise's staff admins record
 // staff checks (OPS-05) under `/v1/tenants/{tenantId}/staff-checks`. The
 // lifecycle steps are under `/v1/franchises/{tenantId}`: contract, start
 // onboarding, activate, suspend, reinstate and terminate, with the second

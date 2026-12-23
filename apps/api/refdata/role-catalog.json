@@ -95,6 +95,14 @@
       "approver": "owner",
       "pullRequest": 95,
       "dataSha256": "41caf8609125aa282cf6aa24ee5e04ff18f8ccd510f181746721a353d4df4fce"
+    },
+    {
+      "id": "m1-21-funding-check-finance",
+      "summary": "Milestone 1 task 21 follow-up: new permission franchise.funding.check (read a franchise's onboarding and check its teach-out funding evidence) for hq_finance_approver only; franchise directors keep submitting funding evidence under franchise.lifecycle.activate but no longer check it (HEF-12, Decisions 37). Owner decision 2026-12-23 (\"go ahead with the recommendations\"); the owner approves on the pull request.",
+      "preparedBy": "lead_agent",
+      "approver": "owner",
+      "pullRequest": 101,
+      "dataSha256": "18832e5bf3dfd77435060cf3f6a72b9ff8571f261054287bd75cc50433a9b211"
     }
   ],
   "permissions": [
@@ -491,6 +499,11 @@
     {
       "code": "admissions.catalog_entry.publish",
       "description": "Publish or withdraw the tenant's catalog entries, which the public catalog shows; franchise_admin only, never counsellors (task 22, OPS-10, owner decision on PR #76).",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.funding.check",
+      "description": "Read a franchise's onboarding for its teach-out funding and check submitted funding evidence: sufficient, shortfall or evidence rejected; HQ finance only, never the submitter (task 21, HEF-12, Decisions 37, owner decision 2026-12-23).",
       "isSensitive": false
     },
     {
@@ -1297,7 +1310,7 @@
       "id": "019b2a00-0000-7000-8000-000000000119",
       "code": "hq_finance_approver",
       "name": "HQ finance approver",
-      "description": "HQ only, privileged, inherits down (owner decision on PR #62, 2026-12-21): the only approver of fee versions, HQ default and franchise local tuition (DM-2), and approves awards, credit notes and refunds of the HQ book and the franchise books below HQ, never as the requester or the student; changes franchise refund rules with a second HQ finance approver (CMS-FIN-03, REG-06; milestone 1 tasks 18 and 65).",
+      "description": "HQ only, privileged, inherits down (owner decision on PR #62, 2026-12-21): the only approver of fee versions, HQ default and franchise local tuition (DM-2), and approves awards, credit notes and refunds of the HQ book and the franchise books below HQ, never as the requester or the student; changes franchise refund rules with a second HQ finance approver (CMS-FIN-03, REG-06; milestone 1 tasks 18 and 65); checks the teach-out funding evidence a franchise director submitted during onboarding, never as its submitter (HEF-12, Decisions 37, owner decision 2026-12-23).",
       "scopeLevel": "hq",
       "objectScopeType": null,
       "inheritsDown": true,
@@ -1320,7 +1333,8 @@
         "finance.credit_note.approve",
         "finance.settlement.read",
         "finance.procurement.read",
-        "finance.reconciliation.approve"
+        "finance.reconciliation.approve",
+        "franchise.funding.check"
       ],
       "grants": [],
       "removes": []
