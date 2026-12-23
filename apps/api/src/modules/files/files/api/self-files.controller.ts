@@ -38,7 +38,11 @@ import {
   readSelfFileRecord,
   type SelfFileCaller,
 } from '../application/file-uploads.js';
-import { FILE_APPLICANT_CLIENT_IDS, FILE_OBJECT_STORAGE } from './files-tokens.js';
+import {
+  FILE_APPLICANT_CLIENT_IDS,
+  FILE_OBJECT_STORAGE,
+  FILE_SENSITIVE_UPLOADS,
+} from './files-tokens.js';
 
 // The caller's own uploads (Milestone 1 task 19; FMS-05; decision log
 // 2026-12-22): a franchise applicant, who holds no tenant role, uploads the
@@ -70,6 +74,7 @@ export class SelfFilesController {
     @Inject(API_DATABASE) private readonly api: DatabaseClients,
     @Inject(FILE_OBJECT_STORAGE) private readonly storage: ObjectStorage,
     @Inject(FILE_APPLICANT_CLIENT_IDS) private readonly applicantClients: readonly string[],
+    @Inject(FILE_SENSITIVE_UPLOADS) private readonly sensitiveUploads: boolean,
   ) {}
 
   private selfCaller(principal: Principal | undefined): SelfFileCaller {
@@ -102,6 +107,7 @@ export class SelfFilesController {
       caller: this.selfCaller(principal),
       idempotency,
       body,
+      sensitiveUploads: this.sensitiveUploads,
     });
     return idempotentResponse(created.outcome, created.upload);
   }

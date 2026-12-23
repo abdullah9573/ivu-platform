@@ -1,0 +1,13 @@
+APPLICANT PROCESSING NOTICE - PLACEHOLDER, NOT LEGAL TEXT
+
+This text is a placeholder for development, test and staging databases only.
+It is not a privacy notice, it has not been reviewed by a lawyer or a privacy
+officer, and it must never be shown to a real applicant. The real notice text
+is written and approved before go-live (owner decision 2026-12-20).
+
+It stands for the notice an applicant reads before sending an application
+(Milestone 1 task 24): how IVU and the handling franchise process the
+application (contract), already in effect, so tests need no future date.
+
+Fixture file id 019b2a03-0000-7000-8000-000000000303, used by the fixture
+notice version applicant_processing v1 in apps/api/refdata/fixtures/privacy.json.
