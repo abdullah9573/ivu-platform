@@ -2592,7 +2592,13 @@ const SERVICES_TABLES: readonly ManifestTable[] = [
     columnGrants: {
       ...insertColumnGrants(['app_api'], IDEMPOTENCY_WRITER_COLUMNS),
       // An applicant's retry keeps its first tenant (task 45): own keys only.
-      [SAFEGUARDING_OWNER]: columns('SELECT', ['tenant_id', 'principal_id', 'key', 'expires_at']),
+      [SAFEGUARDING_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'principal_id',
+        'key',
+        'route',
+        'expires_at',
+      ]),
     },
   },
   {

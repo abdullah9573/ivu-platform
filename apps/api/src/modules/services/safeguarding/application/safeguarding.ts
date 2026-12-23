@@ -241,6 +241,12 @@ export async function reportConcern(
   write: SafeguardingWrite,
   tenantId: string,
   input: ReportInput,
+  /**
+   * Reads the receipt after the write or a replay; the staff read by default.
+   * The applicant path reads by the reporter's HMAC alone, so a replay works
+   * after their applications change.
+   */
+  readReceipt?: (ticketId: string) => Promise<SafeguardingReportReceipt>,
 ): Promise<SafeguardingOutcomeOf<SafeguardingReportReceipt>> {
   const { caller } = write;
   const context = tenantContext(caller, tenantId);
@@ -279,8 +285,10 @@ export async function reportConcern(
           ticket_id_out: string;
           assigned_out: boolean;
           first_over_limit_out: boolean;
+          unassigned_alert_out: boolean;
         }>(
-          sql`SELECT ticket_id_out::text AS ticket_id_out, assigned_out, first_over_limit_out
+          sql`SELECT ticket_id_out::text AS ticket_id_out, assigned_out, first_over_limit_out,
+                     unassigned_alert_out
                 FROM services.report_safeguarding_concern(
                        ${tenantId}::uuid, ${input.priority},
                        ${input.subjectPersonId ?? null}::uuid, ${index.hmac}::bytea,
@@ -299,6 +307,7 @@ export async function reportConcern(
             ticketId: row.ticket_id_out,
             assigned: row.assigned_out,
             firstOverLimit: row.first_over_limit_out,
+            unassignedAlert: row.unassigned_alert_out,
           },
         };
       },
@@ -318,7 +327,7 @@ export async function reportConcern(
       message: 'a high-priority safeguarding report past the per-person limit was accepted',
     });
   }
-  if (!outcome.replayed && !outcome.value.assigned) {
+  if (!outcome.replayed && outcome.value.unassignedAlert) {
     // OPS-09: a report no officer could take must reach a lead at once.
     alert({
       source: 'services',
@@ -327,9 +336,14 @@ export async function reportConcern(
       message: 'a safeguarding case has no designated officer; a safeguarding lead must assign it',
     });
   }
-  const body = await mapped(() =>
-    withTransactionContext(db, context, (tx) => ownReport(tx, tenantId, ticketId, index.hmac)),
-  );
+  const body =
+    readReceipt === undefined
+      ? await mapped(() =>
+          withTransactionContext(db, context, (tx) =>
+            ownReport(tx, tenantId, ticketId, index.hmac),
+          ),
+        )
+      : await readReceipt(ticketId);
   return { outcome, body };
 }
 
@@ -380,10 +394,11 @@ export async function reportConcernAsApplicant(
     { caller: { personId: write.personId, tenantIds: [tenantId] }, idempotency: write.idempotency },
     tenantId,
     input,
+    (ticketId) => readOwnReportAsApplicant(db, keyStore, write.personId, ticketId),
   );
 }
 
-/** An applicant's own report: its status only (the same tenant rule). */
+/** An applicant's own report: its status only, matched by their reporter HMAC on any tenant. */
 export async function readOwnReportAsApplicant(
   db: Database,
   keyStore: PersonalDataKeyStore,

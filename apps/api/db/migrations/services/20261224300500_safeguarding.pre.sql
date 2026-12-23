@@ -675,7 +675,8 @@ CREATE FUNCTION services.my_report_key_tenant(p_key text)
   SET search_path = pg_catalog, pg_temp
   RETURN (SELECT k.tenant_id FROM services.idempotency_keys k
            WHERE app.person_id() IS NOT NULL AND k.principal_id = app.person_id()
-             AND k.key = p_key AND k.expires_at > pg_catalog.now()
+             AND k.key = p_key AND k.route = 'POST /v1/me/safeguarding-reports'
+             AND k.expires_at > pg_catalog.now()
            ORDER BY k.tenant_id
            LIMIT 1);
 COMMENT ON FUNCTION services.my_report_key_tenant(text) IS
@@ -740,8 +741,9 @@ BEGIN
     CASE WHEN p_kind = 'assigned' THEN 'person' ELSE 'system' END,
     CASE WHEN p_kind = 'assigned' THEN v_me END,
     'services.case_access', v_access, p_tenant_id, p_correlation_id);
-  -- No alert when the caller says so: a later high-priority case of a
-  -- reporter past the limit, whose first over-limit case already alerted.
+  -- No alert when the caller says so: a high-priority case past the limit
+  -- whose recipient was already alerted for an earlier over-limit case of
+  -- the same reporter in the 24 hours.
   IF p_alert THEN
     INSERT INTO services.case_alerts (tenant_id, ticket_tenant_id, ticket_id,
                                       recipient_person_id)
@@ -890,7 +892,7 @@ CREATE FUNCTION services.report_safeguarding_concern(p_tenant_id uuid, p_priorit
                                                      p_reporter_enc bytea, p_body_enc bytea,
                                                      p_dek_id uuid, p_correlation_id uuid)
   RETURNS TABLE (ticket_id_out uuid, assigned_out boolean, over_limit_out boolean,
-                 first_over_limit_out boolean)
+                 first_over_limit_out boolean, unassigned_alert_out boolean)
   LANGUAGE plpgsql
   VOLATILE
   SECURITY DEFINER
@@ -998,6 +1000,19 @@ BEGIN
      WHERE t.tenant_id = p_tenant_id AND t.over_limit AND t.id <> v_ticket
        AND n.reporter_index = p_reporter_index
        AND t.created_at > pg_catalog.now() - interval '24 hours');
+
+  -- The unassigned operational alert: every case under the limit, but only
+  -- the reporter's first unassigned over-limit case of the 24 hours, so a
+  -- scripted run cannot flood operations (security review, final round).
+  unassigned_alert_out := v_recipient IS NULL AND (NOT v_over OR NOT EXISTS (
+    SELECT 1 FROM services.tickets t
+      JOIN sensitive.case_notes n
+        ON n.tenant_id = t.tenant_id AND n.ticket_id = t.id AND n.kind = 'report'
+      JOIN services.ticket_events e
+        ON e.tenant_id = t.tenant_id AND e.ticket_id = t.id AND e.event = 'unassigned'
+     WHERE t.tenant_id = p_tenant_id AND t.over_limit AND t.id <> v_ticket
+       AND n.reporter_index = p_reporter_index
+       AND t.created_at > pg_catalog.now() - interval '24 hours'));
 
   IF v_recipient IS NULL THEN
     INSERT INTO services.ticket_events (tenant_id, ticket_id, event, actor_type, reason_code)
@@ -1749,7 +1764,7 @@ GRANT SELECT ON services.tickets, services.ticket_events, services.safeguarding_
   TO fn_services_safeguarding;
 GRANT INSERT (tenant_id, reporter_index) ON services.report_attempts TO fn_services_safeguarding;
 -- An applicant's retry: the tenant of their own unexpired report key.
-GRANT SELECT (tenant_id, principal_id, key, expires_at) ON services.idempotency_keys
+GRANT SELECT (tenant_id, principal_id, key, route, expires_at) ON services.idempotency_keys
   TO fn_services_safeguarding;
 CREATE POLICY safeguarding_own_key_select ON services.idempotency_keys FOR SELECT
   TO fn_services_safeguarding

@@ -773,8 +773,14 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     // Neither designated person handles cases: the first over-limit case is unassigned.
     await designate(colleague.personId, otherReporter.personId);
     try {
+      const before = alerts.length;
       const unassigned = (await report(reporter, { priority: 'high' })).body.id;
       expect(await recipients(unassigned)).toEqual([]);
+      // A second unassigned over-limit case raises no further unassigned alert.
+      await report(reporter, { priority: 'high' });
+      expect(
+        alerts.slice(before).filter((raised) => raised.code === 'safeguarding-case-unassigned'),
+      ).toHaveLength(1);
     } finally {
       await designate(officer.personId, alternate.personId);
     }
@@ -845,7 +851,8 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
       throw error;
     }
 
-    const reported = await reportConcernAsApplicant(api.writer, keyStore, alert, write(), input);
+    const firstWrite = write();
+    const reported = await reportConcernAsApplicant(api.writer, keyStore, alert, firstWrite, input);
     expect(reported.body).toMatchObject({ tenantId: franchise, status: 'open' });
     expect(
       await readOwnReportAsApplicant(api.writer, keyStore, applicant.personId, reported.body.id),
@@ -866,6 +873,10 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     expect(
       await readOwnReportAsApplicant(api.writer, keyStore, applicant.personId, reported.body.id),
     ).toEqual(reported.body);
+    // A retry of the first report after the change replays it on its first tenant.
+    const retried = await reportConcernAsApplicant(api.writer, keyStore, alert, firstWrite, input);
+    expect(retried.outcome.replayed).toBe(true);
+    expect(retried.body).toEqual(reported.body);
     // Another applicant (or one without the case) never reads it.
     expect(
       (
