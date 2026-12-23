@@ -198,6 +198,11 @@ export const PERMISSION_REGISTRY = {
   // on the HQ object; the database checks each code again.
   'admissions.eligibility_exception.decide': role,
   'admissions.identity.confirm': role,
+  // Equivalence and transfer credit (Milestone 1 task 56; CMS-ADM-06,
+  // HEF-02): the HQ equivalence approver (role-catalog data since Milestone
+  // 1 task 65, approved on PR #61; no catalog change) reads the queue and
+  // decides, checked on the HQ object; the database checks it again.
+  'admissions.equivalence.decide': role,
   // The safeguarding route (Milestone 1 task 45, OPS-09, REG-04; codes and
   // holders from the role catalog, task 65, approved on PR #61): franchise
   // staff report on their tenant; the HQ safeguarding officer handles the
@@ -214,6 +219,19 @@ export const PERMISSION_REGISTRY = {
   'safeguarding.case.assign': role,
   // Milestone 1 task 27: HQ decides appeals of rejections (Q-16, Decisions 50).
   'admissions.appeal.decide': role,
+  // The helpdesk (Milestone 1 task 55, CMS-SVC-02, REG-06; codes and holders
+  // from the role catalog, task 65, approved on PR #61): franchise staff
+  // open tickets on their tenant; support agents work their tenant's queue
+  // (the franchise's or, on the HQ tenant, HQ's); support specialists work
+  // the sensitive cases routed to them, on the HQ object. The database
+  // checks each code again.
+  'services.ticket.create': role,
+  'services.ticket.manage': role,
+  'services.sensitive_case.handle': role,
+  // Everyone's own tickets under /v1/me/tickets: a self rule; the database
+  // matches the signed-in person, and lets an applicant open one only while
+  // the catalog's applicant role holds services.ticket.create.
+  'services.self.ticket': { self: true, requiresGlobalScope: false },
 } as const satisfies Readonly<Record<string, PermissionDefinition>>;
 
 /** A permission code a route may declare. */

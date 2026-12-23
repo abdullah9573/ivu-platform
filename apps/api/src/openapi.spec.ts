@@ -64,6 +64,11 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/break-glass-reviews/{reviewId}/record',
       '/v1/course-offerings/{offeringId}',
       '/v1/course-offerings/{offeringId}/sections',
+      // The HQ equivalence approver's queue and decisions (Milestone 1 task 56).
+      '/v1/credit-transfer-requests',
+      '/v1/credit-transfer-requests/{requestId}',
+      '/v1/credit-transfer-requests/{requestId}/decision',
+      '/v1/credit-transfer-requests/{requestId}/document/download',
       '/v1/data-exports',
       '/v1/data-exports/{exportId}',
       '/v1/data-exports/{exportId}/approve',
@@ -155,6 +160,11 @@ describe('OpenAPI document (task 14)', () => {
       // An applicant's own safeguarding reports (Milestone 1 task 45).
       '/v1/me/safeguarding-reports',
       '/v1/me/safeguarding-reports/{reportId}',
+      // The requester's own helpdesk tickets (Milestone 1 task 55).
+      '/v1/me/tickets',
+      '/v1/me/tickets/{ticketId}',
+      '/v1/me/tickets/{ticketId}/messages',
+      '/v1/me/tickets/{ticketId}/withdrawal',
       '/v1/payment-webhooks/{provider}',
       // The privacy officer's request queue (Milestone 1 task 46).
       '/v1/privacy-requests',
@@ -198,6 +208,12 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/safeguarding-designations/current',
       '/v1/sections/{sectionId}',
       '/v1/security/incidents/affected-tenants',
+      // The support specialist's sensitive cases (Milestone 1 task 55).
+      '/v1/sensitive-cases',
+      '/v1/sensitive-cases/{ticketId}',
+      '/v1/sensitive-cases/{ticketId}/closure',
+      '/v1/sensitive-cases/{ticketId}/hand-over',
+      '/v1/sensitive-cases/{ticketId}/messages',
       // The student's own record (Milestone 1 task 28).
       '/v1/students/me',
       '/v1/students/me/checkout-sessions/{sessionId}',
@@ -207,6 +223,8 @@ describe('OpenAPI document (task 14)', () => {
       // The handling tenant's applications (Milestone 1 task 24).
       '/v1/tenants/{tenantId}/applications',
       '/v1/tenants/{tenantId}/applications/{applicationId}',
+      // The counsellor's transfer-credit requests (Milestone 1 task 56).
+      '/v1/tenants/{tenantId}/applications/{applicationId}/credit-transfer-requests',
       // The counsellor's decisions (Milestone 1 task 27).
       '/v1/tenants/{tenantId}/applications/{applicationId}/decisions',
       // The counsellor's eligibility routes (Milestone 1 task 26).
@@ -321,6 +339,15 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/tenants/{tenantId}/student-awards/{awardId}',
       '/v1/tenants/{tenantId}/student-awards/{awardId}/approve',
       '/v1/tenants/{tenantId}/student-awards/{awardId}/reject',
+      // A tenant's support queue (Milestone 1 task 55).
+      '/v1/tenants/{tenantId}/support-tickets',
+      '/v1/tenants/{tenantId}/support-tickets/{ticketId}',
+      '/v1/tenants/{tenantId}/support-tickets/{ticketId}/assignment',
+      '/v1/tenants/{tenantId}/support-tickets/{ticketId}/closure',
+      '/v1/tenants/{tenantId}/support-tickets/{ticketId}/messages',
+      '/v1/tenants/{tenantId}/support-tickets/{ticketId}/referral',
+      // Franchise staff open a helpdesk ticket (Milestone 1 task 55).
+      '/v1/tenants/{tenantId}/tickets',
     ]);
     await app.close();
   });

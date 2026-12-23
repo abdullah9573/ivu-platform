@@ -12,6 +12,14 @@ import {
 import { ApplicantSafeguardingReportsController } from './safeguarding/api/applicant-safeguarding-reports.controller.js';
 import { SafeguardingReportsController } from './safeguarding/api/safeguarding-reports.controller.js';
 import {
+  MyTicketsController,
+  StaffTicketRequestsController,
+} from './helpdesk/api/my-tickets.controller.js';
+import {
+  SensitiveCasesController,
+  SupportTicketsController,
+} from './helpdesk/api/staff-tickets.controller.js';
+import {
   SERVICES_ALERT_SINK,
   SERVICES_APPLICANT_CLIENT_IDS,
   SERVICES_KEY_STORE,
@@ -21,20 +29,20 @@ import {
 export interface ServicesModuleOptions {
   /** The process's personal-data key store (never the local fake in production). */
   readonly keyStore: PersonalDataKeyStore;
-  /** Where the unassigned-case alert goes; defaults to the logging sink. */
+  /** Where the unassigned-case alerts go (safeguarding, helpdesk); defaults to the logging sink. */
   readonly alert?: AlertSink;
   /**
    * The client IDs applicants sign in through (AUTH_REGISTRATION_CLIENT_IDS):
-   * only they may use the applicant's report routes (Decisions 13).
+   * only they may use the applicant's report and new-ticket routes (Decisions 13).
    */
   readonly applicantClientIds: readonly string[];
 }
 
 /**
  * The services module: the safeguarding report route (Milestone 1 task 45,
- * go-live gate (b); SRS OPS-09, REG-04, CMS-SVC-02); the helpdesk follows
- * in task 55. It uses the API's database clients from DatabaseModule
- * (global).
+ * go-live gate (b); SRS OPS-09, REG-04, CMS-SVC-02) and the helpdesk
+ * (Milestone 1 task 55; CMS-SVC-02, NFR-06, OPS-09, REG-06). It uses the
+ * API's database clients from DatabaseModule (global).
  */
 @Module({})
 export class ServicesModule {
@@ -47,6 +55,10 @@ export class ServicesModule {
         SafeguardingCasesController,
         SafeguardingAssignmentsController,
         SafeguardingDesignationsController,
+        StaffTicketRequestsController,
+        MyTicketsController,
+        SupportTicketsController,
+        SensitiveCasesController,
       ],
       providers: [
         { provide: SERVICES_KEY_STORE, useValue: options.keyStore },

@@ -325,6 +325,47 @@ export const REFDATA_TABLES: readonly RefdataTable[] = [
     removal: 'never',
   },
   {
+    // Versioned credit frameworks (Milestone 1 task 56, HEF-02).
+    table: 'curriculum.credit_framework_versions',
+    schema: 'curriculum',
+    columns: {
+      id: 'uuid',
+      credit_type: 'text',
+      version_no: 'integer',
+      status: 'text',
+      effective_from: 'date',
+      learning_hours_per_credit_x100: 'integer',
+      full_time_year_credits_x100: 'integer',
+      approved_by: 'text',
+      approval_ref: 'text',
+    },
+    key: ['id'],
+    mutable: versioned,
+    removal: 'never',
+  },
+  {
+    // Approved equivalence mappings (Milestone 1 task 56, HEF-02): they
+    // retire or end once, never change.
+    table: 'curriculum.equivalence_mappings',
+    schema: 'curriculum',
+    columns: {
+      id: 'uuid',
+      source_institution: 'text',
+      source_course_code: 'text',
+      source_framework_version_id: 'uuid',
+      min_source_credits_x100: 'integer',
+      target_course_id: 'uuid',
+      status: 'text',
+      valid_from: 'date',
+      valid_to: 'date',
+      approved_by: 'text',
+      approval_ref: 'text',
+    },
+    key: ['id'],
+    mutable: { status: 'retire', valid_to: 'once' },
+    removal: 'never',
+  },
+  {
     table: 'curriculum.program_version_courses',
     schema: 'curriculum',
     columns: {

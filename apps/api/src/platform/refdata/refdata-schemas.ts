@@ -338,6 +338,55 @@ export const curriculumFileSchema = z.strictObject({
       }),
     )
     .optional(),
+  /**
+   * Versioned credit frameworks (Milestone 1 task 56, HEF-02): the workload
+   * one credit stands for and the credits of a full-time year, per version
+   * of a credit type. Optional so a file written before them stays valid.
+   */
+  creditFrameworks: z
+    .array(
+      z.strictObject({
+        id,
+        creditType: z.string().regex(/^(?:[a-z][a-z0-9_]{0,31}|ext:[a-z0-9_.-]{1,60})$/),
+        versionNo: positive,
+        status: versionStatus,
+        effectiveFrom: date,
+        /** Hundredths of an hour (ECTS: 25 to 30 hours, so 2500 to 3000). */
+        learningHoursPerCreditX100: z.int().min(1).max(1_000_000),
+        /** Hundredths of a credit (ECTS: 60, so 6000). */
+        fullTimeYearCreditsX100: z.int().min(1).max(1_000_000),
+        approval: approvalRef,
+      }),
+    )
+    .optional(),
+  /**
+   * Approved equivalence mappings (Milestone 1 task 56, CMS-ADM-06, HEF-02):
+   * a course of another institution, counted in a framework version with at
+   * least the minimum credits, is equivalent to one IVU course. A transfer
+   * between two frameworks is approved only through such a row; a human
+   * approver still decides every request.
+   */
+  equivalenceMappings: z
+    .array(
+      z.strictObject({
+        id,
+        sourceInstitution: label(200),
+        sourceCourseCode: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,39}$/, 'course code'),
+        /** The framework version the source credits are counted in. */
+        sourceFramework: z.strictObject({
+          creditType: z.string().regex(/^(?:[a-z][a-z0-9_]{0,31}|ext:[a-z0-9_.-]{1,60})$/),
+          version: positive,
+        }),
+        minSourceCreditsX100: z.int().min(1).max(100_000),
+        /** The IVU course (its code) the course is equivalent to. */
+        targetCourse: catalogCode,
+        status: versionStatus,
+        validFrom: date,
+        validTo: date.nullable(),
+        approval: approvalRef,
+      }),
+    )
+    .optional(),
 });
 
 // ---------------------------------------------------------------------------

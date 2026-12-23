@@ -123,6 +123,12 @@ const ADMISSIONS_ELIGIBILITY_OWNER = 'fn_admissions_eligibility';
  */
 const ADMISSIONS_OFFERS_OWNER = 'fn_admissions_offers';
 /**
+ * Owner of the equivalence and transfer-credit definers, the only writer of
+ * credit-transfer requests and decisions and of the result finding of a
+ * decided foreign credential (Milestone 1 task 56).
+ */
+const ADMISSIONS_EQUIVALENCE_OWNER = 'fn_admissions_equivalence';
+/**
  * Owner of the student record definers, the only writer of students,
  * program enrollments and the sis status history (Milestone 1 task 28).
  */
@@ -196,6 +202,13 @@ const FRANCHISE_ONBOARDING_OWNER = 'fn_franchise_onboarding';
 const SAFEGUARDING_OWNER = 'fn_services_safeguarding';
 /** The NOLOGIN owner of the services idempotency purge (Milestone 1 task 45). */
 const SERVICES_RETENTION_OWNER = 'fn_services_retention';
+/**
+ * The NOLOGIN owner of the helpdesk definers (Milestone 1 task 55, D15): the
+ * only reader and writer of the helpdesk kinds of services.tickets, their
+ * history and messages, and the case access rows of the helpdesk's
+ * sensitive cases; its policies never see a safeguarding case.
+ */
+const HELPDESK_OWNER = 'fn_services_helpdesk';
 
 const auditWriterColumnGrants = Object.fromEntries(
   // fn_core_tenancy writes the tenant-tree events (D3 rule 5, task 9); the
@@ -214,6 +227,8 @@ const auditWriterColumnGrants = Object.fromEntries(
     FRANCHISE_ONBOARDING_OWNER,
     // The safeguarding definers (Milestone 1 task 45): HQ stream only.
     SAFEGUARDING_OWNER,
+    // The helpdesk definers (Milestone 1 task 55): HQ stream only.
+    HELPDESK_OWNER,
     // The student record and its delivering link audit themselves (task 28).
     'fn_sis_enrollment',
     'fn_sis_links',
@@ -803,6 +818,11 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
   // Eligibility rules per program version (Milestone 1 task 26): the
   // eligibility definers read the rule in force as their owner.
   'curriculum.eligibility_rule_versions',
+  // Versioned credit frameworks and approved equivalence mappings
+  // (Milestone 1 task 56, HEF-02): the equivalence definers read them, and
+  // the course facts they check, as their owner.
+  'curriculum.credit_framework_versions',
+  'curriculum.equivalence_mappings',
   'compliance.country_policies',
   'compliance.program_authorizations',
   'compliance.program_authorization_locations',
@@ -832,6 +852,17 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
     ...(table === 'privacy.retention_rules' ? { fn_privacy_retention: ['SELECT'] as const } : {}),
     ...(table === 'curriculum.eligibility_rule_versions'
       ? { [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'] as const }
+      : {}),
+    ...([
+      'curriculum.credit_framework_versions',
+      'curriculum.equivalence_mappings',
+      'curriculum.credit_types',
+      'curriculum.courses',
+      'curriculum.course_versions',
+      'curriculum.program_version_courses',
+      'curriculum.eligibility_rule_versions',
+    ].includes(table)
+      ? { [ADMISSIONS_EQUIVALENCE_OWNER]: ['SELECT'] as const }
       : {}),
     // The country launch gate of activation and reinstatement runs as the
     // lifecycle functions' owner (task 21 follow-up, REG-01).
@@ -1950,6 +1981,8 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'],
       // The offer definers read them too (task 27).
       [ADMISSIONS_OFFERS_OWNER]: ['SELECT'],
+      // And the equivalence definers (task 56).
+      [ADMISSIONS_EQUIVALENCE_OWNER]: ['SELECT'],
     },
     columnGrants: {
       // The offer, waitlist and appeal steps change the status (task 27).
@@ -1979,6 +2012,14 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       // An applicant's safeguarding report goes to the handling tenant of
       // their own latest live application (task 45, owner decision 2026-12-24).
       [SAFEGUARDING_OWNER]: columns('SELECT', [
+        'id',
+        'person_id',
+        'handling_tenant_id',
+        'status',
+        'submitted_at',
+      ]),
+      // An applicant's ticket goes to the same tenant, or HQ (task 55).
+      [HELPDESK_OWNER]: columns('SELECT', [
         'id',
         'person_id',
         'handling_tenant_id',
@@ -2052,6 +2093,8 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'],
       // An offer condition names one of the application's documents (task 27).
       [ADMISSIONS_OFFERS_OWNER]: ['SELECT'],
+      // A credit-transfer request names its evidence document (task 56).
+      [ADMISSIONS_EQUIVALENCE_OWNER]: ['SELECT'],
     },
     columnGrants: {
       app_api: columns('INSERT', ['application_id', 'kind', 'file_id', 'file_purpose']),
@@ -2070,6 +2113,8 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'],
       // The appeal's independence and foreign-credential checks (task 27).
       [ADMISSIONS_OFFERS_OWNER]: ['SELECT'],
+      // A decided foreign credential's result finding (task 56).
+      [ADMISSIONS_EQUIVALENCE_OWNER]: ['SELECT'],
     },
     columnGrants: {
       [ADMISSIONS_ELIGIBILITY_OWNER]: columns('INSERT', [
@@ -2082,6 +2127,18 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         'recorded_by',
         'recorded_for_tenant_id',
       ]),
+      // Only the equivalence owner sets the request id of a result (task 56).
+      [ADMISSIONS_EQUIVALENCE_OWNER]: columns('INSERT', [
+        'application_id',
+        'rule_version_id',
+        'check_code',
+        'finding',
+        'method',
+        'document_id',
+        'recorded_by',
+        'recorded_for_tenant_id',
+        'credit_transfer_request_id',
+      ]),
     },
   },
   {
@@ -2093,6 +2150,8 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       app_api_hq: ['SELECT'],
       [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'],
       [ADMISSIONS_OFFERS_OWNER]: ['SELECT'],
+      // A foreign credential's result needs a rule that has not decided (task 56).
+      [ADMISSIONS_EQUIVALENCE_OWNER]: ['SELECT'],
     },
     columnGrants: {
       // An upheld appeal records `appeal_upheld` (task 27).
@@ -2139,6 +2198,60 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         'reason_code',
         'document_id',
         'confirmed_by',
+      ]),
+    },
+  },
+  // Equivalence and transfer credit (Milestone 1 task 56; data model 2.6;
+  // kind H children of applications, append-only): readable as the
+  // application is; written only by the equivalence definers.
+  {
+    table: 'admissions.credit_transfer_requests',
+    kind: 'H',
+    scopeColumns: ['application_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [ADMISSIONS_EQUIVALENCE_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      [ADMISSIONS_EQUIVALENCE_OWNER]: columns('INSERT', [
+        'application_id',
+        'kind',
+        'eligibility_check_id',
+        'check_code',
+        'rule_version_id',
+        'target_course_version_id',
+        'source_institution',
+        'source_course_code',
+        'source_course_title',
+        'source_credits_x100',
+        'source_credit_type',
+        'method',
+        'document_id',
+        'requested_by',
+        'requested_for_tenant_id',
+      ]),
+    },
+  },
+  {
+    table: 'admissions.credit_transfer_decisions',
+    kind: 'H',
+    scopeColumns: ['request_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [ADMISSIONS_EQUIVALENCE_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      [ADMISSIONS_EQUIVALENCE_OWNER]: columns('INSERT', [
+        'request_id',
+        'sequence_no',
+        'outcome',
+        'decided_by',
+        'reason_code',
+        'mapping_id',
+        'awarded_credits_x100',
+        'awarded_credit_type',
       ]),
     },
   },
@@ -2724,17 +2837,104 @@ const SERVICES_TABLES: readonly ManifestTable[] = [
         'route',
         'expires_at',
       ]),
+      // The same for an applicant's new ticket (task 55).
+      [HELPDESK_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'principal_id',
+        'key',
+        'route',
+        'expires_at',
+      ]),
     },
   },
   {
     table: 'services.tickets',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
+    // Each owner's policies see only its own kinds (task 55).
+    grants: { [SAFEGUARDING_OWNER]: ['SELECT'], [HELPDESK_OWNER]: ['SELECT'] },
     columnGrants: {
       [SAFEGUARDING_OWNER]: columnPrivileges([
         ['INSERT', ['tenant_id', 'kind', 'priority', 'dek_id', 'over_limit']],
         ['UPDATE', ['status', 'outcome', 'closed_by', 'row_version']],
+      ]),
+      [HELPDESK_OWNER]: columnPrivileges([
+        [
+          'INSERT',
+          [
+            'tenant_id',
+            'kind',
+            'priority',
+            'dek_id',
+            'person_id',
+            'handling_tenant_id',
+            'sensitive',
+            'topic',
+            'about_tenant_id',
+            'related_tenant_id',
+            'related_ticket_id',
+          ],
+        ],
+        [
+          'UPDATE',
+          [
+            'status',
+            'outcome',
+            'closed_by',
+            'row_version',
+            'handling_tenant_id',
+            'sensitive',
+            'assigned_to',
+            'first_responded_at',
+          ],
+        ],
+      ]),
+    },
+  },
+  {
+    table: 'services.helpdesk_events',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [HELPDESK_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [HELPDESK_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'ticket_id',
+        'event',
+        'actor_type',
+        'actor_id',
+        'person_id',
+        'reason_code',
+      ]),
+    },
+  },
+  {
+    table: 'services.helpdesk_activity',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [HELPDESK_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [HELPDESK_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'person_id',
+        'activity',
+        'ticket_tenant_id',
+        'ticket_id',
+      ]),
+    },
+  },
+  {
+    table: 'sensitive.ticket_messages',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [HELPDESK_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [HELPDESK_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'ticket_id',
+        'author_person_id',
+        'author_role',
+        'body_enc',
       ]),
     },
   },
@@ -2852,9 +3052,17 @@ const SERVICES_TABLES: readonly ManifestTable[] = [
     table: 'sensitive.case_access',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
+    // The helpdesk's policies see only the rows of helpdesk tickets (task 55).
+    grants: { [SAFEGUARDING_OWNER]: ['SELECT'], [HELPDESK_OWNER]: ['SELECT'] },
     columnGrants: {
       [SAFEGUARDING_OWNER]: columnPrivileges([
+        [
+          'INSERT',
+          ['tenant_id', 'ticket_id', 'person_id', 'grant_kind', 'granted_by', 'reason_code'],
+        ],
+        ['UPDATE', ['ended_at', 'ended_by', 'end_reason']],
+      ]),
+      [HELPDESK_OWNER]: columnPrivileges([
         [
           'INSERT',
           ['tenant_id', 'ticket_id', 'person_id', 'grant_kind', 'granted_by', 'reason_code'],
@@ -3417,6 +3625,18 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
         's3_version_id',
         'content_type',
       ]),
+      // The equivalence approver's evidence reader (Milestone 1 task 56).
+      [ADMISSIONS_EQUIVALENCE_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'id',
+        'purpose',
+        'uploaded_by',
+        'status',
+        'scan_status',
+        's3_key',
+        's3_version_id',
+        'content_type',
+      ]),
     },
   },
   ...NOTIFICATIONS_TABLES,
@@ -3486,7 +3706,9 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     PRIVACY_REQUESTS_OWNER,
     ADMISSIONS_ELIGIBILITY_OWNER,
     SAFEGUARDING_OWNER,
+    HELPDESK_OWNER,
     ADMISSIONS_OFFERS_OWNER,
+    ADMISSIONS_EQUIVALENCE_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
   ],
@@ -3502,7 +3724,9 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     PRIVACY_REQUESTS_OWNER,
     ADMISSIONS_ELIGIBILITY_OWNER,
     SAFEGUARDING_OWNER,
+    HELPDESK_OWNER,
     ADMISSIONS_OFFERS_OWNER,
+    ADMISSIONS_EQUIVALENCE_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
   ],
@@ -3520,7 +3744,9 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     PRIVACY_REQUESTS_OWNER,
     ADMISSIONS_ELIGIBILITY_OWNER,
     SAFEGUARDING_OWNER,
+    HELPDESK_OWNER,
     ADMISSIONS_OFFERS_OWNER,
+    ADMISSIONS_EQUIVALENCE_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
     SELF_PROFILE_OWNER,
@@ -3546,7 +3772,9 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     PRIVACY_REQUESTS_OWNER,
     ADMISSIONS_ELIGIBILITY_OWNER,
     SAFEGUARDING_OWNER,
+    HELPDESK_OWNER,
     ADMISSIONS_OFFERS_OWNER,
+    ADMISSIONS_EQUIVALENCE_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
   ],
@@ -4096,6 +4324,30 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.pending_applicant_notices(integer)': ['app_worker'],
   'admissions.mark_applicant_notice_published(uuid)': ['app_worker'],
   'admissions.applicant_notice(uuid)': ['app_worker'],
+  // Equivalence and transfer credit (Milestone 1 task 56): core answers the
+  // caller's equivalence permission to the equivalence owner only; the
+  // guards and the routing trigger are trigger functions; the owner-only
+  // helpers run as that owner; the settled check runs in the restrictive
+  // policy as the eligibility and offer owners; the API calls the steps,
+  // the curriculum reads and the evidence reader.
+  'core.caller_holds_equivalence_permission(uuid, text)': [ADMISSIONS_EQUIVALENCE_OWNER],
+  'admissions.guard_credit_transfer_decision()': [],
+  'admissions.route_foreign_credential()': [],
+  'admissions.guard_equivalence_result()': [],
+  'admissions.guard_appeal_equivalence_independence()': [],
+  'admissions.equivalence_application(uuid)': [],
+  'admissions.assert_equivalence_approver(admissions.applications)': [],
+  'admissions.foreign_credential_settled(uuid)': [
+    ADMISSIONS_ELIGIBILITY_OWNER,
+    ADMISSIONS_OFFERS_OWNER,
+  ],
+  'admissions.source_course_key(text, text)': ['app_api', ADMISSIONS_EQUIVALENCE_OWNER],
+  'admissions.credit_transfer_course(uuid)': ['app_api'],
+  'admissions.matching_equivalence_mappings(text, text, text, integer, uuid)': ['app_api'],
+  'admissions.request_credit_transfer(uuid, text, uuid, text, text, text, integer, text, text, uuid)':
+    ['app_api'],
+  'admissions.decide_credit_transfer(uuid, boolean, text, uuid)': ['app_api'],
+  'admissions.credit_transfer_document_file(uuid)': ['app_api'],
   // The safeguarding route (Milestone 1 task 45): core answers the caller's
   // safeguarding permission and whether a person is a current officer to the
   // safeguarding owner only, and the officer's address to the email job; the
@@ -4108,6 +4360,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.current_safeguarding_officers()': [SAFEGUARDING_OWNER],
   'core.safeguarding_officer_address(uuid)': ['app_worker'],
   'privacy.case_on_hold(uuid, uuid)': [SAFEGUARDING_OWNER],
+  // The helpdesk's deletion guard (Milestone 1 task 55).
+  'privacy.ticket_on_hold(uuid, uuid)': [HELPDESK_OWNER],
   'services.purge_expired_idempotency_keys(integer)': ['app_worker'],
   'services.guard_ticket_change()': [],
   'services.guard_case_access_change()': [],
@@ -4161,6 +4415,54 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'services.guard_ticket_delete_unverified()': [],
   'services.record_unverified_subject(uuid, uuid, bytea, uuid)': ['app_api'],
   'services.officer_case_unverified_subject(uuid, uuid)': ['app_api'],
+  // The helpdesk (Milestone 1 task 55): core answers the helpdesk codes and
+  // the routing questions to the helpdesk owner only; the guards, helpers
+  // and the deletion guards run as that owner; the API calls the steps and
+  // reads, the worker the routing of waiting sensitive cases.
+  // No grant: only the helpdesk checks of its owner call it.
+  'core.holds_own_tenant_permission(uuid, uuid, text)': [],
+  'core.caller_holds_ticket_permission(uuid, text)': [HELPDESK_OWNER],
+  'core.person_holds_ticket_manage(uuid, uuid)': [HELPDESK_OWNER],
+  'core.person_holds_sensitive_case_handle(uuid)': [HELPDESK_OWNER],
+  'core.current_support_specialists()': [HELPDESK_OWNER],
+  'core.applicant_may_open_ticket()': [HELPDESK_OWNER],
+  'core.tenant_subtree(uuid)': [HELPDESK_OWNER],
+  'core.ticket_handling_tenant(uuid)': [HELPDESK_OWNER],
+  'services.guard_helpdesk_ticket_change()': [],
+  'services.helpdesk_sla(text, text)': [],
+  'services.helpdesk_topic_valid(text, text)': [],
+  'services.guard_helpdesk_ticket_delete()': [],
+  'services.guard_helpdesk_record_delete()': [],
+  'services.audit_helpdesk(text, text, text, text, uuid, uuid, uuid, uuid)': [],
+  'services.helpdesk_lock_person(uuid)': [],
+  'services.helpdesk_conflicted_person(services.tickets)': [],
+  'services.helpdesk_route(services.tickets, uuid, boolean)': [],
+  'services.helpdesk_holds_case(services.tickets, uuid)': [],
+  'services.helpdesk_staff_ticket(uuid, uuid, boolean)': [],
+  'services.helpdesk_open_plan(uuid, boolean, text, text, text, boolean, boolean, uuid)': [],
+  'services.check_open_ticket(uuid, boolean, text, text, text, boolean, boolean, uuid)': [
+    'app_api',
+  ],
+  'services.helpdesk_own_ticket(uuid, boolean)': [],
+  'services.helpdesk_add_message(services.tickets, text, bytea, uuid)': [],
+  'services.applicant_ticket_tenant()': [],
+  'services.my_ticket_tenant()': ['app_api'],
+  'services.my_ticket_key_tenant(text)': ['app_api'],
+  'services.open_ticket(uuid, boolean, text, text, text, boolean, boolean, uuid, uuid, bytea, uuid)':
+    ['app_api'],
+  'services.my_tickets(integer, uuid, uuid)': ['app_api'],
+  'services.my_ticket(uuid, uuid)': ['app_api'],
+  'services.helpdesk_ticket_key(uuid, uuid, text)': ['app_api'],
+  'services.add_my_ticket_message(uuid, bytea, uuid)': ['app_api'],
+  'services.withdraw_my_ticket(uuid, integer, uuid)': ['app_api'],
+  'services.staff_tickets(uuid, integer, uuid, uuid)': ['app_api'],
+  'services.staff_ticket(uuid, uuid, uuid)': ['app_api'],
+  'services.add_staff_message(uuid, uuid, bytea, uuid)': ['app_api'],
+  'services.assign_ticket(uuid, uuid, uuid, integer, uuid)': ['app_api'],
+  'services.refer_ticket(uuid, uuid, text, integer, uuid)': ['app_api'],
+  'services.hand_over_case(uuid, uuid, uuid)': ['app_api'],
+  'services.close_ticket(uuid, uuid, text, integer, uuid)': ['app_api'],
+  'services.route_waiting_sensitive_cases(integer)': ['app_worker'],
   // The student record (Milestone 1 task 28): the admissions facts are
   // definers of fn_admissions_offers for fn_sis_enrollment only; the
   // enrollment, the sweep and the withdrawal guard are fn_sis_enrollment's,
