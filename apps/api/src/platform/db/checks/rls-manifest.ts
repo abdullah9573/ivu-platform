@@ -1955,6 +1955,15 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         'actor_type',
         'actor_id',
       ]),
+      // The closing time of the caller's own applications, for a report
+      // after an application closes (task 45b).
+      [SAFEGUARDING_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'entity_type',
+        'entity_id',
+        'to_status',
+        'effective_at',
+      ]),
     },
   },
   {
@@ -2969,6 +2978,36 @@ const SERVICES_TABLES: readonly ManifestTable[] = [
     grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
     columnGrants: {
       [SAFEGUARDING_OWNER]: columns('INSERT', ['tenant_id', 'lead_person_id', 'ticket_id']),
+    },
+  },
+  {
+    table: 'services.invalid_subject_attempts',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
+    columnGrants: { [SAFEGUARDING_OWNER]: columns('INSERT', ['tenant_id', 'reporter_index']) },
+  },
+  {
+    table: 'sensitive.report_receipts',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [SAFEGUARDING_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'receipt_index',
+        'ticket_id',
+        'reporter_index',
+      ]),
+    },
+  },
+  {
+    table: 'sensitive.case_unverified_subjects',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [SAFEGUARDING_OWNER]: columns('INSERT', ['tenant_id', 'ticket_id', 'subject_person_id']),
     },
   },
   {
@@ -4436,6 +4475,31 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'services.designate_safeguarding_officers(uuid, uuid, uuid)': ['app_api'],
   'services.current_safeguarding_designation()': ['app_api'],
   'services.safeguarding_case_alert(uuid)': ['app_worker'],
+  // Hardening of the safeguarding route (task 45 follow-up, 20261226300000).
+  'services.safeguarding_report_precheck(uuid, bytea, uuid, text, uuid)': ['app_api'],
+  'services.own_new_case(uuid, uuid, bytea)': [],
+  'services.issue_report_receipt(uuid, uuid, bytea, bytea)': ['app_api'],
+  'services.report_receipt_case(uuid, bytea, bytea)': ['app_api'],
+  'services.guard_unverified_subject_access()': [],
+  'services.guard_hardening_record_delete()': [],
+  'services.blur_report_key_times()': [],
+  'services.lead_case_v2(uuid)': [],
+  'services.officer_eligible_v2(services.tickets, uuid, bytea, integer)': [],
+  'services.case_officer_candidates_v2(uuid)': ['app_api'],
+  'services.eligible_case_officers_v2(uuid, uuid[], bytea[], integer, uuid)': ['app_api'],
+  'services.grant_safeguarding_case_v2(uuid, uuid, text, bytea, integer, uuid)': ['app_api'],
+  'services.record_refused_assignment_v2(uuid, uuid)': ['app_api'],
+  'services.lead_safeguarding_cases_v2(integer, uuid, uuid)': ['app_api'],
+  'services.guard_ticket_delete_unverified()': [],
+  'services.record_unverified_subject(uuid, uuid, bytea, uuid)': ['app_api'],
+  'services.officer_case_unverified_subject(uuid, uuid)': ['app_api'],
+  // Reports after an application closes (task 45b, 20261227600000).
+  'services.applicant_report_tenant_v2()': [],
+  'services.my_report_tenant_v2()': ['app_api'],
+  'services.assert_safeguarding_caller_v2(uuid, text)': [],
+  'services.safeguarding_report_precheck_v2(uuid, bytea, uuid, text, uuid)': ['app_api'],
+  'services.report_safeguarding_concern_v2(uuid, text, uuid, bytea, integer, bytea, bytea, uuid, uuid)':
+    ['app_api'],
   // The helpdesk (Milestone 1 task 55): core answers the helpdesk codes and
   // the routing questions to the helpdesk owner only; the guards, helpers
   // and the deletion guards run as that owner; the API calls the steps and

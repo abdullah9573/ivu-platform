@@ -125,6 +125,12 @@ export const SafeguardingCaseDetailSchema = SafeguardingCaseSummarySchema.extend
   closedAt: z.iso.datetime().nullable(),
   /** The person the report is about, if the reporter named one. */
   subjectPersonId: UUID.nullable(),
+  /**
+   * A person a high-priority report past the daily limit named but the
+   * database could not relate to the tenant: kept for the officer, unverified
+   * and not used for routing.
+   */
+  unverifiedSubjectPersonId: UUID.nullable(),
   /** Who reported: shown only to the assigned officer, never to the subject. */
   reporterPersonId: UUID,
   notes: z.array(SafeguardingCaseNoteSchema).min(1).max(1000),

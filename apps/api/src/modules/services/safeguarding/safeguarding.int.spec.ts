@@ -599,9 +599,11 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     await read(officer, caseId);
 
     const events = await auditOf(caseId);
-    expect(events.filter((row) => row.action === 'services.safeguarding_case.read')).toHaveLength(
-      2,
-    );
+    expect(
+      events.filter(
+        (row) => row.action === 'services.safeguarding_case.read' && row.reason_code === 'officer',
+      ),
+    ).toHaveLength(2);
     expect(events.map((row) => row.action)).toEqual(
       expect.arrayContaining([
         'services.safeguarding_case.reported',
@@ -674,6 +676,27 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
 
     expect(again.outcome.replayed).toBe(true);
     expect(again.body.id).toBe(first.body.id);
+    // The idempotency row names a receipt token, never the case (hardening).
+    await owner.query('BEGIN');
+    try {
+      await owner.query('ALTER TABLE services.idempotency_keys NO FORCE ROW LEVEL SECURITY');
+      const { rows: keys } = await owner.query<{ resource_type: string; resource_id: string }>(
+        `SELECT resource_type, resource_id::text FROM services.idempotency_keys WHERE key = $1`,
+        [idempotency.key],
+      );
+      expect(keys).toHaveLength(1);
+      expect(keys[0]!.resource_type).toBe('services.report_receipt');
+      expect(keys[0]!.resource_id).not.toBe(first.body.id);
+      // No timestamp joins the key to the case: its times are rounded to the hour.
+      const { rows: times } = await owner.query<{ blurred: boolean }>(
+        `SELECT k.created_at = date_trunc('hour', k.created_at) AS blurred
+           FROM services.idempotency_keys k WHERE k.key = $1`,
+        [idempotency.key],
+      );
+      expect(times[0]!.blurred).toBe(true);
+    } finally {
+      await owner.query('ROLLBACK');
+    }
     const rows = await alertsOf(first.body.id);
     expect(rows.map((row) => row.recipient)).toEqual([officer.personId]);
     const events = await outboxOf(rows.map((row) => row.id));
@@ -797,6 +820,144 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     expect((await read(officer, again)).overLimit).toBe(true);
   });
 
+  it('past the limit never refuses a high-priority report for its subject: an unrelated one is kept unverified', async () => {
+    for (let index = 0; index < 5; index += 1) await report(reporter);
+    const stranger = await registerFakePerson(api, keyStore, fakeEmail('unrelated-subject'));
+    const unrelated = await report(reporter, {
+      priority: 'high',
+      subjectPersonId: stranger.personId,
+    });
+    const related = await report(reporter, {
+      priority: 'high',
+      subjectPersonId: colleague.personId,
+    });
+    // The same answer whether or not the person is related: no probe.
+    expect(Object.keys(unrelated.body).sort()).toEqual(Object.keys(related.body).sort());
+    expect(unrelated.body.status).toBe('open');
+    const unrelatedCase = await read(officer, unrelated.body.id);
+    expect(unrelatedCase).toMatchObject({
+      subjectPersonId: null,
+      unverifiedSubjectPersonId: stranger.personId,
+    });
+    expect(await read(officer, related.body.id)).toMatchObject({
+      subjectPersonId: colleague.personId,
+      unverifiedSubjectPersonId: null,
+    });
+  });
+
+  it('after 20 unrelated-subject attempts a day stops checking subjects: same answer for anyone named', async () => {
+    const stranger = await registerFakePerson(api, keyStore, fakeEmail('probe-subject'));
+    const outcomes: number[] = [];
+    for (let index = 0; index < 20; index += 1) {
+      outcomes.push(
+        await report(reporter, { priority: 'high', subjectPersonId: stranger.personId }).then(
+          () => 201,
+          (error: HttpException) => error.getStatus(),
+        ),
+      );
+    }
+    // Under the limit an unrelated subject is refused (422); past it, kept unverified.
+    expect(outcomes.slice(0, 5)).toEqual([422, 422, 422, 422, 422]);
+    expect(outcomes.slice(5).every((status) => status === 201)).toBe(true);
+    // Past the cap a related and an unrelated subject get the same answer;
+    // the related one is still routed, the unrelated one kept unverified.
+    const unrelated = await report(reporter, {
+      priority: 'high',
+      subjectPersonId: stranger.personId,
+    });
+    const related = await report(reporter, {
+      priority: 'high',
+      subjectPersonId: colleague.personId,
+    });
+    expect(Object.keys(unrelated.body).sort()).toEqual(Object.keys(related.body).sort());
+    // A related subject is still routed: the case never reaches its subject.
+    expect(await read(officer, related.body.id)).toMatchObject({
+      subjectPersonId: colleague.personId,
+      unverifiedSubjectPersonId: null,
+    });
+    const aboutOfficer = await report(reporter, {
+      priority: 'high',
+      subjectPersonId: officer.personId,
+    });
+    expect(await problemOf(read(officer, aboutOfficer.body.id))).toEqual({
+      status: 404,
+      code: undefined,
+    });
+    expect((await read(alternate, aboutOfficer.body.id)).subjectPersonId).toBe(officer.personId);
+  });
+
+  it('never gives an unverified subject access to their case, even once they handle cases', async () => {
+    for (let index = 0; index < 5; index += 1) await report(reporter);
+    const later = await registerFakePerson(api, keyStore, fakeEmail('later-officer'));
+    const caseId = (await report(reporter, { priority: 'high', subjectPersonId: later.personId }))
+      .body.id;
+    // The person joins HQ as a safeguarding officer afterwards.
+    const membershipId = randomUUID();
+    await asOwnerRole(DB, 'fn_core_memberships', (client) =>
+      client.query(
+        `INSERT INTO core.memberships (tenant_id, id, person_id, kind, origin, valid_from)
+         VALUES ($1, $2, $3, 'staff', 'seed', now() - interval '1 day')`,
+        [HQ_TENANT_ID, membershipId, later.personId],
+      ),
+    );
+    await bootstrapGrant(DB, {
+      tenantId: HQ_TENANT_ID,
+      membershipId,
+      roleCode: 'safeguarding_officer',
+      requestedBy: seeded.runbookA.personId,
+      approvedBy: seeded.runbookB.personId,
+    });
+    // The list and the grant agree: the unverified subject is never eligible.
+    expect(
+      (await listEligibleOfficers(api.writer, keyStore, await callerOf(lead), caseId)).personIds,
+    ).not.toContain(later.personId);
+    expect(await problemOf(grant(lead, caseId, later.personId, 'add'))).toEqual({
+      status: 422,
+      code: 'services.assignee_invalid',
+    });
+  });
+
+  it('keeps a case out of the reach of a lead appointed later who is its unverified subject', async () => {
+    for (let index = 0; index < 5; index += 1) await report(reporter);
+    const laterLead = await registerFakePerson(api, keyStore, fakeEmail('later-lead'));
+    const caseId = (
+      await report(reporter, { priority: 'high', subjectPersonId: laterLead.personId })
+    ).body.id;
+    const membershipId = randomUUID();
+    await asOwnerRole(DB, 'fn_core_memberships', (client) =>
+      client.query(
+        `INSERT INTO core.memberships (tenant_id, id, person_id, kind, origin, valid_from)
+         VALUES ($1, $2, $3, 'staff', 'seed', now() - interval '1 day')`,
+        [HQ_TENANT_ID, membershipId, laterLead.personId],
+      ),
+    );
+    await bootstrapGrant(DB, {
+      tenantId: HQ_TENANT_ID,
+      membershipId,
+      roleCode: 'safeguarding_lead',
+      requestedBy: seeded.runbookA.personId,
+      approvedBy: seeded.runbookB.personId,
+    });
+    const caller = await callerOf(laterLead);
+    expect(
+      (await listLeadCases(api.writer, caller, { limit: 100 })).items.map((item) => item.id),
+    ).not.toContain(caseId);
+    expect(await problemOf(grant(laterLead, caseId, thirdOfficer.personId, 'add'))).toEqual({
+      status: 404,
+      code: undefined,
+    });
+    expect(await problemOf(listEligibleOfficers(api.writer, keyStore, caller, caseId))).toEqual({
+      status: 404,
+      code: undefined,
+    });
+    // Another lead still routes it.
+    expect(
+      (await listLeadCases(api.writer, await callerOf(lead), { limit: 100 })).items.map(
+        (item) => item.id,
+      ),
+    ).toContain(caseId);
+  });
+
   it('never refuses a high-priority report for the limit, but counts and audits it', async () => {
     for (let index = 0; index < 5; index += 1) await report(reporter);
     expect((await problemOf(report(reporter))).status).toBe(429);
@@ -885,6 +1046,129 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
         )
       ).status,
     ).toBe(404);
+  });
+
+  describe('reports after an application closes (Milestone 1 task 45b)', () => {
+    /** An application written as the table owner, with its closing in the timeline. */
+    async function seedApplication(
+      person: FakePerson,
+      tenantId: string,
+      status: 'submitted' | 'rejected' | 'withdrawn' | 'declined',
+      closedDaysAgo?: number,
+    ): Promise<string> {
+      const number = `A2026-${String(Math.floor(Math.random() * 1e9)).padStart(9, '0')}`;
+      await owner.query('BEGIN');
+      try {
+        for (const table of ['admissions.applications', 'admissions.status_history']) {
+          await owner.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+          await owner.query(`ALTER TABLE ${table} NO FORCE ROW LEVEL SECURITY`);
+        }
+        const { rows } = await owner.query<{ id: string }>(
+          `INSERT INTO admissions.applications
+             (person_id, catalog_entry_id, intake_id, program_version_id, handling_tenant_id,
+              application_number, policy_version_id, policy_accepted_at, answers_dek_id,
+              form_answers_enc, status, submitted_at)
+           VALUES ($1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), $2, $3,
+                   gen_random_uuid(), now(), gen_random_uuid(),
+                   '\\x49564501'::bytea || decode(repeat('00', 28), 'hex'), $4,
+                   now() - interval '200 days')
+           RETURNING id::text`,
+          [person.personId, tenantId, number, status],
+        );
+        if (closedDaysAgo !== undefined) {
+          await owner.query(
+            `INSERT INTO admissions.status_history (tenant_id, entity_type, entity_id, from_status,
+                                                    to_status, effective_at, actor_type)
+             VALUES ($1, 'admissions.application', $2, 'under_review', $3,
+                     now() - make_interval(days => $4), 'system')`,
+            [HQ_TENANT_ID, rows[0]!.id, status, closedDaysAgo],
+          );
+        }
+        for (const table of ['admissions.applications', 'admissions.status_history']) {
+          await owner.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
+          await owner.query(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`);
+        }
+        await owner.query('COMMIT');
+        return rows[0]!.id;
+      } catch (error) {
+        await owner.query('ROLLBACK');
+        throw error;
+      }
+    }
+
+    const input = { priority: 'standard' as const, description: 'Example concern after closing.' };
+    const applicantWrite = (person: FakePerson) => ({
+      personId: person.personId,
+      idempotency: idem('POST /v1/me/safeguarding-reports', input),
+    });
+
+    it('lets a rejected, withdrawn or declined applicant report for 90 days, to that franchise', async () => {
+      for (const status of ['rejected', 'withdrawn', 'declined'] as const) {
+        const applicant = await registerFakePerson(api, keyStore, fakeEmail(`closed-${status}`));
+        await seedApplication(applicant, franchise, status, 10);
+        const reported = await reportConcernAsApplicant(
+          api.writer,
+          keyStore,
+          alert,
+          applicantWrite(applicant),
+          input,
+        );
+        expect(reported.body).toMatchObject({ tenantId: franchise, status: 'open' });
+        // It reaches the assigned HQ officer like every case.
+        expect((await read(officer, reported.body.id)).reporterPersonId).toBe(applicant.personId);
+      }
+    });
+
+    it('refuses after 90 days or without any application', async () => {
+      const late = await registerFakePerson(api, keyStore, fakeEmail('closed-late'));
+      await seedApplication(late, franchise, 'rejected', 91);
+      expect(
+        (
+          await problemOf(
+            reportConcernAsApplicant(api.writer, keyStore, alert, applicantWrite(late), input),
+          )
+        ).status,
+      ).toBe(404);
+      const none = await registerFakePerson(api, keyStore, fakeEmail('no-application'));
+      expect(
+        (
+          await problemOf(
+            reportConcernAsApplicant(api.writer, keyStore, alert, applicantWrite(none), input),
+          )
+        ).status,
+      ).toBe(404);
+    });
+
+    it('reports to the live application when there is also a closed one, and a retry adds no case', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('live-and-closed'));
+      await seedApplication(applicant, franchise, 'withdrawn', 5);
+      await seedApplication(applicant, otherFranchise, 'submitted');
+      const write = applicantWrite(applicant);
+      const first = await reportConcernAsApplicant(api.writer, keyStore, alert, write, input);
+      expect(first.body.tenantId).toBe(otherFranchise);
+      const again = await reportConcernAsApplicant(api.writer, keyStore, alert, write, input);
+      expect(again.outcome.replayed).toBe(true);
+      expect(again.body.id).toBe(first.body.id);
+    });
+
+    it('never lets a closed-application applicant report on a tenant that is not theirs', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('closed-cross'));
+      await seedApplication(applicant, franchise, 'rejected', 3);
+      const index = await keyStore.blindIndex('safeguarding_reporter', applicant.personId);
+      const verdict = await withTransactionContext(
+        api.writer,
+        { tenantIds: [otherFranchise], personId: applicant.personId, scopeAll: false },
+        (tx) =>
+          tx.execute(
+            sql`SELECT services.safeguarding_report_precheck_v2(${otherFranchise}::uuid,
+                         ${index.hmac}::bytea, NULL, 'standard', NULL)`,
+          ),
+      ).then(
+        () => 'allowed',
+        (error: unknown) => sqlStateOf(error),
+      );
+      expect(verdict).toBe('42501');
+    });
   });
 
   it('lets the assigned officer add notes and close the case; a closed case takes no note', async () => {
