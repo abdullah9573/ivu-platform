@@ -11,9 +11,13 @@
 ALTER TABLE admissions.eligibility_decisions DROP CONSTRAINT eligibility_decisions_outcome_known;
 -- squawk-ignore ban-drop-constraint
 ALTER TABLE admissions.eligibility_decisions DROP CONSTRAINT eligibility_decisions_kind_outcome;
+-- eligibility_decisions_positive_authorized_v2 keeps the old rule for every
+-- old outcome (eligible and exception_approved carry the gate's
+-- authorization, every other outcome none) and adds it for appeal_upheld.
+-- The ignore must sit on the line just before the DROP, so the statement is
+-- one line.
 -- squawk-ignore ban-drop-constraint
-ALTER TABLE admissions.eligibility_decisions
-  DROP CONSTRAINT eligibility_decisions_positive_authorized;
+ALTER TABLE admissions.eligibility_decisions DROP CONSTRAINT eligibility_decisions_positive_authorized;
 -- squawk-ignore ban-drop-constraint
 ALTER TABLE admissions.status_history DROP CONSTRAINT status_history_entity_type_known_v3;
 ALTER TABLE admissions.eligibility_decisions
