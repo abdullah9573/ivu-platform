@@ -13,9 +13,9 @@ import type {
 // core.reconcile_applicant_links() (owner fn_core_person_links, the same
 // per-application lock as core.link_applicant()), so a link a failed or
 // interleaved call left behind never outlives its reason for long.
-// `admissions-duplicate-persons` matches again the applications submitted
-// in the last 7 days, so a duplicate-person flag the submission's own step
-// missed is raised, after clearing the fingerprints of withdrawn applicants
+// `admissions-duplicate-persons` matches again every open application, so a
+// duplicate-person flag the submission's own step missed, or one that
+// waited for a legal hold's release, is raised, after clearing the fingerprints of withdrawn applicants
 // a legal hold no longer covers (Milestone 1 task 25).
 // `admissions-converted-lead-shred` completes the shred of converted leads
 // whose consent was withdrawn while their person was under a legal hold,
@@ -58,20 +58,32 @@ export async function reconcileApplicantLinks(
  */
 export const DUPLICATE_SWEEP_BATCH = 100;
 
+/** At most this many pages of open applications per sweep run. */
+const MAX_SWEEP_PAGES = 100;
+
 /**
- * Matches again the open applications submitted in the last 7 days
- * (admissions.flag_recent_duplicate_persons(), Milestone 1 task 25), so a
- * flag the submission's own step missed is raised; returns how many.
+ * Matches again every open application, one keyset page per transaction
+ * (admissions.flag_open_duplicate_persons(), Milestone 1 task 25), so a flag
+ * the submission's own step missed, or one that waited for a legal hold's
+ * release, is raised; returns how many.
  */
-export async function flagRecentDuplicatePersons(
+export async function flagOpenDuplicatePersons(
   pool: Pick<pg.Pool, 'query'>,
   batchSize = DUPLICATE_SWEEP_BATCH,
 ): Promise<number> {
-  const { rows } = await pool.query<{ raised: number }>(
-    'SELECT admissions.flag_recent_duplicate_persons($1::int) AS raised',
-    [batchSize],
-  );
-  return Number(rows[0]?.raised ?? 0);
+  let total = 0;
+  let after: string | null = null;
+  for (let page = 0; page < MAX_SWEEP_PAGES; page += 1) {
+    const result: pg.QueryResult<{ raised: number; last_id: string | null }> = await pool.query(
+      'SELECT raised, last_id::text FROM admissions.flag_open_duplicate_persons($1::uuid, $2::int)',
+      [after, batchSize],
+    );
+    const row = result.rows[0];
+    total += Number(row?.raised ?? 0);
+    if (row?.last_id == null) break;
+    after = row.last_id;
+  }
+  return total;
 }
 
 /**
@@ -214,7 +226,7 @@ export function admissionsJobSet(keyStore?: PersonalDataKeyStore): ModuleJobSet 
           run: async () => {
             // Each step on its own: one failing never stops the other.
             let failed = false;
-            for (const sweep of [unindexWithdrawnApplicants, flagRecentDuplicatePersons]) {
+            for (const sweep of [unindexWithdrawnApplicants, flagOpenDuplicatePersons]) {
               try {
                 await sweep(context.pool);
               } catch {

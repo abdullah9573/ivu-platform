@@ -203,6 +203,9 @@ const REFUSALS: Readonly<Record<string, { readonly status: 403 | 404 | 409 | 422
   'admissions.application_limit': { status: 429 },
   'admissions.document_limit': { status: 429 },
   'admissions.reassign_not_allowed': { status: 403 },
+  // A legal hold covers the person or the handling tenant (task 25): a
+  // neutral code that never names the hold (SEC-08).
+  'admissions.reassignment_blocked': { status: 409 },
   'admissions.reassign_reason_invalid': { status: 422 },
   'admissions.reassign_same_tenant': { status: 409 },
 };

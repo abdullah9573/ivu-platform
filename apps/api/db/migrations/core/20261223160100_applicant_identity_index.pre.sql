@@ -20,14 +20,16 @@
 --   sets the signed-in caller's own identity HMAC (app.person_id(), never a
 --   person from a parameter), only while the caller is active (never after
 --   erasure) and holds the named application, submitted or later and not
---   withdrawn. Safe to repeat.
+--   withdrawn, also under a legal hold. Safe to repeat.
 -- core.unindex_applicant_identity() clears the caller's identity HMAC once
 --   none of their applications is live any more (all withdrawn), so a
 --   withdrawn applicant never matches as a duplicate (data minimisation);
 --   a later submission sets it again.
--- Neither index nor unindex changes the fingerprint of a person under a
---   legal hold (privacy.person_on_hold(), person or handling tenant; the
---   holds lock is taken before the person row); the worker's
+-- A legal hold stops destruction, not creation: index stores a held
+--   applicant's fingerprint (matching and linking skip held persons), but
+--   unindex never clears the fingerprint of a person under a legal hold
+--   (privacy.person_on_hold(), person or handling tenant; the holds lock is
+--   taken before the person row); the worker's
 --   core.unindex_withdrawn_applicants() clears it after the release.
 -- core.person_has_live_application(p_person_id) answers the duplicate
 --   match (fn_admissions_dedupe only) whether a candidate still has a live
@@ -52,7 +54,6 @@ AS $fn$
 DECLARE
   v_me uuid := app.person_id();
   v_status text;
-  v_held boolean;
 BEGIN
   IF v_me IS NULL THEN
     RAISE EXCEPTION 'core.identity_index_not_allowed: only the signed-in applicant'
@@ -63,23 +64,18 @@ BEGIN
     RAISE EXCEPTION 'core.identity_index_invalid: a 32-byte HMAC and its key version'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
-  -- A held person's record stays as it is (SEC-08). The holds lock 24
-  -- first, held to commit; the application check comes before the hold's
-  -- answer is used, so the error never depends on a hold (security review
-  -- round 3); then the person row (an erasure, which locks it too, either
-  -- went before, and the status says so, or waits).
-  v_held := privacy.person_on_hold(v_me);
   -- Only at or after a submission of the caller's own (task 25: "set at
-  -- submission").
+  -- submission"). A legal hold does not stop it: a hold stops destruction,
+  -- not creation (coordinator decision 2026-12-23), so a held applicant's
+  -- fingerprint is stored and only matching and linking wait for the
+  -- release. Then the person row (an erasure, which locks it too, either
+  -- went before, and the status says so, or waits).
   PERFORM 1 FROM admissions.applications a
    WHERE a.id = p_application_id AND a.person_id = v_me
      AND a.status NOT IN ('draft', 'withdrawn');
   IF NOT FOUND THEN
     RAISE EXCEPTION 'core.identity_index_not_allowed: no submitted application of the caller'
       USING ERRCODE = 'insufficient_privilege';
-  END IF;
-  IF v_held THEN
-    RETURN;
   END IF;
   SELECT p.status INTO v_status FROM core.persons p WHERE p.id = v_me FOR UPDATE;
   IF NOT FOUND OR v_status <> 'active' THEN

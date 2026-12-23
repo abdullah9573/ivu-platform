@@ -60,7 +60,7 @@ import {
   readPrivacyNotice,
   readTenantApplication,
   reassignApplication,
-  flagRecentDuplicatePersons,
+  flagOpenDuplicatePersons,
   reconcileApplicantLinks,
   unindexWithdrawnApplicants,
   shredReleasedConvertedLeads,
@@ -1671,6 +1671,54 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
   });
 
   describe('HQ reassignment', () => {
+    it('refuses a reassignment while a legal hold covers the handling tenant, and allows it after the release', async () => {
+      // A franchise of its own, so its hold freezes no other test's data.
+      const heldTenant = await newFranchise('XP');
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('reassign-held'));
+      const draft = await completeDraft(applicant, await publishedEntry(heldTenant));
+      await submit(applicant, draft.id);
+      const hold = {
+        scopeType: 'tenant' as const,
+        scopeId: heldTenant,
+        reasonCode: 'litigation',
+        caseReference: 'EX-2027/525',
+      };
+      const placed = await placeLegalHold(api.writer, {
+        caller: await callerOf(privacyOfficer),
+        idempotency: idem('POST /v1/legal-holds', hold),
+        body: hold,
+      });
+      const body = { toTenantId: franchiseB, reasonCode: 'capacity' as const };
+      const reassign = async () =>
+        reassignApplication(
+          api.writer,
+          {
+            caller: await callerOf(officer),
+            idempotency: idem('POST /v1/applications/{applicationId}/reassign', body),
+          },
+          draft.id,
+          body,
+        );
+      expect(await problemOf(reassign())).toMatchObject({
+        status: 409,
+        code: 'admissions.reassignment_blocked',
+      });
+      await requestLegalHoldRelease(api.writer, {
+        caller: await callerOf(privacyOfficer),
+        idempotency: idem('POST /v1/legal-holds/:holdId/release-request', {
+          reasonCode: 'matter_closed',
+        }),
+        holdId: placed.hold.id,
+        body: { reasonCode: 'matter_closed' },
+      });
+      await releaseLegalHold(api.writer, {
+        caller: await callerOf(privacyOfficerB),
+        idempotency: idem('POST /v1/legal-holds/:holdId/release'),
+        holdId: placed.hold.id,
+      });
+      expect((await reassign()).application.handlingTenantId).toBe(franchiseB);
+    });
+
     it('moves an open application, records it in the timeline and moves the person link', async () => {
       const applicant = await registerFakePerson(api, keyStore, fakeEmail('reassign'));
       const draft = await completeDraft(applicant, await publishedEntry(franchiseA));
@@ -2143,11 +2191,11 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
           [first.applicant.personId, second.applicant.personId],
         ),
       );
-      expect(await flagRecentDuplicatePersons(worker.writerPool)).toBeGreaterThanOrEqual(1);
+      expect(await flagOpenDuplicatePersons(worker.writerPool)).toBeGreaterThanOrEqual(1);
       const flags = await flagsOf(second.applicant.personId);
       expect(flags).toHaveLength(1);
       // Matching again raises nothing new for the pair.
-      await flagRecentDuplicatePersons(worker.writerPool);
+      await flagOpenDuplicatePersons(worker.writerPool);
       expect(await flagsOf(second.applicant.personId)).toHaveLength(1);
     });
 
@@ -2183,7 +2231,7 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
         holdId: placed.hold.id,
       });
       // Once released, the worker sweep raises the flag.
-      await flagRecentDuplicatePersons(worker.writerPool);
+      await flagOpenDuplicatePersons(worker.writerPool);
       expect(await flagsOf(later.applicant.personId)).toHaveLength(1);
     });
 
@@ -2255,6 +2303,53 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
       expect((await identityOf(held.applicant.personId)).indexed).toBe(false);
     });
 
+    it('stores a held applicant’s fingerprint and matches it only after the release', async () => {
+      const birthDate = uniqueBirthDate();
+      const first = await submitted(franchiseA, 'held-submit-first', birthDate);
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('held-submit'));
+      const body = {
+        scopeType: 'person' as const,
+        scopeId: applicant.personId,
+        reasonCode: 'litigation',
+        caseReference: 'EX-2027/425',
+      };
+      const placed = await placeLegalHold(api.writer, {
+        caller: await callerOf(privacyOfficer),
+        idempotency: idem('POST /v1/legal-holds', body),
+        body,
+      });
+      const draft = await completeDraft(applicant, await publishedEntry(franchiseB), {
+        ...COMPLETE,
+        birthDate,
+      });
+      await submit(applicant, draft.id);
+      // A hold stops destruction, not creation: the fingerprint is stored,
+      // but no flag is raised while the hold lasts, not even by the sweep.
+      expect((await identityOf(applicant.personId)).indexed).toBe(true);
+      await flagOpenDuplicatePersons(worker.writerPool);
+      expect(await flagsOf(applicant.personId)).toEqual([]);
+      await requestLegalHoldRelease(api.writer, {
+        caller: await callerOf(privacyOfficer),
+        idempotency: idem('POST /v1/legal-holds/:holdId/release-request', {
+          reasonCode: 'matter_closed',
+        }),
+        holdId: placed.hold.id,
+        body: { reasonCode: 'matter_closed' },
+      });
+      await releaseLegalHold(api.writer, {
+        caller: await callerOf(privacyOfficerB),
+        idempotency: idem('POST /v1/legal-holds/:holdId/release'),
+        holdId: placed.hold.id,
+      });
+      await flagOpenDuplicatePersons(worker.writerPool);
+      const flags = await flagsOf(applicant.personId);
+      expect(flags).toHaveLength(1);
+      // The sweep may reach either person's application first.
+      expect([flags[0]!.person_id, flags[0]!.other_person_id].sort()).toEqual(
+        [applicant.personId, first.applicant.personId].sort(),
+      );
+    });
+
     it('never matches an applicant whose applications are all withdrawn', async () => {
       const birthDate = uniqueBirthDate();
       const gone = await submitted(franchiseA, 'gone-first', birthDate);
@@ -2276,7 +2371,7 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
           [later.applicant.personId, gone.applicant.personId],
         ),
       );
-      await flagRecentDuplicatePersons(worker.writerPool);
+      await flagOpenDuplicatePersons(worker.writerPool);
       expect(await flagsOf(later.applicant.personId)).toEqual([]);
     });
   });

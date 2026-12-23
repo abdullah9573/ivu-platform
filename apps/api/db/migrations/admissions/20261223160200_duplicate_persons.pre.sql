@@ -41,7 +41,7 @@
 -- (keyed class 73868529, hashtext(person id)), always after the holds lock
 -- 24 and in sorted person order, so a flag and a decision about the same
 -- persons never interleave or wait in a cycle. The worker repeats the match
--- for recent submissions (admissions.flag_recent_duplicate_persons()).
+-- for every open application (admissions.flag_open_duplicate_persons()).
 --
 -- Squawk: row versions are small bounded integers, not keys.
 -- squawk-ignore-file prefer-bigint-over-int
@@ -423,11 +423,16 @@ COMMENT ON FUNCTION admissions.flag_duplicate_persons(uuid, uuid) IS
 
 -- The worker's repair: the submission's own flag step runs after the
 -- submission committed and may fail (its error never reaches the
--- applicant), so every 15 minutes the worker matches again the open
--- applications submitted in the last 7 days, at most p_limit (1 to 1000)
--- per call, newest first. Matching is idempotent (one flag per pair).
--- Returns how many flags it raised.
-CREATE FUNCTION admissions.flag_recent_duplicate_persons(p_limit integer) RETURNS integer
+-- applicant), and a held person is matched only once the hold is released
+-- (a hold stops destruction, not creation: their fingerprint is stored, only
+-- matching and linking wait). So the worker pages through every open
+-- application (submitted, under review, waitlisted) in id order, at most
+-- p_limit (1 to 1000) per call, each call its own transaction, and matches
+-- again. Matching is idempotent (one flag per pair, a pair flagged before is
+-- skipped). Returns the flags raised and the last application id of the
+-- page (NULL when the page was empty), the next call's cursor.
+CREATE FUNCTION admissions.flag_open_duplicate_persons(p_after uuid, p_limit integer)
+  RETURNS TABLE (raised integer, last_id uuid)
   LANGUAGE plpgsql
   VOLATILE
   SECURITY DEFINER
@@ -435,25 +440,27 @@ CREATE FUNCTION admissions.flag_recent_duplicate_persons(p_limit integer) RETURN
 AS $fn$
 DECLARE
   v_app record;
-  v_raised integer := 0;
 BEGIN
   IF p_limit IS NULL OR p_limit < 1 OR p_limit > 1000 THEN
     RAISE EXCEPTION 'admissions.sweep_limit: the batch size is 1 to 1000'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
+  raised := 0;
+  last_id := NULL;
   FOR v_app IN
     SELECT a.id, a.person_id FROM admissions.applications a
-     WHERE a.submitted_at > pg_catalog.now() - interval '7 days'
-     ORDER BY a.submitted_at DESC, a.id
+     WHERE p_after IS NULL OR a.id > p_after
+     ORDER BY a.id
      LIMIT p_limit
   LOOP
-    v_raised := v_raised + admissions.match_duplicate_person(v_app.person_id, v_app.id, NULL);
+    raised := raised + admissions.match_duplicate_person(v_app.person_id, v_app.id, NULL);
+    last_id := v_app.id;
   END LOOP;
-  RETURN v_raised;
+  RETURN NEXT;
 END
 $fn$;
-COMMENT ON FUNCTION admissions.flag_recent_duplicate_persons(integer) IS
-  'Worker repair: matches again the open applications submitted in the last 7 days (task 25); returns the flags raised.';
+COMMENT ON FUNCTION admissions.flag_open_duplicate_persons(uuid, integer) IS
+  'Worker repair: matches again one keyset page of open applications (task 25); returns the flags raised and the page cursor.';
 
 -- ---------------------------------------------------------------------------
 -- HQ decisions (definer, owner fn_admissions_dedupe)
@@ -570,6 +577,47 @@ COMMENT ON FUNCTION admissions.decide_duplicate_person(uuid, text, integer, uuid
   'An HQ admissions officer keeps two persons separate, or proposes, approves (a second officer), rejects or reopens a link; audited (task 25).';
 
 -- ---------------------------------------------------------------------------
+-- No reassignment away from a hold (coordinator finding on PR #100)
+-- ---------------------------------------------------------------------------
+
+-- A tenant hold covers the persons whose applications that tenant handles
+-- (privacy.person_on_hold()); HQ's reassignment would move an application
+-- away and drop that protection. admissions.reassign_application() (task
+-- 24) is owned by the NOINHERIT fn_admissions_dedupe, so no migration can
+-- replace it (20261222141100 explains why); this trigger enforces the rule
+-- for every writer instead. A change of an existing handling tenant (the
+-- submission's first one, from NULL, is not a reassignment) is refused with
+-- the neutral code `admissions.reassignment_blocked` while a legal hold
+-- covers the person or a tenant handling one of their applications, the
+-- current handler included; the hold check takes the holds lock 24, held to
+-- commit, so a hold placed meanwhile is seen or waits. The reassignment has
+-- already locked the application row when the trigger runs: the existing
+-- function cannot take lock 24 first, and no path takes lock 24 and then
+-- an application row lock, so the two cannot wait in a cycle. A trigger
+-- function: it runs as the writer (fn_admissions_dedupe, which may run the
+-- hold check).
+CREATE FUNCTION admissions.guard_application_reassignment_hold() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  IF privacy.person_on_hold(NEW.person_id) THEN
+    RAISE EXCEPTION 'admissions.reassignment_blocked: the application cannot be reassigned now'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+COMMENT ON FUNCTION admissions.guard_application_reassignment_hold() IS
+  'Refuses moving an application to another handling tenant while a legal hold covers its person or handling tenant (task 25, SEC-08).';
+REVOKE ALL ON FUNCTION admissions.guard_application_reassignment_hold() FROM PUBLIC;
+CREATE TRIGGER reassignment_hold BEFORE UPDATE OF handling_tenant_id ON admissions.applications
+  FOR EACH ROW
+  WHEN (OLD.handling_tenant_id IS NOT NULL
+        AND NEW.handling_tenant_id IS DISTINCT FROM OLD.handling_tenant_id)
+  EXECUTE FUNCTION admissions.guard_application_reassignment_hold();
+
+-- ---------------------------------------------------------------------------
 -- Grants (they must match apps/api/src/platform/db/checks/rls-manifest.ts)
 -- ---------------------------------------------------------------------------
 
@@ -600,8 +648,8 @@ CREATE POLICY events_insert_duplicate_person ON audit.events FOR INSERT TO fn_ad
 REVOKE ALL ON FUNCTION admissions.flag_duplicate_persons(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION admissions.decide_duplicate_person(uuid, text, integer, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION admissions.flag_duplicate_persons(uuid, uuid) TO app_api;
-REVOKE ALL ON FUNCTION admissions.flag_recent_duplicate_persons(integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION admissions.flag_recent_duplicate_persons(integer) TO app_worker;
+REVOKE ALL ON FUNCTION admissions.flag_open_duplicate_persons(uuid, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION admissions.flag_open_duplicate_persons(uuid, integer) TO app_worker;
 GRANT EXECUTE ON FUNCTION admissions.decide_duplicate_person(uuid, text, integer, uuid) TO app_api;
 
 -- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
@@ -609,7 +657,7 @@ GRANT EXECUTE ON FUNCTION admissions.decide_duplicate_person(uuid, text, integer
 GRANT CREATE ON SCHEMA admissions TO fn_admissions_dedupe;
 ALTER FUNCTION admissions.match_duplicate_person(uuid, uuid, uuid) OWNER TO fn_admissions_dedupe;
 ALTER FUNCTION admissions.flag_duplicate_persons(uuid, uuid) OWNER TO fn_admissions_dedupe;
-ALTER FUNCTION admissions.flag_recent_duplicate_persons(integer) OWNER TO fn_admissions_dedupe;
+ALTER FUNCTION admissions.flag_open_duplicate_persons(uuid, integer) OWNER TO fn_admissions_dedupe;
 ALTER FUNCTION admissions.decide_duplicate_person(uuid, text, integer, uuid)
   OWNER TO fn_admissions_dedupe;
 REVOKE CREATE ON SCHEMA admissions FROM fn_admissions_dedupe;

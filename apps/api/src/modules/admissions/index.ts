@@ -83,7 +83,7 @@ export {
   APPLICANT_LINK_BATCH,
   DEFERRED_SHRED_BATCH,
   admissionsJobSet,
-  flagRecentDuplicatePersons,
+  flagOpenDuplicatePersons,
   unindexWithdrawnApplicants,
   reconcileApplicantLinks,
   shredReleasedConvertedLeads,

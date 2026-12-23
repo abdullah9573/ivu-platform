@@ -3210,11 +3210,13 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.record_duplicate_person_status()': [],
   'core.person_has_live_application(uuid)': [DEDUPE_OWNER],
   'core.refuse_person_unerase()': [],
-  // The match runs only as its owner; the worker repeats it for recent
-  // submissions.
+  // The match runs only as its owner; the worker repeats it for every open
+  // application, one keyset page per call.
   'admissions.match_duplicate_person(uuid, uuid, uuid)': [],
+  // A trigger function: no reassignment away from a legal hold.
+  'admissions.guard_application_reassignment_hold()': [],
   'admissions.flag_duplicate_persons(uuid, uuid)': ['app_api'],
-  'admissions.flag_recent_duplicate_persons(integer)': ['app_worker'],
+  'admissions.flag_open_duplicate_persons(uuid, integer)': ['app_worker'],
   'admissions.decide_duplicate_person(uuid, text, integer, uuid)': ['app_api'],
   'privacy.person_on_hold(uuid)': [DEDUPE_OWNER, IDENTITY_OWNER],
   // The worker clears the fingerprints of withdrawn, unheld applicants.

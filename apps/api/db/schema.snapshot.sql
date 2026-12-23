@@ -906,40 +906,42 @@ ALTER FUNCTION admissions.flag_duplicate_persons(p_application_id uuid, p_correl
 COMMENT ON FUNCTION admissions.flag_duplicate_persons(p_application_id uuid, p_correlation_id uuid) IS 'Flags to HQ the persons whose identity HMAC matches the submitting applicant''s (task 25); returns nothing.';
 
 --
--- Name: flag_recent_duplicate_persons(integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
+-- Name: flag_open_duplicate_persons(uuid, integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
 --
 
-CREATE FUNCTION admissions.flag_recent_duplicate_persons(p_limit integer) RETURNS integer
+CREATE FUNCTION admissions.flag_open_duplicate_persons(p_after uuid, p_limit integer) RETURNS TABLE(raised integer, last_id uuid)
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 DECLARE
   v_app record;
-  v_raised integer := 0;
 BEGIN
   IF p_limit IS NULL OR p_limit < 1 OR p_limit > 1000 THEN
     RAISE EXCEPTION 'admissions.sweep_limit: the batch size is 1 to 1000'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
+  raised := 0;
+  last_id := NULL;
   FOR v_app IN
     SELECT a.id, a.person_id FROM admissions.applications a
-     WHERE a.submitted_at > pg_catalog.now() - interval '7 days'
-     ORDER BY a.submitted_at DESC, a.id
+     WHERE p_after IS NULL OR a.id > p_after
+     ORDER BY a.id
      LIMIT p_limit
   LOOP
-    v_raised := v_raised + admissions.match_duplicate_person(v_app.person_id, v_app.id, NULL);
+    raised := raised + admissions.match_duplicate_person(v_app.person_id, v_app.id, NULL);
+    last_id := v_app.id;
   END LOOP;
-  RETURN v_raised;
+  RETURN NEXT;
 END
 $$;
 
-ALTER FUNCTION admissions.flag_recent_duplicate_persons(p_limit integer) OWNER TO fn_admissions_dedupe;
+ALTER FUNCTION admissions.flag_open_duplicate_persons(p_after uuid, p_limit integer) OWNER TO fn_admissions_dedupe;
 
 --
--- Name: FUNCTION flag_recent_duplicate_persons(p_limit integer); Type: COMMENT; Schema: admissions; Owner: fn_admissions_dedupe
+-- Name: FUNCTION flag_open_duplicate_persons(p_after uuid, p_limit integer); Type: COMMENT; Schema: admissions; Owner: fn_admissions_dedupe
 --
 
-COMMENT ON FUNCTION admissions.flag_recent_duplicate_persons(p_limit integer) IS 'Worker repair: matches again the open applications submitted in the last 7 days (task 25); returns the flags raised.';
+COMMENT ON FUNCTION admissions.flag_open_duplicate_persons(p_after uuid, p_limit integer) IS 'Worker repair: matches again one keyset page of open applications (task 25); returns the flags raised and the page cursor.';
 
 --
 -- Name: guard_application_change(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
@@ -1142,6 +1144,31 @@ ALTER FUNCTION admissions.guard_application_document_change() OWNER TO app_migra
 --
 
 COMMENT ON FUNCTION admissions.guard_application_document_change() IS 'Document guard: only the applicant attaches or removes documents of their own draft, at most 20 (task 24).';
+
+--
+-- Name: guard_application_reassignment_hold(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
+--
+
+CREATE FUNCTION admissions.guard_application_reassignment_hold() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF privacy.person_on_hold(NEW.person_id) THEN
+    RAISE EXCEPTION 'admissions.reassignment_blocked: the application cannot be reassigned now'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION admissions.guard_application_reassignment_hold() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_application_reassignment_hold(); Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION admissions.guard_application_reassignment_hold() IS 'Refuses moving an application to another handling tenant while a legal hold covers its person or handling tenant (task 25, SEC-08).';
 
 --
 -- Name: guard_duplicate_person_flag(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
@@ -5860,7 +5887,6 @@ CREATE FUNCTION core.index_applicant_identity(p_application_id uuid, p_hmac byte
 DECLARE
   v_me uuid := app.person_id();
   v_status text;
-  v_held boolean;
 BEGIN
   IF v_me IS NULL THEN
     RAISE EXCEPTION 'core.identity_index_not_allowed: only the signed-in applicant'
@@ -5871,23 +5897,18 @@ BEGIN
     RAISE EXCEPTION 'core.identity_index_invalid: a 32-byte HMAC and its key version'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
-  -- A held person's record stays as it is (SEC-08). The holds lock 24
-  -- first, held to commit; the application check comes before the hold's
-  -- answer is used, so the error never depends on a hold (security review
-  -- round 3); then the person row (an erasure, which locks it too, either
-  -- went before, and the status says so, or waits).
-  v_held := privacy.person_on_hold(v_me);
   -- Only at or after a submission of the caller's own (task 25: "set at
-  -- submission").
+  -- submission"). A legal hold does not stop it: a hold stops destruction,
+  -- not creation (coordinator decision 2026-12-23), so a held applicant's
+  -- fingerprint is stored and only matching and linking wait for the
+  -- release. Then the person row (an erasure, which locks it too, either
+  -- went before, and the status says so, or waits).
   PERFORM 1 FROM admissions.applications a
    WHERE a.id = p_application_id AND a.person_id = v_me
      AND a.status NOT IN ('draft', 'withdrawn');
   IF NOT FOUND THEN
     RAISE EXCEPTION 'core.identity_index_not_allowed: no submitted application of the caller'
       USING ERRCODE = 'insufficient_privilege';
-  END IF;
-  IF v_held THEN
-    RETURN;
   END IF;
   SELECT p.status INTO v_status FROM core.persons p WHERE p.id = v_me FOR UPDATE;
   IF NOT FOUND OR v_status <> 'active' THEN
@@ -31220,6 +31241,12 @@ CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON admissions.lead_disputes FOR EAC
 CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON admissions.leads FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
 
 --
+-- Name: applications reassignment_hold; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER reassignment_hold BEFORE UPDATE OF handling_tenant_id ON admissions.applications FOR EACH ROW WHEN (((old.handling_tenant_id IS NOT NULL) AND (new.handling_tenant_id IS DISTINCT FROM old.handling_tenant_id))) EXECUTE FUNCTION admissions.guard_application_reassignment_hold();
+
+--
 -- Name: catalog_entries record_catalog_entry_status; Type: TRIGGER; Schema: admissions; Owner: app_migrator
 --
 
@@ -37621,11 +37648,11 @@ REVOKE ALL ON FUNCTION admissions.flag_duplicate_persons(p_application_id uuid, 
 GRANT ALL ON FUNCTION admissions.flag_duplicate_persons(p_application_id uuid, p_correlation_id uuid) TO app_api;
 
 --
--- Name: FUNCTION flag_recent_duplicate_persons(p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_dedupe
+-- Name: FUNCTION flag_open_duplicate_persons(p_after uuid, p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_dedupe
 --
 
-REVOKE ALL ON FUNCTION admissions.flag_recent_duplicate_persons(p_limit integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION admissions.flag_recent_duplicate_persons(p_limit integer) TO app_worker;
+REVOKE ALL ON FUNCTION admissions.flag_open_duplicate_persons(p_after uuid, p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.flag_open_duplicate_persons(p_after uuid, p_limit integer) TO app_worker;
 
 --
 -- Name: FUNCTION guard_application_change(); Type: ACL; Schema: admissions; Owner: app_migrator
@@ -37638,6 +37665,12 @@ REVOKE ALL ON FUNCTION admissions.guard_application_change() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION admissions.guard_application_document_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_application_reassignment_hold(); Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION admissions.guard_application_reassignment_hold() FROM PUBLIC;
 
 --
 -- Name: FUNCTION guard_duplicate_person_flag(); Type: ACL; Schema: admissions; Owner: app_migrator
