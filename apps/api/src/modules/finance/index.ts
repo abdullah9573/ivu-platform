@@ -6,7 +6,7 @@
 // Task 18 added finance.idempotency_keys with its purge (the finance write
 // routes). Task 31 (payments) still emits no finance event with a consumer:
 // the payment is posted in the webhook's own transaction and the portal
-// reads it back. TODO(M1-28): add finance.outbox with its relay and
+// reads it back. TODO(M1-28b): add finance.outbox with its relay and
 // partition maintenance with the first finance event that has a consumer
 // (the deposit condition of the student record, Q-8; decision log
 // 2026-12-22, task 31).

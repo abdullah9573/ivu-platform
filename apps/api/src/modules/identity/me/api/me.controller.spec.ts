@@ -45,6 +45,7 @@ function controller(
     identities,
     registrationEnabled,
     ['ivu-applicant'],
+    async () => false,
   );
 }
 
@@ -103,5 +104,25 @@ describe('self-scope roles of GET /v1/me (task 37b (c), data model 4.4)', () => 
       [],
     );
     expect(selfRolesOf({ clientId: 'ivu-applicant', applicantClientIds: [] })).toEqual([]);
+  });
+
+  it('gives the student role to a person with a student record, whatever the client (task 28)', () => {
+    expect(
+      selfRolesOf({
+        clientId: 'ivu-staff',
+        applicantClientIds: ['ivu-applicant'],
+        isStudent: true,
+      }),
+    ).toEqual(['student']);
+    expect(
+      selfRolesOf({
+        clientId: 'ivu-applicant',
+        applicantClientIds: ['ivu-applicant'],
+        isStudent: true,
+      }),
+    ).toEqual(['applicant', 'student']);
+    expect(
+      selfRolesOf({ clientId: 'ivu-staff', applicantClientIds: [], isStudent: false }),
+    ).toEqual([]);
   });
 });

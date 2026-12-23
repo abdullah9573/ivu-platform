@@ -1,8 +1,36 @@
 // Public entry point of the sis module (Milestone 1 task 22): the academic
 // structure routes, and what other modules (admissions) learn about intakes
-// and sessions, each read in a transaction of its own (D9). Other code
-// imports it only through this file (ADR-009).
+// and sessions, each read in a transaction of its own (D9). Since task 28
+// also the student record: the one enrollment step that admissions calls
+// after an acceptance or a condition met, whether a person is a student
+// (identity's GET /v1/me), and the worker's repairs. Other code imports it
+// only through this file (ADR-009).
 export { SisModule } from './sis.module.js';
+export { sisJobSet, SIS_QUEUE } from './sis-jobs.js';
+export {
+  enrollAcceptedApplication,
+  tryEnrollAcceptedApplication,
+} from './students/application/enrollment.js';
+export { isStudent } from './students/application/student-records.js';
+// The enrollment-on-hold alerts, for the notification triggers (task 28).
+export {
+  ENROLLMENT_ALERT_AUDIENCES,
+  readEnrollmentAlert,
+} from './students/application/enrollment-alerts.js';
+export type {
+  EnrollmentAlertAudience,
+  EnrollmentAlertFacts,
+} from './students/application/enrollment-alerts.js';
+export {
+  ENROLLMENT_WAITING_CODES,
+  STUDENT_NUMBER_PATTERN,
+  enrollmentGateRequest,
+} from './students/domain/student-rules.js';
+export type {
+  EnrollmentGateFacts,
+  EnrollmentOutcome,
+  EnrollmentWaitingCode,
+} from './students/domain/student-rules.js';
 export {
   listOpenIntakes,
   readIntakeFacts,
