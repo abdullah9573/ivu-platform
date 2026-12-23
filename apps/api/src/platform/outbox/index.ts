@@ -5,12 +5,14 @@
 export { writeOutboxEvent } from './writer/outbox-writer.js';
 export type { OutboxActor, OutboxEventInput, OutboxWriterOptions } from './writer/outbox-writer.js';
 export {
+  APPLICANT_NOTICE_KINDS,
   OUTBOX_EVENT_SCHEMAS,
   OutboxPayloadError,
   outboxEventSchema,
   validateOutboxPayload,
 } from './writer/event-schemas.js';
 export type {
+  ApplicantNoticeKind,
   OutboxEventSchema,
   OutboxFieldKind,
   OutboxPayload,

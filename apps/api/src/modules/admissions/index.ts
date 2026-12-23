@@ -4,8 +4,9 @@
 // catalog (Milestone 1 task 22), and applications with their documents
 // (Milestone 1 task 24) with the HQ duplicate-person queue (Milestone 1
 // task 25), and eligibility decisions with identity confirmations (Milestone
-// 1 task 26). Offers come with task 27. Other code imports it only through
-// this file (ADR-009).
+// 1 task 26), and offers, waitlisting and decision appeals with the
+// applicant's notices (Milestone 1 task 27). Other code imports it only
+// through this file (ADR-009).
 export { AdmissionsModule } from './admissions.module.js';
 export type { AdmissionsModuleOptions } from './admissions.module.js';
 export {
@@ -97,6 +98,35 @@ export type {
   HqEligibilityWrite,
   TenantEligibilityWrite,
 } from './eligibility/application/eligibility.js';
+export {
+  decideAppeal,
+  decideApplication,
+  decideOfferCondition,
+  expireOffers,
+  fileAppeal,
+  issueOffer,
+  listDecisionAppeals,
+  readHqOffers,
+  readOwnOffers,
+  readTenantOffers,
+  respondToOffer,
+  withdrawOffer,
+} from './offers/application/offers.js';
+export type {
+  ApplicantOfferWrite,
+  ApplicantOffersOutcome,
+  HqOfferWrite,
+  OfferApplicantCaller,
+  OfferClock,
+  OfferStaffCaller,
+  StaffOffersOutcome,
+  TenantOfferWrite,
+} from './offers/application/offers.js';
+export {
+  publishApplicantNotices,
+  readApplicantNotice,
+} from './offers/application/applicant-notices.js';
+export type { ApplicantNoticeFacts } from './offers/application/applicant-notices.js';
 export {
   ADMISSIONS_QUEUE,
   APPLICANT_LINK_BATCH,

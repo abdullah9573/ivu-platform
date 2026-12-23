@@ -1,4 +1,5 @@
 import {
+  APPLICANT_NOTICE_KINDS,
   ConfigError,
   type ContextDatabase,
   type OutboxEnvelope,
@@ -72,6 +73,13 @@ describe('notification job set (M1-7)', () => {
       'notifications.privileged-removal-requested': 'notifications-email-failed',
       'notifications.break-glass-review-due': 'notifications-email-failed',
       'notifications.bulk-export-requested': 'notifications-email-failed',
+      // Milestone 1 task 27: one per applicant notice kind.
+      ...Object.fromEntries(
+        APPLICANT_NOTICE_KINDS.map((kind) => [
+          `notifications.admissions-${kind.replaceAll('_', '-')}`,
+          'notifications-email-failed',
+        ]),
+      ),
     });
     expect(jobs.scheduledTasks?.map((task) => [task.name, task.cron])).toEqual([
       ['notifications-delivery-key-purge', '0 30 2 * * *'],
