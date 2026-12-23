@@ -1257,6 +1257,36 @@ ALTER FUNCTION admissions.pending_lead_key_destructions(p_after_shredded_at time
 COMMENT ON FUNCTION admissions.pending_lead_key_destructions(p_after_shredded_at timestamp with time zone, p_after_id uuid, p_limit integer) IS 'Shredded leads whose data key is still to be destroyed, as keyset pages (task 24).';
 
 --
+-- Name: person_lead_keys_pending(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_submit
+--
+
+CREATE FUNCTION admissions.person_lead_keys_pending(p_person_id uuid) RETURNS boolean
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  -- Only a caller whose scope holds HQ (the privacy officer) asks.
+  IF NOT (app.hq_tenant_id() = ANY (app.tenant_ids())) THEN
+    RAISE EXCEPTION 'admissions.permission_denied: HQ asks about erasures'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN EXISTS (
+    SELECT 1 FROM admissions.leads l
+     WHERE l.status = 'converted' AND l.dek_destroyed_at IS NULL
+       AND l.converted_application_id IN (SELECT a.id FROM admissions.applications a
+                                           WHERE a.person_id = p_person_id));
+END
+$$;
+
+ALTER FUNCTION admissions.person_lead_keys_pending(p_person_id uuid) OWNER TO fn_admissions_submit;
+
+--
+-- Name: FUNCTION person_lead_keys_pending(p_person_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_submit
+--
+
+COMMENT ON FUNCTION admissions.person_lead_keys_pending(p_person_id uuid) IS 'Whether a lead converted from the person still has its key (task 24, erasure completion).';
+
+--
 -- Name: published_catalog_countries(); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_catalog
 --
 
@@ -36662,6 +36692,13 @@ REVOKE ALL ON FUNCTION admissions.pending_lead_key_destructions(p_after_shredded
 GRANT ALL ON FUNCTION admissions.pending_lead_key_destructions(p_after_shredded_at timestamp with time zone, p_after_id uuid, p_limit integer) TO app_worker;
 
 --
+-- Name: FUNCTION person_lead_keys_pending(p_person_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_submit
+--
+
+REVOKE ALL ON FUNCTION admissions.person_lead_keys_pending(p_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.person_lead_keys_pending(p_person_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION published_catalog_countries(); Type: ACL; Schema: admissions; Owner: fn_admissions_catalog
 --
 
@@ -36773,6 +36810,7 @@ GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_finance_webhooks;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_franchise_onboarding;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_privacy_requests;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_history;
+GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_submit;
 
 --
 -- Name: FUNCTION outbox_insert_guard(); Type: ACL; Schema: app; Owner: app_migrator
@@ -36906,6 +36944,7 @@ GRANT ALL ON FUNCTION app.tenant_ids() TO fn_finance_ledger;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_dedupe;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_finance_webhooks;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_franchise_onboarding;
+GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_submit;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_privacy_requests;
 
 --

@@ -349,6 +349,8 @@ GRANT EXECUTE ON FUNCTION admissions.submit_application(uuid, bytea, integer) TO
 GRANT EXECUTE ON FUNCTION admissions.reassign_application(uuid, uuid, text, uuid) TO app_api;
 GRANT EXECUTE ON FUNCTION admissions.shred_converted_leads(uuid, uuid) TO app_api;
 GRANT EXECUTE ON FUNCTION admissions.current_application_notice(text) TO app_api;
+GRANT EXECUTE ON FUNCTION admissions.person_lead_keys_pending(uuid) TO app_api;
+GRANT EXECUTE ON FUNCTION app.hq_tenant_id(), app.tenant_ids() TO fn_admissions_submit;
 GRANT EXECUTE ON FUNCTION admissions.shred_released_converted_leads(integer),
   admissions.pending_lead_key_destructions(timestamptz, uuid, integer),
   admissions.claim_lead_key_destruction(uuid, uuid),
@@ -369,6 +371,7 @@ ALTER FUNCTION admissions.shred_released_converted_leads(integer) OWNER TO fn_ad
 ALTER FUNCTION admissions.pending_lead_key_destructions(timestamptz, uuid, integer) OWNER TO fn_admissions_submit;
 ALTER FUNCTION admissions.claim_lead_key_destruction(uuid, uuid) OWNER TO fn_admissions_submit;
 ALTER FUNCTION admissions.mark_lead_key_destroyed(uuid, uuid) OWNER TO fn_admissions_submit;
+ALTER FUNCTION admissions.person_lead_keys_pending(uuid) OWNER TO fn_admissions_submit;
 ALTER FUNCTION admissions.reassign_application(uuid, uuid, text, uuid) OWNER TO fn_admissions_dedupe;
 ALTER FUNCTION admissions.record_application_status() OWNER TO fn_admissions_history;
 REVOKE CREATE ON SCHEMA admissions FROM fn_admissions_submit, fn_admissions_dedupe,

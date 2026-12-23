@@ -2675,6 +2675,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     DEDUPE_OWNER,
     FINANCE_WEBHOOKS_OWNER,
     FRANCHISE_ONBOARDING_OWNER,
+    ADMISSIONS_SUBMIT_OWNER,
     PRIVACY_REQUESTS_OWNER,
   ],
   'app.person_id()': [
@@ -2704,6 +2705,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     FINANCE_CATALOG_OWNER,
     DEDUPE_OWNER,
     ADMISSIONS_HISTORY_OWNER,
+    ADMISSIONS_SUBMIT_OWNER,
     FINANCE_WEBHOOKS_OWNER,
     FRANCHISE_ONBOARDING_OWNER,
     PRIVACY_REQUESTS_OWNER,
@@ -3137,6 +3139,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.pending_lead_key_destructions(timestamp with time zone, uuid, integer)': ['app_worker'],
   'admissions.claim_lead_key_destruction(uuid, uuid)': ['app_worker'],
   'admissions.mark_lead_key_destroyed(uuid, uuid)': ['app_worker'],
+  'admissions.person_lead_keys_pending(uuid)': ['app_api'],
   'privacy.lead_on_hold(uuid, uuid)': ['app_api', ADMISSIONS_SUBMIT_OWNER],
 };
 

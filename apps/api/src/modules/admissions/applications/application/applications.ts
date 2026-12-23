@@ -1392,3 +1392,21 @@ export async function shredConvertedLeads(
     return Number(result.rows[0]?.shredded ?? 0);
   });
 }
+
+/**
+ * Whether any lead converted from the person still has its key pending
+ * destruction (admissions.person_lead_keys_pending(); an admissions-only
+ * transaction, D9). Privacy's erasure completes only once none has.
+ */
+export async function leadKeysPending(
+  db: Database,
+  context: TransactionContext,
+  personId: string,
+): Promise<boolean> {
+  return withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{ pending: boolean }>(
+      sql`SELECT admissions.person_lead_keys_pending(${personId}::uuid) AS pending`,
+    );
+    return result.rows[0]?.pending === true;
+  });
+}

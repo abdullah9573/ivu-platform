@@ -603,6 +603,32 @@ COMMENT ON FUNCTION admissions.claim_lead_key_destruction(uuid, uuid) IS
   'Answers a shredded lead''s key for destruction while no legal hold covers it (task 24).';
 REVOKE ALL ON FUNCTION admissions.claim_lead_key_destruction(uuid, uuid) FROM PUBLIC;
 
+-- Whether any lead converted from the person still has a key pending
+-- destruction (D14; commit security review of task 24): privacy's erasure
+-- completes only once none has. One boolean about one person, no data.
+CREATE FUNCTION admissions.person_lead_keys_pending(p_person_id uuid) RETURNS boolean
+  LANGUAGE plpgsql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  -- Only a caller whose scope holds HQ (the privacy officer) asks.
+  IF NOT (app.hq_tenant_id() = ANY (app.tenant_ids())) THEN
+    RAISE EXCEPTION 'admissions.permission_denied: HQ asks about erasures'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN EXISTS (
+    SELECT 1 FROM admissions.leads l
+     WHERE l.status = 'converted' AND l.dek_destroyed_at IS NULL
+       AND l.converted_application_id IN (SELECT a.id FROM admissions.applications a
+                                           WHERE a.person_id = p_person_id));
+END
+$fn$;
+COMMENT ON FUNCTION admissions.person_lead_keys_pending(uuid) IS
+  'Whether a lead converted from the person still has its key (task 24, erasure completion).';
+REVOKE ALL ON FUNCTION admissions.person_lead_keys_pending(uuid) FROM PUBLIC;
+
 -- Records that the key is destroyed (after the key store answered).
 CREATE FUNCTION admissions.mark_lead_key_destroyed(p_tenant_id uuid, p_lead_id uuid)
   RETURNS void

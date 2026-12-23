@@ -31,7 +31,18 @@ import {
 import { lifecycleReadyFor } from '../../../platform/db/testing/onboarding-fixtures.js';
 import { connect, createTestClients } from '../../../platform/db/testing/test-database.js';
 import { LocalKeyStore } from '../../../platform/key-store/testing/local-key-store.js';
-import { placeLegalHold, releaseLegalHold, requestLegalHoldRelease } from '../../privacy/index.js';
+import {
+  approveRequestErasure,
+  confirmErasureTask,
+  createSelfRequest,
+  placeLegalHold,
+  planRequestErasure,
+  readPrivacyRequest,
+  releaseLegalHold,
+  requestLegalHoldRelease,
+  resumeErasure,
+  verifyIdentity,
+} from '../../privacy/index.js';
 import { createIntake, createCalendar, createSession } from '../../sis/index.js';
 import { transitionRule } from '../../tenancy/index.js';
 import {
@@ -1352,6 +1363,64 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
       expect((await leadState(counsellorC, franchiseC, held.leadId))?.destroyed).toBe(false);
       expect((await leadState(counsellorC, franchiseC, free.leadId))?.destroyed).toBe(true);
       await releaseHold(placed.hold.id);
+    });
+
+    it('keeps an erasure open until the converted lead’s key is destroyed (D14)', async () => {
+      const { applicant, leadId } = await convertedLead(counsellorC, franchiseC, 'erased-lead');
+      const officerA = await callerOf(privacyOfficer);
+      const officerB = await callerOf(privacyOfficerB);
+      const body = { kind: 'erase' as const };
+      const created = await createSelfRequest(api.writer, {
+        caller: { personId: applicant.personId, tenantIds: [] },
+        idempotency: idem('POST /v1/me/privacy-requests', body),
+        body,
+      });
+      const requestId = created.request.id;
+      const method = { method: 'signed_in_account' as const };
+      await verifyIdentity(api.writer, {
+        caller: officerA,
+        idempotency: idem('POST /v1/privacy-requests/:requestId/verify-identity', method),
+        requestId,
+        body: method,
+      });
+      await planRequestErasure(api.writer, {
+        caller: officerA,
+        idempotency: idem('POST /v1/privacy-requests/:requestId/erasure-plan'),
+        requestId,
+      });
+      await approveRequestErasure(api.writer, keyStore, {
+        caller: officerB,
+        idempotency: idem('POST /v1/privacy-requests/:requestId/approve-erasure'),
+        requestId,
+      });
+      // The identity step shredded the converted lead; its key is pending.
+      expect(await leadState(counsellorC, franchiseC, leadId)).toEqual({
+        shredded: true,
+        unmatched: true,
+        destroyed: false,
+      });
+      let last;
+      for (const target of ['keycloak', 'franchise_application', 'files'] as const) {
+        last = await confirmErasureTask(api.writer, {
+          caller: officerA,
+          idempotency: idem('POST /v1/privacy-requests/:requestId/tasks/:target/confirm'),
+          requestId,
+          target,
+        });
+      }
+      // Every task is done, yet the request stays open and says why.
+      expect(last!.request.status).toBe('approved');
+      expect(last!.request.completionBlockers).toEqual(['lead_key_destruction_pending']);
+      // The worker destroys the key; the next resume completes the erasure.
+      await shredReleasedConvertedLeads(worker.writerPool, keyStore);
+      expect((await leadState(counsellorC, franchiseC, leadId))?.destroyed).toBe(true);
+      await resumeErasure(api.writer, keyStore, {
+        caller: officerA,
+        idempotency: idem('POST /v1/privacy-requests/:requestId/erasure/resume'),
+        requestId,
+      });
+      const done = await readPrivacyRequest(api.reader, officerA, requestId);
+      expect(done.status).toBe('completed');
     });
 
     it('never matches a held, withdrawn converted lead in another franchise’s duplicate check', async () => {

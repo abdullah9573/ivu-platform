@@ -19028,6 +19028,16 @@
                                 "resume_erasure"
                               ]
                             }
+                          },
+                          "completionBlockers": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "enum": [
+                                "legal_hold",
+                                "lead_key_destruction_pending"
+                              ]
+                            }
                           }
                         },
                         "required": [
@@ -19651,6 +19661,16 @@
                           "resume_erasure"
                         ]
                       }
+                    },
+                    "completionBlockers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "legal_hold",
+                          "lead_key_destruction_pending"
+                        ]
+                      }
                     }
                   },
                   "required": [
@@ -20211,6 +20231,16 @@
                           "resume_erasure"
                         ]
                       }
+                    },
+                    "completionBlockers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "legal_hold",
+                          "lead_key_destruction_pending"
+                        ]
+                      }
                     }
                   },
                   "required": [
@@ -20769,6 +20799,16 @@
                           "plan_erasure",
                           "approve_erasure",
                           "resume_erasure"
+                        ]
+                      }
+                    },
+                    "completionBlockers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "legal_hold",
+                          "lead_key_destruction_pending"
                         ]
                       }
                     }
@@ -21337,6 +21377,16 @@
                           "resume_erasure"
                         ]
                       }
+                    },
+                    "completionBlockers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "legal_hold",
+                          "lead_key_destruction_pending"
+                        ]
+                      }
                     }
                   },
                   "required": [
@@ -21901,6 +21951,16 @@
                           "plan_erasure",
                           "approve_erasure",
                           "resume_erasure"
+                        ]
+                      }
+                    },
+                    "completionBlockers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "legal_hold",
+                          "lead_key_destruction_pending"
                         ]
                       }
                     }
@@ -22469,6 +22529,16 @@
                           "resume_erasure"
                         ]
                       }
+                    },
+                    "completionBlockers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "legal_hold",
+                          "lead_key_destruction_pending"
+                        ]
+                      }
                     }
                   },
                   "required": [
@@ -23033,6 +23103,16 @@
                           "plan_erasure",
                           "approve_erasure",
                           "resume_erasure"
+                        ]
+                      }
+                    },
+                    "completionBlockers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "legal_hold",
+                          "lead_key_destruction_pending"
                         ]
                       }
                     }
@@ -23601,6 +23681,16 @@
                           "resume_erasure"
                         ]
                       }
+                    },
+                    "completionBlockers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "legal_hold",
+                          "lead_key_destruction_pending"
+                        ]
+                      }
                     }
                   },
                   "required": [
@@ -24156,6 +24246,16 @@
                           "plan_erasure",
                           "approve_erasure",
                           "resume_erasure"
+                        ]
+                      }
+                    },
+                    "completionBlockers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "legal_hold",
+                          "lead_key_destruction_pending"
                         ]
                       }
                     }
@@ -24716,6 +24816,16 @@
                           "plan_erasure",
                           "approve_erasure",
                           "resume_erasure"
+                        ]
+                      }
+                    },
+                    "completionBlockers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "legal_hold",
+                          "lead_key_destruction_pending"
                         ]
                       }
                     }
@@ -25310,6 +25420,16 @@
                           "resume_erasure"
                         ]
                       }
+                    },
+                    "completionBlockers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "legal_hold",
+                          "lead_key_destruction_pending"
+                        ]
+                      }
                     }
                   },
                   "required": [
@@ -25880,6 +26000,16 @@
                           "plan_erasure",
                           "approve_erasure",
                           "resume_erasure"
+                        ]
+                      }
+                    },
+                    "completionBlockers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "legal_hold",
+                          "lead_key_destruction_pending"
                         ]
                       }
                     }
@@ -26784,6 +26914,16 @@
                           "resume_erasure"
                         ]
                       }
+                    },
+                    "completionBlockers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "legal_hold",
+                          "lead_key_destruction_pending"
+                        ]
+                      }
                     }
                   },
                   "required": [
@@ -27375,6 +27515,16 @@
                           "resume_erasure"
                         ]
                       }
+                    },
+                    "completionBlockers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "legal_hold",
+                          "lead_key_destruction_pending"
+                        ]
+                      }
                     }
                   },
                   "required": [
@@ -27964,6 +28114,16 @@
                           "plan_erasure",
                           "approve_erasure",
                           "resume_erasure"
+                        ]
+                      }
+                    },
+                    "completionBlockers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "legal_hold",
+                          "lead_key_destruction_pending"
                         ]
                       }
                     }
