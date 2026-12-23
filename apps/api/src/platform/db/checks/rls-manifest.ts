@@ -1955,6 +1955,15 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         'actor_type',
         'actor_id',
       ]),
+      // The closing time of the caller's own applications, for a report
+      // after an application closes (task 45b).
+      [SAFEGUARDING_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'entity_type',
+        'entity_id',
+        'to_status',
+        'effective_at',
+      ]),
     },
   },
   {
@@ -4415,6 +4424,13 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'services.guard_ticket_delete_unverified()': [],
   'services.record_unverified_subject(uuid, uuid, bytea, uuid)': ['app_api'],
   'services.officer_case_unverified_subject(uuid, uuid)': ['app_api'],
+  // Reports after an application closes (task 45b, 20261227600000).
+  'services.applicant_report_tenant_v2()': [],
+  'services.my_report_tenant_v2()': ['app_api'],
+  'services.assert_safeguarding_caller_v2(uuid, text)': [],
+  'services.safeguarding_report_precheck_v2(uuid, bytea, uuid, text, uuid)': ['app_api'],
+  'services.report_safeguarding_concern_v2(uuid, text, uuid, bytea, integer, bytea, bytea, uuid, uuid)':
+    ['app_api'],
   // The helpdesk (Milestone 1 task 55): core answers the helpdesk codes and
   // the routing questions to the helpdesk owner only; the guards, helpers
   // and the deletion guards run as that owner; the API calls the steps and

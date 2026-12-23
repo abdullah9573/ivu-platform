@@ -1048,6 +1048,129 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     ).toBe(404);
   });
 
+  describe('reports after an application closes (Milestone 1 task 45b)', () => {
+    /** An application written as the table owner, with its closing in the timeline. */
+    async function seedApplication(
+      person: FakePerson,
+      tenantId: string,
+      status: 'submitted' | 'rejected' | 'withdrawn' | 'declined',
+      closedDaysAgo?: number,
+    ): Promise<string> {
+      const number = `A2026-${String(Math.floor(Math.random() * 1e9)).padStart(9, '0')}`;
+      await owner.query('BEGIN');
+      try {
+        for (const table of ['admissions.applications', 'admissions.status_history']) {
+          await owner.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+          await owner.query(`ALTER TABLE ${table} NO FORCE ROW LEVEL SECURITY`);
+        }
+        const { rows } = await owner.query<{ id: string }>(
+          `INSERT INTO admissions.applications
+             (person_id, catalog_entry_id, intake_id, program_version_id, handling_tenant_id,
+              application_number, policy_version_id, policy_accepted_at, answers_dek_id,
+              form_answers_enc, status, submitted_at)
+           VALUES ($1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), $2, $3,
+                   gen_random_uuid(), now(), gen_random_uuid(),
+                   '\\x49564501'::bytea || decode(repeat('00', 28), 'hex'), $4,
+                   now() - interval '200 days')
+           RETURNING id::text`,
+          [person.personId, tenantId, number, status],
+        );
+        if (closedDaysAgo !== undefined) {
+          await owner.query(
+            `INSERT INTO admissions.status_history (tenant_id, entity_type, entity_id, from_status,
+                                                    to_status, effective_at, actor_type)
+             VALUES ($1, 'admissions.application', $2, 'under_review', $3,
+                     now() - make_interval(days => $4), 'system')`,
+            [HQ_TENANT_ID, rows[0]!.id, status, closedDaysAgo],
+          );
+        }
+        for (const table of ['admissions.applications', 'admissions.status_history']) {
+          await owner.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
+          await owner.query(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`);
+        }
+        await owner.query('COMMIT');
+        return rows[0]!.id;
+      } catch (error) {
+        await owner.query('ROLLBACK');
+        throw error;
+      }
+    }
+
+    const input = { priority: 'standard' as const, description: 'Example concern after closing.' };
+    const applicantWrite = (person: FakePerson) => ({
+      personId: person.personId,
+      idempotency: idem('POST /v1/me/safeguarding-reports', input),
+    });
+
+    it('lets a rejected, withdrawn or declined applicant report for 90 days, to that franchise', async () => {
+      for (const status of ['rejected', 'withdrawn', 'declined'] as const) {
+        const applicant = await registerFakePerson(api, keyStore, fakeEmail(`closed-${status}`));
+        await seedApplication(applicant, franchise, status, 10);
+        const reported = await reportConcernAsApplicant(
+          api.writer,
+          keyStore,
+          alert,
+          applicantWrite(applicant),
+          input,
+        );
+        expect(reported.body).toMatchObject({ tenantId: franchise, status: 'open' });
+        // It reaches the assigned HQ officer like every case.
+        expect((await read(officer, reported.body.id)).reporterPersonId).toBe(applicant.personId);
+      }
+    });
+
+    it('refuses after 90 days or without any application', async () => {
+      const late = await registerFakePerson(api, keyStore, fakeEmail('closed-late'));
+      await seedApplication(late, franchise, 'rejected', 91);
+      expect(
+        (
+          await problemOf(
+            reportConcernAsApplicant(api.writer, keyStore, alert, applicantWrite(late), input),
+          )
+        ).status,
+      ).toBe(404);
+      const none = await registerFakePerson(api, keyStore, fakeEmail('no-application'));
+      expect(
+        (
+          await problemOf(
+            reportConcernAsApplicant(api.writer, keyStore, alert, applicantWrite(none), input),
+          )
+        ).status,
+      ).toBe(404);
+    });
+
+    it('reports to the live application when there is also a closed one, and a retry adds no case', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('live-and-closed'));
+      await seedApplication(applicant, franchise, 'withdrawn', 5);
+      await seedApplication(applicant, otherFranchise, 'submitted');
+      const write = applicantWrite(applicant);
+      const first = await reportConcernAsApplicant(api.writer, keyStore, alert, write, input);
+      expect(first.body.tenantId).toBe(otherFranchise);
+      const again = await reportConcernAsApplicant(api.writer, keyStore, alert, write, input);
+      expect(again.outcome.replayed).toBe(true);
+      expect(again.body.id).toBe(first.body.id);
+    });
+
+    it('never lets a closed-application applicant report on a tenant that is not theirs', async () => {
+      const applicant = await registerFakePerson(api, keyStore, fakeEmail('closed-cross'));
+      await seedApplication(applicant, franchise, 'rejected', 3);
+      const index = await keyStore.blindIndex('safeguarding_reporter', applicant.personId);
+      const verdict = await withTransactionContext(
+        api.writer,
+        { tenantIds: [otherFranchise], personId: applicant.personId, scopeAll: false },
+        (tx) =>
+          tx.execute(
+            sql`SELECT services.safeguarding_report_precheck_v2(${otherFranchise}::uuid,
+                         ${index.hmac}::bytea, NULL, 'standard', NULL)`,
+          ),
+      ).then(
+        () => 'allowed',
+        (error: unknown) => sqlStateOf(error),
+      );
+      expect(verdict).toBe('42501');
+    });
+  });
+
   it('lets the assigned officer add notes and close the case; a closed case takes no note', async () => {
     const caseId = (await report(reporter)).body.id;
     const caller = await callerOf(officer);
