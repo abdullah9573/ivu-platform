@@ -742,12 +742,53 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     // One combined officer alert for the reporter's over-limit run.
     const officerAlerts = (await Promise.all(urgent.map(alertsOf))).flat();
     expect(officerAlerts).toHaveLength(1);
-    // Operations hear of each, with the tenant only.
+    // Operations hear of the run once, with the tenant only.
     const ops = alerts
       .slice(alertsBefore)
       .filter((raised) => raised.code === 'safeguarding-report-over-limit');
-    expect(ops).toHaveLength(10);
+    expect(ops).toHaveLength(1);
     expect(ops.every((raised) => raised.subject === franchise)).toBe(true);
+  });
+
+  it('alerts each recipient of an over-limit run once: the alternate, and after an unassigned case', async () => {
+    for (let index = 0; index < 5; index += 1) await report(reporter);
+    const designate = async (officerId: string, alternateId: string) => {
+      const client = await connect(MIGRATOR_ROLE, DB);
+      try {
+        await client.query('BEGIN');
+        await client.query('SET ROLE fn_services_safeguarding');
+        await client.query(
+          `INSERT INTO services.safeguarding_designations (tenant_id, officer_person_id,
+                                                           alternate_person_id, designated_by)
+           VALUES ($1, $2, $3, $4)`,
+          [HQ_TENANT_ID, officerId, alternateId, lead.personId],
+        );
+        await client.query('COMMIT');
+      } finally {
+        await client.end();
+      }
+    };
+    const recipients = async (caseId: string) => (await alertsOf(caseId)).map((r) => r.recipient);
+
+    // Neither designated person handles cases: the first over-limit case is unassigned.
+    await designate(colleague.personId, otherReporter.personId);
+    try {
+      const unassigned = (await report(reporter, { priority: 'high' })).body.id;
+      expect(await recipients(unassigned)).toEqual([]);
+    } finally {
+      await designate(officer.personId, alternate.personId);
+    }
+    // The next one still reaches the officer, and one about the officer the alternate.
+    const toOfficer = (await report(reporter, { priority: 'high' })).body.id;
+    expect(await recipients(toOfficer)).toEqual([officer.personId]);
+    const aboutOfficer = (
+      await report(reporter, { priority: 'high', subjectPersonId: officer.personId })
+    ).body.id;
+    expect(await recipients(aboutOfficer)).toEqual([alternate.personId]);
+    // A further one to the officer adds no message: they were told already.
+    const again = (await report(reporter, { priority: 'high' })).body.id;
+    expect(await recipients(again)).toEqual([]);
+    expect((await read(officer, again)).overLimit).toBe(true);
   });
 
   it('never refuses a high-priority report for the limit, but counts and audits it', async () => {
@@ -811,6 +852,20 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     ).toEqual(reported.body);
     const detail = await read(officer, reported.body.id);
     expect(detail).toMatchObject({ tenantId: franchise, reporterPersonId: applicant.personId });
+    // Rejected later: the applicant still sees their report's status.
+    await owner.query('BEGIN');
+    await owner.query('ALTER TABLE admissions.applications DISABLE TRIGGER USER');
+    await owner.query('ALTER TABLE admissions.applications NO FORCE ROW LEVEL SECURITY');
+    await owner.query(
+      `UPDATE admissions.applications SET status = 'rejected' WHERE person_id = $1`,
+      [applicant.personId],
+    );
+    await owner.query('ALTER TABLE admissions.applications ENABLE TRIGGER USER');
+    await owner.query('ALTER TABLE admissions.applications FORCE ROW LEVEL SECURITY');
+    await owner.query('COMMIT');
+    expect(
+      await readOwnReportAsApplicant(api.writer, keyStore, applicant.personId, reported.body.id),
+    ).toEqual(reported.body);
     // Another applicant (or one without the case) never reads it.
     expect(
       (

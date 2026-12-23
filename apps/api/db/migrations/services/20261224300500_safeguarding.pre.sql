@@ -664,6 +664,23 @@ CREATE FUNCTION services.my_report_tenant()
 COMMENT ON FUNCTION services.my_report_tenant() IS
   'The tenant a signed-in applicant reports safeguarding concerns to, or NULL (task 45).';
 
+-- An applicant's retry of a report keeps the tenant of the first try: the
+-- tenant of the caller's own unexpired idempotency key, so a change of their
+-- latest application between a POST and its retry never makes a second case.
+CREATE FUNCTION services.my_report_key_tenant(p_key text)
+  RETURNS uuid
+  LANGUAGE sql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+  RETURN (SELECT k.tenant_id FROM services.idempotency_keys k
+           WHERE app.person_id() IS NOT NULL AND k.principal_id = app.person_id()
+             AND k.key = p_key AND k.expires_at > pg_catalog.now()
+           ORDER BY k.tenant_id
+           LIMIT 1);
+COMMENT ON FUNCTION services.my_report_key_tenant(text) IS
+  'The tenant of the caller''s own unexpired report key, for an applicant''s retry (task 45).';
+
 -- The caller must be signed in and hold the code (checked again in core,
 -- D3 rule 4); for HQ codes the HQ tenant must be in the transaction scope.
 -- A report may also come from an applicant on the handling tenant of their
@@ -816,6 +833,8 @@ CREATE FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporte
   SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
 AS $fn$
+DECLARE
+  v_over boolean := false;
 BEGIN
   PERFORM services.assert_safeguarding_caller(p_tenant_id, 'safeguarding.report.create');
   IF p_reporter_index IS NULL OR pg_catalog.length(p_reporter_index) <> 32 THEN
@@ -832,15 +851,19 @@ BEGIN
     IF p_priority <> 'high' THEN
       RETURN 'limit';
     END IF;
-    PERFORM services.audit_safeguarding(
-      'admin', 'services.safeguarding_report.over_limit', 'high_priority', 'high', 'system',
-      NULL, NULL, NULL, p_tenant_id, p_correlation_id);
+    v_over := true;
   END IF;
   INSERT INTO services.report_attempts (tenant_id, reporter_index)
   VALUES (p_tenant_id, p_reporter_index);
   IF p_subject_person_id IS NOT NULL
      AND NOT core.person_related_to_tenant(p_subject_person_id, p_tenant_id) THEN
     RETURN 'invalid';
+  END IF;
+  -- Audited only once every input is valid (security review, final round).
+  IF v_over THEN
+    PERFORM services.audit_safeguarding(
+      'admin', 'services.safeguarding_report.over_limit', 'high_priority', 'high', 'system',
+      NULL, NULL, NULL, p_tenant_id, p_correlation_id);
   END IF;
   RETURN 'ok';
 END
@@ -866,7 +889,8 @@ CREATE FUNCTION services.report_safeguarding_concern(p_tenant_id uuid, p_priorit
                                                      p_reporter_index_key_version integer,
                                                      p_reporter_enc bytea, p_body_enc bytea,
                                                      p_dek_id uuid, p_correlation_id uuid)
-  RETURNS TABLE (ticket_id_out uuid, assigned_out boolean, over_limit_out boolean)
+  RETURNS TABLE (ticket_id_out uuid, assigned_out boolean, over_limit_out boolean,
+                 first_over_limit_out boolean)
   LANGUAGE plpgsql
   VOLATILE
   SECURITY DEFINER
@@ -880,6 +904,7 @@ DECLARE
   v_recipient uuid;
   v_reason text;
   v_over boolean;
+  v_first boolean;
   v_alert boolean;
 BEGIN
   v_me := services.assert_safeguarding_caller(p_tenant_id, 'safeguarding.report.create');
@@ -915,10 +940,12 @@ BEGIN
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
   -- Past the limit (only a high-priority report gets here): stored and
-  -- routed, flagged, and only the reporter's first over-limit case of the
-  -- 24 hours alerts the officer, all under advisory key 35.
+  -- routed and flagged; the alert is decided below, once the recipient is
+  -- known, all under advisory key 35.
   v_over := services.recent_report_attempts(p_tenant_id, p_reporter_index) > 5;
-  v_alert := NOT v_over OR NOT EXISTS (
+  -- The reporter's first over-limit case of the 24 hours: the API raises one
+  -- operational alert per reporter a day, not one per report.
+  v_first := v_over AND NOT EXISTS (
     SELECT 1 FROM services.tickets t
       JOIN sensitive.case_notes n
         ON n.tenant_id = t.tenant_id AND n.ticket_id = t.id AND n.kind = 'report'
@@ -957,6 +984,21 @@ BEGIN
     v_reason := 'designated_alternate';
   END IF;
 
+  -- One combined alert per recipient: an over-limit case alerts its
+  -- recipient unless that same person was already alerted for an earlier
+  -- over-limit case of this reporter in the 24 hours (so a case routed to
+  -- the alternate, or after an unassigned one, still reaches someone).
+  v_alert := NOT v_over OR NOT EXISTS (
+    SELECT 1 FROM services.tickets t
+      JOIN sensitive.case_notes n
+        ON n.tenant_id = t.tenant_id AND n.ticket_id = t.id AND n.kind = 'report'
+      JOIN services.case_alerts ca
+        ON ca.tenant_id = app.hq_tenant_id() AND ca.ticket_tenant_id = t.tenant_id
+       AND ca.ticket_id = t.id AND ca.recipient_person_id = v_recipient
+     WHERE t.tenant_id = p_tenant_id AND t.over_limit AND t.id <> v_ticket
+       AND n.reporter_index = p_reporter_index
+       AND t.created_at > pg_catalog.now() - interval '24 hours');
+
   IF v_recipient IS NULL THEN
     INSERT INTO services.ticket_events (tenant_id, ticket_id, event, actor_type, reason_code)
     VALUES (p_tenant_id, v_ticket, 'unassigned', 'system', 'no_designated_officer');
@@ -970,6 +1012,7 @@ BEGIN
   ticket_id_out := v_ticket;
   assigned_out := v_recipient IS NOT NULL;
   over_limit_out := v_over;
+  first_over_limit_out := v_first;
   RETURN NEXT;
 END
 $fn$;
@@ -1017,6 +1060,48 @@ BEGIN
     p_tenant_id, v_dek, v_reporter, p_correlation_id);
 END
 $fn$;
+-- An applicant's own report, whatever has happened to their applications
+-- since (rejected, withdrawn, a newer one elsewhere): matched only by the
+-- reporter's HMAC, while the catalog lets applicants report. Its status
+-- only; audited like the staff read.
+CREATE FUNCTION services.my_own_report(p_ticket_id uuid, p_reporter_index bytea,
+                                       p_correlation_id uuid)
+  RETURNS TABLE (tenant_id_out uuid, ticket_id_out uuid, priority_out text, status_out text,
+                 created_at_out timestamptz)
+  LANGUAGE plpgsql
+  VOLATILE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_tenant uuid;
+  v_dek uuid;
+  v_reporter bytea;
+BEGIN
+  IF app.person_id() IS NULL OR NOT core.applicant_may_report() THEN
+    RAISE EXCEPTION 'services.permission_denied: the caller may not do this'
+      USING ERRCODE = '42501';
+  END IF;
+  SELECT t.tenant_id, t.dek_id, n.reporter_enc INTO v_tenant, v_dek, v_reporter
+    FROM services.tickets t
+    JOIN sensitive.case_notes n
+      ON n.tenant_id = t.tenant_id AND n.ticket_id = t.id AND n.kind = 'report'
+   WHERE t.id = p_ticket_id AND n.reporter_index = p_reporter_index;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'services.case_not_found: no such report'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  RETURN QUERY
+    SELECT t.tenant_id, t.id, t.priority, t.status, t.created_at
+      FROM services.tickets t WHERE t.tenant_id = v_tenant AND t.id = p_ticket_id;
+  PERFORM services.audit_reporter_event(
+    'data_access', 'services.safeguarding_report.read', 'reporter', 'info', p_ticket_id,
+    v_tenant, v_dek, v_reporter, p_correlation_id);
+END
+$fn$;
+COMMENT ON FUNCTION services.my_own_report(uuid, bytea, uuid) IS
+  'An applicant reads the status of their own safeguarding report, by their HMAC only (task 45); audited.';
+
 COMMENT ON FUNCTION services.own_safeguarding_report(uuid, uuid, bytea, uuid) IS
   'The reporter reads the status of their own safeguarding report (task 45); audited.';
 
@@ -1663,6 +1748,12 @@ GRANT SELECT ON services.tickets, services.ticket_events, services.safeguarding_
   services.case_alerts, services.report_attempts, sensitive.case_notes, sensitive.case_access
   TO fn_services_safeguarding;
 GRANT INSERT (tenant_id, reporter_index) ON services.report_attempts TO fn_services_safeguarding;
+-- An applicant's retry: the tenant of their own unexpired report key.
+GRANT SELECT (tenant_id, principal_id, key, expires_at) ON services.idempotency_keys
+  TO fn_services_safeguarding;
+CREATE POLICY safeguarding_own_key_select ON services.idempotency_keys FOR SELECT
+  TO fn_services_safeguarding
+  USING (principal_id = app.person_id());
 -- The applicant route's tenant: the caller's own live applications only.
 GRANT USAGE ON SCHEMA admissions TO fn_services_safeguarding;
 GRANT SELECT (id, person_id, handling_tenant_id, status, submitted_at)
@@ -1744,6 +1835,8 @@ REVOKE ALL ON FUNCTION services.guard_ticket_delete(), services.guard_case_recor
   services.safeguarding_case_alert(uuid),
   services.safeguarding_report_allowed(uuid, bytea, uuid, text, uuid),
   services.my_report_tenant(),
+  services.my_report_key_tenant(text),
+  services.my_own_report(uuid, bytea, uuid),
   services.case_officer_candidates(uuid),
   services.eligible_case_officers(uuid, uuid[], bytea[], integer, uuid),
   services.record_refused_assignment(uuid, uuid)
@@ -1754,6 +1847,8 @@ GRANT EXECUTE ON FUNCTION
   services.own_safeguarding_report(uuid, uuid, bytea, uuid),
   services.safeguarding_report_allowed(uuid, bytea, uuid, text, uuid),
   services.my_report_tenant(),
+  services.my_report_key_tenant(text),
+  services.my_own_report(uuid, bytea, uuid),
   services.officer_safeguarding_cases(integer, uuid, uuid),
   services.officer_safeguarding_case(uuid, uuid),
   services.officer_case_key(uuid),
@@ -1783,6 +1878,8 @@ ALTER FUNCTION services.recent_report_attempts(uuid, bytea) OWNER TO fn_services
 ALTER FUNCTION services.lead_case(uuid) OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.applicant_report_tenant() OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.my_report_tenant() OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.my_report_key_tenant(text) OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.my_own_report(uuid, bytea, uuid) OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.officer_eligible(services.tickets, uuid, bytea, integer)
   OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.case_officer_candidates(uuid) OWNER TO fn_services_safeguarding;

@@ -278,9 +278,9 @@ export async function reportConcern(
         const result = await tx.execute<{
           ticket_id_out: string;
           assigned_out: boolean;
-          over_limit_out: boolean;
+          first_over_limit_out: boolean;
         }>(
-          sql`SELECT ticket_id_out::text AS ticket_id_out, assigned_out, over_limit_out
+          sql`SELECT ticket_id_out::text AS ticket_id_out, assigned_out, first_over_limit_out
                 FROM services.report_safeguarding_concern(
                        ${tenantId}::uuid, ${input.priority},
                        ${input.subjectPersonId ?? null}::uuid, ${index.hmac}::bytea,
@@ -298,7 +298,7 @@ export async function reportConcern(
           value: {
             ticketId: row.ticket_id_out,
             assigned: row.assigned_out,
-            overLimit: row.over_limit_out,
+            firstOverLimit: row.first_over_limit_out,
           },
         };
       },
@@ -307,9 +307,10 @@ export async function reportConcern(
   );
   const ticketId = outcome.replayed ? outcome.result.resourceId : outcome.value.ticketId;
   if (ticketId === null) throw new ConflictException({ code: 'services.retry' });
-  if (!outcome.replayed && outcome.value.overLimit) {
+  if (!outcome.replayed && outcome.value.firstOverLimit) {
     // A high-priority report past the limit is accepted (owner decision
-    // 2026-12-24) and operations hear of it at once, the tenant only.
+    // 2026-12-24); operations hear of a reporter's over-limit run once a
+    // day, the tenant only (security review, final round).
     alert({
       source: 'services',
       code: 'safeguarding-report-over-limit',
@@ -358,7 +359,20 @@ export async function reportConcernAsApplicant(
   write: { readonly personId: string; readonly idempotency: IdempotencyRequest },
   input: ReportInput,
 ): Promise<SafeguardingOutcomeOf<SafeguardingReportReceipt>> {
-  const tenantId = await applicantTenant(db, write.personId);
+  // A retry keeps the tenant of its first try (final domain review).
+  const keyTenant = await mapped(() =>
+    withTransactionContext(
+      db,
+      { tenantIds: [], personId: write.personId, scopeAll: false },
+      async (tx) =>
+        (
+          await tx.execute<{ tenant_id: string | null }>(
+            sql`SELECT services.my_report_key_tenant(${write.idempotency.key})::text AS tenant_id`,
+          )
+        ).rows[0]?.tenant_id ?? null,
+    ),
+  );
+  const tenantId = keyTenant ?? (await applicantTenant(db, write.personId));
   return reportConcern(
     db,
     keyStore,
@@ -376,8 +390,28 @@ export async function readOwnReportAsApplicant(
   personId: string,
   reportId: string,
 ): Promise<SafeguardingReportReceipt> {
-  const tenantId = await applicantTenant(db, personId);
-  return readOwnReport(db, keyStore, { personId, tenantIds: [tenantId] }, tenantId, reportId);
+  // By the reporter's HMAC only, whatever has happened to the applications
+  // since (final domain review).
+  const index = await reporterIndex(keyStore, personId);
+  return mapped(() =>
+    withTransactionContext(db, { tenantIds: [], personId, scopeAll: false }, async (tx) => {
+      const result = await tx.execute<ReportRow & { tenant_id_out: string }>(
+        sql`SELECT tenant_id_out::text AS tenant_id_out, ticket_id_out::text AS ticket_id_out,
+                   priority_out, status_out, created_at_out
+              FROM services.my_own_report(${reportId}::uuid, ${index.hmac}::bytea,
+                                          ${correlation()}::uuid)`,
+      );
+      const row = result.rows[0];
+      if (row === undefined) throw new NotFoundException();
+      return {
+        id: row.ticket_id_out,
+        tenantId: row.tenant_id_out,
+        priority: row.priority_out,
+        status: row.status_out,
+        createdAt: iso(row.created_at_out),
+      };
+    }),
+  );
 }
 
 /** The reporter's own report: its status only. Anyone else's is not found. */

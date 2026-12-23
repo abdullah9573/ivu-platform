@@ -2589,7 +2589,11 @@ const SERVICES_TABLES: readonly ManifestTable[] = [
     kind: 'T',
     scopeColumns: ['tenant_id', 'principal_id'],
     grants: { app_api: ['SELECT'], [SERVICES_RETENTION_OWNER]: ['SELECT', 'DELETE'] },
-    columnGrants: insertColumnGrants(['app_api'], IDEMPOTENCY_WRITER_COLUMNS),
+    columnGrants: {
+      ...insertColumnGrants(['app_api'], IDEMPOTENCY_WRITER_COLUMNS),
+      // An applicant's retry keeps its first tenant (task 45): own keys only.
+      [SAFEGUARDING_OWNER]: columns('SELECT', ['tenant_id', 'principal_id', 'key', 'expires_at']),
+    },
   },
   {
     table: 'services.tickets',
@@ -3944,6 +3948,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'services.safeguarding_report_allowed(uuid, bytea, uuid, text, uuid)': ['app_api'],
   'services.applicant_report_tenant()': [],
   'services.my_report_tenant()': ['app_api'],
+  'services.my_report_key_tenant(text)': ['app_api'],
+  'services.my_own_report(uuid, bytea, uuid)': ['app_api'],
   'core.applicant_may_report()': [SAFEGUARDING_OWNER],
   'services.lead_case(uuid)': [],
   'services.officer_eligible(services.tickets, uuid, bytea, integer)': [],

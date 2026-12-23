@@ -22325,6 +22325,160 @@ ALTER FUNCTION services.lead_safeguarding_cases(p_limit integer, p_before_id uui
 COMMENT ON FUNCTION services.lead_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) IS 'The safeguarding lead''s routing queue: cases and current assignees, IDs and codes only (task 45); audited.';
 
 --
+-- Name: my_own_report(uuid, bytea, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.my_own_report(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) RETURNS TABLE(tenant_id_out uuid, ticket_id_out uuid, priority_out text, status_out text, created_at_out timestamp with time zone)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_tenant uuid;
+  v_dek uuid;
+  v_reporter bytea;
+BEGIN
+  IF app.person_id() IS NULL OR NOT core.applicant_may_report() THEN
+    RAISE EXCEPTION 'services.permission_denied: the caller may not do this'
+      USING ERRCODE = '42501';
+  END IF;
+  SELECT t.tenant_id, t.dek_id, n.reporter_enc INTO v_tenant, v_dek, v_reporter
+    FROM services.tickets t
+    JOIN sensitive.case_notes n
+      ON n.tenant_id = t.tenant_id AND n.ticket_id = t.id AND n.kind = 'report'
+   WHERE t.id = p_ticket_id AND n.reporter_index = p_reporter_index;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'services.case_not_found: no such report'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  RETURN QUERY
+    SELECT t.tenant_id, t.id, t.priority, t.status, t.created_at
+      FROM services.tickets t WHERE t.tenant_id = v_tenant AND t.id = p_ticket_id;
+  PERFORM services.audit_reporter_event(
+    'data_access', 'services.safeguarding_report.read', 'reporter', 'info', p_ticket_id,
+    v_tenant, v_dek, v_reporter, p_correlation_id);
+END
+$$;
+
+ALTER FUNCTION services.my_own_report(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION my_own_report(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.my_own_report(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) IS 'An applicant reads the status of their own safeguarding report, by their HMAC only (task 45); audited.';
+
+--
+-- Name: idempotency_keys; Type: TABLE; Schema: services; Owner: app_migrator
+--
+
+CREATE TABLE services.idempotency_keys (
+    tenant_id uuid NOT NULL,
+    principal_id uuid NOT NULL,
+    key text NOT NULL,
+    route text NOT NULL,
+    request_hash bytea NOT NULL,
+    status_code smallint NOT NULL,
+    resource_type text,
+    resource_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '24:00:00'::interval) NOT NULL,
+    CONSTRAINT idempotency_keys_hash_size CHECK ((length(request_hash) = 32)),
+    CONSTRAINT idempotency_keys_key_format CHECK ((key ~ '^[A-Za-z0-9_.:-]{8,128}$'::text)),
+    CONSTRAINT idempotency_keys_resource_pair CHECK (((resource_type IS NULL) = (resource_id IS NULL))),
+    CONSTRAINT idempotency_keys_resource_type_format CHECK ((resource_type ~ '^[a-z][a-z0-9_.]{0,63}$'::text)),
+    CONSTRAINT idempotency_keys_retention CHECK (((expires_at > created_at) AND (expires_at <= (created_at + '7 days'::interval)))),
+    CONSTRAINT idempotency_keys_route_format CHECK ((route ~ '^(POST|PUT|PATCH|DELETE) /[A-Za-z0-9_/:{}.-]{0,199}$'::text)),
+    CONSTRAINT idempotency_keys_status_success CHECK (((status_code >= 200) AND (status_code <= 299)))
+);
+
+ALTER TABLE ONLY services.idempotency_keys FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE services.idempotency_keys OWNER TO app_migrator;
+
+--
+-- Name: TABLE idempotency_keys; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON TABLE services.idempotency_keys IS 'Idempotency keys of services routes, scoped by (tenant, principal, key), with the request hash and result; no response body (D13, SRS §19).';
+
+--
+-- Name: COLUMN idempotency_keys.tenant_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.idempotency_keys.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.principal_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.idempotency_keys.principal_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.key; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.idempotency_keys.key IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.route; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.idempotency_keys.route IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.request_hash; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.idempotency_keys.request_hash IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.status_code; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.idempotency_keys.status_code IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.resource_type; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.idempotency_keys.resource_type IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.resource_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.idempotency_keys.resource_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.created_at; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.idempotency_keys.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.expires_at; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.idempotency_keys.expires_at IS 'class=internal';
+
+--
+-- Name: my_report_key_tenant(text); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.my_report_key_tenant(p_key text) RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (SELECT k.tenant_id FROM services.idempotency_keys k WHERE ((app.person_id() IS NOT NULL) AND (k.principal_id = app.person_id()) AND (k.key = my_report_key_tenant.p_key) AND (k.expires_at > now())) ORDER BY k.tenant_id LIMIT 1);
+
+ALTER FUNCTION services.my_report_key_tenant(p_key text) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION my_report_key_tenant(p_key text); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.my_report_key_tenant(p_key text) IS 'The tenant of the caller''s own unexpired report key, for an applicant''s retry (task 45).';
+
+--
 -- Name: my_report_tenant(); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -22845,7 +22999,7 @@ COMMENT ON FUNCTION services.record_refused_assignment(p_ticket_id uuid, p_corre
 -- Name: report_safeguarding_concern(uuid, text, uuid, bytea, integer, bytea, bytea, uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
 --
 
-CREATE FUNCTION services.report_safeguarding_concern(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid) RETURNS TABLE(ticket_id_out uuid, assigned_out boolean, over_limit_out boolean)
+CREATE FUNCTION services.report_safeguarding_concern(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid) RETURNS TABLE(ticket_id_out uuid, assigned_out boolean, over_limit_out boolean, first_over_limit_out boolean)
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
@@ -22857,6 +23011,7 @@ DECLARE
   v_recipient uuid;
   v_reason text;
   v_over boolean;
+  v_first boolean;
   v_alert boolean;
 BEGIN
   v_me := services.assert_safeguarding_caller(p_tenant_id, 'safeguarding.report.create');
@@ -22892,10 +23047,12 @@ BEGIN
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
   -- Past the limit (only a high-priority report gets here): stored and
-  -- routed, flagged, and only the reporter's first over-limit case of the
-  -- 24 hours alerts the officer, all under advisory key 35.
+  -- routed and flagged; the alert is decided below, once the recipient is
+  -- known, all under advisory key 35.
   v_over := services.recent_report_attempts(p_tenant_id, p_reporter_index) > 5;
-  v_alert := NOT v_over OR NOT EXISTS (
+  -- The reporter's first over-limit case of the 24 hours: the API raises one
+  -- operational alert per reporter a day, not one per report.
+  v_first := v_over AND NOT EXISTS (
     SELECT 1 FROM services.tickets t
       JOIN sensitive.case_notes n
         ON n.tenant_id = t.tenant_id AND n.ticket_id = t.id AND n.kind = 'report'
@@ -22934,6 +23091,21 @@ BEGIN
     v_reason := 'designated_alternate';
   END IF;
 
+  -- One combined alert per recipient: an over-limit case alerts its
+  -- recipient unless that same person was already alerted for an earlier
+  -- over-limit case of this reporter in the 24 hours (so a case routed to
+  -- the alternate, or after an unassigned one, still reaches someone).
+  v_alert := NOT v_over OR NOT EXISTS (
+    SELECT 1 FROM services.tickets t
+      JOIN sensitive.case_notes n
+        ON n.tenant_id = t.tenant_id AND n.ticket_id = t.id AND n.kind = 'report'
+      JOIN services.case_alerts ca
+        ON ca.tenant_id = app.hq_tenant_id() AND ca.ticket_tenant_id = t.tenant_id
+       AND ca.ticket_id = t.id AND ca.recipient_person_id = v_recipient
+     WHERE t.tenant_id = p_tenant_id AND t.over_limit AND t.id <> v_ticket
+       AND n.reporter_index = p_reporter_index
+       AND t.created_at > pg_catalog.now() - interval '24 hours');
+
   IF v_recipient IS NULL THEN
     INSERT INTO services.ticket_events (tenant_id, ticket_id, event, actor_type, reason_code)
     VALUES (p_tenant_id, v_ticket, 'unassigned', 'system', 'no_designated_officer');
@@ -22947,6 +23119,7 @@ BEGIN
   ticket_id_out := v_ticket;
   assigned_out := v_recipient IS NOT NULL;
   over_limit_out := v_over;
+  first_over_limit_out := v_first;
   RETURN NEXT;
 END
 $$;
@@ -22995,6 +23168,8 @@ CREATE FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporte
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
+DECLARE
+  v_over boolean := false;
 BEGIN
   PERFORM services.assert_safeguarding_caller(p_tenant_id, 'safeguarding.report.create');
   IF p_reporter_index IS NULL OR pg_catalog.length(p_reporter_index) <> 32 THEN
@@ -23011,15 +23186,19 @@ BEGIN
     IF p_priority <> 'high' THEN
       RETURN 'limit';
     END IF;
-    PERFORM services.audit_safeguarding(
-      'admin', 'services.safeguarding_report.over_limit', 'high_priority', 'high', 'system',
-      NULL, NULL, NULL, p_tenant_id, p_correlation_id);
+    v_over := true;
   END IF;
   INSERT INTO services.report_attempts (tenant_id, reporter_index)
   VALUES (p_tenant_id, p_reporter_index);
   IF p_subject_person_id IS NOT NULL
      AND NOT core.person_related_to_tenant(p_subject_person_id, p_tenant_id) THEN
     RETURN 'invalid';
+  END IF;
+  -- Audited only once every input is valid (security review, final round).
+  IF v_over THEN
+    PERFORM services.audit_safeguarding(
+      'admin', 'services.safeguarding_report.over_limit', 'high_priority', 'high', 'system',
+      NULL, NULL, NULL, p_tenant_id, p_correlation_id);
   END IF;
   RETURN 'ok';
 END
@@ -35745,100 +35924,6 @@ COMMENT ON COLUMN services.eligible_officer_reads.ticket_id IS 'class=internal';
 COMMENT ON COLUMN services.eligible_officer_reads.created_at IS 'class=internal';
 
 --
--- Name: idempotency_keys; Type: TABLE; Schema: services; Owner: app_migrator
---
-
-CREATE TABLE services.idempotency_keys (
-    tenant_id uuid NOT NULL,
-    principal_id uuid NOT NULL,
-    key text NOT NULL,
-    route text NOT NULL,
-    request_hash bytea NOT NULL,
-    status_code smallint NOT NULL,
-    resource_type text,
-    resource_id uuid,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    expires_at timestamp with time zone DEFAULT (now() + '24:00:00'::interval) NOT NULL,
-    CONSTRAINT idempotency_keys_hash_size CHECK ((length(request_hash) = 32)),
-    CONSTRAINT idempotency_keys_key_format CHECK ((key ~ '^[A-Za-z0-9_.:-]{8,128}$'::text)),
-    CONSTRAINT idempotency_keys_resource_pair CHECK (((resource_type IS NULL) = (resource_id IS NULL))),
-    CONSTRAINT idempotency_keys_resource_type_format CHECK ((resource_type ~ '^[a-z][a-z0-9_.]{0,63}$'::text)),
-    CONSTRAINT idempotency_keys_retention CHECK (((expires_at > created_at) AND (expires_at <= (created_at + '7 days'::interval)))),
-    CONSTRAINT idempotency_keys_route_format CHECK ((route ~ '^(POST|PUT|PATCH|DELETE) /[A-Za-z0-9_/:{}.-]{0,199}$'::text)),
-    CONSTRAINT idempotency_keys_status_success CHECK (((status_code >= 200) AND (status_code <= 299)))
-);
-
-ALTER TABLE ONLY services.idempotency_keys FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE services.idempotency_keys OWNER TO app_migrator;
-
---
--- Name: TABLE idempotency_keys; Type: COMMENT; Schema: services; Owner: app_migrator
---
-
-COMMENT ON TABLE services.idempotency_keys IS 'Idempotency keys of services routes, scoped by (tenant, principal, key), with the request hash and result; no response body (D13, SRS §19).';
-
---
--- Name: COLUMN idempotency_keys.tenant_id; Type: COMMENT; Schema: services; Owner: app_migrator
---
-
-COMMENT ON COLUMN services.idempotency_keys.tenant_id IS 'class=internal';
-
---
--- Name: COLUMN idempotency_keys.principal_id; Type: COMMENT; Schema: services; Owner: app_migrator
---
-
-COMMENT ON COLUMN services.idempotency_keys.principal_id IS 'class=internal';
-
---
--- Name: COLUMN idempotency_keys.key; Type: COMMENT; Schema: services; Owner: app_migrator
---
-
-COMMENT ON COLUMN services.idempotency_keys.key IS 'class=internal';
-
---
--- Name: COLUMN idempotency_keys.route; Type: COMMENT; Schema: services; Owner: app_migrator
---
-
-COMMENT ON COLUMN services.idempotency_keys.route IS 'class=internal';
-
---
--- Name: COLUMN idempotency_keys.request_hash; Type: COMMENT; Schema: services; Owner: app_migrator
---
-
-COMMENT ON COLUMN services.idempotency_keys.request_hash IS 'class=internal';
-
---
--- Name: COLUMN idempotency_keys.status_code; Type: COMMENT; Schema: services; Owner: app_migrator
---
-
-COMMENT ON COLUMN services.idempotency_keys.status_code IS 'class=internal';
-
---
--- Name: COLUMN idempotency_keys.resource_type; Type: COMMENT; Schema: services; Owner: app_migrator
---
-
-COMMENT ON COLUMN services.idempotency_keys.resource_type IS 'class=internal';
-
---
--- Name: COLUMN idempotency_keys.resource_id; Type: COMMENT; Schema: services; Owner: app_migrator
---
-
-COMMENT ON COLUMN services.idempotency_keys.resource_id IS 'class=internal';
-
---
--- Name: COLUMN idempotency_keys.created_at; Type: COMMENT; Schema: services; Owner: app_migrator
---
-
-COMMENT ON COLUMN services.idempotency_keys.created_at IS 'class=internal';
-
---
--- Name: COLUMN idempotency_keys.expires_at; Type: COMMENT; Schema: services; Owner: app_migrator
---
-
-COMMENT ON COLUMN services.idempotency_keys.expires_at IS 'class=internal';
-
---
 -- Name: safeguarding_designations; Type: TABLE; Schema: services; Owner: app_migrator
 --
 
@@ -47425,6 +47510,12 @@ CREATE POLICY safeguarding_insert ON services.ticket_events FOR INSERT TO fn_ser
 CREATE POLICY safeguarding_insert ON services.tickets FOR INSERT TO fn_services_safeguarding WITH CHECK ((kind = 'safeguarding'::text));
 
 --
+-- Name: idempotency_keys safeguarding_own_key_select; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_own_key_select ON services.idempotency_keys FOR SELECT TO fn_services_safeguarding USING ((principal_id = app.person_id()));
+
+--
 -- Name: case_alerts safeguarding_select; Type: POLICY; Schema: services; Owner: app_migrator
 --
 
@@ -52235,6 +52326,84 @@ REVOKE ALL ON FUNCTION services.lead_case(p_ticket_id uuid) FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION services.lead_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION services.lead_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION my_own_report(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.my_own_report(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.my_own_report(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: TABLE idempotency_keys; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE services.idempotency_keys TO app_api;
+GRANT SELECT,DELETE ON TABLE services.idempotency_keys TO fn_services_retention;
+
+--
+-- Name: COLUMN idempotency_keys.tenant_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE services.idempotency_keys TO app_api;
+GRANT SELECT(tenant_id) ON TABLE services.idempotency_keys TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN idempotency_keys.principal_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(principal_id) ON TABLE services.idempotency_keys TO app_api;
+GRANT SELECT(principal_id) ON TABLE services.idempotency_keys TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN idempotency_keys.key; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(key) ON TABLE services.idempotency_keys TO app_api;
+GRANT SELECT(key) ON TABLE services.idempotency_keys TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN idempotency_keys.route; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(route) ON TABLE services.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.request_hash; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(request_hash) ON TABLE services.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.status_code; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(status_code) ON TABLE services.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.resource_type; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(resource_type) ON TABLE services.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.resource_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(resource_id) ON TABLE services.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.expires_at; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT SELECT(expires_at) ON TABLE services.idempotency_keys TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION my_report_key_tenant(p_key text); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.my_report_key_tenant(p_key text) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.my_report_key_tenant(p_key text) TO app_api;
 
 --
 -- Name: FUNCTION my_report_tenant(); Type: ACL; Schema: services; Owner: fn_services_safeguarding
@@ -58319,61 +58488,6 @@ GRANT INSERT(lead_person_id) ON TABLE services.eligible_officer_reads TO fn_serv
 --
 
 GRANT INSERT(ticket_id) ON TABLE services.eligible_officer_reads TO fn_services_safeguarding;
-
---
--- Name: TABLE idempotency_keys; Type: ACL; Schema: services; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE services.idempotency_keys TO app_api;
-GRANT SELECT,DELETE ON TABLE services.idempotency_keys TO fn_services_retention;
-
---
--- Name: COLUMN idempotency_keys.tenant_id; Type: ACL; Schema: services; Owner: app_migrator
---
-
-GRANT INSERT(tenant_id) ON TABLE services.idempotency_keys TO app_api;
-
---
--- Name: COLUMN idempotency_keys.principal_id; Type: ACL; Schema: services; Owner: app_migrator
---
-
-GRANT INSERT(principal_id) ON TABLE services.idempotency_keys TO app_api;
-
---
--- Name: COLUMN idempotency_keys.key; Type: ACL; Schema: services; Owner: app_migrator
---
-
-GRANT INSERT(key) ON TABLE services.idempotency_keys TO app_api;
-
---
--- Name: COLUMN idempotency_keys.route; Type: ACL; Schema: services; Owner: app_migrator
---
-
-GRANT INSERT(route) ON TABLE services.idempotency_keys TO app_api;
-
---
--- Name: COLUMN idempotency_keys.request_hash; Type: ACL; Schema: services; Owner: app_migrator
---
-
-GRANT INSERT(request_hash) ON TABLE services.idempotency_keys TO app_api;
-
---
--- Name: COLUMN idempotency_keys.status_code; Type: ACL; Schema: services; Owner: app_migrator
---
-
-GRANT INSERT(status_code) ON TABLE services.idempotency_keys TO app_api;
-
---
--- Name: COLUMN idempotency_keys.resource_type; Type: ACL; Schema: services; Owner: app_migrator
---
-
-GRANT INSERT(resource_type) ON TABLE services.idempotency_keys TO app_api;
-
---
--- Name: COLUMN idempotency_keys.resource_id; Type: ACL; Schema: services; Owner: app_migrator
---
-
-GRANT INSERT(resource_id) ON TABLE services.idempotency_keys TO app_api;
 
 --
 -- Name: TABLE safeguarding_designations; Type: ACL; Schema: services; Owner: app_migrator
