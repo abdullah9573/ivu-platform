@@ -140,3 +140,12 @@ export {
   franchiseJobSet,
   openDueTeachOutRechecks,
 } from './onboarding/application/onboarding-jobs.js';
+// HQ approvers' downloads of a case's evidence (task 6b, Decisions 53).
+export {
+  downloadAgreementEvidence,
+  downloadApplicationEvidence,
+  downloadFundingEvidence,
+  downloadOnboardingEvidence,
+  downloadTeachOutPlanDocument,
+} from './case-evidence/application/case-evidence.js';
+export type { EvidenceCaller } from './case-evidence/application/case-evidence.js';

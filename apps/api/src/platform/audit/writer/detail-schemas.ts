@@ -250,6 +250,30 @@ export const AUDIT_DETAIL_SCHEMAS: readonly AuditDetailSchema[] = [
       },
     },
   },
+  // db/migrations/audit/20261226500000_reviewer_download_details.pre.sql (Milestone 1 task 6b)
+  {
+    action: 'core.file.reviewer_download_issued',
+    schemaVersion: 1,
+    allowedKeys: ['case_id', 'case_type', 'purpose'],
+    jsonSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['case_id', 'case_type', 'purpose'],
+      properties: {
+        case_id: { type: 'string', format: 'uuid' },
+        case_type: {
+          enum: [
+            'franchise.application',
+            'franchise.agreement_version',
+            'franchise.teach_out_plan',
+            'franchise.funding_check',
+            'franchise.activation',
+          ],
+        },
+        purpose: { type: 'string', format: 'code' },
+      },
+    },
+  },
 ];
 
 /** Fixed error codes: messages never echo a key or a value (threat model AUD-5). */

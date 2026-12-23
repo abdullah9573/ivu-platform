@@ -37,6 +37,17 @@ export interface FilePurposeDefinition {
    * of exactly these purposes.
    */
   readonly selfUpload?: boolean;
+  /**
+   * The reviewer read rule (Milestone 1 task 6b, milestone Decisions 53):
+   * the permissions of the approvers who may download a file of this
+   * purpose, read-only, on the file's tenant (an HQ grant that inherits
+   * down reaches a franchise's file). A code alone is never enough: the
+   * owning module must also find an open case the file is evidence of and
+   * that the caller may decide (issueReviewerDownload()). Empty or absent:
+   * nobody but the uploader downloads it through the files module. Never
+   * set for a sensitive purpose, which has its own audited reader.
+   */
+  readonly reviewPermissions?: readonly string[];
 }
 
 const MIB = 1024 * 1024;
@@ -64,6 +75,9 @@ export const FILE_PURPOSES: Readonly<Record<FilePurpose, FilePurposeDefinition>>
     maxBytes: 20 * MIB,
     // due_diligence_reviewer and franchise_director (HQ).
     uploadPermissions: ['franchise.due_diligence.record', 'franchise.application.decide'],
+    // The HQ decider reads the checks' evidence of an application in due
+    // diligence (task 6b).
+    reviewPermissions: ['franchise.application.decide'],
   },
   // A signed franchise agreement (FMS-06, task 20; Milestone 1 Q-19: upload
   // plus two HQ approvals until an e-signature provider is chosen).
@@ -75,6 +89,8 @@ export const FILE_PURPOSES: Readonly<Record<FilePurpose, FilePurposeDefinition>>
     maxBytes: 20 * MIB,
     // franchise_director (HQ), who approves agreements.
     uploadPermissions: ['franchise.agreement.approve'],
+    // The second HQ approver reads the signed document (task 6b, Q-19).
+    reviewPermissions: ['franchise.agreement.approve'],
   },
   // An applicant's academic evidence: transcripts, certificates and English
   // tests (CMS-ADM-02/03, task 24). Never an identity document (task 6
@@ -121,6 +137,9 @@ export const FILE_PURPOSES: Readonly<Record<FilePurpose, FilePurposeDefinition>>
     // Nobody uploads it on a tenant route: only the applicant, for themself.
     uploadPermissions: [],
     selfUpload: true,
+    // No reviewer read yet: HQ downloads of an applicant's own documents
+    // wait for the nosniff header of task 12 (owner decision 2026-12-22 (2)).
+    // TODO(M1-12): add `franchise.application.read` reviewers with it.
   },
   // Evidence of an onboarding checklist or HEF item (FMS-07, Decisions 30;
   // task 21): compliance documents, refund rules, complaints routes, HEF
@@ -133,6 +152,8 @@ export const FILE_PURPOSES: Readonly<Record<FilePurpose, FilePurposeDefinition>>
     maxBytes: 20 * MIB,
     // franchise_director (HQ), who runs onboarding and activation.
     uploadPermissions: ['franchise.lifecycle.activate'],
+    // The activation approver, who prepared none of the onboarding (task 6b).
+    reviewPermissions: ['franchise.lifecycle.activate'],
   },
   // A training or certification record of a staff member (OPS-05, task 21).
   // Background check documents are special-category data and have no
@@ -145,6 +166,8 @@ export const FILE_PURPOSES: Readonly<Record<FilePurpose, FilePurposeDefinition>>
     maxBytes: 10 * MIB,
     // franchise_admin and the HQ staff admins, who manage staff memberships.
     uploadPermissions: ['core.membership.manage'],
+    // The activation approver checks staff training (OPS-05, task 6b).
+    reviewPermissions: ['franchise.lifecycle.activate'],
   },
   // A franchise's teach-out (continuity) plan (REG-06, HEF-12, task 21).
   'franchise.teach_out_plan': {
@@ -154,6 +177,8 @@ export const FILE_PURPOSES: Readonly<Record<FilePurpose, FilePurposeDefinition>>
     contentTypes: ['application/pdf'],
     maxBytes: 20 * MIB,
     uploadPermissions: ['franchise.lifecycle.activate'],
+    // The second HQ person who approves the plan (task 6b).
+    reviewPermissions: ['franchise.lifecycle.activate'],
   },
   // The bank letter or escrow statement that evidences the teach-out
   // funding HQ holds (Decisions 37, task 21).
@@ -164,6 +189,8 @@ export const FILE_PURPOSES: Readonly<Record<FilePurpose, FilePurposeDefinition>>
     contentTypes: ['application/pdf'],
     maxBytes: 20 * MIB,
     uploadPermissions: ['franchise.lifecycle.activate'],
+    // HQ finance, who checks the funding (owner decision 2026-12-23, task 6b).
+    reviewPermissions: ['franchise.funding.check'],
   },
   // A payment provider's statement file (FINF-05, task 32): plain CSV text
   // in the provider's format, parsed by the finance module's StatementParser

@@ -319,6 +319,14 @@ export {
   type TeachOutPlan,
   type TenantDomain,
 } from './franchise/onboarding.js';
+// Evidence downloads for the approvers of a franchise case (Milestone 1 task 6b).
+export {
+  AgreementEvidenceParamsSchema,
+  ApplicationEvidenceParamsSchema,
+  FundingEvidenceParamsSchema,
+  OnboardingEvidenceParamsSchema,
+  TeachOutPlanEvidenceParamsSchema,
+} from './franchise/evidence.js';
 export { CurrencyCodeSchema, MinorUnitsSchema, MoneySchema, type Money } from './common/money.js';
 export {
   AccountingPeriodPageSchema,

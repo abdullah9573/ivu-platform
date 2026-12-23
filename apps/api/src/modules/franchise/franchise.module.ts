@@ -1,5 +1,6 @@
 import { Module, type DynamicModule } from '@nestjs/common';
 import { PERSONAL_DATA_KEY_STORE, type PersonalDataKeyStore } from '../../platform/index.js';
+import type { ObjectStorage } from '../files/index.js';
 import {
   AgreementsController,
   E_SIGNATURE_PROVIDER,
@@ -8,6 +9,11 @@ import type { ESignatureProvider } from './agreements/domain/e-signature.js';
 import { ApplicantApplicationsController } from './applications/api/applicant-applications.controller.js';
 import { FRANCHISE_APPLICANT_CLIENT_IDS } from './applications/api/franchise-tokens.js';
 import { ReviewApplicationsController } from './applications/api/review-applications.controller.js';
+import {
+  CaseEvidenceController,
+  FRANCHISE_FILE_STORAGE,
+  FRANCHISE_REVIEWER_DOWNLOADS,
+} from './case-evidence/api/case-evidence.controller.js';
 import { FranchiseLifecycleController } from './onboarding/api/franchise-lifecycle.controller.js';
 import {
   DOMAIN_VERIFIER,
@@ -33,13 +39,25 @@ export interface FranchiseModuleOptions {
    * passes its own answers.
    */
   readonly domainVerifier?: DomainVerifier;
+  /**
+   * The API's file storage: HQ approvers' evidence downloads are presigned
+   * for it (task 6b).
+   */
+  readonly fileStorage: ObjectStorage;
+  /**
+   * Whether those downloads are served: only where the nosniff header
+   * policy of task 12 is in place (TODO(M1-12)); development and test until
+   * then. Defaults to false (fail closed).
+   */
+  readonly reviewerDownloads?: boolean;
 }
 
 /**
  * The franchise module (data model 2.4): since Milestone 1 task 19, franchise
  * applications and due diligence; since task 20, agreements, franchise
  * types and territory rights; since task 21, onboarding, staff checks, the
- * funded teach-out plan and the lifecycle routes. It uses the API's database clients from
+ * funded teach-out plan and the lifecycle routes; since task 6b, HQ
+ * approvers' downloads of a case's evidence. It uses the API's database clients from
  * DatabaseModule (global).
  */
 @Module({})
@@ -54,11 +72,14 @@ export class FranchiseModule {
         OnboardingController,
         StaffChecksController,
         FranchiseLifecycleController,
+        CaseEvidenceController,
       ],
       providers: [
         { provide: PERSONAL_DATA_KEY_STORE, useValue: options.keyStore },
         { provide: FRANCHISE_APPLICANT_CLIENT_IDS, useValue: options.applicantClientIds },
         { provide: E_SIGNATURE_PROVIDER, useValue: options.eSignature },
+        { provide: FRANCHISE_FILE_STORAGE, useValue: options.fileStorage },
+        { provide: FRANCHISE_REVIEWER_DOWNLOADS, useValue: options.reviewerDownloads === true },
         {
           provide: DOMAIN_VERIFIER,
           useValue: options.domainVerifier ?? new DnsDomainVerifier(),
