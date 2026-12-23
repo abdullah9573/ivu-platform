@@ -2,8 +2,8 @@
  * Permission codes in the `<module>.<object>.<action>` format (data model section 4.5).
  *
  * The web app checks only codes that exist in the backend role catalog
- * (`apps/api/refdata/role-catalog.json`), or that wait for the role-catalog task that adds them
- * (milestone 1 tasks 64 and 65; Decisions 17 and 22). A test keeps both lists in step with the
+ * (`apps/api/refdata/role-catalog.json`), or that wait for the backend task that adds them
+ * (Decisions 17 and 22). A test keeps both lists in step with the
  * catalog: when a pending code is approved there, the test fails until it moves to `CATALOG_CODES`.
  *
  * Deny by default: a code that is in neither list is never granted by the screens. Screens never
@@ -92,43 +92,58 @@ export const CATALOG_CODES = [
   'admissions.lead_dispute.decide',
   // Publishing and withdrawing catalog entries, franchise_admin only (task 22, PR #76).
   'admissions.catalog_entry.publish',
+  // Later-phase codes (task 64, Decisions 22 and 25): read codes open a page with sample data
+  // only; action codes are held by no role, so every action stays locked until it is built.
+  'assessment.appeal.read',
+  'assessment.appeal.decide',
+  'assessment.appeal.submit_own',
+  'assessment.item_bank.read',
+  'assessment.item_bank.manage',
+  'assessment.exam_schedule.read',
+  'assessment.exam_schedule.manage',
+  'ai.agent.read',
+  'ai.agent.approve',
+  'classroom.discussion.post_own',
+  'quality.report.read',
+  'finance.settlement.read',
+  'finance.settlement.approve',
+  'franchise.network.read',
+  'franchise.audit.read',
+  'franchise.audit.respond',
+  'franchise.audit.close',
+  'franchise.centre_request.read',
+  'franchise.centre_request.submit',
+  'franchise.centre_request.decide',
+  'franchise.agreement.read',
+  'compliance.authorization.read',
+  'services.ticket.read',
+  'people.staff_record.read',
+  'finance.procurement.read',
+  'finance.procurement.submit',
+  'finance.procurement.approve',
+  'sis.enrolment.change_own',
+  'sis.transfer.accept',
 ] as const;
 
 /**
- * Codes the screens use that the catalog does not hold yet, with the task that must add, rename or
- * reject them: task 64 for the codes the web app proposed (later-phase codes and the rest of
- * docs/screen-data.md), and the backend task whose endpoints the headquarters operations screens
- * call (task 43: the codes the web app proposes to tasks 18, 22 and 32); task 65's go-live codes are
- * in the catalog now. No role holds them until then, so their menus and actions stay closed outside
- * mock mode.
+ * Codes the screens use that the catalog does not hold yet, with the backend task whose endpoints
+ * the headquarters operations screens call (task 43: the codes the web app proposes to tasks 18, 22
+ * and 32). Task 64 accepted, renamed or rejected the web app's other proposals (decision log
+ * 2026-12-23), and task 65's go-live codes are in the catalog. No role holds a pending code, so its
+ * menus and actions stay closed outside mock mode.
  */
-// TODO(M1-64): move each code task 64 accepts into CATALOG_CODES under its approved name, and
-// rename or remove the ones it renames or rejects; PENDING_CODES must hold no M1-64 entry after.
-// TODO(M1-43): the same for the codes of tasks 18, 22 and 32 when each lands.
+// TODO(M1-43): move each code of tasks 18, 22 and 32 into CATALOG_CODES under its approved name, or
+// rename or remove it, when each lands.
 export const PENDING_CODES = {
-  'sis.enrolment.change_own': 'M1-64',
-  'assessment.appeal.submit_own': 'M1-64',
-  'assessment.appeal.decide': 'M1-64',
-  'classroom.discussion.post_own': 'M1-64',
-  'finance.settlement.read': 'M1-64',
-  'finance.settlement.approve': 'M1-64',
-  'sis.transfer.accept': 'M1-64',
-  'franchise.audit.respond': 'M1-64',
-  'franchise.audit.close': 'M1-64',
-  'franchise.network.read': 'M1-64',
-  'franchise.territory.read': 'M1-64',
-  'franchise.contract.read': 'M1-64',
-  'curriculum.authorization.manage': 'M1-64',
   'sis.intake.manage': 'M1-22',
   'admissions.catalog_entry.manage': 'M1-22',
   'finance.fee_schedule.approve': 'M1-18',
   'finance.reconciliation.manage': 'M1-32',
-  'support.case.read': 'M1-64',
 } as const;
 
 /**
  * Codes held by franchise-level or centre-level roles of the catalog (`scopeLevel` franchise or
- * centre; a test compares them), plus the pending codes meant for franchise roles. While
+ * centre; a test compares them), plus any pending code meant for franchise roles. While
  * `GET /v1/me` has no tenant type, they decide which portal a tenant of unknown type belongs to,
  * so a franchise role never lands in a headquarters portal.
  */
@@ -163,13 +178,13 @@ export const FRANCHISE_LEVEL_CODES = {
     'finance.fee.read',
     'finance.invoice.read',
     'admissions.catalog_entry.publish',
-  ],
-  pending: [
     'finance.settlement.read',
-    'sis.transfer.accept',
-    'franchise.audit.respond',
-    'support.case.read',
+    'franchise.agreement.read',
+    'franchise.audit.read',
+    'franchise.centre_request.read',
+    'services.ticket.read',
   ],
+  pending: [],
 } as const;
 
 const FRANCHISE_LEVEL: ReadonlySet<string> = new Set<string>([
@@ -182,7 +197,7 @@ export const isFranchiseLevel = (code: string): boolean => FRANCHISE_LEVEL.has(c
 
 /** A code of the role catalog. */
 export type CatalogCode = (typeof CATALOG_CODES)[number];
-/** A code that waits for task 64 or 65. */
+/** A code that waits for the backend task that adds it. */
 export type PendingCode = keyof typeof PENDING_CODES;
 /** A permission code the web app knows. Any other code is never granted by the screens. */
 export type Permission = CatalogCode | PendingCode;
@@ -192,7 +207,7 @@ const KNOWN: ReadonlySet<string> = new Set<string>([
   ...Object.keys(PENDING_CODES),
 ]);
 
-/** True for a code of the catalog or one waiting for task 64 or 65. */
+/** True for a code of the catalog or one waiting for its backend task. */
 export const isKnownPermission = (code: string): code is Permission => KNOWN.has(code);
 
 /**
@@ -212,6 +227,7 @@ export const PERMISSIONS = {
     'assessment.moderation.resolve',
     'assessment.grade.release',
     'sis.record.manage',
+    'assessment.appeal.read',
     'assessment.appeal.decide',
     'finance.refund.request',
     'finance.refund.approve',
@@ -224,22 +240,23 @@ export const PERMISSIONS = {
     'core.membership.manage',
     'finance.settlement.read',
     'sis.transfer.accept',
+    'franchise.audit.read',
     'franchise.audit.respond',
     // Role catalog: the counsellor reviews applications, verifies documents and issues offers to
     // rule-eligible applicants (Milestone 1 Q-16).
     'admissions.application.review',
     // Menu of the centre portal screen designs (07): exam sessions use the catalog code of the
-    // `invigilator` role; support cases use a read code proposed for task 64.
+    // `invigilator` role; support cases use the later-phase read code of task 64.
     'assessment.session.open',
-    'support.case.read',
+    'services.ticket.read',
   ],
   hq: [
     'franchise.network.read',
     'franchise.application.decide',
-    'franchise.territory.read',
-    'franchise.contract.read',
+    // Territories and contracts: the agreement routes of task 20 check this code (task 64).
+    'franchise.agreement.approve',
     'finance.settlement.approve',
-    'curriculum.authorization.manage',
+    'compliance.authorization.read',
     'franchise.audit.close',
   ],
 } as const satisfies Record<string, readonly Permission[]>;
