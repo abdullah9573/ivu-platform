@@ -515,6 +515,39 @@ ALTER FUNCTION admissions.assert_counsellor(p_app admissions.applications) OWNER
 COMMENT ON FUNCTION admissions.assert_counsellor(p_app admissions.applications) IS 'The caller is a counsellor of the handling tenant, in scope, not the applicant (task 26); owner only.';
 
 --
+-- Name: assert_equivalence_approver(admissions.applications); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+CREATE FUNCTION admissions.assert_equivalence_approver(p_app admissions.applications) RETURNS void
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT (app.hq_tenant_id() = ANY (app.tenant_ids())) THEN
+    RAISE EXCEPTION 'admissions.application_not_found: HQ is not in the caller''s scope'
+      USING ERRCODE = 'P0002';
+  END IF;
+  IF NOT core.caller_holds_equivalence_permission(app.hq_tenant_id(),
+                                                  'admissions.equivalence.decide') THEN
+    RAISE EXCEPTION 'admissions.permission_denied: an HQ equivalence approver decides'
+      USING ERRCODE = '42501';
+  END IF;
+  IF p_app.person_id = app.person_id() THEN
+    RAISE EXCEPTION 'admissions.equivalence_self_decision: never on one''s own application'
+      USING ERRCODE = '42501';
+  END IF;
+END
+$$;
+
+ALTER FUNCTION admissions.assert_equivalence_approver(p_app admissions.applications) OWNER TO fn_admissions_equivalence;
+
+--
+-- Name: FUNCTION assert_equivalence_approver(p_app admissions.applications); Type: COMMENT; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+COMMENT ON FUNCTION admissions.assert_equivalence_approver(p_app admissions.applications) IS 'The caller holds admissions.equivalence.decide on HQ, in scope, and is not the applicant (task 56); owner only.';
+
+--
 -- Name: assert_hq_officer(admissions.applications, text); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_eligibility
 --
 
@@ -1044,6 +1077,89 @@ ALTER FUNCTION admissions.confirm_applicant_identity(p_application_id uuid, p_me
 COMMENT ON FUNCTION admissions.confirm_applicant_identity(p_application_id uuid, p_method text, p_result text, p_reason_code text, p_document_id uuid) IS 'The HQ admissions officer confirms an applicant''s identity with the method (CMS-ADM-02, Decisions 51; task 26).';
 
 --
+-- Name: credit_transfer_course(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+CREATE FUNCTION admissions.credit_transfer_course(p_course_version_id uuid) RETURNS TABLE(course_id uuid, code text, title text, credits_x100 integer, credit_type text)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT c.id, c.code, c.title, v.credits_x100, v.credit_type
+    FROM curriculum.course_versions v
+    JOIN curriculum.courses c ON c.id = v.course_id
+   WHERE v.id = p_course_version_id
+$$;
+
+ALTER FUNCTION admissions.credit_transfer_course(p_course_version_id uuid) OWNER TO fn_admissions_equivalence;
+
+--
+-- Name: FUNCTION credit_transfer_course(p_course_version_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+COMMENT ON FUNCTION admissions.credit_transfer_course(p_course_version_id uuid) IS 'The course, credits and credit type of a course version (HEF-02; task 56).';
+
+--
+-- Name: credit_transfer_document_file(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+CREATE FUNCTION admissions.credit_transfer_document_file(p_request_id uuid) RETURNS TABLE(file_id uuid, object_key text, version_id text, content_type text, document_id uuid, application_id uuid)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_request admissions.credit_transfer_requests%ROWTYPE;
+  v_app admissions.applications%ROWTYPE;
+  v_doc admissions.application_documents%ROWTYPE;
+BEGIN
+  SELECT r.* INTO v_request FROM admissions.credit_transfer_requests r WHERE r.id = p_request_id;
+  IF NOT FOUND OR v_request.document_id IS NULL THEN
+    RAISE EXCEPTION 'admissions.document_not_found: no such document' USING ERRCODE = 'P0002';
+  END IF;
+  -- Only while the request can still be decided (security review of task
+  -- 56): the decision definer's statuses, so a closed application's
+  -- evidence is never served again.
+  SELECT a.* INTO v_app FROM admissions.applications a
+   WHERE a.id = v_request.application_id
+     AND a.status IN ('submitted', 'under_review', 'waitlisted', 'offer_made', 'accepted')
+     AND (v_request.kind <> 'foreign_credential'
+          OR a.status IN ('submitted', 'under_review', 'waitlisted'));
+  IF NOT FOUND
+     OR v_app.person_id = app.person_id()
+     OR NOT (app.hq_tenant_id() = ANY (app.tenant_ids()))
+     OR NOT core.caller_holds_equivalence_permission(app.hq_tenant_id(),
+                                                     'admissions.equivalence.decide')
+     OR EXISTS (SELECT 1 FROM admissions.credit_transfer_decisions d
+                 WHERE d.request_id = v_request.id AND d.outcome IN ('approved', 'refused')) THEN
+    RAISE EXCEPTION 'admissions.document_not_found: no such document' USING ERRCODE = 'P0002';
+  END IF;
+  SELECT d.* INTO v_doc FROM admissions.application_documents d
+   WHERE d.id = v_request.document_id AND d.application_id = v_app.id AND d.kind <> 'id';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'admissions.document_not_found: no such document' USING ERRCODE = 'P0002';
+  END IF;
+  RETURN QUERY
+    SELECT f.id, f.s3_key, f.s3_version_id, f.content_type, v_doc.id, v_app.id
+      FROM core.files f
+     WHERE f.tenant_id = app.hq_tenant_id() AND f.id = v_doc.file_id
+       AND f.purpose = 'admissions.evidence' AND f.purpose = v_doc.file_purpose
+       AND f.uploaded_by = v_app.person_id
+       AND f.status = 'available' AND f.scan_status = 'clean' AND f.s3_version_id IS NOT NULL;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'admissions.document_not_available: the file is not checked and clean'
+      USING ERRCODE = 'check_violation';
+  END IF;
+END
+$$;
+
+ALTER FUNCTION admissions.credit_transfer_document_file(p_request_id uuid) OWNER TO fn_admissions_equivalence;
+
+--
+-- Name: FUNCTION credit_transfer_document_file(p_request_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+COMMENT ON FUNCTION admissions.credit_transfer_document_file(p_request_id uuid) IS 'The checked evidence object of an undecided request for an audited approver download (CMS-ADM-06; task 56).';
+
+--
 -- Name: current_application_notice(text); Type: FUNCTION; Schema: admissions; Owner: app_migrator
 --
 
@@ -1325,6 +1441,188 @@ ALTER FUNCTION admissions.decide_application(p_application_id uuid, p_to_status 
 --
 
 COMMENT ON FUNCTION admissions.decide_application(p_application_id uuid, p_to_status text, p_reason_code text) IS 'The counsellor starts the review, waitlists or rejects an application with a reason code (CMS-ADM-04; task 27).';
+
+--
+-- Name: decide_credit_transfer(uuid, boolean, text, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+CREATE FUNCTION admissions.decide_credit_transfer(p_request_id uuid, p_approve boolean, p_reason_code text, p_mapping_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_application uuid;
+  v_app admissions.applications%ROWTYPE;
+  v_request admissions.credit_transfer_requests%ROWTYPE;
+  v_finding admissions.eligibility_checks%ROWTYPE;
+  v_rule_version uuid;
+  v_last text;
+  v_outcome text;
+  v_target_credits integer;
+  v_target_type text;
+  v_used_credits bigint;
+  v_needed_credits integer;
+  v_id uuid;
+BEGIN
+  SELECT r.application_id INTO v_application FROM admissions.credit_transfer_requests r
+   WHERE r.id = p_request_id;
+  IF v_application IS NULL THEN
+    RAISE EXCEPTION 'admissions.credit_transfer_not_found: no such request' USING ERRCODE = 'P0002';
+  END IF;
+  v_app := admissions.equivalence_application(v_application);
+  PERFORM admissions.assert_equivalence_approver(v_app);
+  SELECT r.* INTO v_request FROM admissions.credit_transfer_requests r WHERE r.id = p_request_id;
+  -- A foreign credential feeds an eligibility step, so its application is
+  -- open; transfer credit may be decided until the applicant has accepted.
+  IF (v_request.kind = 'foreign_credential'
+      AND v_app.status NOT IN ('submitted', 'under_review', 'waitlisted'))
+     OR v_app.status NOT IN ('submitted', 'under_review', 'waitlisted', 'offer_made',
+                             'accepted') THEN
+    RAISE EXCEPTION 'admissions.application_not_open: the application no longer takes this decision'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_approve IS NULL OR p_reason_code IS NULL
+     OR (NOT p_approve AND p_reason_code NOT IN ('not_equivalent', 'insufficient_evidence',
+                                                 'level_not_comparable'))
+     OR (p_approve AND v_request.kind = 'foreign_credential'
+         AND p_reason_code <> 'equivalent_qualification')
+     OR (p_approve AND v_request.kind = 'transfer_credit'
+         AND p_reason_code NOT IN ('mapping_applies', 'assessed_equivalent'))
+     OR (p_approve AND v_request.kind = 'prior_learning'
+         AND p_reason_code <> 'learning_outcomes_met') THEN
+    RAISE EXCEPTION 'admissions.equivalence_reason_invalid: not a reason for this decision'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_request.kind IN ('transfer_credit', 'prior_learning') THEN
+    SELECT c.credits_x100, c.credit_type
+      INTO v_target_credits, v_target_type
+      FROM admissions.credit_transfer_course(v_request.target_course_version_id) c;
+  END IF;
+  -- A mapping: only for an approved transfer; `mapping_applies` needs one
+  -- that fits, `assessed_equivalent` none and one credit framework
+  -- (no automatic equivalence between frameworks, HEF-02).
+  IF p_mapping_id IS NOT NULL AND NOT (p_approve AND p_reason_code = 'mapping_applies') THEN
+    RAISE EXCEPTION 'admissions.equivalence_mapping_invalid: only a mapped approval names a mapping'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_approve AND p_reason_code = 'mapping_applies' THEN
+    IF p_mapping_id IS NULL OR NOT EXISTS (
+         SELECT 1 FROM admissions.matching_equivalence_mappings(
+                         v_request.source_institution, v_request.source_course_code,
+                         v_request.source_credit_type, v_request.source_credits_x100,
+                         v_request.target_course_version_id) m
+          WHERE m.id = p_mapping_id) THEN
+      RAISE EXCEPTION 'admissions.equivalence_mapping_invalid: no approved mapping in force fits this transfer'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  IF p_approve AND p_reason_code = 'assessed_equivalent'
+     AND v_request.source_credit_type IS DISTINCT FROM v_target_type THEN
+    RAISE EXCEPTION 'admissions.equivalence_mapping_required: between two credit frameworks only an approved mapping applies'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- Within one framework the source credits cover the course's credits:
+  -- an assessment never awards more credit than the applicant earned
+  -- (domain review of task 56; HEF-02 workload).
+  IF p_approve AND p_reason_code = 'assessed_equivalent'
+     AND v_request.source_credits_x100 < v_target_credits THEN
+    RAISE EXCEPTION 'admissions.equivalence_credits_short: the source credits are fewer than the course''s'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- One source course's credits are spent once (commit security review of
+  -- task 56): under the application lock, the other live approvals of the
+  -- same source course (first approvals and completed ones, never refused)
+  -- use the credits their mapping needs, or for an assessment the target
+  -- course's; this approval must fit in what is left.
+  IF p_approve AND v_request.kind = 'transfer_credit' THEN
+    SELECT COALESCE(pg_catalog.sum(CASE WHEN f.mapping_id IS NOT NULL
+                                        THEN m.min_source_credits_x100
+                                        ELSE c.credits_x100 END), 0)
+      INTO v_used_credits
+      FROM admissions.credit_transfer_requests r
+      JOIN admissions.credit_transfer_decisions f
+        ON f.request_id = r.id AND f.outcome = 'first_approval'
+      LEFT JOIN curriculum.equivalence_mappings m ON m.id = f.mapping_id
+      LEFT JOIN LATERAL admissions.credit_transfer_course(r.target_course_version_id) c ON true
+     WHERE r.application_id = v_app.id AND r.id <> v_request.id AND r.kind = 'transfer_credit'
+       AND admissions.source_course_key(r.source_institution, r.source_course_code)
+           = admissions.source_course_key(v_request.source_institution,
+                                          v_request.source_course_code)
+       AND NOT EXISTS (SELECT 1 FROM admissions.credit_transfer_decisions x
+                        WHERE x.request_id = r.id AND x.outcome = 'refused');
+    SELECT CASE WHEN p_mapping_id IS NOT NULL THEN m.min_source_credits_x100
+                ELSE v_target_credits END
+      INTO v_needed_credits
+      FROM (SELECT 1) one
+      LEFT JOIN curriculum.equivalence_mappings m ON m.id = p_mapping_id;
+    IF v_used_credits + v_needed_credits > v_request.source_credits_x100 THEN
+      RAISE EXCEPTION 'admissions.equivalence_credits_exhausted: the source course''s credits are used by other approvals'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  SELECT d.outcome INTO v_last FROM admissions.credit_transfer_decisions d
+   WHERE d.request_id = v_request.id ORDER BY d.sequence_no DESC LIMIT 1;
+  v_outcome := CASE
+    WHEN NOT p_approve THEN 'refused'
+    WHEN v_last = 'first_approval' THEN 'approved'
+    ELSE 'first_approval' END;
+  -- The guard trigger keeps the chain and who may take each step.
+  INSERT INTO admissions.credit_transfer_decisions (request_id, sequence_no, outcome, decided_by,
+                                                    reason_code, mapping_id,
+                                                    awarded_credits_x100, awarded_credit_type)
+  VALUES (v_request.id, 1, v_outcome, app.person_id(), p_reason_code, p_mapping_id,
+          CASE WHEN v_outcome = 'approved' AND v_request.kind <> 'foreign_credential'
+               THEN v_target_credits END,
+          CASE WHEN v_outcome = 'approved' AND v_request.kind <> 'foreign_credential'
+               THEN v_target_type END)
+  RETURNING id INTO v_id;
+  -- The completed equivalence of a foreign credential becomes the check's
+  -- finding (CMS-ADM-06): met when equivalent, not_met when not.
+  IF v_request.kind = 'foreign_credential' AND v_outcome IN ('approved', 'refused') THEN
+    IF EXISTS (SELECT 1 FROM admissions.eligibility_decisions e
+                WHERE e.application_id = v_app.id) THEN
+      RAISE EXCEPTION 'admissions.eligibility_decided: the rule has decided already'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    SELECT c.* INTO v_finding FROM admissions.eligibility_checks c
+     WHERE c.id = v_request.eligibility_check_id;
+    -- The result counts under the rule in force now (as task 26's
+    -- eligibility_rule_in_force() picks it) when that rule still has the
+    -- check, so a rule version approved since the finding never strands
+    -- the application (domain review of task 56); otherwise under the
+    -- finding's own version, which still settles the block.
+    SELECT r.id INTO v_rule_version
+      FROM curriculum.eligibility_rule_versions r
+     WHERE r.program_version_id = v_app.program_version_id
+       AND r.status = 'approved'
+       AND r.effective_from <= (pg_catalog.now() AT TIME ZONE 'UTC')::date
+     ORDER BY r.effective_from DESC, r.version_no DESC
+     LIMIT 1;
+    IF v_rule_version IS NULL OR NOT EXISTS (
+         SELECT 1 FROM curriculum.eligibility_rule_versions r,
+                pg_catalog.jsonb_array_elements(r.checks) e
+          WHERE r.id = v_rule_version AND e.value ->> 'code' = v_finding.check_code) THEN
+      v_rule_version := v_finding.rule_version_id;
+    END IF;
+    INSERT INTO admissions.eligibility_checks (application_id, rule_version_id, check_code, finding,
+                                               method, document_id, recorded_by,
+                                               recorded_for_tenant_id, credit_transfer_request_id)
+    VALUES (v_app.id, v_rule_version, v_finding.check_code,
+            CASE WHEN v_outcome = 'approved' THEN 'met' ELSE 'not_met' END,
+            v_finding.method, v_finding.document_id, app.person_id(), app.hq_tenant_id(),
+            v_request.id);
+  END IF;
+  RETURN v_id;
+END
+$$;
+
+ALTER FUNCTION admissions.decide_credit_transfer(p_request_id uuid, p_approve boolean, p_reason_code text, p_mapping_id uuid) OWNER TO fn_admissions_equivalence;
+
+--
+-- Name: FUNCTION decide_credit_transfer(p_request_id uuid, p_approve boolean, p_reason_code text, p_mapping_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+COMMENT ON FUNCTION admissions.decide_credit_transfer(p_request_id uuid, p_approve boolean, p_reason_code text, p_mapping_id uuid) IS 'An HQ equivalence approver approves (first, then a second approver completes) or refuses a request (CMS-ADM-06, HEF-02; task 56).';
 
 --
 -- Name: decide_duplicate_person(uuid, text, integer, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
@@ -1839,6 +2137,38 @@ ALTER FUNCTION admissions.enrollment_facts(p_application_id uuid) OWNER TO fn_ad
 COMMENT ON FUNCTION admissions.enrollment_facts(p_application_id uuid) IS 'Whether an application is ready to become a student (accepted, conditions met, checks passed, no duplicate review), under advisory key 33 and the person''s key 29 (task 28); for fn_sis_enrollment only.';
 
 --
+-- Name: equivalence_application(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+CREATE FUNCTION admissions.equivalence_application(p_application_id uuid) RETURNS admissions.applications
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_app admissions.applications%ROWTYPE;
+BEGIN
+  IF p_application_id IS NULL THEN
+    RAISE EXCEPTION 'admissions.application_not_found: no application' USING ERRCODE = 'P0002';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868533, pg_catalog.hashtext(p_application_id::text));
+  SELECT a.* INTO v_app FROM admissions.applications a WHERE a.id = p_application_id;
+  IF NOT FOUND OR v_app.handling_tenant_id IS NULL THEN
+    RAISE EXCEPTION 'admissions.application_not_found: no such submitted application'
+      USING ERRCODE = 'P0002';
+  END IF;
+  RETURN v_app;
+END
+$$;
+
+ALTER FUNCTION admissions.equivalence_application(p_application_id uuid) OWNER TO fn_admissions_equivalence;
+
+--
+-- Name: FUNCTION equivalence_application(p_application_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+COMMENT ON FUNCTION admissions.equivalence_application(p_application_id uuid) IS 'The submitted application of an equivalence step, under advisory key 33 (task 56); owner only.';
+
+--
 -- Name: evaluate_eligibility(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_eligibility
 --
 
@@ -2115,6 +2445,86 @@ ALTER FUNCTION admissions.flag_open_duplicate_persons(p_limit integer) OWNER TO 
 COMMENT ON FUNCTION admissions.flag_open_duplicate_persons(p_limit integer) IS 'Worker repair: matches again the next page of open applications after the saved cursor (task 25); returns the flags raised and the page size.';
 
 --
+-- Name: foreign_credential_settled(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+CREATE FUNCTION admissions.foreign_credential_settled(p_check_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT EXISTS (
+    SELECT 1
+      FROM admissions.credit_transfer_requests r
+      JOIN admissions.credit_transfer_decisions d ON d.request_id = r.id
+     WHERE r.eligibility_check_id = p_check_id
+       AND (d.outcome = 'approved'
+            OR (d.outcome = 'refused'
+                AND EXISTS (
+                  SELECT 1
+                    FROM admissions.applications a
+                    CROSS JOIN LATERAL (
+                      SELECT v.checks
+                        FROM curriculum.eligibility_rule_versions v
+                       WHERE v.program_version_id = a.program_version_id
+                         AND v.status = 'approved'
+                         AND v.effective_from <= (pg_catalog.now() AT TIME ZONE 'UTC')::date
+                       ORDER BY v.effective_from DESC, v.version_no DESC
+                       LIMIT 1) rule
+                    CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(rule.checks) e
+                   WHERE a.id = r.application_id
+                     AND e.value ->> 'code' = r.check_code))))
+$$;
+
+ALTER FUNCTION admissions.foreign_credential_settled(p_check_id uuid) OWNER TO fn_admissions_equivalence;
+
+--
+-- Name: FUNCTION foreign_credential_settled(p_check_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+COMMENT ON FUNCTION admissions.foreign_credential_settled(p_check_id uuid) IS 'A foreign-credential finding that no longer blocks: approved, or refused under a check of the rule in force (CMS-ADM-06; task 56).';
+
+--
+-- Name: guard_appeal_equivalence_independence(); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+CREATE FUNCTION admissions.guard_appeal_equivalence_independence() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_deciders uuid[] := ARRAY[]::uuid[];
+BEGIN
+  IF NEW.first_upheld_by IS DISTINCT FROM OLD.first_upheld_by THEN
+    v_deciders := v_deciders || NEW.first_upheld_by;
+  END IF;
+  IF NEW.decided_by IS DISTINCT FROM OLD.decided_by THEN
+    v_deciders := v_deciders || NEW.decided_by;
+  END IF;
+  IF pg_catalog.cardinality(pg_catalog.array_remove(v_deciders, NULL)) = 0 THEN
+    RETURN NEW;
+  END IF;
+  IF EXISTS (SELECT 1 FROM admissions.credit_transfer_requests r
+              WHERE r.application_id = NEW.application_id
+                AND (r.requested_by = ANY (v_deciders)
+                     OR EXISTS (SELECT 1 FROM admissions.credit_transfer_decisions d
+                                 WHERE d.request_id = r.id
+                                   AND d.decided_by = ANY (v_deciders)))) THEN
+    RAISE EXCEPTION 'admissions.appeal_independence_required: a person with no part in the application''s equivalence decides the appeal'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION admissions.guard_appeal_equivalence_independence() OWNER TO fn_admissions_equivalence;
+
+--
+-- Name: FUNCTION guard_appeal_equivalence_independence(); Type: COMMENT; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+COMMENT ON FUNCTION admissions.guard_appeal_equivalence_independence() IS 'No requester or approver of the application''s equivalence requests decides its appeal (Decisions 50; task 56).';
+
+--
 -- Name: guard_application_change(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
 --
 
@@ -2387,6 +2797,79 @@ ALTER FUNCTION admissions.guard_application_reassignment_hold() OWNER TO app_mig
 COMMENT ON FUNCTION admissions.guard_application_reassignment_hold() IS 'Refuses moving an application to another handling tenant while a legal hold covers its person or handling tenant (task 25, SEC-08).';
 
 --
+-- Name: guard_credit_transfer_decision(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
+--
+
+CREATE FUNCTION admissions.guard_credit_transfer_decision() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_request admissions.credit_transfer_requests%ROWTYPE;
+  v_last admissions.credit_transfer_decisions%ROWTYPE;
+BEGIN
+  IF v_me IS NULL OR NEW.decided_by IS DISTINCT FROM v_me THEN
+    RAISE EXCEPTION 'admissions.permission_denied: a decision is the signed-in caller''s'
+      USING ERRCODE = '42501';
+  END IF;
+  SELECT r.* INTO v_request FROM admissions.credit_transfer_requests r WHERE r.id = NEW.request_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'admissions.credit_transfer_not_found: no such request' USING ERRCODE = 'P0002';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868533,
+                                          pg_catalog.hashtext(v_request.application_id::text));
+  IF v_request.requested_by = v_me THEN
+    RAISE EXCEPTION 'admissions.equivalence_self_decision: the requester never decides the request'
+      USING ERRCODE = '42501';
+  END IF;
+  SELECT d.* INTO v_last
+    FROM admissions.credit_transfer_decisions d
+   WHERE d.request_id = NEW.request_id
+   ORDER BY d.sequence_no DESC
+   LIMIT 1;
+  IF NOT FOUND THEN
+    IF NEW.outcome NOT IN ('first_approval', 'refused') THEN
+      RAISE EXCEPTION 'admissions.credit_transfer_step_invalid: a request is approved first or refused'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.sequence_no := 1;
+    NEW.follows_decision_id := NULL;
+  ELSIF v_last.outcome = 'first_approval' THEN
+    IF NEW.outcome NOT IN ('approved', 'refused') THEN
+      RAISE EXCEPTION 'admissions.credit_transfer_step_invalid: a first approval is completed or refused'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- Two different approvers (HEF-02 "authorized academic approval" with
+    -- a second approval, task 65).
+    IF v_last.decided_by = v_me THEN
+      RAISE EXCEPTION 'admissions.equivalence_second_approver_required: a second, different approver completes the approval'
+        USING ERRCODE = '42501';
+    END IF;
+    IF NEW.outcome = 'approved' AND NEW.mapping_id IS DISTINCT FROM v_last.mapping_id THEN
+      RAISE EXCEPTION 'admissions.equivalence_mapping_mismatch: the completing approval names the first approval''s mapping'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.sequence_no := 2;
+    NEW.follows_decision_id := v_last.id;
+  ELSE
+    RAISE EXCEPTION 'admissions.credit_transfer_decided: the request has been decided'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.created_at := pg_catalog.clock_timestamp();
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION admissions.guard_credit_transfer_decision() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_credit_transfer_decision(); Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION admissions.guard_credit_transfer_decision() IS 'The credit-transfer decision chain: two different approvers approve, either refuses, never the requester (HEF-02; task 56, D8).';
+
+--
 -- Name: guard_decision_appeal_change(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
 --
 
@@ -2622,6 +3105,43 @@ ALTER FUNCTION admissions.guard_eligibility_decision() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION admissions.guard_eligibility_decision() IS 'The eligibility decision chain: the rule first, exceptions only as HQ steps by two different officers, an upheld appeal after a not_eligible (tasks 26, 27; OPS-03, D8).';
+
+--
+-- Name: guard_equivalence_result(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
+--
+
+CREATE FUNCTION admissions.guard_equivalence_result() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_result text;
+BEGIN
+  IF NEW.credit_transfer_request_id IS NOT NULL THEN
+    RETURN NEW;
+  END IF;
+  SELECT c.finding INTO v_result
+    FROM admissions.eligibility_checks c
+   WHERE c.application_id = NEW.application_id
+     AND c.check_code = NEW.check_code
+     AND c.credit_transfer_request_id IS NOT NULL
+   ORDER BY c.created_at DESC, c.id DESC
+   LIMIT 1;
+  IF FOUND AND NEW.finding IS DISTINCT FROM v_result THEN
+    RAISE EXCEPTION 'admissions.equivalence_settled: the equivalence decision is this check''s finding'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION admissions.guard_equivalence_result() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_equivalence_result(); Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION admissions.guard_equivalence_result() IS 'No finding replaces an equivalence result for its check (CMS-ADM-06, HEF-02; task 56).';
 
 --
 -- Name: guard_lead_change(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
@@ -3221,6 +3741,40 @@ ALTER FUNCTION admissions.match_duplicate_person(p_person_id uuid, p_application
 --
 
 COMMENT ON FUNCTION admissions.match_duplicate_person(p_person_id uuid, p_application_id uuid, p_correlation_id uuid) IS 'Flags the active, unheld persons with a live application whose identity HMAC matches one person''s (task 25); its owner only.';
+
+--
+-- Name: matching_equivalence_mappings(text, text, text, integer, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+CREATE FUNCTION admissions.matching_equivalence_mappings(p_source_institution text, p_source_course_code text, p_source_credit_type text, p_source_credits_x100 integer, p_target_course_version_id uuid) RETURNS TABLE(id uuid, source_institution text, source_course_code text, source_credit_type text, framework_version_no integer, min_source_credits_x100 integer, target_course_id uuid, valid_from date, valid_to date)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT m.id, m.source_institution, m.source_course_code, f.credit_type, f.version_no,
+         m.min_source_credits_x100, m.target_course_id, m.valid_from, m.valid_to
+    FROM curriculum.equivalence_mappings m
+    JOIN curriculum.credit_framework_versions f ON f.id = m.source_framework_version_id
+    JOIN curriculum.course_versions v ON v.course_id = m.target_course_id
+   WHERE v.id = p_target_course_version_id
+     AND m.status = 'approved' AND f.status = 'approved'
+     AND m.valid_from <= (pg_catalog.now() AT TIME ZONE 'UTC')::date
+     AND (m.valid_to IS NULL OR m.valid_to > (pg_catalog.now() AT TIME ZONE 'UTC')::date)
+     AND f.effective_from <= (pg_catalog.now() AT TIME ZONE 'UTC')::date
+     AND pg_catalog.lower(m.source_institution) = pg_catalog.lower(p_source_institution)
+     AND pg_catalog.lower(m.source_course_code) = pg_catalog.lower(p_source_course_code)
+     AND f.credit_type = p_source_credit_type
+     AND m.min_source_credits_x100 <= p_source_credits_x100
+   ORDER BY m.id
+   LIMIT 20
+$$;
+
+ALTER FUNCTION admissions.matching_equivalence_mappings(p_source_institution text, p_source_course_code text, p_source_credit_type text, p_source_credits_x100 integer, p_target_course_version_id uuid) OWNER TO fn_admissions_equivalence;
+
+--
+-- Name: FUNCTION matching_equivalence_mappings(p_source_institution text, p_source_course_code text, p_source_credit_type text, p_source_credits_x100 integer, p_target_course_version_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+COMMENT ON FUNCTION admissions.matching_equivalence_mappings(p_source_institution text, p_source_course_code text, p_source_credit_type text, p_source_credits_x100 integer, p_target_course_version_id uuid) IS 'The approved equivalence mappings in force that fit a transfer (HEF-02; task 56).';
 
 --
 -- Name: offer_application_id(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
@@ -4010,6 +4564,111 @@ ALTER FUNCTION admissions.refresh_public_catalog_listing(p_tenant_id uuid, p_ent
 COMMENT ON FUNCTION admissions.refresh_public_catalog_listing(p_tenant_id uuid, p_entry_id uuid) IS 'Public catalog read model: makes one entry''s listing match the published entry, under advisory key 32 (task 22c).';
 
 --
+-- Name: request_credit_transfer(uuid, text, uuid, text, text, text, integer, text, text, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+CREATE FUNCTION admissions.request_credit_transfer(p_application_id uuid, p_kind text, p_target_course_version_id uuid, p_source_institution text, p_source_course_code text, p_source_course_title text, p_source_credits_x100 integer, p_source_credit_type text, p_method text, p_document_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_app admissions.applications%ROWTYPE;
+  v_kind text;
+  v_id uuid;
+BEGIN
+  v_app := admissions.equivalence_application(p_application_id);
+  IF NOT (v_app.handling_tenant_id = ANY (app.tenant_ids())) THEN
+    RAISE EXCEPTION 'admissions.application_not_found: not handled in the caller''s scope'
+      USING ERRCODE = 'P0002';
+  END IF;
+  IF NOT core.caller_holds_equivalence_permission(v_app.handling_tenant_id,
+                                                  'admissions.application.review') THEN
+    RAISE EXCEPTION 'admissions.permission_denied: the counsellor of the handling tenant asks'
+      USING ERRCODE = '42501';
+  END IF;
+  IF v_app.person_id = app.person_id() THEN
+    RAISE EXCEPTION 'admissions.equivalence_self_decision: never on one''s own application'
+      USING ERRCODE = '42501';
+  END IF;
+  IF v_app.status NOT IN ('submitted', 'under_review', 'waitlisted', 'offer_made', 'accepted') THEN
+    RAISE EXCEPTION 'admissions.application_not_open: a request needs a live application'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_kind IS NULL OR p_kind NOT IN ('transfer_credit', 'prior_learning')
+     OR p_method IS NULL OR p_method NOT IN ('document', 'video_call', 'post')
+     OR ((p_method = 'document') <> (p_document_id IS NOT NULL)) THEN
+    RAISE EXCEPTION 'admissions.credit_transfer_invalid: kind, method and document'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM curriculum.program_version_courses pc
+                  WHERE pc.program_version_id = v_app.program_version_id
+                    AND pc.course_version_id = p_target_course_version_id) THEN
+    RAISE EXCEPTION 'admissions.credit_transfer_course_invalid: not a course of the application''s program version'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_kind = 'transfer_credit' AND (p_source_credit_type IS NULL OR NOT EXISTS (
+       SELECT 1 FROM curriculum.credit_types t WHERE t.code = p_source_credit_type)) THEN
+    RAISE EXCEPTION 'admissions.credit_transfer_invalid: an unknown credit type'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_document_id IS NOT NULL THEN
+    SELECT d.kind INTO v_kind FROM admissions.application_documents d
+     WHERE d.id = p_document_id AND d.application_id = v_app.id;
+    IF v_kind IS NULL OR v_kind NOT IN ('transcript', 'other') THEN
+      RAISE EXCEPTION 'admissions.credit_transfer_document_invalid: an academic document of the application'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  IF (SELECT pg_catalog.count(*) FROM admissions.credit_transfer_requests r
+       WHERE r.application_id = v_app.id AND r.kind <> 'foreign_credential') >= 20 THEN
+    RAISE EXCEPTION 'admissions.credit_transfer_limit: too many requests for this application'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF EXISTS (SELECT 1 FROM admissions.credit_transfer_requests r
+              WHERE r.application_id = v_app.id
+                AND r.target_course_version_id = p_target_course_version_id
+                AND NOT EXISTS (SELECT 1 FROM admissions.credit_transfer_decisions d
+                                 WHERE d.request_id = r.id AND d.outcome = 'refused')) THEN
+    RAISE EXCEPTION 'admissions.credit_transfer_duplicate: a live request exists for this course'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- One source course (by its spelling-independent key) has one credit
+  -- amount and type in all of an application's requests, so its credits
+  -- cannot be stated twice (commit security review of task 56).
+  IF p_kind = 'transfer_credit' AND EXISTS (
+       SELECT 1 FROM admissions.credit_transfer_requests r
+        WHERE r.application_id = v_app.id AND r.kind = 'transfer_credit'
+          AND admissions.source_course_key(r.source_institution, r.source_course_code)
+              = admissions.source_course_key(p_source_institution, p_source_course_code)
+          AND (r.source_credits_x100 IS DISTINCT FROM p_source_credits_x100
+               OR r.source_credit_type IS DISTINCT FROM p_source_credit_type)) THEN
+    RAISE EXCEPTION 'admissions.credit_transfer_source_inconsistent: the source course has other credits in another request'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- The table's checks keep the fields of each kind.
+  INSERT INTO admissions.credit_transfer_requests (application_id, kind, target_course_version_id,
+                                                   source_institution, source_course_code,
+                                                   source_course_title, source_credits_x100,
+                                                   source_credit_type, method, document_id,
+                                                   requested_by, requested_for_tenant_id)
+  VALUES (v_app.id, p_kind, p_target_course_version_id, p_source_institution,
+          p_source_course_code, p_source_course_title, p_source_credits_x100,
+          p_source_credit_type, p_method, p_document_id, app.person_id(),
+          v_app.handling_tenant_id)
+  RETURNING id INTO v_id;
+  RETURN v_id;
+END
+$$;
+
+ALTER FUNCTION admissions.request_credit_transfer(p_application_id uuid, p_kind text, p_target_course_version_id uuid, p_source_institution text, p_source_course_code text, p_source_course_title text, p_source_credits_x100 integer, p_source_credit_type text, p_method text, p_document_id uuid) OWNER TO fn_admissions_equivalence;
+
+--
+-- Name: FUNCTION request_credit_transfer(p_application_id uuid, p_kind text, p_target_course_version_id uuid, p_source_institution text, p_source_course_code text, p_source_course_title text, p_source_credits_x100 integer, p_source_credit_type text, p_method text, p_document_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+COMMENT ON FUNCTION admissions.request_credit_transfer(p_application_id uuid, p_kind text, p_target_course_version_id uuid, p_source_institution text, p_source_course_code text, p_source_course_title text, p_source_credits_x100 integer, p_source_credit_type text, p_method text, p_document_id uuid) IS 'The counsellor asks for transfer credit or prior-learning recognition (CMS-ADM-06, HEF-02; task 56).';
+
+--
 -- Name: request_eligibility_exception(uuid, text); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_eligibility
 --
 
@@ -4121,6 +4780,36 @@ ALTER FUNCTION admissions.respond_to_offer(p_offer_id uuid, p_accept boolean, p_
 --
 
 COMMENT ON FUNCTION admissions.respond_to_offer(p_offer_id uuid, p_accept boolean, p_program_authorization_id uuid) IS 'The applicant accepts (with the gate''s authorization) or declines their own issued offer before it expires (CMS-ADM-04; task 27).';
+
+--
+-- Name: route_foreign_credential(); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+CREATE FUNCTION admissions.route_foreign_credential() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF app.person_id() IS NULL OR NEW.recorded_by IS DISTINCT FROM app.person_id() THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO admissions.credit_transfer_requests (application_id, kind, eligibility_check_id,
+                                                   check_code, rule_version_id, method,
+                                                   document_id, requested_by,
+                                                   requested_for_tenant_id)
+  VALUES (NEW.application_id, 'foreign_credential', NEW.id, NEW.check_code, NEW.rule_version_id,
+          NEW.method, NEW.document_id, NEW.recorded_by, NEW.recorded_for_tenant_id);
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION admissions.route_foreign_credential() OWNER TO fn_admissions_equivalence;
+
+--
+-- Name: FUNCTION route_foreign_credential(); Type: COMMENT; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+COMMENT ON FUNCTION admissions.route_foreign_credential() IS 'Opens the equivalence request of a foreign-credential finding (CMS-ADM-06; task 56).';
 
 --
 -- Name: search_published_catalog_entries(text, uuid[], text[], uuid, integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_catalog
@@ -4258,6 +4947,23 @@ ALTER FUNCTION admissions.shred_released_converted_leads(p_limit integer) OWNER 
 --
 
 COMMENT ON FUNCTION admissions.shred_released_converted_leads(p_limit integer) IS 'Shreds converted leads whose consent was withdrawn once no legal hold covers them (task 24).';
+
+--
+-- Name: source_course_key(text, text); Type: FUNCTION; Schema: admissions; Owner: app_migrator
+--
+
+CREATE FUNCTION admissions.source_course_key(p_institution text, p_course_code text) RETURNS text
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((regexp_replace(lower(btrim(p_institution)), '\s+'::text, ' '::text, 'g'::text) || '|'::text) || regexp_replace(lower(p_course_code), '[ ._/-]'::text, ''::text, 'g'::text));
+
+ALTER FUNCTION admissions.source_course_key(p_institution text, p_course_code text) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION source_course_key(p_institution text, p_course_code text); Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION admissions.source_course_key(p_institution text, p_course_code text) IS 'The spelling-independent key of a source course (HEF-02; task 56).';
 
 --
 -- Name: staff_document_file(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_eligibility
@@ -6900,6 +7606,23 @@ ALTER FUNCTION core.caller_holds_admissions_permission(p_tenant_id uuid, p_permi
 --
 
 COMMENT ON FUNCTION core.caller_holds_admissions_permission(p_tenant_id uuid, p_permission_code text) IS 'The signed-in caller holds one of the three eligibility permissions on the tenant (Milestone 1 task 26).';
+
+--
+-- Name: caller_holds_equivalence_permission(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_holds_equivalence_permission(p_tenant_id uuid, p_permission_code text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_tenant_id IS NOT NULL) AND (p_permission_code = ANY (ARRAY['admissions.application.review'::text, 'admissions.equivalence.decide'::text])) AND (app.person_id() IS NOT NULL) AND core.has_permission(app.person_id(), p_tenant_id, p_permission_code));
+
+ALTER FUNCTION core.caller_holds_equivalence_permission(p_tenant_id uuid, p_permission_code text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_holds_equivalence_permission(p_tenant_id uuid, p_permission_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_holds_equivalence_permission(p_tenant_id uuid, p_permission_code text) IS 'The signed-in caller holds one of the two equivalence permissions on the tenant (Milestone 1 task 56).';
 
 --
 -- Name: caller_holds_franchise_permission(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -25867,6 +26590,253 @@ COMMENT ON COLUMN admissions.catalog_entries.row_version IS 'class=internal';
 COMMENT ON COLUMN admissions.catalog_entries.updated_at IS 'class=internal';
 
 --
+-- Name: credit_transfer_decisions; Type: TABLE; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TABLE admissions.credit_transfer_decisions (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    request_id uuid NOT NULL,
+    sequence_no integer NOT NULL,
+    follows_decision_id uuid,
+    outcome text NOT NULL,
+    decided_by uuid NOT NULL,
+    reason_code text NOT NULL,
+    mapping_id uuid,
+    awarded_credits_x100 integer,
+    awarded_credit_type text,
+    created_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    CONSTRAINT credit_transfer_decisions_awarded_only_approved CHECK (((awarded_credits_x100 IS NULL) OR (outcome = 'approved'::text))),
+    CONSTRAINT credit_transfer_decisions_awarded_pair CHECK (((awarded_credits_x100 IS NULL) = (awarded_credit_type IS NULL))),
+    CONSTRAINT credit_transfer_decisions_awarded_range CHECK (((awarded_credits_x100 >= 0) AND (awarded_credits_x100 <= 100000))),
+    CONSTRAINT credit_transfer_decisions_chain CHECK (((sequence_no = 1) = (follows_decision_id IS NULL))),
+    CONSTRAINT credit_transfer_decisions_outcome_known CHECK ((outcome = ANY (ARRAY['first_approval'::text, 'approved'::text, 'refused'::text]))),
+    CONSTRAINT credit_transfer_decisions_reason_known CHECK ((reason_code = ANY (ARRAY['equivalent_qualification'::text, 'mapping_applies'::text, 'assessed_equivalent'::text, 'learning_outcomes_met'::text, 'not_equivalent'::text, 'insufficient_evidence'::text, 'level_not_comparable'::text]))),
+    CONSTRAINT credit_transfer_decisions_refusal_unmapped CHECK (((outcome <> 'refused'::text) OR (mapping_id IS NULL))),
+    CONSTRAINT credit_transfer_decisions_sequence_positive CHECK (((sequence_no >= 1) AND (sequence_no <= 2)))
+);
+
+ALTER TABLE ONLY admissions.credit_transfer_decisions FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE admissions.credit_transfer_decisions OWNER TO app_migrator;
+
+--
+-- Name: TABLE credit_transfer_decisions; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON TABLE admissions.credit_transfer_decisions IS 'Append-only decisions of equivalence approvers: two different approvers approve, either refuses (HEF-02; task 56); never AI.';
+
+--
+-- Name: COLUMN credit_transfer_decisions.id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_decisions.id IS 'class=internal';
+
+--
+-- Name: COLUMN credit_transfer_decisions.request_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_decisions.request_id IS 'class=internal';
+
+--
+-- Name: COLUMN credit_transfer_decisions.sequence_no; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_decisions.sequence_no IS 'class=internal';
+
+--
+-- Name: COLUMN credit_transfer_decisions.follows_decision_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_decisions.follows_decision_id IS 'class=internal';
+
+--
+-- Name: COLUMN credit_transfer_decisions.outcome; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_decisions.outcome IS 'class=confidential';
+
+--
+-- Name: COLUMN credit_transfer_decisions.decided_by; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_decisions.decided_by IS 'class=internal';
+
+--
+-- Name: COLUMN credit_transfer_decisions.reason_code; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_decisions.reason_code IS 'class=confidential';
+
+--
+-- Name: COLUMN credit_transfer_decisions.mapping_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_decisions.mapping_id IS 'class=internal';
+
+--
+-- Name: COLUMN credit_transfer_decisions.awarded_credits_x100; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_decisions.awarded_credits_x100 IS 'class=confidential';
+
+--
+-- Name: COLUMN credit_transfer_decisions.awarded_credit_type; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_decisions.awarded_credit_type IS 'class=internal';
+
+--
+-- Name: COLUMN credit_transfer_decisions.created_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_decisions.created_at IS 'class=internal';
+
+--
+-- Name: credit_transfer_requests; Type: TABLE; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TABLE admissions.credit_transfer_requests (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    application_id uuid NOT NULL,
+    kind text NOT NULL,
+    eligibility_check_id uuid,
+    check_code text,
+    rule_version_id uuid,
+    target_course_version_id uuid,
+    source_institution text,
+    source_course_code text,
+    source_course_title text,
+    source_credits_x100 integer,
+    source_credit_type text,
+    method text NOT NULL,
+    document_id uuid,
+    requested_by uuid NOT NULL,
+    requested_for_tenant_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    CONSTRAINT credit_transfer_requests_check_format CHECK ((check_code ~ '^[a-z][a-z0-9_]{0,39}$'::text)),
+    CONSTRAINT credit_transfer_requests_course_format CHECK ((source_course_code ~ '^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,39}$'::text)),
+    CONSTRAINT credit_transfer_requests_credits_range CHECK (((source_credits_x100 >= 1) AND (source_credits_x100 <= 100000))),
+    CONSTRAINT credit_transfer_requests_document_method CHECK (((method = 'document'::text) = (document_id IS NOT NULL))),
+    CONSTRAINT credit_transfer_requests_institution_shape CHECK ((((char_length(source_institution) >= 1) AND (char_length(source_institution) <= 200)) AND (source_institution !~ '[[:cntrl:]]'::text) AND (source_institution !~ '[\u00ad\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]'::text))),
+    CONSTRAINT credit_transfer_requests_kind_fields CHECK ((((kind = 'foreign_credential'::text) AND (eligibility_check_id IS NOT NULL) AND (check_code IS NOT NULL) AND (rule_version_id IS NOT NULL) AND (target_course_version_id IS NULL) AND (source_institution IS NULL) AND (source_course_code IS NULL) AND (source_course_title IS NULL) AND (source_credits_x100 IS NULL) AND (source_credit_type IS NULL)) OR ((kind = 'transfer_credit'::text) AND (eligibility_check_id IS NULL) AND (check_code IS NULL) AND (rule_version_id IS NULL) AND (target_course_version_id IS NOT NULL) AND (source_institution IS NOT NULL) AND (source_course_code IS NOT NULL) AND (source_credits_x100 IS NOT NULL) AND (source_credit_type IS NOT NULL)) OR ((kind = 'prior_learning'::text) AND (eligibility_check_id IS NULL) AND (check_code IS NULL) AND (rule_version_id IS NULL) AND (target_course_version_id IS NOT NULL) AND (source_institution IS NOT NULL) AND (source_course_code IS NULL) AND (source_credits_x100 IS NULL) AND (source_credit_type IS NULL)))),
+    CONSTRAINT credit_transfer_requests_kind_known CHECK ((kind = ANY (ARRAY['foreign_credential'::text, 'transfer_credit'::text, 'prior_learning'::text]))),
+    CONSTRAINT credit_transfer_requests_method_known CHECK ((method = ANY (ARRAY['document'::text, 'video_call'::text, 'post'::text]))),
+    CONSTRAINT credit_transfer_requests_title_shape CHECK ((((char_length(source_course_title) >= 1) AND (char_length(source_course_title) <= 200)) AND (source_course_title !~ '[[:cntrl:]]'::text)))
+);
+
+ALTER TABLE ONLY admissions.credit_transfer_requests FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE admissions.credit_transfer_requests OWNER TO app_migrator;
+
+--
+-- Name: TABLE credit_transfer_requests; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON TABLE admissions.credit_transfer_requests IS 'Equivalence, transfer-credit and prior-learning requests of an application (CMS-ADM-06, HEF-02; task 56): append-only.';
+
+--
+-- Name: COLUMN credit_transfer_requests.id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_requests.id IS 'class=internal';
+
+--
+-- Name: COLUMN credit_transfer_requests.application_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_requests.application_id IS 'class=internal';
+
+--
+-- Name: COLUMN credit_transfer_requests.kind; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_requests.kind IS 'class=internal';
+
+--
+-- Name: COLUMN credit_transfer_requests.eligibility_check_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_requests.eligibility_check_id IS 'class=internal';
+
+--
+-- Name: COLUMN credit_transfer_requests.check_code; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_requests.check_code IS 'class=internal';
+
+--
+-- Name: COLUMN credit_transfer_requests.rule_version_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_requests.rule_version_id IS 'class=internal';
+
+--
+-- Name: COLUMN credit_transfer_requests.target_course_version_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_requests.target_course_version_id IS 'class=internal';
+
+--
+-- Name: COLUMN credit_transfer_requests.source_institution; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_requests.source_institution IS 'class=confidential';
+
+--
+-- Name: COLUMN credit_transfer_requests.source_course_code; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_requests.source_course_code IS 'class=confidential';
+
+--
+-- Name: COLUMN credit_transfer_requests.source_course_title; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_requests.source_course_title IS 'class=confidential';
+
+--
+-- Name: COLUMN credit_transfer_requests.source_credits_x100; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_requests.source_credits_x100 IS 'class=confidential';
+
+--
+-- Name: COLUMN credit_transfer_requests.source_credit_type; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_requests.source_credit_type IS 'class=internal';
+
+--
+-- Name: COLUMN credit_transfer_requests.method; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_requests.method IS 'class=internal';
+
+--
+-- Name: COLUMN credit_transfer_requests.document_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_requests.document_id IS 'class=internal';
+
+--
+-- Name: COLUMN credit_transfer_requests.requested_by; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_requests.requested_by IS 'class=internal';
+
+--
+-- Name: COLUMN credit_transfer_requests.requested_for_tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_requests.requested_for_tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN credit_transfer_requests.created_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.credit_transfer_requests.created_at IS 'class=internal';
+
+--
 -- Name: decision_appeals; Type: TABLE; Schema: admissions; Owner: app_migrator
 --
 
@@ -26300,6 +27270,7 @@ CREATE TABLE admissions.eligibility_checks (
     recorded_by uuid NOT NULL,
     recorded_for_tenant_id uuid NOT NULL,
     created_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    credit_transfer_request_id uuid,
     CONSTRAINT eligibility_checks_code_format CHECK ((check_code ~ '^[a-z][a-z0-9_]{0,39}$'::text)),
     CONSTRAINT eligibility_checks_document_method CHECK (((method = 'document'::text) = (document_id IS NOT NULL))),
     CONSTRAINT eligibility_checks_finding_known CHECK ((finding = ANY (ARRAY['met'::text, 'not_met'::text, 'borderline'::text, 'foreign_credential'::text]))),
@@ -26375,6 +27346,12 @@ COMMENT ON COLUMN admissions.eligibility_checks.recorded_for_tenant_id IS 'class
 --
 
 COMMENT ON COLUMN admissions.eligibility_checks.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN eligibility_checks.credit_transfer_request_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.eligibility_checks.credit_transfer_request_id IS 'class=internal';
 
 --
 -- Name: eligibility_decisions; Type: TABLE; Schema: admissions; Owner: app_migrator
@@ -30684,6 +31661,97 @@ COMMENT ON COLUMN curriculum.courses.title IS 'class=public';
 COMMENT ON COLUMN curriculum.courses.created_at IS 'class=internal';
 
 --
+-- Name: credit_framework_versions; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.credit_framework_versions (
+    id uuid NOT NULL,
+    credit_type text NOT NULL,
+    version_no integer NOT NULL,
+    status text NOT NULL,
+    effective_from date NOT NULL,
+    learning_hours_per_credit_x100 integer CONSTRAINT credit_framework_versions_learning_hours_per_credit_x1_not_null NOT NULL,
+    full_time_year_credits_x100 integer NOT NULL,
+    approved_by text NOT NULL,
+    approval_ref text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT credit_framework_versions_approver_format CHECK ((approved_by ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT credit_framework_versions_hours_range CHECK (((learning_hours_per_credit_x100 >= 1) AND (learning_hours_per_credit_x100 <= 1000000))),
+    CONSTRAINT credit_framework_versions_no_positive CHECK ((version_no >= 1)),
+    CONSTRAINT credit_framework_versions_ref_format CHECK ((approval_ref ~ '^[a-z0-9][a-z0-9_.:/#-]{0,127}$'::text)),
+    CONSTRAINT credit_framework_versions_status_known CHECK ((status = ANY (ARRAY['approved'::text, 'retired'::text]))),
+    CONSTRAINT credit_framework_versions_year_range CHECK (((full_time_year_credits_x100 >= 1) AND (full_time_year_credits_x100 <= 1000000)))
+);
+
+ALTER TABLE curriculum.credit_framework_versions OWNER TO app_migrator;
+
+--
+-- Name: TABLE credit_framework_versions; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.credit_framework_versions IS 'Versioned credit frameworks with their workload, approved by HQ (HEF-02; task 56).';
+
+--
+-- Name: COLUMN credit_framework_versions.id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.credit_framework_versions.id IS 'class=public';
+
+--
+-- Name: COLUMN credit_framework_versions.credit_type; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.credit_framework_versions.credit_type IS 'class=public';
+
+--
+-- Name: COLUMN credit_framework_versions.version_no; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.credit_framework_versions.version_no IS 'class=public';
+
+--
+-- Name: COLUMN credit_framework_versions.status; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.credit_framework_versions.status IS 'class=public';
+
+--
+-- Name: COLUMN credit_framework_versions.effective_from; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.credit_framework_versions.effective_from IS 'class=public';
+
+--
+-- Name: COLUMN credit_framework_versions.learning_hours_per_credit_x100; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.credit_framework_versions.learning_hours_per_credit_x100 IS 'class=public';
+
+--
+-- Name: COLUMN credit_framework_versions.full_time_year_credits_x100; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.credit_framework_versions.full_time_year_credits_x100 IS 'class=public';
+
+--
+-- Name: COLUMN credit_framework_versions.approved_by; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.credit_framework_versions.approved_by IS 'class=internal';
+
+--
+-- Name: COLUMN credit_framework_versions.approval_ref; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.credit_framework_versions.approval_ref IS 'class=internal';
+
+--
+-- Name: COLUMN credit_framework_versions.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.credit_framework_versions.created_at IS 'class=internal';
+
+--
 -- Name: credit_types; Type: TABLE; Schema: curriculum; Owner: app_migrator
 --
 
@@ -30811,6 +31879,112 @@ COMMENT ON COLUMN curriculum.eligibility_rule_versions.approval_ref IS 'class=in
 --
 
 COMMENT ON COLUMN curriculum.eligibility_rule_versions.created_at IS 'class=internal';
+
+--
+-- Name: equivalence_mappings; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.equivalence_mappings (
+    id uuid NOT NULL,
+    source_institution text NOT NULL,
+    source_course_code text NOT NULL,
+    source_framework_version_id uuid NOT NULL,
+    min_source_credits_x100 integer NOT NULL,
+    target_course_id uuid NOT NULL,
+    status text NOT NULL,
+    valid_from date NOT NULL,
+    valid_to date,
+    approved_by text NOT NULL,
+    approval_ref text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT equivalence_mappings_approver_format CHECK ((approved_by ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT equivalence_mappings_course_format CHECK ((source_course_code ~ '^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,39}$'::text)),
+    CONSTRAINT equivalence_mappings_institution_shape CHECK ((((char_length(source_institution) >= 1) AND (char_length(source_institution) <= 200)) AND (source_institution !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT equivalence_mappings_min_credits_range CHECK (((min_source_credits_x100 >= 1) AND (min_source_credits_x100 <= 100000))),
+    CONSTRAINT equivalence_mappings_ref_format CHECK ((approval_ref ~ '^[a-z0-9][a-z0-9_.:/#-]{0,127}$'::text)),
+    CONSTRAINT equivalence_mappings_status_known CHECK ((status = ANY (ARRAY['approved'::text, 'retired'::text]))),
+    CONSTRAINT equivalence_mappings_validity CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))
+);
+
+ALTER TABLE curriculum.equivalence_mappings OWNER TO app_migrator;
+
+--
+-- Name: TABLE equivalence_mappings; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.equivalence_mappings IS 'Approved equivalence mappings of other institutions'' courses to IVU courses (CMS-ADM-06, HEF-02; task 56).';
+
+--
+-- Name: COLUMN equivalence_mappings.id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.equivalence_mappings.id IS 'class=public';
+
+--
+-- Name: COLUMN equivalence_mappings.source_institution; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.equivalence_mappings.source_institution IS 'class=public';
+
+--
+-- Name: COLUMN equivalence_mappings.source_course_code; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.equivalence_mappings.source_course_code IS 'class=public';
+
+--
+-- Name: COLUMN equivalence_mappings.source_framework_version_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.equivalence_mappings.source_framework_version_id IS 'class=public';
+
+--
+-- Name: COLUMN equivalence_mappings.min_source_credits_x100; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.equivalence_mappings.min_source_credits_x100 IS 'class=public';
+
+--
+-- Name: COLUMN equivalence_mappings.target_course_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.equivalence_mappings.target_course_id IS 'class=public';
+
+--
+-- Name: COLUMN equivalence_mappings.status; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.equivalence_mappings.status IS 'class=public';
+
+--
+-- Name: COLUMN equivalence_mappings.valid_from; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.equivalence_mappings.valid_from IS 'class=public';
+
+--
+-- Name: COLUMN equivalence_mappings.valid_to; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.equivalence_mappings.valid_to IS 'class=public';
+
+--
+-- Name: COLUMN equivalence_mappings.approved_by; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.equivalence_mappings.approved_by IS 'class=internal';
+
+--
+-- Name: COLUMN equivalence_mappings.approval_ref; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.equivalence_mappings.approval_ref IS 'class=internal';
+
+--
+-- Name: COLUMN equivalence_mappings.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.equivalence_mappings.created_at IS 'class=internal';
 
 --
 -- Name: grade_scheme_bands; Type: TABLE; Schema: curriculum; Owner: app_migrator
@@ -39184,6 +40358,34 @@ ALTER TABLE ONLY admissions.catalog_entries
     ADD CONSTRAINT catalog_entries_pkey PRIMARY KEY (tenant_id, id);
 
 --
+-- Name: credit_transfer_decisions credit_transfer_decisions_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.credit_transfer_decisions
+    ADD CONSTRAINT credit_transfer_decisions_pkey PRIMARY KEY (id);
+
+--
+-- Name: credit_transfer_decisions credit_transfer_decisions_sequence_unique; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.credit_transfer_decisions
+    ADD CONSTRAINT credit_transfer_decisions_sequence_unique UNIQUE (request_id, sequence_no);
+
+--
+-- Name: credit_transfer_requests credit_transfer_requests_check_unique; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.credit_transfer_requests
+    ADD CONSTRAINT credit_transfer_requests_check_unique UNIQUE (eligibility_check_id);
+
+--
+-- Name: credit_transfer_requests credit_transfer_requests_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.credit_transfer_requests
+    ADD CONSTRAINT credit_transfer_requests_pkey PRIMARY KEY (id);
+
+--
 -- Name: decision_appeals decision_appeals_once; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
 --
 
@@ -39793,6 +40995,20 @@ ALTER TABLE ONLY curriculum.courses
     ADD CONSTRAINT courses_pkey PRIMARY KEY (id);
 
 --
+-- Name: credit_framework_versions credit_framework_versions_no_unique; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.credit_framework_versions
+    ADD CONSTRAINT credit_framework_versions_no_unique UNIQUE (credit_type, version_no);
+
+--
+-- Name: credit_framework_versions credit_framework_versions_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.credit_framework_versions
+    ADD CONSTRAINT credit_framework_versions_pkey PRIMARY KEY (id);
+
+--
 -- Name: credit_types credit_types_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
 --
 
@@ -39812,6 +41028,13 @@ ALTER TABLE ONLY curriculum.eligibility_rule_versions
 
 ALTER TABLE ONLY curriculum.eligibility_rule_versions
     ADD CONSTRAINT eligibility_rule_versions_pkey PRIMARY KEY (id);
+
+--
+-- Name: equivalence_mappings equivalence_mappings_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.equivalence_mappings
+    ADD CONSTRAINT equivalence_mappings_pkey PRIMARY KEY (id);
 
 --
 -- Name: grade_scheme_bands grade_scheme_bands_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
@@ -41325,6 +42548,30 @@ CREATE INDEX applications_person_idx ON admissions.applications USING btree (per
 CREATE UNIQUE INDEX catalog_entries_one_live ON admissions.catalog_entries USING btree (tenant_id, intake_id, country_code, delivery_mode) WHERE (status = ANY (ARRAY['draft'::text, 'published'::text]));
 
 --
+-- Name: credit_transfer_decisions_follows_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX credit_transfer_decisions_follows_idx ON admissions.credit_transfer_decisions USING btree (follows_decision_id) WHERE (follows_decision_id IS NOT NULL);
+
+--
+-- Name: credit_transfer_decisions_outcome_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX credit_transfer_decisions_outcome_idx ON admissions.credit_transfer_decisions USING btree (outcome, request_id);
+
+--
+-- Name: credit_transfer_requests_application_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX credit_transfer_requests_application_idx ON admissions.credit_transfer_requests USING btree (application_id, created_at);
+
+--
+-- Name: credit_transfer_requests_document_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX credit_transfer_requests_document_idx ON admissions.credit_transfer_requests USING btree (document_id) WHERE (document_id IS NOT NULL);
+
+--
 -- Name: decision_appeals_application_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
 --
 
@@ -41779,6 +43026,18 @@ CREATE INDEX course_versions_credit_type_idx ON curriculum.course_versions USING
 --
 
 CREATE INDEX course_versions_grade_scheme_idx ON curriculum.course_versions USING btree (grade_scheme_version_id);
+
+--
+-- Name: equivalence_mappings_framework_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX equivalence_mappings_framework_idx ON curriculum.equivalence_mappings USING btree (source_framework_version_id);
+
+--
+-- Name: equivalence_mappings_target_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX equivalence_mappings_target_idx ON curriculum.equivalence_mappings USING btree (target_course_id);
 
 --
 -- Name: prerequisite_courses_course_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
@@ -42471,6 +43730,18 @@ CREATE INDEX student_tenant_links_scope_idx ON sis.student_tenant_links USING bt
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON admissions.application_decisions FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: credit_transfer_decisions append_only_row; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON admissions.credit_transfer_decisions FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: credit_transfer_requests append_only_row; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON admissions.credit_transfer_requests FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: duplicate_checks append_only_row; Type: TRIGGER; Schema: admissions; Owner: app_migrator
 --
 
@@ -42517,6 +43788,18 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON admissions.status_hist
 --
 
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON admissions.application_decisions FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: credit_transfer_decisions append_only_truncate; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON admissions.credit_transfer_decisions FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: credit_transfer_requests append_only_truncate; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON admissions.credit_transfer_requests FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
 -- Name: duplicate_checks append_only_truncate; Type: TRIGGER; Schema: admissions; Owner: app_migrator
@@ -42609,10 +43892,28 @@ CREATE TRIGGER guard_change BEFORE INSERT OR UPDATE ON admissions.offer_conditio
 CREATE TRIGGER guard_change BEFORE INSERT OR UPDATE ON admissions.offers FOR EACH ROW EXECUTE FUNCTION admissions.guard_offer_change();
 
 --
+-- Name: credit_transfer_decisions guard_decision; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_decision BEFORE INSERT ON admissions.credit_transfer_decisions FOR EACH ROW EXECUTE FUNCTION admissions.guard_credit_transfer_decision();
+
+--
 -- Name: eligibility_decisions guard_decision; Type: TRIGGER; Schema: admissions; Owner: app_migrator
 --
 
 CREATE TRIGGER guard_decision BEFORE INSERT ON admissions.eligibility_decisions FOR EACH ROW EXECUTE FUNCTION admissions.guard_eligibility_decision();
+
+--
+-- Name: decision_appeals guard_equivalence_independence; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_equivalence_independence BEFORE UPDATE ON admissions.decision_appeals FOR EACH ROW EXECUTE FUNCTION admissions.guard_appeal_equivalence_independence();
+
+--
+-- Name: eligibility_checks guard_equivalence_result; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_equivalence_result BEFORE INSERT ON admissions.eligibility_checks FOR EACH ROW EXECUTE FUNCTION admissions.guard_equivalence_result();
 
 --
 -- Name: duplicate_person_flags guard_flag; Type: TRIGGER; Schema: admissions; Owner: app_migrator
@@ -42715,6 +44016,12 @@ CREATE TRIGGER record_status_change AFTER UPDATE OF status ON admissions.offers 
 --
 
 CREATE TRIGGER refuse_enrolled_withdrawal BEFORE UPDATE OF status ON admissions.offers FOR EACH ROW WHEN (((old.status = 'accepted'::text) AND (new.status = 'withdrawn'::text))) EXECUTE FUNCTION sis.refuse_enrolled_offer_withdrawal();
+
+--
+-- Name: eligibility_checks route_foreign_credential; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER route_foreign_credential AFTER INSERT ON admissions.eligibility_checks FOR EACH ROW WHEN ((new.finding = 'foreign_credential'::text)) EXECUTE FUNCTION admissions.route_foreign_credential();
 
 --
 -- Name: catalog_entries sync_public_catalog_listing; Type: TRIGGER; Schema: admissions; Owner: app_migrator
@@ -43167,6 +44474,12 @@ CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.course_ve
 CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.courses FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('title');
 
 --
+-- Name: credit_framework_versions refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.credit_framework_versions FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('status:retire');
+
+--
 -- Name: credit_types refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
 --
 
@@ -43177,6 +44490,12 @@ CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.credit_ty
 --
 
 CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.eligibility_rule_versions FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('status:retire');
+
+--
+-- Name: equivalence_mappings refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.equivalence_mappings FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('status:retire', 'valid_to:once');
 
 --
 -- Name: grade_scheme_bands refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
@@ -43275,6 +44594,12 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.course_versions
 CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.courses FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
 
 --
+-- Name: credit_framework_versions refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.credit_framework_versions FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
 -- Name: credit_types refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
 --
 
@@ -43285,6 +44610,12 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.credit_types FO
 --
 
 CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.eligibility_rule_versions FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: equivalence_mappings refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.equivalence_mappings FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
 
 --
 -- Name: grade_scheme_bands refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
@@ -44958,6 +46289,41 @@ ALTER TABLE ONLY admissions.application_documents
     ADD CONSTRAINT application_documents_application_id_fkey FOREIGN KEY (application_id) REFERENCES admissions.applications(id);
 
 --
+-- Name: credit_transfer_decisions credit_transfer_decisions_follows_decision_id_fkey; Type: FK CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.credit_transfer_decisions
+    ADD CONSTRAINT credit_transfer_decisions_follows_decision_id_fkey FOREIGN KEY (follows_decision_id) REFERENCES admissions.credit_transfer_decisions(id);
+
+--
+-- Name: credit_transfer_decisions credit_transfer_decisions_request_id_fkey; Type: FK CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.credit_transfer_decisions
+    ADD CONSTRAINT credit_transfer_decisions_request_id_fkey FOREIGN KEY (request_id) REFERENCES admissions.credit_transfer_requests(id);
+
+--
+-- Name: credit_transfer_requests credit_transfer_requests_application_id_fkey; Type: FK CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.credit_transfer_requests
+    ADD CONSTRAINT credit_transfer_requests_application_id_fkey FOREIGN KEY (application_id) REFERENCES admissions.applications(id);
+
+--
+-- Name: credit_transfer_requests credit_transfer_requests_document_id_fkey; Type: FK CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.credit_transfer_requests
+    ADD CONSTRAINT credit_transfer_requests_document_id_fkey FOREIGN KEY (document_id) REFERENCES admissions.application_documents(id);
+
+--
+-- Name: credit_transfer_requests credit_transfer_requests_eligibility_check_id_fkey; Type: FK CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.credit_transfer_requests
+    ADD CONSTRAINT credit_transfer_requests_eligibility_check_id_fkey FOREIGN KEY (eligibility_check_id) REFERENCES admissions.eligibility_checks(id);
+
+--
 -- Name: decision_appeals decision_appeals_application_id_fkey; Type: FK CONSTRAINT; Schema: admissions; Owner: app_migrator
 --
 
@@ -45462,11 +46828,32 @@ ALTER TABLE ONLY curriculum.course_versions
     ADD CONSTRAINT course_versions_grade_scheme_version_id_fkey FOREIGN KEY (grade_scheme_version_id) REFERENCES curriculum.grade_scheme_versions(id);
 
 --
+-- Name: credit_framework_versions credit_framework_versions_credit_type_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.credit_framework_versions
+    ADD CONSTRAINT credit_framework_versions_credit_type_fkey FOREIGN KEY (credit_type) REFERENCES curriculum.credit_types(code);
+
+--
 -- Name: eligibility_rule_versions eligibility_rule_versions_program_version_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
 --
 
 ALTER TABLE ONLY curriculum.eligibility_rule_versions
     ADD CONSTRAINT eligibility_rule_versions_program_version_id_fkey FOREIGN KEY (program_version_id) REFERENCES curriculum.program_versions(id);
+
+--
+-- Name: equivalence_mappings equivalence_mappings_source_framework_version_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.equivalence_mappings
+    ADD CONSTRAINT equivalence_mappings_source_framework_version_id_fkey FOREIGN KEY (source_framework_version_id) REFERENCES curriculum.credit_framework_versions(id);
+
+--
+-- Name: equivalence_mappings equivalence_mappings_target_course_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.equivalence_mappings
+    ADD CONSTRAINT equivalence_mappings_target_course_id_fkey FOREIGN KEY (target_course_id) REFERENCES curriculum.courses(id);
 
 --
 -- Name: grade_scheme_bands grade_scheme_bands_grade_scheme_version_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
@@ -46416,6 +47803,18 @@ CREATE POLICY catalog_entries_update ON admissions.catalog_entries FOR UPDATE TO
 CREATE POLICY catalog_history_insert ON admissions.status_history FOR INSERT TO fn_admissions_history WITH CHECK (((entity_type = 'admissions.catalog_entry'::text) AND (actor_type = 'person'::text) AND (actor_id = ( SELECT app.person_id() AS person_id))));
 
 --
+-- Name: credit_transfer_decisions; Type: ROW SECURITY; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE admissions.credit_transfer_decisions ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: credit_transfer_requests; Type: ROW SECURITY; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE admissions.credit_transfer_requests ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: decision_appeals; Type: ROW SECURITY; Schema: admissions; Owner: app_migrator
 --
 
@@ -46590,6 +47989,66 @@ CREATE POLICY eligibility_select ON admissions.eligibility_decisions FOR SELECT 
 CREATE POLICY eligibility_select ON admissions.identity_confirmations FOR SELECT TO fn_admissions_eligibility USING (true);
 
 --
+-- Name: credit_transfer_decisions equivalence_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY equivalence_insert ON admissions.credit_transfer_decisions FOR INSERT TO fn_admissions_equivalence WITH CHECK ((decided_by = ( SELECT app.person_id() AS person_id)));
+
+--
+-- Name: credit_transfer_requests equivalence_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY equivalence_insert ON admissions.credit_transfer_requests FOR INSERT TO fn_admissions_equivalence WITH CHECK ((requested_by = ( SELECT app.person_id() AS person_id)));
+
+--
+-- Name: eligibility_checks equivalence_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY equivalence_insert ON admissions.eligibility_checks FOR INSERT TO fn_admissions_equivalence WITH CHECK (((recorded_by = ( SELECT app.person_id() AS person_id)) AND (credit_transfer_request_id IS NOT NULL)));
+
+--
+-- Name: application_documents equivalence_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY equivalence_select ON admissions.application_documents FOR SELECT TO fn_admissions_equivalence USING (true);
+
+--
+-- Name: applications equivalence_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY equivalence_select ON admissions.applications FOR SELECT TO fn_admissions_equivalence USING ((submitted_at IS NOT NULL));
+
+--
+-- Name: credit_transfer_decisions equivalence_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY equivalence_select ON admissions.credit_transfer_decisions FOR SELECT TO fn_admissions_equivalence USING (true);
+
+--
+-- Name: credit_transfer_requests equivalence_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY equivalence_select ON admissions.credit_transfer_requests FOR SELECT TO fn_admissions_equivalence USING (true);
+
+--
+-- Name: eligibility_checks equivalence_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY equivalence_select ON admissions.eligibility_checks FOR SELECT TO fn_admissions_equivalence USING (true);
+
+--
+-- Name: eligibility_decisions equivalence_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY equivalence_select ON admissions.eligibility_decisions FOR SELECT TO fn_admissions_equivalence USING (true);
+
+--
+-- Name: eligibility_checks equivalence_settled; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY equivalence_settled ON admissions.eligibility_checks AS RESTRICTIVE FOR SELECT TO fn_admissions_eligibility, fn_admissions_offers USING (((finding <> 'foreign_credential'::text) OR (NOT admissions.foreign_credential_settled(id))));
+
+--
 -- Name: applications handling_select; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
@@ -46614,6 +48073,20 @@ CREATE POLICY hq_select ON admissions.application_documents FOR SELECT TO app_ap
 --
 
 CREATE POLICY hq_select ON admissions.applications FOR SELECT TO app_api_hq USING ((( SELECT app.scope_all() AS scope_all) AND (submitted_at IS NOT NULL)));
+
+--
+-- Name: credit_transfer_decisions hq_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON admissions.credit_transfer_decisions FOR SELECT TO app_api_hq USING ((( SELECT app.scope_all() AS scope_all) AND (request_id IN ( SELECT r.id
+   FROM admissions.credit_transfer_requests r))));
+
+--
+-- Name: credit_transfer_requests hq_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON admissions.credit_transfer_requests FOR SELECT TO app_api_hq USING ((( SELECT app.scope_all() AS scope_all) AND (application_id IN ( SELECT a.id
+   FROM admissions.applications a))));
 
 --
 -- Name: decision_appeals hq_select; Type: POLICY; Schema: admissions; Owner: app_migrator
@@ -46940,6 +48413,20 @@ CREATE POLICY parent_select ON admissions.application_decisions FOR SELECT TO ap
 --
 
 CREATE POLICY parent_select ON admissions.application_documents FOR SELECT TO app_api USING ((application_id IN ( SELECT a.id
+   FROM admissions.applications a)));
+
+--
+-- Name: credit_transfer_decisions parent_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY parent_select ON admissions.credit_transfer_decisions FOR SELECT TO app_api USING ((request_id IN ( SELECT r.id
+   FROM admissions.credit_transfer_requests r)));
+
+--
+-- Name: credit_transfer_requests parent_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY parent_select ON admissions.credit_transfer_requests FOR SELECT TO app_api USING ((application_id IN ( SELECT a.id
    FROM admissions.applications a)));
 
 --
@@ -47485,6 +48972,12 @@ CREATE POLICY accounts_select ON core.accounts FOR SELECT TO app_api USING ((per
 --
 
 CREATE POLICY admissions_eligibility_select ON core.files FOR SELECT TO fn_admissions_eligibility USING (((tenant_id = app.hq_tenant_id()) AND (purpose = ANY (ARRAY['admissions.evidence'::text, 'admissions.identity_document'::text]))));
+
+--
+-- Name: files admissions_equivalence_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY admissions_equivalence_select ON core.files FOR SELECT TO fn_admissions_equivalence USING (((tenant_id = app.hq_tenant_id()) AND (purpose = 'admissions.evidence'::text)));
 
 --
 -- Name: authz_sync_runs; Type: ROW SECURITY; Schema: core; Owner: app_migrator
@@ -50636,6 +52129,7 @@ GRANT USAGE ON SCHEMA admissions TO fn_admissions_eligibility;
 GRANT USAGE ON SCHEMA admissions TO fn_admissions_offers;
 GRANT USAGE ON SCHEMA admissions TO fn_services_safeguarding;
 GRANT USAGE ON SCHEMA admissions TO fn_sis_enrollment;
+GRANT USAGE ON SCHEMA admissions TO fn_admissions_equivalence;
 
 --
 -- Name: SCHEMA app; Type: ACL; Schema: -; Owner: app_migrator
@@ -50678,6 +52172,7 @@ GRANT USAGE ON SCHEMA app TO fn_services_safeguarding;
 GRANT USAGE ON SCHEMA app TO fn_sis_enrollment;
 GRANT USAGE ON SCHEMA app TO fn_sis_links;
 GRANT USAGE ON SCHEMA app TO fn_core_self_profile;
+GRANT USAGE ON SCHEMA app TO fn_admissions_equivalence;
 
 --
 -- Name: SCHEMA audit; Type: ACL; Schema: -; Owner: app_migrator
@@ -50736,6 +52231,7 @@ GRANT USAGE ON SCHEMA core TO fn_admissions_offers;
 GRANT USAGE ON SCHEMA core TO fn_services_safeguarding;
 GRANT USAGE ON SCHEMA core TO fn_core_self_profile;
 GRANT USAGE ON SCHEMA core TO fn_sis_enrollment;
+GRANT USAGE ON SCHEMA core TO fn_admissions_equivalence;
 
 --
 -- Name: SCHEMA curriculum; Type: ACL; Schema: -; Owner: app_migrator
@@ -50747,6 +52243,7 @@ GRANT USAGE ON SCHEMA curriculum TO app_worker;
 GRANT USAGE ON SCHEMA curriculum TO app_refdata_sync;
 GRANT USAGE ON SCHEMA curriculum TO fn_core_refdata;
 GRANT USAGE ON SCHEMA curriculum TO fn_admissions_eligibility;
+GRANT USAGE ON SCHEMA curriculum TO fn_admissions_equivalence;
 
 --
 -- Name: SCHEMA finance; Type: ACL; Schema: -; Owner: app_migrator
@@ -50890,6 +52387,7 @@ GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_offers;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_services_safeguarding;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_enrollment;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_links;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_equivalence;
 
 --
 -- Name: TABLE applications; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -50902,6 +52400,7 @@ GRANT SELECT ON TABLE admissions.applications TO fn_admissions_dedupe;
 GRANT SELECT ON TABLE admissions.applications TO fn_core_person_links;
 GRANT SELECT ON TABLE admissions.applications TO fn_admissions_eligibility;
 GRANT SELECT ON TABLE admissions.applications TO fn_admissions_offers;
+GRANT SELECT ON TABLE admissions.applications TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN applications.id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -50996,6 +52495,12 @@ GRANT SELECT(submitted_at) ON TABLE admissions.applications TO fn_services_safeg
 REVOKE ALL ON FUNCTION admissions.assert_counsellor(p_app admissions.applications) FROM PUBLIC;
 
 --
+-- Name: FUNCTION assert_equivalence_approver(p_app admissions.applications); Type: ACL; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+REVOKE ALL ON FUNCTION admissions.assert_equivalence_approver(p_app admissions.applications) FROM PUBLIC;
+
+--
 -- Name: FUNCTION assert_hq_officer(p_app admissions.applications, p_code text); Type: ACL; Schema: admissions; Owner: fn_admissions_eligibility
 --
 
@@ -51041,6 +52546,20 @@ REVOKE ALL ON FUNCTION admissions.confirm_applicant_identity(p_application_id uu
 GRANT ALL ON FUNCTION admissions.confirm_applicant_identity(p_application_id uuid, p_method text, p_result text, p_reason_code text, p_document_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION credit_transfer_course(p_course_version_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+REVOKE ALL ON FUNCTION admissions.credit_transfer_course(p_course_version_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.credit_transfer_course(p_course_version_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION credit_transfer_document_file(p_request_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+REVOKE ALL ON FUNCTION admissions.credit_transfer_document_file(p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.credit_transfer_document_file(p_request_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION current_application_notice(p_country_code text); Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
@@ -51060,6 +52579,13 @@ GRANT ALL ON FUNCTION admissions.decide_appeal(p_appeal_id uuid, p_uphold boolea
 
 REVOKE ALL ON FUNCTION admissions.decide_application(p_application_id uuid, p_to_status text, p_reason_code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION admissions.decide_application(p_application_id uuid, p_to_status text, p_reason_code text) TO app_api;
+
+--
+-- Name: FUNCTION decide_credit_transfer(p_request_id uuid, p_approve boolean, p_reason_code text, p_mapping_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+REVOKE ALL ON FUNCTION admissions.decide_credit_transfer(p_request_id uuid, p_approve boolean, p_reason_code text, p_mapping_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.decide_credit_transfer(p_request_id uuid, p_approve boolean, p_reason_code text, p_mapping_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION decide_duplicate_person(p_flag_id uuid, p_action text, p_row_version integer, p_correlation_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_dedupe
@@ -51124,6 +52650,12 @@ REVOKE ALL ON FUNCTION admissions.enrollment_facts(p_application_id uuid) FROM P
 GRANT ALL ON FUNCTION admissions.enrollment_facts(p_application_id uuid) TO fn_sis_enrollment;
 
 --
+-- Name: FUNCTION equivalence_application(p_application_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+REVOKE ALL ON FUNCTION admissions.equivalence_application(p_application_id uuid) FROM PUBLIC;
+
+--
 -- Name: FUNCTION evaluate_eligibility(p_application_id uuid, p_program_authorization_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_eligibility
 --
 
@@ -51159,6 +52691,20 @@ REVOKE ALL ON FUNCTION admissions.flag_open_duplicate_persons(p_limit integer) F
 GRANT ALL ON FUNCTION admissions.flag_open_duplicate_persons(p_limit integer) TO app_worker;
 
 --
+-- Name: FUNCTION foreign_credential_settled(p_check_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+REVOKE ALL ON FUNCTION admissions.foreign_credential_settled(p_check_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.foreign_credential_settled(p_check_id uuid) TO fn_admissions_eligibility;
+GRANT ALL ON FUNCTION admissions.foreign_credential_settled(p_check_id uuid) TO fn_admissions_offers;
+
+--
+-- Name: FUNCTION guard_appeal_equivalence_independence(); Type: ACL; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+REVOKE ALL ON FUNCTION admissions.guard_appeal_equivalence_independence() FROM PUBLIC;
+
+--
 -- Name: FUNCTION guard_application_change(); Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
@@ -51177,6 +52723,12 @@ REVOKE ALL ON FUNCTION admissions.guard_application_document_change() FROM PUBLI
 REVOKE ALL ON FUNCTION admissions.guard_application_reassignment_hold() FROM PUBLIC;
 
 --
+-- Name: FUNCTION guard_credit_transfer_decision(); Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION admissions.guard_credit_transfer_decision() FROM PUBLIC;
+
+--
 -- Name: FUNCTION guard_decision_appeal_change(); Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
@@ -51193,6 +52745,12 @@ REVOKE ALL ON FUNCTION admissions.guard_duplicate_person_flag() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION admissions.guard_eligibility_decision() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_equivalence_result(); Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION admissions.guard_equivalence_result() FROM PUBLIC;
 
 --
 -- Name: FUNCTION guard_lead_change(); Type: ACL; Schema: admissions; Owner: app_migrator
@@ -51256,6 +52814,13 @@ GRANT ALL ON FUNCTION admissions.mark_lead_key_destroyed(p_tenant_id uuid, p_lea
 --
 
 REVOKE ALL ON FUNCTION admissions.match_duplicate_person(p_person_id uuid, p_application_id uuid, p_correlation_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION matching_equivalence_mappings(p_source_institution text, p_source_course_code text, p_source_credit_type text, p_source_credits_x100 integer, p_target_course_version_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+REVOKE ALL ON FUNCTION admissions.matching_equivalence_mappings(p_source_institution text, p_source_course_code text, p_source_credit_type text, p_source_credits_x100 integer, p_target_course_version_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.matching_equivalence_mappings(p_source_institution text, p_source_course_code text, p_source_credit_type text, p_source_credits_x100 integer, p_target_course_version_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION offer_application_id(p_offer_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
@@ -51390,6 +52955,13 @@ REVOKE ALL ON FUNCTION admissions.record_offer_status() FROM PUBLIC;
 REVOKE ALL ON FUNCTION admissions.refresh_public_catalog_listing(p_tenant_id uuid, p_entry_id uuid) FROM PUBLIC;
 
 --
+-- Name: FUNCTION request_credit_transfer(p_application_id uuid, p_kind text, p_target_course_version_id uuid, p_source_institution text, p_source_course_code text, p_source_course_title text, p_source_credits_x100 integer, p_source_credit_type text, p_method text, p_document_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+REVOKE ALL ON FUNCTION admissions.request_credit_transfer(p_application_id uuid, p_kind text, p_target_course_version_id uuid, p_source_institution text, p_source_course_code text, p_source_course_title text, p_source_credits_x100 integer, p_source_credit_type text, p_method text, p_document_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.request_credit_transfer(p_application_id uuid, p_kind text, p_target_course_version_id uuid, p_source_institution text, p_source_course_code text, p_source_course_title text, p_source_credits_x100 integer, p_source_credit_type text, p_method text, p_document_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION request_eligibility_exception(p_application_id uuid, p_reason_code text); Type: ACL; Schema: admissions; Owner: fn_admissions_eligibility
 --
 
@@ -51402,6 +52974,12 @@ GRANT ALL ON FUNCTION admissions.request_eligibility_exception(p_application_id 
 
 REVOKE ALL ON FUNCTION admissions.respond_to_offer(p_offer_id uuid, p_accept boolean, p_program_authorization_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION admissions.respond_to_offer(p_offer_id uuid, p_accept boolean, p_program_authorization_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION route_foreign_credential(); Type: ACL; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+REVOKE ALL ON FUNCTION admissions.route_foreign_credential() FROM PUBLIC;
 
 --
 -- Name: FUNCTION search_published_catalog_entries(p_country text, p_program_versions uuid[], p_modes text[], p_after uuid, p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_catalog
@@ -51423,6 +53001,14 @@ GRANT ALL ON FUNCTION admissions.shred_converted_leads(p_person_id uuid, p_reque
 
 REVOKE ALL ON FUNCTION admissions.shred_released_converted_leads(p_limit integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION admissions.shred_released_converted_leads(p_limit integer) TO app_worker;
+
+--
+-- Name: FUNCTION source_course_key(p_institution text, p_course_code text); Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION admissions.source_course_key(p_institution text, p_course_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.source_course_key(p_institution text, p_course_code text) TO app_api;
+GRANT ALL ON FUNCTION admissions.source_course_key(p_institution text, p_course_code text) TO fn_admissions_equivalence;
 
 --
 -- Name: FUNCTION staff_document_file(p_application_id uuid, p_document_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_eligibility
@@ -51488,6 +53074,7 @@ GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_offers;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_services_safeguarding;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_enrollment;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_links;
+GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_equivalence;
 
 --
 -- Name: FUNCTION outbox_insert_guard(); Type: ACL; Schema: app; Owner: app_migrator
@@ -51533,6 +53120,7 @@ GRANT ALL ON FUNCTION app.person_id() TO fn_services_safeguarding;
 GRANT ALL ON FUNCTION app.person_id() TO fn_sis_enrollment;
 GRANT ALL ON FUNCTION app.person_id() TO fn_sis_links;
 GRANT ALL ON FUNCTION app.person_id() TO fn_core_self_profile;
+GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_equivalence;
 
 --
 -- Name: FUNCTION refuse_append_only_change(); Type: ACL; Schema: app; Owner: app_migrator
@@ -51635,6 +53223,7 @@ GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_offers;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_services_safeguarding;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_sis_enrollment;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_sis_links;
+GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_equivalence;
 
 --
 -- Name: FUNCTION add_truncate_guards(); Type: ACL; Schema: audit; Owner: app_migrator
@@ -52201,6 +53790,13 @@ GRANT ALL ON FUNCTION core.has_permission(p_person_id uuid, p_tenant_id uuid, p_
 
 REVOKE ALL ON FUNCTION core.caller_holds_admissions_permission(p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.caller_holds_admissions_permission(p_tenant_id uuid, p_permission_code text) TO fn_admissions_eligibility;
+
+--
+-- Name: FUNCTION caller_holds_equivalence_permission(p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_holds_equivalence_permission(p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_holds_equivalence_permission(p_tenant_id uuid, p_permission_code text) TO fn_admissions_equivalence;
 
 --
 -- Name: FUNCTION caller_holds_franchise_permission(p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -56241,6 +57837,7 @@ GRANT SELECT,DELETE ON TABLE admissions.application_documents TO app_api;
 GRANT SELECT ON TABLE admissions.application_documents TO app_api_hq;
 GRANT SELECT ON TABLE admissions.application_documents TO fn_admissions_eligibility;
 GRANT SELECT ON TABLE admissions.application_documents TO fn_admissions_offers;
+GRANT SELECT ON TABLE admissions.application_documents TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN application_documents.application_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -56351,6 +57948,160 @@ GRANT UPDATE(program_authorization_id) ON TABLE admissions.catalog_entries TO ap
 --
 
 GRANT UPDATE(withdrawal_reason_code) ON TABLE admissions.catalog_entries TO app_api;
+
+--
+-- Name: TABLE credit_transfer_decisions; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE admissions.credit_transfer_decisions TO app_api;
+GRANT SELECT ON TABLE admissions.credit_transfer_decisions TO app_api_hq;
+GRANT SELECT ON TABLE admissions.credit_transfer_decisions TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_decisions.request_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(request_id) ON TABLE admissions.credit_transfer_decisions TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_decisions.sequence_no; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(sequence_no) ON TABLE admissions.credit_transfer_decisions TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_decisions.outcome; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(outcome) ON TABLE admissions.credit_transfer_decisions TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_decisions.decided_by; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(decided_by) ON TABLE admissions.credit_transfer_decisions TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_decisions.reason_code; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(reason_code) ON TABLE admissions.credit_transfer_decisions TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_decisions.mapping_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(mapping_id) ON TABLE admissions.credit_transfer_decisions TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_decisions.awarded_credits_x100; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(awarded_credits_x100) ON TABLE admissions.credit_transfer_decisions TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_decisions.awarded_credit_type; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(awarded_credit_type) ON TABLE admissions.credit_transfer_decisions TO fn_admissions_equivalence;
+
+--
+-- Name: TABLE credit_transfer_requests; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE admissions.credit_transfer_requests TO app_api;
+GRANT SELECT ON TABLE admissions.credit_transfer_requests TO app_api_hq;
+GRANT SELECT ON TABLE admissions.credit_transfer_requests TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_requests.application_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(application_id) ON TABLE admissions.credit_transfer_requests TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_requests.kind; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(kind) ON TABLE admissions.credit_transfer_requests TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_requests.eligibility_check_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(eligibility_check_id) ON TABLE admissions.credit_transfer_requests TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_requests.check_code; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(check_code) ON TABLE admissions.credit_transfer_requests TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_requests.rule_version_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(rule_version_id) ON TABLE admissions.credit_transfer_requests TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_requests.target_course_version_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(target_course_version_id) ON TABLE admissions.credit_transfer_requests TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_requests.source_institution; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(source_institution) ON TABLE admissions.credit_transfer_requests TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_requests.source_course_code; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(source_course_code) ON TABLE admissions.credit_transfer_requests TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_requests.source_course_title; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(source_course_title) ON TABLE admissions.credit_transfer_requests TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_requests.source_credits_x100; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(source_credits_x100) ON TABLE admissions.credit_transfer_requests TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_requests.source_credit_type; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(source_credit_type) ON TABLE admissions.credit_transfer_requests TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_requests.method; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(method) ON TABLE admissions.credit_transfer_requests TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_requests.document_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(document_id) ON TABLE admissions.credit_transfer_requests TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_requests.requested_by; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(requested_by) ON TABLE admissions.credit_transfer_requests TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN credit_transfer_requests.requested_for_tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(requested_for_tenant_id) ON TABLE admissions.credit_transfer_requests TO fn_admissions_equivalence;
 
 --
 -- Name: TABLE decision_appeals; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -56605,54 +58356,69 @@ GRANT SELECT ON TABLE admissions.eligibility_checks TO app_api;
 GRANT SELECT ON TABLE admissions.eligibility_checks TO app_api_hq;
 GRANT SELECT ON TABLE admissions.eligibility_checks TO fn_admissions_eligibility;
 GRANT SELECT ON TABLE admissions.eligibility_checks TO fn_admissions_offers;
+GRANT SELECT ON TABLE admissions.eligibility_checks TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN eligibility_checks.application_id; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(application_id) ON TABLE admissions.eligibility_checks TO fn_admissions_eligibility;
+GRANT INSERT(application_id) ON TABLE admissions.eligibility_checks TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN eligibility_checks.rule_version_id; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(rule_version_id) ON TABLE admissions.eligibility_checks TO fn_admissions_eligibility;
+GRANT INSERT(rule_version_id) ON TABLE admissions.eligibility_checks TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN eligibility_checks.check_code; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(check_code) ON TABLE admissions.eligibility_checks TO fn_admissions_eligibility;
+GRANT INSERT(check_code) ON TABLE admissions.eligibility_checks TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN eligibility_checks.finding; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(finding) ON TABLE admissions.eligibility_checks TO fn_admissions_eligibility;
+GRANT INSERT(finding) ON TABLE admissions.eligibility_checks TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN eligibility_checks.method; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(method) ON TABLE admissions.eligibility_checks TO fn_admissions_eligibility;
+GRANT INSERT(method) ON TABLE admissions.eligibility_checks TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN eligibility_checks.document_id; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(document_id) ON TABLE admissions.eligibility_checks TO fn_admissions_eligibility;
+GRANT INSERT(document_id) ON TABLE admissions.eligibility_checks TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN eligibility_checks.recorded_by; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(recorded_by) ON TABLE admissions.eligibility_checks TO fn_admissions_eligibility;
+GRANT INSERT(recorded_by) ON TABLE admissions.eligibility_checks TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN eligibility_checks.recorded_for_tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(recorded_for_tenant_id) ON TABLE admissions.eligibility_checks TO fn_admissions_eligibility;
+GRANT INSERT(recorded_for_tenant_id) ON TABLE admissions.eligibility_checks TO fn_admissions_equivalence;
+
+--
+-- Name: COLUMN eligibility_checks.credit_transfer_request_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(credit_transfer_request_id) ON TABLE admissions.eligibility_checks TO fn_admissions_equivalence;
 
 --
 -- Name: TABLE eligibility_decisions; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -56662,6 +58428,7 @@ GRANT SELECT ON TABLE admissions.eligibility_decisions TO app_api;
 GRANT SELECT ON TABLE admissions.eligibility_decisions TO app_api_hq;
 GRANT SELECT ON TABLE admissions.eligibility_decisions TO fn_admissions_eligibility;
 GRANT SELECT ON TABLE admissions.eligibility_decisions TO fn_admissions_offers;
+GRANT SELECT ON TABLE admissions.eligibility_decisions TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN eligibility_decisions.application_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -58213,12 +59980,14 @@ GRANT SELECT ON TABLE core.files TO app_worker;
 
 GRANT INSERT(tenant_id) ON TABLE core.files TO app_api;
 GRANT SELECT(tenant_id) ON TABLE core.files TO fn_admissions_eligibility;
+GRANT SELECT(tenant_id) ON TABLE core.files TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN files.id; Type: ACL; Schema: core; Owner: app_migrator
 --
 
 GRANT SELECT(id) ON TABLE core.files TO fn_admissions_eligibility;
+GRANT SELECT(id) ON TABLE core.files TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN files.purpose; Type: ACL; Schema: core; Owner: app_migrator
@@ -58226,6 +59995,7 @@ GRANT SELECT(id) ON TABLE core.files TO fn_admissions_eligibility;
 
 GRANT INSERT(purpose) ON TABLE core.files TO app_api;
 GRANT SELECT(purpose) ON TABLE core.files TO fn_admissions_eligibility;
+GRANT SELECT(purpose) ON TABLE core.files TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN files.module; Type: ACL; Schema: core; Owner: app_migrator
@@ -58244,6 +60014,7 @@ GRANT INSERT(owner_person_id) ON TABLE core.files TO app_api;
 --
 
 GRANT SELECT(s3_key) ON TABLE core.files TO fn_admissions_eligibility;
+GRANT SELECT(s3_key) ON TABLE core.files TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN files.s3_version_id; Type: ACL; Schema: core; Owner: app_migrator
@@ -58251,6 +60022,7 @@ GRANT SELECT(s3_key) ON TABLE core.files TO fn_admissions_eligibility;
 
 GRANT UPDATE(s3_version_id) ON TABLE core.files TO app_worker;
 GRANT SELECT(s3_version_id) ON TABLE core.files TO fn_admissions_eligibility;
+GRANT SELECT(s3_version_id) ON TABLE core.files TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN files.sha256; Type: ACL; Schema: core; Owner: app_migrator
@@ -58270,6 +60042,7 @@ GRANT INSERT(size_bytes) ON TABLE core.files TO app_api;
 
 GRANT INSERT(content_type) ON TABLE core.files TO app_api;
 GRANT SELECT(content_type) ON TABLE core.files TO fn_admissions_eligibility;
+GRANT SELECT(content_type) ON TABLE core.files TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN files.classification; Type: ACL; Schema: core; Owner: app_migrator
@@ -58290,6 +60063,7 @@ GRANT INSERT(retention_category) ON TABLE core.files TO app_api;
 GRANT UPDATE(status) ON TABLE core.files TO app_api;
 GRANT UPDATE(status) ON TABLE core.files TO app_worker;
 GRANT SELECT(status) ON TABLE core.files TO fn_admissions_eligibility;
+GRANT SELECT(status) ON TABLE core.files TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN files.scan_status; Type: ACL; Schema: core; Owner: app_migrator
@@ -58297,6 +60071,7 @@ GRANT SELECT(status) ON TABLE core.files TO fn_admissions_eligibility;
 
 GRANT UPDATE(scan_status) ON TABLE core.files TO app_worker;
 GRANT SELECT(scan_status) ON TABLE core.files TO fn_admissions_eligibility;
+GRANT SELECT(scan_status) ON TABLE core.files TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN files.rejection_reason; Type: ACL; Schema: core; Owner: app_migrator
@@ -58310,6 +60085,7 @@ GRANT UPDATE(rejection_reason) ON TABLE core.files TO app_worker;
 
 GRANT INSERT(uploaded_by) ON TABLE core.files TO app_api;
 GRANT SELECT(uploaded_by) ON TABLE core.files TO fn_admissions_eligibility;
+GRANT SELECT(uploaded_by) ON TABLE core.files TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN files.upload_expires_at; Type: ACL; Schema: core; Owner: app_migrator
@@ -58803,6 +60579,7 @@ GRANT SELECT ON TABLE curriculum.course_versions TO app_api;
 GRANT SELECT ON TABLE curriculum.course_versions TO app_api_hq;
 GRANT SELECT ON TABLE curriculum.course_versions TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.course_versions TO app_refdata_sync;
+GRANT SELECT ON TABLE curriculum.course_versions TO fn_admissions_equivalence;
 
 --
 -- Name: TABLE courses; Type: ACL; Schema: curriculum; Owner: app_migrator
@@ -58812,6 +60589,17 @@ GRANT SELECT ON TABLE curriculum.courses TO app_api;
 GRANT SELECT ON TABLE curriculum.courses TO app_api_hq;
 GRANT SELECT ON TABLE curriculum.courses TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.courses TO app_refdata_sync;
+GRANT SELECT ON TABLE curriculum.courses TO fn_admissions_equivalence;
+
+--
+-- Name: TABLE credit_framework_versions; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.credit_framework_versions TO app_api;
+GRANT SELECT ON TABLE curriculum.credit_framework_versions TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.credit_framework_versions TO app_worker;
+GRANT SELECT ON TABLE curriculum.credit_framework_versions TO fn_admissions_equivalence;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.credit_framework_versions TO app_refdata_sync;
 
 --
 -- Name: TABLE credit_types; Type: ACL; Schema: curriculum; Owner: app_migrator
@@ -58821,6 +60609,7 @@ GRANT SELECT ON TABLE curriculum.credit_types TO app_api;
 GRANT SELECT ON TABLE curriculum.credit_types TO app_api_hq;
 GRANT SELECT ON TABLE curriculum.credit_types TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.credit_types TO app_refdata_sync;
+GRANT SELECT ON TABLE curriculum.credit_types TO fn_admissions_equivalence;
 
 --
 -- Name: TABLE eligibility_rule_versions; Type: ACL; Schema: curriculum; Owner: app_migrator
@@ -58831,6 +60620,17 @@ GRANT SELECT ON TABLE curriculum.eligibility_rule_versions TO app_api_hq;
 GRANT SELECT ON TABLE curriculum.eligibility_rule_versions TO app_worker;
 GRANT SELECT ON TABLE curriculum.eligibility_rule_versions TO fn_admissions_eligibility;
 GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.eligibility_rule_versions TO app_refdata_sync;
+GRANT SELECT ON TABLE curriculum.eligibility_rule_versions TO fn_admissions_equivalence;
+
+--
+-- Name: TABLE equivalence_mappings; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.equivalence_mappings TO app_api;
+GRANT SELECT ON TABLE curriculum.equivalence_mappings TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.equivalence_mappings TO app_worker;
+GRANT SELECT ON TABLE curriculum.equivalence_mappings TO fn_admissions_equivalence;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.equivalence_mappings TO app_refdata_sync;
 
 --
 -- Name: TABLE grade_scheme_bands; Type: ACL; Schema: curriculum; Owner: app_migrator
@@ -58912,6 +60712,7 @@ GRANT SELECT ON TABLE curriculum.program_version_courses TO app_api;
 GRANT SELECT ON TABLE curriculum.program_version_courses TO app_api_hq;
 GRANT SELECT ON TABLE curriculum.program_version_courses TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.program_version_courses TO app_refdata_sync;
+GRANT SELECT ON TABLE curriculum.program_version_courses TO fn_admissions_equivalence;
 
 --
 -- Name: TABLE program_versions; Type: ACL; Schema: curriculum; Owner: app_migrator
@@ -62505,7 +64306,7 @@ GRANT SELECT(student_number) ON TABLE sis.students TO app_api;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_retention [admin], fn_sis_retention [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_retention [admin], fn_sis_retention [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
@@ -62514,6 +64315,7 @@ GRANT SELECT(student_number) ON TABLE sis.students TO app_api;
 -- fn_admissions_catalog NOLOGIN NOINHERIT
 -- fn_admissions_dedupe NOLOGIN NOINHERIT
 -- fn_admissions_eligibility NOLOGIN NOINHERIT
+-- fn_admissions_equivalence NOLOGIN NOINHERIT
 -- fn_admissions_history NOLOGIN NOINHERIT
 -- fn_admissions_listing NOLOGIN NOINHERIT
 -- fn_admissions_offers NOLOGIN NOINHERIT
