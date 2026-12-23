@@ -2968,6 +2968,54 @@ const RECONCILIATION_TABLES: readonly ManifestTable[] = [
   },
 ];
 
+/**
+ * Refunds and the franchise refund rules (Milestone 1 task 54; CMS-FIN-03,
+ * REG-06; database design D6, D16; data model 2.11). app_api reads in its
+ * tenant scope and writes the declared columns; the guard triggers set the
+ * actors, times, rules and amounts, keep the statuses and the two-person
+ * rule, check each posting and check the caller's refund permission again
+ * (core.caller_holds_refund_permission()). The rules sit on the HQ tenant,
+ * keyed by the franchise they protect: a franchise's own staff read its rules.
+ */
+const REFUND_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'finance.refund_rule_versions',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'rules_tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(
+      ['tenant_id', 'rules_tenant_id', 'effective_from', 'pre_term_refund_bp', 'pro_rata_until_bp'],
+      ['status'],
+    ),
+  },
+  {
+    table: 'finance.refunds',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(
+      [
+        'tenant_id',
+        'payment_id',
+        'provider_account_id',
+        'amount_minor',
+        'reason_code',
+        'withdrawn_on',
+        'term_starts_on',
+        'term_ends_on',
+      ],
+      ['status', 'provider_refund_ref', 'refund_date', 'journal_entry_id'],
+    ),
+  },
+  {
+    table: 'finance.reconciliation_refund_matches',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(['tenant_id', 'run_id', 'statement_id', 'line_no', 'refund_id']),
+  },
+];
+
 export const RLS_MANIFEST: readonly ManifestTable[] = [
   // Global reference data (D2 kind R): app roles read, app_refdata_sync writes.
   {
@@ -3271,6 +3319,7 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
   ...FEES_INVOICES_TABLES,
   ...PAYMENT_TABLES,
   ...RECONCILIATION_TABLES,
+  ...REFUND_TABLES,
   ...SIS_TABLES,
   ...CATALOG_TABLES,
   ...PRIVACY_TABLES,
@@ -3772,6 +3821,24 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'finance.guard_reconciliation_match_insert()': [],
   'finance.guard_reconciliation_item_insert()': [],
   'finance.guard_reconciliation_adjustment_change()': [],
+  // Refunds and refund rules (Milestone 1 task 54). Trigger functions run
+  // without an EXECUTE check; the rule, amount and posting checks run as the
+  // caller (app_api); the permission check is a definer owned by
+  // fn_core_identity that only app_api runs.
+  'finance.refund_rule_in_force(uuid, date)': ['app_api'],
+  'finance.refund_entitlement_minor(uuid, uuid, text, date, date, date, integer, integer)': [
+    'app_api',
+  ],
+  'finance.refund_allowance_minor(uuid, uuid, bigint, uuid)': ['app_api'],
+  'finance.refund_payment_left_minor(uuid, uuid, uuid)': ['app_api'],
+  'finance.invoice_has_credit_note(uuid, uuid)': ['app_api'],
+  'finance.refund_line_queued(uuid, uuid, text)': ['app_api'],
+  'finance.refund_posting_split(uuid, uuid)': ['app_api'],
+  'finance.refund_posting_valid(uuid, uuid, uuid, date)': ['app_api'],
+  'finance.guard_refund_rule_version_change()': [],
+  'finance.guard_refund_change()': [],
+  'finance.guard_reconciliation_refund_match_insert()': [],
+  'core.caller_holds_refund_permission(uuid, text)': ['app_api'],
   // Leads and consent (Milestone 1 task 23). Trigger functions run without
   // an EXECUTE check; the API calls the check and the decision; the worker
   // runs the purge.

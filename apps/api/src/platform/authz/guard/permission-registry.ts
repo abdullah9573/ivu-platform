@@ -179,6 +179,14 @@ export const PERMISSION_REGISTRY = {
   // keeps the second person apart from the requester (D16).
   'finance.reconciliation.manage': role,
   'finance.reconciliation.approve': role,
+  // Refunds and the franchise refund rules (Milestone 1 task 54; CMS-FIN-03,
+  // REG-06; codes of task 65). finance_officer and hq_finance_officer request
+  // refunds on the book in the path (finance.refund.approve, above, approves
+  // them); hq_finance_approver changes a franchise's refund rules on the HQ
+  // object, each change approved by a second holder. The database checks
+  // each code again (core.caller_holds_refund_permission()).
+  'finance.refund.request': role,
+  'finance.refund_rules.manage': role,
   // The HQ duplicate-person queue (Milestone 1 task 25): admissions_officer,
   // role-catalog data since Milestone 1 task 1 (no catalog change), checked
   // on the HQ object; the database checks it again with the two-person rule.

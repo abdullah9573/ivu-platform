@@ -738,6 +738,42 @@ export {
   type DecideAdjustmentRequest,
 } from './finance/reconciliation.js';
 
+// Refunds with dual approval and the franchise refund rules (Milestone 1 task 54).
+export {
+  RefundReasonSchema,
+  PaymentRefundParamsSchema,
+  RefundParamsSchema,
+  RefundTenantParamsSchema,
+  RequestRefundRequestSchema,
+  DecideRefundRequestSchema,
+  RefundSchema,
+  ListRefundsQuerySchema,
+  RefundPageSchema,
+  RefundRulesParamsSchema,
+  RefundRuleVersionParamsSchema,
+  ProposeRefundRuleRequestSchema,
+  DecideRefundRuleRequestSchema,
+  RefundRuleVersionSchema,
+  ListRefundRulesQuerySchema,
+  RefundRuleVersionPageSchema,
+  type RefundReason,
+  type PaymentRefundParams,
+  type RefundParams,
+  type RefundTenantParams,
+  type RequestRefundRequest,
+  type DecideRefundRequest,
+  type Refund,
+  type ListRefundsQuery,
+  type RefundPage,
+  type RefundRulesParams,
+  type RefundRuleVersionParams,
+  type ProposeRefundRuleRequest,
+  type DecideRefundRuleRequest,
+  type RefundRuleVersion,
+  type ListRefundRulesQuery,
+  type RefundRuleVersionPage,
+} from './finance/refunds.js';
+
 // Academic structure (Milestone 1 task 22).
 export {
   StructureCodeSchema,
