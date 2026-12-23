@@ -33,6 +33,13 @@ const HQ_ACCESS_TEMPLATE_MIGRATION = fileURLToPath(
   ),
 );
 
+const SAFEGUARDING_TEMPLATE_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261224300600_safeguarding_templates.pre.sql',
+    import.meta.url,
+  ),
+);
+
 const ADMISSIONS_TEMPLATE_MIGRATION = fileURLToPath(
   new URL(
     '../../../../../db/migrations/notifications/20261224200500_admissions_notice_templates.pre.sql',
@@ -104,6 +111,15 @@ describe('email templates (data model 2.15, M1-7)', () => {
       // The application number only: the reasons stay behind the sign-in.
       expect(template.variables).toEqual(['applicationNumber']);
     }
+  });
+
+  it('pins the safeguarding case alert by its hash and names the case id only (M1-45)', async () => {
+    const sql = await readFile(SAFEGUARDING_TEMPLATE_MIGRATION, 'utf8');
+    const alert = EMAIL_TEMPLATES[templateKey('services.safeguarding_case_assigned', 1, 'en')]!;
+
+    expect(sql).toContain(`'\\x${templateContentHash(alert).toString('hex')}'::bytea`);
+    // "New case, sign in" with the case id: no names or content (task 45).
+    expect(alert.variables).toEqual(['caseId']);
   });
 
   it('changes the hash when the text changes, so a new text needs a new version', () => {

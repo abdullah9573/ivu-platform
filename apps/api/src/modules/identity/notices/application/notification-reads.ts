@@ -231,3 +231,28 @@ export async function readHqAccessAlertAddress(
   );
   return plain.toString('utf8');
 }
+
+/**
+ * The email address of a current HQ safeguarding officer (Milestone 1 task
+ * 45), decrypted through the key store; undefined for anyone else. The case
+ * alert's recipient is checked again by the services alert read; this read
+ * itself answers only for a person who still handles cases.
+ */
+export async function readSafeguardingOfficerAddress(
+  tx: ContextTransaction,
+  keyStore: PersonalDataKeyStore,
+  principal: DecryptPrincipal,
+  personId: string,
+): Promise<string | undefined> {
+  const result = await tx.execute<{ dek_id_out: string; email_enc_out: Buffer | null }>(
+    sql`SELECT dek_id_out::text, email_enc_out
+          FROM core.safeguarding_officer_address(${personId}::uuid)`,
+  );
+  const row = result.rows[0];
+  if (row?.email_enc_out === null || row?.email_enc_out === undefined) return undefined;
+  const plain = await keyStore.decrypt(
+    principal,
+    storedCiphertext(row.dek_id_out, row.email_enc_out),
+  );
+  return plain.toString('utf8');
+}

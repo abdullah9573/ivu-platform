@@ -62,7 +62,13 @@ import { sql } from 'drizzle-orm';
 const DB = 'scratch_self_service';
 
 /** The `applicant` role's codes in the role catalog (apps/api/refdata/role-catalog.json). */
-const APPLICANT_SELF_PERMISSIONS = ['admissions.application.write_own', 'services.ticket.create'];
+// The applicant role's catalog codes, sorted; safeguarding.report.create
+// since Milestone 1 task 45 (owner decision 2026-12-24: applicants report).
+const APPLICANT_SELF_PERMISSIONS = [
+  'admissions.application.write_own',
+  'safeguarding.report.create',
+  'services.ticket.create',
+];
 const WEB = 'http://localhost:3100';
 
 describe('self-registration and invitation acceptance (Milestone 1 task 2)', () => {

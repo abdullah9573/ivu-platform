@@ -118,6 +118,9 @@ export const IN_APP_AUDIENCES: Readonly<Record<string, { readonly role: string }
   // Milestone 1 task 57: break-glass reviews and bulk exports (TEN-05, Q-6).
   'identity.break_glass_review_due': { role: 'security_auditor' },
   'identity.bulk_export_requested': { role: 'security_auditor' },
+  // Milestone 1 task 45: safeguarding case alerts (OPS-09), only while the
+  // reader is still a safeguarding officer.
+  'services.safeguarding_case_assigned': { role: 'safeguarding_officer' },
 };
 
 /** Every in-app template version in code, keyed by templateKey(). */
@@ -172,6 +175,18 @@ export const IN_APP_TEMPLATES: Readonly<Record<string, InAppTemplateContent>> = 
       'A bulk data export was requested (export {{exportId}}): data of {{subjectCount}} people ' +
       'across {{tenantCount}} tenants. It needs a second approver within 72 hours.',
     variables: { exportId: 'id', subjectCount: 'count', tenantCount: 'count' },
+  },
+  // A safeguarding case was routed to an officer (Milestone 1 task 45,
+  // OPS-09): the case id only, never its content.
+  [templateKey('services.safeguarding_case_assigned', 1, 'en')]: {
+    code: 'services.safeguarding_case_assigned',
+    versionNo: 1,
+    locale: 'en',
+    title: 'New safeguarding case',
+    text:
+      'A safeguarding case has been assigned to you (case {{caseId}}). Open the safeguarding ' +
+      'queue to read it.',
+    variables: { caseId: 'id' },
   },
   // Admissions decisions and offers to the applicant (Milestone 1 task 27,
   // CMS-ADM-04): no values (the notice's subject names the application

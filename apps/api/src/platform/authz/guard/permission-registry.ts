@@ -190,6 +190,20 @@ export const PERMISSION_REGISTRY = {
   // on the HQ object; the database checks each code again.
   'admissions.eligibility_exception.decide': role,
   'admissions.identity.confirm': role,
+  // The safeguarding route (Milestone 1 task 45, OPS-09, REG-04; codes and
+  // holders from the role catalog, task 65, approved on PR #61): franchise
+  // staff report on their tenant; the HQ safeguarding officer handles the
+  // cases assigned to them and the HQ safeguarding lead routes cases, both
+  // on the HQ object. The database checks each code again.
+  'safeguarding.report.create': role,
+  // A signed-in applicant's own safeguarding reports under
+  // /v1/me/safeguarding-reports (owner decision 2026-12-24): a self rule;
+  // the database admits only a person with a live application, sends the
+  // report to its handling tenant, and checks that the catalog's applicant
+  // role holds safeguarding.report.create.
+  'safeguarding.self.report': { self: true, requiresGlobalScope: false },
+  'safeguarding.case.handle': role,
+  'safeguarding.case.assign': role,
   // Milestone 1 task 27: HQ decides appeals of rejections (Q-16, Decisions 50).
   'admissions.appeal.decide': role,
 } as const satisfies Readonly<Record<string, PermissionDefinition>>;

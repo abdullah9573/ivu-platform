@@ -29,6 +29,8 @@ const PURGE_FUNCTIONS = [
   'sis.purge_expired_idempotency_keys',
   // Milestone 1 task 46.
   'privacy.purge_expired_idempotency_keys',
+  // Milestone 1 task 45.
+  'services.purge_expired_idempotency_keys',
 ] as const;
 
 /**

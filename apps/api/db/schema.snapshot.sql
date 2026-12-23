@@ -183,6 +183,34 @@ ALTER SCHEMA schema_migrations OWNER TO app_migrator;
 COMMENT ON SCHEMA schema_migrations IS 'Migration history (D20). No grants to application roles.';
 
 --
+-- Name: sensitive; Type: SCHEMA; Schema: -; Owner: app_migrator
+--
+
+CREATE SCHEMA sensitive;
+
+ALTER SCHEMA sensitive OWNER TO app_migrator;
+
+--
+-- Name: SCHEMA sensitive; Type: COMMENT; Schema: -; Owner: app_migrator
+--
+
+COMMENT ON SCHEMA sensitive IS 'Special-category data (D15): each table owned by one module, envelope-encrypted, reached only through audited definers.';
+
+--
+-- Name: services; Type: SCHEMA; Schema: -; Owner: app_migrator
+--
+
+CREATE SCHEMA services;
+
+ALTER SCHEMA services OWNER TO app_migrator;
+
+--
+-- Name: SCHEMA services; Type: COMMENT; Schema: -; Owner: app_migrator
+--
+
+COMMENT ON SCHEMA services IS 'Student and staff services: tickets, the safeguarding route (task 45) and, later, the helpdesk (task 55).';
+
+--
 -- Name: sis; Type: SCHEMA; Schema: -; Owner: app_migrator
 --
 
@@ -5368,6 +5396,197 @@ ALTER FUNCTION core.add_outbox_truncate_guards() OWNER TO app_migrator;
 COMMENT ON FUNCTION core.add_outbox_truncate_guards() IS 'Adds the append-only TRUNCATE guard to every core.outbox partition that lacks it (D8).';
 
 --
+-- Name: role_permissions; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.role_permissions (
+    role_id uuid NOT NULL,
+    permission_code text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE core.role_permissions OWNER TO app_migrator;
+
+--
+-- Name: TABLE role_permissions; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.role_permissions IS 'Permissions of each role (kind R).';
+
+--
+-- Name: COLUMN role_permissions.role_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_permissions.role_id IS 'class=public';
+
+--
+-- Name: COLUMN role_permissions.permission_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_permissions.permission_code IS 'class=public';
+
+--
+-- Name: COLUMN role_permissions.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_permissions.created_at IS 'class=internal';
+
+--
+-- Name: roles; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.roles (
+    id uuid NOT NULL,
+    code text NOT NULL,
+    name text NOT NULL,
+    description text DEFAULT ''::text NOT NULL,
+    scope_level text NOT NULL,
+    object_scope_type text,
+    inherits_down boolean DEFAULT false NOT NULL,
+    allows_global_scope boolean DEFAULT false NOT NULL,
+    requires_mfa boolean DEFAULT true NOT NULL,
+    is_privileged boolean DEFAULT false NOT NULL,
+    requires_approval boolean DEFAULT false NOT NULL,
+    max_grant_days integer,
+    status text DEFAULT 'active'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    grant_needs_second_approver boolean DEFAULT false NOT NULL,
+    CONSTRAINT roles_code_format CHECK ((code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT roles_description_shape CHECK ((char_length(description) <= 2000)),
+    CONSTRAINT roles_global_needs_inherit CHECK (((NOT allows_global_scope) OR (inherits_down AND (scope_level = 'hq'::text) AND (object_scope_type IS NULL)))),
+    CONSTRAINT roles_max_grant_days_positive CHECK (((max_grant_days >= 1) AND (max_grant_days <= 3660))),
+    CONSTRAINT roles_name_shape CHECK ((((char_length(name) >= 1) AND (char_length(name) <= 200)) AND (name !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT roles_object_scope_known CHECK ((object_scope_type = ANY (ARRAY['course_offering'::text, 'section'::text, 'assessment_delivery'::text, 'exam_sitting'::text]))),
+    CONSTRAINT roles_platform_admin_not_global CHECK (((code <> 'platform_admin'::text) OR (NOT allows_global_scope))),
+    CONSTRAINT roles_privileged_needs_mfa CHECK (((NOT is_privileged) OR requires_mfa)),
+    CONSTRAINT roles_scope_level_known CHECK ((scope_level = ANY (ARRAY['hq'::text, 'region'::text, 'country'::text, 'franchise'::text, 'centre'::text, 'self'::text]))),
+    CONSTRAINT roles_second_approver_privileged CHECK (((NOT grant_needs_second_approver) OR is_privileged)),
+    CONSTRAINT roles_status_known CHECK ((status = ANY (ARRAY['active'::text, 'retired'::text])))
+);
+
+ALTER TABLE core.roles OWNER TO app_migrator;
+
+--
+-- Name: TABLE roles; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.roles IS 'Role catalog (D16, kind R): HQ-defined, synced by app_refdata_sync.';
+
+--
+-- Name: COLUMN roles.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.id IS 'class=public';
+
+--
+-- Name: COLUMN roles.code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.code IS 'class=public';
+
+--
+-- Name: COLUMN roles.name; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.name IS 'class=public';
+
+--
+-- Name: COLUMN roles.description; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.description IS 'class=public';
+
+--
+-- Name: COLUMN roles.scope_level; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.scope_level IS 'class=public';
+
+--
+-- Name: COLUMN roles.object_scope_type; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.object_scope_type IS 'class=public';
+
+--
+-- Name: COLUMN roles.inherits_down; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.inherits_down IS 'class=public';
+
+--
+-- Name: COLUMN roles.allows_global_scope; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.allows_global_scope IS 'class=internal';
+
+--
+-- Name: COLUMN roles.requires_mfa; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.requires_mfa IS 'class=public';
+
+--
+-- Name: COLUMN roles.is_privileged; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.is_privileged IS 'class=internal';
+
+--
+-- Name: COLUMN roles.requires_approval; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.requires_approval IS 'class=internal';
+
+--
+-- Name: COLUMN roles.max_grant_days; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.max_grant_days IS 'class=internal';
+
+--
+-- Name: COLUMN roles.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.status IS 'class=public';
+
+--
+-- Name: COLUMN roles.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN roles.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.updated_at IS 'class=internal';
+
+--
+-- Name: COLUMN roles.grant_needs_second_approver; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.grant_needs_second_approver IS 'class=internal';
+
+--
+-- Name: applicant_may_report(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.applicant_may_report() RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM (core.roles r JOIN core.role_permissions rp ON ((rp.role_id = r.id))) WHERE ((r.code = 'applicant'::text) AND (r.scope_level = 'self'::text) AND (r.status = 'active'::text) AND (rp.permission_code = 'safeguarding.report.create'::text))));
+
+ALTER FUNCTION core.applicant_may_report() OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION applicant_may_report(); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.applicant_may_report() IS 'Whether the self-scope applicant role holds safeguarding.report.create in the catalog (Milestone 1 task 45).';
+
+--
 -- Name: apply_person_link(uuid, uuid, text, uuid, uuid, timestamp with time zone, timestamp with time zone); Type: FUNCTION; Schema: core; Owner: fn_core_person_links
 --
 
@@ -6148,144 +6367,6 @@ COMMENT ON COLUMN core.role_grants.created_at IS 'class=internal';
 COMMENT ON COLUMN core.role_grants.updated_at IS 'class=internal';
 
 --
--- Name: roles; Type: TABLE; Schema: core; Owner: app_migrator
---
-
-CREATE TABLE core.roles (
-    id uuid NOT NULL,
-    code text NOT NULL,
-    name text NOT NULL,
-    description text DEFAULT ''::text NOT NULL,
-    scope_level text NOT NULL,
-    object_scope_type text,
-    inherits_down boolean DEFAULT false NOT NULL,
-    allows_global_scope boolean DEFAULT false NOT NULL,
-    requires_mfa boolean DEFAULT true NOT NULL,
-    is_privileged boolean DEFAULT false NOT NULL,
-    requires_approval boolean DEFAULT false NOT NULL,
-    max_grant_days integer,
-    status text DEFAULT 'active'::text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    grant_needs_second_approver boolean DEFAULT false NOT NULL,
-    CONSTRAINT roles_code_format CHECK ((code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
-    CONSTRAINT roles_description_shape CHECK ((char_length(description) <= 2000)),
-    CONSTRAINT roles_global_needs_inherit CHECK (((NOT allows_global_scope) OR (inherits_down AND (scope_level = 'hq'::text) AND (object_scope_type IS NULL)))),
-    CONSTRAINT roles_max_grant_days_positive CHECK (((max_grant_days >= 1) AND (max_grant_days <= 3660))),
-    CONSTRAINT roles_name_shape CHECK ((((char_length(name) >= 1) AND (char_length(name) <= 200)) AND (name !~ '[[:cntrl:]]'::text))),
-    CONSTRAINT roles_object_scope_known CHECK ((object_scope_type = ANY (ARRAY['course_offering'::text, 'section'::text, 'assessment_delivery'::text, 'exam_sitting'::text]))),
-    CONSTRAINT roles_platform_admin_not_global CHECK (((code <> 'platform_admin'::text) OR (NOT allows_global_scope))),
-    CONSTRAINT roles_privileged_needs_mfa CHECK (((NOT is_privileged) OR requires_mfa)),
-    CONSTRAINT roles_scope_level_known CHECK ((scope_level = ANY (ARRAY['hq'::text, 'region'::text, 'country'::text, 'franchise'::text, 'centre'::text, 'self'::text]))),
-    CONSTRAINT roles_second_approver_privileged CHECK (((NOT grant_needs_second_approver) OR is_privileged)),
-    CONSTRAINT roles_status_known CHECK ((status = ANY (ARRAY['active'::text, 'retired'::text])))
-);
-
-ALTER TABLE core.roles OWNER TO app_migrator;
-
---
--- Name: TABLE roles; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON TABLE core.roles IS 'Role catalog (D16, kind R): HQ-defined, synced by app_refdata_sync.';
-
---
--- Name: COLUMN roles.id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.id IS 'class=public';
-
---
--- Name: COLUMN roles.code; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.code IS 'class=public';
-
---
--- Name: COLUMN roles.name; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.name IS 'class=public';
-
---
--- Name: COLUMN roles.description; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.description IS 'class=public';
-
---
--- Name: COLUMN roles.scope_level; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.scope_level IS 'class=public';
-
---
--- Name: COLUMN roles.object_scope_type; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.object_scope_type IS 'class=public';
-
---
--- Name: COLUMN roles.inherits_down; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.inherits_down IS 'class=public';
-
---
--- Name: COLUMN roles.allows_global_scope; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.allows_global_scope IS 'class=internal';
-
---
--- Name: COLUMN roles.requires_mfa; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.requires_mfa IS 'class=public';
-
---
--- Name: COLUMN roles.is_privileged; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.is_privileged IS 'class=internal';
-
---
--- Name: COLUMN roles.requires_approval; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.requires_approval IS 'class=internal';
-
---
--- Name: COLUMN roles.max_grant_days; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.max_grant_days IS 'class=internal';
-
---
--- Name: COLUMN roles.status; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.status IS 'class=public';
-
---
--- Name: COLUMN roles.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.created_at IS 'class=internal';
-
---
--- Name: COLUMN roles.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.updated_at IS 'class=internal';
-
---
--- Name: COLUMN roles.grant_needs_second_approver; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.grant_needs_second_approver IS 'class=internal';
-
---
 -- Name: authentication_level_for(uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
 --
 
@@ -6616,42 +6697,6 @@ ALTER FUNCTION core.privileged_grants_suspended(p_person_id uuid) OWNER TO fn_co
 COMMENT ON FUNCTION core.privileged_grants_suspended(p_person_id uuid) IS 'True while a (confirmed) suspected-takeover removal of the person is pending: their non-learner grants give no authority (Milestone 1 task 4, S4).';
 
 --
--- Name: role_permissions; Type: TABLE; Schema: core; Owner: app_migrator
---
-
-CREATE TABLE core.role_permissions (
-    role_id uuid NOT NULL,
-    permission_code text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
-);
-
-ALTER TABLE core.role_permissions OWNER TO app_migrator;
-
---
--- Name: TABLE role_permissions; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON TABLE core.role_permissions IS 'Permissions of each role (kind R).';
-
---
--- Name: COLUMN role_permissions.role_id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.role_permissions.role_id IS 'class=public';
-
---
--- Name: COLUMN role_permissions.permission_code; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.role_permissions.permission_code IS 'class=public';
-
---
--- Name: COLUMN role_permissions.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.role_permissions.created_at IS 'class=internal';
-
---
 -- Name: tenant_closure; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -6830,6 +6875,40 @@ ALTER FUNCTION core.caller_holds_offer_permission(p_tenant_id uuid, p_permission
 --
 
 COMMENT ON FUNCTION core.caller_holds_offer_permission(p_tenant_id uuid, p_permission_code text) IS 'The signed-in caller holds one of the two offer and appeal permissions on the tenant (Milestone 1 task 27).';
+
+--
+-- Name: holds_standard_permission(uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_person_id IS NOT NULL) AND (EXISTS (SELECT 1 FROM (((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles r ON ((r.id = g.role_id))) JOIN core.role_permissions rp ON (((rp.role_id = g.role_id) AND (rp.permission_code = holds_standard_permission.p_permission_code)))) WHERE ((m.person_id = holds_standard_permission.p_person_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.status = 'approved'::text) AND (g.kind <> 'break_glass'::text) AND (g.revoked_at IS NULL) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (r.status = 'active'::text) AND (NOT ((r.scope_level <> 'self'::text) AND core.privileged_grants_suspended(holds_standard_permission.p_person_id))) AND ((g.tenant_id = holds_standard_permission.p_tenant_id) OR (r.inherits_down AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE ((c.ancestor_id = g.tenant_id) AND (c.descendant_id = holds_standard_permission.p_tenant_id))))))))));
+
+ALTER FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) IS 'core.has_permission() without break-glass grants (Milestone 1 task 57, TEN-05).';
+
+--
+-- Name: caller_holds_safeguarding_permission(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_holds_safeguarding_permission(p_tenant_id uuid, p_permission_code text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_tenant_id IS NOT NULL) AND (app.person_id() IS NOT NULL) AND CASE p_permission_code WHEN 'safeguarding.report.create'::text THEN core.has_permission(app.person_id(), p_tenant_id, p_permission_code) WHEN 'safeguarding.case.handle'::text THEN ((p_tenant_id = app.hq_tenant_id()) AND core.holds_standard_permission(app.person_id(), p_tenant_id, p_permission_code)) WHEN 'safeguarding.case.assign'::text THEN ((p_tenant_id = app.hq_tenant_id()) AND core.holds_standard_permission(app.person_id(), p_tenant_id, p_permission_code)) ELSE false END);
+
+ALTER FUNCTION core.caller_holds_safeguarding_permission(p_tenant_id uuid, p_permission_code text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_holds_safeguarding_permission(p_tenant_id uuid, p_permission_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_holds_safeguarding_permission(p_tenant_id uuid, p_permission_code text) IS 'The signed-in caller holds one of the three safeguarding permissions (report on the tenant; handle or assign on HQ through a standard grant; Milestone 1 task 45).';
 
 --
 -- Name: role_grantability; Type: TABLE; Schema: core; Owner: app_migrator
@@ -7487,6 +7566,32 @@ ALTER FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name text, p_
 --
 
 COMMENT ON FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name text, p_source_type text, p_source_id uuid, p_legal_name text, p_country_code text, p_timezone text) IS 'The only way to create a tenant (D13): scope, type and parent checks under the tree lock.';
+
+--
+-- Name: current_safeguarding_officers(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.current_safeguarding_officers() RETURNS SETOF uuid
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+    SELECT DISTINCT m.person_id
+      FROM core.memberships m
+     WHERE m.tenant_id = app.hq_tenant_id() AND m.status = 'active'
+       AND core.holds_standard_permission(m.person_id, app.hq_tenant_id(),
+                                          'safeguarding.case.handle');
+END
+$$;
+
+ALTER FUNCTION core.current_safeguarding_officers() OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION current_safeguarding_officers(); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.current_safeguarding_officers() IS 'Every current HQ safeguarding officer through a standard grant (Milestone 1 task 45, OPS-09).';
 
 --
 -- Name: current_security_auditors(); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -8355,23 +8460,6 @@ ALTER FUNCTION core.holds_hq_privileged_role(p_person_id uuid) OWNER TO app_migr
 --
 
 COMMENT ON FUNCTION core.holds_hq_privileged_role(p_person_id uuid) IS 'True when the person holds a current grant on an HQ privileged role (Milestone 1 task 4).';
-
---
--- Name: holds_standard_permission(uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: app_migrator
---
-
-CREATE FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) RETURNS boolean
-    LANGUAGE sql STABLE
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN ((p_person_id IS NOT NULL) AND (EXISTS (SELECT 1 FROM (((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles r ON ((r.id = g.role_id))) JOIN core.role_permissions rp ON (((rp.role_id = g.role_id) AND (rp.permission_code = holds_standard_permission.p_permission_code)))) WHERE ((m.person_id = holds_standard_permission.p_person_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.status = 'approved'::text) AND (g.kind <> 'break_glass'::text) AND (g.revoked_at IS NULL) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (r.status = 'active'::text) AND (NOT ((r.scope_level <> 'self'::text) AND core.privileged_grants_suspended(holds_standard_permission.p_person_id))) AND ((g.tenant_id = holds_standard_permission.p_tenant_id) OR (r.inherits_down AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE ((c.ancestor_id = g.tenant_id) AND (c.descendant_id = holds_standard_permission.p_tenant_id))))))))));
-
-ALTER FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) OWNER TO app_migrator;
-
---
--- Name: FUNCTION holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) IS 'core.has_permission() without break-glass grants (Milestone 1 task 57, TEN-05).';
 
 --
 -- Name: holds_unremovable_role(uuid, uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -9765,6 +9853,23 @@ ALTER FUNCTION core.person_has_live_application(p_person_id uuid) OWNER TO fn_co
 COMMENT ON FUNCTION core.person_has_live_application(p_person_id uuid) IS 'Whether the person has a submitted, not withdrawn application (task 25 duplicate match).';
 
 --
+-- Name: person_holds_safeguarding_handle(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.person_holds_safeguarding_handle(p_person_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_person_id IS NOT NULL) AND core.holds_standard_permission(p_person_id, app.hq_tenant_id(), 'safeguarding.case.handle'::text));
+
+ALTER FUNCTION core.person_holds_safeguarding_handle(p_person_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION person_holds_safeguarding_handle(p_person_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.person_holds_safeguarding_handle(p_person_id uuid) IS 'Whether a person is a current HQ safeguarding officer through a standard grant (Milestone 1 task 45, OPS-09).';
+
+--
 -- Name: person_record_for_privacy(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -9808,6 +9913,99 @@ ALTER FUNCTION core.person_record_for_privacy(p_person_id uuid, p_request_id uui
 --
 
 COMMENT ON FUNCTION core.person_record_for_privacy(p_person_id uuid, p_request_id uuid) IS 'The encrypted person record for the export of an access request in progress; privacy officers only, audited (task 46).';
+
+--
+-- Name: person_tenant_links; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.person_tenant_links (
+    tenant_id uuid NOT NULL,
+    person_id uuid NOT NULL,
+    reason text NOT NULL,
+    source_ref_id uuid NOT NULL,
+    source_event_id uuid,
+    valid_from timestamp with time zone NOT NULL,
+    valid_to timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT person_tenant_links_event_by_reason CHECK (((reason = 'staff'::text) = (source_event_id IS NULL))),
+    CONSTRAINT person_tenant_links_reason_known CHECK ((reason = ANY (ARRAY['staff'::text, 'student'::text, 'applicant'::text, 'guardian'::text]))),
+    CONSTRAINT person_tenant_links_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))
+);
+
+ALTER TABLE ONLY core.person_tenant_links FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.person_tenant_links OWNER TO app_migrator;
+
+--
+-- Name: TABLE person_tenant_links; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.person_tenant_links IS 'Personal-data scope (D14), a projection. Scope-defining: written only by core.apply_person_link().';
+
+--
+-- Name: COLUMN person_tenant_links.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_tenant_links.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN person_tenant_links.person_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_tenant_links.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN person_tenant_links.reason; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_tenant_links.reason IS 'class=internal';
+
+--
+-- Name: COLUMN person_tenant_links.source_ref_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_tenant_links.source_ref_id IS 'class=internal';
+
+--
+-- Name: COLUMN person_tenant_links.source_event_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_tenant_links.source_event_id IS 'class=internal';
+
+--
+-- Name: COLUMN person_tenant_links.valid_from; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_tenant_links.valid_from IS 'class=internal';
+
+--
+-- Name: COLUMN person_tenant_links.valid_to; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_tenant_links.valid_to IS 'class=internal';
+
+--
+-- Name: COLUMN person_tenant_links.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.person_tenant_links.created_at IS 'class=internal';
+
+--
+-- Name: person_related_to_tenant(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.person_related_to_tenant(p_person_id uuid, p_tenant_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_person_id IS NOT NULL) AND (p_tenant_id IS NOT NULL) AND ((EXISTS (SELECT 1 FROM core.memberships m WHERE ((m.person_id = person_related_to_tenant.p_person_id) AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE (((c.ancestor_id = m.tenant_id) AND (c.descendant_id = person_related_to_tenant.p_tenant_id)) OR ((c.ancestor_id = person_related_to_tenant.p_tenant_id) AND (c.descendant_id = m.tenant_id)))))))) OR (EXISTS (SELECT 1 FROM core.person_tenant_links l WHERE ((l.person_id = person_related_to_tenant.p_person_id) AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE (((c.ancestor_id = l.tenant_id) AND (c.descendant_id = person_related_to_tenant.p_tenant_id)) OR ((c.ancestor_id = person_related_to_tenant.p_tenant_id) AND (c.descendant_id = l.tenant_id))))))))));
+
+ALTER FUNCTION core.person_related_to_tenant(p_person_id uuid, p_tenant_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION person_related_to_tenant(p_person_id uuid, p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.person_related_to_tenant(p_person_id uuid, p_tenant_id uuid) IS 'Whether a person is or was staff of, or linked to, a tenant, its ancestors or its descendants (the safeguarding subject check, Milestone 1 task 45).';
 
 --
 -- Name: person_pii; Type: TABLE; Schema: core; Owner: app_migrator
@@ -12423,6 +12621,31 @@ ALTER FUNCTION core.role_grants_guard() OWNER TO fn_core_grants;
 --
 
 COMMENT ON FUNCTION core.role_grants_guard() IS 'Role-grant backstop (2.19.8, D16): lifecycle, approver rules and separation of duties.';
+
+--
+-- Name: safeguarding_officer_address(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.safeguarding_officer_address(p_person_id uuid) RETURNS TABLE(dek_id_out uuid, email_enc_out bytea)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT core.person_holds_safeguarding_handle(p_person_id) THEN
+    RETURN;
+  END IF;
+  RETURN QUERY
+    SELECT p.dek_id, p.email_enc FROM core.person_pii p WHERE p.person_id = p_person_id;
+END
+$$;
+
+ALTER FUNCTION core.safeguarding_officer_address(p_person_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION safeguarding_officer_address(p_person_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.safeguarding_officer_address(p_person_id uuid) IS 'Encrypted email of a current HQ safeguarding officer, for the case alert email job (Milestone 1 task 45).';
 
 --
 -- Name: set_tenant_status(uuid, text, text, text); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
@@ -20240,6 +20463,31 @@ ALTER FUNCTION notifications.purge_expired_idempotency_keys(p_limit integer) OWN
 COMMENT ON FUNCTION notifications.purge_expired_idempotency_keys(p_limit integer) IS 'Retention purge of notifications.idempotency_keys (OBX-6): deletes up to p_limit expired rows.';
 
 --
+-- Name: case_on_hold(uuid, uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
+--
+
+CREATE FUNCTION privacy.case_on_hold(p_tenant_id uuid, p_subject_person_id uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  RETURN EXISTS (SELECT 1 FROM privacy.legal_holds h
+                  WHERE h.tenant_id = app.hq_tenant_id() AND h.released_at IS NULL
+                    AND h.scope_type = 'tenant' AND h.scope_id = p_tenant_id)
+         OR privacy.person_on_hold(p_subject_person_id);
+END
+$$;
+
+ALTER FUNCTION privacy.case_on_hold(p_tenant_id uuid, p_subject_person_id uuid) OWNER TO fn_privacy_requests;
+
+--
+-- Name: FUNCTION case_on_hold(p_tenant_id uuid, p_subject_person_id uuid); Type: COMMENT; Schema: privacy; Owner: fn_privacy_requests
+--
+
+COMMENT ON FUNCTION privacy.case_on_hold(p_tenant_id uuid, p_subject_person_id uuid) IS 'Whether an active legal hold covers a safeguarding case (its tenant or its subject; Milestone 1 task 45, SEC-08).';
+
+--
 -- Name: check_consent_event_insert(); Type: FUNCTION; Schema: privacy; Owner: app_migrator
 --
 
@@ -21208,6 +21456,1775 @@ ALTER FUNCTION privacy.request_allows(p_purpose text, p_person_id uuid, p_reques
 --
 
 COMMENT ON FUNCTION privacy.request_allows(p_purpose text, p_person_id uuid, p_request_id uuid) IS 'Whether a privacy request allows core to erase (approved, no hold) or export (in progress) this person (task 46).';
+
+--
+-- Name: add_safeguarding_note(uuid, bytea, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.add_safeguarding_note(p_ticket_id uuid, p_body_enc bytea, p_correlation_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_ticket services.tickets;
+  v_note uuid;
+BEGIN
+  v_ticket := services.assigned_case(p_ticket_id);
+  PERFORM 1 FROM services.tickets t
+   WHERE t.tenant_id = v_ticket.tenant_id AND t.id = v_ticket.id FOR UPDATE;
+  -- Again under the row lock: a reassignment holds the same lock.
+  v_ticket := services.assigned_case(p_ticket_id);
+  IF v_ticket.status <> 'open' THEN
+    RAISE EXCEPTION 'services.case_closed: the case is closed'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- Bounded history: the case read returns at most 1000 notes (the report
+  -- and 999 notes), so no note is ever hidden from the officer.
+  IF (SELECT pg_catalog.count(*) FROM sensitive.case_notes n
+       WHERE n.tenant_id = v_ticket.tenant_id AND n.ticket_id = v_ticket.id) >= 1000 THEN
+    RAISE EXCEPTION 'services.case_note_limit: the case has the most notes it can hold'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  INSERT INTO sensitive.case_notes (tenant_id, ticket_id, kind, author_person_id, body_enc)
+  VALUES (v_ticket.tenant_id, v_ticket.id, 'note', app.person_id(), p_body_enc)
+  RETURNING id INTO v_note;
+  INSERT INTO services.ticket_events (tenant_id, ticket_id, event, actor_type, actor_id)
+  VALUES (v_ticket.tenant_id, v_ticket.id, 'note_added', 'person', app.person_id());
+  PERFORM services.audit_safeguarding(
+    'admin', 'services.safeguarding_case.note_added', 'officer', 'info', 'person',
+    app.person_id(), 'services.ticket', v_ticket.id, v_ticket.tenant_id, p_correlation_id);
+  RETURN v_note;
+END
+$$;
+
+ALTER FUNCTION services.add_safeguarding_note(p_ticket_id uuid, p_body_enc bytea, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION add_safeguarding_note(p_ticket_id uuid, p_body_enc bytea, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.add_safeguarding_note(p_ticket_id uuid, p_body_enc bytea, p_correlation_id uuid) IS 'An assigned officer adds a note to an open safeguarding case (task 45); audited.';
+
+--
+-- Name: applicant_report_tenant(); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.applicant_report_tenant() RETURNS uuid
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (SELECT a.handling_tenant_id FROM admissions.applications a WHERE ((app.person_id() IS NOT NULL) AND (a.person_id = app.person_id()) AND (a.handling_tenant_id IS NOT NULL) AND (a.status = ANY (ARRAY['submitted'::text, 'under_review'::text, 'waitlisted'::text, 'offer_made'::text, 'accepted'::text])) AND core.applicant_may_report()) ORDER BY a.submitted_at DESC NULLS LAST, a.id DESC LIMIT 1);
+
+ALTER FUNCTION services.applicant_report_tenant() OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION applicant_report_tenant(); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.applicant_report_tenant() IS 'The handling tenant of the signed-in applicant''s latest live application, when applicants may report (task 45); its owner only.';
+
+--
+-- Name: assert_safeguarding_caller(uuid, text); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.assert_safeguarding_caller(p_tenant_id uuid, p_code text) RETURNS uuid
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF v_me IS NULL OR p_tenant_id IS NULL
+     OR NOT (p_tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]))
+     OR NOT (core.caller_holds_safeguarding_permission(p_tenant_id, p_code)
+             OR (p_code = 'safeguarding.report.create'
+                 AND p_tenant_id IS NOT DISTINCT FROM services.applicant_report_tenant())) THEN
+    RAISE EXCEPTION 'services.permission_denied: the caller may not do this'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN v_me;
+END
+$$;
+
+ALTER FUNCTION services.assert_safeguarding_caller(p_tenant_id uuid, p_code text) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION assert_safeguarding_caller(p_tenant_id uuid, p_code text); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.assert_safeguarding_caller(p_tenant_id uuid, p_code text) IS 'The signed-in caller holds a safeguarding code on a tenant in scope (task 45); its owner only.';
+
+--
+-- Name: tickets; Type: TABLE; Schema: services; Owner: app_migrator
+--
+
+CREATE TABLE services.tickets (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    kind text NOT NULL,
+    priority text NOT NULL,
+    status text DEFAULT 'open'::text NOT NULL,
+    dek_id uuid NOT NULL,
+    over_limit boolean DEFAULT false NOT NULL,
+    outcome text,
+    closed_by uuid,
+    closed_at timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT tickets_closed CHECK ((((status = 'open'::text) AND (outcome IS NULL) AND (closed_by IS NULL) AND (closed_at IS NULL)) OR ((status = 'closed'::text) AND (outcome IS NOT NULL) AND (closed_by IS NOT NULL) AND (closed_at IS NOT NULL)))),
+    CONSTRAINT tickets_kind_known CHECK ((kind = 'safeguarding'::text)),
+    CONSTRAINT tickets_outcome_known CHECK ((outcome = ANY (ARRAY['referred_to_authorities'::text, 'support_provided'::text, 'no_further_action'::text, 'not_substantiated'::text]))),
+    CONSTRAINT tickets_priority_known CHECK ((priority = ANY (ARRAY['high'::text, 'standard'::text]))),
+    CONSTRAINT tickets_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT tickets_status_known CHECK ((status = ANY (ARRAY['open'::text, 'closed'::text])))
+);
+
+ALTER TABLE ONLY services.tickets FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE services.tickets OWNER TO app_migrator;
+
+--
+-- Name: TABLE tickets; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON TABLE services.tickets IS 'Service tickets; safeguarding cases since task 45 (details in sensitive.case_notes); written only by fn_services_safeguarding.';
+
+--
+-- Name: COLUMN tickets.tenant_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.tickets.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN tickets.id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.tickets.id IS 'class=internal';
+
+--
+-- Name: COLUMN tickets.kind; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.tickets.kind IS 'class=internal';
+
+--
+-- Name: COLUMN tickets.priority; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.tickets.priority IS 'class=confidential';
+
+--
+-- Name: COLUMN tickets.status; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.tickets.status IS 'class=internal';
+
+--
+-- Name: COLUMN tickets.dek_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.tickets.dek_id IS 'class=internal';
+
+--
+-- Name: COLUMN tickets.over_limit; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.tickets.over_limit IS 'class=internal';
+
+--
+-- Name: COLUMN tickets.outcome; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.tickets.outcome IS 'class=confidential';
+
+--
+-- Name: COLUMN tickets.closed_by; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.tickets.closed_by IS 'class=internal';
+
+--
+-- Name: COLUMN tickets.closed_at; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.tickets.closed_at IS 'class=internal';
+
+--
+-- Name: COLUMN tickets.row_version; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.tickets.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN tickets.created_at; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.tickets.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN tickets.updated_at; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.tickets.updated_at IS 'class=internal';
+
+--
+-- Name: assigned_case(uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.assigned_case(p_ticket_id uuid) RETURNS services.tickets
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_ticket services.tickets;
+BEGIN
+  PERFORM services.assert_safeguarding_caller(app.hq_tenant_id(), 'safeguarding.case.handle');
+  SELECT t.* INTO v_ticket
+    FROM services.tickets t
+   WHERE t.id = p_ticket_id
+     AND EXISTS (SELECT 1 FROM sensitive.case_access a
+                  WHERE a.tenant_id = t.tenant_id AND a.ticket_id = t.id
+                    AND a.person_id = app.person_id() AND a.ended_at IS NULL)
+     -- Conflict of interest: the subject of a case never reads it, even
+     -- with a grant (the routing and the lead already keep it from them).
+     AND NOT EXISTS (SELECT 1 FROM sensitive.case_notes n
+                      WHERE n.tenant_id = t.tenant_id AND n.ticket_id = t.id
+                        AND n.kind = 'report' AND n.subject_person_id = app.person_id());
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'services.case_not_found: no such case'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  RETURN v_ticket;
+END
+$$;
+
+ALTER FUNCTION services.assigned_case(p_ticket_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION assigned_case(p_ticket_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.assigned_case(p_ticket_id uuid) IS 'A case the caller is assigned to and may handle, or not found (task 45); its owner only.';
+
+--
+-- Name: audit_reporter_event(text, text, text, text, uuid, uuid, uuid, bytea, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.audit_reporter_event(p_category text, p_action text, p_reason text, p_severity text, p_target uuid, p_target_tenant uuid, p_dek_id uuid, p_reporter_enc bytea, p_correlation_id uuid) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, severity, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, correlation_id, details_dek_id, details)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, p_category, p_action, 'success', p_reason,
+          p_severity, 'system', NULL, 'services.ticket', p_target, p_target_tenant,
+          p_correlation_id, 'dek:' || p_dek_id::text, p_reporter_enc);
+END
+$$;
+
+ALTER FUNCTION services.audit_reporter_event(p_category text, p_action text, p_reason text, p_severity text, p_target uuid, p_target_tenant uuid, p_dek_id uuid, p_reporter_enc bytea, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION audit_reporter_event(p_category text, p_action text, p_reason text, p_severity text, p_target uuid, p_target_tenant uuid, p_dek_id uuid, p_reporter_enc bytea, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.audit_reporter_event(p_category text, p_action text, p_reason text, p_severity text, p_target uuid, p_target_tenant uuid, p_dek_id uuid, p_reporter_enc bytea, p_correlation_id uuid) IS 'Writes a reporter''s audit event on the HQ stream with the reporter only as an envelope (task 45, D12, D15); its owner only.';
+
+--
+-- Name: audit_safeguarding(text, text, text, text, text, uuid, text, uuid, uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.audit_safeguarding(p_category text, p_action text, p_reason text, p_severity text, p_actor_type text, p_actor uuid, p_target_type text, p_target uuid, p_target_tenant uuid, p_correlation_id uuid) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, severity, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, correlation_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, p_category, p_action, 'success', p_reason,
+          p_severity, p_actor_type, p_actor, p_target_type, p_target, p_target_tenant,
+          p_correlation_id);
+END
+$$;
+
+ALTER FUNCTION services.audit_safeguarding(p_category text, p_action text, p_reason text, p_severity text, p_actor_type text, p_actor uuid, p_target_type text, p_target uuid, p_target_tenant uuid, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION audit_safeguarding(p_category text, p_action text, p_reason text, p_severity text, p_actor_type text, p_actor uuid, p_target_type text, p_target uuid, p_target_tenant uuid, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.audit_safeguarding(p_category text, p_action text, p_reason text, p_severity text, p_actor_type text, p_actor uuid, p_target_type text, p_target uuid, p_target_tenant uuid, p_correlation_id uuid) IS 'Writes one safeguarding audit event on the HQ stream (task 45, D12, D15); its owner only.';
+
+--
+-- Name: case_officer_candidates(uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.case_officer_candidates(p_ticket_id uuid) RETURNS SETOF uuid
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_ticket services.tickets;
+BEGIN
+  v_ticket := services.lead_case(p_ticket_id);
+  RETURN QUERY
+    SELECT o.person_id FROM core.current_safeguarding_officers() AS o (person_id)
+     WHERE o.person_id IS DISTINCT FROM app.person_id()
+       AND NOT EXISTS (SELECT 1 FROM sensitive.case_access a
+                        WHERE a.tenant_id = v_ticket.tenant_id AND a.ticket_id = v_ticket.id
+                          AND a.person_id = o.person_id AND a.ended_at IS NULL)
+     ORDER BY o.person_id
+     LIMIT 100;
+END
+$$;
+
+ALTER FUNCTION services.case_officer_candidates(p_ticket_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION case_officer_candidates(p_ticket_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.case_officer_candidates(p_ticket_id uuid) IS 'The current officers a lead might give a case to, before the conflict checks (task 45).';
+
+--
+-- Name: close_safeguarding_case(uuid, text, integer, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.close_safeguarding_case(p_ticket_id uuid, p_outcome text, p_row_version integer, p_correlation_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_ticket services.tickets;
+  v_current services.tickets;
+BEGIN
+  v_ticket := services.assigned_case(p_ticket_id);
+  PERFORM 1 FROM services.tickets t
+   WHERE t.tenant_id = v_ticket.tenant_id AND t.id = v_ticket.id FOR UPDATE;
+  -- Again under the row lock: a reassignment holds the same lock.
+  v_current := services.assigned_case(p_ticket_id);
+  IF v_current.row_version <> p_row_version THEN
+    RAISE EXCEPTION 'services.version_conflict: the case changed since it was read'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_current.status <> 'open' THEN
+    RAISE EXCEPTION 'services.case_closed: the case is closed'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_outcome IS NULL OR p_outcome NOT IN ('referred_to_authorities', 'support_provided',
+                                             'no_further_action', 'not_substantiated') THEN
+    RAISE EXCEPTION 'services.outcome_invalid: unknown outcome'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  UPDATE services.tickets t
+     SET status = 'closed', outcome = p_outcome, closed_by = app.person_id(),
+         row_version = t.row_version + 1
+   WHERE t.tenant_id = v_ticket.tenant_id AND t.id = v_ticket.id;
+  INSERT INTO services.ticket_events (tenant_id, ticket_id, event, actor_type, actor_id,
+                                      reason_code)
+  VALUES (v_ticket.tenant_id, v_ticket.id, 'closed', 'person', app.person_id(), p_outcome);
+  PERFORM services.audit_safeguarding(
+    'admin', 'services.safeguarding_case.closed', p_outcome, 'medium', 'person',
+    app.person_id(), 'services.ticket', v_ticket.id, v_ticket.tenant_id, p_correlation_id);
+END
+$$;
+
+ALTER FUNCTION services.close_safeguarding_case(p_ticket_id uuid, p_outcome text, p_row_version integer, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION close_safeguarding_case(p_ticket_id uuid, p_outcome text, p_row_version integer, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.close_safeguarding_case(p_ticket_id uuid, p_outcome text, p_row_version integer, p_correlation_id uuid) IS 'An assigned officer closes a safeguarding case with an outcome code (task 45); audited.';
+
+--
+-- Name: current_safeguarding_designation(); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.current_safeguarding_designation() RETURNS TABLE(id_out uuid, officer_person_id_out uuid, alternate_person_id_out uuid, designated_by_out uuid, created_at_out timestamp with time zone)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM services.assert_safeguarding_caller(app.hq_tenant_id(), 'safeguarding.case.assign');
+  RETURN QUERY
+    SELECT d.id, d.officer_person_id, d.alternate_person_id, d.designated_by, d.created_at
+      FROM services.safeguarding_designations d
+     WHERE d.tenant_id = app.hq_tenant_id()
+     ORDER BY d.created_at DESC, d.id DESC
+     LIMIT 1;
+END
+$$;
+
+ALTER FUNCTION services.current_safeguarding_designation() OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION current_safeguarding_designation(); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.current_safeguarding_designation() IS 'The current designated safeguarding officer and alternate (task 45).';
+
+--
+-- Name: designate_safeguarding_officers(uuid, uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.designate_safeguarding_officers(p_officer_person_id uuid, p_alternate_person_id uuid, p_correlation_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid;
+  v_id uuid;
+BEGIN
+  v_me := services.assert_safeguarding_caller(app.hq_tenant_id(), 'safeguarding.case.assign');
+  IF p_officer_person_id IS NULL OR p_alternate_person_id IS NULL
+     OR p_officer_person_id = p_alternate_person_id
+     OR v_me IN (p_officer_person_id, p_alternate_person_id) THEN
+    RAISE EXCEPTION 'services.designation_invalid: two different officers, neither the caller'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NOT core.person_holds_safeguarding_handle(p_officer_person_id)
+     OR NOT core.person_holds_safeguarding_handle(p_alternate_person_id) THEN
+    RAISE EXCEPTION 'services.designation_invalid: both must be current safeguarding officers'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  INSERT INTO services.safeguarding_designations (tenant_id, officer_person_id,
+                                                  alternate_person_id, designated_by)
+  VALUES (app.hq_tenant_id(), p_officer_person_id, p_alternate_person_id, v_me)
+  RETURNING id INTO v_id;
+  PERFORM services.audit_safeguarding(
+    'admin', 'services.safeguarding.designated', 'officer_and_alternate', 'high', 'person',
+    v_me, 'services.safeguarding_designation', v_id, app.hq_tenant_id(), p_correlation_id);
+  RETURN v_id;
+END
+$$;
+
+ALTER FUNCTION services.designate_safeguarding_officers(p_officer_person_id uuid, p_alternate_person_id uuid, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION designate_safeguarding_officers(p_officer_person_id uuid, p_alternate_person_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.designate_safeguarding_officers(p_officer_person_id uuid, p_alternate_person_id uuid, p_correlation_id uuid) IS 'A safeguarding lead names the designated HQ officer and the alternate (task 45, OPS-09, Q-37); audited.';
+
+--
+-- Name: eligible_case_officers(uuid, uuid[], bytea[], integer, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) RETURNS SETOF uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_ticket services.tickets;
+BEGIN
+  v_ticket := services.lead_case(p_ticket_id);
+  IF pg_catalog.cardinality(p_person_ids) IS DISTINCT FROM pg_catalog.cardinality(p_assignee_indexes)
+     OR pg_catalog.cardinality(p_person_ids) > 100 THEN
+    RAISE EXCEPTION 'services.grant_invalid: one HMAC per candidate, at most 100'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  -- One read of one lead at a time (advisory key 36, keyed by the lead), so
+  -- parallel requests cannot all pass the count before any inserts; the
+  -- count is a new statement after the lock (a fresh snapshot).
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    73868536, pg_catalog.hashtext(app.person_id()::text));
+  IF (SELECT pg_catalog.count(*) FROM services.eligible_officer_reads r
+       WHERE r.tenant_id = app.hq_tenant_id() AND r.lead_person_id = app.person_id()
+         AND r.created_at > pg_catalog.now() - interval '1 hour') >= 30 THEN
+    RAISE EXCEPTION 'services.eligibility_read_limit: too many reads of eligible officers'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  INSERT INTO services.eligible_officer_reads (tenant_id, lead_person_id, ticket_id)
+  VALUES (app.hq_tenant_id(), app.person_id(), v_ticket.id);
+  PERFORM services.audit_safeguarding(
+    'data_access', 'services.safeguarding_case.eligible_officers_read', 'lead', 'medium',
+    'person', app.person_id(), 'services.ticket', v_ticket.id, v_ticket.tenant_id,
+    p_correlation_id);
+  RETURN QUERY
+    SELECT c.person_id
+      FROM ROWS FROM (pg_catalog.unnest(p_person_ids), pg_catalog.unnest(p_assignee_indexes))
+             AS c (person_id, assignee_index)
+     WHERE services.officer_eligible(v_ticket, c.person_id, c.assignee_index, p_key_version)
+     ORDER BY c.person_id;
+END
+$$;
+
+ALTER FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) IS 'The officers who may take a case; conflicted people are left out silently; rate-limited and audited (task 45).';
+
+--
+-- Name: grant_case_access(uuid, uuid, uuid, text, text, boolean, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.grant_case_access(p_tenant_id uuid, p_ticket_id uuid, p_person_id uuid, p_kind text, p_reason text, p_alert boolean, p_correlation_id uuid) RETURNS uuid
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_access uuid;
+  v_alert uuid;
+BEGIN
+  INSERT INTO sensitive.case_access (tenant_id, ticket_id, person_id, grant_kind, granted_by,
+                                     reason_code)
+  VALUES (p_tenant_id, p_ticket_id, p_person_id, p_kind,
+          CASE WHEN p_kind = 'assigned' THEN v_me END, p_reason)
+  RETURNING id INTO v_access;
+  INSERT INTO services.ticket_events (tenant_id, ticket_id, event, person_id, actor_type,
+                                      actor_id, reason_code)
+  VALUES (p_tenant_id, p_ticket_id, 'assigned', p_person_id,
+          CASE WHEN p_kind = 'assigned' THEN 'person' ELSE 'system' END,
+          CASE WHEN p_kind = 'assigned' THEN v_me END, p_reason);
+  PERFORM services.audit_safeguarding(
+    'admin', 'services.safeguarding_case.access_granted', p_reason, 'medium',
+    CASE WHEN p_kind = 'assigned' THEN 'person' ELSE 'system' END,
+    CASE WHEN p_kind = 'assigned' THEN v_me END,
+    'services.case_access', v_access, p_tenant_id, p_correlation_id);
+  -- No alert when the caller says so: a high-priority case past the limit
+  -- whose recipient was already alerted for an earlier over-limit case of
+  -- the same reporter in the 24 hours.
+  IF p_alert THEN
+    INSERT INTO services.case_alerts (tenant_id, ticket_tenant_id, ticket_id,
+                                      recipient_person_id)
+    VALUES (app.hq_tenant_id(), p_tenant_id, p_ticket_id, p_person_id)
+    ON CONFLICT DO NOTHING
+    RETURNING id INTO v_alert;
+  END IF;
+  IF v_alert IS NOT NULL THEN
+    INSERT INTO core.outbox (tenant_id, actor_type, actor_id, event_type, schema_version,
+                             aggregate_type, aggregate_id, payload, correlation_id)
+    VALUES (app.hq_tenant_id(), 'system', NULL, 'services.safeguarding_case.assigned', 1,
+            'services.case_alert', v_alert, pg_catalog.jsonb_build_object('alert_id', v_alert),
+            p_correlation_id);
+  END IF;
+  RETURN v_access;
+END
+$$;
+
+ALTER FUNCTION services.grant_case_access(p_tenant_id uuid, p_ticket_id uuid, p_person_id uuid, p_kind text, p_reason text, p_alert boolean, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION grant_case_access(p_tenant_id uuid, p_ticket_id uuid, p_person_id uuid, p_kind text, p_reason text, p_alert boolean, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.grant_case_access(p_tenant_id uuid, p_ticket_id uuid, p_person_id uuid, p_kind text, p_reason text, p_alert boolean, p_correlation_id uuid) IS 'One safeguarding case access grant with its timeline, audit and once-only alert (task 45); its owner only.';
+
+--
+-- Name: grant_safeguarding_case(uuid, uuid, text, bytea, integer, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.grant_safeguarding_case(p_ticket_id uuid, p_person_id uuid, p_mode text, p_assignee_index bytea, p_assignee_key_version integer, p_correlation_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_ticket services.tickets;
+  v_ended record;
+BEGIN
+  IF p_mode IS NULL OR p_mode NOT IN ('reassign', 'add') THEN
+    RAISE EXCEPTION 'services.grant_invalid: unknown mode'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  v_ticket := services.lead_case(p_ticket_id);
+  PERFORM 1 FROM services.tickets t
+   WHERE t.tenant_id = v_ticket.tenant_id AND t.id = v_ticket.id FOR UPDATE;
+  -- Again under the row lock, as a new statement (a fresh snapshot).
+  v_ticket := services.lead_case(p_ticket_id);
+  IF v_ticket.status <> 'open' THEN
+    RAISE EXCEPTION 'services.case_closed: the case is closed'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_person_id IS NULL OR p_person_id = v_me THEN
+    RAISE EXCEPTION 'services.self_grant: nobody grants case access to themself'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NOT services.officer_eligible(v_ticket, p_person_id, p_assignee_index,
+                                   p_assignee_key_version) THEN
+    RAISE EXCEPTION 'services.assignee_invalid: the person cannot take this case'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_mode = 'reassign' THEN
+    FOR v_ended IN
+      UPDATE sensitive.case_access a
+         SET ended_at = pg_catalog.now(), ended_by = v_me, end_reason = 'reassigned'
+       WHERE a.tenant_id = v_ticket.tenant_id AND a.ticket_id = v_ticket.id
+         AND a.ended_at IS NULL
+      RETURNING a.id, a.person_id
+    LOOP
+      INSERT INTO services.ticket_events (tenant_id, ticket_id, event, person_id, actor_type,
+                                          actor_id, reason_code)
+      VALUES (v_ticket.tenant_id, v_ticket.id, 'access_ended', v_ended.person_id, 'person', v_me,
+              'reassigned');
+      PERFORM services.audit_safeguarding(
+        'admin', 'services.safeguarding_case.access_ended', 'reassigned', 'medium', 'person',
+        v_me, 'services.case_access', v_ended.id, v_ticket.tenant_id, p_correlation_id);
+    END LOOP;
+  END IF;
+  RETURN services.grant_case_access(v_ticket.tenant_id, v_ticket.id, p_person_id, 'assigned',
+                                    CASE WHEN p_mode = 'reassign' THEN 'reassigned'
+                                         ELSE 'additional' END,
+                                    true, p_correlation_id);
+END
+$$;
+
+ALTER FUNCTION services.grant_safeguarding_case(p_ticket_id uuid, p_person_id uuid, p_mode text, p_assignee_index bytea, p_assignee_key_version integer, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION grant_safeguarding_case(p_ticket_id uuid, p_person_id uuid, p_mode text, p_assignee_index bytea, p_assignee_key_version integer, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.grant_safeguarding_case(p_ticket_id uuid, p_person_id uuid, p_mode text, p_assignee_index bytea, p_assignee_key_version integer, p_correlation_id uuid) IS 'A safeguarding lead reassigns a case or adds an eligible officer (task 45); audited.';
+
+--
+-- Name: guard_case_access_change(); Type: FUNCTION; Schema: services; Owner: app_migrator
+--
+
+CREATE FUNCTION services.guard_case_access_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.person_id IS NOT DISTINCT FROM app.person_id() THEN
+      RAISE EXCEPTION 'services.self_grant: nobody grants case access to themself'
+        USING ERRCODE = '42501';
+    END IF;
+    IF NEW.grant_kind = 'assigned' AND NEW.granted_by IS DISTINCT FROM app.person_id() THEN
+      RAISE EXCEPTION 'services.permission_denied: the granter is the signed-in caller'
+        USING ERRCODE = '42501';
+    END IF;
+    IF NEW.ended_at IS NOT NULL OR NEW.ended_by IS NOT NULL OR NEW.end_reason IS NOT NULL THEN
+      RAISE EXCEPTION 'services.case_transition_invalid: a grant starts current'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.valid_from := pg_catalog.now();
+    RETURN NEW;
+  END IF;
+  IF NEW.ticket_id IS DISTINCT FROM OLD.ticket_id OR NEW.person_id IS DISTINCT FROM OLD.person_id
+     OR NEW.grant_kind IS DISTINCT FROM OLD.grant_kind
+     OR NEW.granted_by IS DISTINCT FROM OLD.granted_by
+     OR NEW.reason_code IS DISTINCT FROM OLD.reason_code
+     OR NEW.valid_from IS DISTINCT FROM OLD.valid_from
+     OR OLD.ended_at IS NOT NULL OR NEW.ended_at IS NULL THEN
+    RAISE EXCEPTION 'services.case_transition_invalid: a grant only ends, once'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF app.person_id() IS NULL OR NEW.ended_by IS DISTINCT FROM app.person_id() THEN
+    RAISE EXCEPTION 'services.permission_denied: the ender is the signed-in caller'
+      USING ERRCODE = '42501';
+  END IF;
+  NEW.ended_at := pg_catalog.now();
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION services.guard_case_access_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_case_access_change(); Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION services.guard_case_access_change() IS 'Case access: no self-grant, the granter is the caller, a grant only ever ends (task 45, D16).';
+
+--
+-- Name: guard_case_record_delete(); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.guard_case_record_delete() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM services.tickets t
+              WHERE t.tenant_id = OLD.tenant_id AND t.id = OLD.ticket_id) THEN
+    RAISE EXCEPTION 'services.case_not_deletable: a case record goes only after its case'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN OLD;
+END
+$$;
+
+ALTER FUNCTION services.guard_case_record_delete() OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION guard_case_record_delete(); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.guard_case_record_delete() IS 'Refuses deleting a safeguarding note or access row while its case exists (task 45, SEC-08).';
+
+--
+-- Name: guard_ticket_change(); Type: FUNCTION; Schema: services; Owner: app_migrator
+--
+
+CREATE FUNCTION services.guard_ticket_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'open' OR NEW.row_version <> 1 THEN
+      RAISE EXCEPTION 'services.case_transition_invalid: a case starts open'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.created_at := pg_catalog.now();
+    NEW.updated_at := pg_catalog.now();
+    RETURN NEW;
+  END IF;
+  IF NEW.kind IS DISTINCT FROM OLD.kind OR NEW.priority IS DISTINCT FROM OLD.priority
+     OR NEW.over_limit IS DISTINCT FROM OLD.over_limit
+     OR NEW.dek_id IS DISTINCT FROM OLD.dek_id OR NEW.created_at IS DISTINCT FROM OLD.created_at
+  THEN
+    RAISE EXCEPTION 'services.case_transition_invalid: a case keeps what was reported'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NOT (OLD.status = 'open' AND NEW.status = 'closed') THEN
+    RAISE EXCEPTION 'services.case_transition_invalid: a case only closes, once'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF app.person_id() IS NULL OR NEW.closed_by IS DISTINCT FROM app.person_id() THEN
+    RAISE EXCEPTION 'services.permission_denied: the closer is the signed-in caller'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NEW.row_version <> OLD.row_version + 1 THEN
+    RAISE EXCEPTION 'services.case_transition_invalid: the row version steps by one'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.closed_at := pg_catalog.now();
+  NEW.updated_at := pg_catalog.now();
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION services.guard_ticket_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_ticket_change(); Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION services.guard_ticket_change() IS 'A safeguarding case is born open and closes once, by the signed-in caller (task 45, D8).';
+
+--
+-- Name: guard_ticket_delete(); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.guard_ticket_delete() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_subject uuid;
+BEGIN
+  IF OLD.status = 'open' THEN
+    RAISE EXCEPTION 'services.case_not_deletable: an open case is never deleted'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  SELECT n.subject_person_id INTO v_subject
+    FROM sensitive.case_notes n
+   WHERE n.tenant_id = OLD.tenant_id AND n.ticket_id = OLD.id AND n.kind = 'report';
+  IF privacy.case_on_hold(OLD.tenant_id, v_subject) THEN
+    RAISE EXCEPTION 'services.case_not_deletable: the case cannot be deleted now'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN OLD;
+END
+$$;
+
+ALTER FUNCTION services.guard_ticket_delete() OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION guard_ticket_delete(); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.guard_ticket_delete() IS 'Refuses deleting a safeguarding case while it is open or under a legal hold (task 45, SEC-08).';
+
+--
+-- Name: lead_case(uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.lead_case(p_ticket_id uuid) RETURNS services.tickets
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_ticket services.tickets;
+BEGIN
+  PERFORM services.assert_safeguarding_caller(app.hq_tenant_id(), 'safeguarding.case.assign');
+  SELECT t.* INTO v_ticket
+    FROM services.tickets t
+   WHERE t.id = p_ticket_id
+     AND NOT EXISTS (SELECT 1 FROM sensitive.case_notes n
+                      WHERE n.tenant_id = t.tenant_id AND n.ticket_id = t.id
+                        AND n.kind = 'report' AND n.subject_person_id = app.person_id());
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'services.case_not_found: no such case'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  RETURN v_ticket;
+END
+$$;
+
+ALTER FUNCTION services.lead_case(p_ticket_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION lead_case(p_ticket_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.lead_case(p_ticket_id uuid) IS 'A case a lead may route, or not found (task 45); its owner only.';
+
+--
+-- Name: lead_safeguarding_cases(integer, uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.lead_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) RETURNS TABLE(tenant_id_out uuid, ticket_id_out uuid, priority_out text, status_out text, created_at_out timestamp with time zone, assignees_out uuid[])
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid;
+BEGIN
+  v_me := services.assert_safeguarding_caller(app.hq_tenant_id(), 'safeguarding.case.assign');
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 101 THEN
+    RAISE EXCEPTION 'services.page_invalid: the page size is 1 to 101'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  PERFORM services.audit_safeguarding(
+    'data_access', 'services.safeguarding_case.listed', 'lead', 'info', 'person', v_me,
+    NULL, NULL, NULL, p_correlation_id);
+  RETURN QUERY
+    SELECT t.tenant_id, t.id, t.priority, t.status, t.created_at,
+           COALESCE((SELECT pg_catalog.array_agg(a.person_id ORDER BY a.person_id)
+                       FROM sensitive.case_access a
+                      WHERE a.tenant_id = t.tenant_id AND a.ticket_id = t.id
+                        AND a.ended_at IS NULL), ARRAY[]::uuid[])
+      FROM services.tickets t
+     WHERE (p_before_id IS NULL OR t.id < p_before_id)
+       -- A case about the lead is left out; another lead routes it.
+       AND NOT EXISTS (SELECT 1 FROM sensitive.case_notes n
+                        WHERE n.tenant_id = t.tenant_id AND n.ticket_id = t.id
+                          AND n.kind = 'report' AND n.subject_person_id = v_me)
+     ORDER BY t.id DESC
+     LIMIT p_limit;
+END
+$$;
+
+ALTER FUNCTION services.lead_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION lead_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.lead_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) IS 'The safeguarding lead''s routing queue: cases and current assignees, IDs and codes only (task 45); audited.';
+
+--
+-- Name: my_own_report(uuid, bytea, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.my_own_report(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) RETURNS TABLE(tenant_id_out uuid, ticket_id_out uuid, priority_out text, status_out text, created_at_out timestamp with time zone)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_tenant uuid;
+  v_dek uuid;
+  v_reporter bytea;
+BEGIN
+  IF app.person_id() IS NULL OR NOT core.applicant_may_report() THEN
+    RAISE EXCEPTION 'services.permission_denied: the caller may not do this'
+      USING ERRCODE = '42501';
+  END IF;
+  SELECT t.tenant_id, t.dek_id, n.reporter_enc INTO v_tenant, v_dek, v_reporter
+    FROM services.tickets t
+    JOIN sensitive.case_notes n
+      ON n.tenant_id = t.tenant_id AND n.ticket_id = t.id AND n.kind = 'report'
+   WHERE t.id = p_ticket_id AND n.reporter_index = p_reporter_index;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'services.case_not_found: no such report'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  RETURN QUERY
+    SELECT t.tenant_id, t.id, t.priority, t.status, t.created_at
+      FROM services.tickets t WHERE t.tenant_id = v_tenant AND t.id = p_ticket_id;
+  PERFORM services.audit_reporter_event(
+    'data_access', 'services.safeguarding_report.read', 'reporter', 'info', p_ticket_id,
+    v_tenant, v_dek, v_reporter, p_correlation_id);
+END
+$$;
+
+ALTER FUNCTION services.my_own_report(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION my_own_report(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.my_own_report(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) IS 'An applicant reads the status of their own safeguarding report, by their HMAC only (task 45); audited.';
+
+--
+-- Name: idempotency_keys; Type: TABLE; Schema: services; Owner: app_migrator
+--
+
+CREATE TABLE services.idempotency_keys (
+    tenant_id uuid NOT NULL,
+    principal_id uuid NOT NULL,
+    key text NOT NULL,
+    route text NOT NULL,
+    request_hash bytea NOT NULL,
+    status_code smallint NOT NULL,
+    resource_type text,
+    resource_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '24:00:00'::interval) NOT NULL,
+    CONSTRAINT idempotency_keys_hash_size CHECK ((length(request_hash) = 32)),
+    CONSTRAINT idempotency_keys_key_format CHECK ((key ~ '^[A-Za-z0-9_.:-]{8,128}$'::text)),
+    CONSTRAINT idempotency_keys_resource_pair CHECK (((resource_type IS NULL) = (resource_id IS NULL))),
+    CONSTRAINT idempotency_keys_resource_type_format CHECK ((resource_type ~ '^[a-z][a-z0-9_.]{0,63}$'::text)),
+    CONSTRAINT idempotency_keys_retention CHECK (((expires_at > created_at) AND (expires_at <= (created_at + '7 days'::interval)))),
+    CONSTRAINT idempotency_keys_route_format CHECK ((route ~ '^(POST|PUT|PATCH|DELETE) /[A-Za-z0-9_/:{}.-]{0,199}$'::text)),
+    CONSTRAINT idempotency_keys_status_success CHECK (((status_code >= 200) AND (status_code <= 299)))
+);
+
+ALTER TABLE ONLY services.idempotency_keys FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE services.idempotency_keys OWNER TO app_migrator;
+
+--
+-- Name: TABLE idempotency_keys; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON TABLE services.idempotency_keys IS 'Idempotency keys of services routes, scoped by (tenant, principal, key), with the request hash and result; no response body (D13, SRS §19).';
+
+--
+-- Name: COLUMN idempotency_keys.tenant_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.idempotency_keys.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.principal_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.idempotency_keys.principal_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.key; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.idempotency_keys.key IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.route; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.idempotency_keys.route IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.request_hash; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.idempotency_keys.request_hash IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.status_code; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.idempotency_keys.status_code IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.resource_type; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.idempotency_keys.resource_type IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.resource_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.idempotency_keys.resource_id IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.created_at; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.idempotency_keys.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN idempotency_keys.expires_at; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.idempotency_keys.expires_at IS 'class=internal';
+
+--
+-- Name: my_report_key_tenant(text); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.my_report_key_tenant(p_key text) RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (SELECT k.tenant_id FROM services.idempotency_keys k WHERE ((app.person_id() IS NOT NULL) AND (k.principal_id = app.person_id()) AND (k.key = my_report_key_tenant.p_key) AND (k.route = 'POST /v1/me/safeguarding-reports'::text) AND (k.expires_at > now())) ORDER BY k.tenant_id LIMIT 1);
+
+ALTER FUNCTION services.my_report_key_tenant(p_key text) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION my_report_key_tenant(p_key text); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.my_report_key_tenant(p_key text) IS 'The tenant of the caller''s own unexpired report key, for an applicant''s retry (task 45).';
+
+--
+-- Name: my_report_tenant(); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.my_report_tenant() RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN services.applicant_report_tenant();
+
+ALTER FUNCTION services.my_report_tenant() OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION my_report_tenant(); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.my_report_tenant() IS 'The tenant a signed-in applicant reports safeguarding concerns to, or NULL (task 45).';
+
+--
+-- Name: officer_case_key(uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.officer_case_key(p_ticket_id uuid) RETURNS uuid
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_ticket services.tickets;
+BEGIN
+  v_ticket := services.assigned_case(p_ticket_id);
+  IF v_ticket.status <> 'open' THEN
+    RAISE EXCEPTION 'services.case_closed: the case is closed'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN v_ticket.dek_id;
+END
+$$;
+
+ALTER FUNCTION services.officer_case_key(p_ticket_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION officer_case_key(p_ticket_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.officer_case_key(p_ticket_id uuid) IS 'The data key id of an open case assigned to the caller, to encrypt a note (task 45).';
+
+--
+-- Name: case_access; Type: TABLE; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TABLE sensitive.case_access (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    ticket_id uuid NOT NULL,
+    person_id uuid NOT NULL,
+    grant_kind text NOT NULL,
+    granted_by uuid,
+    reason_code text NOT NULL,
+    valid_from timestamp with time zone DEFAULT now() NOT NULL,
+    ended_at timestamp with time zone,
+    ended_by uuid,
+    end_reason text,
+    CONSTRAINT case_access_end_after_start CHECK (((ended_at IS NULL) OR (ended_at >= valid_from))),
+    CONSTRAINT case_access_ended CHECK ((((ended_at IS NULL) AND (ended_by IS NULL) AND (end_reason IS NULL)) OR ((ended_at IS NOT NULL) AND (ended_by IS NOT NULL) AND (end_reason = 'reassigned'::text)))),
+    CONSTRAINT case_access_granter CHECK ((((grant_kind = 'automatic'::text) AND (granted_by IS NULL)) OR ((grant_kind = 'assigned'::text) AND (granted_by IS NOT NULL) AND (granted_by <> person_id)))),
+    CONSTRAINT case_access_kind_known CHECK ((grant_kind = ANY (ARRAY['automatic'::text, 'assigned'::text]))),
+    CONSTRAINT case_access_reason_kind CHECK (((grant_kind = 'automatic'::text) = (reason_code = ANY (ARRAY['designated_officer'::text, 'designated_alternate'::text])))),
+    CONSTRAINT case_access_reason_known CHECK ((reason_code = ANY (ARRAY['designated_officer'::text, 'designated_alternate'::text, 'reassigned'::text, 'additional'::text])))
+);
+
+ALTER TABLE ONLY sensitive.case_access FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE sensitive.case_access OWNER TO app_migrator;
+
+--
+-- Name: TABLE case_access; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON TABLE sensitive.case_access IS 'Who may read and handle each safeguarding case (task 45, D15): written only by the automatic routing or a safeguarding lead; a grant only ever ends.';
+
+--
+-- Name: COLUMN case_access.tenant_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_access.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN case_access.id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_access.id IS 'class=internal';
+
+--
+-- Name: COLUMN case_access.ticket_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_access.ticket_id IS 'class=internal';
+
+--
+-- Name: COLUMN case_access.person_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_access.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN case_access.grant_kind; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_access.grant_kind IS 'class=internal';
+
+--
+-- Name: COLUMN case_access.granted_by; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_access.granted_by IS 'class=internal';
+
+--
+-- Name: COLUMN case_access.reason_code; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_access.reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN case_access.valid_from; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_access.valid_from IS 'class=internal';
+
+--
+-- Name: COLUMN case_access.ended_at; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_access.ended_at IS 'class=internal';
+
+--
+-- Name: COLUMN case_access.ended_by; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_access.ended_by IS 'class=internal';
+
+--
+-- Name: COLUMN case_access.end_reason; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_access.end_reason IS 'class=internal';
+
+--
+-- Name: case_notes; Type: TABLE; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TABLE sensitive.case_notes (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    ticket_id uuid NOT NULL,
+    kind text NOT NULL,
+    subject_person_id uuid,
+    author_person_id uuid,
+    reporter_index bytea,
+    reporter_index_key_version integer,
+    reporter_enc bytea,
+    body_enc bytea NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT case_notes_body_envelope CHECK (((substr(body_enc, 1, 4) = '\x49564501'::bytea) AND ((length(body_enc) >= 32) AND (length(body_enc) <= 20480)))),
+    CONSTRAINT case_notes_kind_known CHECK ((kind = ANY (ARRAY['report'::text, 'note'::text]))),
+    CONSTRAINT case_notes_reporter_envelope CHECK (((substr(reporter_enc, 1, 4) = '\x49564501'::bytea) AND ((length(reporter_enc) >= 32) AND (length(reporter_enc) <= 1024)))),
+    CONSTRAINT case_notes_reporter_index_size CHECK ((length(reporter_index) = 32)),
+    CONSTRAINT case_notes_reporter_index_version_positive CHECK ((reporter_index_key_version > 0)),
+    CONSTRAINT case_notes_shape CHECK ((((kind = 'report'::text) AND (author_person_id IS NULL) AND (reporter_index IS NOT NULL) AND (reporter_index_key_version IS NOT NULL) AND (reporter_enc IS NOT NULL)) OR ((kind = 'note'::text) AND (author_person_id IS NOT NULL) AND (subject_person_id IS NULL) AND (reporter_index IS NULL) AND (reporter_index_key_version IS NULL) AND (reporter_enc IS NULL))))
+);
+
+ALTER TABLE ONLY sensitive.case_notes FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE sensitive.case_notes OWNER TO app_migrator;
+
+--
+-- Name: TABLE case_notes; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON TABLE sensitive.case_notes IS 'Safeguarding report and case notes (task 45, D15): envelopes under the case key; owned by services; reached only through its audited definers.';
+
+--
+-- Name: COLUMN case_notes.tenant_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_notes.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN case_notes.id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_notes.id IS 'class=internal';
+
+--
+-- Name: COLUMN case_notes.ticket_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_notes.ticket_id IS 'class=internal';
+
+--
+-- Name: COLUMN case_notes.kind; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_notes.kind IS 'class=internal';
+
+--
+-- Name: COLUMN case_notes.subject_person_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_notes.subject_person_id IS 'class=sensitive';
+
+--
+-- Name: COLUMN case_notes.author_person_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_notes.author_person_id IS 'class=internal';
+
+--
+-- Name: COLUMN case_notes.reporter_index; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_notes.reporter_index IS 'class=sensitive';
+
+--
+-- Name: COLUMN case_notes.reporter_index_key_version; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_notes.reporter_index_key_version IS 'class=internal';
+
+--
+-- Name: COLUMN case_notes.reporter_enc; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_notes.reporter_enc IS 'class=sensitive';
+
+--
+-- Name: COLUMN case_notes.body_enc; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_notes.body_enc IS 'class=sensitive';
+
+--
+-- Name: COLUMN case_notes.created_at; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_notes.created_at IS 'class=internal';
+
+--
+-- Name: officer_eligible(services.tickets, uuid, bytea, integer); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.officer_eligible(p_ticket services.tickets, p_person_id uuid, p_assignee_index bytea, p_assignee_key_version integer) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_person_id IS NOT NULL) AND (p_person_id IS DISTINCT FROM app.person_id()) AND (p_assignee_index IS NOT NULL) AND (EXISTS (SELECT 1 FROM core.current_safeguarding_officers() o(person_id) WHERE (o.person_id = officer_eligible.p_person_id))) AND (NOT (EXISTS (SELECT 1 FROM sensitive.case_access a WHERE ((a.tenant_id = (officer_eligible.p_ticket).tenant_id) AND (a.ticket_id = (officer_eligible.p_ticket).id) AND (a.person_id = officer_eligible.p_person_id) AND (a.ended_at IS NULL))))) AND (EXISTS (SELECT 1 FROM sensitive.case_notes n WHERE ((n.tenant_id = (officer_eligible.p_ticket).tenant_id) AND (n.ticket_id = (officer_eligible.p_ticket).id) AND (n.kind = 'report'::text) AND (n.subject_person_id IS DISTINCT FROM officer_eligible.p_person_id) AND (n.reporter_index_key_version = officer_eligible.p_assignee_key_version) AND (n.reporter_index <> officer_eligible.p_assignee_index)))));
+
+ALTER FUNCTION services.officer_eligible(p_ticket services.tickets, p_person_id uuid, p_assignee_index bytea, p_assignee_key_version integer) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION officer_eligible(p_ticket services.tickets, p_person_id uuid, p_assignee_index bytea, p_assignee_key_version integer); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.officer_eligible(p_ticket services.tickets, p_person_id uuid, p_assignee_index bytea, p_assignee_key_version integer) IS 'Whether an officer may take a case: current, not the lead, subject, reporter or an assignee (task 45); its owner only.';
+
+--
+-- Name: officer_safeguarding_case(uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.officer_safeguarding_case(p_ticket_id uuid, p_correlation_id uuid) RETURNS TABLE(tenant_id_out uuid, priority_out text, status_out text, outcome_out text, created_at_out timestamp with time zone, closed_at_out timestamp with time zone, row_version_out integer, dek_id_out uuid, note_id_out uuid, note_kind_out text, author_person_id_out uuid, subject_person_id_out uuid, reporter_enc_out bytea, body_enc_out bytea, note_created_at_out timestamp with time zone, over_limit_out boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_ticket services.tickets;
+BEGIN
+  v_ticket := services.assigned_case(p_ticket_id);
+  PERFORM services.audit_safeguarding(
+    'data_access', 'services.safeguarding_case.read', 'officer', 'medium', 'person',
+    app.person_id(), 'services.ticket', v_ticket.id, v_ticket.tenant_id, p_correlation_id);
+  RETURN QUERY
+    SELECT v_ticket.tenant_id, v_ticket.priority, v_ticket.status, v_ticket.outcome,
+           v_ticket.created_at, v_ticket.closed_at, v_ticket.row_version, v_ticket.dek_id,
+           n.id, n.kind, n.author_person_id, n.subject_person_id, n.reporter_enc, n.body_enc,
+           n.created_at, v_ticket.over_limit
+      FROM sensitive.case_notes n
+     WHERE n.tenant_id = v_ticket.tenant_id AND n.ticket_id = v_ticket.id
+     ORDER BY n.created_at, n.id
+     LIMIT 1000;
+END
+$$;
+
+ALTER FUNCTION services.officer_safeguarding_case(p_ticket_id uuid, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION officer_safeguarding_case(p_ticket_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.officer_safeguarding_case(p_ticket_id uuid, p_correlation_id uuid) IS 'One case assigned to the caller, with its notes as envelopes (task 45, D15); audited.';
+
+--
+-- Name: officer_safeguarding_cases(integer, uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.officer_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) RETURNS TABLE(tenant_id_out uuid, ticket_id_out uuid, priority_out text, status_out text, created_at_out timestamp with time zone, row_version_out integer, over_limit_out boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid;
+BEGIN
+  v_me := services.assert_safeguarding_caller(app.hq_tenant_id(), 'safeguarding.case.handle');
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 101 THEN
+    RAISE EXCEPTION 'services.page_invalid: the page size is 1 to 101'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  PERFORM services.audit_safeguarding(
+    'data_access', 'services.safeguarding_case.listed', 'officer', 'info', 'person', v_me,
+    NULL, NULL, NULL, p_correlation_id);
+  RETURN QUERY
+    SELECT t.tenant_id, t.id, t.priority, t.status, t.created_at, t.row_version, t.over_limit
+      FROM services.tickets t
+     WHERE EXISTS (SELECT 1 FROM sensitive.case_access a
+                    WHERE a.tenant_id = t.tenant_id AND a.ticket_id = t.id
+                      AND a.person_id = v_me AND a.ended_at IS NULL)
+       AND (p_before_id IS NULL OR t.id < p_before_id)
+     ORDER BY t.id DESC
+     LIMIT p_limit;
+END
+$$;
+
+ALTER FUNCTION services.officer_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION officer_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.officer_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) IS 'The safeguarding officer''s own assigned cases, IDs and codes only (task 45); audited.';
+
+--
+-- Name: own_safeguarding_report(uuid, uuid, bytea, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.own_safeguarding_report(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) RETURNS TABLE(ticket_id_out uuid, priority_out text, status_out text, created_at_out timestamp with time zone)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_dek uuid;
+  v_reporter bytea;
+BEGIN
+  PERFORM services.assert_safeguarding_caller(p_tenant_id, 'safeguarding.report.create');
+  SELECT t.dek_id, n.reporter_enc INTO v_dek, v_reporter
+    FROM services.tickets t
+    JOIN sensitive.case_notes n
+      ON n.tenant_id = t.tenant_id AND n.ticket_id = t.id AND n.kind = 'report'
+   WHERE t.tenant_id = p_tenant_id AND t.id = p_ticket_id
+     AND n.reporter_index = p_reporter_index;
+  RETURN QUERY
+    SELECT t.id, t.priority, t.status, t.created_at
+      FROM services.tickets t
+      JOIN sensitive.case_notes n
+        ON n.tenant_id = t.tenant_id AND n.ticket_id = t.id AND n.kind = 'report'
+     WHERE t.tenant_id = p_tenant_id AND t.id = p_ticket_id
+       AND n.reporter_index = p_reporter_index;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'services.case_not_found: no such report'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  PERFORM services.audit_reporter_event(
+    'data_access', 'services.safeguarding_report.read', 'reporter', 'info', p_ticket_id,
+    p_tenant_id, v_dek, v_reporter, p_correlation_id);
+END
+$$;
+
+ALTER FUNCTION services.own_safeguarding_report(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION own_safeguarding_report(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.own_safeguarding_report(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) IS 'The reporter reads the status of their own safeguarding report (task 45); audited.';
+
+--
+-- Name: purge_expired_idempotency_keys(integer); Type: FUNCTION; Schema: services; Owner: fn_services_retention
+--
+
+CREATE FUNCTION services.purge_expired_idempotency_keys(p_limit integer) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  purged integer;
+BEGIN
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 10000 THEN
+    RAISE EXCEPTION 'idempotency.purge_limit: the batch size is 1 to 10000'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  DELETE FROM services.idempotency_keys k
+   WHERE (k.tenant_id, k.principal_id, k.key) IN (
+           SELECT e.tenant_id, e.principal_id, e.key
+             FROM services.idempotency_keys e
+            WHERE e.expires_at < pg_catalog.now()
+            ORDER BY e.expires_at
+            LIMIT p_limit);
+  GET DIAGNOSTICS purged = ROW_COUNT;
+  RETURN purged;
+END
+$$;
+
+ALTER FUNCTION services.purge_expired_idempotency_keys(p_limit integer) OWNER TO fn_services_retention;
+
+--
+-- Name: FUNCTION purge_expired_idempotency_keys(p_limit integer); Type: COMMENT; Schema: services; Owner: fn_services_retention
+--
+
+COMMENT ON FUNCTION services.purge_expired_idempotency_keys(p_limit integer) IS 'Retention purge of services.idempotency_keys (OBX-6): deletes up to p_limit expired rows.';
+
+--
+-- Name: report_attempts; Type: TABLE; Schema: services; Owner: app_migrator
+--
+
+CREATE TABLE services.report_attempts (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    reporter_index bytea NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT report_attempts_index_size CHECK ((length(reporter_index) = 32))
+);
+
+ALTER TABLE ONLY services.report_attempts FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE services.report_attempts OWNER TO app_migrator;
+
+--
+-- Name: TABLE report_attempts; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON TABLE services.report_attempts IS 'Safeguarding report attempts per reporter HMAC, for the per-person limit (task 45); written only by fn_services_safeguarding.';
+
+--
+-- Name: COLUMN report_attempts.tenant_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.report_attempts.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN report_attempts.id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.report_attempts.id IS 'class=internal';
+
+--
+-- Name: COLUMN report_attempts.reporter_index; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.report_attempts.reporter_index IS 'class=sensitive';
+
+--
+-- Name: COLUMN report_attempts.created_at; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.report_attempts.created_at IS 'class=internal';
+
+--
+-- Name: recent_report_attempts(uuid, bytea); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.recent_report_attempts(p_tenant_id uuid, p_reporter_index bytea) RETURNS bigint
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (SELECT count(*) AS count FROM services.report_attempts a WHERE ((a.tenant_id = recent_report_attempts.p_tenant_id) AND (a.reporter_index = recent_report_attempts.p_reporter_index) AND (a.created_at > (now() - '24:00:00'::interval))));
+
+ALTER FUNCTION services.recent_report_attempts(p_tenant_id uuid, p_reporter_index bytea) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION recent_report_attempts(p_tenant_id uuid, p_reporter_index bytea); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.recent_report_attempts(p_tenant_id uuid, p_reporter_index bytea) IS 'Report attempts of one reporter on one tenant in 24 hours (task 45); its owner only.';
+
+--
+-- Name: record_refused_assignment(uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.record_refused_assignment(p_ticket_id uuid, p_correlation_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid;
+  v_ticket uuid;
+  v_tenant uuid;
+BEGIN
+  v_me := services.assert_safeguarding_caller(app.hq_tenant_id(), 'safeguarding.case.assign');
+  SELECT t.id, t.tenant_id INTO v_ticket, v_tenant
+    FROM services.tickets t
+   WHERE t.id = p_ticket_id
+     AND NOT EXISTS (SELECT 1 FROM sensitive.case_notes n
+                      WHERE n.tenant_id = t.tenant_id AND n.ticket_id = t.id
+                        AND n.kind = 'report' AND n.subject_person_id = v_me);
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, severity, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, correlation_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'admin',
+          'services.safeguarding_case.assignment_refused', 'denied', 'assignee_ineligible',
+          'medium', 'person', v_me,
+          CASE WHEN v_ticket IS NULL THEN NULL ELSE 'services.ticket' END, v_ticket, v_tenant,
+          p_correlation_id);
+END
+$$;
+
+ALTER FUNCTION services.record_refused_assignment(p_ticket_id uuid, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION record_refused_assignment(p_ticket_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.record_refused_assignment(p_ticket_id uuid, p_correlation_id uuid) IS 'Audits a refused safeguarding assignment in its own transaction (task 45): the lead and the case only.';
+
+--
+-- Name: report_safeguarding_concern(uuid, text, uuid, bytea, integer, bytea, bytea, uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.report_safeguarding_concern(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid) RETURNS TABLE(ticket_id_out uuid, assigned_out boolean, over_limit_out boolean, first_over_limit_out boolean, unassigned_alert_out boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid;
+  v_ticket uuid;
+  v_officer uuid;
+  v_alternate uuid;
+  v_recipient uuid;
+  v_reason text;
+  v_over boolean;
+  v_first boolean;
+  v_alert boolean;
+BEGIN
+  v_me := services.assert_safeguarding_caller(p_tenant_id, 'safeguarding.report.create');
+  IF p_priority IS NULL OR p_priority NOT IN ('high', 'standard') THEN
+    RAISE EXCEPTION 'services.report_invalid: unknown priority'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF p_reporter_index IS NULL OR pg_catalog.length(p_reporter_index) <> 32 THEN
+    RAISE EXCEPTION 'services.report_invalid: the reporter index is a 32-byte HMAC'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    73868535, pg_catalog.hashtext(pg_catalog.encode(p_reporter_index, 'hex')));
+  -- Every report uses up an attempt of its own: fewer reports than recorded
+  -- attempts in the window, at most 5 attempts.
+  IF services.recent_report_attempts(p_tenant_id, p_reporter_index) < 1
+     OR (p_priority <> 'high'
+         AND services.recent_report_attempts(p_tenant_id, p_reporter_index) > 5)
+     OR (SELECT pg_catalog.count(*) FROM sensitive.case_notes n
+          WHERE n.tenant_id = p_tenant_id AND n.kind = 'report'
+            AND n.reporter_index = p_reporter_index
+            AND n.created_at > pg_catalog.now() - interval '24 hours')
+        >= services.recent_report_attempts(p_tenant_id, p_reporter_index) THEN
+    RAISE EXCEPTION 'services.report_limit: too many reports from one person'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- D9: the named subject must be a person related to the tenant (a
+  -- mistyped id would route the case to its real subject and miss their
+  -- legal hold).
+  IF p_subject_person_id IS NOT NULL
+     AND NOT core.person_related_to_tenant(p_subject_person_id, p_tenant_id) THEN
+    RAISE EXCEPTION 'services.report_invalid: unknown subject'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  -- Past the limit (only a high-priority report gets here): stored and
+  -- routed and flagged; the alert is decided below, once the recipient is
+  -- known, all under advisory key 35.
+  v_over := services.recent_report_attempts(p_tenant_id, p_reporter_index) > 5;
+  -- The reporter's first over-limit case of the 24 hours: the API raises one
+  -- operational alert per reporter a day, not one per report.
+  v_first := v_over AND NOT EXISTS (
+    SELECT 1 FROM services.tickets t
+      JOIN sensitive.case_notes n
+        ON n.tenant_id = t.tenant_id AND n.ticket_id = t.id AND n.kind = 'report'
+     WHERE t.tenant_id = p_tenant_id AND t.over_limit
+       AND n.reporter_index = p_reporter_index
+       AND t.created_at > pg_catalog.now() - interval '24 hours');
+  INSERT INTO services.tickets (tenant_id, kind, priority, dek_id, over_limit)
+  VALUES (p_tenant_id, 'safeguarding', p_priority, p_dek_id, v_over)
+  RETURNING id INTO v_ticket;
+  INSERT INTO sensitive.case_notes (tenant_id, ticket_id, kind, subject_person_id,
+                                    reporter_index, reporter_index_key_version, reporter_enc,
+                                    body_enc)
+  VALUES (p_tenant_id, v_ticket, 'report', p_subject_person_id, p_reporter_index,
+          p_reporter_index_key_version, p_reporter_enc, p_body_enc);
+  INSERT INTO services.ticket_events (tenant_id, ticket_id, event, actor_type, reason_code)
+  VALUES (p_tenant_id, v_ticket, 'reported', 'reporter', p_priority);
+  PERFORM services.audit_reporter_event(
+    'admin', 'services.safeguarding_case.reported', p_priority,
+    CASE WHEN p_priority = 'high' THEN 'high' ELSE 'medium' END, v_ticket, p_tenant_id,
+    p_dek_id, p_reporter_enc, p_correlation_id);
+
+  SELECT d.officer_person_id, d.alternate_person_id INTO v_officer, v_alternate
+    FROM services.safeguarding_designations d
+   WHERE d.tenant_id = app.hq_tenant_id()
+   ORDER BY d.created_at DESC, d.id DESC
+   LIMIT 1;
+  IF v_officer IS NOT NULL AND v_officer <> v_me
+     AND v_officer IS DISTINCT FROM p_subject_person_id
+     AND core.person_holds_safeguarding_handle(v_officer) THEN
+    v_recipient := v_officer;
+    v_reason := 'designated_officer';
+  ELSIF v_alternate IS NOT NULL AND v_alternate <> v_me
+        AND v_alternate IS DISTINCT FROM p_subject_person_id
+        AND core.person_holds_safeguarding_handle(v_alternate) THEN
+    v_recipient := v_alternate;
+    v_reason := 'designated_alternate';
+  END IF;
+
+  -- One combined alert per recipient: an over-limit case alerts its
+  -- recipient unless that same person was already alerted for an earlier
+  -- over-limit case of this reporter in the 24 hours (so a case routed to
+  -- the alternate, or after an unassigned one, still reaches someone).
+  v_alert := NOT v_over OR NOT EXISTS (
+    SELECT 1 FROM services.tickets t
+      JOIN sensitive.case_notes n
+        ON n.tenant_id = t.tenant_id AND n.ticket_id = t.id AND n.kind = 'report'
+      JOIN services.case_alerts ca
+        ON ca.tenant_id = app.hq_tenant_id() AND ca.ticket_tenant_id = t.tenant_id
+       AND ca.ticket_id = t.id AND ca.recipient_person_id = v_recipient
+     WHERE t.tenant_id = p_tenant_id AND t.over_limit AND t.id <> v_ticket
+       AND n.reporter_index = p_reporter_index
+       AND t.created_at > pg_catalog.now() - interval '24 hours');
+
+  -- The unassigned operational alert: every case under the limit, but only
+  -- the reporter's first unassigned over-limit case of the 24 hours, so a
+  -- scripted run cannot flood operations (security review, final round).
+  unassigned_alert_out := v_recipient IS NULL AND (NOT v_over OR NOT EXISTS (
+    SELECT 1 FROM services.tickets t
+      JOIN sensitive.case_notes n
+        ON n.tenant_id = t.tenant_id AND n.ticket_id = t.id AND n.kind = 'report'
+      JOIN services.ticket_events e
+        ON e.tenant_id = t.tenant_id AND e.ticket_id = t.id AND e.event = 'unassigned'
+     WHERE t.tenant_id = p_tenant_id AND t.over_limit AND t.id <> v_ticket
+       AND n.reporter_index = p_reporter_index
+       AND t.created_at > pg_catalog.now() - interval '24 hours'));
+
+  IF v_recipient IS NULL THEN
+    INSERT INTO services.ticket_events (tenant_id, ticket_id, event, actor_type, reason_code)
+    VALUES (p_tenant_id, v_ticket, 'unassigned', 'system', 'no_designated_officer');
+    PERFORM services.audit_safeguarding(
+      'admin', 'services.safeguarding_case.unassigned', 'no_designated_officer', 'high',
+      'system', NULL, 'services.ticket', v_ticket, p_tenant_id, p_correlation_id);
+  ELSE
+    PERFORM services.grant_case_access(p_tenant_id, v_ticket, v_recipient, 'automatic',
+                                       v_reason, v_alert, p_correlation_id);
+  END IF;
+  ticket_id_out := v_ticket;
+  assigned_out := v_recipient IS NOT NULL;
+  over_limit_out := v_over;
+  first_over_limit_out := v_first;
+  RETURN NEXT;
+END
+$$;
+
+ALTER FUNCTION services.report_safeguarding_concern(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION report_safeguarding_concern(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.report_safeguarding_concern(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid) IS 'A franchise staff member reports a safeguarding concern; routed at once to the designated HQ officer or the named alternate (task 45, OPS-09).';
+
+--
+-- Name: safeguarding_case_alert(uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.safeguarding_case_alert(p_alert_id uuid) RETURNS TABLE(ticket_id_out uuid, recipient_person_id_out uuid, recipient_current_out boolean)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+    SELECT a.ticket_id, a.recipient_person_id,
+           EXISTS (SELECT 1 FROM sensitive.case_access c
+                    WHERE c.tenant_id = a.ticket_tenant_id AND c.ticket_id = a.ticket_id
+                      AND c.person_id = a.recipient_person_id AND c.ended_at IS NULL)
+           AND core.person_holds_safeguarding_handle(a.recipient_person_id)
+      FROM services.case_alerts a
+     WHERE a.tenant_id = app.hq_tenant_id() AND a.id = p_alert_id;
+END
+$$;
+
+ALTER FUNCTION services.safeguarding_case_alert(p_alert_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION safeguarding_case_alert(p_alert_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.safeguarding_case_alert(p_alert_id uuid) IS 'A safeguarding case alert for the email job: IDs and whether the recipient is still current (task 45).';
+
+--
+-- Name: safeguarding_report_allowed(uuid, bytea, uuid, text, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_over boolean := false;
+BEGIN
+  PERFORM services.assert_safeguarding_caller(p_tenant_id, 'safeguarding.report.create');
+  IF p_reporter_index IS NULL OR pg_catalog.length(p_reporter_index) <> 32 THEN
+    RETURN 'invalid';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    73868535, pg_catalog.hashtext(pg_catalog.encode(p_reporter_index, 'hex')));
+  IF p_priority IS NULL OR p_priority NOT IN ('high', 'standard') THEN
+    RETURN 'invalid';
+  END IF;
+  IF services.recent_report_attempts(p_tenant_id, p_reporter_index) >= 5 THEN
+    -- A high-priority report is never refused by the limit (owner decision
+    -- 2026-12-24, OPS-09); it still counts and is audited as over the limit.
+    IF p_priority <> 'high' THEN
+      RETURN 'limit';
+    END IF;
+    v_over := true;
+  END IF;
+  INSERT INTO services.report_attempts (tenant_id, reporter_index)
+  VALUES (p_tenant_id, p_reporter_index);
+  IF p_subject_person_id IS NOT NULL
+     AND NOT core.person_related_to_tenant(p_subject_person_id, p_tenant_id) THEN
+    RETURN 'invalid';
+  END IF;
+  -- Audited only once every input is valid (security review, final round).
+  IF v_over THEN
+    PERFORM services.audit_safeguarding(
+      'admin', 'services.safeguarding_report.over_limit', 'high_priority', 'high', 'system',
+      NULL, NULL, NULL, p_tenant_id, p_correlation_id);
+  END IF;
+  RETURN 'ok';
+END
+$$;
+
+ALTER FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) IS 'The check before a case key is made (task 45): records the attempt and answers ok, limit or invalid.';
 
 --
 -- Name: check_structure_row(); Type: FUNCTION; Schema: sis; Owner: app_migrator
@@ -25665,82 +27682,6 @@ COMMENT ON COLUMN core.permissions.is_sensitive IS 'class=internal';
 --
 
 COMMENT ON COLUMN core.permissions.created_at IS 'class=internal';
-
---
--- Name: person_tenant_links; Type: TABLE; Schema: core; Owner: app_migrator
---
-
-CREATE TABLE core.person_tenant_links (
-    tenant_id uuid NOT NULL,
-    person_id uuid NOT NULL,
-    reason text NOT NULL,
-    source_ref_id uuid NOT NULL,
-    source_event_id uuid,
-    valid_from timestamp with time zone NOT NULL,
-    valid_to timestamp with time zone,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT person_tenant_links_event_by_reason CHECK (((reason = 'staff'::text) = (source_event_id IS NULL))),
-    CONSTRAINT person_tenant_links_reason_known CHECK ((reason = ANY (ARRAY['staff'::text, 'student'::text, 'applicant'::text, 'guardian'::text]))),
-    CONSTRAINT person_tenant_links_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))
-);
-
-ALTER TABLE ONLY core.person_tenant_links FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE core.person_tenant_links OWNER TO app_migrator;
-
---
--- Name: TABLE person_tenant_links; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON TABLE core.person_tenant_links IS 'Personal-data scope (D14), a projection. Scope-defining: written only by core.apply_person_link().';
-
---
--- Name: COLUMN person_tenant_links.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_tenant_links.tenant_id IS 'class=internal';
-
---
--- Name: COLUMN person_tenant_links.person_id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_tenant_links.person_id IS 'class=internal';
-
---
--- Name: COLUMN person_tenant_links.reason; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_tenant_links.reason IS 'class=internal';
-
---
--- Name: COLUMN person_tenant_links.source_ref_id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_tenant_links.source_ref_id IS 'class=internal';
-
---
--- Name: COLUMN person_tenant_links.source_event_id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_tenant_links.source_event_id IS 'class=internal';
-
---
--- Name: COLUMN person_tenant_links.valid_from; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_tenant_links.valid_from IS 'class=internal';
-
---
--- Name: COLUMN person_tenant_links.valid_to; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_tenant_links.valid_to IS 'class=internal';
-
---
--- Name: COLUMN person_tenant_links.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.person_tenant_links.created_at IS 'class=internal';
 
 --
 -- Name: privacy_erasure_candidates; Type: TABLE; Schema: core; Owner: app_migrator
@@ -33884,6 +35825,265 @@ CREATE TABLE schema_migrations.applied (
 ALTER TABLE schema_migrations.applied OWNER TO app_migrator;
 
 --
+-- Name: case_alerts; Type: TABLE; Schema: services; Owner: app_migrator
+--
+
+CREATE TABLE services.case_alerts (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    ticket_tenant_id uuid NOT NULL,
+    ticket_id uuid NOT NULL,
+    recipient_person_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT case_alerts_hq_only CHECK ((tenant_id = app.hq_tenant_id()))
+);
+
+ALTER TABLE ONLY services.case_alerts FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE services.case_alerts OWNER TO app_migrator;
+
+--
+-- Name: TABLE case_alerts; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON TABLE services.case_alerts IS 'One alert per safeguarding case and recipient (task 45): IDs only; the email and in-app notice name the case id only.';
+
+--
+-- Name: COLUMN case_alerts.tenant_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.case_alerts.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN case_alerts.id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.case_alerts.id IS 'class=internal';
+
+--
+-- Name: COLUMN case_alerts.ticket_tenant_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.case_alerts.ticket_tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN case_alerts.ticket_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.case_alerts.ticket_id IS 'class=internal';
+
+--
+-- Name: COLUMN case_alerts.recipient_person_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.case_alerts.recipient_person_id IS 'class=internal';
+
+--
+-- Name: COLUMN case_alerts.created_at; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.case_alerts.created_at IS 'class=internal';
+
+--
+-- Name: eligible_officer_reads; Type: TABLE; Schema: services; Owner: app_migrator
+--
+
+CREATE TABLE services.eligible_officer_reads (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    lead_person_id uuid NOT NULL,
+    ticket_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT eligible_officer_reads_hq_only CHECK ((tenant_id = app.hq_tenant_id()))
+);
+
+ALTER TABLE ONLY services.eligible_officer_reads FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE services.eligible_officer_reads OWNER TO app_migrator;
+
+--
+-- Name: TABLE eligible_officer_reads; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON TABLE services.eligible_officer_reads IS 'Reads of the eligible-officer list per lead, for its rate limit (task 45); IDs only, written only by fn_services_safeguarding.';
+
+--
+-- Name: COLUMN eligible_officer_reads.tenant_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.eligible_officer_reads.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN eligible_officer_reads.id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.eligible_officer_reads.id IS 'class=internal';
+
+--
+-- Name: COLUMN eligible_officer_reads.lead_person_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.eligible_officer_reads.lead_person_id IS 'class=internal';
+
+--
+-- Name: COLUMN eligible_officer_reads.ticket_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.eligible_officer_reads.ticket_id IS 'class=internal';
+
+--
+-- Name: COLUMN eligible_officer_reads.created_at; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.eligible_officer_reads.created_at IS 'class=internal';
+
+--
+-- Name: safeguarding_designations; Type: TABLE; Schema: services; Owner: app_migrator
+--
+
+CREATE TABLE services.safeguarding_designations (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    officer_person_id uuid NOT NULL,
+    alternate_person_id uuid NOT NULL,
+    designated_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT safeguarding_designations_hq_only CHECK ((tenant_id = app.hq_tenant_id())),
+    CONSTRAINT safeguarding_designations_not_self CHECK (((designated_by <> officer_person_id) AND (designated_by <> alternate_person_id))),
+    CONSTRAINT safeguarding_designations_two_people CHECK ((alternate_person_id <> officer_person_id))
+);
+
+ALTER TABLE ONLY services.safeguarding_designations FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE services.safeguarding_designations OWNER TO app_migrator;
+
+--
+-- Name: TABLE safeguarding_designations; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON TABLE services.safeguarding_designations IS 'Designated HQ safeguarding officer and named alternate, latest row current (task 45, OPS-09, Q-37); append-only.';
+
+--
+-- Name: COLUMN safeguarding_designations.tenant_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.safeguarding_designations.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN safeguarding_designations.id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.safeguarding_designations.id IS 'class=internal';
+
+--
+-- Name: COLUMN safeguarding_designations.officer_person_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.safeguarding_designations.officer_person_id IS 'class=internal';
+
+--
+-- Name: COLUMN safeguarding_designations.alternate_person_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.safeguarding_designations.alternate_person_id IS 'class=internal';
+
+--
+-- Name: COLUMN safeguarding_designations.designated_by; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.safeguarding_designations.designated_by IS 'class=internal';
+
+--
+-- Name: COLUMN safeguarding_designations.created_at; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.safeguarding_designations.created_at IS 'class=internal';
+
+--
+-- Name: ticket_events; Type: TABLE; Schema: services; Owner: app_migrator
+--
+
+CREATE TABLE services.ticket_events (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    ticket_id uuid NOT NULL,
+    event text NOT NULL,
+    person_id uuid,
+    actor_type text NOT NULL,
+    actor_id uuid,
+    reason_code text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT ticket_events_actor CHECK ((((actor_type = ANY (ARRAY['reporter'::text, 'system'::text])) AND (actor_id IS NULL)) OR ((actor_type = 'person'::text) AND (actor_id IS NOT NULL)))),
+    CONSTRAINT ticket_events_event_known CHECK ((event = ANY (ARRAY['reported'::text, 'assigned'::text, 'unassigned'::text, 'access_ended'::text, 'note_added'::text, 'closed'::text]))),
+    CONSTRAINT ticket_events_person CHECK (((event = ANY (ARRAY['assigned'::text, 'access_ended'::text])) = (person_id IS NOT NULL))),
+    CONSTRAINT ticket_events_reason_code_format CHECK ((reason_code ~ '^[a-z][a-z0-9_]{0,63}$'::text))
+);
+
+ALTER TABLE ONLY services.ticket_events FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE services.ticket_events OWNER TO app_migrator;
+
+--
+-- Name: TABLE ticket_events; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON TABLE services.ticket_events IS 'Append-only timeline of each ticket (task 45, D8): IDs and codes only; the reporter is never named.';
+
+--
+-- Name: COLUMN ticket_events.tenant_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.ticket_events.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN ticket_events.id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.ticket_events.id IS 'class=internal';
+
+--
+-- Name: COLUMN ticket_events.ticket_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.ticket_events.ticket_id IS 'class=internal';
+
+--
+-- Name: COLUMN ticket_events.event; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.ticket_events.event IS 'class=internal';
+
+--
+-- Name: COLUMN ticket_events.person_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.ticket_events.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN ticket_events.actor_type; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.ticket_events.actor_type IS 'class=internal';
+
+--
+-- Name: COLUMN ticket_events.actor_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.ticket_events.actor_id IS 'class=internal';
+
+--
+-- Name: COLUMN ticket_events.reason_code; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.ticket_events.reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN ticket_events.created_at; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.ticket_events.created_at IS 'class=internal';
+
+--
 -- Name: academic_calendars; Type: TABLE; Schema: sis; Owner: app_migrator
 --
 
@@ -36422,6 +38622,69 @@ ALTER TABLE ONLY schema_migrations.applied
     ADD CONSTRAINT applied_pkey PRIMARY KEY (version);
 
 --
+-- Name: case_access case_access_pkey; Type: CONSTRAINT; Schema: sensitive; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sensitive.case_access
+    ADD CONSTRAINT case_access_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: case_notes case_notes_pkey; Type: CONSTRAINT; Schema: sensitive; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sensitive.case_notes
+    ADD CONSTRAINT case_notes_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: case_alerts case_alerts_pkey; Type: CONSTRAINT; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE ONLY services.case_alerts
+    ADD CONSTRAINT case_alerts_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: eligible_officer_reads eligible_officer_reads_pkey; Type: CONSTRAINT; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE ONLY services.eligible_officer_reads
+    ADD CONSTRAINT eligible_officer_reads_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: idempotency_keys idempotency_keys_pkey; Type: CONSTRAINT; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE ONLY services.idempotency_keys
+    ADD CONSTRAINT idempotency_keys_pkey PRIMARY KEY (tenant_id, principal_id, key);
+
+--
+-- Name: report_attempts report_attempts_pkey; Type: CONSTRAINT; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE ONLY services.report_attempts
+    ADD CONSTRAINT report_attempts_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: safeguarding_designations safeguarding_designations_pkey; Type: CONSTRAINT; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE ONLY services.safeguarding_designations
+    ADD CONSTRAINT safeguarding_designations_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: ticket_events ticket_events_pkey; Type: CONSTRAINT; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE ONLY services.ticket_events
+    ADD CONSTRAINT ticket_events_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: tickets tickets_pkey; Type: CONSTRAINT; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE ONLY services.tickets
+    ADD CONSTRAINT tickets_pkey PRIMARY KEY (tenant_id, id);
+
+--
 -- Name: academic_calendars academic_calendars_code_unique; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
 --
 
@@ -37538,6 +39801,78 @@ CREATE INDEX status_history_entity_idx ON privacy.status_history USING btree (te
 --
 
 CREATE INDEX countries_default_currency_idx ON ref.countries USING btree (default_currency);
+
+--
+-- Name: case_access_current_unique; Type: INDEX; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX case_access_current_unique ON sensitive.case_access USING btree (tenant_id, ticket_id, person_id) WHERE (ended_at IS NULL);
+
+--
+-- Name: case_access_person_idx; Type: INDEX; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE INDEX case_access_person_idx ON sensitive.case_access USING btree (tenant_id, person_id, ticket_id) WHERE (ended_at IS NULL);
+
+--
+-- Name: case_notes_one_report; Type: INDEX; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX case_notes_one_report ON sensitive.case_notes USING btree (tenant_id, ticket_id) WHERE (kind = 'report'::text);
+
+--
+-- Name: case_notes_reporter_idx; Type: INDEX; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE INDEX case_notes_reporter_idx ON sensitive.case_notes USING btree (tenant_id, reporter_index, created_at) WHERE (kind = 'report'::text);
+
+--
+-- Name: case_notes_ticket_idx; Type: INDEX; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE INDEX case_notes_ticket_idx ON sensitive.case_notes USING btree (tenant_id, ticket_id, created_at);
+
+--
+-- Name: case_alerts_once; Type: INDEX; Schema: services; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX case_alerts_once ON services.case_alerts USING btree (tenant_id, ticket_tenant_id, ticket_id, recipient_person_id);
+
+--
+-- Name: eligible_officer_reads_lead_idx; Type: INDEX; Schema: services; Owner: app_migrator
+--
+
+CREATE INDEX eligible_officer_reads_lead_idx ON services.eligible_officer_reads USING btree (tenant_id, lead_person_id, created_at);
+
+--
+-- Name: idempotency_keys_expiry_idx; Type: INDEX; Schema: services; Owner: app_migrator
+--
+
+CREATE INDEX idempotency_keys_expiry_idx ON services.idempotency_keys USING btree (tenant_id, expires_at);
+
+--
+-- Name: report_attempts_reporter_idx; Type: INDEX; Schema: services; Owner: app_migrator
+--
+
+CREATE INDEX report_attempts_reporter_idx ON services.report_attempts USING btree (tenant_id, reporter_index, created_at);
+
+--
+-- Name: safeguarding_designations_current_idx; Type: INDEX; Schema: services; Owner: app_migrator
+--
+
+CREATE INDEX safeguarding_designations_current_idx ON services.safeguarding_designations USING btree (tenant_id, created_at DESC, id DESC);
+
+--
+-- Name: ticket_events_ticket_idx; Type: INDEX; Schema: services; Owner: app_migrator
+--
+
+CREATE INDEX ticket_events_ticket_idx ON services.ticket_events USING btree (tenant_id, ticket_id, created_at);
+
+--
+-- Name: tickets_queue_idx; Type: INDEX; Schema: services; Owner: app_migrator
+--
+
+CREATE INDEX tickets_queue_idx ON services.tickets USING btree (tenant_id, kind, status, id DESC);
 
 --
 -- Name: academic_sessions_parent_idx; Type: INDEX; Schema: sis; Owner: app_migrator
@@ -39760,6 +42095,120 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON ref.currencies FOR EACH ST
 CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON ref.languages FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
 
 --
+-- Name: case_access append_only_truncate; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON sensitive.case_access FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: case_notes append_only_truncate; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON sensitive.case_notes FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: case_notes append_only_update; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_update BEFORE UPDATE ON sensitive.case_notes FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: case_access guard_change; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR UPDATE ON sensitive.case_access FOR EACH ROW EXECUTE FUNCTION services.guard_case_access_change();
+
+--
+-- Name: case_access guard_delete; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_delete BEFORE DELETE ON sensitive.case_access FOR EACH ROW EXECUTE FUNCTION services.guard_case_record_delete();
+
+--
+-- Name: case_notes guard_delete; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_delete BEFORE DELETE ON sensitive.case_notes FOR EACH ROW EXECUTE FUNCTION services.guard_case_record_delete();
+
+--
+-- Name: case_access keep_tenant_key; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON sensitive.case_access FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: case_alerts append_only_row; Type: TRIGGER; Schema: services; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON services.case_alerts FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: eligible_officer_reads append_only_row; Type: TRIGGER; Schema: services; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE UPDATE ON services.eligible_officer_reads FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: report_attempts append_only_row; Type: TRIGGER; Schema: services; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE UPDATE ON services.report_attempts FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: safeguarding_designations append_only_row; Type: TRIGGER; Schema: services; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON services.safeguarding_designations FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: ticket_events append_only_row; Type: TRIGGER; Schema: services; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON services.ticket_events FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: case_alerts append_only_truncate; Type: TRIGGER; Schema: services; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON services.case_alerts FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: safeguarding_designations append_only_truncate; Type: TRIGGER; Schema: services; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON services.safeguarding_designations FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: ticket_events append_only_truncate; Type: TRIGGER; Schema: services; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON services.ticket_events FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: tickets guard_change; Type: TRIGGER; Schema: services; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR UPDATE ON services.tickets FOR EACH ROW EXECUTE FUNCTION services.guard_ticket_change();
+
+--
+-- Name: tickets guard_delete; Type: TRIGGER; Schema: services; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_delete BEFORE DELETE ON services.tickets FOR EACH ROW EXECUTE FUNCTION services.guard_ticket_delete();
+
+--
+-- Name: tickets keep_tenant_key; Type: TRIGGER; Schema: services; Owner: app_migrator
+--
+
+CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON services.tickets FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: tickets refuse_truncate; Type: TRIGGER; Schema: services; Owner: app_migrator
+--
+
+CREATE TRIGGER refuse_truncate BEFORE TRUNCATE ON services.tickets FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: academic_sessions check_structure_row; Type: TRIGGER; Schema: sis; Owner: app_migrator
 --
 
@@ -41088,6 +43537,13 @@ ALTER TABLE ONLY ref.countries
     ADD CONSTRAINT countries_default_currency_fkey FOREIGN KEY (default_currency) REFERENCES ref.currencies(code);
 
 --
+-- Name: ticket_events ticket_events_tenant_id_ticket_id_fkey; Type: FK CONSTRAINT; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE ONLY services.ticket_events
+    ADD CONSTRAINT ticket_events_tenant_id_ticket_id_fkey FOREIGN KEY (tenant_id, ticket_id) REFERENCES services.tickets(tenant_id, id);
+
+--
 -- Name: academic_sessions academic_sessions_calendar_id_fkey; Type: FK CONSTRAINT; Schema: sis; Owner: app_migrator
 --
 
@@ -41821,6 +44277,12 @@ CREATE POLICY reassign_select ON admissions.applications FOR SELECT TO fn_admiss
 CREATE POLICY reassign_update ON admissions.applications FOR UPDATE TO fn_admissions_dedupe USING ((status = ANY (ARRAY['submitted'::text, 'under_review'::text, 'waitlisted'::text]))) WITH CHECK ((status = ANY (ARRAY['submitted'::text, 'under_review'::text, 'waitlisted'::text])));
 
 --
+-- Name: applications safeguarding_applicant_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_applicant_select ON admissions.applications FOR SELECT TO fn_services_safeguarding USING ((person_id = app.person_id()));
+
+--
 -- Name: application_documents self_delete; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
@@ -41984,7 +44446,7 @@ CREATE POLICY detail_schemas_insert_owner ON audit.detail_schemas FOR INSERT TO 
 -- Name: detail_schemas detail_schemas_select; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
-CREATE POLICY detail_schemas_select ON audit.detail_schemas FOR SELECT TO app_api, app_audit_reader, app_api_hq, app_worker, app_audit_sealer USING (true);
+CREATE POLICY detail_schemas_select ON audit.detail_schemas FOR SELECT TO app_worker, app_audit_sealer, app_api, app_api_hq, app_audit_reader USING (true);
 
 --
 -- Name: detail_schemas detail_schemas_select_owner; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -42089,10 +44551,16 @@ CREATE POLICY events_insert_provisioning ON audit.events FOR INSERT TO fn_core_i
 CREATE POLICY events_insert_refdata ON audit.events FOR INSERT TO fn_core_refdata WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (category = 'admin'::text) AND (action = ANY (ARRAY['core.refdata.applied'::text, 'core.refdata.failed'::text])) AND (actor_type = 'system'::text) AND (actor_id IS NULL)));
 
 --
+-- Name: events events_insert_safeguarding; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_safeguarding ON audit.events FOR INSERT TO fn_services_safeguarding WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (((category = 'admin'::text) AND (action = ANY (ARRAY['services.safeguarding_case.reported'::text, 'services.safeguarding_case.unassigned'::text, 'services.safeguarding_case.access_granted'::text, 'services.safeguarding_case.access_ended'::text, 'services.safeguarding_case.assignment_refused'::text, 'services.safeguarding_case.note_added'::text, 'services.safeguarding_case.closed'::text, 'services.safeguarding.designated'::text]))) OR ((category = 'data_access'::text) AND (action = ANY (ARRAY['services.safeguarding_case.listed'::text, 'services.safeguarding_case.eligible_officers_read'::text, 'services.safeguarding_case.read'::text, 'services.safeguarding_report.read'::text]))) OR ((category = 'admin'::text) AND (action = 'services.safeguarding_report.over_limit'::text)))));
+
+--
 -- Name: events events_insert_scoped; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
-CREATE POLICY events_insert_scoped ON audit.events FOR INSERT TO app_api, app_worker WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY events_insert_scoped ON audit.events FOR INSERT TO app_worker, app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: events events_insert_self; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -42629,6 +45097,12 @@ CREATE POLICY outbox_insert_privileged_removal ON core.outbox FOR INSERT TO fn_c
 CREATE POLICY outbox_insert_role_catalog ON core.outbox FOR INSERT TO fn_core_identity WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (aggregate_type = 'core.role'::text) AND (event_type = 'core.role.access_changed'::text) AND (actor_type = 'system'::text) AND (actor_id IS NULL)));
 
 --
+-- Name: outbox outbox_insert_safeguarding; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY outbox_insert_safeguarding ON core.outbox FOR INSERT TO fn_services_safeguarding WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (aggregate_type = 'services.case_alert'::text) AND (event_type = 'services.safeguarding_case.assigned'::text)));
+
+--
 -- Name: outbox outbox_insert_scoped; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
@@ -42674,7 +45148,7 @@ CREATE POLICY outbox_insert_worker ON core.outbox FOR INSERT TO app_worker WITH 
 -- Name: outbox outbox_no_tree_events; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
-CREATE POLICY outbox_no_tree_events ON core.outbox AS RESTRICTIVE FOR INSERT TO app_api, app_api_hq, app_worker WITH CHECK ((event_type !~ '^core\.tenant\.'::text));
+CREATE POLICY outbox_no_tree_events ON core.outbox AS RESTRICTIVE FOR INSERT TO app_worker, app_api, app_api_hq WITH CHECK ((event_type !~ '^core\.tenant\.'::text));
 
 --
 -- Name: outbox outbox_select_relay; Type: POLICY; Schema: core; Owner: app_migrator
@@ -42866,7 +45340,7 @@ CREATE POLICY status_history_hq_select ON core.status_history FOR SELECT TO app_
 -- Name: status_history status_history_select; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
-CREATE POLICY status_history_select ON core.status_history FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY status_history_select ON core.status_history FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: invitations t_select; Type: POLICY; Schema: core; Owner: app_migrator
@@ -42989,7 +45463,7 @@ CREATE POLICY account_balance_snapshots_owner_insert ON finance.account_balance_
 -- Name: account_balance_snapshots account_balance_snapshots_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY account_balance_snapshots_select ON finance.account_balance_snapshots FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY account_balance_snapshots_select ON finance.account_balance_snapshots FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: account_balances; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -43019,7 +45493,7 @@ CREATE POLICY account_balances_owner_update ON finance.account_balances FOR UPDA
 -- Name: account_balances account_balances_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY account_balances_select ON finance.account_balances FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY account_balances_select ON finance.account_balances FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: accounting_periods; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -43049,7 +45523,7 @@ CREATE POLICY accounting_periods_owner_update ON finance.accounting_periods FOR 
 -- Name: accounting_periods accounting_periods_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY accounting_periods_select ON finance.accounting_periods FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY accounting_periods_select ON finance.accounting_periods FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: book_keys; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -43193,19 +45667,19 @@ ALTER TABLE finance.document_series ENABLE ROW LEVEL SECURITY;
 -- Name: document_series document_series_insert; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY document_series_insert ON finance.document_series FOR INSERT TO app_api, app_worker WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY document_series_insert ON finance.document_series FOR INSERT TO app_worker, app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: document_series document_series_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY document_series_select ON finance.document_series FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY document_series_select ON finance.document_series FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: document_series document_series_update; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY document_series_update ON finance.document_series FOR UPDATE TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY document_series_update ON finance.document_series FOR UPDATE TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: fee_items; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -43511,7 +45985,7 @@ CREATE POLICY journal_entries_owner_select ON finance.journal_entries FOR SELECT
 -- Name: journal_entries journal_entries_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY journal_entries_select ON finance.journal_entries FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY journal_entries_select ON finance.journal_entries FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: journal_lines; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -43535,7 +46009,7 @@ CREATE POLICY journal_lines_owner_select ON finance.journal_lines FOR SELECT TO 
 -- Name: journal_lines journal_lines_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY journal_lines_select ON finance.journal_lines FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY journal_lines_select ON finance.journal_lines FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: ledger_accounts; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -43559,7 +46033,7 @@ CREATE POLICY ledger_accounts_owner_select ON finance.ledger_accounts FOR SELECT
 -- Name: ledger_accounts ledger_accounts_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY ledger_accounts_select ON finance.ledger_accounts FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY ledger_accounts_select ON finance.ledger_accounts FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: payment_allocations; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -43847,7 +46321,7 @@ CREATE POLICY status_history_owner_insert ON finance.status_history FOR INSERT T
 -- Name: status_history status_history_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY status_history_select ON finance.status_history FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY status_history_select ON finance.status_history FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: student_awards; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -44918,6 +47392,198 @@ CREATE POLICY t_update ON privacy.dsr_tasks FOR UPDATE TO app_api USING ((tenant
 CREATE POLICY t_update ON privacy.legal_holds FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: case_access; Type: ROW SECURITY; Schema: sensitive; Owner: app_migrator
+--
+
+ALTER TABLE sensitive.case_access ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: case_notes; Type: ROW SECURITY; Schema: sensitive; Owner: app_migrator
+--
+
+ALTER TABLE sensitive.case_notes ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: case_access safeguarding_insert; Type: POLICY; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_insert ON sensitive.case_access FOR INSERT TO fn_services_safeguarding WITH CHECK (true);
+
+--
+-- Name: case_notes safeguarding_insert; Type: POLICY; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_insert ON sensitive.case_notes FOR INSERT TO fn_services_safeguarding WITH CHECK (true);
+
+--
+-- Name: case_access safeguarding_select; Type: POLICY; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_select ON sensitive.case_access FOR SELECT TO fn_services_safeguarding USING (true);
+
+--
+-- Name: case_notes safeguarding_select; Type: POLICY; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_select ON sensitive.case_notes FOR SELECT TO fn_services_safeguarding USING (true);
+
+--
+-- Name: case_access safeguarding_update; Type: POLICY; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_update ON sensitive.case_access FOR UPDATE TO fn_services_safeguarding USING ((ended_at IS NULL)) WITH CHECK (true);
+
+--
+-- Name: case_alerts; Type: ROW SECURITY; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE services.case_alerts ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: eligible_officer_reads; Type: ROW SECURITY; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE services.eligible_officer_reads ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: idempotency_keys; Type: ROW SECURITY; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE services.idempotency_keys ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: idempotency_keys idempotency_keys_insert; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_insert ON services.idempotency_keys FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: idempotency_keys idempotency_keys_purge_delete; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_purge_delete ON services.idempotency_keys FOR DELETE TO fn_services_retention USING ((expires_at < now()));
+
+--
+-- Name: idempotency_keys idempotency_keys_purge_select; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_purge_select ON services.idempotency_keys FOR SELECT TO fn_services_retention USING ((expires_at < now()));
+
+--
+-- Name: idempotency_keys idempotency_keys_select; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_select ON services.idempotency_keys FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: report_attempts; Type: ROW SECURITY; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE services.report_attempts ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: safeguarding_designations; Type: ROW SECURITY; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE services.safeguarding_designations ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: case_alerts safeguarding_insert; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_insert ON services.case_alerts FOR INSERT TO fn_services_safeguarding WITH CHECK ((tenant_id = app.hq_tenant_id()));
+
+--
+-- Name: eligible_officer_reads safeguarding_insert; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_insert ON services.eligible_officer_reads FOR INSERT TO fn_services_safeguarding WITH CHECK ((tenant_id = app.hq_tenant_id()));
+
+--
+-- Name: report_attempts safeguarding_insert; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_insert ON services.report_attempts FOR INSERT TO fn_services_safeguarding WITH CHECK (true);
+
+--
+-- Name: safeguarding_designations safeguarding_insert; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_insert ON services.safeguarding_designations FOR INSERT TO fn_services_safeguarding WITH CHECK ((tenant_id = app.hq_tenant_id()));
+
+--
+-- Name: ticket_events safeguarding_insert; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_insert ON services.ticket_events FOR INSERT TO fn_services_safeguarding WITH CHECK (true);
+
+--
+-- Name: tickets safeguarding_insert; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_insert ON services.tickets FOR INSERT TO fn_services_safeguarding WITH CHECK ((kind = 'safeguarding'::text));
+
+--
+-- Name: idempotency_keys safeguarding_own_key_select; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_own_key_select ON services.idempotency_keys FOR SELECT TO fn_services_safeguarding USING ((principal_id = app.person_id()));
+
+--
+-- Name: case_alerts safeguarding_select; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_select ON services.case_alerts FOR SELECT TO fn_services_safeguarding USING (true);
+
+--
+-- Name: eligible_officer_reads safeguarding_select; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_select ON services.eligible_officer_reads FOR SELECT TO fn_services_safeguarding USING (true);
+
+--
+-- Name: report_attempts safeguarding_select; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_select ON services.report_attempts FOR SELECT TO fn_services_safeguarding USING (true);
+
+--
+-- Name: safeguarding_designations safeguarding_select; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_select ON services.safeguarding_designations FOR SELECT TO fn_services_safeguarding USING (true);
+
+--
+-- Name: ticket_events safeguarding_select; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_select ON services.ticket_events FOR SELECT TO fn_services_safeguarding USING (true);
+
+--
+-- Name: tickets safeguarding_select; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_select ON services.tickets FOR SELECT TO fn_services_safeguarding USING ((kind = 'safeguarding'::text));
+
+--
+-- Name: tickets safeguarding_update; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_update ON services.tickets FOR UPDATE TO fn_services_safeguarding USING ((kind = 'safeguarding'::text)) WITH CHECK ((kind = 'safeguarding'::text));
+
+--
+-- Name: ticket_events; Type: ROW SECURITY; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE services.ticket_events ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: tickets; Type: ROW SECURITY; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE services.tickets ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: idempotency_keys; Type: ROW SECURITY; Schema: sis; Owner: app_migrator
 --
 
@@ -44965,6 +47631,7 @@ GRANT USAGE ON SCHEMA admissions TO fn_core_identity;
 GRANT USAGE ON SCHEMA admissions TO fn_admissions_listing;
 GRANT USAGE ON SCHEMA admissions TO fn_admissions_eligibility;
 GRANT USAGE ON SCHEMA admissions TO fn_admissions_offers;
+GRANT USAGE ON SCHEMA admissions TO fn_services_safeguarding;
 
 --
 -- Name: SCHEMA app; Type: ACL; Schema: -; Owner: app_migrator
@@ -45003,6 +47670,7 @@ GRANT USAGE ON SCHEMA app TO fn_privacy_retention;
 GRANT USAGE ON SCHEMA app TO fn_admissions_submit;
 GRANT USAGE ON SCHEMA app TO fn_admissions_eligibility;
 GRANT USAGE ON SCHEMA app TO fn_admissions_offers;
+GRANT USAGE ON SCHEMA app TO fn_services_safeguarding;
 
 --
 -- Name: SCHEMA audit; Type: ACL; Schema: -; Owner: app_migrator
@@ -45022,6 +47690,7 @@ GRANT USAGE ON SCHEMA audit TO fn_core_refdata;
 GRANT USAGE ON SCHEMA audit TO fn_finance_ledger;
 GRANT USAGE ON SCHEMA audit TO fn_admissions_dedupe;
 GRANT USAGE ON SCHEMA audit TO fn_franchise_onboarding;
+GRANT USAGE ON SCHEMA audit TO fn_services_safeguarding;
 
 --
 -- Name: SCHEMA compliance; Type: ACL; Schema: -; Owner: app_migrator
@@ -45054,6 +47723,7 @@ GRANT USAGE ON SCHEMA core TO fn_admissions_dedupe;
 GRANT USAGE ON SCHEMA core TO fn_franchise_onboarding;
 GRANT USAGE ON SCHEMA core TO fn_admissions_eligibility;
 GRANT USAGE ON SCHEMA core TO fn_admissions_offers;
+GRANT USAGE ON SCHEMA core TO fn_services_safeguarding;
 
 --
 -- Name: SCHEMA curriculum; Type: ACL; Schema: -; Owner: app_migrator
@@ -45117,6 +47787,7 @@ GRANT USAGE ON SCHEMA privacy TO fn_privacy_retention;
 GRANT USAGE ON SCHEMA privacy TO fn_core_identity;
 GRANT USAGE ON SCHEMA privacy TO fn_admissions_submit;
 GRANT USAGE ON SCHEMA privacy TO fn_admissions_dedupe;
+GRANT USAGE ON SCHEMA privacy TO fn_services_safeguarding;
 
 --
 -- Name: SCHEMA ref; Type: ACL; Schema: -; Owner: app_migrator
@@ -45128,6 +47799,21 @@ GRANT USAGE ON SCHEMA ref TO app_worker;
 GRANT USAGE ON SCHEMA ref TO app_refdata_sync;
 GRANT USAGE ON SCHEMA ref TO fn_core_tenancy;
 GRANT USAGE ON SCHEMA ref TO fn_finance_ledger;
+
+--
+-- Name: SCHEMA sensitive; Type: ACL; Schema: -; Owner: app_migrator
+--
+
+GRANT USAGE ON SCHEMA sensitive TO fn_services_safeguarding;
+
+--
+-- Name: SCHEMA services; Type: ACL; Schema: -; Owner: app_migrator
+--
+
+GRANT USAGE ON SCHEMA services TO app_api;
+GRANT USAGE ON SCHEMA services TO app_worker;
+GRANT USAGE ON SCHEMA services TO fn_services_retention;
+GRANT USAGE ON SCHEMA services TO fn_services_safeguarding;
 
 --
 -- Name: SCHEMA sis; Type: ACL; Schema: -; Owner: app_migrator
@@ -45186,6 +47872,7 @@ GRANT ALL ON FUNCTION app.uuidv7() TO fn_franchise_onboarding;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_privacy_requests;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_eligibility;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_offers;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_services_safeguarding;
 
 --
 -- Name: TABLE applications; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -45205,6 +47892,7 @@ GRANT SELECT ON TABLE admissions.applications TO fn_admissions_offers;
 
 GRANT SELECT(id) ON TABLE admissions.applications TO fn_privacy_requests;
 GRANT SELECT(id) ON TABLE admissions.applications TO fn_core_identity;
+GRANT SELECT(id) ON TABLE admissions.applications TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN applications.person_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -45213,6 +47901,7 @@ GRANT SELECT(id) ON TABLE admissions.applications TO fn_core_identity;
 GRANT INSERT(person_id) ON TABLE admissions.applications TO app_api;
 GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_privacy_requests;
 GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_core_identity;
+GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN applications.catalog_entry_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -45227,6 +47916,7 @@ GRANT INSERT(catalog_entry_id) ON TABLE admissions.applications TO app_api;
 GRANT UPDATE(handling_tenant_id) ON TABLE admissions.applications TO fn_admissions_submit;
 GRANT UPDATE(handling_tenant_id) ON TABLE admissions.applications TO fn_admissions_dedupe;
 GRANT SELECT(handling_tenant_id) ON TABLE admissions.applications TO fn_privacy_requests;
+GRANT SELECT(handling_tenant_id) ON TABLE admissions.applications TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN applications.lead_tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -45273,12 +47963,14 @@ GRANT UPDATE(status) ON TABLE admissions.applications TO fn_admissions_submit;
 GRANT SELECT(status) ON TABLE admissions.applications TO fn_privacy_requests;
 GRANT SELECT(status) ON TABLE admissions.applications TO fn_core_identity;
 GRANT UPDATE(status) ON TABLE admissions.applications TO fn_admissions_offers;
+GRANT SELECT(status) ON TABLE admissions.applications TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN applications.submitted_at; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT UPDATE(submitted_at) ON TABLE admissions.applications TO fn_admissions_submit;
+GRANT SELECT(submitted_at) ON TABLE admissions.applications TO fn_services_safeguarding;
 
 --
 -- Name: FUNCTION assert_counsellor(p_app admissions.applications); Type: ACL; Schema: admissions; Owner: fn_admissions_eligibility
@@ -45756,6 +48448,7 @@ GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_history;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_submit;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_eligibility;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_offers;
+GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_services_safeguarding;
 
 --
 -- Name: FUNCTION outbox_insert_guard(); Type: ACL; Schema: app; Owner: app_migrator
@@ -45797,6 +48490,7 @@ GRANT ALL ON FUNCTION app.person_id() TO fn_privacy_requests;
 GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_submit;
 GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_eligibility;
 GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_offers;
+GRANT ALL ON FUNCTION app.person_id() TO fn_services_safeguarding;
 
 --
 -- Name: FUNCTION refuse_append_only_change(); Type: ACL; Schema: app; Owner: app_migrator
@@ -45895,6 +48589,7 @@ GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_submit;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_privacy_requests;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_eligibility;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_offers;
+GRANT ALL ON FUNCTION app.tenant_ids() TO fn_services_safeguarding;
 
 --
 -- Name: FUNCTION add_truncate_guards(); Type: ACL; Schema: audit; Owner: app_migrator
@@ -46026,6 +48721,36 @@ GRANT ALL ON FUNCTION core.account_session_target(p_account_id uuid) TO app_work
 --
 
 REVOKE ALL ON FUNCTION core.add_outbox_truncate_guards() FROM PUBLIC;
+
+--
+-- Name: TABLE role_permissions; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.role_permissions TO app_api;
+GRANT SELECT ON TABLE core.role_permissions TO app_api_hq;
+GRANT SELECT ON TABLE core.role_permissions TO app_worker;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE core.role_permissions TO app_refdata_sync;
+GRANT SELECT ON TABLE core.role_permissions TO fn_core_memberships;
+GRANT SELECT ON TABLE core.role_permissions TO fn_core_identity;
+
+--
+-- Name: TABLE roles; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.roles TO app_api;
+GRANT SELECT ON TABLE core.roles TO app_api_hq;
+GRANT SELECT ON TABLE core.roles TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE core.roles TO app_refdata_sync;
+GRANT SELECT ON TABLE core.roles TO fn_core_grants;
+GRANT SELECT ON TABLE core.roles TO fn_core_identity;
+GRANT SELECT ON TABLE core.roles TO fn_core_memberships;
+
+--
+-- Name: FUNCTION applicant_may_report(); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.applicant_may_report() FROM PUBLIC;
+GRANT ALL ON FUNCTION core.applicant_may_report() TO fn_services_safeguarding;
 
 --
 -- Name: FUNCTION apply_person_link(p_tenant_id uuid, p_person_id uuid, p_reason text, p_source_ref_id uuid, p_source_event_id uuid, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone); Type: ACL; Schema: core; Owner: fn_core_person_links
@@ -46282,18 +49007,6 @@ GRANT UPDATE(row_version) ON TABLE core.role_grants TO fn_core_grants;
 GRANT UPDATE(updated_at) ON TABLE core.role_grants TO fn_core_grants;
 
 --
--- Name: TABLE roles; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE core.roles TO app_api;
-GRANT SELECT ON TABLE core.roles TO app_api_hq;
-GRANT SELECT ON TABLE core.roles TO app_worker;
-GRANT SELECT,INSERT,UPDATE ON TABLE core.roles TO app_refdata_sync;
-GRANT SELECT ON TABLE core.roles TO fn_core_grants;
-GRANT SELECT ON TABLE core.roles TO fn_core_identity;
-GRANT SELECT ON TABLE core.roles TO fn_core_memberships;
-
---
 -- Name: FUNCTION authentication_level_for(p_person_id uuid); Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -46419,17 +49132,6 @@ GRANT ALL ON FUNCTION core.privileged_grants_suspended(p_person_id uuid) TO fn_c
 GRANT ALL ON FUNCTION core.privileged_grants_suspended(p_person_id uuid) TO app_api;
 
 --
--- Name: TABLE role_permissions; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE core.role_permissions TO app_api;
-GRANT SELECT ON TABLE core.role_permissions TO app_api_hq;
-GRANT SELECT ON TABLE core.role_permissions TO app_worker;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE core.role_permissions TO app_refdata_sync;
-GRANT SELECT ON TABLE core.role_permissions TO fn_core_memberships;
-GRANT SELECT ON TABLE core.role_permissions TO fn_core_identity;
-
---
 -- Name: TABLE tenant_closure; Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -46496,6 +49198,20 @@ GRANT ALL ON FUNCTION core.caller_holds_hq_privacy_permission(p_permission_code 
 
 REVOKE ALL ON FUNCTION core.caller_holds_offer_permission(p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.caller_holds_offer_permission(p_tenant_id uuid, p_permission_code text) TO fn_admissions_offers;
+
+--
+-- Name: FUNCTION holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_holds_safeguarding_permission(p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_holds_safeguarding_permission(p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_holds_safeguarding_permission(p_tenant_id uuid, p_permission_code text) TO fn_services_safeguarding;
 
 --
 -- Name: TABLE role_grantability; Type: ACL; Schema: core; Owner: app_migrator
@@ -46598,6 +49314,13 @@ GRANT ALL ON FUNCTION core.create_staff_person(p_tenant_id uuid, p_kind text, p_
 
 REVOKE ALL ON FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name text, p_source_type text, p_source_id uuid, p_legal_name text, p_country_code text, p_timezone text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.create_tenant(p_type text, p_parent_id uuid, p_name text, p_source_type text, p_source_id uuid, p_legal_name text, p_country_code text, p_timezone text) TO app_api_hq;
+
+--
+-- Name: FUNCTION current_safeguarding_officers(); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.current_safeguarding_officers() FROM PUBLIC;
+GRANT ALL ON FUNCTION core.current_safeguarding_officers() TO fn_services_safeguarding;
 
 --
 -- Name: FUNCTION current_security_auditors(); Type: ACL; Schema: core; Owner: app_migrator
@@ -46733,13 +49456,6 @@ REVOKE ALL ON FUNCTION core.guard_privacy_erasure_candidate() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION core.holds_hq_privileged_role(p_person_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.holds_hq_privileged_role(p_person_id uuid) TO fn_core_identity;
-
---
--- Name: FUNCTION holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: app_migrator
---
-
-REVOKE ALL ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
-GRANT ALL ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) TO fn_core_identity;
 
 --
 -- Name: FUNCTION holds_unremovable_role(p_actor_id uuid, p_target_id uuid); Type: ACL; Schema: core; Owner: app_migrator
@@ -47116,11 +49832,59 @@ REVOKE ALL ON FUNCTION core.person_has_live_application(p_person_id uuid) FROM P
 GRANT ALL ON FUNCTION core.person_has_live_application(p_person_id uuid) TO fn_admissions_dedupe;
 
 --
+-- Name: FUNCTION person_holds_safeguarding_handle(p_person_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.person_holds_safeguarding_handle(p_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.person_holds_safeguarding_handle(p_person_id uuid) TO fn_services_safeguarding;
+
+--
 -- Name: FUNCTION person_record_for_privacy(p_person_id uuid, p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
 REVOKE ALL ON FUNCTION core.person_record_for_privacy(p_person_id uuid, p_request_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.person_record_for_privacy(p_person_id uuid, p_request_id uuid) TO app_api;
+
+--
+-- Name: TABLE person_tenant_links; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.person_tenant_links TO app_api;
+GRANT SELECT ON TABLE core.person_tenant_links TO app_api_hq;
+GRANT SELECT,INSERT ON TABLE core.person_tenant_links TO fn_core_person_links;
+GRANT SELECT ON TABLE core.person_tenant_links TO fn_core_identity;
+
+--
+-- Name: COLUMN person_tenant_links.tenant_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(tenant_id) ON TABLE core.person_tenant_links TO app_worker;
+
+--
+-- Name: COLUMN person_tenant_links.person_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(person_id) ON TABLE core.person_tenant_links TO app_worker;
+
+--
+-- Name: COLUMN person_tenant_links.valid_from; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(valid_from) ON TABLE core.person_tenant_links TO app_worker;
+
+--
+-- Name: COLUMN person_tenant_links.valid_to; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(valid_to) ON TABLE core.person_tenant_links TO fn_core_person_links;
+GRANT SELECT(valid_to) ON TABLE core.person_tenant_links TO app_worker;
+
+--
+-- Name: FUNCTION person_related_to_tenant(p_person_id uuid, p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.person_related_to_tenant(p_person_id uuid, p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.person_related_to_tenant(p_person_id uuid, p_tenant_id uuid) TO fn_services_safeguarding;
 
 --
 -- Name: TABLE person_pii; Type: ACL; Schema: core; Owner: app_migrator
@@ -47592,6 +50356,13 @@ REVOKE ALL ON FUNCTION core.role_grants_catalog_guard() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION core.role_grants_guard() FROM PUBLIC;
+
+--
+-- Name: FUNCTION safeguarding_officer_address(p_person_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.safeguarding_officer_address(p_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.safeguarding_officer_address(p_person_id uuid) TO app_worker;
 
 --
 -- Name: FUNCTION set_tenant_status(p_tenant_id uuid, p_status text, p_reason_code text, p_reason text); Type: ACL; Schema: core; Owner: fn_core_tenancy
@@ -49272,6 +52043,13 @@ REVOKE ALL ON FUNCTION notifications.purge_expired_idempotency_keys(p_limit inte
 GRANT ALL ON FUNCTION notifications.purge_expired_idempotency_keys(p_limit integer) TO app_worker;
 
 --
+-- Name: FUNCTION case_on_hold(p_tenant_id uuid, p_subject_person_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
+--
+
+REVOKE ALL ON FUNCTION privacy.case_on_hold(p_tenant_id uuid, p_subject_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION privacy.case_on_hold(p_tenant_id uuid, p_subject_person_id uuid) TO fn_services_safeguarding;
+
+--
 -- Name: FUNCTION check_consent_event_insert(); Type: ACL; Schema: privacy; Owner: app_migrator
 --
 
@@ -49380,6 +52158,487 @@ REVOKE ALL ON FUNCTION privacy.refuse_late_child_row() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION privacy.request_allows(p_purpose text, p_person_id uuid, p_request_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION privacy.request_allows(p_purpose text, p_person_id uuid, p_request_id uuid) TO fn_core_identity;
+
+--
+-- Name: FUNCTION add_safeguarding_note(p_ticket_id uuid, p_body_enc bytea, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.add_safeguarding_note(p_ticket_id uuid, p_body_enc bytea, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.add_safeguarding_note(p_ticket_id uuid, p_body_enc bytea, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION applicant_report_tenant(); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.applicant_report_tenant() FROM PUBLIC;
+
+--
+-- Name: FUNCTION assert_safeguarding_caller(p_tenant_id uuid, p_code text); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.assert_safeguarding_caller(p_tenant_id uuid, p_code text) FROM PUBLIC;
+
+--
+-- Name: TABLE tickets; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE services.tickets TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN tickets.tenant_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE services.tickets TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN tickets.kind; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(kind) ON TABLE services.tickets TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN tickets.priority; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(priority) ON TABLE services.tickets TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN tickets.status; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE services.tickets TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN tickets.dek_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(dek_id) ON TABLE services.tickets TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN tickets.over_limit; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(over_limit) ON TABLE services.tickets TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN tickets.outcome; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT UPDATE(outcome) ON TABLE services.tickets TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN tickets.closed_by; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT UPDATE(closed_by) ON TABLE services.tickets TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN tickets.row_version; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT UPDATE(row_version) ON TABLE services.tickets TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION assigned_case(p_ticket_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.assigned_case(p_ticket_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION audit_reporter_event(p_category text, p_action text, p_reason text, p_severity text, p_target uuid, p_target_tenant uuid, p_dek_id uuid, p_reporter_enc bytea, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.audit_reporter_event(p_category text, p_action text, p_reason text, p_severity text, p_target uuid, p_target_tenant uuid, p_dek_id uuid, p_reporter_enc bytea, p_correlation_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION audit_safeguarding(p_category text, p_action text, p_reason text, p_severity text, p_actor_type text, p_actor uuid, p_target_type text, p_target uuid, p_target_tenant uuid, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.audit_safeguarding(p_category text, p_action text, p_reason text, p_severity text, p_actor_type text, p_actor uuid, p_target_type text, p_target uuid, p_target_tenant uuid, p_correlation_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION case_officer_candidates(p_ticket_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.case_officer_candidates(p_ticket_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.case_officer_candidates(p_ticket_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION close_safeguarding_case(p_ticket_id uuid, p_outcome text, p_row_version integer, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.close_safeguarding_case(p_ticket_id uuid, p_outcome text, p_row_version integer, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.close_safeguarding_case(p_ticket_id uuid, p_outcome text, p_row_version integer, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION current_safeguarding_designation(); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.current_safeguarding_designation() FROM PUBLIC;
+GRANT ALL ON FUNCTION services.current_safeguarding_designation() TO app_api;
+
+--
+-- Name: FUNCTION designate_safeguarding_officers(p_officer_person_id uuid, p_alternate_person_id uuid, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.designate_safeguarding_officers(p_officer_person_id uuid, p_alternate_person_id uuid, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.designate_safeguarding_officers(p_officer_person_id uuid, p_alternate_person_id uuid, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION grant_case_access(p_tenant_id uuid, p_ticket_id uuid, p_person_id uuid, p_kind text, p_reason text, p_alert boolean, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.grant_case_access(p_tenant_id uuid, p_ticket_id uuid, p_person_id uuid, p_kind text, p_reason text, p_alert boolean, p_correlation_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION grant_safeguarding_case(p_ticket_id uuid, p_person_id uuid, p_mode text, p_assignee_index bytea, p_assignee_key_version integer, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.grant_safeguarding_case(p_ticket_id uuid, p_person_id uuid, p_mode text, p_assignee_index bytea, p_assignee_key_version integer, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.grant_safeguarding_case(p_ticket_id uuid, p_person_id uuid, p_mode text, p_assignee_index bytea, p_assignee_key_version integer, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION guard_case_access_change(); Type: ACL; Schema: services; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION services.guard_case_access_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_case_record_delete(); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.guard_case_record_delete() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_ticket_change(); Type: ACL; Schema: services; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION services.guard_ticket_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_ticket_delete(); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.guard_ticket_delete() FROM PUBLIC;
+
+--
+-- Name: FUNCTION lead_case(p_ticket_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.lead_case(p_ticket_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION lead_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.lead_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.lead_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION my_own_report(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.my_own_report(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.my_own_report(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: TABLE idempotency_keys; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE services.idempotency_keys TO app_api;
+GRANT SELECT,DELETE ON TABLE services.idempotency_keys TO fn_services_retention;
+
+--
+-- Name: COLUMN idempotency_keys.tenant_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE services.idempotency_keys TO app_api;
+GRANT SELECT(tenant_id) ON TABLE services.idempotency_keys TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN idempotency_keys.principal_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(principal_id) ON TABLE services.idempotency_keys TO app_api;
+GRANT SELECT(principal_id) ON TABLE services.idempotency_keys TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN idempotency_keys.key; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(key) ON TABLE services.idempotency_keys TO app_api;
+GRANT SELECT(key) ON TABLE services.idempotency_keys TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN idempotency_keys.route; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(route) ON TABLE services.idempotency_keys TO app_api;
+GRANT SELECT(route) ON TABLE services.idempotency_keys TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN idempotency_keys.request_hash; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(request_hash) ON TABLE services.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.status_code; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(status_code) ON TABLE services.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.resource_type; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(resource_type) ON TABLE services.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.resource_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(resource_id) ON TABLE services.idempotency_keys TO app_api;
+
+--
+-- Name: COLUMN idempotency_keys.expires_at; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT SELECT(expires_at) ON TABLE services.idempotency_keys TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION my_report_key_tenant(p_key text); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.my_report_key_tenant(p_key text) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.my_report_key_tenant(p_key text) TO app_api;
+
+--
+-- Name: FUNCTION my_report_tenant(); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.my_report_tenant() FROM PUBLIC;
+GRANT ALL ON FUNCTION services.my_report_tenant() TO app_api;
+
+--
+-- Name: FUNCTION officer_case_key(p_ticket_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.officer_case_key(p_ticket_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.officer_case_key(p_ticket_id uuid) TO app_api;
+
+--
+-- Name: TABLE case_access; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE sensitive.case_access TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_access.tenant_id; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE sensitive.case_access TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_access.ticket_id; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(ticket_id) ON TABLE sensitive.case_access TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_access.person_id; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(person_id) ON TABLE sensitive.case_access TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_access.grant_kind; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(grant_kind) ON TABLE sensitive.case_access TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_access.granted_by; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(granted_by) ON TABLE sensitive.case_access TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_access.reason_code; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(reason_code) ON TABLE sensitive.case_access TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_access.ended_at; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT UPDATE(ended_at) ON TABLE sensitive.case_access TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_access.ended_by; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT UPDATE(ended_by) ON TABLE sensitive.case_access TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_access.end_reason; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT UPDATE(end_reason) ON TABLE sensitive.case_access TO fn_services_safeguarding;
+
+--
+-- Name: TABLE case_notes; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE sensitive.case_notes TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_notes.tenant_id; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE sensitive.case_notes TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_notes.ticket_id; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(ticket_id) ON TABLE sensitive.case_notes TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_notes.kind; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(kind) ON TABLE sensitive.case_notes TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_notes.subject_person_id; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(subject_person_id) ON TABLE sensitive.case_notes TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_notes.author_person_id; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(author_person_id) ON TABLE sensitive.case_notes TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_notes.reporter_index; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(reporter_index) ON TABLE sensitive.case_notes TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_notes.reporter_index_key_version; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(reporter_index_key_version) ON TABLE sensitive.case_notes TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_notes.reporter_enc; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(reporter_enc) ON TABLE sensitive.case_notes TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_notes.body_enc; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(body_enc) ON TABLE sensitive.case_notes TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION officer_eligible(p_ticket services.tickets, p_person_id uuid, p_assignee_index bytea, p_assignee_key_version integer); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.officer_eligible(p_ticket services.tickets, p_person_id uuid, p_assignee_index bytea, p_assignee_key_version integer) FROM PUBLIC;
+
+--
+-- Name: FUNCTION officer_safeguarding_case(p_ticket_id uuid, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.officer_safeguarding_case(p_ticket_id uuid, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.officer_safeguarding_case(p_ticket_id uuid, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION officer_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.officer_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.officer_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION own_safeguarding_report(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.own_safeguarding_report(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.own_safeguarding_report(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION purge_expired_idempotency_keys(p_limit integer); Type: ACL; Schema: services; Owner: fn_services_retention
+--
+
+REVOKE ALL ON FUNCTION services.purge_expired_idempotency_keys(p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.purge_expired_idempotency_keys(p_limit integer) TO app_worker;
+
+--
+-- Name: TABLE report_attempts; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE services.report_attempts TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN report_attempts.tenant_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE services.report_attempts TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN report_attempts.reporter_index; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(reporter_index) ON TABLE services.report_attempts TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION recent_report_attempts(p_tenant_id uuid, p_reporter_index bytea); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.recent_report_attempts(p_tenant_id uuid, p_reporter_index bytea) FROM PUBLIC;
+
+--
+-- Name: FUNCTION record_refused_assignment(p_ticket_id uuid, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.record_refused_assignment(p_ticket_id uuid, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.record_refused_assignment(p_ticket_id uuid, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION report_safeguarding_concern(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.report_safeguarding_concern(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.report_safeguarding_concern(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION safeguarding_case_alert(p_alert_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.safeguarding_case_alert(p_alert_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.safeguarding_case_alert(p_alert_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION check_structure_row(); Type: ACL; Schema: sis; Owner: app_migrator
@@ -50630,6 +53889,7 @@ GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.occurred_at; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50647,6 +53907,7 @@ GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.schema_version; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50664,6 +53925,7 @@ GRANT INSERT(schema_version) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(schema_version) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.category; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50681,6 +53943,7 @@ GRANT INSERT(category) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(category) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(category) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(category) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(category) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.action; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50698,6 +53961,7 @@ GRANT INSERT(action) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(action) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(action) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(action) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(action) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.outcome; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50715,6 +53979,7 @@ GRANT INSERT(outcome) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(outcome) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.reason_code; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50732,6 +53997,7 @@ GRANT INSERT(reason_code) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(reason_code) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.severity; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50749,6 +54015,7 @@ GRANT INSERT(severity) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(severity) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.actor_type; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50766,6 +54033,7 @@ GRANT INSERT(actor_type) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(actor_type) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.actor_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50783,6 +54051,7 @@ GRANT INSERT(actor_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(actor_id) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.actor_session_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50800,6 +54069,7 @@ GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.auth_method; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50817,6 +54087,7 @@ GRANT INSERT(auth_method) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(auth_method) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.mfa_level; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50834,6 +54105,7 @@ GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.role_grant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50851,6 +54123,7 @@ GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.on_behalf_of_actor_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50868,6 +54141,7 @@ GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.agent_config_version_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50885,6 +54159,7 @@ GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.agent_run_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50902,6 +54177,7 @@ GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.target_type; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50919,6 +54195,7 @@ GRANT INSERT(target_type) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(target_type) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.target_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50936,6 +54213,7 @@ GRANT INSERT(target_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(target_id) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.target_tenant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50953,6 +54231,7 @@ GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.acting_scope_tenant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50970,6 +54249,7 @@ GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.request_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -50987,6 +54267,7 @@ GRANT INSERT(request_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(request_id) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.correlation_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -51004,6 +54285,7 @@ GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.route; Type: ACL; Schema: audit; Owner: app_migrator
@@ -51021,6 +54303,7 @@ GRANT INSERT(route) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(route) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(route) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(route) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(route) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.context_key_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -51038,6 +54321,7 @@ GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.src_ip_enc; Type: ACL; Schema: audit; Owner: app_migrator
@@ -51055,6 +54339,7 @@ GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.user_agent_enc; Type: ACL; Schema: audit; Owner: app_migrator
@@ -51072,6 +54357,7 @@ GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.subject_person_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -51089,6 +54375,7 @@ GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.details_dek_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -51106,6 +54393,7 @@ GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN events.details; Type: ACL; Schema: audit; Owner: app_migrator
@@ -51123,6 +54411,7 @@ GRANT INSERT(details) ON TABLE audit.events TO fn_core_refdata;
 GRANT INSERT(details) ON TABLE audit.events TO fn_finance_ledger;
 GRANT INSERT(details) ON TABLE audit.events TO fn_admissions_dedupe;
 GRANT INSERT(details) ON TABLE audit.events TO fn_franchise_onboarding;
+GRANT INSERT(details) ON TABLE audit.events TO fn_services_safeguarding;
 
 --
 -- Name: TABLE sealer_state; Type: ACL; Schema: audit; Owner: app_migrator
@@ -51630,6 +54919,7 @@ GRANT INSERT(tenant_id) ON TABLE core.outbox TO fn_core_tenancy;
 GRANT INSERT(tenant_id) ON TABLE core.outbox TO fn_core_memberships;
 GRANT INSERT(tenant_id) ON TABLE core.outbox TO fn_core_grants;
 GRANT INSERT(tenant_id) ON TABLE core.outbox TO fn_core_identity;
+GRANT INSERT(tenant_id) ON TABLE core.outbox TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN outbox.actor_type; Type: ACL; Schema: core; Owner: app_migrator
@@ -51642,6 +54932,7 @@ GRANT INSERT(actor_type) ON TABLE core.outbox TO fn_core_tenancy;
 GRANT INSERT(actor_type) ON TABLE core.outbox TO fn_core_memberships;
 GRANT INSERT(actor_type) ON TABLE core.outbox TO fn_core_grants;
 GRANT INSERT(actor_type) ON TABLE core.outbox TO fn_core_identity;
+GRANT INSERT(actor_type) ON TABLE core.outbox TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN outbox.actor_id; Type: ACL; Schema: core; Owner: app_migrator
@@ -51654,6 +54945,7 @@ GRANT INSERT(actor_id) ON TABLE core.outbox TO fn_core_tenancy;
 GRANT INSERT(actor_id) ON TABLE core.outbox TO fn_core_memberships;
 GRANT INSERT(actor_id) ON TABLE core.outbox TO fn_core_grants;
 GRANT INSERT(actor_id) ON TABLE core.outbox TO fn_core_identity;
+GRANT INSERT(actor_id) ON TABLE core.outbox TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN outbox.event_type; Type: ACL; Schema: core; Owner: app_migrator
@@ -51666,6 +54958,7 @@ GRANT INSERT(event_type) ON TABLE core.outbox TO fn_core_tenancy;
 GRANT INSERT(event_type) ON TABLE core.outbox TO fn_core_memberships;
 GRANT INSERT(event_type) ON TABLE core.outbox TO fn_core_grants;
 GRANT INSERT(event_type) ON TABLE core.outbox TO fn_core_identity;
+GRANT INSERT(event_type) ON TABLE core.outbox TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN outbox.schema_version; Type: ACL; Schema: core; Owner: app_migrator
@@ -51678,6 +54971,7 @@ GRANT INSERT(schema_version) ON TABLE core.outbox TO fn_core_tenancy;
 GRANT INSERT(schema_version) ON TABLE core.outbox TO fn_core_memberships;
 GRANT INSERT(schema_version) ON TABLE core.outbox TO fn_core_grants;
 GRANT INSERT(schema_version) ON TABLE core.outbox TO fn_core_identity;
+GRANT INSERT(schema_version) ON TABLE core.outbox TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN outbox.aggregate_type; Type: ACL; Schema: core; Owner: app_migrator
@@ -51690,6 +54984,7 @@ GRANT INSERT(aggregate_type) ON TABLE core.outbox TO fn_core_tenancy;
 GRANT INSERT(aggregate_type) ON TABLE core.outbox TO fn_core_memberships;
 GRANT INSERT(aggregate_type) ON TABLE core.outbox TO fn_core_grants;
 GRANT INSERT(aggregate_type) ON TABLE core.outbox TO fn_core_identity;
+GRANT INSERT(aggregate_type) ON TABLE core.outbox TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN outbox.aggregate_id; Type: ACL; Schema: core; Owner: app_migrator
@@ -51702,6 +54997,7 @@ GRANT INSERT(aggregate_id) ON TABLE core.outbox TO fn_core_tenancy;
 GRANT INSERT(aggregate_id) ON TABLE core.outbox TO fn_core_memberships;
 GRANT INSERT(aggregate_id) ON TABLE core.outbox TO fn_core_grants;
 GRANT INSERT(aggregate_id) ON TABLE core.outbox TO fn_core_identity;
+GRANT INSERT(aggregate_id) ON TABLE core.outbox TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN outbox.payload; Type: ACL; Schema: core; Owner: app_migrator
@@ -51714,6 +55010,7 @@ GRANT INSERT(payload) ON TABLE core.outbox TO fn_core_tenancy;
 GRANT INSERT(payload) ON TABLE core.outbox TO fn_core_memberships;
 GRANT INSERT(payload) ON TABLE core.outbox TO fn_core_grants;
 GRANT INSERT(payload) ON TABLE core.outbox TO fn_core_identity;
+GRANT INSERT(payload) ON TABLE core.outbox TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN outbox.correlation_id; Type: ACL; Schema: core; Owner: app_migrator
@@ -51726,6 +55023,7 @@ GRANT INSERT(correlation_id) ON TABLE core.outbox TO fn_core_tenancy;
 GRANT INSERT(correlation_id) ON TABLE core.outbox TO fn_core_memberships;
 GRANT INSERT(correlation_id) ON TABLE core.outbox TO fn_core_grants;
 GRANT INSERT(correlation_id) ON TABLE core.outbox TO fn_core_identity;
+GRANT INSERT(correlation_id) ON TABLE core.outbox TO fn_services_safeguarding;
 
 --
 -- Name: TABLE outbox_relay_state; Type: ACL; Schema: core; Owner: app_migrator
@@ -51741,40 +55039,6 @@ GRANT SELECT ON TABLE core.permissions TO app_api;
 GRANT SELECT ON TABLE core.permissions TO app_api_hq;
 GRANT SELECT ON TABLE core.permissions TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE core.permissions TO app_refdata_sync;
-
---
--- Name: TABLE person_tenant_links; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE core.person_tenant_links TO app_api;
-GRANT SELECT ON TABLE core.person_tenant_links TO app_api_hq;
-GRANT SELECT,INSERT ON TABLE core.person_tenant_links TO fn_core_person_links;
-GRANT SELECT ON TABLE core.person_tenant_links TO fn_core_identity;
-
---
--- Name: COLUMN person_tenant_links.tenant_id; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(tenant_id) ON TABLE core.person_tenant_links TO app_worker;
-
---
--- Name: COLUMN person_tenant_links.person_id; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(person_id) ON TABLE core.person_tenant_links TO app_worker;
-
---
--- Name: COLUMN person_tenant_links.valid_from; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(valid_from) ON TABLE core.person_tenant_links TO app_worker;
-
---
--- Name: COLUMN person_tenant_links.valid_to; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(valid_to) ON TABLE core.person_tenant_links TO fn_core_person_links;
-GRANT SELECT(valid_to) ON TABLE core.person_tenant_links TO app_worker;
 
 --
 -- Name: TABLE privacy_erasure_candidates; Type: ACL; Schema: core; Owner: app_migrator
@@ -55187,6 +58451,138 @@ GRANT SELECT ON TABLE ref.languages TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE ref.languages TO app_refdata_sync;
 
 --
+-- Name: TABLE case_alerts; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE services.case_alerts TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_alerts.tenant_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE services.case_alerts TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_alerts.ticket_tenant_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(ticket_tenant_id) ON TABLE services.case_alerts TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_alerts.ticket_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(ticket_id) ON TABLE services.case_alerts TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_alerts.recipient_person_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(recipient_person_id) ON TABLE services.case_alerts TO fn_services_safeguarding;
+
+--
+-- Name: TABLE eligible_officer_reads; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE services.eligible_officer_reads TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN eligible_officer_reads.tenant_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE services.eligible_officer_reads TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN eligible_officer_reads.lead_person_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(lead_person_id) ON TABLE services.eligible_officer_reads TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN eligible_officer_reads.ticket_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(ticket_id) ON TABLE services.eligible_officer_reads TO fn_services_safeguarding;
+
+--
+-- Name: TABLE safeguarding_designations; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE services.safeguarding_designations TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN safeguarding_designations.tenant_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE services.safeguarding_designations TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN safeguarding_designations.officer_person_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(officer_person_id) ON TABLE services.safeguarding_designations TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN safeguarding_designations.alternate_person_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(alternate_person_id) ON TABLE services.safeguarding_designations TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN safeguarding_designations.designated_by; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(designated_by) ON TABLE services.safeguarding_designations TO fn_services_safeguarding;
+
+--
+-- Name: TABLE ticket_events; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE services.ticket_events TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN ticket_events.tenant_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE services.ticket_events TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN ticket_events.ticket_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(ticket_id) ON TABLE services.ticket_events TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN ticket_events.event; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(event) ON TABLE services.ticket_events TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN ticket_events.person_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(person_id) ON TABLE services.ticket_events TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN ticket_events.actor_type; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(actor_type) ON TABLE services.ticket_events TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN ticket_events.actor_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(actor_id) ON TABLE services.ticket_events TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN ticket_events.reason_code; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(reason_code) ON TABLE services.ticket_events TO fn_services_safeguarding;
+
+--
 -- Name: TABLE academic_calendars; Type: ACL; Schema: sis; Owner: app_migrator
 --
 
@@ -55463,7 +58859,7 @@ GRANT SELECT ON TABLE sis.session_types TO app_api;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_sis_retention [admin], fn_sis_retention [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_retention [admin], fn_sis_retention [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
@@ -55496,4 +58892,6 @@ GRANT SELECT ON TABLE sis.session_types TO app_api;
 -- fn_notifications_retention NOLOGIN NOINHERIT
 -- fn_privacy_requests NOLOGIN NOINHERIT
 -- fn_privacy_retention NOLOGIN NOINHERIT
+-- fn_services_retention NOLOGIN NOINHERIT
+-- fn_services_safeguarding NOLOGIN NOINHERIT
 -- fn_sis_retention NOLOGIN NOINHERIT
