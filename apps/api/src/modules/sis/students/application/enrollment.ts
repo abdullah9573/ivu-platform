@@ -20,6 +20,7 @@ import {
   type EnrollmentGateFacts,
   type EnrollmentOutcome,
 } from '../domain/student-rules.js';
+import { raiseEnrollmentAlert } from './enrollment-alerts.js';
 
 // Creating the student record and the program enrollment from an accepted
 // application (Milestone 1 task 28; SRS CMS-ADM-05, HEF-01, CMS-SIS-02;
@@ -35,7 +36,7 @@ import {
 // 2. the enrollment gate (task 16, activity `enrol`) runs for a ready
 //    application; a refusal is audited by the gate (HEF-01 "deny and log")
 //    and nothing is created;
-// 3. the definer creates the student record (once per person), the program
+// 3. the definer creates the student record (once per human), the program
 //    enrollment, its history and the delivering link with the gate's
 //    authorization, and their audit events, in one transaction;
 // 4. the student's person links are brought in line (core.link_student()) in
@@ -156,7 +157,11 @@ export async function enrollAcceptedApplication(
     outcome = probe;
   } else {
     const decision = await checkEnrollmentGate(db, caller, enrollmentGateRequest(facts));
-    if (!decision.allowed) return { kind: 'refused', code: decision.reasonCode };
+    if (!decision.allowed) {
+      // Staff hear that it is held, never why (owner decision 2026-12-24).
+      await raiseEnrollmentAlert(db, caller.context, applicationId);
+      return { kind: 'refused', code: decision.reasonCode };
+    }
     const written = await callDefiner(
       db,
       caller.context,
@@ -168,9 +173,18 @@ export async function enrollAcceptedApplication(
   }
   if (outcome.kind === 'enrolled') {
     await linkStudentPersons(db, caller.context, outcome.studentId);
+  } else if (outcome.kind === 'waiting' && HELD_CODES.has(outcome.code)) {
+    await raiseEnrollmentAlert(db, caller.context, applicationId);
   }
   return outcome;
 }
+
+/**
+ * Waiting codes that hold an accepted application with every condition met
+ * (a check, a duplicate-person review): staff are told, once each. A normal
+ * wait (not accepted, a condition pending) tells nobody.
+ */
+const HELD_CODES: ReadonlySet<string> = new Set(['checks_not_passed', 'duplicate_person_review']);
 
 /**
  * The same step, for a caller that must never fail because of it (the

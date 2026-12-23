@@ -1,4 +1,5 @@
 import type { ModuleJobSet, ScheduledTask } from '../../platform/index.js';
+import { publishEnrollmentAlerts } from './students/application/enrollment-alerts.js';
 import {
   reconcileStudentPersonLinks,
   runEnrollmentSweep,
@@ -13,6 +14,9 @@ import {
 // a failure after the acceptance, a condition met later or a resolved
 // duplicate-person review still ends in one student record. A refusal of
 // the gate is audited each run (HEF-01); the intake's end bounds the runs.
+// `sis-enrollment-alerts` (every minute) publishes each raised
+// enrollment-on-hold alert as a core outbox event (D9), so the notification
+// triggers tell the staff (owner decision 2026-12-24).
 // `sis-student-person-links` (every 15 minutes) brings the student person
 // links in line with the student links (core.reconcile_student_links()).
 
@@ -33,6 +37,13 @@ export function sisJobSet(): ModuleJobSet {
           everyMs: 60 * 60 * 1000,
           run: async () => {
             cursor = (await runEnrollmentSweep(context.db, { after: cursor })).nextCursor;
+          },
+        },
+        {
+          name: 'sis-enrollment-alerts',
+          everyMs: 60 * 1000,
+          run: async () => {
+            await publishEnrollmentAlerts(context.db);
           },
         },
         {

@@ -356,6 +356,8 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
         'identity_hmac',
         'identity_hmac_key_version',
       ]),
+      // Whether the persons of a human are still active (task 28).
+      [SIS_ENROLLMENT_OWNER]: columns('SELECT', ['id', 'status']),
       [IDENTITY_OWNER]: columnPrivileges([
         // The key version finds fingerprinted persons for the worker's
         // clean-up (core.unindex_withdrawn_applicants(), task 25).
@@ -1514,6 +1516,15 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
     kind: 'S',
     scopeColumns: ['student_id'],
     grants: { ...STUDENT_READERS, [SIS_ENROLLMENT_OWNER]: ['INSERT'] },
+  },
+  // Staff told that an accepted applicant is not enrolled yet (owner
+  // decision 2026-12-24): only the definers' owner reads and writes it.
+  {
+    table: 'sis.enrollment_alerts',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [SIS_ENROLLMENT_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: { [SIS_ENROLLMENT_OWNER]: { published_at: ['UPDATE'] } },
   },
 ];
 
@@ -4100,9 +4111,17 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'sis.enroll_accepted_application(uuid, uuid, uuid)': ['app_api', 'app_worker'],
   'sis.pending_enrollments(uuid, integer, timestamp with time zone)': ['app_worker'],
   'sis.refuse_enrolled_offer_withdrawal()': [],
+  'sis.refuse_reopening_joined_link()': [],
+  'admissions.linked_persons(uuid)': [],
   'core.link_student(uuid)': ['app_api', 'app_worker'],
   'core.reconcile_student_links(integer)': ['app_worker'],
   'core.set_own_emergency_contact(bytea, integer)': ['app_api'],
+  // The enrollment-on-hold alerts (owner decision 2026-12-24).
+  'core.enrollment_alert_recipients(uuid)': [SIS_ENROLLMENT_OWNER],
+  'sis.raise_enrollment_alert(uuid)': ['app_api', 'app_worker'],
+  'sis.pending_enrollment_alerts(integer)': ['app_worker'],
+  'sis.mark_enrollment_alert_published(uuid)': ['app_worker'],
+  'sis.enrollment_alert(uuid)': ['app_worker'],
 };
 
 /**

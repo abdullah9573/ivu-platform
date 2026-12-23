@@ -130,6 +130,10 @@ CREATE TABLE sis.program_enrollments (
   application_id uuid NOT NULL,
   -- The enrollment gate's authorization at enrollment (task 16, HEF-01).
   program_authorization_id uuid NOT NULL,
+  -- The person who applied (core.persons, loose): the student, or a person
+  -- HQ linked to the student as the same human (task 25; owner decision
+  -- 2026-12-24), whose enrollment joined the surviving record.
+  applicant_person_id uuid NOT NULL,
   status text NOT NULL DEFAULT 'active' CONSTRAINT program_enrollments_status_known
     CHECK (status IN ('active', 'completed', 'withdrawn', 'transferred_out', 'dismissed')),
   -- The intake session's first day (D7: a civil date).
@@ -154,6 +158,7 @@ COMMENT ON COLUMN sis.program_enrollments.intake_id IS 'class=internal';
 COMMENT ON COLUMN sis.program_enrollments.enrolled_via_tenant_id IS 'class=internal';
 COMMENT ON COLUMN sis.program_enrollments.application_id IS 'class=internal';
 COMMENT ON COLUMN sis.program_enrollments.program_authorization_id IS 'class=internal';
+COMMENT ON COLUMN sis.program_enrollments.applicant_person_id IS 'class=internal';
 COMMENT ON COLUMN sis.program_enrollments.status IS 'class=internal';
 COMMENT ON COLUMN sis.program_enrollments.started_on IS 'class=internal';
 COMMENT ON COLUMN sis.program_enrollments.completed_on IS 'class=internal';
@@ -161,6 +166,9 @@ COMMENT ON COLUMN sis.program_enrollments.row_version IS 'class=internal';
 COMMENT ON COLUMN sis.program_enrollments.created_at IS 'class=internal';
 COMMENT ON COLUMN sis.program_enrollments.updated_at IS 'class=internal';
 CREATE INDEX program_enrollments_intake_idx ON sis.program_enrollments (intake_id);
+-- A franchise reads its own enrollments (the per-enrollment policy).
+CREATE INDEX program_enrollments_via_idx
+  ON sis.program_enrollments (enrolled_via_tenant_id, student_id);
 
 -- ---------------------------------------------------------------------------
 -- status_history (kind S, append-only)
@@ -233,6 +241,7 @@ BEGIN
      OR NEW.enrolled_via_tenant_id IS DISTINCT FROM OLD.enrolled_via_tenant_id
      OR NEW.application_id IS DISTINCT FROM OLD.application_id
      OR NEW.program_authorization_id IS DISTINCT FROM OLD.program_authorization_id
+     OR NEW.applicant_person_id IS DISTINCT FROM OLD.applicant_person_id
      OR NEW.started_on IS DISTINCT FROM OLD.started_on
      OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
     RAISE EXCEPTION 'sis.enrollment_immutable: the version, cohort, recruiting tenant and source never change'
@@ -326,14 +335,32 @@ CREATE POLICY academic_select ON sis.students FOR SELECT TO app_api
                               FROM app.scope_students s)::uuid[]));
 CREATE POLICY hq_select ON sis.students FOR SELECT TO app_api_hq
   USING ((SELECT app.scope_all()));
+-- An enrollment is seen per enrollment, not per student (owner decision
+-- 2026-12-24): the student themself, or a franchise in whose academic
+-- scope the student is and through which the enrollment was made, never
+-- one made through another franchise.
 CREATE POLICY academic_select ON sis.program_enrollments FOR SELECT TO app_api
-  USING (student_id = ANY ((SELECT pg_catalog.array_agg(s.student_id)
-                              FROM app.scope_students s)::uuid[]));
+  USING (student_id = (SELECT app.person_id())
+         OR (enrolled_via_tenant_id = ANY ((SELECT app.tenant_ids())::uuid[])
+             AND student_id = ANY ((SELECT pg_catalog.array_agg(s.student_id)
+                                      FROM app.scope_students s)::uuid[])
+             -- The link of that same tenant is current: a caller holding
+             -- two tenants never sees one's enrollment through the other's
+             -- link (domain review).
+             AND EXISTS (SELECT 1 FROM sis.student_tenant_links l
+                          WHERE l.student_id = program_enrollments.student_id
+                            AND l.tenant_id = program_enrollments.enrolled_via_tenant_id
+                            AND l.valid_from <= pg_catalog.now()
+                            AND (l.valid_to IS NULL OR l.valid_to > pg_catalog.now()))));
 CREATE POLICY hq_select ON sis.program_enrollments FOR SELECT TO app_api_hq
   USING ((SELECT app.scope_all()));
+-- The timeline of an enrollment follows the enrollment's visibility.
 CREATE POLICY academic_select ON sis.status_history FOR SELECT TO app_api
-  USING (student_id = ANY ((SELECT pg_catalog.array_agg(s.student_id)
-                              FROM app.scope_students s)::uuid[]));
+  USING (student_id = (SELECT app.person_id())
+         OR (student_id = ANY ((SELECT pg_catalog.array_agg(s.student_id)
+                                  FROM app.scope_students s)::uuid[])
+             AND entity_id IN (SELECT e.id FROM sis.program_enrollments e
+                                WHERE e.student_id = status_history.student_id)));
 CREATE POLICY hq_select ON sis.status_history FOR SELECT TO app_api_hq
   USING ((SELECT app.scope_all()));
 

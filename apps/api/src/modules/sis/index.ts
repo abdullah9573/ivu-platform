@@ -12,6 +12,15 @@ export {
   tryEnrollAcceptedApplication,
 } from './students/application/enrollment.js';
 export { isStudent } from './students/application/student-records.js';
+// The enrollment-on-hold alerts, for the notification triggers (task 28).
+export {
+  ENROLLMENT_ALERT_AUDIENCES,
+  readEnrollmentAlert,
+} from './students/application/enrollment-alerts.js';
+export type {
+  EnrollmentAlertAudience,
+  EnrollmentAlertFacts,
+} from './students/application/enrollment-alerts.js';
 export {
   ENROLLMENT_WAITING_CODES,
   STUDENT_NUMBER_PATTERN,

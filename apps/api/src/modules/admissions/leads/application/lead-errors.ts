@@ -45,6 +45,12 @@ const REFUSALS: Readonly<
   // A hold placed between the check and the shred (task 24): the generic
   // retry answer, never one that names the hold (SEC-08).
   'admissions.lead_shred_held': { status: 409, code: 'admissions.retry' },
+  // Milestone 1 task 28: an enrollment joined the surviving record through
+  // this link, which therefore stays (the enrollment cannot move back).
+  'admissions.duplicate_person_enrolled': {
+    status: 409,
+    code: 'admissions.duplicate_person_enrolled',
+  },
   'admissions.lead_shred_invalid': { status: 409, code: 'admissions.lead_status_invalid' },
   // The HQ duplicate-person queue (task 25, migration 20261223180200). An
   // unavailable person (erased, or under a legal hold) gets one generic
