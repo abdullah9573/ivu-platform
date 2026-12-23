@@ -538,11 +538,10 @@ REVOKE ALL ON FUNCTION finance.invoice_has_credit_note(uuid, uuid) FROM PUBLIC;
 
 -- True when a posted or closed reconciliation run already holds a statement
 -- refund line of this provider reference in its queue; with p_money_only,
--- only an item with a money difference (settled through clearing by an
--- adjustment): posting the refund too would take the money out of provider
--- clearing twice. A line queued with no difference (the refund was still
--- pending, or only its day differs) waits for the refund's own posting
--- (task 54 domain review).
+-- only an item that took the whole line out of clearing (the matching knew
+-- no refund of ours): posting the refund too would take the money out
+-- twice. A line queued against our refund (its difference only) waits for
+-- the refund's own posting (task 54 reviews).
 CREATE FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid,
                                            p_provider_refund_ref text, p_money_only boolean)
   RETURNS boolean
@@ -557,7 +556,7 @@ CREATE FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_
      WHERE i.tenant_id = p_tenant_id AND r.provider_account_id = p_provider_account_id
        AND r.status IN ('posted', 'closed') AND l.kind = 'refund'
        AND l.provider_ref = p_provider_refund_ref
-       AND (NOT p_money_only OR i.difference_minor <> 0));
+       AND (NOT p_money_only OR i.difference_minor = -l.amount_minor));
 COMMENT ON FUNCTION finance.refund_line_queued(uuid, uuid, text, boolean) IS
   'True when a posted run queued a statement refund line of this reference (task 54).';
 REVOKE ALL ON FUNCTION finance.refund_line_queued(uuid, uuid, text, boolean) FROM PUBLIC;
@@ -881,12 +880,17 @@ BEGIN
     ELSIF NEW.journal_entry_id IS NOT NULL OR NEW.refund_date IS NOT NULL THEN
       RAISE EXCEPTION 'finance.status_step_invalid: only a succeeded refund is posted'
         USING ERRCODE = 'check_violation';
-    ELSIF NEW.status = 'failed'
-          AND finance.refund_line_queued(OLD.tenant_id, OLD.provider_account_id,
-                                         coalesce(NEW.provider_refund_ref, OLD.provider_refund_ref),
-                                         false) THEN
-      -- The provider's statement shows the money left: never freed for a
-      -- second refund on a later "failed" answer.
+    ELSIF NEW.status = 'failed' AND EXISTS (
+            SELECT 1 FROM finance.statement_lines l
+              JOIN finance.reconciliation_runs r
+                ON r.tenant_id = l.tenant_id AND r.statement_id = l.statement_id
+             WHERE l.tenant_id = OLD.tenant_id AND l.kind = 'refund'
+               AND l.provider_ref = coalesce(NEW.provider_refund_ref, OLD.provider_refund_ref)
+               AND r.provider_account_id = OLD.provider_account_id
+               AND r.status <> 'superseded') THEN
+      -- A provider statement under reconciliation (proposed, posted or
+      -- closed) shows the money left: never freed for a second refund on a
+      -- later "failed" answer (task 54 commit review).
       RAISE EXCEPTION 'finance.refund_settled_by_reconciliation: a posted run already queued this refund line'
         USING ERRCODE = 'check_violation';
     END IF;
@@ -953,13 +957,17 @@ COMMENT ON FUNCTION finance.guard_reconciliation_refund_match_insert() IS
   'BEFORE INSERT trigger: a statement refund line matched only with its run, to its exact refund, once (FINF-05).';
 REVOKE ALL ON FUNCTION finance.guard_reconciliation_refund_match_insert() FROM PUBLIC;
 
--- Runs and refunds (task 54 commit review): a run is posted only if none of
--- its refund lines names a refund of the account that succeeded since the
--- run was proposed (the queue would then take the refund out of clearing a
--- second time: run the matching again), and none of its refund matches is
+-- Runs and refunds (task 54 commit and domain reviews): a run is posted only
+-- while each of its queued refund lines still says what the refund's
+-- current state says, compared by state, never by time: the difference the
+-- matching would store now (the refund's amount less the line's for a sent
+-- or succeeded refund of the account in the line's currency, otherwise the
+-- whole line out of clearing) must equal the stored one. A refund that
+-- became known, succeeded or failed since the matching ran makes them
+-- differ: run the matching again. And none of the run's refund matches is
 -- matched by another posted or closed run. A second BEFORE trigger beside
--- the task 32 run guard, which is not replaced; both run under the
--- account's reconciliation lock.
+-- the task 32 run guard, which is not replaced; it runs under the
+-- account's reconciliation lock, which every refund outcome takes too.
 CREATE FUNCTION finance.guard_reconciliation_run_refunds() RETURNS trigger
   LANGUAGE plpgsql
   SET search_path = pg_catalog, pg_temp
@@ -971,12 +979,15 @@ BEGIN
          JOIN finance.statement_lines l
            ON l.tenant_id = i.tenant_id AND l.statement_id = i.statement_id
           AND l.line_no = i.line_no AND l.kind = 'refund'
-         JOIN finance.refunds f
+         LEFT JOIN finance.refunds f
            ON f.tenant_id = i.tenant_id AND f.provider_account_id = OLD.provider_account_id
-          AND f.provider_refund_ref = l.provider_ref AND f.status = 'succeeded'
+          AND f.provider_refund_ref = l.provider_ref AND f.status IN ('sent', 'succeeded')
+          AND f.currency = l.currency
         WHERE i.tenant_id = OLD.tenant_id AND i.run_id = OLD.id
-          AND f.completed_at >= OLD.requested_at) THEN
-    RAISE EXCEPTION 'finance.refund_changed_since_run: a refund of the run succeeded after it was proposed; run the matching again'
+          AND i.difference_minor IS DISTINCT FROM
+              CASE WHEN f.id IS NULL THEN -l.amount_minor
+                   ELSE f.amount_minor - l.amount_minor END) THEN
+    RAISE EXCEPTION 'finance.refund_changed_since_run: a refund of the run changed since the matching ran; run the matching again'
       USING ERRCODE = 'check_violation';
   END IF;
   IF EXISTS (

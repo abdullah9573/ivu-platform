@@ -186,15 +186,16 @@ export function matchStatement(input: {
           refundMatches.push({ lineNo: line.lineNo, refundId: refund.id });
         } else {
           // Settled through the queue (an adjustment), never taking a
-          // refund out of clearing twice (task 54 domain review): a line
-          // naming a posted refund (or relisting one another run matched)
-          // differs only by what the ledger has not already taken out (zero
-          // for a date difference or an equal relisting); a line naming a
-          // refund still pending at the provider waits for the refund's own
-          // posting (zero); a line without a refund takes its whole amount.
+          // refund out of clearing twice (task 54 reviews): a line naming a
+          // sent or succeeded refund of ours differs only by the refund's
+          // amount less the line's (zero for a date difference, an equal
+          // relisting or an equal pending refund; the refund's own posting
+          // takes its amount out); a line without one takes its whole
+          // amount. The database refuses to post the run once a refund's
+          // state no longer gives the stored difference.
           let difference = -line.amountMinor;
           if (refund !== undefined && refund.currency === line.currency) {
-            difference = refund.refundDate === null ? 0n : refund.amountMinor - line.amountMinor;
+            difference = refund.amountMinor - line.amountMinor;
           }
           items.push({
             kind: 'line_unsupported',

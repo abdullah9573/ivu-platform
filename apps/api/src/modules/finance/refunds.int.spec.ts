@@ -1302,6 +1302,106 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
     });
   });
 
+  describe('reconciliation races, failed refunds (task 54 domain review)', () => {
+    it('never lets a pending refund fail once its line is under reconciliation', async () => {
+      const book = await newBook();
+      const opening = await requestOpening(
+        api.writer,
+        writeRequest(reconOfficer, book.tenantId),
+        book.accountId,
+        { cutoffDate: DAY },
+        later,
+      );
+      await decideOpening(
+        api.writer,
+        writeRequest(reconApprover, book.tenantId),
+        opening.opening.id,
+        'approve',
+      );
+      const paid = await paidInvoice(book, [{ kind: 'tuition', amountMinor: '40000' }]);
+      const requested = await refund(book, paid.payments[0]!.id, {
+        amountMinor: '40000',
+        reasonCode: 'program_cancelled',
+      });
+      refundOutcome = 'pending';
+      try {
+        expect((await decide(book, requested.refund.id, 'approve')).refund.status).toBe('sent');
+        const bytes = fakeStatementFile({
+          statementRef: `stmt_example_${randomUUID().slice(0, 8)}`,
+          accountRef: book.accountRef,
+          currency: XTS,
+          periodStart: DAY,
+          periodEnd: DAY,
+          lines: [
+            {
+              kind: 'charge',
+              providerRef: paid.payments[0]!.ref,
+              amountMinor: '40000',
+              bookedOn: DAY,
+            },
+            {
+              kind: 'refund',
+              providerRef: `fake_re_${requested.refund.id.replaceAll('-', '')}`,
+              amountMinor: '40000',
+              bookedOn: DAY,
+            },
+          ],
+        });
+        const statement = await importStatement(
+          api.writer,
+          storage,
+          parser,
+          writeRequest(reconOfficer, book.tenantId),
+          { providerAccountId: book.accountId, fileId: await statementFile(book, bytes) },
+          later,
+        );
+        const run = await runReconciliation(
+          api.writer,
+          writeRequest(reconOfficer, book.tenantId),
+          statement.statement.id,
+        );
+        // The pending refund's line waits for the refund (no money difference).
+        expect(run.run.openItemCount).toBe(1);
+        // The statement shows the money left: a later "failed" answer is
+        // refused, so the money is never freed for a second refund.
+        refundOutcome = 'failed';
+        expect(
+          await problemOf(
+            sendRefund(
+              api.writer,
+              sending,
+              writeRequest(book.approver, book.tenantId),
+              requested.refund.id,
+              now,
+            ),
+          ),
+        ).toEqual({ status: 409, code: 'finance.refund_settled_by_reconciliation' });
+        expect(
+          (
+            await asApi(book.officer, [book.tenantId], (tx) =>
+              tx.execute<{ status: string }>(
+                sql`SELECT f.status FROM finance.refunds f
+                     WHERE f.tenant_id = ${book.tenantId}::uuid
+                       AND f.id = ${requested.refund.id}::uuid`,
+              ),
+            )
+          ).rows[0]!.status,
+        ).toBe('sent');
+        // The line still matches the pending refund's state: the run posts.
+        const posted = await postRun(
+          api.writer,
+          writeRequest(reconApprover, book.tenantId),
+          run.run.id,
+          later,
+          () => undefined,
+        );
+        expect(posted.run.status).toBe('posted');
+      } finally {
+        refundOutcome = 'succeeded';
+      }
+    });
+  });
+
   describe('tenant walls (TEN-01)', () => {
     it('keeps refund rows, refund matches and refund rules inside their tenant for every login role', async () => {
       const books: Book[] = [];

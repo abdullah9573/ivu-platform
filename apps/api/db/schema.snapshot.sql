@@ -15930,12 +15930,15 @@ BEGIN
          JOIN finance.statement_lines l
            ON l.tenant_id = i.tenant_id AND l.statement_id = i.statement_id
           AND l.line_no = i.line_no AND l.kind = 'refund'
-         JOIN finance.refunds f
+         LEFT JOIN finance.refunds f
            ON f.tenant_id = i.tenant_id AND f.provider_account_id = OLD.provider_account_id
-          AND f.provider_refund_ref = l.provider_ref AND f.status = 'succeeded'
+          AND f.provider_refund_ref = l.provider_ref AND f.status IN ('sent', 'succeeded')
+          AND f.currency = l.currency
         WHERE i.tenant_id = OLD.tenant_id AND i.run_id = OLD.id
-          AND f.completed_at >= OLD.requested_at) THEN
-    RAISE EXCEPTION 'finance.refund_changed_since_run: a refund of the run succeeded after it was proposed; run the matching again'
+          AND i.difference_minor IS DISTINCT FROM
+              CASE WHEN f.id IS NULL THEN -l.amount_minor
+                   ELSE f.amount_minor - l.amount_minor END) THEN
+    RAISE EXCEPTION 'finance.refund_changed_since_run: a refund of the run changed since the matching ran; run the matching again'
       USING ERRCODE = 'check_violation';
   END IF;
   IF EXISTS (
@@ -16155,12 +16158,17 @@ BEGIN
     ELSIF NEW.journal_entry_id IS NOT NULL OR NEW.refund_date IS NOT NULL THEN
       RAISE EXCEPTION 'finance.status_step_invalid: only a succeeded refund is posted'
         USING ERRCODE = 'check_violation';
-    ELSIF NEW.status = 'failed'
-          AND finance.refund_line_queued(OLD.tenant_id, OLD.provider_account_id,
-                                         coalesce(NEW.provider_refund_ref, OLD.provider_refund_ref),
-                                         false) THEN
-      -- The provider's statement shows the money left: never freed for a
-      -- second refund on a later "failed" answer.
+    ELSIF NEW.status = 'failed' AND EXISTS (
+            SELECT 1 FROM finance.statement_lines l
+              JOIN finance.reconciliation_runs r
+                ON r.tenant_id = l.tenant_id AND r.statement_id = l.statement_id
+             WHERE l.tenant_id = OLD.tenant_id AND l.kind = 'refund'
+               AND l.provider_ref = coalesce(NEW.provider_refund_ref, OLD.provider_refund_ref)
+               AND r.provider_account_id = OLD.provider_account_id
+               AND r.status <> 'superseded') THEN
+      -- A provider statement under reconciliation (proposed, posted or
+      -- closed) shows the money left: never freed for a second refund on a
+      -- later "failed" answer (task 54 commit review).
       RAISE EXCEPTION 'finance.refund_settled_by_reconciliation: a posted run already queued this refund line'
         USING ERRCODE = 'check_violation';
     END IF;
@@ -18221,7 +18229,7 @@ COMMENT ON COLUMN finance.statement_lines.booked_on IS 'class=internal';
 CREATE FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text, p_money_only boolean) RETURNS boolean
     LANGUAGE sql STABLE
     SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN ((p_provider_refund_ref IS NOT NULL) AND (EXISTS (SELECT 1 FROM ((finance.reconciliation_items i JOIN finance.reconciliation_runs r ON (((r.tenant_id = i.tenant_id) AND (r.id = i.run_id)))) JOIN finance.statement_lines l ON (((l.tenant_id = i.tenant_id) AND (l.statement_id = i.statement_id) AND (l.line_no = i.line_no)))) WHERE ((i.tenant_id = refund_line_queued.p_tenant_id) AND (r.provider_account_id = refund_line_queued.p_provider_account_id) AND (r.status = ANY (ARRAY['posted'::text, 'closed'::text])) AND (l.kind = 'refund'::text) AND (l.provider_ref = refund_line_queued.p_provider_refund_ref) AND ((NOT refund_line_queued.p_money_only) OR (i.difference_minor <> 0))))));
+    RETURN ((p_provider_refund_ref IS NOT NULL) AND (EXISTS (SELECT 1 FROM ((finance.reconciliation_items i JOIN finance.reconciliation_runs r ON (((r.tenant_id = i.tenant_id) AND (r.id = i.run_id)))) JOIN finance.statement_lines l ON (((l.tenant_id = i.tenant_id) AND (l.statement_id = i.statement_id) AND (l.line_no = i.line_no)))) WHERE ((i.tenant_id = refund_line_queued.p_tenant_id) AND (r.provider_account_id = refund_line_queued.p_provider_account_id) AND (r.status = ANY (ARRAY['posted'::text, 'closed'::text])) AND (l.kind = 'refund'::text) AND (l.provider_ref = refund_line_queued.p_provider_refund_ref) AND ((NOT refund_line_queued.p_money_only) OR (i.difference_minor = (- l.amount_minor)))))));
 
 ALTER FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text, p_money_only boolean) OWNER TO app_migrator;
 

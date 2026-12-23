@@ -171,6 +171,7 @@ describe('statement matching (M1-32, FINF-05)', () => {
         line({ lineNo: 4, kind: 'refund', providerRef: 'fake_re_4', amountMinor: 800n }),
         line({ lineNo: 5, kind: 'refund', providerRef: 'fake_re_5', amountMinor: 900n }),
         line({ lineNo: 6, kind: 'refund', providerRef: 'fake_re_6', amountMinor: 50n }),
+        line({ lineNo: 7, kind: 'refund', providerRef: 'fake_re_7', amountMinor: 1_000n }),
       ],
       payments: [],
       refunds: [
@@ -195,6 +196,8 @@ describe('statement matching (M1-32, FINF-05)', () => {
         },
         // Still pending at the provider: waits for its own posting.
         { ...refund, id: 'r5', providerRef: 'fake_re_5', amountMinor: 900n, refundDate: null },
+        // Pending for another amount: the difference shows, never hidden.
+        { ...refund, id: 'r7', providerRef: 'fake_re_7', amountMinor: 990n, refundDate: null },
       ],
     });
     expect(result.refundMatches).toEqual([{ lineNo: 1, refundId: 'r1' }]);
@@ -208,6 +211,7 @@ describe('statement matching (M1-32, FINF-05)', () => {
       { kind: 'line_unsupported', lineNo: 5, paymentId: null, differenceMinor: 0n },
       // No refund of ours: the provider took the whole line.
       { kind: 'line_unsupported', lineNo: 6, paymentId: null, differenceMinor: -50n },
+      { kind: 'line_unsupported', lineNo: 7, paymentId: null, differenceMinor: -10n },
     ]);
   });
 
