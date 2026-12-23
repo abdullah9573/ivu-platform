@@ -292,6 +292,21 @@ export function refdataRows(set: RefdataSet): RefdataRows {
     }
   }
 
+  // Eligibility rules (CMS-ADM-03; task 26), after their program versions.
+  for (const rule of curriculum.eligibilityRules ?? []) {
+    add('curriculum.eligibility_rule_versions', {
+      id: rule.id,
+      program_version_id: programVersionId.get(
+        `${rule.programVersion.code}@${rule.programVersion.version}`,
+      )!,
+      version_no: rule.versionNo,
+      status: rule.status,
+      effective_from: rule.effectiveFrom,
+      checks: rule.checks,
+      ...approvedCurriculum(rule.approval),
+    });
+  }
+
   // Compliance (REG-01, REG-02, HEF-01).
   const compliance = set.compliance;
   const approvedCompliance = (id: string) => approvalFields(compliance.approvals, id);

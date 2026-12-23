@@ -54,6 +54,8 @@ export const CATALOG_CODES = [
   'admissions.eligibility_exception.decide',
   'admissions.appeal.decide',
   'admissions.duplicate_person.review',
+  // Identity confirmation by the HQ admissions officer (task 26, Decisions 51).
+  'admissions.identity.confirm',
   'cms.content.edit',
   'cms.content.publish',
   'finance.ledger.read',

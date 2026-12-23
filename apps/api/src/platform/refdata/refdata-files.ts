@@ -353,6 +353,7 @@ function checkReferences(set: RefdataSet, problems: string[]): void {
         ...version.requirements.map((requirement) => requirement.id),
       ]),
     ]),
+    ...(set.curriculum.eligibilityRules ?? []).map((rule) => rule.id),
     ...set.compliance.countryPolicies.map((policy) => policy.id),
     ...set.compliance.programAuthorizations.map((authorization) => authorization.id),
     ...set.privacy.notices.flatMap((notice) => [
@@ -573,6 +574,29 @@ function checkReferences(set: RefdataSet, problems: string[]): void {
         version.outcomes.map((outcome) => String(outcome.position)),
       );
     }
+  }
+
+  // Eligibility rules (task 26): each names a known program version, its
+  // version numbers and check codes are unique, and it is approved.
+  const rules = curriculum.eligibilityRules ?? [];
+  unique(
+    'curriculum.json',
+    'eligibility rule version',
+    rules.map(
+      (rule) => `${rule.programVersion.code}@${rule.programVersion.version}#${rule.versionNo}`,
+    ),
+  );
+  for (const rule of rules) {
+    const name = `eligibility rule ${rule.programVersion.code} v${rule.programVersion.version} #${rule.versionNo}`;
+    needApproval('curriculum', name, rule.approval);
+    if (!programVersions.has(`${rule.programVersion.code}@${rule.programVersion.version}`)) {
+      problem(`curriculum.json: ${name} names an unknown program version`);
+    }
+    unique(
+      'curriculum.json',
+      `${name} check`,
+      rule.checks.map((check) => check.code),
+    );
   }
 
   // compliance.json

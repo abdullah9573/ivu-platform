@@ -203,6 +203,8 @@ export class AppModule {
           keyStore,
           // Only applicants use their own application routes (Decisions 13; task 24).
           applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
+          // Staff downloads of application documents (task 26).
+          fileStorage,
           ...(options.alert === undefined ? {} : { alert: options.alert }),
         }),
         // Franchise applications and due diligence (Milestone 1 task 19).

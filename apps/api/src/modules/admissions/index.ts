@@ -3,8 +3,9 @@
 // task 23, OPS-02), and the tenants' catalog entries with the public program
 // catalog (Milestone 1 task 22), and applications with their documents
 // (Milestone 1 task 24) with the HQ duplicate-person queue (Milestone 1
-// task 25). Eligibility and offers come with tasks 26 and 27. Other code imports it only through this file
-// (ADR-009).
+// task 25), and eligibility decisions with identity confirmations (Milestone
+// 1 task 26). Offers come with task 27. Other code imports it only through
+// this file (ADR-009).
 export { AdmissionsModule } from './admissions.module.js';
 export type { AdmissionsModuleOptions } from './admissions.module.js';
 export {
@@ -78,6 +79,24 @@ export type {
   DuplicatePersonAction,
   DuplicatePersonOutcome,
 } from './duplicate-persons/application/duplicate-persons.js';
+export {
+  confirmApplicantIdentity,
+  decideEligibilityException,
+  evaluateEligibility,
+  issueStaffDocumentDownload,
+  listEligibilityExceptions,
+  readHqEligibility,
+  readOfferBlockers,
+  readTenantEligibility,
+  recordEligibilityCheck,
+  requestEligibilityException,
+} from './eligibility/application/eligibility.js';
+export type {
+  EligibilityCaller,
+  EligibilityOutcomeView,
+  HqEligibilityWrite,
+  TenantEligibilityWrite,
+} from './eligibility/application/eligibility.js';
 export {
   ADMISSIONS_QUEUE,
   APPLICANT_LINK_BATCH,

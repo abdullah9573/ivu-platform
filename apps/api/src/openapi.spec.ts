@@ -47,6 +47,12 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/academic-sessions/{sessionId}',
       '/v1/academic-sessions/{sessionId}/course-offerings',
       '/v1/academic-sessions/{sessionId}/dates/{kind}',
+      // Eligibility for the HQ admissions officer (Milestone 1 task 26).
+      '/v1/applications/{applicationId}/documents/{documentId}/download',
+      '/v1/applications/{applicationId}/eligibility',
+      '/v1/applications/{applicationId}/eligibility/exception-decision',
+      '/v1/applications/{applicationId}/identity-confirmations',
+      '/v1/applications/{applicationId}/identity-documents/{documentId}/download',
       // Applications: HQ reassignment (Milestone 1 task 24).
       '/v1/applications/{applicationId}/reassign',
       '/v1/auth/backchannel-logout',
@@ -68,6 +74,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/duplicate-persons/{flagId}/link-approval',
       '/v1/duplicate-persons/{flagId}/link-rejection',
       '/v1/duplicate-persons/{flagId}/reopen',
+      // The HQ queue of eligibility exception requests (Milestone 1 task 26).
+      '/v1/eligibility-exceptions',
       // Self-service identity routes (Milestone 1 task 2).
       '/v1/franchise-applications',
       '/v1/franchise-applications/{applicationId}',
@@ -172,6 +180,12 @@ describe('OpenAPI document (task 14)', () => {
       // The handling tenant's applications (Milestone 1 task 24).
       '/v1/tenants/{tenantId}/applications',
       '/v1/tenants/{tenantId}/applications/{applicationId}',
+      // The counsellor's eligibility routes (Milestone 1 task 26).
+      '/v1/tenants/{tenantId}/applications/{applicationId}/documents/{documentId}/download',
+      '/v1/tenants/{tenantId}/applications/{applicationId}/eligibility',
+      '/v1/tenants/{tenantId}/applications/{applicationId}/eligibility/checks',
+      '/v1/tenants/{tenantId}/applications/{applicationId}/eligibility/evaluate',
+      '/v1/tenants/{tenantId}/applications/{applicationId}/eligibility/exception-request',
       // Catalog entries (Milestone 1 task 22).
       '/v1/tenants/{tenantId}/catalog-entries',
       '/v1/tenants/{tenantId}/catalog-entries/{entryId}',

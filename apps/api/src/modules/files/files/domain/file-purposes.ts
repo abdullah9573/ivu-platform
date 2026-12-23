@@ -93,11 +93,12 @@ export const FILE_PURPOSES: Readonly<Record<FilePurpose, FilePurposeDefinition>>
   },
   // An applicant's identity document (CMS-ADM-02; milestone Decisions 51):
   // sensitive (threat model 3.1, 02 D15), malware-scanned like every file,
-  // with its own retention category, read only by its uploader until the
-  // audited staff reader of task 26. Nobody uploads it on a tenant route.
-  // TODO(M1-26): the short retention period of this category (a rule in
-  // refdata/privacy.json, pending legal review) and its purge, decided with
-  // the identity check that ends the document's purpose.
+  // with its own retention category, read by its uploader and, through the
+  // audited staff reader of task 26, by the HQ identity officer only.
+  // Nobody uploads it on a tenant route.
+  // TODO(M1-46): the short retention period of this category (a rule in
+  // refdata/privacy.json, pending legal review) and its purge after the
+  // identity check (task 26) has ended the document's purpose.
   'admissions.identity_document': {
     module: 'admissions',
     classification: 'sensitive',
