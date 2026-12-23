@@ -15,19 +15,22 @@
 --    a routed subject and the officer sees the person as unverified
 --    (sensitive.case_unverified_subjects). An unrelated subject is never a
 --    current HQ officer (HQ staff are related to every tenant), so routing
---    away from the subject is unaffected. After 20 attempts a day naming an
---    unrelated subject (per reporter and tenant, counted in their own
---    committed rows), the subject of every further report is no longer
---    checked at all: it is kept unverified, so the answer is the same for a
---    related and an unrelated person and nothing is refused (the owner's
---    "never refused" rule of 2026-12-24 holds; security review).
---    An unverified subject never gets access to their case later: a guard
---    on sensitive.case_access refuses granting it to them.
+--    away from the subject is unaffected. Unrelated-subject attempts are
+--    counted in their own committed rows; after 20 a day (per reporter and
+--    tenant, only reachable past the limit, where the answer is the same
+--    201 either way) no further such row is written, which only bounds that
+--    table: a related subject is still routed away from, an unrelated one
+--    kept unverified, and nothing is refused (the owner's "never refused"
+--    rule of 2026-12-24 holds; security review).
+--    An unverified subject never gets access to their case, nor routes it:
+--    a guard on sensitive.case_access refuses access granted to, or by,
+--    them, and the v2 lead definers leave such cases out.
 --
 -- The merged definers are owned by the NOINHERIT fn_services_safeguarding,
 -- so no migration can replace them or move their grants (as explained in
 -- admissions/20261222141100). These NEW definers sit beside them and the API
--- calls the new ones; the older pre-check stays executable but unused.
+-- calls the new ones; the older pre-check and lead definers stay executable
+-- but unused.
 -- All of this runs under the reporter's advisory key 35.
 --
 -- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO, AUDIT_SCHEMA -- reason: definers owned by the NOLOGIN fn_services_safeguarding (D3, D15), executable only by app_api as FUNCTION_GRANTS lists; exact grants of the RLS manifest entries; the audit inserts go through the existing services.audit_safeguarding() under the existing HQ-stream policy

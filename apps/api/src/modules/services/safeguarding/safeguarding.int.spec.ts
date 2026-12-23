@@ -859,8 +859,8 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     // Under the limit an unrelated subject is refused (422); past it, kept unverified.
     expect(outcomes.slice(0, 5)).toEqual([422, 422, 422, 422, 422]);
     expect(outcomes.slice(5).every((status) => status === 201)).toBe(true);
-    // Past the cap a related and an unrelated subject get the same answer,
-    // and both are kept unverified: nothing tells which one is related.
+    // Past the cap a related and an unrelated subject get the same answer;
+    // the related one is still routed, the unrelated one kept unverified.
     const unrelated = await report(reporter, {
       priority: 'high',
       subjectPersonId: stranger.personId,

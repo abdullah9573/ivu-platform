@@ -193,7 +193,8 @@ export const ADVISORY_LOCK_KEYS = {
    */
   applicationEligibility: 33,
   /**
-   * services.safeguarding_report_allowed() (counts and records the attempt)
+   * services.safeguarding_report_allowed() and, since the hardening,
+   * services.safeguarding_report_precheck() (count and record the attempt)
    * and services.report_safeguarding_concern(): a keyed lock class, one lock
    * per reporter (hashtext of their HMAC). The attempts and reports of one
    * person are counted one at a time, so the per-person limit holds under parallel requests
@@ -201,7 +202,8 @@ export const ADVISORY_LOCK_KEYS = {
    */
   safeguardingReports: 35,
   /**
-   * services.eligible_case_officers(): a keyed lock class, one lock per
+   * services.eligible_case_officers() and services.eligible_case_officers_v2()
+   * (the one the API calls since the hardening): a keyed lock class, one lock per
    * lead (hashtext of their person id). A lead's reads of eligible officers
    * are counted and recorded one at a time, so parallel requests cannot pass
    * the limit of 30 an hour (Milestone 1 task 45). Transaction-level.
