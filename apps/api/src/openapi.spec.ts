@@ -50,8 +50,16 @@ describe('OpenAPI document (task 14)', () => {
       // Applications: HQ reassignment (Milestone 1 task 24).
       '/v1/applications/{applicationId}/reassign',
       '/v1/auth/backchannel-logout',
+      // HQ emergency access review and export approvals (Milestone 1 task 57).
+      '/v1/break-glass-reviews',
+      '/v1/break-glass-reviews/{reviewId}',
+      '/v1/break-glass-reviews/{reviewId}/record',
       '/v1/course-offerings/{offeringId}',
       '/v1/course-offerings/{offeringId}/sections',
+      '/v1/data-exports',
+      '/v1/data-exports/{exportId}',
+      '/v1/data-exports/{exportId}/approve',
+      '/v1/data-exports/{exportId}/reject',
       // Self-service identity routes (Milestone 1 task 2).
       '/v1/franchise-applications',
       '/v1/franchise-applications/{applicationId}',

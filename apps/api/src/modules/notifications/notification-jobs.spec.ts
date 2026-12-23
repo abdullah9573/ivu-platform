@@ -70,6 +70,8 @@ describe('notification job set (M1-7)', () => {
     expect(jobs.exhaustedAlertCodes).toEqual({
       'notifications.role-granted': 'notifications-email-failed',
       'notifications.privileged-removal-requested': 'notifications-email-failed',
+      'notifications.break-glass-review-due': 'notifications-email-failed',
+      'notifications.bulk-export-requested': 'notifications-email-failed',
     });
     expect(jobs.scheduledTasks?.map((task) => [task.name, task.cron])).toEqual([
       ['notifications-delivery-key-purge', '0 30 2 * * *'],
@@ -87,6 +89,22 @@ describe('the privileged-removal alert trigger (Milestone 1 task 4)', () => {
 
     expect(subscription?.eventTypes).toEqual(['core.privileged_removal.alert']);
     expect(subscription?.sourceId(alert)).toBe(alert.aggregateId);
+  });
+});
+
+describe('the HQ access alert triggers (Milestone 1 task 57)', () => {
+  it('queues one job per break-glass review alert and per bulk-export alert, keyed by the alert id', () => {
+    const subscriptions = notificationSubscriptions({} as TenantJobQueue);
+    for (const [consumer, eventType] of [
+      ['notifications.break-glass-review-due', 'core.break_glass.review_due'],
+      ['notifications.bulk-export-requested', 'core.data_export.bulk_requested'],
+    ] as const) {
+      const subscription = subscriptions.find((candidate) => candidate.consumer === consumer);
+      const alert = { ...EVENT, eventType };
+
+      expect(subscription?.eventTypes).toEqual([eventType]);
+      expect(subscription?.sourceId(alert)).toBe(alert.aggregateId);
+    }
   });
 });
 

@@ -197,6 +197,23 @@ export const OUTBOX_EVENT_SCHEMAS: Readonly<Record<string, OutboxEventSchema>> =
     aggregateType: 'core.privileged_removal_request',
     fields: { request_id: 'uuid' },
   },
+  // A security auditor is to review an ended break-glass grant, or to know
+  // of a bulk export request (Milestone 1 task 57; TEN-05, threat model Q-6):
+  // one event per alert row, written by core.open_break_glass_reviews() and
+  // core.request_data_export() (migration 20261223170000); the email job
+  // re-reads the alert row, never the payload alone.
+  'core.break_glass.review_due@1': {
+    eventType: 'core.break_glass.review_due',
+    schemaVersion: 1,
+    aggregateType: 'core.hq_access_alert',
+    fields: { alert_id: 'uuid', review_id: 'uuid' },
+  },
+  'core.data_export.bulk_requested@1': {
+    eventType: 'core.data_export.bulk_requested',
+    schemaVersion: 1,
+    aggregateType: 'core.hq_access_alert',
+    fields: { alert_id: 'uuid', export_id: 'uuid' },
+  },
   // The uploader said a file's upload is done (Milestone 1 task 6): written
   // by the complete route in the same transaction; the worker's verification
   // job re-reads the file row and checks the object itself.
