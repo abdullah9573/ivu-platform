@@ -19,6 +19,10 @@ import { purgeExpiredDeliveryKeys } from './deliveries/infrastructure/delivery-k
 import type { EmailSender } from './email/domain/email-sender.js';
 import type { EmailTemplateContent } from './templates/domain/email-templates.js';
 import { PRIVILEGED_REMOVAL_REQUESTED_TRIGGER } from './triggers/application/privileged-removal-requested.js';
+import {
+  BREAK_GLASS_REVIEW_DUE_TRIGGER,
+  BULK_EXPORT_REQUESTED_TRIGGER,
+} from './triggers/application/hq-access-alerts.js';
 import { ROLE_GRANTED_TRIGGER } from './triggers/application/role-granted.js';
 
 // The notifications module's jobs in the worker (Milestone 1 task 7;
@@ -50,6 +54,10 @@ export const NOTIFICATION_TRIGGERS: readonly NotificationTrigger[] = [
   // Milestone 1 task 4: every security auditor hears of each requested
   // removal of an HQ privileged holder.
   PRIVILEGED_REMOVAL_REQUESTED_TRIGGER,
+  // Milestone 1 task 57: every independent security auditor hears of each
+  // ended break-glass grant and each bulk export request (TEN-05, Q-6).
+  BREAK_GLASS_REVIEW_DUE_TRIGGER,
+  BULK_EXPORT_REQUESTED_TRIGGER,
 ];
 
 /** What the notification jobs need from the app shell. */

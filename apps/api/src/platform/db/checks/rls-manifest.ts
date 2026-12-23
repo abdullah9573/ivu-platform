@@ -490,6 +490,48 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
     scopeColumns: [],
     grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
   },
+  // HQ emergency access review and bulk-export limits (Milestone 1 task
+  // 57): break-glass reviews, restricted exports and their security-auditor
+  // alerts, written and read only through fn_core_identity functions.
+  {
+    table: 'core.break_glass_reviews',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: {
+      [IDENTITY_OWNER]: columns('UPDATE', [
+        'status',
+        'outcome',
+        'finding_code',
+        'reviewed_by',
+        'reviewed_at',
+      ]),
+    },
+  },
+  {
+    table: 'core.data_exports',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: {
+      [IDENTITY_OWNER]: columns('UPDATE', [
+        'status',
+        'expires_at',
+        'decided_by',
+        'decided_at',
+        'released_at',
+        'released_subject_count',
+        'released_tenant_count',
+        'released_row_count',
+      ]),
+    },
+  },
+  {
+    table: 'core.hq_access_alerts',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
+  },
   {
     table: 'core.service_principals',
     kind: 'G',
@@ -2921,6 +2963,24 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.is_eligible_removal_approver(uuid)': ['fn_core_identity'],
   'core.removal_approver_conflicted(uuid)': ['fn_core_identity'],
   'core.privileged_removal_unanswered(uuid)': ['app_worker'],
+  // HQ emergency access review and bulk-export limits (Milestone 1 task 57,
+  // migration 20261223170000): reviews and export decisions on app_api; the
+  // shared checks only inside the fn_core_identity functions; the sweep and
+  // the alert email's reads for the worker.
+  'core.holds_standard_permission(uuid, uuid, text)': [IDENTITY_OWNER],
+  'core.current_security_auditors()': [IDENTITY_OWNER],
+  'core.break_glass_review_refusal(uuid, uuid)': [IDENTITY_OWNER],
+  'core.data_export_permission(text)': [IDENTITY_OWNER],
+  'core.record_break_glass_review(uuid, text, text)': ['app_api'],
+  'core.break_glass_reviews_view(uuid, uuid, text, integer)': ['app_api'],
+  'core.request_data_export(uuid, text, text, bigint, bigint, bigint, boolean)': ['app_api'],
+  'core.decide_data_export(uuid, boolean)': ['app_api'],
+  'core.release_data_export(uuid, bigint, bigint, bigint)': ['app_api'],
+  'core.data_exports_view(uuid, uuid, text, integer)': ['app_api'],
+  'core.open_break_glass_reviews(integer)': ['app_worker'],
+  'core.expire_data_exports(integer)': ['app_worker'],
+  'core.hq_access_alert(uuid)': ['app_worker'],
+  'core.hq_access_alert_address(uuid)': ['app_worker'],
   // A trigger function: no decision on a request past its end by the clock
   // at the write (migration 20261222000100).
   'core.privileged_removal_expiry_guard()': [],

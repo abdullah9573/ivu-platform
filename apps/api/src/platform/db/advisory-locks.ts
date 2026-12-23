@@ -152,6 +152,13 @@ export const ADVISORY_LOCK_KEYS = {
    * security review). Transaction-level.
    */
   applicantLinks: 27,
+  /**
+   * core.request_data_export(): a keyed lock class, one lock per requester.
+   * One person's export requests are counted and inserted one at a time, so
+   * parallel requests cannot pass the rate limit together (TEN-05;
+   * Milestone 1 task 57). Transaction-level.
+   */
+  dataExportRequests: 31,
 } as const;
 
 /**
@@ -246,3 +253,9 @@ export const PERSON_APPLICATION_LOCK_CLASS = 73_868_526;
  * applications sharing a hash only wait for each other, which is harmless.
  */
 export const APPLICANT_LINK_LOCK_CLASS = 73_868_527;
+/**
+ * First key of the data-export request lock class (key 31): the IVU
+ * namespace digits followed by 31. The second key is hashtext(requester
+ * id); two people sharing a hash only wait for each other, which is harmless.
+ */
+export const DATA_EXPORT_REQUEST_LOCK_CLASS = 73_868_531;
