@@ -626,8 +626,42 @@ COMMENT ON FUNCTION services.audit_reporter_event(text, text, text, text, uuid, 
 REVOKE ALL ON FUNCTION services.audit_reporter_event(text, text, text, text, uuid, uuid, uuid,
                                                      bytea, uuid) FROM PUBLIC;
 
+-- The tenant a signed-in applicant reports to (owner decision 2026-12-24):
+-- the handling franchise of their latest live application, from server
+-- data only, and only while the catalog's applicant role holds
+-- `safeguarding.report.create`; NULL otherwise. Its owner only.
+CREATE FUNCTION services.applicant_report_tenant()
+  RETURNS uuid
+  LANGUAGE sql
+  STABLE
+  SET search_path = pg_catalog, pg_temp
+  RETURN (SELECT a.handling_tenant_id FROM admissions.applications a
+           WHERE app.person_id() IS NOT NULL AND a.person_id = app.person_id()
+             AND a.handling_tenant_id IS NOT NULL
+             AND a.status IN ('submitted', 'under_review', 'waitlisted', 'offer_made', 'accepted')
+             AND core.applicant_may_report()
+           ORDER BY a.submitted_at DESC NULLS LAST, a.id DESC
+           LIMIT 1);
+COMMENT ON FUNCTION services.applicant_report_tenant() IS
+  'The handling tenant of the signed-in applicant''s latest live application, when applicants may report (task 45); its owner only.';
+REVOKE ALL ON FUNCTION services.applicant_report_tenant() FROM PUBLIC;
+
+-- The applicant route's tenant for the API, in self scope (no tenant in
+-- the context yet): the same answer, never a client value.
+CREATE FUNCTION services.my_report_tenant()
+  RETURNS uuid
+  LANGUAGE sql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+  RETURN services.applicant_report_tenant();
+COMMENT ON FUNCTION services.my_report_tenant() IS
+  'The tenant a signed-in applicant reports safeguarding concerns to, or NULL (task 45).';
+
 -- The caller must be signed in and hold the code (checked again in core,
 -- D3 rule 4); for HQ codes the HQ tenant must be in the transaction scope.
+-- A report may also come from an applicant on the handling tenant of their
+-- live application (owner decision 2026-12-24).
 CREATE FUNCTION services.assert_safeguarding_caller(p_tenant_id uuid, p_code text)
   RETURNS uuid
   LANGUAGE plpgsql
@@ -639,7 +673,9 @@ DECLARE
 BEGIN
   IF v_me IS NULL OR p_tenant_id IS NULL
      OR NOT (p_tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]))
-     OR NOT core.caller_holds_safeguarding_permission(p_tenant_id, p_code) THEN
+     OR NOT (core.caller_holds_safeguarding_permission(p_tenant_id, p_code)
+             OR (p_code = 'safeguarding.report.create'
+                 AND p_tenant_id IS NOT DISTINCT FROM services.applicant_report_tenant())) THEN
     RAISE EXCEPTION 'services.permission_denied: the caller may not do this'
       USING ERRCODE = '42501';
   END IF;
@@ -761,7 +797,8 @@ REVOKE ALL ON FUNCTION services.recent_report_attempts(uuid, bytea) FROM PUBLIC;
 -- TODO(M1-14): count by the HMAC at its stored key version once the key
 -- store rotates its HMAC key.
 CREATE FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea,
-                                                     p_subject_person_id uuid)
+                                                     p_subject_person_id uuid,
+                                                     p_priority text, p_correlation_id uuid)
   RETURNS text
   LANGUAGE plpgsql
   VOLATILE
@@ -775,8 +812,18 @@ BEGIN
   END IF;
   PERFORM pg_catalog.pg_advisory_xact_lock(
     73868535, pg_catalog.hashtext(pg_catalog.encode(p_reporter_index, 'hex')));
+  IF p_priority IS NULL OR p_priority NOT IN ('high', 'standard') THEN
+    RETURN 'invalid';
+  END IF;
   IF services.recent_report_attempts(p_tenant_id, p_reporter_index) >= 5 THEN
-    RETURN 'limit';
+    -- A high-priority report is never refused by the limit (owner decision
+    -- 2026-12-24, OPS-09); it still counts and is audited as over the limit.
+    IF p_priority <> 'high' THEN
+      RETURN 'limit';
+    END IF;
+    PERFORM services.audit_safeguarding(
+      'admin', 'services.safeguarding_report.over_limit', 'high_priority', 'high', 'system',
+      NULL, NULL, NULL, p_tenant_id, p_correlation_id);
   END IF;
   INSERT INTO services.report_attempts (tenant_id, reporter_index)
   VALUES (p_tenant_id, p_reporter_index);
@@ -787,7 +834,7 @@ BEGIN
   RETURN 'ok';
 END
 $fn$;
-COMMENT ON FUNCTION services.safeguarding_report_allowed(uuid, bytea, uuid) IS
+COMMENT ON FUNCTION services.safeguarding_report_allowed(uuid, bytea, uuid, text, uuid) IS
   'The check before a case key is made (task 45): records the attempt and answers ok, limit or invalid.';
 
 -- The reporter's session reports a concern on a tenant in their scope where
@@ -835,7 +882,9 @@ BEGIN
     73868535, pg_catalog.hashtext(pg_catalog.encode(p_reporter_index, 'hex')));
   -- Every report uses up an attempt of its own: fewer reports than recorded
   -- attempts in the window, at most 5 attempts.
-  IF services.recent_report_attempts(p_tenant_id, p_reporter_index) NOT BETWEEN 1 AND 5
+  IF services.recent_report_attempts(p_tenant_id, p_reporter_index) < 1
+     OR (p_priority <> 'high'
+         AND services.recent_report_attempts(p_tenant_id, p_reporter_index) > 5)
      OR (SELECT pg_catalog.count(*) FROM sensitive.case_notes n
           WHERE n.tenant_id = p_tenant_id AND n.kind = 'report'
             AND n.reporter_index = p_reporter_index
@@ -1356,6 +1405,11 @@ BEGIN
     RAISE EXCEPTION 'services.grant_invalid: one HMAC per candidate, at most 100'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
+  -- One read of one lead at a time (advisory key 36, keyed by the lead), so
+  -- parallel requests cannot all pass the count before any inserts; the
+  -- count is a new statement after the lock (a fresh snapshot).
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    73868536, pg_catalog.hashtext(app.person_id()::text));
   IF (SELECT pg_catalog.count(*) FROM services.eligible_officer_reads r
        WHERE r.tenant_id = app.hq_tenant_id() AND r.lead_person_id = app.person_id()
          AND r.created_at > pg_catalog.now() - interval '1 hour') >= 30 THEN
@@ -1584,6 +1638,13 @@ GRANT SELECT ON services.tickets, services.ticket_events, services.safeguarding_
   services.case_alerts, services.report_attempts, sensitive.case_notes, sensitive.case_access
   TO fn_services_safeguarding;
 GRANT INSERT (tenant_id, reporter_index) ON services.report_attempts TO fn_services_safeguarding;
+-- The applicant route's tenant: the caller's own live applications only.
+GRANT USAGE ON SCHEMA admissions TO fn_services_safeguarding;
+GRANT SELECT (id, person_id, handling_tenant_id, status, submitted_at)
+  ON admissions.applications TO fn_services_safeguarding;
+CREATE POLICY safeguarding_applicant_select ON admissions.applications FOR SELECT
+  TO fn_services_safeguarding
+  USING (person_id = app.person_id());
 GRANT SELECT, INSERT (tenant_id, lead_person_id, ticket_id) ON services.eligible_officer_reads
   TO fn_services_safeguarding;
 GRANT INSERT (tenant_id, kind, priority, dek_id) ON services.tickets TO fn_services_safeguarding;
@@ -1635,7 +1696,9 @@ CREATE POLICY events_insert_safeguarding ON audit.events FOR INSERT TO fn_servic
                        AND action IN ('services.safeguarding_case.listed',
                                    'services.safeguarding_case.eligible_officers_read',
                                       'services.safeguarding_case.read',
-                                      'services.safeguarding_report.read'))));
+                                      'services.safeguarding_report.read'))
+                   OR (category = 'admin'
+                       AND action = 'services.safeguarding_report.over_limit')));
 
 -- Privileges first: the ACL moves with the ownership.
 REVOKE ALL ON FUNCTION services.guard_ticket_delete(), services.guard_case_record_delete(),
@@ -1653,7 +1716,8 @@ REVOKE ALL ON FUNCTION services.guard_ticket_delete(), services.guard_case_recor
   services.designate_safeguarding_officers(uuid, uuid, uuid),
   services.current_safeguarding_designation(),
   services.safeguarding_case_alert(uuid),
-  services.safeguarding_report_allowed(uuid, bytea, uuid),
+  services.safeguarding_report_allowed(uuid, bytea, uuid, text, uuid),
+  services.my_report_tenant(),
   services.case_officer_candidates(uuid),
   services.eligible_case_officers(uuid, uuid[], bytea[], integer, uuid),
   services.record_refused_assignment(uuid, uuid)
@@ -1662,7 +1726,8 @@ GRANT EXECUTE ON FUNCTION
   services.report_safeguarding_concern(uuid, text, uuid, bytea, integer, bytea, bytea, uuid,
                                        uuid),
   services.own_safeguarding_report(uuid, uuid, bytea, uuid),
-  services.safeguarding_report_allowed(uuid, bytea, uuid),
+  services.safeguarding_report_allowed(uuid, bytea, uuid, text, uuid),
+  services.my_report_tenant(),
   services.officer_safeguarding_cases(integer, uuid, uuid),
   services.officer_safeguarding_case(uuid, uuid),
   services.officer_case_key(uuid),
@@ -1690,13 +1755,15 @@ ALTER FUNCTION services.audit_reporter_event(text, text, text, text, uuid, uuid,
   OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.recent_report_attempts(uuid, bytea) OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.lead_case(uuid) OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.applicant_report_tenant() OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.my_report_tenant() OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.officer_eligible(services.tickets, uuid, bytea, integer)
   OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.case_officer_candidates(uuid) OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.eligible_case_officers(uuid, uuid[], bytea[], integer, uuid)
   OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.record_refused_assignment(uuid, uuid) OWNER TO fn_services_safeguarding;
-ALTER FUNCTION services.safeguarding_report_allowed(uuid, bytea, uuid)
+ALTER FUNCTION services.safeguarding_report_allowed(uuid, bytea, uuid, text, uuid)
   OWNER TO fn_services_safeguarding;
 ALTER FUNCTION services.grant_case_access(uuid, uuid, uuid, text, text, uuid)
   OWNER TO fn_services_safeguarding;

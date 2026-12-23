@@ -229,6 +229,8 @@ export class AppModule {
         // (b)), with the same key store (case envelopes and reporter HMACs).
         ServicesModule.forRoot({
           keyStore,
+          // Only applicants use the applicant's report routes (Decisions 13).
+          applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
           ...(options.alert === undefined ? {} : { alert: options.alert }),
         }),
       ],

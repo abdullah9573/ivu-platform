@@ -136,13 +136,14 @@ async function reportPrecheck(
   context: TransactionContext,
   tenantId: string,
   index: Buffer,
-  subjectPersonId: string | undefined,
+  input: ReportInput,
 ): Promise<string> {
   return mapped(() =>
     withTransactionContext(db, context, async (tx) => {
       const result = await tx.execute<{ verdict: string }>(
-        sql`SELECT services.safeguarding_report_allowed(${tenantId}::uuid, ${index}::bytea,
-                                                        ${subjectPersonId ?? null}::uuid) AS verdict`,
+        sql`SELECT services.safeguarding_report_allowed(
+                     ${tenantId}::uuid, ${index}::bytea, ${input.subjectPersonId ?? null}::uuid,
+                     ${input.priority}, ${correlation()}::uuid) AS verdict`,
       );
       return result.rows[0]?.verdict ?? 'invalid';
     }),
@@ -249,7 +250,7 @@ export async function reportConcern(
   const replay = await keyUsed(db, context, tenantId, caller.personId, write.idempotency.key);
   if (!replay) {
     // Every input is checked, and the attempt counted, before a key exists.
-    const verdict = await reportPrecheck(db, context, tenantId, index.hmac, input.subjectPersonId);
+    const verdict = await reportPrecheck(db, context, tenantId, index.hmac, input);
     if (verdict === 'limit') limitReached(alert, tenantId);
     if (verdict !== 'ok')
       throw new UnprocessableEntityException({ code: 'services.report_invalid' });
@@ -311,6 +312,54 @@ export async function reportConcern(
     withTransactionContext(db, context, (tx) => ownReport(tx, tenantId, ticketId, index.hmac)),
   );
   return { outcome, body };
+}
+
+/**
+ * The tenant a signed-in applicant reports to (owner decision 2026-12-24):
+ * the handling franchise of their latest live application, read by the
+ * database in self scope, never a client value. 404 without one.
+ */
+async function applicantTenant(db: Database, personId: string): Promise<string> {
+  const tenantId = await mapped(() =>
+    withTransactionContext(db, { tenantIds: [], personId, scopeAll: false }, async (tx) => {
+      const result = await tx.execute<{ tenant_id: string | null }>(
+        sql`SELECT services.my_report_tenant()::text AS tenant_id`,
+      );
+      return result.rows[0]?.tenant_id ?? null;
+    }),
+  );
+  if (tenantId === null) throw new NotFoundException();
+  return tenantId;
+}
+
+/** An applicant's report: to the handling franchise of their live application. */
+export async function reportConcernAsApplicant(
+  db: Database,
+  keyStore: PersonalDataKeyStore,
+  alert: AlertSink,
+  write: { readonly personId: string; readonly idempotency: IdempotencyRequest },
+  input: ReportInput,
+): Promise<SafeguardingOutcomeOf<SafeguardingReportReceipt>> {
+  const tenantId = await applicantTenant(db, write.personId);
+  return reportConcern(
+    db,
+    keyStore,
+    alert,
+    { caller: { personId: write.personId, tenantIds: [tenantId] }, idempotency: write.idempotency },
+    tenantId,
+    input,
+  );
+}
+
+/** An applicant's own report: its status only (the same tenant rule). */
+export async function readOwnReportAsApplicant(
+  db: Database,
+  keyStore: PersonalDataKeyStore,
+  personId: string,
+  reportId: string,
+): Promise<SafeguardingReportReceipt> {
+  const tenantId = await applicantTenant(db, personId);
+  return readOwnReport(db, keyStore, { personId, tenantIds: [tenantId] }, tenantId, reportId);
 }
 
 /** The reporter's own report: its status only. Anyone else's is not found. */

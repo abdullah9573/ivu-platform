@@ -140,6 +140,9 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/me/privacy-requests/{requestId}',
       '/v1/me/privacy-requests/{requestId}/export',
       '/v1/me/privacy-requests/{requestId}/export-link',
+      // An applicant's own safeguarding reports (Milestone 1 task 45).
+      '/v1/me/safeguarding-reports',
+      '/v1/me/safeguarding-reports/{reportId}',
       '/v1/payment-webhooks/{provider}',
       // The privacy officer's request queue (Milestone 1 task 46).
       '/v1/privacy-requests',

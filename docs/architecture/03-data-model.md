@@ -2517,7 +2517,7 @@ CREATE POLICY hq_select ON core.person_pii FOR SELECT TO app_api_hq
 | Role | Scope level | Object scope | Example permissions | MFA |
 |---|---|---|---|---|
 | `student` | self | — | `classroom.session.join`, `assessment.attempt.submit`, `sis.record.read_own`; task 65 (approved by the owner on PR #61, 2026-12-21): `safeguarding.report.create`, `services.ticket.create`, `sis.letter.request` | No |
-| `applicant` | self | — | `admissions.application.write_own`; task 65: `services.ticket.create` | No |
+| `applicant` | self | — | `admissions.application.write_own`; task 65: `services.ticket.create`; task 45 (owner decision 2026-12-24): `safeguarding.report.create` (reports go to the handling franchise of the applicant's live application) | No |
 | `counsellor` | franchise | — | `admissions.lead.manage`, `admissions.application.review`, `core.file.upload` and `core.file.read` (Milestone 1 task 6, owner approved 2026-12-21); task 65: `safeguarding.report.create`, `services.ticket.create`. In conflict with `admissions_officer` and `equivalence_approver` | Yes |
 | `centre_manager` | centre | — | `franchise.room.manage`, `franchise.booking.manage`; task 65: `safeguarding.report.create`, `services.ticket.create` | Yes |
 | `invigilator` | centre | exam_sitting | `assessment.session.open`, `assessment.incident.record`; task 65: `safeguarding.report.create`, `services.ticket.create` | Yes |

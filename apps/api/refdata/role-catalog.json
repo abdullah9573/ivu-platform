@@ -111,6 +111,14 @@
       "approver": "owner",
       "pullRequest": 103,
       "dataSha256": "ebcbfab44636b8a4240b8d16b2e37f34f4094598fab5beae463307cb2a184eec"
+    },
+    {
+      "id": "m1-45-applicant-safeguarding-report",
+      "summary": "Milestone 1 task 45: safeguarding.report.create for the self-scope applicant role, so a signed-in applicant can report a safeguarding concern to the handling franchise of their application (OPS-09, REG-04). Owner decision 2026-12-24.",
+      "preparedBy": "lead_agent",
+      "approver": "owner",
+      "pullRequest": 105,
+      "dataSha256": "cc3a13320700259e0dea623b63cf51af53e1ed5b9c6bd3a167eb0892a6d06d5b"
     }
   ],
   "permissions": [
@@ -717,7 +725,11 @@
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
-      "permissions": ["admissions.application.write_own", "services.ticket.create"],
+      "permissions": [
+        "admissions.application.write_own",
+        "safeguarding.report.create",
+        "services.ticket.create"
+      ],
       "grants": [],
       "removes": []
     },

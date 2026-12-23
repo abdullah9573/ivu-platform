@@ -4274,6 +4274,197 @@ ALTER FUNCTION core.add_outbox_truncate_guards() OWNER TO app_migrator;
 COMMENT ON FUNCTION core.add_outbox_truncate_guards() IS 'Adds the append-only TRUNCATE guard to every core.outbox partition that lacks it (D8).';
 
 --
+-- Name: role_permissions; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.role_permissions (
+    role_id uuid NOT NULL,
+    permission_code text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE core.role_permissions OWNER TO app_migrator;
+
+--
+-- Name: TABLE role_permissions; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.role_permissions IS 'Permissions of each role (kind R).';
+
+--
+-- Name: COLUMN role_permissions.role_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_permissions.role_id IS 'class=public';
+
+--
+-- Name: COLUMN role_permissions.permission_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_permissions.permission_code IS 'class=public';
+
+--
+-- Name: COLUMN role_permissions.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.role_permissions.created_at IS 'class=internal';
+
+--
+-- Name: roles; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.roles (
+    id uuid NOT NULL,
+    code text NOT NULL,
+    name text NOT NULL,
+    description text DEFAULT ''::text NOT NULL,
+    scope_level text NOT NULL,
+    object_scope_type text,
+    inherits_down boolean DEFAULT false NOT NULL,
+    allows_global_scope boolean DEFAULT false NOT NULL,
+    requires_mfa boolean DEFAULT true NOT NULL,
+    is_privileged boolean DEFAULT false NOT NULL,
+    requires_approval boolean DEFAULT false NOT NULL,
+    max_grant_days integer,
+    status text DEFAULT 'active'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    grant_needs_second_approver boolean DEFAULT false NOT NULL,
+    CONSTRAINT roles_code_format CHECK ((code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT roles_description_shape CHECK ((char_length(description) <= 2000)),
+    CONSTRAINT roles_global_needs_inherit CHECK (((NOT allows_global_scope) OR (inherits_down AND (scope_level = 'hq'::text) AND (object_scope_type IS NULL)))),
+    CONSTRAINT roles_max_grant_days_positive CHECK (((max_grant_days >= 1) AND (max_grant_days <= 3660))),
+    CONSTRAINT roles_name_shape CHECK ((((char_length(name) >= 1) AND (char_length(name) <= 200)) AND (name !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT roles_object_scope_known CHECK ((object_scope_type = ANY (ARRAY['course_offering'::text, 'section'::text, 'assessment_delivery'::text, 'exam_sitting'::text]))),
+    CONSTRAINT roles_platform_admin_not_global CHECK (((code <> 'platform_admin'::text) OR (NOT allows_global_scope))),
+    CONSTRAINT roles_privileged_needs_mfa CHECK (((NOT is_privileged) OR requires_mfa)),
+    CONSTRAINT roles_scope_level_known CHECK ((scope_level = ANY (ARRAY['hq'::text, 'region'::text, 'country'::text, 'franchise'::text, 'centre'::text, 'self'::text]))),
+    CONSTRAINT roles_second_approver_privileged CHECK (((NOT grant_needs_second_approver) OR is_privileged)),
+    CONSTRAINT roles_status_known CHECK ((status = ANY (ARRAY['active'::text, 'retired'::text])))
+);
+
+ALTER TABLE core.roles OWNER TO app_migrator;
+
+--
+-- Name: TABLE roles; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.roles IS 'Role catalog (D16, kind R): HQ-defined, synced by app_refdata_sync.';
+
+--
+-- Name: COLUMN roles.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.id IS 'class=public';
+
+--
+-- Name: COLUMN roles.code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.code IS 'class=public';
+
+--
+-- Name: COLUMN roles.name; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.name IS 'class=public';
+
+--
+-- Name: COLUMN roles.description; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.description IS 'class=public';
+
+--
+-- Name: COLUMN roles.scope_level; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.scope_level IS 'class=public';
+
+--
+-- Name: COLUMN roles.object_scope_type; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.object_scope_type IS 'class=public';
+
+--
+-- Name: COLUMN roles.inherits_down; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.inherits_down IS 'class=public';
+
+--
+-- Name: COLUMN roles.allows_global_scope; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.allows_global_scope IS 'class=internal';
+
+--
+-- Name: COLUMN roles.requires_mfa; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.requires_mfa IS 'class=public';
+
+--
+-- Name: COLUMN roles.is_privileged; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.is_privileged IS 'class=internal';
+
+--
+-- Name: COLUMN roles.requires_approval; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.requires_approval IS 'class=internal';
+
+--
+-- Name: COLUMN roles.max_grant_days; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.max_grant_days IS 'class=internal';
+
+--
+-- Name: COLUMN roles.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.status IS 'class=public';
+
+--
+-- Name: COLUMN roles.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN roles.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.updated_at IS 'class=internal';
+
+--
+-- Name: COLUMN roles.grant_needs_second_approver; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.roles.grant_needs_second_approver IS 'class=internal';
+
+--
+-- Name: applicant_may_report(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.applicant_may_report() RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM (core.roles r JOIN core.role_permissions rp ON ((rp.role_id = r.id))) WHERE ((r.code = 'applicant'::text) AND (r.scope_level = 'self'::text) AND (r.status = 'active'::text) AND (rp.permission_code = 'safeguarding.report.create'::text))));
+
+ALTER FUNCTION core.applicant_may_report() OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION applicant_may_report(); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.applicant_may_report() IS 'Whether the self-scope applicant role holds safeguarding.report.create in the catalog (Milestone 1 task 45).';
+
+--
 -- Name: apply_person_link(uuid, uuid, text, uuid, uuid, timestamp with time zone, timestamp with time zone); Type: FUNCTION; Schema: core; Owner: fn_core_person_links
 --
 
@@ -5054,144 +5245,6 @@ COMMENT ON COLUMN core.role_grants.created_at IS 'class=internal';
 COMMENT ON COLUMN core.role_grants.updated_at IS 'class=internal';
 
 --
--- Name: roles; Type: TABLE; Schema: core; Owner: app_migrator
---
-
-CREATE TABLE core.roles (
-    id uuid NOT NULL,
-    code text NOT NULL,
-    name text NOT NULL,
-    description text DEFAULT ''::text NOT NULL,
-    scope_level text NOT NULL,
-    object_scope_type text,
-    inherits_down boolean DEFAULT false NOT NULL,
-    allows_global_scope boolean DEFAULT false NOT NULL,
-    requires_mfa boolean DEFAULT true NOT NULL,
-    is_privileged boolean DEFAULT false NOT NULL,
-    requires_approval boolean DEFAULT false NOT NULL,
-    max_grant_days integer,
-    status text DEFAULT 'active'::text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    grant_needs_second_approver boolean DEFAULT false NOT NULL,
-    CONSTRAINT roles_code_format CHECK ((code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
-    CONSTRAINT roles_description_shape CHECK ((char_length(description) <= 2000)),
-    CONSTRAINT roles_global_needs_inherit CHECK (((NOT allows_global_scope) OR (inherits_down AND (scope_level = 'hq'::text) AND (object_scope_type IS NULL)))),
-    CONSTRAINT roles_max_grant_days_positive CHECK (((max_grant_days >= 1) AND (max_grant_days <= 3660))),
-    CONSTRAINT roles_name_shape CHECK ((((char_length(name) >= 1) AND (char_length(name) <= 200)) AND (name !~ '[[:cntrl:]]'::text))),
-    CONSTRAINT roles_object_scope_known CHECK ((object_scope_type = ANY (ARRAY['course_offering'::text, 'section'::text, 'assessment_delivery'::text, 'exam_sitting'::text]))),
-    CONSTRAINT roles_platform_admin_not_global CHECK (((code <> 'platform_admin'::text) OR (NOT allows_global_scope))),
-    CONSTRAINT roles_privileged_needs_mfa CHECK (((NOT is_privileged) OR requires_mfa)),
-    CONSTRAINT roles_scope_level_known CHECK ((scope_level = ANY (ARRAY['hq'::text, 'region'::text, 'country'::text, 'franchise'::text, 'centre'::text, 'self'::text]))),
-    CONSTRAINT roles_second_approver_privileged CHECK (((NOT grant_needs_second_approver) OR is_privileged)),
-    CONSTRAINT roles_status_known CHECK ((status = ANY (ARRAY['active'::text, 'retired'::text])))
-);
-
-ALTER TABLE core.roles OWNER TO app_migrator;
-
---
--- Name: TABLE roles; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON TABLE core.roles IS 'Role catalog (D16, kind R): HQ-defined, synced by app_refdata_sync.';
-
---
--- Name: COLUMN roles.id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.id IS 'class=public';
-
---
--- Name: COLUMN roles.code; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.code IS 'class=public';
-
---
--- Name: COLUMN roles.name; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.name IS 'class=public';
-
---
--- Name: COLUMN roles.description; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.description IS 'class=public';
-
---
--- Name: COLUMN roles.scope_level; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.scope_level IS 'class=public';
-
---
--- Name: COLUMN roles.object_scope_type; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.object_scope_type IS 'class=public';
-
---
--- Name: COLUMN roles.inherits_down; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.inherits_down IS 'class=public';
-
---
--- Name: COLUMN roles.allows_global_scope; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.allows_global_scope IS 'class=internal';
-
---
--- Name: COLUMN roles.requires_mfa; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.requires_mfa IS 'class=public';
-
---
--- Name: COLUMN roles.is_privileged; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.is_privileged IS 'class=internal';
-
---
--- Name: COLUMN roles.requires_approval; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.requires_approval IS 'class=internal';
-
---
--- Name: COLUMN roles.max_grant_days; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.max_grant_days IS 'class=internal';
-
---
--- Name: COLUMN roles.status; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.status IS 'class=public';
-
---
--- Name: COLUMN roles.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.created_at IS 'class=internal';
-
---
--- Name: COLUMN roles.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.updated_at IS 'class=internal';
-
---
--- Name: COLUMN roles.grant_needs_second_approver; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.roles.grant_needs_second_approver IS 'class=internal';
-
---
 -- Name: authentication_level_for(uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
 --
 
@@ -5520,42 +5573,6 @@ ALTER FUNCTION core.privileged_grants_suspended(p_person_id uuid) OWNER TO fn_co
 --
 
 COMMENT ON FUNCTION core.privileged_grants_suspended(p_person_id uuid) IS 'True while a (confirmed) suspected-takeover removal of the person is pending: their non-learner grants give no authority (Milestone 1 task 4, S4).';
-
---
--- Name: role_permissions; Type: TABLE; Schema: core; Owner: app_migrator
---
-
-CREATE TABLE core.role_permissions (
-    role_id uuid NOT NULL,
-    permission_code text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
-);
-
-ALTER TABLE core.role_permissions OWNER TO app_migrator;
-
---
--- Name: TABLE role_permissions; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON TABLE core.role_permissions IS 'Permissions of each role (kind R).';
-
---
--- Name: COLUMN role_permissions.role_id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.role_permissions.role_id IS 'class=public';
-
---
--- Name: COLUMN role_permissions.permission_code; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.role_permissions.permission_code IS 'class=public';
-
---
--- Name: COLUMN role_permissions.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.role_permissions.created_at IS 'class=internal';
 
 --
 -- Name: tenant_closure; Type: TABLE; Schema: core; Owner: app_migrator
@@ -20350,6 +20367,23 @@ ALTER FUNCTION services.add_safeguarding_note(p_ticket_id uuid, p_body_enc bytea
 COMMENT ON FUNCTION services.add_safeguarding_note(p_ticket_id uuid, p_body_enc bytea, p_correlation_id uuid) IS 'An assigned officer adds a note to an open safeguarding case (task 45); audited.';
 
 --
+-- Name: applicant_report_tenant(); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.applicant_report_tenant() RETURNS uuid
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (SELECT a.handling_tenant_id FROM admissions.applications a WHERE ((app.person_id() IS NOT NULL) AND (a.person_id = app.person_id()) AND (a.handling_tenant_id IS NOT NULL) AND (a.status = ANY (ARRAY['submitted'::text, 'under_review'::text, 'waitlisted'::text, 'offer_made'::text, 'accepted'::text])) AND core.applicant_may_report()) ORDER BY a.submitted_at DESC NULLS LAST, a.id DESC LIMIT 1);
+
+ALTER FUNCTION services.applicant_report_tenant() OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION applicant_report_tenant(); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.applicant_report_tenant() IS 'The handling tenant of the signed-in applicant''s latest live application, when applicants may report (task 45); its owner only.';
+
+--
 -- Name: assert_safeguarding_caller(uuid, text); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -20362,7 +20396,9 @@ DECLARE
 BEGIN
   IF v_me IS NULL OR p_tenant_id IS NULL
      OR NOT (p_tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]))
-     OR NOT core.caller_holds_safeguarding_permission(p_tenant_id, p_code) THEN
+     OR NOT (core.caller_holds_safeguarding_permission(p_tenant_id, p_code)
+             OR (p_code = 'safeguarding.report.create'
+                 AND p_tenant_id IS NOT DISTINCT FROM services.applicant_report_tenant())) THEN
     RAISE EXCEPTION 'services.permission_denied: the caller may not do this'
       USING ERRCODE = '42501';
   END IF;
@@ -20745,6 +20781,11 @@ BEGIN
     RAISE EXCEPTION 'services.grant_invalid: one HMAC per candidate, at most 100'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
+  -- One read of one lead at a time (advisory key 36, keyed by the lead), so
+  -- parallel requests cannot all pass the count before any inserts; the
+  -- count is a new statement after the lock (a fresh snapshot).
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    73868536, pg_catalog.hashtext(app.person_id()::text));
   IF (SELECT pg_catalog.count(*) FROM services.eligible_officer_reads r
        WHERE r.tenant_id = app.hq_tenant_id() AND r.lead_person_id = app.person_id()
          AND r.created_at > pg_catalog.now() - interval '1 hour') >= 30 THEN
@@ -21130,6 +21171,23 @@ ALTER FUNCTION services.lead_safeguarding_cases(p_limit integer, p_before_id uui
 --
 
 COMMENT ON FUNCTION services.lead_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) IS 'The safeguarding lead''s routing queue: cases and current assignees, IDs and codes only (task 45); audited.';
+
+--
+-- Name: my_report_tenant(); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.my_report_tenant() RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN services.applicant_report_tenant();
+
+ALTER FUNCTION services.my_report_tenant() OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION my_report_tenant(); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.my_report_tenant() IS 'The tenant a signed-in applicant reports safeguarding concerns to, or NULL (task 45).';
 
 --
 -- Name: officer_case_key(uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
@@ -21660,7 +21718,9 @@ BEGIN
     73868535, pg_catalog.hashtext(pg_catalog.encode(p_reporter_index, 'hex')));
   -- Every report uses up an attempt of its own: fewer reports than recorded
   -- attempts in the window, at most 5 attempts.
-  IF services.recent_report_attempts(p_tenant_id, p_reporter_index) NOT BETWEEN 1 AND 5
+  IF services.recent_report_attempts(p_tenant_id, p_reporter_index) < 1
+     OR (p_priority <> 'high'
+         AND services.recent_report_attempts(p_tenant_id, p_reporter_index) > 5)
      OR (SELECT pg_catalog.count(*) FROM sensitive.case_notes n
           WHERE n.tenant_id = p_tenant_id AND n.kind = 'report'
             AND n.reporter_index = p_reporter_index
@@ -21762,10 +21822,10 @@ ALTER FUNCTION services.safeguarding_case_alert(p_alert_id uuid) OWNER TO fn_ser
 COMMENT ON FUNCTION services.safeguarding_case_alert(p_alert_id uuid) IS 'A safeguarding case alert for the email job: IDs and whether the recipient is still current (task 45).';
 
 --
--- Name: safeguarding_report_allowed(uuid, bytea, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+-- Name: safeguarding_report_allowed(uuid, bytea, uuid, text, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
 --
 
-CREATE FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid) RETURNS text
+CREATE FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
@@ -21776,8 +21836,18 @@ BEGIN
   END IF;
   PERFORM pg_catalog.pg_advisory_xact_lock(
     73868535, pg_catalog.hashtext(pg_catalog.encode(p_reporter_index, 'hex')));
+  IF p_priority IS NULL OR p_priority NOT IN ('high', 'standard') THEN
+    RETURN 'invalid';
+  END IF;
   IF services.recent_report_attempts(p_tenant_id, p_reporter_index) >= 5 THEN
-    RETURN 'limit';
+    -- A high-priority report is never refused by the limit (owner decision
+    -- 2026-12-24, OPS-09); it still counts and is audited as over the limit.
+    IF p_priority <> 'high' THEN
+      RETURN 'limit';
+    END IF;
+    PERFORM services.audit_safeguarding(
+      'admin', 'services.safeguarding_report.over_limit', 'high_priority', 'high', 'system',
+      NULL, NULL, NULL, p_tenant_id, p_correlation_id);
   END IF;
   INSERT INTO services.report_attempts (tenant_id, reporter_index)
   VALUES (p_tenant_id, p_reporter_index);
@@ -21789,13 +21859,13 @@ BEGIN
 END
 $$;
 
-ALTER FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid) OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
 
 --
--- Name: FUNCTION safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+-- Name: FUNCTION safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
 --
 
-COMMENT ON FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid) IS 'The check before a case key is made (task 45): records the attempt and answers ok, limit or invalid.';
+COMMENT ON FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) IS 'The check before a case key is made (task 45): records the attempt and answers ok, limit or invalid.';
 
 --
 -- Name: check_structure_row(); Type: FUNCTION; Schema: sis; Owner: app_migrator
@@ -42009,6 +42079,12 @@ CREATE POLICY reassign_select ON admissions.applications FOR SELECT TO fn_admiss
 CREATE POLICY reassign_update ON admissions.applications FOR UPDATE TO fn_admissions_dedupe USING ((status = ANY (ARRAY['submitted'::text, 'under_review'::text, 'waitlisted'::text]))) WITH CHECK ((status = ANY (ARRAY['submitted'::text, 'under_review'::text, 'waitlisted'::text])));
 
 --
+-- Name: applications safeguarding_applicant_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_applicant_select ON admissions.applications FOR SELECT TO fn_services_safeguarding USING ((person_id = app.person_id()));
+
+--
 -- Name: application_documents self_delete; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
@@ -42280,7 +42356,7 @@ CREATE POLICY events_insert_refdata ON audit.events FOR INSERT TO fn_core_refdat
 -- Name: events events_insert_safeguarding; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
-CREATE POLICY events_insert_safeguarding ON audit.events FOR INSERT TO fn_services_safeguarding WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (((category = 'admin'::text) AND (action = ANY (ARRAY['services.safeguarding_case.reported'::text, 'services.safeguarding_case.unassigned'::text, 'services.safeguarding_case.access_granted'::text, 'services.safeguarding_case.access_ended'::text, 'services.safeguarding_case.assignment_refused'::text, 'services.safeguarding_case.note_added'::text, 'services.safeguarding_case.closed'::text, 'services.safeguarding.designated'::text]))) OR ((category = 'data_access'::text) AND (action = ANY (ARRAY['services.safeguarding_case.listed'::text, 'services.safeguarding_case.eligible_officers_read'::text, 'services.safeguarding_case.read'::text, 'services.safeguarding_report.read'::text]))))));
+CREATE POLICY events_insert_safeguarding ON audit.events FOR INSERT TO fn_services_safeguarding WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (((category = 'admin'::text) AND (action = ANY (ARRAY['services.safeguarding_case.reported'::text, 'services.safeguarding_case.unassigned'::text, 'services.safeguarding_case.access_granted'::text, 'services.safeguarding_case.access_ended'::text, 'services.safeguarding_case.assignment_refused'::text, 'services.safeguarding_case.note_added'::text, 'services.safeguarding_case.closed'::text, 'services.safeguarding.designated'::text]))) OR ((category = 'data_access'::text) AND (action = ANY (ARRAY['services.safeguarding_case.listed'::text, 'services.safeguarding_case.eligible_officers_read'::text, 'services.safeguarding_case.read'::text, 'services.safeguarding_report.read'::text]))) OR ((category = 'admin'::text) AND (action = 'services.safeguarding_report.over_limit'::text)))));
 
 --
 -- Name: events events_insert_scoped; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -45350,6 +45426,7 @@ GRANT USAGE ON SCHEMA admissions TO fn_privacy_requests;
 GRANT USAGE ON SCHEMA admissions TO fn_core_identity;
 GRANT USAGE ON SCHEMA admissions TO fn_admissions_listing;
 GRANT USAGE ON SCHEMA admissions TO fn_admissions_eligibility;
+GRANT USAGE ON SCHEMA admissions TO fn_services_safeguarding;
 
 --
 -- Name: SCHEMA app; Type: ACL; Schema: -; Owner: app_migrator
@@ -45592,6 +45669,7 @@ GRANT SELECT ON TABLE admissions.applications TO fn_admissions_eligibility;
 
 GRANT SELECT(id) ON TABLE admissions.applications TO fn_privacy_requests;
 GRANT SELECT(id) ON TABLE admissions.applications TO fn_core_identity;
+GRANT SELECT(id) ON TABLE admissions.applications TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN applications.person_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -45600,6 +45678,7 @@ GRANT SELECT(id) ON TABLE admissions.applications TO fn_core_identity;
 GRANT INSERT(person_id) ON TABLE admissions.applications TO app_api;
 GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_privacy_requests;
 GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_core_identity;
+GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN applications.catalog_entry_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -45614,6 +45693,7 @@ GRANT INSERT(catalog_entry_id) ON TABLE admissions.applications TO app_api;
 GRANT UPDATE(handling_tenant_id) ON TABLE admissions.applications TO fn_admissions_submit;
 GRANT UPDATE(handling_tenant_id) ON TABLE admissions.applications TO fn_admissions_dedupe;
 GRANT SELECT(handling_tenant_id) ON TABLE admissions.applications TO fn_privacy_requests;
+GRANT SELECT(handling_tenant_id) ON TABLE admissions.applications TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN applications.lead_tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -45659,12 +45739,14 @@ GRANT UPDATE(status) ON TABLE admissions.applications TO app_api;
 GRANT UPDATE(status) ON TABLE admissions.applications TO fn_admissions_submit;
 GRANT SELECT(status) ON TABLE admissions.applications TO fn_privacy_requests;
 GRANT SELECT(status) ON TABLE admissions.applications TO fn_core_identity;
+GRANT SELECT(status) ON TABLE admissions.applications TO fn_services_safeguarding;
 
 --
 -- Name: COLUMN applications.submitted_at; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT UPDATE(submitted_at) ON TABLE admissions.applications TO fn_admissions_submit;
+GRANT SELECT(submitted_at) ON TABLE admissions.applications TO fn_services_safeguarding;
 
 --
 -- Name: FUNCTION assert_counsellor(p_app admissions.applications); Type: ACL; Schema: admissions; Owner: fn_admissions_eligibility
@@ -46289,6 +46371,36 @@ GRANT ALL ON FUNCTION core.account_session_target(p_account_id uuid) TO app_work
 REVOKE ALL ON FUNCTION core.add_outbox_truncate_guards() FROM PUBLIC;
 
 --
+-- Name: TABLE role_permissions; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.role_permissions TO app_api;
+GRANT SELECT ON TABLE core.role_permissions TO app_api_hq;
+GRANT SELECT ON TABLE core.role_permissions TO app_worker;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE core.role_permissions TO app_refdata_sync;
+GRANT SELECT ON TABLE core.role_permissions TO fn_core_memberships;
+GRANT SELECT ON TABLE core.role_permissions TO fn_core_identity;
+
+--
+-- Name: TABLE roles; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.roles TO app_api;
+GRANT SELECT ON TABLE core.roles TO app_api_hq;
+GRANT SELECT ON TABLE core.roles TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE core.roles TO app_refdata_sync;
+GRANT SELECT ON TABLE core.roles TO fn_core_grants;
+GRANT SELECT ON TABLE core.roles TO fn_core_identity;
+GRANT SELECT ON TABLE core.roles TO fn_core_memberships;
+
+--
+-- Name: FUNCTION applicant_may_report(); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.applicant_may_report() FROM PUBLIC;
+GRANT ALL ON FUNCTION core.applicant_may_report() TO fn_services_safeguarding;
+
+--
 -- Name: FUNCTION apply_person_link(p_tenant_id uuid, p_person_id uuid, p_reason text, p_source_ref_id uuid, p_source_event_id uuid, p_valid_from timestamp with time zone, p_valid_to timestamp with time zone); Type: ACL; Schema: core; Owner: fn_core_person_links
 --
 
@@ -46543,18 +46655,6 @@ GRANT UPDATE(row_version) ON TABLE core.role_grants TO fn_core_grants;
 GRANT UPDATE(updated_at) ON TABLE core.role_grants TO fn_core_grants;
 
 --
--- Name: TABLE roles; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE core.roles TO app_api;
-GRANT SELECT ON TABLE core.roles TO app_api_hq;
-GRANT SELECT ON TABLE core.roles TO app_worker;
-GRANT SELECT,INSERT,UPDATE ON TABLE core.roles TO app_refdata_sync;
-GRANT SELECT ON TABLE core.roles TO fn_core_grants;
-GRANT SELECT ON TABLE core.roles TO fn_core_identity;
-GRANT SELECT ON TABLE core.roles TO fn_core_memberships;
-
---
 -- Name: FUNCTION authentication_level_for(p_person_id uuid); Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -46678,17 +46778,6 @@ REVOKE ALL ON FUNCTION core.privileged_grants_suspended(p_person_id uuid) FROM P
 GRANT ALL ON FUNCTION core.privileged_grants_suspended(p_person_id uuid) TO fn_core_memberships;
 GRANT ALL ON FUNCTION core.privileged_grants_suspended(p_person_id uuid) TO fn_core_grants;
 GRANT ALL ON FUNCTION core.privileged_grants_suspended(p_person_id uuid) TO app_api;
-
---
--- Name: TABLE role_permissions; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE core.role_permissions TO app_api;
-GRANT SELECT ON TABLE core.role_permissions TO app_api_hq;
-GRANT SELECT ON TABLE core.role_permissions TO app_worker;
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE core.role_permissions TO app_refdata_sync;
-GRANT SELECT ON TABLE core.role_permissions TO fn_core_memberships;
-GRANT SELECT ON TABLE core.role_permissions TO fn_core_identity;
 
 --
 -- Name: TABLE tenant_closure; Type: ACL; Schema: core; Owner: app_migrator
@@ -49719,6 +49808,12 @@ REVOKE ALL ON FUNCTION services.add_safeguarding_note(p_ticket_id uuid, p_body_e
 GRANT ALL ON FUNCTION services.add_safeguarding_note(p_ticket_id uuid, p_body_enc bytea, p_correlation_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION applicant_report_tenant(); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.applicant_report_tenant() FROM PUBLIC;
+
+--
 -- Name: FUNCTION assert_safeguarding_caller(p_tenant_id uuid, p_code text); Type: ACL; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -49880,6 +49975,13 @@ REVOKE ALL ON FUNCTION services.lead_case(p_ticket_id uuid) FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION services.lead_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION services.lead_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION my_report_tenant(); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.my_report_tenant() FROM PUBLIC;
+GRANT ALL ON FUNCTION services.my_report_tenant() TO app_api;
 
 --
 -- Name: FUNCTION officer_case_key(p_ticket_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
@@ -50088,11 +50190,11 @@ REVOKE ALL ON FUNCTION services.safeguarding_case_alert(p_alert_id uuid) FROM PU
 GRANT ALL ON FUNCTION services.safeguarding_case_alert(p_alert_id uuid) TO app_worker;
 
 --
--- Name: FUNCTION safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+-- Name: FUNCTION safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
 --
 
-REVOKE ALL ON FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid) TO app_api;
+REVOKE ALL ON FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION check_structure_row(); Type: ACL; Schema: sis; Owner: app_migrator

@@ -32,6 +32,9 @@
 --     of its ancestors (HQ staff) or one of its descendants (its centres),
 --     so a report's subject is validated on insert (D9) and a reporter
 --     cannot probe for persons elsewhere.
+--   core.applicant_may_report(): whether the catalog's self-scope
+--     `applicant` role holds `safeguarding.report.create` (owner decision
+--     2026-12-24), so the applicant route follows the owner-approved catalog.
 --   core.current_safeguarding_officers(): every person who currently
 --     handles cases (standard grant on HQ), the lead's list of officers.
 --
@@ -39,7 +42,7 @@
 -- encrypted address of a current safeguarding officer, and nothing for
 -- anyone else (the pattern of core.hq_access_alert_address(), task 57).
 --
--- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: definers owned by the NOLOGIN fn_core_identity (D3); the four checks are executable only by fn_services_safeguarding and the address read only by app_worker, as FUNCTION_GRANTS lists
+-- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: definers owned by the NOLOGIN fn_core_identity (D3); the five checks are executable only by fn_services_safeguarding and the address read only by app_worker, as FUNCTION_GRANTS lists
 
 CREATE FUNCTION core.caller_holds_safeguarding_permission(p_tenant_id uuid,
                                                           p_permission_code text)
@@ -100,6 +103,19 @@ CREATE FUNCTION core.person_related_to_tenant(p_person_id uuid, p_tenant_id uuid
 COMMENT ON FUNCTION core.person_related_to_tenant(uuid, uuid) IS
   'Whether a person is or was staff of, or linked to, a tenant, its ancestors or its descendants (the safeguarding subject check, Milestone 1 task 45).';
 
+CREATE FUNCTION core.applicant_may_report()
+  RETURNS boolean
+  LANGUAGE sql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+  RETURN EXISTS (SELECT 1 FROM core.roles r
+                   JOIN core.role_permissions rp ON rp.role_id = r.id
+                  WHERE r.code = 'applicant' AND r.scope_level = 'self' AND r.status = 'active'
+                    AND rp.permission_code = 'safeguarding.report.create');
+COMMENT ON FUNCTION core.applicant_may_report() IS
+  'Whether the self-scope applicant role holds safeguarding.report.create in the catalog (Milestone 1 task 45).';
+
 CREATE FUNCTION core.current_safeguarding_officers()
   RETURNS SETOF uuid
   LANGUAGE plpgsql
@@ -140,12 +156,13 @@ COMMENT ON FUNCTION core.safeguarding_officer_address(uuid) IS
 -- Privileges first: the ACL moves with the ownership.
 REVOKE ALL ON FUNCTION core.caller_holds_safeguarding_permission(uuid, text),
   core.person_holds_safeguarding_handle(uuid), core.person_related_to_tenant(uuid, uuid),
-  core.current_safeguarding_officers(), core.safeguarding_officer_address(uuid)
+  core.current_safeguarding_officers(), core.applicant_may_report(),
+  core.safeguarding_officer_address(uuid)
   FROM PUBLIC;
 GRANT USAGE ON SCHEMA core TO fn_services_safeguarding;
 GRANT EXECUTE ON FUNCTION core.caller_holds_safeguarding_permission(uuid, text),
   core.person_holds_safeguarding_handle(uuid), core.person_related_to_tenant(uuid, uuid),
-  core.current_safeguarding_officers()
+  core.current_safeguarding_officers(), core.applicant_may_report()
   TO fn_services_safeguarding;
 GRANT EXECUTE ON FUNCTION core.safeguarding_officer_address(uuid) TO app_worker;
 
@@ -156,5 +173,6 @@ ALTER FUNCTION core.caller_holds_safeguarding_permission(uuid, text) OWNER TO fn
 ALTER FUNCTION core.person_holds_safeguarding_handle(uuid) OWNER TO fn_core_identity;
 ALTER FUNCTION core.person_related_to_tenant(uuid, uuid) OWNER TO fn_core_identity;
 ALTER FUNCTION core.current_safeguarding_officers() OWNER TO fn_core_identity;
+ALTER FUNCTION core.applicant_may_report() OWNER TO fn_core_identity;
 ALTER FUNCTION core.safeguarding_officer_address(uuid) OWNER TO fn_core_identity;
 REVOKE CREATE ON SCHEMA core FROM fn_core_identity;

@@ -200,6 +200,13 @@ export const ADVISORY_LOCK_KEYS = {
    * (Milestone 1 task 45). Transaction-level.
    */
   safeguardingReports: 35,
+  /**
+   * services.eligible_case_officers(): a keyed lock class, one lock per
+   * lead (hashtext of their person id). A lead's reads of eligible officers
+   * are counted and recorded one at a time, so parallel requests cannot pass
+   * the limit of 30 an hour (Milestone 1 task 45). Transaction-level.
+   */
+  eligibleOfficerReads: 36,
 } as const;
 
 /**
@@ -337,3 +344,11 @@ export const APPLICATION_ELIGIBILITY_LOCK_CLASS = 73_868_533;
  * task 45: the per-person report limit).
  */
 export const SAFEGUARDING_REPORT_LOCK_CLASS = 73_868_535;
+
+/**
+ * First key of the eligible-officer read lock class (key 36): the IVU
+ * namespace digits followed by 36. The second key is hashtext(lead person
+ * id); two leads sharing a hash only wait for each other, which is harmless
+ * (services.eligible_case_officers(), Milestone 1 task 45).
+ */
+export const ELIGIBLE_OFFICER_READ_LOCK_CLASS = 73_868_536;

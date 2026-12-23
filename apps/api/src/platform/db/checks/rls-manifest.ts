@@ -1836,6 +1836,15 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       // The identity HMAC is set only for a live application of the caller
       // (core.index_applicant_identity(), task 25).
       [IDENTITY_OWNER]: columns('SELECT', ['id', 'person_id', 'status']),
+      // An applicant's safeguarding report goes to the handling tenant of
+      // their own latest live application (task 45, owner decision 2026-12-24).
+      [SAFEGUARDING_OWNER]: columns('SELECT', [
+        'id',
+        'person_id',
+        'handling_tenant_id',
+        'status',
+        'submitted_at',
+      ]),
     },
   },
   // Duplicate-person detection (Milestone 1 task 25): the HQ queue and its
@@ -3754,7 +3763,10 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'services.assert_safeguarding_caller(uuid, text)': [],
   'services.audit_reporter_event(text, text, text, text, uuid, uuid, uuid, bytea, uuid)': [],
   'services.recent_report_attempts(uuid, bytea)': [],
-  'services.safeguarding_report_allowed(uuid, bytea, uuid)': ['app_api'],
+  'services.safeguarding_report_allowed(uuid, bytea, uuid, text, uuid)': ['app_api'],
+  'services.applicant_report_tenant()': [],
+  'services.my_report_tenant()': ['app_api'],
+  'core.applicant_may_report()': [SAFEGUARDING_OWNER],
   'services.lead_case(uuid)': [],
   'services.officer_eligible(services.tickets, uuid, bytea, integer)': [],
   'services.case_officer_candidates(uuid)': ['app_api'],

@@ -196,6 +196,12 @@ export const PERMISSION_REGISTRY = {
   // cases assigned to them and the HQ safeguarding lead routes cases, both
   // on the HQ object. The database checks each code again.
   'safeguarding.report.create': role,
+  // A signed-in applicant's own safeguarding reports under
+  // /v1/me/safeguarding-reports (owner decision 2026-12-24): a self rule;
+  // the database admits only a person with a live application, sends the
+  // report to its handling tenant, and checks that the catalog's applicant
+  // role holds safeguarding.report.create.
+  'safeguarding.self.report': { self: true, requiresGlobalScope: false },
   'safeguarding.case.handle': role,
   'safeguarding.case.assign': role,
 } as const satisfies Readonly<Record<string, PermissionDefinition>>;

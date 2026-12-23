@@ -15,8 +15,10 @@ export {
   readDesignation,
   readOfficerCase,
   readOwnReport,
+  readOwnReportAsApplicant,
   readSafeguardingCaseAlert,
   reportConcern,
+  reportConcernAsApplicant,
 } from './safeguarding/application/safeguarding.js';
 export type {
   CasePageRequest,

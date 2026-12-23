@@ -39,8 +39,10 @@ import {
   readDesignation,
   readOfficerCase,
   readOwnReport,
+  readOwnReportAsApplicant,
   readSafeguardingCaseAlert,
   reportConcern,
+  reportConcernAsApplicant,
   type SafeguardingCaller,
 } from '../index.js';
 
@@ -171,10 +173,11 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
       readonly subjectPersonId?: string;
       readonly description?: string;
       readonly idempotency?: IdempotencyRequest;
+      readonly priority?: 'high' | 'standard';
     } = {},
   ) {
     const body = {
-      priority: 'high' as const,
+      priority: options.priority ?? ('standard' as const),
       description: options.description ?? 'Example concern about a learner at an example centre.',
       ...(options.subjectPersonId === undefined
         ? {}
@@ -287,7 +290,11 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     const reported = await report(reporter);
     const caseId = reported.body.id;
 
-    expect(reported.body).toMatchObject({ tenantId: franchise, status: 'open', priority: 'high' });
+    expect(reported.body).toMatchObject({
+      tenantId: franchise,
+      status: 'open',
+      priority: 'standard',
+    });
     expect(alerts).toEqual([
       expect.objectContaining({ code: 'safeguarding-case-unassigned', subject: caseId }),
     ]);
@@ -511,13 +518,24 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
         (row) => row.action === 'services.safeguarding_case.eligible_officers_read',
       ),
     ).toHaveLength(1);
-    for (let index = 0; index < 29; index += 1) {
-      await listEligibleOfficers(api.writer, keyStore, caller, caseId);
+  });
+
+  it('holds the eligible-officer read limit under parallel requests (30 an hour per lead)', async () => {
+    const caseId = (await report(reporter)).body.id;
+    const caller = await callerOf(secondLead);
+    // The lock (advisory key 36) serialises the count and the insert.
+    const results = await Promise.allSettled(
+      Array.from({ length: 36 }, () => listEligibleOfficers(api.writer, keyStore, caller, caseId)),
+    );
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(30);
+    const refused = results.filter(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    );
+    expect(refused).toHaveLength(6);
+    for (const result of refused) {
+      const error = result.reason as HttpException;
+      expect(error.getStatus()).toBe(429);
     }
-    expect(await problemOf(listEligibleOfficers(api.writer, keyStore, caller, caseId))).toEqual({
-      status: 429,
-      code: 'services.eligibility_read_limit',
-    });
   });
 
   it("keeps a case about a lead out of that lead's queue and reach; another lead routes it", async () => {
@@ -651,8 +669,8 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
   it('fires the alert once per report with the case id only, and a replay adds nothing', async () => {
     const body = { priority: 'high' as const, description: 'Example concern for the replay.' };
     const idempotency = idem(REPORT_ROUTE, body);
-    const first = await report(reporter, { description: body.description, idempotency });
-    const again = await report(reporter, { description: body.description, idempotency });
+    const first = await report(reporter, { ...body, idempotency });
+    const again = await report(reporter, { ...body, idempotency });
 
     expect(again.outcome.replayed).toBe(true);
     expect(again.body.id).toBe(first.body.id);
@@ -710,6 +728,77 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     // The database's size cap holds even past the contract's 4000 characters.
     const other = await member(franchise, 'counsellor', 'long-text');
     await expect(report(other, { description: '\u{1F600}'.repeat(6000) })).rejects.toThrow();
+  });
+
+  it('never refuses a high-priority report for the limit, but counts and audits it', async () => {
+    for (let index = 0; index < 5; index += 1) await report(reporter);
+    expect((await problemOf(report(reporter))).status).toBe(429);
+    const urgent = await report(reporter, { priority: 'high' });
+    expect(urgent.body).toMatchObject({ priority: 'high', status: 'open' });
+    expect((await read(officer, urgent.body.id)).id).toBe(urgent.body.id);
+    const sealer = await connect('app_audit_sealer', DB);
+    try {
+      const { rows } = await sealer.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM audit.events
+          WHERE action = 'services.safeguarding_report.over_limit' AND target_tenant_id = $1`,
+        [franchise],
+      );
+      expect(rows[0]!.n).toBeGreaterThanOrEqual(1);
+    } finally {
+      await sealer.end();
+    }
+  });
+
+  it('lets a signed-in applicant report to the franchise handling their application', async () => {
+    const applicant = await registerFakePerson(api, keyStore, fakeEmail('applicant'));
+    const write = () => ({
+      personId: applicant.personId,
+      idempotency: idem('POST /v1/me/safeguarding-reports'),
+    });
+    const input = { priority: 'standard' as const, description: 'Example applicant concern.' };
+    // No live application: nowhere to report to.
+    expect(
+      (await problemOf(reportConcernAsApplicant(api.writer, keyStore, alert, write(), input)))
+        .status,
+    ).toBe(404);
+
+    await owner.query('BEGIN');
+    try {
+      await owner.query('ALTER TABLE admissions.applications DISABLE TRIGGER USER');
+      await owner.query('ALTER TABLE admissions.applications NO FORCE ROW LEVEL SECURITY');
+      await owner.query(
+        `INSERT INTO admissions.applications
+           (person_id, catalog_entry_id, intake_id, program_version_id, handling_tenant_id,
+            application_number, policy_version_id, policy_accepted_at, answers_dek_id,
+            form_answers_enc, status, submitted_at)
+         VALUES ($1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), $2,
+                 'A2026-0000045', gen_random_uuid(), now(), gen_random_uuid(),
+                 '\\x49564501'::bytea || decode(repeat('00', 28), 'hex'), 'submitted', now())`,
+        [applicant.personId, franchise],
+      );
+      await owner.query('ALTER TABLE admissions.applications ENABLE TRIGGER USER');
+      await owner.query('ALTER TABLE admissions.applications FORCE ROW LEVEL SECURITY');
+      await owner.query('COMMIT');
+    } catch (error) {
+      await owner.query('ROLLBACK');
+      throw error;
+    }
+
+    const reported = await reportConcernAsApplicant(api.writer, keyStore, alert, write(), input);
+    expect(reported.body).toMatchObject({ tenantId: franchise, status: 'open' });
+    expect(
+      await readOwnReportAsApplicant(api.writer, keyStore, applicant.personId, reported.body.id),
+    ).toEqual(reported.body);
+    const detail = await read(officer, reported.body.id);
+    expect(detail).toMatchObject({ tenantId: franchise, reporterPersonId: applicant.personId });
+    // Another applicant (or one without the case) never reads it.
+    expect(
+      (
+        await problemOf(
+          readOwnReportAsApplicant(api.writer, keyStore, reporter.personId, reported.body.id),
+        )
+      ).status,
+    ).toBe(404);
   });
 
   it('lets the assigned officer add notes and close the case; a closed case takes no note', async () => {
