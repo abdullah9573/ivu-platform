@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   ConflictException,
   HttpException,
@@ -127,9 +128,11 @@ async function reporterIndex(keyStore: PersonalDataKeyStore, personId: string) {
 }
 
 /**
- * The pre-check in its own committed transaction (task 45 review): records
- * the attempt, so a refusal later still counts toward the limit, and checks
- * the subject is a person related to the tenant. `ok`, `limit` or `invalid`.
+ * The pre-check in its own committed transaction (task 45 review and
+ * hardening): records the attempt, so a refusal later still counts toward
+ * the limit, and checks the subject. `ok`, `ok_unverified` (past the limit,
+ * high priority, the subject unrelated: reported without a routed subject),
+ * `limit` or `invalid`.
  */
 async function reportPrecheck(
   db: Database,
@@ -141,7 +144,7 @@ async function reportPrecheck(
   return mapped(() =>
     withTransactionContext(db, context, async (tx) => {
       const result = await tx.execute<{ verdict: string }>(
-        sql`SELECT services.safeguarding_report_allowed(
+        sql`SELECT services.safeguarding_report_precheck(
                      ${tenantId}::uuid, ${index}::bytea, ${input.subjectPersonId ?? null}::uuid,
                      ${input.priority}, ${correlation()}::uuid) AS verdict`,
       );
@@ -164,6 +167,27 @@ function limitReached(alert: AlertSink, tenantId: string): never {
   throw new HttpException(
     { code: 'services.safeguarding_report_limit' },
     HttpStatus.TOO_MANY_REQUESTS,
+  );
+}
+
+/** The case behind a replayed report's receipt token, through the reporter's HMAC. */
+async function receiptCase(
+  db: Database,
+  keyStore: PersonalDataKeyStore,
+  context: TransactionContext,
+  token: string | null,
+  index: Buffer,
+): Promise<string | null> {
+  if (token === null) return null;
+  const receipt = await keyStore.blindIndex('safeguarding_receipt', token.toLowerCase());
+  return mapped(() =>
+    withTransactionContext(db, context, async (tx) => {
+      const result = await tx.execute<{ ticket_id: string | null }>(
+        sql`SELECT services.report_receipt_case(${receipt.hmac}::bytea, ${index}::bytea)::text
+                   AS ticket_id`,
+      );
+      return result.rows[0]?.ticket_id ?? null;
+    }),
   );
 }
 
@@ -254,13 +278,22 @@ export async function reportConcern(
   // A replay makes no data key (the franchise pattern, task 19 review API4),
   // nor does a request over the per-person limit (security review of task 45).
   const replay = await keyUsed(db, context, tenantId, caller.personId, write.idempotency.key);
+  // Past the limit a high-priority report is never refused for its subject
+  // (hardening): an unrelated subject is kept as unverified for the officer.
+  let unverifiedSubject: string | null = null;
   if (!replay) {
     // Every input is checked, and the attempt counted, before a key exists.
     const verdict = await reportPrecheck(db, context, tenantId, index.hmac, input);
     if (verdict === 'limit') limitReached(alert, tenantId);
-    if (verdict !== 'ok')
+    if (verdict === 'ok_unverified') unverifiedSubject = input.subjectPersonId ?? null;
+    else if (verdict !== 'ok') {
       throw new UnprocessableEntityException({ code: 'services.report_invalid' });
+    }
   }
+  const routedSubject = unverifiedSubject === null ? (input.subjectPersonId ?? null) : null;
+  // The receipt token is random and never stored; only its HMAC is.
+  const receiptToken = randomUUID();
+  const receipt = await keyStore.blindIndex('safeguarding_receipt', receiptToken);
   let envelopes: { dekId: string; body: Uint8Array; reporter: Uint8Array } | null = null;
   if (!replay) {
     // TODO(M1-14): wrap the case key with the KMS key of the counselling and
@@ -291,17 +324,31 @@ export async function reportConcern(
                      unassigned_alert_out
                 FROM services.report_safeguarding_concern(
                        ${tenantId}::uuid, ${input.priority},
-                       ${input.subjectPersonId ?? null}::uuid, ${index.hmac}::bytea,
+                       ${routedSubject}::uuid, ${index.hmac}::bytea,
                        ${index.keyVersion}::integer, ${Buffer.from(envelopes.reporter)}::bytea,
                        ${Buffer.from(envelopes.body)}::bytea, ${envelopes.dekId}::uuid,
                        ${correlation()}::uuid)`,
         );
         const row = result.rows[0]!;
+        if (unverifiedSubject !== null) {
+          await tx.execute(
+            sql`SELECT services.record_unverified_subject(${tenantId}::uuid,
+                         ${row.ticket_id_out}::uuid, ${index.hmac}::bytea,
+                         ${unverifiedSubject}::uuid)`,
+          );
+        }
+        // The idempotency row holds a random receipt token, never the case
+        // id beside the reporter; the database keeps only its keyed HMAC
+        // (hardening): replays resolve it through both HMACs.
+        await tx.execute(
+          sql`SELECT services.issue_report_receipt(${tenantId}::uuid, ${row.ticket_id_out}::uuid,
+                                                   ${index.hmac}::bytea, ${receipt.hmac}::bytea)`,
+        );
         return {
           result: {
             statusCode: 201,
-            resourceType: 'services.ticket',
-            resourceId: row.ticket_id_out,
+            resourceType: 'services.report_receipt',
+            resourceId: receiptToken,
           },
           value: {
             ticketId: row.ticket_id_out,
@@ -314,7 +361,9 @@ export async function reportConcern(
       { keySchema: 'services' },
     ),
   );
-  const ticketId = outcome.replayed ? outcome.result.resourceId : outcome.value.ticketId;
+  const ticketId = outcome.replayed
+    ? await receiptCase(db, keyStore, context, outcome.result.resourceId, index.hmac)
+    : outcome.value.ticketId;
   if (ticketId === null) throw new ConflictException({ code: 'services.retry' });
   if (!outcome.replayed && outcome.value.firstOverLimit) {
     // A high-priority report past the limit is accepted (owner decision
@@ -523,7 +572,7 @@ export async function readOfficerCase(
   caller: SafeguardingCaller,
   caseId: string,
 ): Promise<SafeguardingCaseDetail> {
-  const rows = await mapped(() =>
+  const read = await mapped(() =>
     withTransactionContext(db, hqContext(caller), async (tx) => {
       const result = await tx.execute<CaseNoteRow>(
         sql`SELECT tenant_id_out::text AS tenant_id_out, priority_out, status_out, outcome_out,
@@ -534,9 +583,14 @@ export async function readOfficerCase(
                    body_enc_out, note_created_at_out, over_limit_out
               FROM services.officer_safeguarding_case(${caseId}::uuid, ${correlation()}::uuid)`,
       );
-      return result.rows;
+      // The same transaction as the audited case read (hardening).
+      const unverified = await tx.execute<{ subject: string | null }>(
+        sql`SELECT services.officer_case_unverified_subject(${caseId}::uuid)::text AS subject`,
+      );
+      return { rows: result.rows, unverified: unverified.rows[0]?.subject ?? null };
     }),
   );
+  const { rows, unverified } = read;
   const first = rows[0];
   if (first === undefined) throw new NotFoundException();
   const principal = principalOf(caller);
@@ -567,6 +621,7 @@ export async function readOfficerCase(
     outcome: first.outcome_out,
     closedAt: isoOrNull(first.closed_at_out),
     subjectPersonId: report.subject_person_id_out,
+    unverifiedSubjectPersonId: unverified,
     reporterPersonId: reporterFromPlaintext(await decrypt(report.reporter_enc_out)),
     notes,
   };

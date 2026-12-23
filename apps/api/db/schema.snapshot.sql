@@ -21759,6 +21759,31 @@ ALTER FUNCTION services.audit_safeguarding(p_category text, p_action text, p_rea
 COMMENT ON FUNCTION services.audit_safeguarding(p_category text, p_action text, p_reason text, p_severity text, p_actor_type text, p_actor uuid, p_target_type text, p_target uuid, p_target_tenant uuid, p_correlation_id uuid) IS 'Writes one safeguarding audit event on the HQ stream (task 45, D12, D15); its owner only.';
 
 --
+-- Name: blur_report_key_times(); Type: FUNCTION; Schema: services; Owner: app_migrator
+--
+
+CREATE FUNCTION services.blur_report_key_times() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NEW.resource_type = 'services.report_receipt' THEN
+    NEW.created_at := pg_catalog.date_trunc('hour', pg_catalog.now());
+    NEW.expires_at := pg_catalog.date_trunc('hour', pg_catalog.now()) + interval '25 hours';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION services.blur_report_key_times() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION blur_report_key_times(); Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION services.blur_report_key_times() IS 'Rounds a safeguarding report key''s times to the hour, so they never match its case (task 45 hardening).';
+
+--
 -- Name: case_officer_candidates(uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -22163,6 +22188,32 @@ ALTER FUNCTION services.guard_case_record_delete() OWNER TO fn_services_safeguar
 COMMENT ON FUNCTION services.guard_case_record_delete() IS 'Refuses deleting a safeguarding note or access row while its case exists (task 45, SEC-08).';
 
 --
+-- Name: guard_hardening_record_delete(); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.guard_hardening_record_delete() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM services.tickets t
+              WHERE t.tenant_id = OLD.tenant_id AND t.id = OLD.ticket_id) THEN
+    RAISE EXCEPTION 'services.case_not_deletable: a case record goes only after its case'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN OLD;
+END
+$$;
+
+ALTER FUNCTION services.guard_hardening_record_delete() OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION guard_hardening_record_delete(); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.guard_hardening_record_delete() IS 'Refuses deleting a receipt or unverified subject while its case exists (task 45 hardening, SEC-08).';
+
+--
 -- Name: guard_ticket_change(); Type: FUNCTION; Schema: services; Owner: app_migrator
 --
 
@@ -22246,6 +22297,89 @@ ALTER FUNCTION services.guard_ticket_delete() OWNER TO fn_services_safeguarding;
 --
 
 COMMENT ON FUNCTION services.guard_ticket_delete() IS 'Refuses deleting a safeguarding case while it is open or under a legal hold (task 45, SEC-08).';
+
+--
+-- Name: guard_ticket_delete_unverified(); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.guard_ticket_delete_unverified() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_subject uuid;
+BEGIN
+  SELECT u.subject_person_id INTO v_subject FROM sensitive.case_unverified_subjects u
+   WHERE u.tenant_id = OLD.tenant_id AND u.ticket_id = OLD.id;
+  IF v_subject IS NOT NULL AND privacy.case_on_hold(OLD.tenant_id, v_subject) THEN
+    RAISE EXCEPTION 'services.case_not_deletable: the case cannot be deleted now'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN OLD;
+END
+$$;
+
+ALTER FUNCTION services.guard_ticket_delete_unverified() OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION guard_ticket_delete_unverified(); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.guard_ticket_delete_unverified() IS 'Refuses deleting a safeguarding case while a legal hold covers its unverified subject (task 45 hardening, SEC-08).';
+
+--
+-- Name: guard_unverified_subject_access(); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.guard_unverified_subject_access() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM sensitive.case_unverified_subjects u
+              WHERE u.tenant_id = NEW.tenant_id AND u.ticket_id = NEW.ticket_id
+                AND u.subject_person_id = NEW.person_id) THEN
+    RAISE EXCEPTION 'services.assignee_invalid: the person cannot take this case'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION services.guard_unverified_subject_access() OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION guard_unverified_subject_access(); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.guard_unverified_subject_access() IS 'Refuses case access for the unverified subject of the case (task 45 hardening).';
+
+--
+-- Name: issue_report_receipt(uuid, uuid, bytea, bytea); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.issue_report_receipt(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_receipt_index bytea) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF app.person_id() IS NULL OR NOT services.own_new_case(p_tenant_id, p_ticket_id,
+                                                          p_reporter_index) THEN
+    RAISE EXCEPTION 'services.case_not_found: no such report'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  INSERT INTO sensitive.report_receipts (tenant_id, receipt_index, ticket_id, reporter_index)
+  VALUES (p_tenant_id, p_receipt_index, p_ticket_id, p_reporter_index);
+END
+$$;
+
+ALTER FUNCTION services.issue_report_receipt(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_receipt_index bytea) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION issue_report_receipt(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_receipt_index bytea); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.issue_report_receipt(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_receipt_index bytea) IS 'Stores the keyed HMAC of the receipt token of a report just made by the caller (task 45 hardening).';
 
 --
 -- Name: lead_case(uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
@@ -22523,6 +22657,32 @@ ALTER FUNCTION services.officer_case_key(p_ticket_id uuid) OWNER TO fn_services_
 --
 
 COMMENT ON FUNCTION services.officer_case_key(p_ticket_id uuid) IS 'The data key id of an open case assigned to the caller, to encrypt a note (task 45).';
+
+--
+-- Name: officer_case_unverified_subject(uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.officer_case_unverified_subject(p_ticket_id uuid) RETURNS uuid
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_ticket services.tickets;
+BEGIN
+  v_ticket := services.assigned_case(p_ticket_id);
+  RETURN (SELECT u.subject_person_id FROM sensitive.case_unverified_subjects u
+           WHERE u.tenant_id = v_ticket.tenant_id AND u.ticket_id = v_ticket.id
+             AND u.subject_person_id IS DISTINCT FROM app.person_id());
+END
+$$;
+
+ALTER FUNCTION services.officer_case_unverified_subject(p_ticket_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION officer_case_unverified_subject(p_ticket_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.officer_case_unverified_subject(p_ticket_id uuid) IS 'The unverified subject of a case assigned to the caller (task 45 hardening).';
 
 --
 -- Name: case_access; Type: TABLE; Schema: sensitive; Owner: app_migrator
@@ -22816,6 +22976,23 @@ ALTER FUNCTION services.officer_safeguarding_cases(p_limit integer, p_before_id 
 COMMENT ON FUNCTION services.officer_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) IS 'The safeguarding officer''s own assigned cases, IDs and codes only (task 45); audited.';
 
 --
+-- Name: own_new_case(uuid, uuid, bytea); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.own_new_case(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM (services.tickets t JOIN sensitive.case_notes n ON (((n.tenant_id = t.tenant_id) AND (n.ticket_id = t.id) AND (n.kind = 'report'::text)))) WHERE ((t.tenant_id = own_new_case.p_tenant_id) AND (t.id = own_new_case.p_ticket_id) AND (n.reporter_index = own_new_case.p_reporter_index) AND (t.created_at = now()))));
+
+ALTER FUNCTION services.own_new_case(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION own_new_case(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.own_new_case(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea) IS 'Whether a case was created in this transaction by the reporter with this HMAC (task 45 hardening); its owner only.';
+
+--
 -- Name: own_safeguarding_report(uuid, uuid, bytea, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -22995,6 +23172,104 @@ ALTER FUNCTION services.record_refused_assignment(p_ticket_id uuid, p_correlatio
 --
 
 COMMENT ON FUNCTION services.record_refused_assignment(p_ticket_id uuid, p_correlation_id uuid) IS 'Audits a refused safeguarding assignment in its own transaction (task 45): the lead and the case only.';
+
+--
+-- Name: record_unverified_subject(uuid, uuid, bytea, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.record_unverified_subject(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_subject_person_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF app.person_id() IS NULL OR p_subject_person_id IS NULL
+     OR NOT services.own_new_case(p_tenant_id, p_ticket_id, p_reporter_index) THEN
+    RAISE EXCEPTION 'services.case_not_found: no such report'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  INSERT INTO sensitive.case_unverified_subjects (tenant_id, ticket_id, subject_person_id)
+  VALUES (p_tenant_id, p_ticket_id, p_subject_person_id);
+END
+$$;
+
+ALTER FUNCTION services.record_unverified_subject(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_subject_person_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION record_unverified_subject(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_subject_person_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.record_unverified_subject(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_subject_person_id uuid) IS 'Stores the unverified subject of a report just made by the caller (task 45 hardening).';
+
+--
+-- Name: report_receipts; Type: TABLE; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TABLE sensitive.report_receipts (
+    tenant_id uuid NOT NULL,
+    receipt_index bytea NOT NULL,
+    ticket_id uuid NOT NULL,
+    reporter_index bytea NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT report_receipts_index_size CHECK ((length(reporter_index) = 32)),
+    CONSTRAINT report_receipts_receipt_size CHECK ((length(receipt_index) = 32))
+);
+
+ALTER TABLE ONLY sensitive.report_receipts FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE sensitive.report_receipts OWNER TO app_migrator;
+
+--
+-- Name: TABLE report_receipts; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON TABLE sensitive.report_receipts IS 'Opaque receipt token of each safeguarding report (task 45 hardening, D15): owned by services; resolved only with the reporter''s HMAC.';
+
+--
+-- Name: COLUMN report_receipts.tenant_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.report_receipts.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN report_receipts.receipt_index; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.report_receipts.receipt_index IS 'class=internal';
+
+--
+-- Name: COLUMN report_receipts.ticket_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.report_receipts.ticket_id IS 'class=internal';
+
+--
+-- Name: COLUMN report_receipts.reporter_index; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.report_receipts.reporter_index IS 'class=sensitive';
+
+--
+-- Name: COLUMN report_receipts.created_at; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.report_receipts.created_at IS 'class=internal';
+
+--
+-- Name: report_receipt_case(bytea, bytea); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.report_receipt_case(p_receipt_index bytea, p_reporter_index bytea) RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (SELECT r.ticket_id FROM sensitive.report_receipts r WHERE ((app.person_id() IS NOT NULL) AND (r.receipt_index = report_receipt_case.p_receipt_index) AND (r.reporter_index = report_receipt_case.p_reporter_index)) LIMIT 1);
+
+ALTER FUNCTION services.report_receipt_case(p_receipt_index bytea, p_reporter_index bytea) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION report_receipt_case(p_receipt_index bytea, p_reporter_index bytea); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.report_receipt_case(p_receipt_index bytea, p_reporter_index bytea) IS 'The case of a receipt token, for the reporter with this HMAC only (task 45 hardening).';
 
 --
 -- Name: report_safeguarding_concern(uuid, text, uuid, bytea, integer, bytea, bytea, uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
@@ -23225,6 +23500,68 @@ ALTER FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter
 --
 
 COMMENT ON FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) IS 'The check before a case key is made (task 45): records the attempt and answers ok, limit or invalid.';
+
+--
+-- Name: safeguarding_report_precheck(uuid, bytea, uuid, text, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.safeguarding_report_precheck(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_over boolean := false;
+BEGIN
+  PERFORM services.assert_safeguarding_caller(p_tenant_id, 'safeguarding.report.create');
+  IF p_reporter_index IS NULL OR pg_catalog.length(p_reporter_index) <> 32
+     OR p_priority IS NULL OR p_priority NOT IN ('high', 'standard') THEN
+    RETURN 'invalid';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    73868535, pg_catalog.hashtext(pg_catalog.encode(p_reporter_index, 'hex')));
+  IF services.recent_report_attempts(p_tenant_id, p_reporter_index) >= 5 THEN
+    IF p_priority <> 'high' THEN
+      RETURN 'limit';
+    END IF;
+    v_over := true;
+    PERFORM services.audit_safeguarding(
+      'admin', 'services.safeguarding_report.over_limit', 'high_priority', 'high', 'system',
+      NULL, NULL, NULL, p_tenant_id, p_correlation_id);
+  END IF;
+  -- Past 20 unrelated-subject attempts today, the subject never changes
+  -- the answer (no refusal, nothing counted): a related subject is still
+  -- routed as usual, so the case never goes to the person it is about, and
+  -- an unrelated one is kept unverified; the reporter sees the same 201.
+  IF p_subject_person_id IS NOT NULL
+     AND (SELECT pg_catalog.count(*) FROM services.invalid_subject_attempts a
+           WHERE a.tenant_id = p_tenant_id AND a.reporter_index = p_reporter_index
+             AND a.created_at > pg_catalog.now() - interval '24 hours') >= 20 THEN
+    INSERT INTO services.report_attempts (tenant_id, reporter_index)
+    VALUES (p_tenant_id, p_reporter_index);
+    RETURN CASE WHEN core.person_related_to_tenant(p_subject_person_id, p_tenant_id)
+                THEN 'ok' ELSE 'ok_unverified' END;
+  END IF;
+  IF p_subject_person_id IS NOT NULL
+     AND NOT core.person_related_to_tenant(p_subject_person_id, p_tenant_id) THEN
+    INSERT INTO services.invalid_subject_attempts (tenant_id, reporter_index)
+    VALUES (p_tenant_id, p_reporter_index);
+    INSERT INTO services.report_attempts (tenant_id, reporter_index)
+    VALUES (p_tenant_id, p_reporter_index);
+    RETURN CASE WHEN v_over THEN 'ok_unverified' ELSE 'invalid' END;
+  END IF;
+  INSERT INTO services.report_attempts (tenant_id, reporter_index)
+  VALUES (p_tenant_id, p_reporter_index);
+  RETURN 'ok';
+END
+$$;
+
+ALTER FUNCTION services.safeguarding_report_precheck(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION safeguarding_report_precheck(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.safeguarding_report_precheck(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) IS 'The report pre-check (task 45 hardening): records the attempt; ok, ok_unverified, limit or invalid.';
 
 --
 -- Name: check_structure_row(); Type: FUNCTION; Schema: sis; Owner: app_migrator
@@ -35825,6 +36162,51 @@ CREATE TABLE schema_migrations.applied (
 ALTER TABLE schema_migrations.applied OWNER TO app_migrator;
 
 --
+-- Name: case_unverified_subjects; Type: TABLE; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TABLE sensitive.case_unverified_subjects (
+    tenant_id uuid NOT NULL,
+    ticket_id uuid NOT NULL,
+    subject_person_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE ONLY sensitive.case_unverified_subjects FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE sensitive.case_unverified_subjects OWNER TO app_migrator;
+
+--
+-- Name: TABLE case_unverified_subjects; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON TABLE sensitive.case_unverified_subjects IS 'The unverified subject of a high-priority report past the limit (task 45 hardening, D15): owned by services; read only by the assigned officer.';
+
+--
+-- Name: COLUMN case_unverified_subjects.tenant_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_unverified_subjects.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN case_unverified_subjects.ticket_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_unverified_subjects.ticket_id IS 'class=internal';
+
+--
+-- Name: COLUMN case_unverified_subjects.subject_person_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_unverified_subjects.subject_person_id IS 'class=sensitive';
+
+--
+-- Name: COLUMN case_unverified_subjects.created_at; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.case_unverified_subjects.created_at IS 'class=internal';
+
+--
 -- Name: case_alerts; Type: TABLE; Schema: services; Owner: app_migrator
 --
 
@@ -35936,6 +36318,52 @@ COMMENT ON COLUMN services.eligible_officer_reads.ticket_id IS 'class=internal';
 --
 
 COMMENT ON COLUMN services.eligible_officer_reads.created_at IS 'class=internal';
+
+--
+-- Name: invalid_subject_attempts; Type: TABLE; Schema: services; Owner: app_migrator
+--
+
+CREATE TABLE services.invalid_subject_attempts (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    reporter_index bytea NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT invalid_subject_attempts_index_size CHECK ((length(reporter_index) = 32))
+);
+
+ALTER TABLE ONLY services.invalid_subject_attempts FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE services.invalid_subject_attempts OWNER TO app_migrator;
+
+--
+-- Name: TABLE invalid_subject_attempts; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON TABLE services.invalid_subject_attempts IS 'Report attempts naming an unrelated subject, for their hard cap of 20 a day (task 45 hardening); written only by fn_services_safeguarding.';
+
+--
+-- Name: COLUMN invalid_subject_attempts.tenant_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.invalid_subject_attempts.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN invalid_subject_attempts.id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.invalid_subject_attempts.id IS 'class=internal';
+
+--
+-- Name: COLUMN invalid_subject_attempts.reporter_index; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.invalid_subject_attempts.reporter_index IS 'class=sensitive';
+
+--
+-- Name: COLUMN invalid_subject_attempts.created_at; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.invalid_subject_attempts.created_at IS 'class=internal';
 
 --
 -- Name: safeguarding_designations; Type: TABLE; Schema: services; Owner: app_migrator
@@ -38636,6 +39064,20 @@ ALTER TABLE ONLY sensitive.case_notes
     ADD CONSTRAINT case_notes_pkey PRIMARY KEY (tenant_id, id);
 
 --
+-- Name: case_unverified_subjects case_unverified_subjects_pkey; Type: CONSTRAINT; Schema: sensitive; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sensitive.case_unverified_subjects
+    ADD CONSTRAINT case_unverified_subjects_pkey PRIMARY KEY (tenant_id, ticket_id);
+
+--
+-- Name: report_receipts report_receipts_pkey; Type: CONSTRAINT; Schema: sensitive; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sensitive.report_receipts
+    ADD CONSTRAINT report_receipts_pkey PRIMARY KEY (tenant_id, receipt_index);
+
+--
 -- Name: case_alerts case_alerts_pkey; Type: CONSTRAINT; Schema: services; Owner: app_migrator
 --
 
@@ -38655,6 +39097,13 @@ ALTER TABLE ONLY services.eligible_officer_reads
 
 ALTER TABLE ONLY services.idempotency_keys
     ADD CONSTRAINT idempotency_keys_pkey PRIMARY KEY (tenant_id, principal_id, key);
+
+--
+-- Name: invalid_subject_attempts invalid_subject_attempts_pkey; Type: CONSTRAINT; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE ONLY services.invalid_subject_attempts
+    ADD CONSTRAINT invalid_subject_attempts_pkey PRIMARY KEY (tenant_id, id);
 
 --
 -- Name: report_attempts report_attempts_pkey; Type: CONSTRAINT; Schema: services; Owner: app_migrator
@@ -39833,6 +40282,12 @@ CREATE INDEX case_notes_reporter_idx ON sensitive.case_notes USING btree (tenant
 CREATE INDEX case_notes_ticket_idx ON sensitive.case_notes USING btree (tenant_id, ticket_id, created_at);
 
 --
+-- Name: report_receipts_one_per_case; Type: INDEX; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX report_receipts_one_per_case ON sensitive.report_receipts USING btree (tenant_id, ticket_id);
+
+--
 -- Name: case_alerts_once; Type: INDEX; Schema: services; Owner: app_migrator
 --
 
@@ -39849,6 +40304,12 @@ CREATE INDEX eligible_officer_reads_lead_idx ON services.eligible_officer_reads 
 --
 
 CREATE INDEX idempotency_keys_expiry_idx ON services.idempotency_keys USING btree (tenant_id, expires_at);
+
+--
+-- Name: invalid_subject_attempts_reporter_idx; Type: INDEX; Schema: services; Owner: app_migrator
+--
+
+CREATE INDEX invalid_subject_attempts_reporter_idx ON services.invalid_subject_attempts USING btree (tenant_id, reporter_index, created_at);
 
 --
 -- Name: report_attempts_reporter_idx; Type: INDEX; Schema: services; Owner: app_migrator
@@ -42095,6 +42556,18 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON ref.currencies FOR EACH ST
 CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON ref.languages FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
 
 --
+-- Name: case_unverified_subjects append_only_row; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE UPDATE ON sensitive.case_unverified_subjects FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: report_receipts append_only_row; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE UPDATE ON sensitive.report_receipts FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: case_access append_only_truncate; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
 --
 
@@ -42105,6 +42578,18 @@ CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON sensitive.case_access FOR
 --
 
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON sensitive.case_notes FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: case_unverified_subjects append_only_truncate; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON sensitive.case_unverified_subjects FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: report_receipts append_only_truncate; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON sensitive.report_receipts FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
 -- Name: case_notes append_only_update; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
@@ -42131,6 +42616,24 @@ CREATE TRIGGER guard_delete BEFORE DELETE ON sensitive.case_access FOR EACH ROW 
 CREATE TRIGGER guard_delete BEFORE DELETE ON sensitive.case_notes FOR EACH ROW EXECUTE FUNCTION services.guard_case_record_delete();
 
 --
+-- Name: case_unverified_subjects guard_delete; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_delete BEFORE DELETE ON sensitive.case_unverified_subjects FOR EACH ROW EXECUTE FUNCTION services.guard_hardening_record_delete();
+
+--
+-- Name: report_receipts guard_delete; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_delete BEFORE DELETE ON sensitive.report_receipts FOR EACH ROW EXECUTE FUNCTION services.guard_hardening_record_delete();
+
+--
+-- Name: case_access guard_unverified_subject; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_unverified_subject BEFORE INSERT ON sensitive.case_access FOR EACH ROW EXECUTE FUNCTION services.guard_unverified_subject_access();
+
+--
 -- Name: case_access keep_tenant_key; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
 --
 
@@ -42147,6 +42650,12 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON services.case_alerts F
 --
 
 CREATE TRIGGER append_only_row BEFORE UPDATE ON services.eligible_officer_reads FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: invalid_subject_attempts append_only_row; Type: TRIGGER; Schema: services; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE UPDATE ON services.invalid_subject_attempts FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
 -- Name: report_attempts append_only_row; Type: TRIGGER; Schema: services; Owner: app_migrator
@@ -42185,6 +42694,12 @@ CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON services.safeguarding_des
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON services.ticket_events FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: idempotency_keys blur_report_times; Type: TRIGGER; Schema: services; Owner: app_migrator
+--
+
+CREATE TRIGGER blur_report_times BEFORE INSERT ON services.idempotency_keys FOR EACH ROW EXECUTE FUNCTION services.blur_report_key_times();
+
+--
 -- Name: tickets guard_change; Type: TRIGGER; Schema: services; Owner: app_migrator
 --
 
@@ -42195,6 +42710,12 @@ CREATE TRIGGER guard_change BEFORE INSERT OR UPDATE ON services.tickets FOR EACH
 --
 
 CREATE TRIGGER guard_delete BEFORE DELETE ON services.tickets FOR EACH ROW EXECUTE FUNCTION services.guard_ticket_delete();
+
+--
+-- Name: tickets guard_delete_unverified; Type: TRIGGER; Schema: services; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_delete_unverified BEFORE DELETE ON services.tickets FOR EACH ROW EXECUTE FUNCTION services.guard_ticket_delete_unverified();
 
 --
 -- Name: tickets keep_tenant_key; Type: TRIGGER; Schema: services; Owner: app_migrator
@@ -47404,6 +47925,18 @@ ALTER TABLE sensitive.case_access ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sensitive.case_notes ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: case_unverified_subjects; Type: ROW SECURITY; Schema: sensitive; Owner: app_migrator
+--
+
+ALTER TABLE sensitive.case_unverified_subjects ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: report_receipts; Type: ROW SECURITY; Schema: sensitive; Owner: app_migrator
+--
+
+ALTER TABLE sensitive.report_receipts ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: case_access safeguarding_insert; Type: POLICY; Schema: sensitive; Owner: app_migrator
 --
 
@@ -47416,6 +47949,18 @@ CREATE POLICY safeguarding_insert ON sensitive.case_access FOR INSERT TO fn_serv
 CREATE POLICY safeguarding_insert ON sensitive.case_notes FOR INSERT TO fn_services_safeguarding WITH CHECK (true);
 
 --
+-- Name: case_unverified_subjects safeguarding_insert; Type: POLICY; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_insert ON sensitive.case_unverified_subjects FOR INSERT TO fn_services_safeguarding WITH CHECK (true);
+
+--
+-- Name: report_receipts safeguarding_insert; Type: POLICY; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_insert ON sensitive.report_receipts FOR INSERT TO fn_services_safeguarding WITH CHECK (true);
+
+--
 -- Name: case_access safeguarding_select; Type: POLICY; Schema: sensitive; Owner: app_migrator
 --
 
@@ -47426,6 +47971,18 @@ CREATE POLICY safeguarding_select ON sensitive.case_access FOR SELECT TO fn_serv
 --
 
 CREATE POLICY safeguarding_select ON sensitive.case_notes FOR SELECT TO fn_services_safeguarding USING (true);
+
+--
+-- Name: case_unverified_subjects safeguarding_select; Type: POLICY; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_select ON sensitive.case_unverified_subjects FOR SELECT TO fn_services_safeguarding USING (true);
+
+--
+-- Name: report_receipts safeguarding_select; Type: POLICY; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_select ON sensitive.report_receipts FOR SELECT TO fn_services_safeguarding USING (true);
 
 --
 -- Name: case_access safeguarding_update; Type: POLICY; Schema: sensitive; Owner: app_migrator
@@ -47476,6 +48033,12 @@ CREATE POLICY idempotency_keys_purge_select ON services.idempotency_keys FOR SEL
 CREATE POLICY idempotency_keys_select ON services.idempotency_keys FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (principal_id = ( SELECT app.person_id() AS person_id))));
 
 --
+-- Name: invalid_subject_attempts; Type: ROW SECURITY; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE services.invalid_subject_attempts ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: report_attempts; Type: ROW SECURITY; Schema: services; Owner: app_migrator
 --
 
@@ -47498,6 +48061,12 @@ CREATE POLICY safeguarding_insert ON services.case_alerts FOR INSERT TO fn_servi
 --
 
 CREATE POLICY safeguarding_insert ON services.eligible_officer_reads FOR INSERT TO fn_services_safeguarding WITH CHECK ((tenant_id = app.hq_tenant_id()));
+
+--
+-- Name: invalid_subject_attempts safeguarding_insert; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_insert ON services.invalid_subject_attempts FOR INSERT TO fn_services_safeguarding WITH CHECK (true);
 
 --
 -- Name: report_attempts safeguarding_insert; Type: POLICY; Schema: services; Owner: app_migrator
@@ -47540,6 +48109,12 @@ CREATE POLICY safeguarding_select ON services.case_alerts FOR SELECT TO fn_servi
 --
 
 CREATE POLICY safeguarding_select ON services.eligible_officer_reads FOR SELECT TO fn_services_safeguarding USING (true);
+
+--
+-- Name: invalid_subject_attempts safeguarding_select; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_select ON services.invalid_subject_attempts FOR SELECT TO fn_services_safeguarding USING (true);
 
 --
 -- Name: report_attempts safeguarding_select; Type: POLICY; Schema: services; Owner: app_migrator
@@ -52257,6 +52832,12 @@ REVOKE ALL ON FUNCTION services.audit_reporter_event(p_category text, p_action t
 REVOKE ALL ON FUNCTION services.audit_safeguarding(p_category text, p_action text, p_reason text, p_severity text, p_actor_type text, p_actor uuid, p_target_type text, p_target uuid, p_target_tenant uuid, p_correlation_id uuid) FROM PUBLIC;
 
 --
+-- Name: FUNCTION blur_report_key_times(); Type: ACL; Schema: services; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION services.blur_report_key_times() FROM PUBLIC;
+
+--
 -- Name: FUNCTION case_officer_candidates(p_ticket_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -52317,6 +52898,12 @@ REVOKE ALL ON FUNCTION services.guard_case_access_change() FROM PUBLIC;
 REVOKE ALL ON FUNCTION services.guard_case_record_delete() FROM PUBLIC;
 
 --
+-- Name: FUNCTION guard_hardening_record_delete(); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.guard_hardening_record_delete() FROM PUBLIC;
+
+--
 -- Name: FUNCTION guard_ticket_change(); Type: ACL; Schema: services; Owner: app_migrator
 --
 
@@ -52327,6 +52914,25 @@ REVOKE ALL ON FUNCTION services.guard_ticket_change() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION services.guard_ticket_delete() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_ticket_delete_unverified(); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.guard_ticket_delete_unverified() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_unverified_subject_access(); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.guard_unverified_subject_access() FROM PUBLIC;
+
+--
+-- Name: FUNCTION issue_report_receipt(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_receipt_index bytea); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.issue_report_receipt(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_receipt_index bytea) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.issue_report_receipt(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_receipt_index bytea) TO app_api;
 
 --
 -- Name: FUNCTION lead_case(p_ticket_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
@@ -52433,6 +53039,13 @@ GRANT ALL ON FUNCTION services.my_report_tenant() TO app_api;
 
 REVOKE ALL ON FUNCTION services.officer_case_key(p_ticket_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION services.officer_case_key(p_ticket_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION officer_case_unverified_subject(p_ticket_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.officer_case_unverified_subject(p_ticket_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.officer_case_unverified_subject(p_ticket_id uuid) TO app_api;
 
 --
 -- Name: TABLE case_access; Type: ACL; Schema: sensitive; Owner: app_migrator
@@ -52575,6 +53188,12 @@ REVOKE ALL ON FUNCTION services.officer_safeguarding_cases(p_limit integer, p_be
 GRANT ALL ON FUNCTION services.officer_safeguarding_cases(p_limit integer, p_before_id uuid, p_correlation_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION own_new_case(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.own_new_case(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea) FROM PUBLIC;
+
+--
 -- Name: FUNCTION own_safeguarding_report(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -52620,6 +53239,50 @@ REVOKE ALL ON FUNCTION services.record_refused_assignment(p_ticket_id uuid, p_co
 GRANT ALL ON FUNCTION services.record_refused_assignment(p_ticket_id uuid, p_correlation_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION record_unverified_subject(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_subject_person_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.record_unverified_subject(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_subject_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.record_unverified_subject(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea, p_subject_person_id uuid) TO app_api;
+
+--
+-- Name: TABLE report_receipts; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE sensitive.report_receipts TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN report_receipts.tenant_id; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE sensitive.report_receipts TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN report_receipts.receipt_index; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(receipt_index) ON TABLE sensitive.report_receipts TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN report_receipts.ticket_id; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(ticket_id) ON TABLE sensitive.report_receipts TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN report_receipts.reporter_index; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(reporter_index) ON TABLE sensitive.report_receipts TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION report_receipt_case(p_receipt_index bytea, p_reporter_index bytea); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.report_receipt_case(p_receipt_index bytea, p_reporter_index bytea) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.report_receipt_case(p_receipt_index bytea, p_reporter_index bytea) TO app_api;
+
+--
 -- Name: FUNCTION report_safeguarding_concern(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -52639,6 +53302,13 @@ GRANT ALL ON FUNCTION services.safeguarding_case_alert(p_alert_id uuid) TO app_w
 
 REVOKE ALL ON FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION services.safeguarding_report_allowed(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION safeguarding_report_precheck(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.safeguarding_report_precheck(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.safeguarding_report_precheck(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION check_structure_row(); Type: ACL; Schema: sis; Owner: app_migrator
@@ -58451,6 +59121,30 @@ GRANT SELECT ON TABLE ref.languages TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE ref.languages TO app_refdata_sync;
 
 --
+-- Name: TABLE case_unverified_subjects; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE sensitive.case_unverified_subjects TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_unverified_subjects.tenant_id; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE sensitive.case_unverified_subjects TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_unverified_subjects.ticket_id; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(ticket_id) ON TABLE sensitive.case_unverified_subjects TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN case_unverified_subjects.subject_person_id; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT INSERT(subject_person_id) ON TABLE sensitive.case_unverified_subjects TO fn_services_safeguarding;
+
+--
 -- Name: TABLE case_alerts; Type: ACL; Schema: services; Owner: app_migrator
 --
 
@@ -58503,6 +59197,24 @@ GRANT INSERT(lead_person_id) ON TABLE services.eligible_officer_reads TO fn_serv
 --
 
 GRANT INSERT(ticket_id) ON TABLE services.eligible_officer_reads TO fn_services_safeguarding;
+
+--
+-- Name: TABLE invalid_subject_attempts; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE services.invalid_subject_attempts TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN invalid_subject_attempts.tenant_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE services.invalid_subject_attempts TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN invalid_subject_attempts.reporter_index; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(reporter_index) ON TABLE services.invalid_subject_attempts TO fn_services_safeguarding;
 
 --
 -- Name: TABLE safeguarding_designations; Type: ACL; Schema: services; Owner: app_migrator
