@@ -38,9 +38,10 @@ import {
 
 // Reconciliation runs (Milestone 1 task 32; FINF-05; database design D6
 // "Reconciliation", D16). A finance officer runs the matching of an imported
-// statement (matching.ts): the run stores its rule matches and the
-// unmatched queue; running again before it is posted supersedes the
-// proposal (a late webhook may have arrived). A second person posts the run
+// statement (matching.ts): the run stores its rule matches (refund lines
+// match their refunds since task 54) and the unmatched queue; running again
+// before it is posted supersedes the proposal (a late webhook may have
+// arrived). A second person posts the run
 // after a fresh step-up: the fee and payout lines go to the ledger (Dr
 // provider fees or the payout bank account / Cr provider clearing), and the
 // database computes provider clearing through the statement's last day and
@@ -127,8 +128,10 @@ export async function readRunIn(
     sql`SELECT r.id::text, r.tenant_id::text, r.statement_id::text,
                r.provider_account_id::text, r.currency, r.status, r.requested_by::text,
                r.approved_by::text, r.closed_by::text, r.out_of_balance, s.line_count,
-               (SELECT count(*) FROM finance.reconciliation_matches m
-                 WHERE m.tenant_id = r.tenant_id AND m.run_id = r.id)::integer AS matched_count,
+               ((SELECT count(*) FROM finance.reconciliation_matches m
+                  WHERE m.tenant_id = r.tenant_id AND m.run_id = r.id)
+                + (SELECT count(*) FROM finance.reconciliation_refund_matches m
+                    WHERE m.tenant_id = r.tenant_id AND m.run_id = r.id))::integer AS matched_count,
                (SELECT count(*) FROM finance.reconciliation_items i
                  WHERE i.tenant_id = r.tenant_id AND i.run_id = r.id
                    AND finance.reconciliation_item_open(i.tenant_id, i.id))::integer
@@ -419,7 +422,39 @@ export async function runReconciliation(
              ORDER BY p.payment_date, p.id
              LIMIT ${MAX_RUN_ROWS + 1}`,
       );
-      if (payments.rows.length + lines.length > MAX_RUN_ROWS) {
+      // The account's sent or succeeded refunds a refund line names (task 54), and
+      // whether a posted or closed run of another statement matched them.
+      const refundRefs = lines
+        .filter((line) => line.kind === 'refund')
+        .map((line) => line.providerRef);
+      const refunds =
+        refundRefs.length === 0
+          ? []
+          : (
+              await tx.execute<{
+                id: string;
+                provider_refund_ref: string;
+                amount_minor: string;
+                currency: string;
+                refund_date: string | null;
+                reconciled_elsewhere: boolean;
+              }>(
+                sql`SELECT f.id::text, f.provider_refund_ref, f.amount_minor::text, f.currency,
+                           f.refund_date::text,
+                           EXISTS (SELECT 1 FROM finance.reconciliation_refund_matches m
+                                     JOIN finance.reconciliation_runs r
+                                       ON r.tenant_id = m.tenant_id AND r.id = m.run_id
+                                    WHERE m.tenant_id = f.tenant_id AND m.refund_id = f.id
+                                      AND r.statement_id <> ${statementId}::uuid
+                                      AND r.status IN ('posted', 'closed')) AS reconciled_elsewhere
+                      FROM finance.refunds f
+                     WHERE f.tenant_id = ${request.tenantId}::uuid
+                       AND f.provider_account_id = ${statement.provider_account_id}::uuid
+                       AND f.status IN ('sent', 'succeeded')
+                       AND f.provider_refund_ref = ANY (${sql.param(refundRefs)}::text[])`,
+              )
+            ).rows;
+      if (payments.rows.length + lines.length + refunds.length > MAX_RUN_ROWS) {
         throw new ReconciliationError('finance.run_too_large');
       }
       const result = matchStatement({
@@ -443,6 +478,14 @@ export async function runReconciliation(
                   bookedOn: row.earlier_booked_on!,
                 },
         })),
+        refunds: refunds.map((row) => ({
+          id: row.id,
+          providerRef: row.provider_refund_ref,
+          amountMinor: BigInt(row.amount_minor),
+          currency: row.currency,
+          refundDate: row.refund_date,
+          reconciledElsewhere: row.reconciled_elsewhere,
+        })),
       });
       for (let start = 0; start < result.matches.length; start += 1000) {
         const chunk = result.matches.slice(start, start + 1000);
@@ -455,6 +498,18 @@ export async function runReconciliation(
                             ${sql.param(chunk.map((match) => match.matchedType))}::text[],
                             ${sql.param(chunk.map((match) => match.paymentId))}::uuid[])
                      AS u(line_no, matched_type, payment_id)`,
+        );
+      }
+      for (let start = 0; start < result.refundMatches.length; start += 1000) {
+        const chunk = result.refundMatches.slice(start, start + 1000);
+        await tx.execute(
+          sql`INSERT INTO finance.reconciliation_refund_matches
+                (tenant_id, run_id, statement_id, line_no, refund_id)
+              SELECT ${request.tenantId}::uuid, ${runId}::uuid, ${statementId}::uuid,
+                     u.line_no, u.refund_id
+                FROM unnest(${sql.param(chunk.map((match) => match.lineNo))}::integer[],
+                            ${sql.param(chunk.map((match) => match.refundId))}::uuid[])
+                     AS u(line_no, refund_id)`,
         );
       }
       for (let start = 0; start < result.items.length; start += 1000) {

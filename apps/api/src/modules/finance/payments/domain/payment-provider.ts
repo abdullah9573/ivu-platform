@@ -37,6 +37,34 @@ export interface OpenedCheckout {
   readonly expiresAt: Date | null;
 }
 
+/**
+ * A refund to send to the provider (Milestone 1 task 54; CMS-FIN-03): of one
+ * captured payment, back to the original payment method only.
+ */
+export interface RefundRequest {
+  /** Our refund id: the provider's idempotency key, so a retry never refunds twice. */
+  readonly refundId: string;
+  /** The provider account of the payment (its own id at the provider). */
+  readonly accountRef: string;
+  /** The name of the account's API secret in the secret store (never the secret). */
+  readonly configSecretRef: string;
+  /** The provider's id of the payment being refunded. */
+  readonly paymentRef: string;
+  /** The approved amount, from the server's refund row. */
+  readonly amountMinor: bigint;
+  readonly currency: string;
+}
+
+/** Where the provider says a refund stands. */
+export interface ProviderRefund {
+  /** The provider's id of the refund. */
+  readonly providerRefundRef: string;
+  /** `pending` until the provider has moved the money; ask again later. */
+  readonly status: 'pending' | 'succeeded' | 'failed';
+  /** When the provider completed it, for a succeeded refund. */
+  readonly completedAt: Date | null;
+}
+
 /** What a verified event means for IVU. */
 export type WebhookEventKind =
   'checkout_completed' | 'checkout_expired' | 'checkout_failed' | 'other';
@@ -68,12 +96,20 @@ export interface VerifiedWebhookEvent {
  * A payment provider. A real adapter calls the provider with a short timeout
  * and never inside an open database transaction; createCheckoutSession must
  * answer a repeated session id with the same session (the provider's
- * idempotency key), so a retried checkout never opens a second page.
+ * idempotency key), so a retried checkout never opens a second page, and
+ * createRefund a repeated refund id with the same refund.
  */
 export interface PaymentProvider {
   /** The provider code: the webhook route's path segment and the accounts' `provider`. */
   readonly provider: string;
   createCheckoutSession(request: CheckoutRequest): Promise<OpenedCheckout>;
+  /**
+   * Sends a refund, or answers where an earlier one with the same refund id
+   * stands (the refund id is the provider's idempotency key, task 54): a
+   * repeated call never refunds twice. Throws PaymentError when the provider
+   * cannot be reached; a refusal is a `failed` answer.
+   */
+  createRefund(request: RefundRequest): Promise<ProviderRefund>;
   /**
    * Verifies the signature over the raw body, then parses it. Throws
    * WebhookRefusedError; never returns an unverified event.
@@ -90,6 +126,10 @@ export class UnconfiguredPaymentProvider implements PaymentProvider {
   readonly provider = 'none';
 
   createCheckoutSession(): Promise<OpenedCheckout> {
+    return Promise.reject(new PaymentError('finance.payments_not_configured'));
+  }
+
+  createRefund(): Promise<ProviderRefund> {
     return Promise.reject(new PaymentError('finance.payments_not_configured'));
   }
 

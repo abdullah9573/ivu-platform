@@ -4,6 +4,8 @@ import type {
   CheckoutRequest,
   OpenedCheckout,
   PaymentProvider,
+  ProviderRefund,
+  RefundRequest,
   VerifiedWebhookEvent,
   WebhookEventKind,
 } from '../domain/payment-provider.js';
@@ -73,8 +75,13 @@ export interface FakePaymentProviderOptions {
   readonly webhookSecret: string;
   /** PAYMENT_WEBHOOK_TOLERANCE_SECONDS. */
   readonly toleranceSeconds: number;
-  /** The clock of the checkout expiry; tests inject one. */
+  /** The clock of the checkout expiry and refund completion; tests inject one. */
   readonly now?: () => Date;
+  /**
+   * How the fake answers a refund (task 54); `succeeded` at once by default.
+   * Tests pass their own to play a pending or refused refund.
+   */
+  readonly refundOutcome?: (request: RefundRequest) => ProviderRefund['status'];
 }
 
 /** The fake hosted checkout and signed webhooks (development and test only). */
@@ -95,6 +102,16 @@ export class FakePaymentProvider implements PaymentProvider {
       providerSessionRef: `fake_cs_${request.sessionId.replaceAll('-', '')}`,
       checkoutUrl: request.returnPath,
       expiresAt: new Date(this.now().getTime() + FAKE_CHECKOUT_TTL_MS),
+    });
+  }
+
+  createRefund(request: RefundRequest): Promise<ProviderRefund> {
+    // Deterministic per refund id: a repeated request answers the same refund.
+    const status = this.options.refundOutcome?.(request) ?? 'succeeded';
+    return Promise.resolve({
+      providerRefundRef: `fake_re_${request.refundId.replaceAll('-', '')}`,
+      status,
+      completedAt: status === 'succeeded' ? this.now() : null,
     });
   }
 

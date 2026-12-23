@@ -153,7 +153,69 @@ describe('statement matching (M1-32, FINF-05)', () => {
     ]);
   });
 
-  it('queues refund and dispute lines until refunds and disputes can match them', () => {
+  it('matches a refund line to its refund exactly and queues every other refund line (M1-54)', () => {
+    const refund = {
+      id: 'r1',
+      providerRef: 'fake_re_1',
+      amountMinor: 500n,
+      currency: 'XTS',
+      refundDate: '2027-01-10',
+      reconciledElsewhere: false,
+    };
+    const result = matchStatement({
+      ...PERIOD,
+      lines: [
+        line({ lineNo: 1, kind: 'refund', providerRef: 'fake_re_1', amountMinor: 500n }),
+        line({ lineNo: 2, kind: 'refund', providerRef: 'fake_re_2', amountMinor: 600n }),
+        line({ lineNo: 3, kind: 'refund', providerRef: 'fake_re_3', amountMinor: 701n }),
+        line({ lineNo: 4, kind: 'refund', providerRef: 'fake_re_4', amountMinor: 800n }),
+        line({ lineNo: 5, kind: 'refund', providerRef: 'fake_re_5', amountMinor: 900n }),
+        line({ lineNo: 6, kind: 'refund', providerRef: 'fake_re_6', amountMinor: 50n }),
+        line({ lineNo: 7, kind: 'refund', providerRef: 'fake_re_7', amountMinor: 1_000n }),
+      ],
+      payments: [],
+      refunds: [
+        refund,
+        // Matched by another posted run already: never matched twice.
+        {
+          ...refund,
+          id: 'r2',
+          providerRef: 'fake_re_2',
+          amountMinor: 600n,
+          reconciledElsewhere: true,
+        },
+        // One minor unit off: no tolerance.
+        { ...refund, id: 'r3', providerRef: 'fake_re_3', amountMinor: 700n },
+        // Another day.
+        {
+          ...refund,
+          id: 'r4',
+          providerRef: 'fake_re_4',
+          amountMinor: 800n,
+          refundDate: '2027-01-11',
+        },
+        // Still pending at the provider: waits for its own posting.
+        { ...refund, id: 'r5', providerRef: 'fake_re_5', amountMinor: 900n, refundDate: null },
+        // Pending for another amount: the difference shows, never hidden.
+        { ...refund, id: 'r7', providerRef: 'fake_re_7', amountMinor: 990n, refundDate: null },
+      ],
+    });
+    expect(result.refundMatches).toEqual([{ lineNo: 1, refundId: 'r1' }]);
+    expect(result.items).toEqual([
+      // An equal relisting of a refund another run matched: nothing new.
+      { kind: 'line_unsupported', lineNo: 2, paymentId: null, differenceMinor: 0n },
+      // Against a posted refund only the difference remains: 700 − 701, and
+      // nothing for a date difference (the ledger already took the refund out).
+      { kind: 'line_unsupported', lineNo: 3, paymentId: null, differenceMinor: -1n },
+      { kind: 'line_unsupported', lineNo: 4, paymentId: null, differenceMinor: 0n },
+      { kind: 'line_unsupported', lineNo: 5, paymentId: null, differenceMinor: 0n },
+      // No refund of ours: the provider took the whole line.
+      { kind: 'line_unsupported', lineNo: 6, paymentId: null, differenceMinor: -50n },
+      { kind: 'line_unsupported', lineNo: 7, paymentId: null, differenceMinor: -10n },
+    ]);
+  });
+
+  it('queues refund lines without a refund and dispute lines', () => {
     const result = matchStatement({
       ...PERIOD,
       lines: [
