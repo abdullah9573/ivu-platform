@@ -892,7 +892,7 @@ BEGIN
       -- money left: never freed for a second refund on a later "failed"
       -- answer (task 54 commit reviews). The import takes the same
       -- reconciliation lock (its guard), so the two never interleave.
-      RAISE EXCEPTION 'finance.refund_settled_by_reconciliation: a posted run already queued this refund line'
+      RAISE EXCEPTION 'finance.refund_settled_by_reconciliation: an imported provider statement lists this refund'
         USING ERRCODE = 'check_violation';
     END IF;
     NEW.completed_at := CASE WHEN NEW.status IN ('succeeded', 'failed') THEN pg_catalog.now() END;
