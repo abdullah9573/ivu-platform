@@ -284,6 +284,8 @@ describe('role catalog: go-live roles and codes (task 65)', () => {
       'finance.ledger.read',
       // Task 64: later-phase read codes, for sample data only (Decisions 22 and 25).
       'finance.procurement.read',
+      // Task 32: imports statements, runs the matching, requests adjustments.
+      'finance.reconciliation.manage',
       'finance.refund.request',
       'finance.report.export',
       'finance.report.read',

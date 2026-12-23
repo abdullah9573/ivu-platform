@@ -2427,6 +2427,124 @@ const PRIVACY_TABLES: readonly ManifestTable[] = [
   },
 ];
 
+/**
+ * Provider statement reconciliation (Milestone 1 task 32; FINF-05; database
+ * design D6 "Reconciliation"; data model 2.11). app_api reads in its tenant
+ * scope and writes the declared columns; the guard triggers set actors,
+ * times and the run's clearing balance, keep the statuses and the two-person
+ * rule, and check each posting.
+ */
+const RECONCILIATION_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'finance.provider_statements',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(
+      [
+        'tenant_id',
+        'provider_account_id',
+        'currency',
+        'statement_ref',
+        'period_start',
+        'period_end',
+        'format',
+        'file_id',
+        'file_sha256',
+        'line_count',
+      ],
+      ['status'],
+    ),
+  },
+  {
+    table: 'finance.reconciliation_openings',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(['tenant_id', 'provider_account_id', 'cutoff_date'], ['status']),
+  },
+  {
+    table: 'finance.statement_voids',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(['tenant_id', 'statement_id', 'reason_code'], ['status']),
+  },
+  {
+    table: 'finance.statement_lines',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts([
+      'tenant_id',
+      'statement_id',
+      'line_no',
+      'kind',
+      'provider_ref',
+      'amount_minor',
+      'currency',
+      'booked_on',
+    ]),
+  },
+  {
+    table: 'finance.reconciliation_runs',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(
+      ['tenant_id', 'statement_id', 'provider_account_id', 'currency'],
+      ['status'],
+    ),
+  },
+  {
+    table: 'finance.reconciliation_matches',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts([
+      'tenant_id',
+      'run_id',
+      'statement_id',
+      'line_no',
+      'matched_type',
+      'payment_id',
+    ]),
+  },
+  {
+    table: 'finance.reconciliation_items',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts([
+      'tenant_id',
+      'run_id',
+      'statement_id',
+      'kind',
+      'line_no',
+      'payment_id',
+      'difference_minor',
+    ]),
+  },
+  {
+    table: 'finance.reconciliation_adjustments',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(
+      [
+        'tenant_id',
+        'run_id',
+        'item_id',
+        'amount_minor',
+        'currency',
+        'reason_code',
+        'reverses_adjustment_id',
+      ],
+      ['status', 'journal_entry_id'],
+    ),
+  },
+];
+
 export const RLS_MANIFEST: readonly ManifestTable[] = [
   // Global reference data (D2 kind R): app roles read, app_refdata_sync writes.
   {
@@ -2716,6 +2834,7 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
   ...FRANCHISE_TABLES,
   ...FEES_INVOICES_TABLES,
   ...PAYMENT_TABLES,
+  ...RECONCILIATION_TABLES,
   ...SIS_TABLES,
   ...CATALOG_TABLES,
   ...PRIVACY_TABLES,
@@ -3182,6 +3301,24 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'finance.open_checkout_session(uuid, bigint, uuid, uuid, text)': ['app_api'],
   'finance.record_checkout_opened(uuid, text, text, timestamp with time zone)': ['app_api'],
   'finance.payer_checkout_session(uuid)': ['app_api'],
+  // Provider statement reconciliation (Milestone 1 task 32). Trigger
+  // functions run without an EXECUTE check; the lock, the clearing balance,
+  // the item status and the posting check run as the caller (app_api).
+  'finance.lock_reconciliation(uuid)': ['app_api'],
+  'finance.clearing_balance_through(uuid, uuid, date)': ['app_api'],
+  'finance.reconciliation_item_open(uuid, uuid)': ['app_api'],
+  'finance.run_postings_valid(uuid, uuid, text)': ['app_api'],
+  'finance.guard_provider_statement_insert()': [],
+  'finance.guard_provider_statement_change()': [],
+  'finance.guard_statement_void_change()': [],
+  'finance.guard_reconciliation_opening_change()': [],
+  'finance.reconciliation_cutoff(uuid, uuid)': ['app_api'],
+  'finance.require_cutoff_before_payments(finance.reconciliation_openings)': ['app_api'],
+  'finance.guard_statement_line_insert()': [],
+  'finance.guard_reconciliation_run_change()': [],
+  'finance.guard_reconciliation_match_insert()': [],
+  'finance.guard_reconciliation_item_insert()': [],
+  'finance.guard_reconciliation_adjustment_change()': [],
   // Leads and consent (Milestone 1 task 23). Trigger functions run without
   // an EXECUTE check; the API calls the check and the decision; the worker
   // runs the purge.

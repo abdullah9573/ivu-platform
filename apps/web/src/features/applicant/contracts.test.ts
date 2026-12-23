@@ -54,8 +54,13 @@ describe('the copy of the task 6 file contract', () => {
       .map((v) => v.trim().replace(/'/g, ''))
       .filter(Boolean);
 
-  it('declares the same file types', () => {
-    expect(choices('FileContentTypeSchema')).toEqual([...DOCUMENT_TYPES]);
+  // A subset, not equality: the shared schema also holds `text/csv`, which only HQ finance uploads
+  // as a provider statement (task 32, FINF-05). Applicants must never be offered it.
+  it('offers applicants only file types the shared contract declares', () => {
+    const shared = choices('FileContentTypeSchema');
+    expect(shared.length).toBeGreaterThan(0);
+    for (const type of DOCUMENT_TYPES) expect(shared).toContain(type);
+    expect(DOCUMENT_TYPES).not.toContain('text/csv');
   });
 
   it('has the same statuses, scan results and rejection reasons', () => {

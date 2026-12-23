@@ -10,7 +10,9 @@ import type { FileContentType } from '@ivu/contracts';
 /** Bytes read from the start of an object for the check. */
 export const SNIFF_BYTES = 16;
 
-const SIGNATURES: Readonly<Record<FileContentType, readonly (readonly number[])[]>> = {
+const SIGNATURES: Readonly<
+  Record<Exclude<FileContentType, 'text/csv'>, readonly (readonly number[])[]>
+> = {
   // "%PDF-" (ISO 32000-1 section 7.5.2).
   'application/pdf': [[0x25, 0x50, 0x44, 0x46, 0x2d]],
   // The 8-byte PNG signature (RFC 2083 section 3.1).
@@ -22,7 +24,7 @@ const SIGNATURES: Readonly<Record<FileContentType, readonly (readonly number[])[
 /** The content type whose signature `head` starts with, or undefined. */
 export function sniffContentType(head: Uint8Array): FileContentType | undefined {
   for (const [type, signatures] of Object.entries(SIGNATURES) as [
-    FileContentType,
+    Exclude<FileContentType, 'text/csv'>,
     readonly (readonly number[])[],
   ][]) {
     if (signatures.some((signature) => startsWith(head, signature))) return type;
@@ -30,8 +32,22 @@ export function sniffContentType(head: Uint8Array): FileContentType | undefined 
   return undefined;
 }
 
+/**
+ * True when the first bytes are plain text: printable ASCII, tab, carriage
+ * return and line feed only (Milestone 1 task 32). CSV has no signature, so
+ * a declared `text/csv` passes only when its start is plain text and no
+ * binary signature; the statement parser then checks every byte again.
+ */
+export function isPlainTextHead(head: Uint8Array): boolean {
+  if (head.length === 0) return false;
+  return head.every(
+    (byte) => byte === 0x09 || byte === 0x0a || byte === 0x0d || (byte >= 0x20 && byte <= 0x7e),
+  );
+}
+
 /** True when the first bytes of the object match the declared type. */
 export function matchesDeclaredType(head: Uint8Array, declared: FileContentType): boolean {
+  if (declared === 'text/csv') return isPlainTextHead(head) && sniffContentType(head) === undefined;
   return sniffContentType(head) === declared;
 }
 

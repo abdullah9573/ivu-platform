@@ -153,6 +153,14 @@ export const ADVISORY_LOCK_KEYS = {
    */
   applicantLinks: 27,
   /**
+   * finance.lock_reconciliation(): a keyed lock class, one lock per provider
+   * account. Every statement import, run, posting, adjustment and close of
+   * one provider account runs one at a time, so a payment is never
+   * reconciled by two runs and a close sees a stable picture (FINF-05;
+   * Milestone 1 task 32). Transaction-level.
+   */
+  providerReconciliation: 28,
+  /**
    * admissions.flag_duplicate_persons() and admissions.decide_duplicate_person():
    * a keyed lock class, one lock per person, taken in sorted person order.
    * The duplicate-person flags of one person are raised and decided one at
@@ -261,6 +269,13 @@ export const PERSON_APPLICATION_LOCK_CLASS = 73_868_526;
  * applications sharing a hash only wait for each other, which is harmless.
  */
 export const APPLICANT_LINK_LOCK_CLASS = 73_868_527;
+/**
+ * First key of the provider reconciliation lock class (key 28): the IVU
+ * namespace digits followed by 28. The second key is hashtext(provider
+ * account id); two accounts sharing a hash only wait for each other, which is
+ * harmless.
+ */
+export const PROVIDER_RECONCILIATION_LOCK_CLASS = 73_868_528;
 /**
  * First key of the duplicate-person lock class (key 29): the IVU namespace
  * digits followed by 29. The second key is hashtext(person id); two persons
