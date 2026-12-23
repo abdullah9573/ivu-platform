@@ -12,7 +12,7 @@ import { Test } from '@nestjs/testing';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { createZodDto } from 'nestjs-zod';
 import * as z from 'zod';
-import { PublicRoute, RegistrationRoute } from '../auth/auth.decorators.js';
+import { FirstSignInRoute, PublicRoute, RegistrationRoute } from '../auth/auth.decorators.js';
 import { AuthModule } from '../auth/auth.module.js';
 import type { PersonPrincipal } from '../auth/principal.js';
 import { InMemoryIdentityStore } from '../auth/testing/in-memory-identity-store.js';
@@ -90,6 +90,14 @@ class ProbeController {
   @Post('register')
   @ApiRoute({ summary: 'probe', status: 201 })
   register(): object {
+    return {};
+  }
+
+  @FirstSignInRoute()
+  @SelfPermission('core.self.read')
+  @Get('first-sign-in')
+  @ApiRoute({ summary: 'probe', status: 200 })
+  firstSignIn(): object {
     return {};
   }
 
@@ -263,9 +271,24 @@ describe('API conventions (task 14: API-2, API-4, API-5, API-7, API-8)', () => {
       expect(response.headers['access-control-allow-origin']).toBe(WEB);
       expect(response.headers['access-control-allow-credentials']).toBeUndefined();
       expect(response.headers['access-control-expose-headers']).toBe(
-        'x-request-id, x-client-request-id, Idempotency-Replayed, Retry-After',
+        'x-request-id, x-client-request-id, Idempotency-Replayed, Retry-After, WWW-Authenticate',
       );
       expect(String(response.headers.vary)).toMatch(/origin/i);
+    });
+
+    it('lets the browser read the sign-in challenge of a cross-origin 401 (task 37b (b), RFC 9470)', async () => {
+      const response = await app.inject({
+        method: 'GET',
+        url: '/v1/probe/leaky',
+        headers: { origin: WEB },
+      });
+
+      expect(response.statusCode).toBe(401);
+      expect(response.headers['access-control-allow-origin']).toBe(WEB);
+      expect(String(response.headers['access-control-expose-headers'])).toContain(
+        'WWW-Authenticate',
+      );
+      expect(response.headers['www-authenticate']).toContain('Bearer realm="ivu"');
     });
 
     it.each([
@@ -504,6 +527,27 @@ describe('API conventions (task 14: API-2, API-4, API-5, API-7, API-8)', () => {
       expect(statuses.slice(PRINCIPAL_LIMIT).every((status) => status === 429)).toBe(true);
       // Another identity has its own budget.
       expect((await register(other)).statusCode).toBe(201);
+    });
+
+    it('throttles one registrant identity on the first sign-in too (task 37b (f))', async () => {
+      const newcomer = await tokens.person({
+        claims: { sub: '00000000-0000-4000-8000-00000000a0ed' },
+      });
+      const statuses: number[] = [];
+      for (let index = 0; index < PRINCIPAL_LIMIT + 2; index += 1) {
+        statuses.push(
+          (
+            await app.inject({
+              method: 'GET',
+              url: '/v1/probe/first-sign-in',
+              headers: { authorization: `Bearer ${newcomer}` },
+            })
+          ).statusCode,
+        );
+      }
+
+      expect(statuses.slice(0, PRINCIPAL_LIMIT).every((status) => status === 200)).toBe(true);
+      expect(statuses.slice(PRINCIPAL_LIMIT).every((status) => status === 429)).toBe(true);
     });
 
     it('lets requests through when the counter store fails (capacity limit, not a wall)', async () => {

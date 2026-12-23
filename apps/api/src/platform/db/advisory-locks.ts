@@ -138,6 +138,35 @@ export const ADVISORY_LOCK_KEYS = {
    * Transaction-level.
    */
   tenantDomains: 21,
+  /**
+   * admissions.guard_application_change(): a keyed lock class, not a single
+   * lock. One person's new applications are counted and inserted one at a
+   * time, so parallel requests cannot pass the 30-day cap together
+   * (Milestone 1 task 24). Transaction-level.
+   */
+  personApplications: 26,
+  /**
+   * core.link_applicant() and core.reconcile_applicant_links(): a keyed lock
+   * class, one lock per application. The person links of one application
+   * are brought in line one call at a time (Milestone 1 task 24, commit
+   * security review). Transaction-level.
+   */
+  applicantLinks: 27,
+  /**
+   * admissions.flag_duplicate_persons() and admissions.decide_duplicate_person():
+   * a keyed lock class, one lock per person, taken in sorted person order.
+   * The duplicate-person flags of one person are raised and decided one at
+   * a time (Milestone 1 task 25). Always taken after the privacy holds
+   * lock (24), never before it. Transaction-level.
+   */
+  duplicatePersons: 29,
+  /**
+   * core.request_data_export(): a keyed lock class, one lock per requester.
+   * One person's export requests are counted and inserted one at a time, so
+   * parallel requests cannot pass the rate limit together (TEN-05;
+   * Milestone 1 task 57). Transaction-level.
+   */
+  dataExportRequests: 31,
 } as const;
 
 /**
@@ -220,3 +249,27 @@ export const TENANT_DOMAIN_LOCK_CLASS = 73_868_521;
  * a hash only wait for each other, which is harmless.
  */
 export const EXPORT_LINK_LOCK_CLASS = 73_868_525;
+/**
+ * First key of the person-applications lock class (key 26): the IVU
+ * namespace digits followed by 26. The second key is hashtext(person id);
+ * two persons sharing a hash only wait for each other, which is harmless.
+ */
+export const PERSON_APPLICATION_LOCK_CLASS = 73_868_526;
+/**
+ * First key of the applicant-links lock class (key 27): the IVU namespace
+ * digits followed by 27. The second key is hashtext(application id); two
+ * applications sharing a hash only wait for each other, which is harmless.
+ */
+export const APPLICANT_LINK_LOCK_CLASS = 73_868_527;
+/**
+ * First key of the duplicate-person lock class (key 29): the IVU namespace
+ * digits followed by 29. The second key is hashtext(person id); two persons
+ * sharing a hash only wait for each other, which is harmless.
+ */
+export const DUPLICATE_PERSON_LOCK_CLASS = 73_868_529;
+/**
+ * First key of the data-export request lock class (key 31): the IVU
+ * namespace digits followed by 31. The second key is hashtext(requester
+ * id); two people sharing a hash only wait for each other, which is harmless.
+ */
+export const DATA_EXPORT_REQUEST_LOCK_CLASS = 73_868_531;

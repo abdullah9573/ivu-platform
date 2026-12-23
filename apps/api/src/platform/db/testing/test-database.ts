@@ -65,6 +65,7 @@ export const SCRATCH_DATABASES = [
   'scratch_self_service',
   'scratch_lifecycle',
   'scratch_privileged_removal',
+  'scratch_hq_access',
   'scratch_files',
   'scratch_ledger',
   'scratch_finance_api',
@@ -79,6 +80,7 @@ export const SCRATCH_DATABASES = [
   'scratch_academic_catalog',
   'scratch_privacy',
   'scratch_franchise_onboarding',
+  'scratch_applications',
 ] as const;
 export type ScratchDatabase = (typeof SCRATCH_DATABASES)[number];
 

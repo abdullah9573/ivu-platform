@@ -20,6 +20,9 @@ import { getCorrelationId } from '../context/correlation-context.js';
 //   otherwise the status gives one (`not_found`, `rate_limited`, ...);
 // - a refused request body, query or path (Zod) is 400 `validation_failed`
 //   with the path and issue code of each refused field, never its value;
+// - a 4xx HttpException may name refused fields itself (`errors`, path and
+//   code only, for example the missing fields of an incomplete application,
+//   CMS-ADM-02, Milestone 1 task 24); only well-formed entries pass;
 // - Fastify's own refusals (413 body too large, 415 media type, 400 bad
 //   JSON) keep their status;
 // - anything else is 500 `internal` with the correlation ID only: no
@@ -46,6 +49,10 @@ const STATUS_CODE_NAMES: Readonly<Record<number, string>> = {
 
 const CODE = /^[a-z][a-z0-9_.]{0,99}$/;
 const MAX_FIELD_ERRORS = 50;
+/** A field path an exception may name: dotted names and indexes, never a value. */
+const FIELD_PATH = /^[A-Za-z0-9_.]{1,200}$/;
+/** A field issue code (ProblemFieldSchema). */
+const FIELD_CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
 /** One refused field: path and issue code only. */
 interface FieldError {
@@ -94,6 +101,26 @@ function fieldErrors(exception: ZodValidationException): FieldError[] {
   return result;
 }
 
+/** Field errors a 4xx HttpException names itself: well-formed path and code only. */
+function namedFieldErrors(exception: HttpException): FieldError[] | undefined {
+  const response = exception.getResponse();
+  const errors =
+    typeof response === 'object' && response !== null
+      ? (response as { errors?: unknown }).errors
+      : undefined;
+  if (!Array.isArray(errors)) return undefined;
+  const result: FieldError[] = [];
+  for (const entry of errors as unknown[]) {
+    const path = (entry as { path?: unknown } | null)?.path;
+    const code = (entry as { code?: unknown } | null)?.code;
+    if (typeof path !== 'string' || !FIELD_PATH.test(path)) continue;
+    if (typeof code !== 'string' || !FIELD_CODE.test(code)) continue;
+    result.push({ path, code });
+    if (result.length >= MAX_FIELD_ERRORS) break;
+  }
+  return result.length === 0 ? undefined : result;
+}
+
 function statusOf(exception: unknown): number {
   if (exception instanceof HttpException) return exception.getStatus();
   // Fastify's own errors (body too large, bad media type, bad JSON) carry a
@@ -118,7 +145,12 @@ function codeOf(exception: unknown, status: number): string {
 /** Builds the problem body of an error (exported for tests). */
 export function problemFor(exception: unknown, correlationId: string): ProblemBody {
   const status = statusOf(exception);
-  const errors = exception instanceof ZodValidationException ? fieldErrors(exception) : undefined;
+  const errors =
+    exception instanceof ZodValidationException
+      ? fieldErrors(exception)
+      : exception instanceof HttpException && status < 500
+        ? namedFieldErrors(exception)
+        : undefined;
   return {
     type: 'about:blank',
     title: STATUS_CODES[status] ?? 'Error',

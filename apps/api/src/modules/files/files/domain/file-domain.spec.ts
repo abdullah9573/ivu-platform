@@ -75,23 +75,44 @@ describe('purpose registry (M1-6)', () => {
       expect(definition.retentionCategory).toMatch(/^[a-z][a-z0-9_]{0,63}$/);
       expect(definition.module).toMatch(/^[a-z][a-z0-9_]{0,31}$/);
       // Who may upload: known role permissions, never the generic file ones;
-      // a self purpose has none, so no tenant route accepts it (task 19).
-      expect(definition.uploadPermissions.length > 0).toBe(definition.selfUpload !== true);
+      // a purpose that is not a self purpose always names some (task 19).
+      if (definition.selfUpload !== true) {
+        expect(definition.uploadPermissions.length).toBeGreaterThan(0);
+      }
       for (const code of definition.uploadPermissions) {
         expect(CATALOG_PERMISSIONS).toContain(code);
         expect(code.startsWith('core.file.')).toBe(false);
       }
-      // No sensitive purpose until assignment-based access exists (02 D15).
-      expect(definition.classification).not.toBe('sensitive');
+      // The one sensitive purpose is the applicant's identity document (task
+      // 24, Decisions 51): uploaded only by its owner, never on a tenant
+      // route, until assignment-based staff access exists (02 D15, task 26).
+      if (definition.classification === 'sensitive') {
+        expect(purpose).toBe('admissions.identity_document');
+        expect(definition.selfUpload).toBe(true);
+        expect(definition.uploadPermissions).toEqual([]);
+      }
     }
+  });
+
+  it('keeps applicant evidence a staff purpose too, and identity documents self only (M1-24)', () => {
+    expect(FILE_PURPOSES['admissions.evidence'].selfUpload).toBe(true);
+    expect(FILE_PURPOSES['admissions.evidence'].uploadPermissions.length).toBeGreaterThan(0);
+    expect(FILE_PURPOSES['admissions.evidence'].classification).toBe('confidential');
+    expect(FILE_PURPOSES['admissions.identity_document'].classification).toBe('sensitive');
+    expect(FILE_PURPOSES['admissions.identity_document'].uploadPermissions).toEqual([]);
   });
 
   it('marks exactly the contract self purposes as self uploads (M1-19)', () => {
     const selfPurposes = FilePurposeSchema.options.filter(
       (purpose) => FILE_PURPOSES[purpose].selfUpload === true,
     );
-    expect(selfPurposes).toEqual([...SelfFilePurposeSchema.options]);
-    // The database's self policies name exactly this purpose (20261222110400).
-    expect(selfPurposes).toEqual(['franchise.application']);
+    expect([...selfPurposes].sort()).toEqual([...SelfFilePurposeSchema.options].sort());
+    // The database's self policies name exactly these purposes
+    // (20261222110400 and 20261223130250).
+    expect([...selfPurposes].sort()).toEqual([
+      'admissions.evidence',
+      'admissions.identity_document',
+      'franchise.application',
+    ]);
   });
 });

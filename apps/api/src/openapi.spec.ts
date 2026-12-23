@@ -47,9 +47,27 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/academic-sessions/{sessionId}',
       '/v1/academic-sessions/{sessionId}/course-offerings',
       '/v1/academic-sessions/{sessionId}/dates/{kind}',
+      // Applications: HQ reassignment (Milestone 1 task 24).
+      '/v1/applications/{applicationId}/reassign',
       '/v1/auth/backchannel-logout',
+      // HQ emergency access review and export approvals (Milestone 1 task 57).
+      '/v1/break-glass-reviews',
+      '/v1/break-glass-reviews/{reviewId}',
+      '/v1/break-glass-reviews/{reviewId}/record',
       '/v1/course-offerings/{offeringId}',
       '/v1/course-offerings/{offeringId}/sections',
+      '/v1/data-exports',
+      '/v1/data-exports/{exportId}',
+      '/v1/data-exports/{exportId}/approve',
+      '/v1/data-exports/{exportId}/reject',
+      // The HQ duplicate-person queue (Milestone 1 task 25).
+      '/v1/duplicate-persons',
+      '/v1/duplicate-persons/{flagId}',
+      '/v1/duplicate-persons/{flagId}/keep-separate',
+      '/v1/duplicate-persons/{flagId}/link',
+      '/v1/duplicate-persons/{flagId}/link-approval',
+      '/v1/duplicate-persons/{flagId}/link-rejection',
+      '/v1/duplicate-persons/{flagId}/reopen',
       // Self-service identity routes (Milestone 1 task 2).
       '/v1/franchise-applications',
       '/v1/franchise-applications/{applicationId}',
@@ -86,6 +104,14 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/legal-holds/{holdId}/release-request',
       '/v1/legal-holds/{holdId}/release-request/cancel',
       '/v1/me',
+      // The applicant's own applications (Milestone 1 task 24).
+      '/v1/me/applications',
+      '/v1/me/applications/{applicationId}',
+      '/v1/me/applications/{applicationId}/documents',
+      '/v1/me/applications/{applicationId}/documents/{documentId}',
+      '/v1/me/applications/{applicationId}/privacy-notice',
+      '/v1/me/applications/{applicationId}/submit',
+      '/v1/me/applications/{applicationId}/withdraw',
       // Self uploads and franchise applications (Milestone 1 task 19).
       '/v1/me/files',
       '/v1/me/files/{fileId}',
@@ -143,6 +169,9 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/students/me/invoices/{invoiceId}/checkout-sessions',
       '/v1/tenants',
       '/v1/tenants/{id}',
+      // The handling tenant's applications (Milestone 1 task 24).
+      '/v1/tenants/{tenantId}/applications',
+      '/v1/tenants/{tenantId}/applications/{applicationId}',
       // Catalog entries (Milestone 1 task 22).
       '/v1/tenants/{tenantId}/catalog-entries',
       '/v1/tenants/{tenantId}/catalog-entries/{entryId}',
