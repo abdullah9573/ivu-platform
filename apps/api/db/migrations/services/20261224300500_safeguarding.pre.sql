@@ -879,12 +879,17 @@ COMMENT ON FUNCTION services.safeguarding_report_allowed(uuid, bytea, uuid, text
 -- under it, and computed the reporter's HMAC, after the pre-check recorded
 -- the attempt. At most 5 attempts per person and tenant in 24 hours
 -- (advisory key 35 keyed by the HMAC), so one person cannot flood the
--- officers; a report without an unused recorded attempt is refused too. The routing: the current
--- designation's officer, unless the report is about them, they reported it
--- or they no longer handle cases; then the named alternate under the same
--- rules; when neither can take it, the case waits unassigned for a lead
--- (audited as high severity; the API raises an operational alert). Returns
--- the case id and whether an officer has it.
+-- officers; a report without an unused recorded attempt is refused too. A
+-- high-priority report past the limit is still accepted (owner decision
+-- 2026-12-24), flagged and alerted at most once per recipient a day. The
+-- routing: the current designation's officer, unless the report is about
+-- them, they reported it or they no longer handle cases; then the named
+-- alternate under the same rules; when neither can take it, the case waits
+-- unassigned for a lead (audited as high severity). Returns the case id,
+-- whether an officer has it, whether it is over the limit and the reporter's
+-- first over-limit case of the day (the API's once-a-day over-limit alert),
+-- and whether the API raises the unassigned alert (every unassigned case
+-- under the limit; once per reporter a day past it).
 CREATE FUNCTION services.report_safeguarding_concern(p_tenant_id uuid, p_priority text,
                                                      p_subject_person_id uuid,
                                                      p_reporter_index bytea,

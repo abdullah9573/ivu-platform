@@ -232,7 +232,7 @@ async function ownReport(
  * reporter encrypted under it, before the definer stores and routes the case
  * in one transaction with the idempotency key. When no designated officer
  * could take it, the case waits for a lead and an operational alert is
- * raised (IDs only).
+ * raised (IDs only; once per reporter a day for over-limit cases).
  */
 export async function reportConcern(
   db: Database,
