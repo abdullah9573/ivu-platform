@@ -117,7 +117,7 @@
       "summary": "Milestone 1 task 45: safeguarding.report.create for the self-scope applicant role, so a signed-in applicant can report a safeguarding concern to the handling franchise of their application (OPS-09, REG-04). Owner decision 2026-12-24.",
       "preparedBy": "lead_agent",
       "approver": "owner",
-      "pullRequest": 105,
+      "pullRequest": 106,
       "dataSha256": "cc3a13320700259e0dea623b63cf51af53e1ed5b9c6bd3a167eb0892a6d06d5b"
     }
   ],
