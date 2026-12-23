@@ -1,4 +1,4 @@
-import { Logger, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import type {
   CatalogDeliveryMode,
   PublicCatalogEntry,
@@ -37,11 +37,13 @@ import type { Clock } from './catalog-entries.js';
 
 // The public program catalog (Milestone 1 task 22; CMS-ADM-01, HEF-03,
 // REG-01, REG-02; milestone Decisions 16). Anyone may read it, without
-// signing in. It lists the entries published now (the definers
-// admissions.published_catalog_entries() and published_catalog_entry(),
-// owned by fn_admissions_catalog: published rows only, no tenant scope) and
-// for each one asks the enrollment gate, without a refusal audit (a page
-// view is not a sale), whether its sale is allowed in its market now:
+// signing in. It lists the entries published now from the public catalog
+// read model admissions.public_catalog_listings (task 22c, option A of PR
+// #87: published entries only, no tenant scope, kept in step with
+// admissions.catalog_entries by a trigger in the same transaction, with the
+// search indexes a tenant table may not have, D3) and for each one asks the
+// enrollment gate, without a refusal audit (a page view is not a sale),
+// whether its sale is allowed in its market now:
 //
 // - allowed under the authorization the entry was published with: shown
 //   open (closed once the intake's deadline passed), with that
@@ -58,8 +60,8 @@ import type { Clock } from './catalog-entries.js';
 // Every other module's facts come through its module interface or, for
 // curriculum (no module yet), a direct read of the reference tables, each
 // in a transaction of its own (D9), in the public context (no person, no
-// tenant): nothing here can read a tenant-owned row except through the
-// definers. Fees are the approved student-facing prices in force today
+// tenant): nothing here reads a tenant-owned row, only the read model and
+// the public definers. Fees are the approved student-facing prices in force today
 // (finance.catalog_fee_items()).
 
 interface PublishedRow extends Record<string, unknown> {
@@ -74,11 +76,14 @@ interface PublishedRow extends Record<string, unknown> {
   published_to_ms: number | null;
 }
 
-const PUBLISHED_COLUMNS = sql`e.id::text, e.tenant_id::text, e.program_version_id::text,
-  e.intake_id::text, e.country_code, e.delivery_mode,
-  e.program_authorization_id::text,
-  (extract(epoch FROM e.published_from) * 1000)::float8 AS published_from_ms,
-  (extract(epoch FROM e.published_to) * 1000)::float8 AS published_to_ms`;
+const PUBLISHED_COLUMNS = sql`l.entry_id::text AS id, l.tenant_id::text,
+  l.program_version_id::text, l.intake_id::text, l.country_code, l.delivery_mode,
+  l.program_authorization_id::text,
+  (extract(epoch FROM l.published_from) * 1000)::float8 AS published_from_ms,
+  (extract(epoch FROM l.published_to) * 1000)::float8 AS published_to_ms`;
+
+/** Listings published now: the window, read with the database's clock (task 22c). */
+const LISTED_NOW = sql`l.published_from <= now() AND (l.published_to IS NULL OR l.published_to > now())`;
 
 const logger = new Logger('PublicCatalog');
 
@@ -102,8 +107,9 @@ const CACHE_MAX_ENTRIES = 2_000;
  * many public requests are being computed in this process, so anonymous
  * traffic cannot take every connection of the reader pool; (2) reuses an
  * entry's built view for a minute, so repeated pages and cursors cost one
- * definer read each. A withdrawn or expired entry leaves the list at once
- * (the definer reads it live); a gate change shows within the cache time.
+ * read of the read model each. A withdrawn or expired entry leaves the list at once
+ * (the read model drops it in the withdrawing transaction, and every read
+ * keeps to the window); a gate change shows within the cache time.
  */
 export class PublicCatalogGuard {
   private inFlight = 0;
@@ -386,20 +392,39 @@ export async function listPublicCatalog(
   return guard.run(() => listPage(db, query, now(), guard));
 }
 
-/** The published rows of one filtered keyset page (limit + 1 rows, for the cursor). */
+/**
+ * The published rows of one filtered keyset page (limit + 1 rows, for the
+ * cursor), from the read model (task 22c): each filter has an index ending
+ * in the entry id (public_catalog_listings_{program,country,mode}_idx), so
+ * the search never scans the tenant table. The bounds of task 22b hold
+ * here: the contract allow-lists the values, and at most
+ * MAX_FILTERED_PROGRAM_VERSIONS versions and one page plus one row reach
+ * the query.
+ */
 async function searchRows(
   db: Database,
   query: PublicCatalogListQuery,
   programVersions: readonly string[] | null,
 ): Promise<PublishedRow[]> {
+  if (programVersions !== null && programVersions.length > MAX_FILTERED_PROGRAM_VERSIONS) {
+    throw new BadRequestException({ code: 'admissions.filter_too_broad' });
+  }
+  const conditions = [LISTED_NOW];
+  if (query.country !== undefined) conditions.push(sql`l.country_code = ${query.country}`);
+  if (programVersions !== null) {
+    conditions.push(sql`l.program_version_id = ANY (${`{${programVersions.join(',')}}`}::uuid[])`);
+  }
+  if (query.modes !== undefined) {
+    conditions.push(sql`l.delivery_mode = ANY (${`{${query.modes.join(',')}}`}::text[])`);
+  }
+  if (query.afterId !== undefined) conditions.push(sql`l.entry_id > ${query.afterId}::uuid`);
   return catalogRead(db, PUBLIC_CONTEXT, async (tx) => {
     const result = await tx.execute<PublishedRow>(
       sql`SELECT ${PUBLISHED_COLUMNS}
-            FROM admissions.search_published_catalog_entries(
-                   ${query.country ?? null}::text,
-                   ${programVersions === null ? null : `{${programVersions.join(',')}}`}::uuid[],
-                   ${query.modes === undefined ? null : `{${query.modes.join(',')}}`}::text[],
-                   ${query.afterId ?? null}::uuid, ${query.limit + 1}::int) e`,
+            FROM admissions.public_catalog_listings l
+           WHERE ${sql.join(conditions, sql` AND `)}
+           ORDER BY l.entry_id
+           LIMIT ${query.limit + 1}`,
     );
     return result.rows;
   });
@@ -517,8 +542,12 @@ export async function readPublicCatalogFilters(
   return guard.filtersAnswer(now, async () => {
     const at = now();
     const published = await catalogRead(db, PUBLIC_CONTEXT, async (tx) => {
+      // ISO 3166-1 has fewer than 300 codes, so the list is bounded.
       const result = await tx.execute<{ country_code: string }>(
-        sql`SELECT c.country_code FROM admissions.published_catalog_countries() c`,
+        sql`SELECT DISTINCT l.country_code FROM admissions.public_catalog_listings l
+             WHERE ${LISTED_NOW}
+             ORDER BY l.country_code
+             LIMIT 300`,
       );
       return result.rows.map((row) => row.country_code);
     });
@@ -565,7 +594,8 @@ async function readDetail(
   const rows = await catalogRead(db, PUBLIC_CONTEXT, async (tx) => {
     const result = await tx.execute<PublishedRow>(
       sql`SELECT ${PUBLISHED_COLUMNS}
-            FROM admissions.published_catalog_entry(${entryId}::uuid) e`,
+            FROM admissions.public_catalog_listings l
+           WHERE l.entry_id = ${entryId}::uuid AND ${LISTED_NOW}`,
     );
     return result.rows;
   });
