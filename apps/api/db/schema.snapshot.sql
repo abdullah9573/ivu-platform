@@ -8841,7 +8841,7 @@ COMMENT ON COLUMN core.person_tenant_links.created_at IS 'class=internal';
 CREATE FUNCTION core.person_related_to_tenant(p_person_id uuid, p_tenant_id uuid) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN ((p_person_id IS NOT NULL) AND (p_tenant_id IS NOT NULL) AND ((EXISTS (SELECT 1 FROM core.memberships m WHERE ((m.person_id = person_related_to_tenant.p_person_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE (((c.ancestor_id = m.tenant_id) AND (c.descendant_id = person_related_to_tenant.p_tenant_id)) OR ((c.ancestor_id = person_related_to_tenant.p_tenant_id) AND (c.descendant_id = m.tenant_id)))))))) OR (EXISTS (SELECT 1 FROM core.person_tenant_links l WHERE ((l.person_id = person_related_to_tenant.p_person_id) AND (l.valid_from <= now()) AND ((l.valid_to IS NULL) OR (l.valid_to > now())) AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE (((c.ancestor_id = l.tenant_id) AND (c.descendant_id = person_related_to_tenant.p_tenant_id)) OR ((c.ancestor_id = person_related_to_tenant.p_tenant_id) AND (c.descendant_id = l.tenant_id))))))))));
+    RETURN ((p_person_id IS NOT NULL) AND (p_tenant_id IS NOT NULL) AND ((EXISTS (SELECT 1 FROM core.memberships m WHERE ((m.person_id = person_related_to_tenant.p_person_id) AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE (((c.ancestor_id = m.tenant_id) AND (c.descendant_id = person_related_to_tenant.p_tenant_id)) OR ((c.ancestor_id = person_related_to_tenant.p_tenant_id) AND (c.descendant_id = m.tenant_id)))))))) OR (EXISTS (SELECT 1 FROM core.person_tenant_links l WHERE ((l.person_id = person_related_to_tenant.p_person_id) AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE (((c.ancestor_id = l.tenant_id) AND (c.descendant_id = person_related_to_tenant.p_tenant_id)) OR ((c.ancestor_id = person_related_to_tenant.p_tenant_id) AND (c.descendant_id = l.tenant_id))))))))));
 
 ALTER FUNCTION core.person_related_to_tenant(p_person_id uuid, p_tenant_id uuid) OWNER TO fn_core_identity;
 
@@ -8849,7 +8849,7 @@ ALTER FUNCTION core.person_related_to_tenant(p_person_id uuid, p_tenant_id uuid)
 -- Name: FUNCTION person_related_to_tenant(p_person_id uuid, p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
 --
 
-COMMENT ON FUNCTION core.person_related_to_tenant(p_person_id uuid, p_tenant_id uuid) IS 'Whether a person is staff of, or linked to, a tenant, its ancestors or its descendants (the safeguarding subject check, Milestone 1 task 45).';
+COMMENT ON FUNCTION core.person_related_to_tenant(p_person_id uuid, p_tenant_id uuid) IS 'Whether a person is or was staff of, or linked to, a tenant, its ancestors or its descendants (the safeguarding subject check, Milestone 1 task 45).';
 
 --
 -- Name: person_pii; Type: TABLE; Schema: core; Owner: app_migrator
@@ -20729,11 +20729,11 @@ ALTER FUNCTION services.designate_safeguarding_officers(p_officer_person_id uuid
 COMMENT ON FUNCTION services.designate_safeguarding_officers(p_officer_person_id uuid, p_alternate_person_id uuid, p_correlation_id uuid) IS 'A safeguarding lead names the designated HQ officer and the alternate (task 45, OPS-09, Q-37); audited.';
 
 --
--- Name: eligible_case_officers(uuid, uuid[], bytea[], integer); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+-- Name: eligible_case_officers(uuid, uuid[], bytea[], integer, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
 --
 
-CREATE FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer) RETURNS SETOF uuid
-    LANGUAGE plpgsql STABLE SECURITY DEFINER
+CREATE FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) RETURNS SETOF uuid
+    LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 DECLARE
@@ -20745,6 +20745,18 @@ BEGIN
     RAISE EXCEPTION 'services.grant_invalid: one HMAC per candidate, at most 100'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
+  IF (SELECT pg_catalog.count(*) FROM services.eligible_officer_reads r
+       WHERE r.tenant_id = app.hq_tenant_id() AND r.lead_person_id = app.person_id()
+         AND r.created_at > pg_catalog.now() - interval '1 hour') >= 30 THEN
+    RAISE EXCEPTION 'services.eligibility_read_limit: too many reads of eligible officers'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  INSERT INTO services.eligible_officer_reads (tenant_id, lead_person_id, ticket_id)
+  VALUES (app.hq_tenant_id(), app.person_id(), v_ticket.id);
+  PERFORM services.audit_safeguarding(
+    'data_access', 'services.safeguarding_case.eligible_officers_read', 'lead', 'medium',
+    'person', app.person_id(), 'services.ticket', v_ticket.id, v_ticket.tenant_id,
+    p_correlation_id);
   RETURN QUERY
     SELECT c.person_id
       FROM ROWS FROM (pg_catalog.unnest(p_person_ids), pg_catalog.unnest(p_assignee_indexes))
@@ -20754,13 +20766,13 @@ BEGIN
 END
 $$;
 
-ALTER FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer) OWNER TO fn_services_safeguarding;
+ALTER FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
 
 --
--- Name: FUNCTION eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+-- Name: FUNCTION eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
 --
 
-COMMENT ON FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer) IS 'The officers who may take a case; conflicted people are left out silently (task 45).';
+COMMENT ON FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) IS 'The officers who may take a case; conflicted people are left out silently; rate-limited and audited (task 45).';
 
 --
 -- Name: grant_case_access(uuid, uuid, uuid, text, text, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
@@ -21646,7 +21658,14 @@ BEGIN
   END IF;
   PERFORM pg_catalog.pg_advisory_xact_lock(
     73868535, pg_catalog.hashtext(pg_catalog.encode(p_reporter_index, 'hex')));
-  IF services.recent_report_attempts(p_tenant_id, p_reporter_index) NOT BETWEEN 1 AND 5 THEN
+  -- Every report uses up an attempt of its own: fewer reports than recorded
+  -- attempts in the window, at most 5 attempts.
+  IF services.recent_report_attempts(p_tenant_id, p_reporter_index) NOT BETWEEN 1 AND 5
+     OR (SELECT pg_catalog.count(*) FROM sensitive.case_notes n
+          WHERE n.tenant_id = p_tenant_id AND n.kind = 'report'
+            AND n.reporter_index = p_reporter_index
+            AND n.created_at > pg_catalog.now() - interval '24 hours')
+        >= services.recent_report_attempts(p_tenant_id, p_reporter_index) THEN
     RAISE EXCEPTION 'services.report_limit: too many reports from one person'
       USING ERRCODE = 'check_violation';
   END IF;
@@ -33941,6 +33960,59 @@ COMMENT ON COLUMN services.case_alerts.recipient_person_id IS 'class=internal';
 COMMENT ON COLUMN services.case_alerts.created_at IS 'class=internal';
 
 --
+-- Name: eligible_officer_reads; Type: TABLE; Schema: services; Owner: app_migrator
+--
+
+CREATE TABLE services.eligible_officer_reads (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    lead_person_id uuid NOT NULL,
+    ticket_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT eligible_officer_reads_hq_only CHECK ((tenant_id = app.hq_tenant_id()))
+);
+
+ALTER TABLE ONLY services.eligible_officer_reads FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE services.eligible_officer_reads OWNER TO app_migrator;
+
+--
+-- Name: TABLE eligible_officer_reads; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON TABLE services.eligible_officer_reads IS 'Reads of the eligible-officer list per lead, for its rate limit (task 45); IDs only, written only by fn_services_safeguarding.';
+
+--
+-- Name: COLUMN eligible_officer_reads.tenant_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.eligible_officer_reads.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN eligible_officer_reads.id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.eligible_officer_reads.id IS 'class=internal';
+
+--
+-- Name: COLUMN eligible_officer_reads.lead_person_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.eligible_officer_reads.lead_person_id IS 'class=internal';
+
+--
+-- Name: COLUMN eligible_officer_reads.ticket_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.eligible_officer_reads.ticket_id IS 'class=internal';
+
+--
+-- Name: COLUMN eligible_officer_reads.created_at; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.eligible_officer_reads.created_at IS 'class=internal';
+
+--
 -- Name: idempotency_keys; Type: TABLE; Schema: services; Owner: app_migrator
 --
 
@@ -36684,6 +36756,13 @@ ALTER TABLE ONLY services.case_alerts
     ADD CONSTRAINT case_alerts_pkey PRIMARY KEY (tenant_id, id);
 
 --
+-- Name: eligible_officer_reads eligible_officer_reads_pkey; Type: CONSTRAINT; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE ONLY services.eligible_officer_reads
+    ADD CONSTRAINT eligible_officer_reads_pkey PRIMARY KEY (tenant_id, id);
+
+--
 -- Name: idempotency_keys idempotency_keys_pkey; Type: CONSTRAINT; Schema: services; Owner: app_migrator
 --
 
@@ -37817,6 +37896,12 @@ CREATE INDEX case_notes_ticket_idx ON sensitive.case_notes USING btree (tenant_i
 --
 
 CREATE UNIQUE INDEX case_alerts_once ON services.case_alerts USING btree (tenant_id, ticket_tenant_id, ticket_id, recipient_person_id);
+
+--
+-- Name: eligible_officer_reads_lead_idx; Type: INDEX; Schema: services; Owner: app_migrator
+--
+
+CREATE INDEX eligible_officer_reads_lead_idx ON services.eligible_officer_reads USING btree (tenant_id, lead_person_id, created_at);
 
 --
 -- Name: idempotency_keys_expiry_idx; Type: INDEX; Schema: services; Owner: app_migrator
@@ -40063,6 +40148,12 @@ CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON sensitive.case_access FOR EACH R
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON services.case_alerts FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: eligible_officer_reads append_only_row; Type: TRIGGER; Schema: services; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE UPDATE ON services.eligible_officer_reads FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: report_attempts append_only_row; Type: TRIGGER; Schema: services; Owner: app_migrator
 --
 
@@ -42189,7 +42280,7 @@ CREATE POLICY events_insert_refdata ON audit.events FOR INSERT TO fn_core_refdat
 -- Name: events events_insert_safeguarding; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
-CREATE POLICY events_insert_safeguarding ON audit.events FOR INSERT TO fn_services_safeguarding WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (((category = 'admin'::text) AND (action = ANY (ARRAY['services.safeguarding_case.reported'::text, 'services.safeguarding_case.unassigned'::text, 'services.safeguarding_case.access_granted'::text, 'services.safeguarding_case.access_ended'::text, 'services.safeguarding_case.assignment_refused'::text, 'services.safeguarding_case.note_added'::text, 'services.safeguarding_case.closed'::text, 'services.safeguarding.designated'::text]))) OR ((category = 'data_access'::text) AND (action = ANY (ARRAY['services.safeguarding_case.listed'::text, 'services.safeguarding_case.read'::text, 'services.safeguarding_report.read'::text]))))));
+CREATE POLICY events_insert_safeguarding ON audit.events FOR INSERT TO fn_services_safeguarding WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (((category = 'admin'::text) AND (action = ANY (ARRAY['services.safeguarding_case.reported'::text, 'services.safeguarding_case.unassigned'::text, 'services.safeguarding_case.access_granted'::text, 'services.safeguarding_case.access_ended'::text, 'services.safeguarding_case.assignment_refused'::text, 'services.safeguarding_case.note_added'::text, 'services.safeguarding_case.closed'::text, 'services.safeguarding.designated'::text]))) OR ((category = 'data_access'::text) AND (action = ANY (ARRAY['services.safeguarding_case.listed'::text, 'services.safeguarding_case.eligible_officers_read'::text, 'services.safeguarding_case.read'::text, 'services.safeguarding_report.read'::text]))))));
 
 --
 -- Name: events events_insert_scoped; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -45075,6 +45166,12 @@ CREATE POLICY safeguarding_update ON sensitive.case_access FOR UPDATE TO fn_serv
 ALTER TABLE services.case_alerts ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: eligible_officer_reads; Type: ROW SECURITY; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE services.eligible_officer_reads ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: idempotency_keys; Type: ROW SECURITY; Schema: services; Owner: app_migrator
 --
 
@@ -45123,6 +45220,12 @@ ALTER TABLE services.safeguarding_designations ENABLE ROW LEVEL SECURITY;
 CREATE POLICY safeguarding_insert ON services.case_alerts FOR INSERT TO fn_services_safeguarding WITH CHECK ((tenant_id = app.hq_tenant_id()));
 
 --
+-- Name: eligible_officer_reads safeguarding_insert; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_insert ON services.eligible_officer_reads FOR INSERT TO fn_services_safeguarding WITH CHECK ((tenant_id = app.hq_tenant_id()));
+
+--
 -- Name: report_attempts safeguarding_insert; Type: POLICY; Schema: services; Owner: app_migrator
 --
 
@@ -45151,6 +45254,12 @@ CREATE POLICY safeguarding_insert ON services.tickets FOR INSERT TO fn_services_
 --
 
 CREATE POLICY safeguarding_select ON services.case_alerts FOR SELECT TO fn_services_safeguarding USING (true);
+
+--
+-- Name: eligible_officer_reads safeguarding_select; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY safeguarding_select ON services.eligible_officer_reads FOR SELECT TO fn_services_safeguarding USING (true);
 
 --
 -- Name: report_attempts safeguarding_select; Type: POLICY; Schema: services; Owner: app_migrator
@@ -49716,11 +49825,11 @@ REVOKE ALL ON FUNCTION services.designate_safeguarding_officers(p_officer_person
 GRANT ALL ON FUNCTION services.designate_safeguarding_officers(p_officer_person_id uuid, p_alternate_person_id uuid, p_correlation_id uuid) TO app_api;
 
 --
--- Name: FUNCTION eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+-- Name: FUNCTION eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
 --
 
-REVOKE ALL ON FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer) TO app_api;
+REVOKE ALL ON FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION grant_case_access(p_tenant_id uuid, p_ticket_id uuid, p_person_id uuid, p_kind text, p_reason text, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
@@ -55522,6 +55631,30 @@ GRANT INSERT(ticket_id) ON TABLE services.case_alerts TO fn_services_safeguardin
 --
 
 GRANT INSERT(recipient_person_id) ON TABLE services.case_alerts TO fn_services_safeguarding;
+
+--
+-- Name: TABLE eligible_officer_reads; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE services.eligible_officer_reads TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN eligible_officer_reads.tenant_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE services.eligible_officer_reads TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN eligible_officer_reads.lead_person_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(lead_person_id) ON TABLE services.eligible_officer_reads TO fn_services_safeguarding;
+
+--
+-- Name: COLUMN eligible_officer_reads.ticket_id; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT INSERT(ticket_id) ON TABLE services.eligible_officer_reads TO fn_services_safeguarding;
 
 --
 -- Name: TABLE idempotency_keys; Type: ACL; Schema: services; Owner: app_migrator

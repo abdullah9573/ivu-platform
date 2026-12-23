@@ -229,10 +229,11 @@ export class SafeguardingAssignmentsController {
   }
 
   @Get(':caseId/eligible-officers')
+  @RequireStepUp()
   @RequirePermission('safeguarding.case.assign', HQ_TENANT_OBJECT)
   @Header('Cache-Control', 'no-store')
   @ApiRoute({
-    summary: 'The officers who may take a case (conflicted people left out without a reason)',
+    summary: 'The officers who may take a case (conflicted people left out; audited, 30 an hour)',
     status: 200,
     response: SafeguardingEligibleOfficersSchema,
     errors: [403, 404, 503],

@@ -32,6 +32,8 @@ const REFUSALS: Readonly<
   // At most 5 reports per person in 24 hours (task 45: "a flood from one
   // person is refused").
   'services.report_limit': { status: 429, code: 'services.safeguarding_report_limit' },
+  // At most 30 reads of the eligible-officer list an hour per lead.
+  'services.eligibility_read_limit': { status: 429, code: 'services.eligibility_read_limit' },
 };
 
 function refusalOf(

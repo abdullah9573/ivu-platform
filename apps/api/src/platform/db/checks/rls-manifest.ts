@@ -2471,6 +2471,15 @@ const SERVICES_TABLES: readonly ManifestTable[] = [
     columnGrants: { [SAFEGUARDING_OWNER]: columns('INSERT', ['tenant_id', 'reporter_index']) },
   },
   {
+    table: 'services.eligible_officer_reads',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [SAFEGUARDING_OWNER]: columns('INSERT', ['tenant_id', 'lead_person_id', 'ticket_id']),
+    },
+  },
+  {
     table: 'services.safeguarding_designations',
     kind: 'T',
     scopeColumns: ['tenant_id'],
@@ -3749,7 +3758,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'services.lead_case(uuid)': [],
   'services.officer_eligible(services.tickets, uuid, bytea, integer)': [],
   'services.case_officer_candidates(uuid)': ['app_api'],
-  'services.eligible_case_officers(uuid, uuid[], bytea[], integer)': ['app_api'],
+  'services.eligible_case_officers(uuid, uuid[], bytea[], integer, uuid)': ['app_api'],
   'services.record_refused_assignment(uuid, uuid)': ['app_api'],
   'services.grant_case_access(uuid, uuid, uuid, text, text, uuid)': [],
   'services.assigned_case(uuid)': [],

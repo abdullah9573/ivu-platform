@@ -193,9 +193,10 @@ export const ADVISORY_LOCK_KEYS = {
    */
   applicationEligibility: 33,
   /**
-   * services.report_safeguarding_concern(): a keyed lock class, one lock per
-   * reporter (hashtext of their HMAC). The reports of one person are counted
-   * one at a time, so the per-person limit holds under parallel requests
+   * services.safeguarding_report_allowed() (counts and records the attempt)
+   * and services.report_safeguarding_concern(): a keyed lock class, one lock
+   * per reporter (hashtext of their HMAC). The attempts and reports of one
+   * person are counted one at a time, so the per-person limit holds under parallel requests
    * (Milestone 1 task 45). Transaction-level.
    */
   safeguardingReports: 35,

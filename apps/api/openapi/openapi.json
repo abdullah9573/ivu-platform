@@ -35976,7 +35976,7 @@
     "/v1/safeguarding-case-assignments/{caseId}/eligible-officers": {
       "get": {
         "operationId": "SafeguardingAssignments.eligible",
-        "summary": "The officers who may take a case (conflicted people left out without a reason)",
+        "summary": "The officers who may take a case (conflicted people left out; audited, 30 an hour)",
         "security": [
           {
             "bearerAuth": []

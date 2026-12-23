@@ -26,8 +26,9 @@
 --     current safeguarding officer (standard grant of a role holding
 --     safeguarding.case.handle on HQ): the routing and assignment rule.
 --
---   core.person_related_to_tenant(person, tenant): whether a person has a
---     current staff membership or person link on the reporting tenant, one
+--   core.person_related_to_tenant(person, tenant): whether a person has, or
+--     had (a concern about someone who has left is common), a staff
+--     membership or person link on the reporting tenant, one
 --     of its ancestors (HQ staff) or one of its descendants (its centres),
 --     so a report's subject is validated on insert (D9) and a reporter
 --     cannot probe for persons elsewhere.
@@ -85,23 +86,19 @@ CREATE FUNCTION core.person_related_to_tenant(p_person_id uuid, p_tenant_id uuid
   SET search_path = pg_catalog, pg_temp
   RETURN p_person_id IS NOT NULL AND p_tenant_id IS NOT NULL AND (
     EXISTS (SELECT 1 FROM core.memberships m
-             WHERE m.person_id = p_person_id AND m.status = 'active'
-               AND m.valid_from <= pg_catalog.now()
-               AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now())
+             WHERE m.person_id = p_person_id
                AND EXISTS (SELECT 1 FROM core.tenant_closure c
                             WHERE (c.ancestor_id = m.tenant_id AND c.descendant_id = p_tenant_id)
                                OR (c.ancestor_id = p_tenant_id AND c.descendant_id = m.tenant_id)))
     OR EXISTS (SELECT 1 FROM core.person_tenant_links l
                 WHERE l.person_id = p_person_id
-                  AND l.valid_from <= pg_catalog.now()
-                  AND (l.valid_to IS NULL OR l.valid_to > pg_catalog.now())
                   AND EXISTS (SELECT 1 FROM core.tenant_closure c
                                WHERE (c.ancestor_id = l.tenant_id
                                       AND c.descendant_id = p_tenant_id)
                                   OR (c.ancestor_id = p_tenant_id
                                       AND c.descendant_id = l.tenant_id))));
 COMMENT ON FUNCTION core.person_related_to_tenant(uuid, uuid) IS
-  'Whether a person is staff of, or linked to, a tenant, its ancestors or its descendants (the safeguarding subject check, Milestone 1 task 45).';
+  'Whether a person is or was staff of, or linked to, a tenant, its ancestors or its descendants (the safeguarding subject check, Milestone 1 task 45).';
 
 CREATE FUNCTION core.current_safeguarding_officers()
   RETURNS SETOF uuid

@@ -505,6 +505,19 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     expect(refused.every((row) => row.actor_id === lead.personId && row.details === null)).toBe(
       true,
     );
+    // The list itself is a sensitive read: audited, and limited per lead.
+    expect(
+      (await auditOf(caseId)).filter(
+        (row) => row.action === 'services.safeguarding_case.eligible_officers_read',
+      ),
+    ).toHaveLength(1);
+    for (let index = 0; index < 29; index += 1) {
+      await listEligibleOfficers(api.writer, keyStore, caller, caseId);
+    }
+    expect(await problemOf(listEligibleOfficers(api.writer, keyStore, caller, caseId))).toEqual({
+      status: 429,
+      code: 'services.eligibility_read_limit',
+    });
   });
 
   it("keeps a case about a lead out of that lead's queue and reach; another lead routes it", async () => {

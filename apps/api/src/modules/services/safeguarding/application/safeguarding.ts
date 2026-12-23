@@ -3,6 +3,7 @@ import {
   HttpException,
   HttpStatus,
   NotFoundException,
+  ServiceUnavailableException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import type {
@@ -604,7 +605,12 @@ export async function listEligibleOfficers(
     }),
   );
   const indexes = await Promise.all(candidates.map((id) => reporterIndex(keyStore, id)));
+  // One key version for every candidate: mixed versions (a rotation under
+  // way) could list the reporter, so the read fails closed instead.
   const keyVersion = indexes[0]?.keyVersion ?? 1;
+  if (indexes.some((index) => index.keyVersion !== keyVersion)) {
+    throw new ServiceUnavailableException({ code: 'services.retry_later' });
+  }
   const eligible = await mapped(() =>
     withTransactionContext(db, context, async (tx) => {
       const result = await tx.execute<{ person_id: string }>(
@@ -612,7 +618,7 @@ export async function listEligibleOfficers(
               FROM services.eligible_case_officers(
                      ${caseId}::uuid, ${sql.param(candidates)}::uuid[],
                      ${sql.param(indexes.map((index) => index.hmac))}::bytea[],
-                     ${keyVersion}::integer) e`,
+                     ${keyVersion}::integer, ${correlation()}::uuid) e`,
       );
       return result.rows.map((row) => row.person_id);
     }),
