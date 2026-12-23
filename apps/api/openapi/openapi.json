@@ -38990,7 +38990,7 @@
       },
       "post": {
         "operationId": "RefundRules.propose",
-        "summary": "Propose a new version of a franchise's refund rules, effective today or later; a second HQ finance approver decides it",
+        "summary": "Propose a new version of a franchise's refund rules, effective tomorrow or later; a second HQ finance approver decides it",
         "security": [
           {
             "bearerAuth": []

@@ -422,7 +422,7 @@ export async function runReconciliation(
              ORDER BY p.payment_date, p.id
              LIMIT ${MAX_RUN_ROWS + 1}`,
       );
-      // The account's succeeded refunds a refund line names (task 54), and
+      // The account's sent or succeeded refunds a refund line names (task 54), and
       // whether a posted or closed run of another statement matched them.
       const refundRefs = lines
         .filter((line) => line.kind === 'refund')
@@ -436,7 +436,7 @@ export async function runReconciliation(
                 provider_refund_ref: string;
                 amount_minor: string;
                 currency: string;
-                refund_date: string;
+                refund_date: string | null;
                 reconciled_elsewhere: boolean;
               }>(
                 sql`SELECT f.id::text, f.provider_refund_ref, f.amount_minor::text, f.currency,
@@ -450,7 +450,7 @@ export async function runReconciliation(
                       FROM finance.refunds f
                      WHERE f.tenant_id = ${request.tenantId}::uuid
                        AND f.provider_account_id = ${statement.provider_account_id}::uuid
-                       AND f.status = 'succeeded'
+                       AND f.status IN ('sent', 'succeeded')
                        AND f.provider_refund_ref = ANY (${sql.param(refundRefs)}::text[])`,
               )
             ).rows;

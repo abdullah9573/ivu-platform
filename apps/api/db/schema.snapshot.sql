@@ -15916,6 +15916,51 @@ ALTER FUNCTION finance.guard_reconciliation_run_change() OWNER TO app_migrator;
 COMMENT ON FUNCTION finance.guard_reconciliation_run_change() IS 'BEFORE trigger: run steps proposed -> superseded or posted (second person, postings checked) -> closed (second person, nothing open, clearing zero) (FINF-05, D16).';
 
 --
+-- Name: guard_reconciliation_run_refunds(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_reconciliation_run_refunds() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM finance.lock_reconciliation(OLD.provider_account_id);
+  IF EXISTS (
+       SELECT 1 FROM finance.reconciliation_items i
+         JOIN finance.statement_lines l
+           ON l.tenant_id = i.tenant_id AND l.statement_id = i.statement_id
+          AND l.line_no = i.line_no AND l.kind = 'refund'
+         JOIN finance.refunds f
+           ON f.tenant_id = i.tenant_id AND f.provider_account_id = OLD.provider_account_id
+          AND f.provider_refund_ref = l.provider_ref AND f.status = 'succeeded'
+        WHERE i.tenant_id = OLD.tenant_id AND i.run_id = OLD.id
+          AND f.completed_at >= OLD.requested_at) THEN
+    RAISE EXCEPTION 'finance.refund_changed_since_run: a refund of the run succeeded after it was proposed; run the matching again'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF EXISTS (
+       SELECT 1 FROM finance.reconciliation_refund_matches m
+         JOIN finance.reconciliation_refund_matches o
+           ON o.tenant_id = m.tenant_id AND o.refund_id = m.refund_id AND o.run_id <> m.run_id
+         JOIN finance.reconciliation_runs r ON r.tenant_id = o.tenant_id AND r.id = o.run_id
+        WHERE m.tenant_id = OLD.tenant_id AND m.run_id = OLD.id
+          AND r.status IN ('posted', 'closed')) THEN
+    RAISE EXCEPTION 'finance.refund_already_reconciled: another run already matched a refund of this run'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_reconciliation_run_refunds() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_reconciliation_run_refunds(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_reconciliation_run_refunds() IS 'BEFORE UPDATE trigger: a run posts only when its refund lines still stand and its refunds are matched once (task 54).';
+
+--
 -- Name: guard_refund_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
 --
 
@@ -16083,6 +16128,12 @@ BEGIN
         OR (OLD.status = 'sent' AND NEW.status IN ('succeeded', 'failed')) THEN
     NEW.decided_by := OLD.decided_by;
     NEW.decided_at := OLD.decided_at;
+    -- An outcome is recorded under the account's reconciliation lock, so a
+    -- run cannot post its queue of this refund's line at the same time
+    -- (task 54 commit review).
+    IF NEW.status IN ('succeeded', 'failed') THEN
+      PERFORM finance.lock_reconciliation(OLD.provider_account_id);
+    END IF;
     IF NEW.status = 'succeeded' THEN
       -- The captured amount once more, at the posting (task 54 wording).
       IF OLD.amount_minor > finance.refund_payment_left_minor(OLD.tenant_id, OLD.payment_id,
@@ -16091,7 +16142,7 @@ BEGIN
           USING ERRCODE = 'check_violation';
       END IF;
       IF finance.refund_line_queued(OLD.tenant_id, OLD.provider_account_id,
-                                    NEW.provider_refund_ref) THEN
+                                    NEW.provider_refund_ref, true) THEN
         RAISE EXCEPTION 'finance.refund_settled_by_reconciliation: a posted run already queued this refund line'
           USING ERRCODE = 'check_violation';
       END IF;
@@ -16103,6 +16154,14 @@ BEGIN
       END IF;
     ELSIF NEW.journal_entry_id IS NOT NULL OR NEW.refund_date IS NOT NULL THEN
       RAISE EXCEPTION 'finance.status_step_invalid: only a succeeded refund is posted'
+        USING ERRCODE = 'check_violation';
+    ELSIF NEW.status = 'failed'
+          AND finance.refund_line_queued(OLD.tenant_id, OLD.provider_account_id,
+                                         coalesce(NEW.provider_refund_ref, OLD.provider_refund_ref),
+                                         false) THEN
+      -- The provider's statement shows the money left: never freed for a
+      -- second refund on a later "failed" answer.
+      RAISE EXCEPTION 'finance.refund_settled_by_reconciliation: a posted run already queued this refund line'
         USING ERRCODE = 'check_violation';
     END IF;
     NEW.completed_at := CASE WHEN NEW.status IN ('succeeded', 'failed') THEN pg_catalog.now() END;
@@ -18156,21 +18215,21 @@ COMMENT ON COLUMN finance.statement_lines.currency IS 'class=internal';
 COMMENT ON COLUMN finance.statement_lines.booked_on IS 'class=internal';
 
 --
--- Name: refund_line_queued(uuid, uuid, text); Type: FUNCTION; Schema: finance; Owner: app_migrator
+-- Name: refund_line_queued(uuid, uuid, text, boolean); Type: FUNCTION; Schema: finance; Owner: app_migrator
 --
 
-CREATE FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text) RETURNS boolean
+CREATE FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text, p_money_only boolean) RETURNS boolean
     LANGUAGE sql STABLE
     SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN ((p_provider_refund_ref IS NOT NULL) AND (EXISTS (SELECT 1 FROM ((finance.reconciliation_items i JOIN finance.reconciliation_runs r ON (((r.tenant_id = i.tenant_id) AND (r.id = i.run_id)))) JOIN finance.statement_lines l ON (((l.tenant_id = i.tenant_id) AND (l.statement_id = i.statement_id) AND (l.line_no = i.line_no)))) WHERE ((i.tenant_id = refund_line_queued.p_tenant_id) AND (r.provider_account_id = refund_line_queued.p_provider_account_id) AND (r.status = ANY (ARRAY['posted'::text, 'closed'::text])) AND (l.kind = 'refund'::text) AND (l.provider_ref = refund_line_queued.p_provider_refund_ref)))));
+    RETURN ((p_provider_refund_ref IS NOT NULL) AND (EXISTS (SELECT 1 FROM ((finance.reconciliation_items i JOIN finance.reconciliation_runs r ON (((r.tenant_id = i.tenant_id) AND (r.id = i.run_id)))) JOIN finance.statement_lines l ON (((l.tenant_id = i.tenant_id) AND (l.statement_id = i.statement_id) AND (l.line_no = i.line_no)))) WHERE ((i.tenant_id = refund_line_queued.p_tenant_id) AND (r.provider_account_id = refund_line_queued.p_provider_account_id) AND (r.status = ANY (ARRAY['posted'::text, 'closed'::text])) AND (l.kind = 'refund'::text) AND (l.provider_ref = refund_line_queued.p_provider_refund_ref) AND ((NOT refund_line_queued.p_money_only) OR (i.difference_minor <> 0))))));
 
-ALTER FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text) OWNER TO app_migrator;
+ALTER FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text, p_money_only boolean) OWNER TO app_migrator;
 
 --
--- Name: FUNCTION refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text); Type: COMMENT; Schema: finance; Owner: app_migrator
+-- Name: FUNCTION refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text, p_money_only boolean); Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text) IS 'True when a posted run queued a statement refund line of this reference (task 54).';
+COMMENT ON FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text, p_money_only boolean) IS 'True when a posted run queued a statement refund line of this reference (task 54).';
 
 --
 -- Name: payments; Type: TABLE; Schema: finance; Owner: app_migrator
@@ -18770,6 +18829,44 @@ ALTER FUNCTION finance.require_payment_webhook() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION finance.require_payment_webhook() IS 'Refuses a payment, event or allocation write by anyone but the payment-webhooks service (02 D6).';
+
+--
+-- Name: require_refund_sender(uuid, uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.require_refund_sender(p_tenant_id uuid, p_refund_id uuid) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := finance.document_actor();
+  v_refund record;
+BEGIN
+  SELECT f.requested_by, f.payer_person_id INTO v_refund
+    FROM finance.refunds f
+   WHERE f.tenant_id = p_tenant_id AND f.id = p_refund_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'finance.refund_not_found: no refund of the book has this id'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  IF v_me = v_refund.requested_by OR v_me = v_refund.payer_person_id THEN
+    RAISE EXCEPTION 'finance.self_approval: the requester or the payer cannot send this refund'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NOT core.caller_holds_refund_permission(p_tenant_id, 'finance.refund.approve') THEN
+    RAISE EXCEPTION 'finance.refund_permission: the caller may not approve refunds in this book'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+END
+$$;
+
+ALTER FUNCTION finance.require_refund_sender(p_tenant_id uuid, p_refund_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION require_refund_sender(p_tenant_id uuid, p_refund_id uuid); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.require_refund_sender(p_tenant_id uuid, p_refund_id uuid) IS 'Refuses a caller who may not send a refund: requester, payer, or no standard approver grant (task 54).';
 
 --
 -- Name: reverse_journal_entry(uuid, uuid, text, date, text, uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
@@ -42332,6 +42429,12 @@ CREATE TRIGGER guard_insert BEFORE INSERT ON finance.reconciliation_refund_match
 CREATE TRIGGER guard_insert BEFORE INSERT ON finance.statement_lines FOR EACH ROW EXECUTE FUNCTION finance.guard_statement_line_insert();
 
 --
+-- Name: reconciliation_runs guard_refunds; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_refunds BEFORE UPDATE ON finance.reconciliation_runs FOR EACH ROW WHEN (((old.status = 'proposed'::text) AND (new.status = 'posted'::text))) EXECUTE FUNCTION finance.guard_reconciliation_run_refunds();
+
+--
 -- Name: journal_lines lines_same_tx; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
@@ -52247,6 +52350,12 @@ REVOKE ALL ON FUNCTION finance.guard_reconciliation_refund_match_insert() FROM P
 REVOKE ALL ON FUNCTION finance.guard_reconciliation_run_change() FROM PUBLIC;
 
 --
+-- Name: FUNCTION guard_reconciliation_run_refunds(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_reconciliation_run_refunds() FROM PUBLIC;
+
+--
 -- Name: FUNCTION guard_refund_change(); Type: ACL; Schema: finance; Owner: app_migrator
 --
 
@@ -52996,11 +53105,11 @@ GRANT INSERT(currency) ON TABLE finance.statement_lines TO app_api;
 GRANT INSERT(booked_on) ON TABLE finance.statement_lines TO app_api;
 
 --
--- Name: FUNCTION refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text); Type: ACL; Schema: finance; Owner: app_migrator
+-- Name: FUNCTION refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text, p_money_only boolean); Type: ACL; Schema: finance; Owner: app_migrator
 --
 
-REVOKE ALL ON FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text) FROM PUBLIC;
-GRANT ALL ON FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text) TO app_api;
+REVOKE ALL ON FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text, p_money_only boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text, p_money_only boolean) TO app_api;
 
 --
 -- Name: TABLE payments; Type: ACL; Schema: finance; Owner: app_migrator
@@ -53212,6 +53321,13 @@ GRANT ALL ON FUNCTION finance.require_cutoff_before_payments(p_opening finance.r
 
 REVOKE ALL ON FUNCTION finance.require_payment_webhook() FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.require_payment_webhook() TO app_api;
+
+--
+-- Name: FUNCTION require_refund_sender(p_tenant_id uuid, p_refund_id uuid); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.require_refund_sender(p_tenant_id uuid, p_refund_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.require_refund_sender(p_tenant_id uuid, p_refund_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION reverse_journal_entry(p_tenant_id uuid, p_entry_id uuid, p_idempotency_key text, p_effective_on date, p_reason_code text, p_correlation_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger

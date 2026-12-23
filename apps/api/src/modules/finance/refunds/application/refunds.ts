@@ -427,15 +427,28 @@ export async function sendRefund(
     { statusCode: 200, resourceType: 'finance.refund' },
     async (tx) => {
       const row = (
-        await tx.execute<{ status: Refund['status'] }>(
-          sql`SELECT f.status FROM finance.refunds f
-               WHERE f.tenant_id = ${request.tenantId}::uuid AND f.id = ${refundId}::uuid`,
+        await tx.execute<{ status: Refund['status']; payer_person_id: string }>(
+          sql`SELECT f.status, f.payer_person_id::text FROM finance.refunds f
+               WHERE f.tenant_id = ${request.tenantId}::uuid AND f.id = ${refundId}::uuid
+               FOR UPDATE`,
         )
       ).rows[0];
       if (row === undefined) throw new RefundError('finance.refund_not_found');
+      // Who may send is decided before any provider call (task 54 commit
+      // review): never the requester or the payer, and only a standard
+      // grant of finance.refund.approve on the book.
+      await tx.execute(
+        sql`SELECT finance.require_refund_sender(${request.tenantId}::uuid, ${refundId}::uuid)`,
+      );
       if (row.status !== 'approved' && row.status !== 'sent') {
         throw new RefundError('finance.refund_not_sendable');
       }
+      await auditFinanceWrite(tx, request, {
+        action: 'finance.refund.send_requested',
+        targetType: 'finance.refund',
+        targetId: refundId,
+        subjectPersonId: row.payer_person_id,
+      });
       return { id: refundId, value: undefined };
     },
   );
@@ -498,9 +511,14 @@ async function settleWithProvider(
   now: () => Date,
 ): Promise<void> {
   await refundRefusalsMapped(async () => {
-    const facts = await withTransactionContext(db, financeContext(request.caller), (tx) =>
-      sendFacts(tx, request.tenantId, refundId, false),
-    );
+    // The caller is checked again right before the provider call (a replay
+    // after a lost grant must not send; task 54 commit review).
+    const facts = await withTransactionContext(db, financeContext(request.caller), async (tx) => {
+      await tx.execute(
+        sql`SELECT finance.require_refund_sender(${request.tenantId}::uuid, ${refundId}::uuid)`,
+      );
+      return sendFacts(tx, request.tenantId, refundId, false);
+    });
     if (facts === undefined) throw new RefundError('finance.refund_not_found');
     if (facts.status !== 'approved' && facts.status !== 'sent') return;
     // Only the original payment's provider can return the money (Decisions 36).

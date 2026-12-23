@@ -3832,12 +3832,14 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'finance.refund_allowance_minor(uuid, uuid, bigint, uuid)': ['app_api'],
   'finance.refund_payment_left_minor(uuid, uuid, uuid)': ['app_api'],
   'finance.invoice_has_credit_note(uuid, uuid)': ['app_api'],
-  'finance.refund_line_queued(uuid, uuid, text)': ['app_api'],
+  'finance.refund_line_queued(uuid, uuid, text, boolean)': ['app_api'],
   'finance.refund_posting_split(uuid, uuid)': ['app_api'],
   'finance.refund_posting_valid(uuid, uuid, uuid, date)': ['app_api'],
   'finance.guard_refund_rule_version_change()': [],
   'finance.guard_refund_change()': [],
   'finance.guard_reconciliation_refund_match_insert()': [],
+  'finance.guard_reconciliation_run_refunds()': [],
+  'finance.require_refund_sender(uuid, uuid)': ['app_api'],
   'core.caller_holds_refund_permission(uuid, text)': ['app_api'],
   // Leads and consent (Milestone 1 task 23). Trigger functions run without
   // an EXECUTE check; the API calls the check and the decision; the worker

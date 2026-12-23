@@ -537,11 +537,14 @@ COMMENT ON FUNCTION finance.invoice_has_credit_note(uuid, uuid) IS
 REVOKE ALL ON FUNCTION finance.invoice_has_credit_note(uuid, uuid) FROM PUBLIC;
 
 -- True when a posted or closed reconciliation run already holds a statement
--- refund line of this provider reference in its queue (settled, or to be
--- settled, by an adjustment): posting the refund too would take the money
--- out of provider clearing twice (task 54 domain review).
+-- refund line of this provider reference in its queue; with p_money_only,
+-- only an item with a money difference (settled through clearing by an
+-- adjustment): posting the refund too would take the money out of provider
+-- clearing twice. A line queued with no difference (the refund was still
+-- pending, or only its day differs) waits for the refund's own posting
+-- (task 54 domain review).
 CREATE FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid,
-                                           p_provider_refund_ref text)
+                                           p_provider_refund_ref text, p_money_only boolean)
   RETURNS boolean
   LANGUAGE sql
   STABLE
@@ -553,10 +556,45 @@ CREATE FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_
         ON l.tenant_id = i.tenant_id AND l.statement_id = i.statement_id AND l.line_no = i.line_no
      WHERE i.tenant_id = p_tenant_id AND r.provider_account_id = p_provider_account_id
        AND r.status IN ('posted', 'closed') AND l.kind = 'refund'
-       AND l.provider_ref = p_provider_refund_ref);
-COMMENT ON FUNCTION finance.refund_line_queued(uuid, uuid, text) IS
+       AND l.provider_ref = p_provider_refund_ref
+       AND (NOT p_money_only OR i.difference_minor <> 0));
+COMMENT ON FUNCTION finance.refund_line_queued(uuid, uuid, text, boolean) IS
   'True when a posted run queued a statement refund line of this reference (task 54).';
-REVOKE ALL ON FUNCTION finance.refund_line_queued(uuid, uuid, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION finance.refund_line_queued(uuid, uuid, text, boolean) FROM PUBLIC;
+
+-- Refuses a caller who may not send a refund to the provider (a send
+-- moves money, so it is checked before any provider call; task 54 commit
+-- review): the requester and the payer never, and only a holder of
+-- finance.refund.approve on the book through a standard grant.
+CREATE FUNCTION finance.require_refund_sender(p_tenant_id uuid, p_refund_id uuid)
+  RETURNS void
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_me uuid := finance.document_actor();
+  v_refund record;
+BEGIN
+  SELECT f.requested_by, f.payer_person_id INTO v_refund
+    FROM finance.refunds f
+   WHERE f.tenant_id = p_tenant_id AND f.id = p_refund_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'finance.refund_not_found: no refund of the book has this id'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  IF v_me = v_refund.requested_by OR v_me = v_refund.payer_person_id THEN
+    RAISE EXCEPTION 'finance.self_approval: the requester or the payer cannot send this refund'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NOT core.caller_holds_refund_permission(p_tenant_id, 'finance.refund.approve') THEN
+    RAISE EXCEPTION 'finance.refund_permission: the caller may not approve refunds in this book'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+END
+$fn$;
+COMMENT ON FUNCTION finance.require_refund_sender(uuid, uuid) IS
+  'Refuses a caller who may not send a refund: requester, payer, or no standard approver grant (task 54).';
+REVOKE ALL ON FUNCTION finance.require_refund_sender(uuid, uuid) FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------
 -- Guards (every role, the table owner included; D6, D8, D16)
@@ -816,6 +854,12 @@ BEGIN
         OR (OLD.status = 'sent' AND NEW.status IN ('succeeded', 'failed')) THEN
     NEW.decided_by := OLD.decided_by;
     NEW.decided_at := OLD.decided_at;
+    -- An outcome is recorded under the account's reconciliation lock, so a
+    -- run cannot post its queue of this refund's line at the same time
+    -- (task 54 commit review).
+    IF NEW.status IN ('succeeded', 'failed') THEN
+      PERFORM finance.lock_reconciliation(OLD.provider_account_id);
+    END IF;
     IF NEW.status = 'succeeded' THEN
       -- The captured amount once more, at the posting (task 54 wording).
       IF OLD.amount_minor > finance.refund_payment_left_minor(OLD.tenant_id, OLD.payment_id,
@@ -824,7 +868,7 @@ BEGIN
           USING ERRCODE = 'check_violation';
       END IF;
       IF finance.refund_line_queued(OLD.tenant_id, OLD.provider_account_id,
-                                    NEW.provider_refund_ref) THEN
+                                    NEW.provider_refund_ref, true) THEN
         RAISE EXCEPTION 'finance.refund_settled_by_reconciliation: a posted run already queued this refund line'
           USING ERRCODE = 'check_violation';
       END IF;
@@ -836,6 +880,14 @@ BEGIN
       END IF;
     ELSIF NEW.journal_entry_id IS NOT NULL OR NEW.refund_date IS NOT NULL THEN
       RAISE EXCEPTION 'finance.status_step_invalid: only a succeeded refund is posted'
+        USING ERRCODE = 'check_violation';
+    ELSIF NEW.status = 'failed'
+          AND finance.refund_line_queued(OLD.tenant_id, OLD.provider_account_id,
+                                         coalesce(NEW.provider_refund_ref, OLD.provider_refund_ref),
+                                         false) THEN
+      -- The provider's statement shows the money left: never freed for a
+      -- second refund on a later "failed" answer.
+      RAISE EXCEPTION 'finance.refund_settled_by_reconciliation: a posted run already queued this refund line'
         USING ERRCODE = 'check_violation';
     END IF;
     NEW.completed_at := CASE WHEN NEW.status IN ('succeeded', 'failed') THEN pg_catalog.now() END;
@@ -900,6 +952,53 @@ $fn$;
 COMMENT ON FUNCTION finance.guard_reconciliation_refund_match_insert() IS
   'BEFORE INSERT trigger: a statement refund line matched only with its run, to its exact refund, once (FINF-05).';
 REVOKE ALL ON FUNCTION finance.guard_reconciliation_refund_match_insert() FROM PUBLIC;
+
+-- Runs and refunds (task 54 commit review): a run is posted only if none of
+-- its refund lines names a refund of the account that succeeded since the
+-- run was proposed (the queue would then take the refund out of clearing a
+-- second time: run the matching again), and none of its refund matches is
+-- matched by another posted or closed run. A second BEFORE trigger beside
+-- the task 32 run guard, which is not replaced; both run under the
+-- account's reconciliation lock.
+CREATE FUNCTION finance.guard_reconciliation_run_refunds() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  PERFORM finance.lock_reconciliation(OLD.provider_account_id);
+  IF EXISTS (
+       SELECT 1 FROM finance.reconciliation_items i
+         JOIN finance.statement_lines l
+           ON l.tenant_id = i.tenant_id AND l.statement_id = i.statement_id
+          AND l.line_no = i.line_no AND l.kind = 'refund'
+         JOIN finance.refunds f
+           ON f.tenant_id = i.tenant_id AND f.provider_account_id = OLD.provider_account_id
+          AND f.provider_refund_ref = l.provider_ref AND f.status = 'succeeded'
+        WHERE i.tenant_id = OLD.tenant_id AND i.run_id = OLD.id
+          AND f.completed_at >= OLD.requested_at) THEN
+    RAISE EXCEPTION 'finance.refund_changed_since_run: a refund of the run succeeded after it was proposed; run the matching again'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF EXISTS (
+       SELECT 1 FROM finance.reconciliation_refund_matches m
+         JOIN finance.reconciliation_refund_matches o
+           ON o.tenant_id = m.tenant_id AND o.refund_id = m.refund_id AND o.run_id <> m.run_id
+         JOIN finance.reconciliation_runs r ON r.tenant_id = o.tenant_id AND r.id = o.run_id
+        WHERE m.tenant_id = OLD.tenant_id AND m.run_id = OLD.id
+          AND r.status IN ('posted', 'closed')) THEN
+    RAISE EXCEPTION 'finance.refund_already_reconciled: another run already matched a refund of this run'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+COMMENT ON FUNCTION finance.guard_reconciliation_run_refunds() IS
+  'BEFORE UPDATE trigger: a run posts only when its refund lines still stand and its refunds are matched once (task 54).';
+REVOKE ALL ON FUNCTION finance.guard_reconciliation_run_refunds() FROM PUBLIC;
+
+CREATE TRIGGER guard_refunds BEFORE UPDATE ON finance.reconciliation_runs
+  FOR EACH ROW WHEN (OLD.status = 'proposed' AND NEW.status = 'posted')
+  EXECUTE FUNCTION finance.guard_reconciliation_run_refunds();
 
 CREATE TRIGGER guard_change BEFORE INSERT OR UPDATE OR DELETE ON finance.refund_rule_versions
   FOR EACH ROW EXECUTE FUNCTION finance.guard_refund_rule_version_change();
@@ -981,7 +1080,8 @@ GRANT EXECUTE ON FUNCTION finance.refund_rule_in_force(uuid, date),
   finance.refund_allowance_minor(uuid, uuid, bigint, uuid),
   finance.refund_payment_left_minor(uuid, uuid, uuid),
   finance.invoice_has_credit_note(uuid, uuid),
-  finance.refund_line_queued(uuid, uuid, text),
+  finance.refund_line_queued(uuid, uuid, text, boolean),
+  finance.require_refund_sender(uuid, uuid),
   finance.refund_posting_split(uuid, uuid),
   finance.refund_posting_valid(uuid, uuid, uuid, date)
   TO app_api;

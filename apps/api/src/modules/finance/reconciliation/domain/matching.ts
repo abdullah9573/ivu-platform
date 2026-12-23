@@ -96,13 +96,14 @@ export interface MatchPayment {
   readonly earlierListing?: EarlierListing | null;
 }
 
-/** One succeeded refund of the provider account (task 54). */
+/** One sent or succeeded refund of the provider account (task 54). */
 export interface MatchRefund {
   readonly id: string;
   readonly providerRef: string;
   readonly amountMinor: bigint;
   readonly currency: string;
-  readonly refundDate: string;
+  /** The refund date once it succeeded and was posted; null while it is still sent. */
+  readonly refundDate: string | null;
   /** True when a posted or closed run of another statement already matched it. */
   readonly reconciledElsewhere: boolean;
 }
@@ -144,7 +145,7 @@ export function matchStatement(input: {
   readonly periodEnd: string;
   readonly lines: readonly MatchLine[];
   readonly payments: readonly MatchPayment[];
-  /** The account's succeeded refunds a refund line names (task 54). */
+  /** The account's sent or succeeded refunds a refund line names (task 54). */
   readonly refunds?: readonly MatchRefund[];
 }): MatchResult {
   const byRef = new Map(input.payments.map((payment) => [payment.providerRef, payment]));
@@ -176,6 +177,7 @@ export function matchStatement(input: {
         const refund = refundsByRef.get(line.providerRef);
         if (
           refund !== undefined &&
+          refund.refundDate !== null &&
           !refund.reconciledElsewhere &&
           refund.amountMinor === line.amountMinor &&
           refund.currency === line.currency &&
@@ -183,20 +185,22 @@ export function matchStatement(input: {
         ) {
           refundMatches.push({ lineNo: line.lineNo, refundId: refund.id });
         } else {
-          // Settled through the queue (an adjustment). A line naming a
-          // posted refund differs from it only by what the ledger has not
-          // already taken out of clearing (zero for a date difference), so
-          // the adjustment never takes the refund out twice (task 54 domain
-          // review); a line without a posted refund takes its whole amount.
-          const known =
-            refund !== undefined &&
-            !refund.reconciledElsewhere &&
-            refund.currency === line.currency;
+          // Settled through the queue (an adjustment), never taking a
+          // refund out of clearing twice (task 54 domain review): a line
+          // naming a posted refund (or relisting one another run matched)
+          // differs only by what the ledger has not already taken out (zero
+          // for a date difference or an equal relisting); a line naming a
+          // refund still pending at the provider waits for the refund's own
+          // posting (zero); a line without a refund takes its whole amount.
+          let difference = -line.amountMinor;
+          if (refund !== undefined && refund.currency === line.currency) {
+            difference = refund.refundDate === null ? 0n : refund.amountMinor - line.amountMinor;
+          }
           items.push({
             kind: 'line_unsupported',
             lineNo: line.lineNo,
             paymentId: null,
-            differenceMinor: known ? refund.amountMinor - line.amountMinor : -line.amountMinor,
+            differenceMinor: difference,
           });
         }
         break;

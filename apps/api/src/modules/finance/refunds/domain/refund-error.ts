@@ -20,6 +20,7 @@ export const REFUND_ERROR_STATUS = {
   'finance.refund_exceeds_payment': 409,
   'finance.refund_credit_note_issued': 409,
   'finance.refund_settled_by_reconciliation': 409,
+  'finance.refund_already_reconciled': 409,
   // Two people (D16), permissions and statuses.
   'finance.self_approval': 403,
   'finance.refund_permission': 403,

@@ -38,7 +38,7 @@ import { startCheckout } from './payments/application/checkout.js';
 import { openProviderAccount } from './payments/application/provider-accounts.js';
 import { WebhookRefusalAudit } from './payments/application/webhook-refusals.js';
 import { receiveWebhook, type WebhookDeps } from './payments/application/webhooks.js';
-import type { ProviderRefund } from './payments/domain/payment-provider.js';
+import type { PaymentProvider, ProviderRefund } from './payments/domain/payment-provider.js';
 import {
   FakePaymentProvider,
   signedFakeWebhook,
@@ -165,6 +165,21 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
     now,
     refundOutcome: () => refundOutcome,
   });
+  /** Refund calls that reached the provider, and whether it is unreachable. */
+  let refundCalls = 0;
+  let providerDown = false;
+  /** The fake, counting refund calls (the send checks come before any call). */
+  const sending: PaymentProvider = {
+    provider: provider.provider,
+    createCheckoutSession: (request) => provider.createCheckoutSession(request),
+    verifyWebhook: (body, headers, at) => provider.verifyWebhook(body, headers, at),
+    createRefund: (request) => {
+      refundCalls += 1;
+      return providerDown
+        ? Promise.reject(new Error('example network failure'))
+        : provider.createRefund(request);
+    },
+  };
   const parser = new FakeStatementParser({ nodeEnv: 'test' });
   const storage = new ExampleBucket();
   let api: DatabaseClients;
@@ -404,7 +419,7 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
     who: string = book.approver,
     request: FinanceWriteRequest = writeRequest(who, book.tenantId),
   ) {
-    return decideRefund(api.writer, provider, request, refundId, action, now);
+    return decideRefund(api.writer, sending, request, refundId, action, now);
   }
 
   async function entitlement(
@@ -615,7 +630,7 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
         await problemOf(
           sendRefund(
             api.writer,
-            provider,
+            sending,
             writeRequest(book.approver, book.tenantId),
             refundId,
             now,
@@ -843,6 +858,35 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
       expect(
         await problemOf(decide(book, requested.refund.id, 'approve', person.personId)),
       ).toEqual({ status: 403, code: 'finance.refund_permission' });
+
+      // Nor may the requester or a break-glass approver send an approved
+      // refund: refused before the provider is ever called.
+      refundOutcome = 'pending';
+      try {
+        expect((await decide(book, requested.refund.id, 'approve')).refund.status).toBe('sent');
+      } finally {
+        refundOutcome = 'succeeded';
+      }
+      const calls = refundCalls;
+      const send = (who: string) =>
+        sendRefund(api.writer, sending, writeRequest(who, book.tenantId), requested.refund.id, now);
+      expect(await problemOf(send(book.officer))).toEqual({
+        status: 403,
+        code: 'finance.self_approval',
+      });
+      expect(await problemOf(send(person.personId))).toEqual({
+        status: 403,
+        code: 'finance.refund_permission',
+      });
+      expect(refundCalls).toBe(calls);
+      expect(
+        await auditCount(book.tenantId, requested.refund.id, 'finance.refund.send_requested'),
+      ).toBe(0);
+      expect((await send(book.approver)).refund.status).toBe('succeeded');
+      expect(refundCalls).toBe(calls + 1);
+      expect(
+        await auditCount(book.tenantId, requested.refund.id, 'finance.refund.send_requested'),
+      ).toBe(1);
     });
 
     it('refunds only to the original payment method', async () => {
@@ -887,7 +931,7 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
         expect(sent.refund).toMatchObject({ status: 'sent', journalEntryId: null });
         const still = await sendRefund(
           api.writer,
-          provider,
+          sending,
           writeRequest(book.approver, book.tenantId),
           pending.refund.id,
           now,
@@ -896,7 +940,7 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
         refundOutcome = 'succeeded';
         const done = await sendRefund(
           api.writer,
-          provider,
+          sending,
           writeRequest(book.approver, book.tenantId),
           pending.refund.id,
           now,
@@ -1152,6 +1196,109 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
         () => undefined,
       );
       expect(posted.run).toMatchObject({ status: 'posted', clearingBalanceMinor: '0' });
+    });
+  });
+
+  describe('reconciliation races (task 54 commit review)', () => {
+    it('refuses to post a run whose refund line succeeded after the run was proposed', async () => {
+      const book = await newBook();
+      const opening = await requestOpening(
+        api.writer,
+        writeRequest(reconOfficer, book.tenantId),
+        book.accountId,
+        { cutoffDate: DAY },
+        later,
+      );
+      await decideOpening(
+        api.writer,
+        writeRequest(reconApprover, book.tenantId),
+        opening.opening.id,
+        'approve',
+      );
+      const paid = await paidInvoice(book, [{ kind: 'tuition', amountMinor: '100000' }]);
+      const requested = await refund(book, paid.payments[0]!.id, {
+        amountMinor: '100000',
+        reasonCode: 'program_cancelled',
+      });
+      // Approved, but the provider is unreachable: no reference recorded yet.
+      providerDown = true;
+      try {
+        expect(await problemOf(decide(book, requested.refund.id, 'approve'))).toEqual({
+          status: 503,
+          code: 'finance.payment_provider_unavailable',
+        });
+      } finally {
+        providerDown = false;
+      }
+      const refundRef = `fake_re_${requested.refund.id.replaceAll('-', '')}`;
+      const bytes = fakeStatementFile({
+        statementRef: `stmt_example_${randomUUID().slice(0, 8)}`,
+        accountRef: book.accountRef,
+        currency: XTS,
+        periodStart: DAY,
+        periodEnd: DAY,
+        lines: [
+          {
+            kind: 'charge',
+            providerRef: paid.payments[0]!.ref,
+            amountMinor: '100000',
+            bookedOn: DAY,
+          },
+          { kind: 'refund', providerRef: refundRef, amountMinor: '100000', bookedOn: DAY },
+        ],
+      });
+      const statement = await importStatement(
+        api.writer,
+        storage,
+        parser,
+        writeRequest(reconOfficer, book.tenantId),
+        { providerAccountId: book.accountId, fileId: await statementFile(book, bytes) },
+        later,
+      );
+      // The run sees no refund of that reference: the whole line is queued.
+      const first = await runReconciliation(
+        api.writer,
+        writeRequest(reconOfficer, book.tenantId),
+        statement.statement.id,
+      );
+      expect(first.run.openItemCount).toBe(1);
+      // The refund succeeds meanwhile and is posted.
+      const sent = await sendRefund(
+        api.writer,
+        sending,
+        writeRequest(book.approver, book.tenantId),
+        requested.refund.id,
+        now,
+      );
+      expect(sent.refund.status).toBe('succeeded');
+      // Posting the stale run would take the refund out of clearing twice.
+      expect(
+        await problemOf(
+          postRun(
+            api.writer,
+            writeRequest(reconApprover, book.tenantId),
+            first.run.id,
+            later,
+            () => undefined,
+          ),
+        ),
+      ).toEqual({ status: 409, code: 'finance.refund_changed_since_run' });
+      // Running the matching again matches the refund; it posts at zero.
+      const second = await runReconciliation(
+        api.writer,
+        writeRequest(reconOfficer, book.tenantId),
+        statement.statement.id,
+      );
+      expect(second.run).toMatchObject({ matchedCount: 2, openItemCount: 0 });
+      const posted = await postRun(
+        api.writer,
+        writeRequest(reconApprover, book.tenantId),
+        second.run.id,
+        later,
+        () => undefined,
+      );
+      expect(posted.run).toMatchObject({ status: 'posted', clearingBalanceMinor: '0' });
+      expect(await refundEntries(book, requested.refund.id)).toBe(1);
     });
   });
 
