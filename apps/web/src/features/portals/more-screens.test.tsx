@@ -46,6 +46,10 @@ describe('franchise forms and follow-up', () => {
   it('TEN-03: keeps pages under a menu item behind the same permission', () => {
     const only = ['admissions.lead.manage'];
     expect(canOpen('/franchise/quality/safeguarding', 'franchise', only)).toBe(false);
+    // The audit read code of task 64 opens Compliance, never the safeguarding concerns below it.
+    const audit = ['franchise.dashboard.read', 'franchise.audit.read'];
+    expect(canOpen('/franchise/quality', 'franchise', audit)).toBe(true);
+    expect(canOpen('/franchise/quality/safeguarding', 'franchise', audit)).toBe(false);
     expect(canOpen('/franchise/centres/brand-assets', 'franchise', only)).toBe(false);
     expect(canOpen('/hq/applications/fa1', 'hq', only)).toBe(false);
   });

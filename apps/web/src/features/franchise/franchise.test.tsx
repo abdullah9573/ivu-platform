@@ -31,7 +31,10 @@ const catalog = JSON.parse(
     path.resolve(import.meta.dirname, '../../../../api/refdata/role-catalog.json'),
     'utf8',
   ),
-) as { permissions: { code: string }[]; roles: { code: string; permissions: string[] }[] };
+) as {
+  permissions: { code: string }[];
+  roles: { code: string; scopeLevel: string; permissions: string[] }[];
+};
 const role = (code: string) => catalog.roles.find((r) => r.code === code)?.permissions ?? [];
 const COUNSELLOR = role('counsellor');
 const FRANCHISE_ADMIN = role('franchise_admin');
@@ -84,16 +87,24 @@ describe('franchise portal: what /v1/me permits (Decisions 22)', () => {
     expect(navFor('franchise', COUNSELLOR).map((n) => n.label)).toEqual(['Leads and students']);
   });
 
-  it('a franchise administrator sees the dashboard and staff only (catalog role franchise_admin)', () => {
+  it('a franchise administrator sees the dashboard, staff and the later-phase pages it will use (catalog role franchise_admin)', () => {
+    // Support cases and Compliance open read-only by the later-phase read codes of task 64
+    // (Decisions 22); their actions stay locked.
     expect(navFor('franchise', FRANCHISE_ADMIN).map((n) => n.label)).toEqual([
       'Dashboard',
       'Staff',
+      'Support cases',
+      'Compliance',
     ]);
   });
 
   it('a centre manager gets the learning centres menu item and so the portal (catalog role centre_manager)', () => {
     const codes = role('centre_manager');
-    expect(navFor('franchise', codes).map((n) => n.label)).toEqual(['Centre and rooms']);
+    expect(navFor('franchise', codes).map((n) => n.label)).toEqual([
+      'Centre and rooms',
+      // The later-phase read code of task 64 (OPS-09 local support).
+      'Support cases',
+    ]);
     const me = {
       personId: 'p-centre',
       displayName: 'Example Centre Manager',
@@ -109,7 +120,15 @@ describe('franchise portal: what /v1/me permits (Decisions 22)', () => {
       ...PORTALS.franchise.nav.flatMap(needsOf),
       ...(PORTALS.franchise.pages ?? []).flatMap(needsOf),
     ]);
-    const roles = catalog.roles.filter((r) => r.permissions.some((c) => pageCodes.has(c)));
+    // Franchise and centre roles only. The franchise finance roles hold no franchise menu code, only
+    // the settlements page code, so they get no franchise portal until their screens exist.
+    const laterScreens = new Set(['finance_officer', 'finance_approver']);
+    const roles = catalog.roles.filter(
+      (r) =>
+        (r.scopeLevel === 'franchise' || r.scopeLevel === 'centre') &&
+        !laterScreens.has(r.code) &&
+        r.permissions.some((c) => pageCodes.has(c)),
+    );
     expect(roles.length).toBeGreaterThan(0);
     for (const r of roles) {
       const menu = navFor('franchise', r.permissions);
@@ -478,7 +497,8 @@ describe('franchise portal: dashboard (OPS-01)', () => {
   });
 
   it('in mock mode shows no later-phase figure without its own permission', async () => {
-    show('/franchise', <FranchiseDashboardPage laterPhase />, { permissions: FRANCHISE_ADMIN });
+    const withoutSettlements = FRANCHISE_ADMIN.filter((c) => c !== 'finance.settlement.read');
+    show('/franchise', <FranchiseDashboardPage laterPhase />, { permissions: withoutSettlements });
     expect(await screen.findByText('Students this month')).toBeInTheDocument();
     expect(screen.queryByText(SAMPLE_DATA_TITLE)).not.toBeInTheDocument();
     expect(screen.queryByText('Your share, before tax')).not.toBeInTheDocument();

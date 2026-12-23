@@ -68,11 +68,11 @@ export const screensMockApi: Pick<
   | 'studentRecord'
 > = {
   royaltyOverview: async (viewer) => {
-    allow(viewer, 'finance.settlement.approve');
+    allow(viewer, 'finance.settlement.read', 'finance.settlement.approve');
     return delay(SAMPLE_ROYALTIES);
   },
   countryLaunch: async (viewer) => {
-    allow(viewer, 'curriculum.authorization.manage');
+    allow(viewer, 'compliance.authorization.read');
     return delay(SAMPLE_LAUNCH);
   },
   financeOverview: async (viewer) => {
