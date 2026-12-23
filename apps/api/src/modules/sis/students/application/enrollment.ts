@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import type pg from 'pg';
 import {
   HQ_TENANT_ID,
+  getCorrelationId,
   withTransactionContext,
   type Database,
   type TransactionContext,
@@ -105,7 +106,8 @@ async function callDefiner(
       sql`SELECT r.enrollment_outcome, r.enrolled_student_id::text, r.enrollment_id::text,
                  r.enrollment_created, r.student_created
             FROM sis.enroll_accepted_application(${applicationId}::uuid,
-                                                 ${authorizationId}::uuid) r`,
+                                                 ${authorizationId}::uuid,
+                                                 ${getCorrelationId() ?? null}::uuid) r`,
     );
     return outcomeOf(result.rows[0]);
   });

@@ -3,10 +3,12 @@
 -- 2.7, 2.19.3; database design D3 "SECURITY DEFINER rules", D4, D8, D9;
 -- decision log 2026-12-25).
 --
--- sis.enroll_accepted_application(p_application_id, p_program_authorization_id)
+-- sis.enroll_accepted_application(p_application_id, p_program_authorization_id,
+-- p_correlation_id)
 -- (owner fn_sis_enrollment; app_api and app_worker) is the one step that
 -- turns an accepted application into a student. Nothing comes from the
--- caller but the application and the authorization the enrollment gate
+-- caller but the application, the request's correlation id (recorded on
+-- the audit events only) and the authorization the enrollment gate
 -- (task 16, activity `enrol`) just allowed, which it checks against the
 -- application's program, market and the current time. It reads the
 -- admissions facts under the application's offers lock (advisory key 33,
@@ -56,7 +58,8 @@
 -- The delivering link of a new enrollment (owner fn_sis_links)
 -- ---------------------------------------------------------------------------
 
-CREATE FUNCTION sis.open_enrollment_link(p_program_enrollment_id uuid) RETURNS uuid
+CREATE FUNCTION sis.open_enrollment_link(p_program_enrollment_id uuid, p_correlation_id uuid)
+  RETURNS uuid
   LANGUAGE plpgsql
   VOLATILE
   SECURITY DEFINER
@@ -98,16 +101,16 @@ BEGIN
   -- stream: codes and ids only (D12).
   INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
                             reason_code, actor_type, actor_id, target_type, target_id,
-                            target_tenant_id, subject_person_id)
+                            target_tenant_id, subject_person_id, correlation_id)
   VALUES (v_enrollment.enrolled_via_tenant_id, pg_catalog.now(), 1, 'authorization',
           'sis.student_link.opened', 'success', 'delivering',
           CASE WHEN app.person_id() IS NULL THEN 'system' ELSE 'person' END, app.person_id(),
           'sis.student', v_enrollment.student_id, v_enrollment.enrolled_via_tenant_id,
-          v_enrollment.student_id);
+          v_enrollment.student_id, p_correlation_id);
   RETURN v_link;
 END
 $fn$;
-COMMENT ON FUNCTION sis.open_enrollment_link(uuid) IS
+COMMENT ON FUNCTION sis.open_enrollment_link(uuid, uuid) IS
   'Opens the delivering link of an active program enrollment to its recruiting tenant, once (D4; task 28); for fn_sis_enrollment only.';
 
 -- ---------------------------------------------------------------------------
@@ -115,7 +118,8 @@ COMMENT ON FUNCTION sis.open_enrollment_link(uuid) IS
 -- ---------------------------------------------------------------------------
 
 CREATE FUNCTION sis.enroll_accepted_application(p_application_id uuid,
-                                                p_program_authorization_id uuid)
+                                                p_program_authorization_id uuid,
+                                                p_correlation_id uuid)
   RETURNS TABLE (enrollment_outcome text, enrolled_student_id uuid, enrollment_id uuid,
                  enrollment_created boolean, student_created boolean)
   LANGUAGE plpgsql
@@ -153,7 +157,8 @@ BEGIN
   -- exists): only the worker or an all-tenant HQ caller sees its code.
   IF v_facts.waiting_code IS NOT NULL THEN
     RETURN QUERY SELECT CASE WHEN v_facts.waiting_code = 'duplicate_person_review'
-                              AND NOT (v_me IS NULL OR app.scope_all())
+                              AND NOT ((v_me IS NULL AND SESSION_USER = 'app_worker')
+                                       OR app.scope_all())
                              THEN 'checks_not_passed' ELSE v_facts.waiting_code END,
                         NULL::uuid, NULL::uuid, false, false;
     RETURN;
@@ -213,20 +218,21 @@ BEGIN
   VALUES (v_facts.person_id, 'sis.program_enrollment', v_enrollment, NULL, 'active',
           'offer_accepted', CASE WHEN v_me IS NULL THEN 'system' ELSE 'person' END, v_me);
   -- 6. The delivering link (D4).
-  PERFORM sis.open_enrollment_link(v_enrollment);
+  PERFORM sis.open_enrollment_link(v_enrollment, p_correlation_id);
   -- 7. The audit event, in the same transaction (02 D4 protected write
   -- paths), on HQ's stream: the academic record is HQ's (FMS-09).
   INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
                             reason_code, actor_type, actor_id, target_type, target_id,
-                            target_tenant_id, subject_person_id)
+                            target_tenant_id, subject_person_id, correlation_id)
   VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'academic', 'sis.student.enrolled', 'success',
           CASE WHEN v_new_student THEN 'student_created' ELSE 'student_existing' END,
           CASE WHEN v_me IS NULL THEN 'system' ELSE 'person' END, v_me,
-          'sis.program_enrollment', v_enrollment, v_facts.handling_tenant_id, v_facts.person_id);
+          'sis.program_enrollment', v_enrollment, v_facts.handling_tenant_id, v_facts.person_id,
+          p_correlation_id);
   RETURN QUERY SELECT 'enrolled'::text, v_facts.person_id, v_enrollment, true, v_new_student;
 END
 $fn$;
-COMMENT ON FUNCTION sis.enroll_accepted_application(uuid, uuid) IS
+COMMENT ON FUNCTION sis.enroll_accepted_application(uuid, uuid, uuid) IS
   'Turns an accepted, ready application into the student record, its program enrollment, history and delivering link, once (CMS-ADM-05; task 28).';
 
 CREATE FUNCTION sis.pending_enrollments(p_after uuid, p_limit integer,
@@ -306,19 +312,19 @@ GRANT SELECT (id, program_version_id, country_code, delivery_mode, valid_from, v
   ON compliance.program_authorizations TO fn_sis_enrollment;
 
 -- Privileges first: the ACL moves with the ownership.
-REVOKE ALL ON FUNCTION sis.open_enrollment_link(uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION sis.enroll_accepted_application(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION sis.open_enrollment_link(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION sis.enroll_accepted_application(uuid, uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION sis.pending_enrollments(uuid, integer, timestamp with time zone) FROM PUBLIC;
 REVOKE ALL ON FUNCTION sis.refuse_enrolled_offer_withdrawal() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION sis.open_enrollment_link(uuid) TO fn_sis_enrollment;
-GRANT EXECUTE ON FUNCTION sis.enroll_accepted_application(uuid, uuid) TO app_api, app_worker;
+GRANT EXECUTE ON FUNCTION sis.open_enrollment_link(uuid, uuid) TO fn_sis_enrollment;
+GRANT EXECUTE ON FUNCTION sis.enroll_accepted_application(uuid, uuid, uuid) TO app_api, app_worker;
 GRANT EXECUTE ON FUNCTION sis.pending_enrollments(uuid, integer, timestamp with time zone) TO app_worker;
 
 -- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
 -- only for the hand-over and revoked right after.
 GRANT CREATE ON SCHEMA sis TO fn_sis_enrollment, fn_sis_links;
-ALTER FUNCTION sis.open_enrollment_link(uuid) OWNER TO fn_sis_links;
-ALTER FUNCTION sis.enroll_accepted_application(uuid, uuid) OWNER TO fn_sis_enrollment;
+ALTER FUNCTION sis.open_enrollment_link(uuid, uuid) OWNER TO fn_sis_links;
+ALTER FUNCTION sis.enroll_accepted_application(uuid, uuid, uuid) OWNER TO fn_sis_enrollment;
 ALTER FUNCTION sis.pending_enrollments(uuid, integer, timestamp with time zone) OWNER TO fn_sis_enrollment;
 ALTER FUNCTION sis.refuse_enrolled_offer_withdrawal() OWNER TO fn_sis_enrollment;
 REVOKE CREATE ON SCHEMA sis FROM fn_sis_enrollment, fn_sis_links;

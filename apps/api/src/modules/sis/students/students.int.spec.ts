@@ -1176,7 +1176,7 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
       ).toMatch(/permission denied/);
       expect(
         await failureText(
-          as(counsellorA, sql`SELECT sis.open_enrollment_link(${randomUUID()}::uuid)`),
+          as(counsellorA, sql`SELECT sis.open_enrollment_link(${randomUUID()}::uuid, NULL)`),
         ),
       ).toMatch(/permission denied/);
     });
@@ -1243,7 +1243,7 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
           withTransactionContext(api.writer, selfOf(app.applicant), (tx) =>
             tx.execute(
               sql`SELECT * FROM sis.enroll_accepted_application(${app.id}::uuid,
-                                                              ${authorizationXr}::uuid)`,
+                                                              ${authorizationXr}::uuid, NULL)`,
             ),
           ),
         ),

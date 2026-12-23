@@ -27,9 +27,10 @@ import {
 } from '../application/emergency-contact.js';
 
 // The signed-in person's own emergency contact (Milestone 1 task 28;
-// CMS-SIS-01 "emergency contact with scoped access"). Person routes with
-// self rules: the read is `core.self.read`, the change the new self rule
-// `core.self.update_profile`; the path names no person, so the only record
+// CMS-SIS-01 "emergency contact with scoped access"). Person routes with the
+// self rule `sis.record.read_own`, the student's own-record code (owner
+// decision 2026-12-21 on PR #55: no separate permission code); the path
+// names no person, so the only record
 // either can reach is the caller's own (self policies and the definer's
 // check in the database). The strict body takes the contact and the row
 // version only: no email (IDN-12) or any other field. Responses are per
@@ -59,7 +60,7 @@ export class EmergencyContactController {
   ) {}
 
   @Get('emergency-contact')
-  @SelfPermission('core.self.read')
+  @SelfPermission('sis.record.read_own')
   @Header('Cache-Control', 'no-store')
   @ApiRoute({
     summary: "The signed-in person's own emergency contact and its row version",
@@ -74,7 +75,7 @@ export class EmergencyContactController {
   @Put('emergency-contact')
   @Idempotent()
   @BodyLimit(CONTACT_BODY_BYTES)
-  @SelfPermission('core.self.update_profile')
+  @SelfPermission('sis.record.read_own')
   @Header('Cache-Control', 'no-store')
   @ApiRoute({
     summary: "Set or clear the signed-in person's own emergency contact (never the email)",

@@ -82,7 +82,7 @@ BEGIN
 END
 $fn$;
 COMMENT ON FUNCTION admissions.enrollment_facts(uuid) IS
-  'Whether an application is ready to become a student (accepted, conditions met, checks passed, no duplicate review), under advisory key 33 (task 28); for fn_sis_enrollment only.';
+  'Whether an application is ready to become a student (accepted, conditions met, checks passed, no duplicate review), under advisory key 33 and the person''s key 29 (task 28); for fn_sis_enrollment only.';
 
 CREATE FUNCTION admissions.enrollment_candidates(p_after uuid, p_limit integer,
                                                  p_accepted_since timestamptz)
