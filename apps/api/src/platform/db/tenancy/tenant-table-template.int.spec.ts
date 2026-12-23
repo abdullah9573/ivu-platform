@@ -25,7 +25,7 @@ const BOTH_ROLES = <T>(value: T) => ({ app_api: value, app_api_hq: value });
 // Column-level UPDATE only: tenant_id and id are never updatable (SEC-2).
 const ENTRIES: ManifestTable[] = [
   {
-    table: 'services.rooms',
+    table: 'integrations.rooms',
     kind: 'T',
     scopeColumns: ['tenant_id'],
     grants: BOTH_ROLES(['SELECT', 'INSERT'] as const),
@@ -36,7 +36,7 @@ const ENTRIES: ManifestTable[] = [
     }),
   },
   {
-    table: 'services.room_notes',
+    table: 'integrations.room_notes',
     kind: 'T',
     scopeColumns: ['tenant_id'],
     grants: BOTH_ROLES(['SELECT', 'INSERT'] as const),
@@ -52,12 +52,12 @@ describe('tenant-owned table template (D1, D3)', () => {
   const rooms: Record<string, string> = {};
 
   beforeAll(async () => {
-    template = await renderTenantTableTemplate('services', 'rooms', 'room_notes');
+    template = await renderTenantTableTemplate('integrations', 'rooms', 'room_notes');
     migrator = await connect('app_migrator', DB);
     // Like the real database (docker/postgres/init): no PUBLIC TEMPORARY.
     await migrator.query(`REVOKE TEMPORARY ON DATABASE ${DB} FROM PUBLIC`);
-    await migrator.query('CREATE SCHEMA services');
-    await migrator.query('GRANT USAGE ON SCHEMA services TO app_api, app_api_hq');
+    await migrator.query('CREATE SCHEMA integrations');
+    await migrator.query('GRANT USAGE ON SCHEMA integrations TO app_api, app_api_hq');
     await migrator.query(template);
     api = createTestClients('app_api', DB);
     hq = createTestClients('app_api_hq', DB);
@@ -67,11 +67,11 @@ describe('tenant-owned table template (D1, D3)', () => {
         scopeContext([tenant]),
         async (tx) => {
           const room = await tx.execute<{ id: string }>(
-            sql`INSERT INTO services.rooms (tenant_id, name) VALUES (${tenant}::uuid, 'Room 1') RETURNING id`,
+            sql`INSERT INTO integrations.rooms (tenant_id, name) VALUES (${tenant}::uuid, 'Room 1') RETURNING id`,
           );
           const id = room.rows[0]!.id;
           await tx.execute(
-            sql`INSERT INTO services.room_notes (tenant_id, parent_id, note)
+            sql`INSERT INTO integrations.room_notes (tenant_id, parent_id, note)
               VALUES (${tenant}::uuid, ${id}::uuid, 'Example note')`,
           );
           return id;
@@ -89,7 +89,7 @@ describe('tenant-owned table template (D1, D3)', () => {
   it('passes every migration-safety rule as a pre-deploy migration', () => {
     expect(
       checkMigrationSafety({
-        relativePath: 'services/20270101000000_rooms.pre.sql',
+        relativePath: 'integrations/20270101000000_rooms.pre.sql',
         phase: 'pre',
         transactional: true,
         sql: template,
@@ -108,12 +108,12 @@ describe('tenant-owned table template (D1, D3)', () => {
       (finding) => finding.check === 'manifest-missing',
     );
     expect(missing.map((finding) => finding.subject).sort()).toEqual([
-      'services.room_notes',
-      'services.rooms',
+      'integrations.room_notes',
+      'integrations.rooms',
     ]);
   });
 
-  it.each(['services.rooms', 'services.room_notes'])(
+  it.each(['integrations.rooms', 'integrations.room_notes'])(
     'keeps %s isolated between two tenants for every login role',
     async (table) => {
       expect(
@@ -124,11 +124,11 @@ describe('tenant-owned table template (D1, D3)', () => {
           own: TENANT_A,
           other: TENANT_B,
           readers: ['app_api'],
-          updateColumn: table === 'services.rooms' ? 'name' : 'note',
-          ...(table === 'services.rooms'
+          updateColumn: table === 'integrations.rooms' ? 'name' : 'note',
+          ...(table === 'integrations.rooms'
             ? {
                 insertProbe: (tenant: string) =>
-                  sql`INSERT INTO services.rooms (tenant_id, name) VALUES (${tenant}::uuid, 'Planted')`,
+                  sql`INSERT INTO integrations.rooms (tenant_id, name) VALUES (${tenant}::uuid, 'Planted')`,
               }
             : {}),
         }),
@@ -140,7 +140,7 @@ describe('tenant-owned table template (D1, D3)', () => {
     // HQ can write any tenant's rows, so only the key stops the bad pointer.
     const attempt = withTransactionContext(hq.writer, hqContext(), async (tx) =>
       tx.execute(
-        sql`INSERT INTO services.room_notes (tenant_id, parent_id, note)
+        sql`INSERT INTO integrations.room_notes (tenant_id, parent_id, note)
             VALUES (${TENANT_A}::uuid, ${rooms[TENANT_B]!}::uuid, 'Cross-tenant pointer')`,
       ),
     );
@@ -150,16 +150,17 @@ describe('tenant-owned table template (D1, D3)', () => {
   it('lets app_api_hq write any tenant only with all-tenant scope', async () => {
     const withScope = await withTransactionContext(hq.writer, hqContext(), async (tx) => {
       await tx.execute(
-        sql`INSERT INTO services.rooms (tenant_id, name) VALUES (${TENANT_B}::uuid, 'HQ room')`,
+        sql`INSERT INTO integrations.rooms (tenant_id, name) VALUES (${TENANT_B}::uuid, 'HQ room')`,
       );
-      return (await tx.execute<Record<string, unknown>>(sql`UPDATE services.rooms SET name = name`))
-        .rowCount;
+      return (
+        await tx.execute<Record<string, unknown>>(sql`UPDATE integrations.rooms SET name = name`)
+      ).rowCount;
     });
     expect(withScope).toBeGreaterThanOrEqual(3);
 
     const without = withTransactionContext(hq.writer, scopeContext([TENANT_B]), async (tx) =>
       tx.execute(
-        sql`INSERT INTO services.rooms (tenant_id, name) VALUES (${TENANT_B}::uuid, 'No scope')`,
+        sql`INSERT INTO integrations.rooms (tenant_id, name) VALUES (${TENANT_B}::uuid, 'No scope')`,
       ),
     );
     await expect(without).rejects.toMatchObject({ cause: { code: '42501' } });
@@ -171,12 +172,12 @@ describe('tenant-owned table template (D1, D3)', () => {
       scopeContext([TENANT_A, TENANT_B]),
       async (tx) =>
         tx.execute(
-          sql`UPDATE services.rooms SET tenant_id = ${TENANT_B}::uuid WHERE tenant_id = ${TENANT_A}::uuid`,
+          sql`UPDATE integrations.rooms SET tenant_id = ${TENANT_B}::uuid WHERE tenant_id = ${TENANT_A}::uuid`,
         ),
     );
     await expect(move).rejects.toMatchObject({ cause: { code: '42501' } });
     const rekey = withTransactionContext(hq.writer, hqContext(), async (tx) =>
-      tx.execute(sql`UPDATE services.room_notes SET id = app.uuidv7()`),
+      tx.execute(sql`UPDATE integrations.room_notes SET id = app.uuidv7()`),
     );
     await expect(rekey).rejects.toMatchObject({ cause: { code: '42501' } });
   });
@@ -184,36 +185,36 @@ describe('tenant-owned table template (D1, D3)', () => {
   it('refuses a tenant_id or id change even for a role with full UPDATE rights (trigger, SEC-2)', async () => {
     // The owner has every right; with FORCE lifted in this scratch database
     // only the trigger stands in the way.
-    await migrator.query('ALTER TABLE services.rooms NO FORCE ROW LEVEL SECURITY');
+    await migrator.query('ALTER TABLE integrations.rooms NO FORCE ROW LEVEL SECURITY');
     try {
       await expect(
         migrator.query(
-          `UPDATE services.rooms SET tenant_id = '${TENANT_B}' WHERE tenant_id = '${TENANT_A}'`,
+          `UPDATE integrations.rooms SET tenant_id = '${TENANT_B}' WHERE tenant_id = '${TENANT_A}'`,
         ),
       ).rejects.toMatchObject({ code: '23514' });
       await expect(
         migrator.query(
-          `UPDATE services.rooms SET id = app.uuidv7() WHERE tenant_id = '${TENANT_A}'`,
+          `UPDATE integrations.rooms SET id = app.uuidv7() WHERE tenant_id = '${TENANT_A}'`,
         ),
       ).rejects.toMatchObject({ code: '23514' });
       await expect(
-        migrator.query(`UPDATE services.rooms SET name = name WHERE tenant_id = '${TENANT_A}'`),
+        migrator.query(`UPDATE integrations.rooms SET name = name WHERE tenant_id = '${TENANT_A}'`),
       ).resolves.toBeDefined();
     } finally {
-      await migrator.query('ALTER TABLE services.rooms FORCE ROW LEVEL SECURITY');
+      await migrator.query('ALTER TABLE integrations.rooms FORCE ROW LEVEL SECURITY');
     }
   });
 
   it('refuses a row for a tenant outside the scope, and a move to another tenant', async () => {
     const insert = withTransactionContext(api.writer, scopeContext([TENANT_A]), async (tx) =>
       tx.execute(
-        sql`INSERT INTO services.rooms (tenant_id, name) VALUES (${TENANT_B}::uuid, 'Wrong tenant')`,
+        sql`INSERT INTO integrations.rooms (tenant_id, name) VALUES (${TENANT_B}::uuid, 'Wrong tenant')`,
       ),
     );
     await expect(insert).rejects.toMatchObject({ cause: { code: '42501' } });
 
     const move = withTransactionContext(api.writer, scopeContext([TENANT_A]), async (tx) =>
-      tx.execute(sql`UPDATE services.rooms SET tenant_id = ${TENANT_B}::uuid`),
+      tx.execute(sql`UPDATE integrations.rooms SET tenant_id = ${TENANT_B}::uuid`),
     );
     await expect(move).rejects.toMatchObject({ cause: { code: '42501' } });
   });

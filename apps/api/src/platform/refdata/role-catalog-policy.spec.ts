@@ -351,8 +351,11 @@ describe('role catalog: go-live roles and codes (task 65)', () => {
     expect(holders('sis.letter.request')).toEqual(['student']);
   });
 
-  it('lets students and franchise staff report a safeguarding concern (OPS-09, REG-04)', () => {
-    expect(holders('safeguarding.report.create')).toEqual([...FRANCHISE_STAFF, 'student'].sort());
+  it('lets students, applicants and franchise staff report a safeguarding concern (OPS-09, REG-04)', () => {
+    // Applicants report too (owner decision 2026-12-24, task 45).
+    expect(holders('safeguarding.report.create')).toEqual(
+      [...FRANCHISE_STAFF, 'applicant', 'student'].sort(),
+    );
   });
 
   it('lets students, applicants and franchise staff open tickets, and support agents work them (CMS-SVC-02)', () => {

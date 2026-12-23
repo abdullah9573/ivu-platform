@@ -410,20 +410,22 @@ describe('tenant hierarchy (D13, FMS-01)', () => {
 
   describe('a tenant-owned table across the hierarchy (D3 template)', () => {
     beforeAll(async () => {
-      await migrator.query('CREATE SCHEMA services');
-      await migrator.query('GRANT USAGE ON SCHEMA services TO app_api, app_api_hq');
-      await migrator.query(await renderTenantTableTemplate('services', 'tickets', 'ticket_notes'));
+      await migrator.query('CREATE SCHEMA integrations');
+      await migrator.query('GRANT USAGE ON SCHEMA integrations TO app_api, app_api_hq');
+      await migrator.query(
+        await renderTenantTableTemplate('integrations', 'tickets', 'ticket_notes'),
+      );
       for (const tenant of [HQ_TENANT_ID, region1, country1, country2, country3]) {
         await withTransactionContext(api.writer, scopeContext([tenant]), async (tx) =>
           tx.execute(
-            sql`INSERT INTO services.tickets (tenant_id, name) VALUES (${tenant}::uuid, 'Example ticket')`,
+            sql`INSERT INTO integrations.tickets (tenant_id, name) VALUES (${tenant}::uuid, 'Example ticket')`,
           ),
         );
       }
     });
 
     const insertTicket = (tenant: string) =>
-      sql`INSERT INTO services.tickets (tenant_id, name) VALUES (${tenant}::uuid, 'Planted')`;
+      sql`INSERT INTO integrations.tickets (tenant_id, name) VALUES (${tenant}::uuid, 'Planted')`;
 
     it.each([
       ['a sibling country', 'country1', 'country2', undefined],
@@ -443,7 +445,7 @@ describe('tenant hierarchy (D13, FMS-01)', () => {
       expect(
         await checkCrossTenantIsolation({
           database: DB,
-          table: 'services.tickets',
+          table: 'integrations.tickets',
           tenantColumn: 'tenant_id',
           own,
           other: ids[otherKey]!,
@@ -463,7 +465,7 @@ describe('tenant hierarchy (D13, FMS-01)', () => {
       const tenants = await withTransactionContext(api.writer, scopeContext(scope), async (tx) =>
         (
           await tx.execute<{ tenant_id: string }>(
-            sql`SELECT DISTINCT tenant_id FROM services.tickets ORDER BY 1`,
+            sql`SELECT DISTINCT tenant_id FROM integrations.tickets ORDER BY 1`,
           )
         ).rows.map((row) => row.tenant_id),
       );

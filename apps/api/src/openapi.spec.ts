@@ -152,6 +152,9 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/me/privacy-requests/{requestId}',
       '/v1/me/privacy-requests/{requestId}/export',
       '/v1/me/privacy-requests/{requestId}/export-link',
+      // An applicant's own safeguarding reports (Milestone 1 task 45).
+      '/v1/me/safeguarding-reports',
+      '/v1/me/safeguarding-reports/{reportId}',
       '/v1/payment-webhooks/{provider}',
       // The privacy officer's request queue (Milestone 1 task 46).
       '/v1/privacy-requests',
@@ -183,6 +186,16 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/public/catalog/{entryId}',
       '/v1/registrations',
       '/v1/retention-rules',
+      // The safeguarding route for HQ officers and leads (Milestone 1 task 45).
+      '/v1/safeguarding-case-assignments',
+      '/v1/safeguarding-case-assignments/{caseId}/eligible-officers',
+      '/v1/safeguarding-case-assignments/{caseId}/grants',
+      '/v1/safeguarding-cases',
+      '/v1/safeguarding-cases/{caseId}',
+      '/v1/safeguarding-cases/{caseId}/closure',
+      '/v1/safeguarding-cases/{caseId}/notes',
+      '/v1/safeguarding-designations',
+      '/v1/safeguarding-designations/current',
       '/v1/sections/{sectionId}',
       '/v1/security/incidents/affected-tenants',
       // The student's own record (Milestone 1 task 28).
@@ -298,6 +311,9 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/tenants/{tenantId}/role-grants/{grantId}/approve',
       '/v1/tenants/{tenantId}/role-grants/{grantId}/reject',
       '/v1/tenants/{tenantId}/role-grants/{grantId}/revoke',
+      // Safeguarding reports of franchise staff (Milestone 1 task 45).
+      '/v1/tenants/{tenantId}/safeguarding-reports',
+      '/v1/tenants/{tenantId}/safeguarding-reports/{reportId}',
       '/v1/tenants/{tenantId}/staff',
       '/v1/tenants/{tenantId}/staff-checks',
       '/v1/tenants/{tenantId}/statement-voids/{voidId}/decision',

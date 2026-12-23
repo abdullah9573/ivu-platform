@@ -187,6 +187,16 @@ export const AUDIT_EVENT_WRITERS: readonly string[] = ['app_api', 'app_api_hq', 
  */
 const FRANCHISE_ONBOARDING_OWNER = 'fn_franchise_onboarding';
 
+/**
+ * The separate sensitive role of the services module (Milestone 1 task 45,
+ * D15): owner of the safeguarding definers, the only reader and writer of
+ * the safeguarding tickets, their timeline, designations, alerts and the
+ * sensitive case notes and case access.
+ */
+const SAFEGUARDING_OWNER = 'fn_services_safeguarding';
+/** The NOLOGIN owner of the services idempotency purge (Milestone 1 task 45). */
+const SERVICES_RETENTION_OWNER = 'fn_services_retention';
+
 const auditWriterColumnGrants = Object.fromEntries(
   // fn_core_tenancy writes the tenant-tree events (D3 rule 5, task 9); the
   // identity function owners write their own events (task 12); fn_core_refdata
@@ -202,6 +212,8 @@ const auditWriterColumnGrants = Object.fromEntries(
     LEDGER_OWNER,
     DEDUPE_OWNER,
     FRANCHISE_ONBOARDING_OWNER,
+    // The safeguarding definers (Milestone 1 task 45): HQ stream only.
+    SAFEGUARDING_OWNER,
     // The student record and its delivering link audit themselves (task 28).
     'fn_sis_enrollment',
     'fn_sis_links',
@@ -239,6 +251,9 @@ const CORE_OUTBOX_WRITERS: readonly string[] = [
   MEMBERSHIPS_OWNER,
   GRANTS_OWNER,
   IDENTITY_OWNER,
+  // The safeguarding case alert, on the HQ tenant only (Milestone 1 task 45;
+  // the D9 exception of decision log 2026-12-24).
+  SAFEGUARDING_OWNER,
 ];
 
 /**
@@ -1930,6 +1945,15 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       // The identity HMAC is set only for a live application of the caller
       // (core.index_applicant_identity(), task 25).
       [IDENTITY_OWNER]: columns('SELECT', ['id', 'person_id', 'status']),
+      // An applicant's safeguarding report goes to the handling tenant of
+      // their own latest live application (task 45, owner decision 2026-12-24).
+      [SAFEGUARDING_OWNER]: columns('SELECT', [
+        'id',
+        'person_id',
+        'handling_tenant_id',
+        'status',
+        'submitted_at',
+      ]),
     },
   },
   // Duplicate-person detection (Milestone 1 task 25): the HQ queue and its
@@ -2646,6 +2670,140 @@ const PRIVACY_RETENTION_OWNER = 'fn_privacy_retention';
  * guards hold every step. The module keeps its own idempotency keys and
  * timeline (D9).
  */
+/**
+ * The safeguarding route (Milestone 1 task 45, go-live gate (b); OPS-09,
+ * REG-04; D15; migrations 20261224300100 and 20261224300500). No login role
+ * reads or writes the case tables: only the separate sensitive role
+ * fn_services_safeguarding, through its audited definers. The module keeps
+ * its own idempotency keys (D9).
+ */
+const SERVICES_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'services.idempotency_keys',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'principal_id'],
+    grants: { app_api: ['SELECT'], [SERVICES_RETENTION_OWNER]: ['SELECT', 'DELETE'] },
+    columnGrants: {
+      ...insertColumnGrants(['app_api'], IDEMPOTENCY_WRITER_COLUMNS),
+      // An applicant's retry keeps its first tenant (task 45): own keys only.
+      [SAFEGUARDING_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'principal_id',
+        'key',
+        'route',
+        'expires_at',
+      ]),
+    },
+  },
+  {
+    table: 'services.tickets',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [SAFEGUARDING_OWNER]: columnPrivileges([
+        ['INSERT', ['tenant_id', 'kind', 'priority', 'dek_id', 'over_limit']],
+        ['UPDATE', ['status', 'outcome', 'closed_by', 'row_version']],
+      ]),
+    },
+  },
+  {
+    table: 'services.ticket_events',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [SAFEGUARDING_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'ticket_id',
+        'event',
+        'person_id',
+        'actor_type',
+        'actor_id',
+        'reason_code',
+      ]),
+    },
+  },
+  {
+    table: 'services.report_attempts',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
+    columnGrants: { [SAFEGUARDING_OWNER]: columns('INSERT', ['tenant_id', 'reporter_index']) },
+  },
+  {
+    table: 'services.eligible_officer_reads',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [SAFEGUARDING_OWNER]: columns('INSERT', ['tenant_id', 'lead_person_id', 'ticket_id']),
+    },
+  },
+  {
+    table: 'services.safeguarding_designations',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [SAFEGUARDING_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'officer_person_id',
+        'alternate_person_id',
+        'designated_by',
+      ]),
+    },
+  },
+  {
+    table: 'services.case_alerts',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [SAFEGUARDING_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'ticket_tenant_id',
+        'ticket_id',
+        'recipient_person_id',
+      ]),
+    },
+  },
+  {
+    table: 'sensitive.case_notes',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [SAFEGUARDING_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'ticket_id',
+        'kind',
+        'subject_person_id',
+        'author_person_id',
+        'reporter_index',
+        'reporter_index_key_version',
+        'reporter_enc',
+        'body_enc',
+      ]),
+    },
+  },
+  {
+    table: 'sensitive.case_access',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [SAFEGUARDING_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [SAFEGUARDING_OWNER]: columnPrivileges([
+        [
+          'INSERT',
+          ['tenant_id', 'ticket_id', 'person_id', 'grant_kind', 'granted_by', 'reason_code'],
+        ],
+        ['UPDATE', ['ended_at', 'ended_by', 'end_reason']],
+      ]),
+    },
+  },
+];
+
 const PRIVACY_TABLES: readonly ManifestTable[] = [
   {
     table: 'privacy.dsr_requests',
@@ -3212,6 +3370,7 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
   ...CATALOG_TABLES,
   ...PRIVACY_TABLES,
   ...PRIVACY_CORE_TABLES,
+  ...SERVICES_TABLES,
 ];
 
 /**
@@ -3267,6 +3426,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     FRANCHISE_ONBOARDING_OWNER,
     PRIVACY_REQUESTS_OWNER,
     ADMISSIONS_ELIGIBILITY_OWNER,
+    SAFEGUARDING_OWNER,
     ADMISSIONS_OFFERS_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
@@ -3282,6 +3442,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     ADMISSIONS_SUBMIT_OWNER,
     PRIVACY_REQUESTS_OWNER,
     ADMISSIONS_ELIGIBILITY_OWNER,
+    SAFEGUARDING_OWNER,
     ADMISSIONS_OFFERS_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
@@ -3299,6 +3460,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     FINANCE_PAYMENTS_OWNER,
     PRIVACY_REQUESTS_OWNER,
     ADMISSIONS_ELIGIBILITY_OWNER,
+    SAFEGUARDING_OWNER,
     ADMISSIONS_OFFERS_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
@@ -3324,6 +3486,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     FRANCHISE_ONBOARDING_OWNER,
     PRIVACY_REQUESTS_OWNER,
     ADMISSIONS_ELIGIBILITY_OWNER,
+    SAFEGUARDING_OWNER,
     ADMISSIONS_OFFERS_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
@@ -3874,6 +4037,53 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.pending_applicant_notices(integer)': ['app_worker'],
   'admissions.mark_applicant_notice_published(uuid)': ['app_worker'],
   'admissions.applicant_notice(uuid)': ['app_worker'],
+  // The safeguarding route (Milestone 1 task 45): core answers the caller's
+  // safeguarding permission and whether a person is a current officer to the
+  // safeguarding owner only, and the officer's address to the email job; the
+  // privacy hold check is the safeguarding owner's; the owner-only helpers
+  // and guards run as that owner; the API calls the steps and reads, the
+  // worker the alert read and the idempotency purge.
+  'core.caller_holds_safeguarding_permission(uuid, text)': [SAFEGUARDING_OWNER],
+  'core.person_holds_safeguarding_handle(uuid)': [SAFEGUARDING_OWNER],
+  'core.person_related_to_tenant(uuid, uuid)': [SAFEGUARDING_OWNER],
+  'core.current_safeguarding_officers()': [SAFEGUARDING_OWNER],
+  'core.safeguarding_officer_address(uuid)': ['app_worker'],
+  'privacy.case_on_hold(uuid, uuid)': [SAFEGUARDING_OWNER],
+  'services.purge_expired_idempotency_keys(integer)': ['app_worker'],
+  'services.guard_ticket_change()': [],
+  'services.guard_case_access_change()': [],
+  'services.guard_ticket_delete()': [],
+  'services.guard_case_record_delete()': [],
+  'services.audit_safeguarding(text, text, text, text, text, uuid, text, uuid, uuid, uuid)': [],
+  'services.assert_safeguarding_caller(uuid, text)': [],
+  'services.audit_reporter_event(text, text, text, text, uuid, uuid, uuid, bytea, uuid)': [],
+  'services.recent_report_attempts(uuid, bytea)': [],
+  'services.safeguarding_report_allowed(uuid, bytea, uuid, text, uuid)': ['app_api'],
+  'services.applicant_report_tenant()': [],
+  'services.my_report_tenant()': ['app_api'],
+  'services.my_report_key_tenant(text)': ['app_api'],
+  'services.my_own_report(uuid, bytea, uuid)': ['app_api'],
+  'core.applicant_may_report()': [SAFEGUARDING_OWNER],
+  'services.lead_case(uuid)': [],
+  'services.officer_eligible(services.tickets, uuid, bytea, integer)': [],
+  'services.case_officer_candidates(uuid)': ['app_api'],
+  'services.eligible_case_officers(uuid, uuid[], bytea[], integer, uuid)': ['app_api'],
+  'services.record_refused_assignment(uuid, uuid)': ['app_api'],
+  'services.grant_case_access(uuid, uuid, uuid, text, text, boolean, uuid)': [],
+  'services.assigned_case(uuid)': [],
+  'services.report_safeguarding_concern(uuid, text, uuid, bytea, integer, bytea, bytea, uuid, uuid)':
+    ['app_api'],
+  'services.own_safeguarding_report(uuid, uuid, bytea, uuid)': ['app_api'],
+  'services.officer_safeguarding_cases(integer, uuid, uuid)': ['app_api'],
+  'services.officer_safeguarding_case(uuid, uuid)': ['app_api'],
+  'services.officer_case_key(uuid)': ['app_api'],
+  'services.add_safeguarding_note(uuid, bytea, uuid)': ['app_api'],
+  'services.close_safeguarding_case(uuid, text, integer, uuid)': ['app_api'],
+  'services.lead_safeguarding_cases(integer, uuid, uuid)': ['app_api'],
+  'services.grant_safeguarding_case(uuid, uuid, text, bytea, integer, uuid)': ['app_api'],
+  'services.designate_safeguarding_officers(uuid, uuid, uuid)': ['app_api'],
+  'services.current_safeguarding_designation()': ['app_api'],
+  'services.safeguarding_case_alert(uuid)': ['app_worker'],
   // The student record (Milestone 1 task 28): the admissions facts are
   // definers of fn_admissions_offers for fn_sis_enrollment only; the
   // enrollment, the sweep and the withdrawal guard are fn_sis_enrollment's,

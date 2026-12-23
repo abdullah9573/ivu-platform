@@ -19,8 +19,8 @@ function fixture(version: string, phase: 'pre' | 'post', sql: string): Migration
   return {
     version,
     name: `deploy_${version}`,
-    folder: 'services',
-    relativePath: `services/${version}_deploy.${phase}.sql`,
+    folder: 'integrations',
+    relativePath: `integrations/${version}_deploy.${phase}.sql`,
     phase,
     transactional: true,
     sql,
@@ -30,19 +30,19 @@ function fixture(version: string, phase: 'pre' | 'post', sql: string): Migration
 
 function tenantTable(name: string): string {
   return `
-    CREATE TABLE services.${name} (tenant_id uuid NOT NULL, id uuid NOT NULL DEFAULT app.uuidv7(),
+    CREATE TABLE integrations.${name} (tenant_id uuid NOT NULL, id uuid NOT NULL DEFAULT app.uuidv7(),
                                PRIMARY KEY (tenant_id, id));
-    COMMENT ON COLUMN services.${name}.tenant_id IS 'class=internal';
-    COMMENT ON COLUMN services.${name}.id IS 'class=internal';
-    ALTER TABLE services.${name} ENABLE ROW LEVEL SECURITY;
-    ALTER TABLE services.${name} FORCE ROW LEVEL SECURITY;
-    CREATE POLICY ${name}_select ON services.${name} FOR SELECT TO app_api USING (false);
-    GRANT SELECT ON services.${name} TO app_api;`;
+    COMMENT ON COLUMN integrations.${name}.tenant_id IS 'class=internal';
+    COMMENT ON COLUMN integrations.${name}.id IS 'class=internal';
+    ALTER TABLE integrations.${name} ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE integrations.${name} FORCE ROW LEVEL SECURITY;
+    CREATE POLICY ${name}_select ON integrations.${name} FOR SELECT TO app_api USING (false);
+    GRANT SELECT ON integrations.${name} TO app_api;`;
 }
 
 function entry(name: string, dropping = false): ManifestTable {
   return {
-    table: `services.${name}`,
+    table: `integrations.${name}`,
     kind: 'T',
     scopeColumns: ['tenant_id'],
     grants: { app_api: ['SELECT'] },
@@ -53,10 +53,10 @@ function entry(name: string, dropping = false): ManifestTable {
 const RELEASE_1 = fixture(
   '20270101000001',
   'pre',
-  `CREATE SCHEMA services; GRANT USAGE ON SCHEMA services TO app_api; ${tenantTable('old_items')}`,
+  `CREATE SCHEMA integrations; GRANT USAGE ON SCHEMA integrations TO app_api; ${tenantTable('old_items')}`,
 );
 const RELEASE_2_PRE = fixture('20270201000001', 'pre', tenantTable('new_items'));
-const RELEASE_2_POST = fixture('20270201000002', 'post', 'DROP TABLE services.old_items;');
+const RELEASE_2_POST = fixture('20270201000002', 'post', 'DROP TABLE integrations.old_items;');
 
 describe('database checks across an expand and contract deploy (D20)', () => {
   let migrator: pg.Client;

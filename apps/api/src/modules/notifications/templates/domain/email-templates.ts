@@ -115,6 +115,22 @@ export const EMAIL_TEMPLATES: Readonly<Record<string, EmailTemplateContent>> = {
       'This message was sent by IVU. Replies to this address are not read.\n',
     variables: ['exportId', 'subjectCount', 'tenantCount'],
   },
+  // A safeguarding case was routed to an officer (Milestone 1 task 45, OPS-09;
+  // migration 20261224300600). "New case, sign in" with the case id only:
+  // never who reported, who it is about or what happened.
+  [templateKey('services.safeguarding_case_assigned', 1, 'en')]: {
+    code: 'services.safeguarding_case_assigned',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'IVU safeguarding: a new case is waiting for you',
+    text:
+      'Hello,\n\n' +
+      'You receive this because you are an IVU safeguarding officer.\n\n' +
+      'A safeguarding case has been assigned to you (case {{caseId}}). Sign in to the IVU ' +
+      'staff portal to read it. This message holds no details of the case.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['caseId'],
+  },
   // Admissions decisions and offers to the applicant (Milestone 1 task 27,
   // CMS-ADM-04; migration 20261224200500): one message per transition, the
   // application number only; the reasons stay behind the sign-in.

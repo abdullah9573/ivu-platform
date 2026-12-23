@@ -193,6 +193,21 @@ export const ADVISORY_LOCK_KEYS = {
    */
   applicationEligibility: 33,
   /**
+   * services.safeguarding_report_allowed() (counts and records the attempt)
+   * and services.report_safeguarding_concern(): a keyed lock class, one lock
+   * per reporter (hashtext of their HMAC). The attempts and reports of one
+   * person are counted one at a time, so the per-person limit holds under parallel requests
+   * (Milestone 1 task 45). Transaction-level.
+   */
+  safeguardingReports: 35,
+  /**
+   * services.eligible_case_officers(): a keyed lock class, one lock per
+   * lead (hashtext of their person id). A lead's reads of eligible officers
+   * are counted and recorded one at a time, so parallel requests cannot pass
+   * the limit of 30 an hour (Milestone 1 task 45). Transaction-level.
+   */
+  eligibleOfficerReads: 36,
+  /**
    * The student record of one person (sis.enroll_accepted_application(),
    * core.link_student(); Milestone 1 task 28): a keyed lock class, one lock
    * per person. Two accepted applications of one person never race their
@@ -333,6 +348,23 @@ export const PUBLIC_CATALOG_LISTING_LOCK_CLASS = 73_868_532;
  * races an eligibility or identity step of the same application.
  */
 export const APPLICATION_ELIGIBILITY_LOCK_CLASS = 73_868_533;
+
+/**
+ * First key of the safeguarding report lock class (key 35): the IVU
+ * namespace digits followed by 35. The second key is hashtext(the hex of the
+ * reporter's HMAC); two reporters sharing a hash only wait for each other,
+ * which is harmless (services.report_safeguarding_concern(), Milestone 1
+ * task 45: the per-person report limit).
+ */
+export const SAFEGUARDING_REPORT_LOCK_CLASS = 73_868_535;
+
+/**
+ * First key of the eligible-officer read lock class (key 36): the IVU
+ * namespace digits followed by 36. The second key is hashtext(lead person
+ * id); two leads sharing a hash only wait for each other, which is harmless
+ * (services.eligible_case_officers(), Milestone 1 task 45).
+ */
+export const ELIGIBLE_OFFICER_READ_LOCK_CLASS = 73_868_536;
 
 /**
  * First key of the student-record lock class (key 37): the IVU namespace

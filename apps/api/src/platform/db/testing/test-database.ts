@@ -83,6 +83,7 @@ export const SCRATCH_DATABASES = [
   'scratch_franchise_onboarding',
   'scratch_applications',
   'scratch_eligibility',
+  'scratch_safeguarding',
   'scratch_offers',
   'scratch_students',
 ] as const;
