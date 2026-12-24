@@ -47,11 +47,8 @@ import {
   signedFakeWebhook,
 } from './payments/infrastructure/fake-payment-provider.js';
 import { postRun, runReconciliation } from './reconciliation/application/runs.js';
-import {
-  decideOpening,
-  importStatement,
-  requestOpening,
-} from './reconciliation/application/statements.js';
+import { decideOpening, requestOpening } from './reconciliation/application/openings.js';
+import { importStatement } from './reconciliation/application/statements.js';
 import type { StatementLineKind } from './reconciliation/domain/statement-parser.js';
 import {
   FakeStatementParser,
