@@ -48,6 +48,9 @@ export type {
   LifecycleOutcome,
   LifecycleWrite,
 } from './lifecycle/application/tenant-lifecycle.js';
+// The pending lifecycle change list for HQ approvers (Milestone 1 task 15b).
+export { listPendingLifecycleChanges } from './lifecycle/application/pending-changes.js';
+export { pendingLifecycleAction } from './lifecycle/domain/tenant-lifecycle.js';
 // The suspension review alert of the worker (Milestone 1 task 21, PR #47 (e)).
 export {
   SUSPENSION_REVIEW_PERIOD,

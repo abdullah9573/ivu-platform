@@ -2,6 +2,7 @@ import {
   TENANT_STATUSES,
   TENANT_STATUS_TRANSITIONS,
   lifecycleRefusal,
+  pendingLifecycleAction,
   transitionRule,
 } from './tenant-lifecycle.js';
 
@@ -102,5 +103,34 @@ describe('who may recruit and enrol (FMS-07, FMS-08, REG-06)', () => {
     expect(lifecycleRefusal('terminated', 'enrol')).toBe('core.tenant_ended');
     expect(lifecycleRefusal('exited', 'recruit')).toBe('core.tenant_ended');
     expect(lifecycleRefusal('onboarding', 'enrol')).toBe('core.tenant_not_live');
+  });
+});
+
+describe('the action a pending change waits for (task 15b)', () => {
+  it('names one action for every change that waits for a second HQ person, and none for others', () => {
+    const waiting = TENANT_STATUS_TRANSITIONS.filter((entry) => entry.approval !== 'single').map(
+      (entry) => `${entry.from}>${entry.to}:${pendingLifecycleAction(entry.from, entry.to)}`,
+    );
+    expect(waiting.sort()).toEqual(
+      [
+        'onboarding>active:activate',
+        'active>suspended:suspension_review',
+        'suspended>active:reinstate',
+        'active>expired:expire',
+        'suspended>expired:expire',
+        'active>terminated:terminate',
+        'suspended>terminated:terminate',
+        'contracted>terminated:terminate',
+        'onboarding>terminated:terminate',
+        'expired>exited:exit',
+        'terminated>exited:exit',
+      ].sort(),
+    );
+    // Each action's permission is one approve route's code.
+    for (const entry of TENANT_STATUS_TRANSITIONS.filter((rule) => rule.approval !== 'single')) {
+      expect(entry.permission).toMatch(
+        /^franchise\.lifecycle\.(activate|suspend|reinstate|terminate)$/,
+      );
+    }
   });
 });

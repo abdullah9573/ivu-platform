@@ -1,4 +1,9 @@
-import { TenantStatusSchema, type TenantStatus, type TenantStatusApproval } from '@ivu/contracts';
+import {
+  TenantStatusSchema,
+  type PendingLifecycleAction,
+  type TenantStatus,
+  type TenantStatusApproval,
+} from '@ivu/contracts';
 
 // The franchise lifecycle rules (Milestone 1 task 15; FMS-08; milestone
 // Decisions 9 and 12; decision log 2026-12-21). The database is the wall:
@@ -105,4 +110,26 @@ export function lifecycleRefusal(
     default:
       return 'core.tenant_not_live';
   }
+}
+
+/**
+ * The action a pending change waits for (task 15b), from its target status:
+ * a suspension waits for its review, `active` is an activation from
+ * onboarding or a reinstatement from suspension, and the endings name
+ * themselves. Undefined for a change that never waits for a second person.
+ */
+export function pendingLifecycleAction(
+  from: TenantStatus,
+  to: TenantStatus,
+): PendingLifecycleAction | undefined {
+  if (to === 'suspended') return 'suspension_review';
+  if (to === 'active') {
+    if (from === 'onboarding') return 'activate';
+    if (from === 'suspended') return 'reinstate';
+    return undefined;
+  }
+  if (to === 'terminated') return 'terminate';
+  if (to === 'expired') return 'expire';
+  if (to === 'exited') return 'exit';
+  return undefined;
 }
