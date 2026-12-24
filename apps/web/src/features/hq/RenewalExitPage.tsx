@@ -2,7 +2,7 @@
 
 import type { RemediationCategory } from '@ivu/contracts';
 import { useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Banner, Button, Select, StatusChip, TextField } from '@/design-system';
 import { useViewer } from '@/features/auth/useViewer';
 import { CheckRow, PageHead } from '@/layouts/Screen';
@@ -37,9 +37,12 @@ export function RenewalExitPage({ tenantId: tenantIdProp }: { tenantId?: string 
   const viewer = useViewer();
   const client = useQueryClient();
   const keyFor = useIdempotencyKey();
-  const [selectedTenant, setSelectedTenant] = useState(
-    () => tenantIdProp ?? (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('tenantId') ?? '' : ''),
-  );
+  const [selectedTenant, setSelectedTenant] = useState(tenantIdProp ?? '');
+  useEffect(() => {
+    if (tenantIdProp) return;
+    const fromQuery = new URLSearchParams(window.location.search).get('tenantId');
+    if (fromQuery) setSelectedTenant(fromQuery);
+  }, [tenantIdProp]);
   const tenantId = selectedTenant.trim();
   const canRenew = viewer.permissions.includes('franchise.renewal.manage');
   const canExit = viewer.permissions.includes('franchise.exit.approve');
@@ -80,6 +83,29 @@ export function RenewalExitPage({ tenantId: tenantIdProp }: { tenantId?: string 
   );
 }
 
+function RemediationItemRow({ it, tenantId, busy, run, keyFor }: { it: import('@ivu/contracts').RemediationItem; tenantId: string; busy: boolean; run: RunFn; keyFor: ReturnType<typeof useIdempotencyKey> }) {
+  const viewer = useViewer();
+  const [fileId, setFileId] = useState('');
+  const lastSubmitter = it.evidence[0]?.submittedBy;
+  return (
+    <li className="app-group">
+      <CheckRow state={it.status === 'closed' ? 'done' : 'todo'} title={it.description} sub={`${it.category.replaceAll('_', ' ')} · due ${formatCalendarDay(it.dueOn)}`} status={it.status === 'closed' ? 'Closed' : it.overdue ? 'Overdue' : it.status === 'evidence_submitted' ? 'Evidence submitted' : 'Open'} />
+      {it.status === 'open' ? (
+        <div className="row">
+          <TextField label="Evidence file ID" value={fileId} onChange={(e) => setFileId(e.target.value)} />
+          <Button disabled={busy || !fileId.trim()} onClick={() => void run(async () => { await api.submitRemediationEvidence(viewer, tenantId, it.id, { fileId: fileId.trim(), rowVersion: it.rowVersion }, keyFor(['rem-ev', it.id, fileId])); setFileId(''); }, 'Evidence submitted.')}>Submit evidence</Button>
+        </div>
+      ) : null}
+      {it.status === 'evidence_submitted' && lastSubmitter !== viewer.personId ? (
+        <div className="row">
+          <Button disabled={busy} onClick={() => void run(() => api.decideRemediationItem(viewer, tenantId, it.id, { outcome: 'accepted', rowVersion: it.rowVersion }, keyFor(['rem-acc', it.id])), 'Remediation item closed.')}>Accept evidence</Button>
+          <Button disabled={busy} onClick={() => void run(() => api.decideRemediationItem(viewer, tenantId, it.id, { outcome: 'reopened', rowVersion: it.rowVersion }, keyFor(['rem-reo', it.id])), 'Remediation item reopened.')}>Reopen</Button>
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
 function RenewalSection({ tenantId, busy, run, keyFor }: { tenantId: string; busy: boolean; run: RunFn; keyFor: ReturnType<typeof useIdempotencyKey> }) {
   const viewer = useViewer();
   const q = useHqQuery(`franchise-renewal-${tenantId}`, (v) => api.franchiseRenewal(v, tenantId));
@@ -95,7 +121,7 @@ function RenewalSection({ tenantId, busy, run, keyFor }: { tenantId: string; bus
             <p className="muted">Current agreement ends {r.currentVersion ? formatCalendarDay(r.currentVersion.expiresOn) : 'not set'} · {r.case ? RENEWAL_WORD[r.case.status] ?? r.case.status : 'No open case'}</p>
             {!r.case ? <Button disabled={busy} onClick={() => void run(() => api.openRenewalCase(viewer, tenantId, keyFor(['ren-open', tenantId])), 'Renewal case opened.')}>Open renewal case</Button> : null}
             {r.case && r.case.items.length > 0 ? (
-              <ul className="screen-checks">{r.case.items.map((it) => <CheckRow key={it.id} state={it.status === 'closed' ? 'done' : 'todo'} title={it.description} sub={`${it.category.replaceAll('_', ' ')} · due ${formatCalendarDay(it.dueOn)}`} status={it.status === 'closed' ? 'Closed' : it.overdue ? 'Overdue' : 'Open'} />)}</ul>
+              <ul className="screen-checks">{r.case.items.map((it) => <RemediationItemRow key={it.id} it={it} tenantId={tenantId} busy={busy} run={run} keyFor={keyFor} />)}</ul>
             ) : null}
             {r.case?.status === 'open' ? (
               <>

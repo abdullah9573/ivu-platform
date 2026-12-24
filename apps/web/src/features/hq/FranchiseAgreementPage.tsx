@@ -41,7 +41,7 @@ export function FranchiseAgreementPage() {
         actions={
           <div className="row">
             {canEdit ? <Button onClick={() => setCreating(true)}>New draft version</Button> : null}
-            <Button href="/hq/contracts/renewals">Renewals and exits</Button>
+            <Button href={`/hq/contracts/renewals?tenantId=${encodeURIComponent(id)}`}>Renewals and exits</Button>
             <Button href="/hq/contracts">All contracts</Button>
           </div>
         }

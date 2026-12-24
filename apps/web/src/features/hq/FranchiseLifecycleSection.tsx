@@ -1,6 +1,6 @@
 'use client';
 
-import type { Onboarding, ReviewSuspensionRequest, TenantStatusChange } from '@ivu/contracts';
+import type { Onboarding, TenantStatusChange } from '@ivu/contracts';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Banner, Button, Select, StatusChip, TextField } from '@/design-system';
@@ -94,7 +94,7 @@ export function FranchiseLifecycleSection({ tenantId }: { tenantId: string }) {
           {error ? <div role="alert"><Banner tone="danger" title="This was not saved.">{error}</Banner></div> : null}
           <ul className="screen-checks">{ob.tasks.map((t) => <CheckRow key={t.code} state={t.status === 'done' ? 'done' : 'todo'} title={TASK_WORD[t.code] ?? t.code.replaceAll('_', ' ')} sub={t.status === 'done' ? 'Done' : 'Waiting'} status={null} />)}</ul>
           <TeachOutBlock ob={ob} tenantId={tenantId} busy={busy} run={run} keyFor={keyFor} />
-          <LifecycleActionsBlock ob={ob} tenantId={tenantId} pending={pending} setPending={updatePending} busy={busy} run={run} keyFor={keyFor} personId={viewer.personId} />
+          <LifecycleActionsBlock ob={ob} tenantId={tenantId} pending={pending} setPending={updatePending} busy={busy} run={run} keyFor={keyFor} />
         </section>
       )}
     </HqQueryState>
@@ -116,27 +116,21 @@ function TeachOutBlock({ ob, tenantId, busy, run, keyFor }: { ob: Onboarding; te
   );
 }
 
-function LifecycleActionsBlock({ ob, tenantId, pending, setPending, busy, run, keyFor, personId }: { ob: Onboarding; tenantId: string; pending: StoredChange | null; setPending: (p: StoredChange | null) => void; busy: boolean; run: RunFn; keyFor: ReturnType<typeof useIdempotencyKey>; personId: string }) {
+function LifecycleActionsBlock({ ob, tenantId, pending, setPending, busy, run, keyFor }: { ob: Onboarding; tenantId: string; pending: StoredChange | null; setPending: (p: StoredChange | null) => void; busy: boolean; run: RunFn; keyFor: ReturnType<typeof useIdempotencyKey> }) {
   const viewer = useViewer();
   const [reasonCode, setReasonCode] = useState('onboarding_complete');
   const actions = allowedLifecycle(ob.tenantStatus, viewer.permissions);
   if (actions.length === 0 && !pending) return null;
   const isSuspensionReview = pending?.action === 'suspend' && pending.reviewState === 'pending';
-  const decideTwoPerson = (d: 'approve' | 'reject') => {
-    if (!pending || pending.action === 'suspend') return;
-    const action = pending.action;
-    void run(async () => { await api.decideLifecycleChange(viewer, tenantId, action, pending.id, d, d === 'reject' ? 'hq_rejected' : reasonCode, keyFor(['lc', d, pending.id])); setPending(null); }, `Franchise ${action} ${d === 'approve' ? 'approved' : 'rejected'}.`);
-  };
-  const reviewSuspend = (outcome: ReviewSuspensionRequest['outcome']) =>
-    pending && void run(async () => { await api.reviewSuspension(viewer, tenantId, pending.id, { outcome, reasonCode: outcome === 'upheld' ? 'compliance_hold' : 'remediation_verified' }, keyFor(['lc-rev', pending.id, outcome])); setPending(null); }, `Suspension ${outcome}.`);
   return (
     <div className="app-group">
       <h3>Lifecycle changes (two-person approval)</h3>
-      {pending ? <Banner tone="info" title={isSuspensionReview ? 'Suspension waiting for second review' : `Pending ${pending.action} request`}>{pending.requestedBy === personId ? 'Waiting for a second HQ approver.' : isSuspensionReview ? 'Confirm whether the suspension is upheld or overturned.' : 'Review and decide this request.'}</Banner> : null}
-      {pending && pending.requestedBy !== personId ? (
-        isSuspensionReview
-          ? <div className="row"><Button variant="primary" disabled={busy} onClick={() => reviewSuspend('upheld')}>Uphold suspension</Button><Button disabled={busy} onClick={() => reviewSuspend('overturned')}>Overturn suspension</Button></div>
-          : <div className="row"><Button variant="primary" disabled={busy} onClick={() => decideTwoPerson('approve')}>Approve</Button><Button disabled={busy} onClick={() => decideTwoPerson('reject')}>Reject</Button></div>
+      {pending ? (
+        <Banner tone="info" title={isSuspensionReview ? 'Suspension recorded' : `Pending ${pending.action} request`}>
+          {isSuspensionReview
+            ? 'A second HQ person reviews this suspension.'
+            : 'A second HQ person approves this change.'}
+        </Banner>
       ) : null}
       {!pending && actions.length > 0 ? (
         <>
