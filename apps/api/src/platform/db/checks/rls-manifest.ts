@@ -2042,6 +2042,15 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
         'decided_at',
         'decision_reason_code',
       ]),
+      // The offboarding export reads completed transfers (task 52 with 30).
+      [OFFBOARDING_OWNER]: columns('SELECT', [
+        'id',
+        'program_enrollment_id',
+        'from_tenant_id',
+        'to_tenant_id',
+        'status',
+        'completed_at',
+      ]),
     },
   },
   {
@@ -5443,6 +5452,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.offboarding_lead_counts(uuid)': ['app_api'],
   'admissions.offboarding_export_rows(uuid, boolean)': ['app_api'],
   'sis.offboarding_export_rows(uuid, boolean)': ['app_api'],
+  // Task 30: the export by the serving tenant (the caller switched to it).
+  'sis.offboarding_export_rows_v2(uuid, boolean)': ['app_api'],
   // Course registration (Milestone 1 task 29): the registrar's definers for
   // app_api, the waitlist expiry and the enrolment count for the worker;
   // the helpers and the guards run only inside them (owner or trigger).

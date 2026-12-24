@@ -307,6 +307,59 @@ describe('tenant offboarding (M1-52, TEN-09)', () => {
     );
   }
 
+  /**
+   * A student enrolled through `tenantId` whose program enrollment later
+   * transferred to another franchise and completed there (task 30): the
+   * export may say it moved away, never what happened after.
+   */
+  async function movedAway(tenantId: string): Promise<string> {
+    counter += 1;
+    const studentId = randomUUID();
+    const enrollmentId = randomUUID();
+    const studentNumber = `S${String(700_000_000 + counter)}`;
+    await asTableOwner(
+      ['sis.students', 'sis.program_enrollments', 'sis.transfers'],
+      async (client) => {
+        await client.query(
+          `INSERT INTO sis.students (student_id, student_number) VALUES ($1, $2)`,
+          [studentId, studentNumber],
+        );
+        await client.query(
+          `INSERT INTO sis.program_enrollments (id, student_id, program_version_id, intake_id,
+           enrolled_via_tenant_id, application_id, program_authorization_id, started_on, status,
+           completed_on)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, '2099-09-01', 'completed', '2100-06-30')`,
+          [
+            enrollmentId,
+            studentId,
+            FIXTURE_PROGRAM_VERSION,
+            intakeId,
+            tenantId,
+            randomUUID(),
+            randomUUID(),
+          ],
+        );
+        await client.query(
+          `INSERT INTO sis.transfers (student_id, program_enrollment_id, from_tenant_id, to_tenant_id,
+           status, requested_by, comment_deadline, accepted_by, accepted_at,
+           receiving_authorization_id, approved_by, approved_at, effective_at, completed_at)
+         VALUES ($1, $2, $3, $4, 'completed', $5, now(), $6, now(), $7, $8, now(), now(), now())`,
+          [
+            studentId,
+            enrollmentId,
+            tenantId,
+            randomUUID(),
+            randomUUID(),
+            randomUUID(),
+            randomUUID(),
+            randomUUID(),
+          ],
+        );
+      },
+    );
+    return studentNumber;
+  }
+
   async function setStatus(by: FakePerson, tenantId: string, status: string): Promise<string> {
     const rows = await asPerson(by, (tx) =>
       tx.execute<{ id: string }>(
@@ -327,6 +380,7 @@ describe('tenant offboarding (M1-52, TEN-09)', () => {
     const admin = await member(franchise, 'franchise_admin', `${label}-admin`);
     const student = await registerFakePerson(api, keyStore, fakeEmail(`${label}-student`));
     const studentNumber = await enrol(student, franchise);
+    const movedNumber = await movedAway(franchise);
     const theLead = await lead(franchise);
     const convertedLead = await lead(franchise, true);
     await domainAndAccount(franchise);
@@ -357,6 +411,7 @@ describe('tenant offboarding (M1-52, TEN-09)', () => {
       admin,
       student,
       studentNumber,
+      movedNumber,
       lead: theLead,
       convertedLead,
       centreLead,
@@ -562,7 +617,8 @@ describe('tenant offboarding (M1-52, TEN-09)', () => {
           WHERE e.enrolled_via_tenant_id = $1`,
       [tenantId],
     );
-    expect(kept[0]!.n).toBe(1);
+    // Both enrollments made through it stay (one moved away, task 30).
+    expect(kept[0]!.n).toBe(2);
     expect(local.body.offboarding.evidence).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -665,6 +721,11 @@ describe('tenant offboarding (M1-52, TEN-09)', () => {
     );
     expect(file.csv).toContain('"program_enrollment"');
     expect(file.csv).toContain(f.studentNumber);
+    // A student who transferred away (task 30): a row frozen at the
+    // transfer, never the receiving franchise's status or dates.
+    expect(file.csv).toContain(f.movedNumber);
+    expect(file.csv).toContain('"transferred_out"');
+    expect(file.csv).not.toContain('2100-06-30');
     expect(file.csv).not.toContain('Example Lead');
     expect(
       await problemOf(
@@ -803,6 +864,7 @@ describe('tenant offboarding (M1-52, TEN-09)', () => {
       token,
     );
     expect(file.csv).toContain('"program_enrollment","","active"');
+    expect(file.csv).toContain('"program_enrollment","","transferred_out"');
     expect(file.csv).not.toContain(f.studentNumber);
     expect(file.csv).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}/);
   });
