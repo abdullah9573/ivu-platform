@@ -6,16 +6,41 @@ import {
   FgaApiError,
   OpenFgaClient,
   type TupleKey,
-  type WriteAuthorizationModelRequest,
 } from '@openfga/sdk';
 import {
+  ACCESS_CONTROL_MODEL,
+  ACCESS_CONTROL_MODEL_DIGEST,
+  accessControlGrants,
+  type AccessControlClients,
+} from '../model/access-control-model.js';
+import {
+  AUTHORIZATION_MODEL,
   AUTHORIZATION_MODEL_DIGEST,
   FGA_RELATIONS,
   FGA_TYPES,
   modelDigest,
-  type CheckObjectType,
 } from '../model/authorization-model.js';
 import type { FgaTuple } from '../tuples/tuples.js';
+import {
+  AuthorizationUnavailableError,
+  LIST_OBJECTS_SERVER_CAP,
+  MissingStoreError,
+  PROBE_MODEL,
+  PROBE_TUPLE,
+  fromKey,
+  toKey,
+  type AccessControlBootstrapResult,
+  type DeployedModel,
+  MethodLimitsMissingError,
+  UnreviewedModelError,
+  queryContext,
+  type AuthorizationChecker,
+  type ListQuery,
+  type ListResult,
+  type OpenFgaCredentials,
+  type OpenFgaSettings,
+  type PermissionQuery,
+} from './openfga-types.js';
 
 // The only code that talks to OpenFGA (ESLint bans @openfga/sdk elsewhere;
 // threat model FGA-1, FGA-2, FGA-4, FGA-6). Three clients with three
@@ -27,7 +52,7 @@ import type { FgaTuple } from '../tuples/tuples.js';
 // - OpenFgaTupleStore (the sync worker, `reader` and `writer`): Read and
 //   Write of tuples;
 // - deployAuthorizationModel (the deploy command run by CI,
-//   `model_writer`): models (openfga-bootstrap.ts, through client() here).
+//   `model_writer`): models.
 // The API and the worker check at startup that the server refuses them the
 // methods they must not have (verifyMethodLimits), so a server running
 // without access control stops them instead of silently trusting them.
@@ -35,101 +60,7 @@ import type { FgaTuple } from '../tuples/tuples.js';
 // Every query and write names the pinned authorization_model_id (FGA-2), and
 // every query context is built here from server values only (FGA-4).
 
-/**
- * One OpenFGA caller's OAuth 2.0 client credentials (Keycloak service
- * client). OpenFGA identifies the caller by the token's `azp` claim.
- */
-export interface OpenFgaCredentials {
-  /** The token endpoint (Keycloak: <realm issuer>/protocol/openid-connect/token). */
-  readonly tokenUrl: string;
-  /** The audience OpenFGA requires (OPENFGA_AUTHN_OIDC_AUDIENCE). */
-  readonly audience: string;
-  readonly clientId: string;
-  readonly clientSecret: string;
-}
-
-/** Where OpenFGA is and which store and model to use. */
-export interface OpenFgaSettings {
-  readonly apiUrl: string;
-  readonly storeId: string;
-  /** The reviewed model's id, pinned by configuration (FGA-2). */
-  readonly authorizationModelId: string;
-  /** This process's own client credentials (API, sync worker or deploy). */
-  readonly credentials: OpenFgaCredentials;
-  /** Time limit of one call; a slower answer counts as a failure (FGA-6). */
-  readonly timeoutMs: number;
-}
-
-/** The OpenFGA server's ListObjects cap (docker/openfga/compose.yaml; FGA-6). */
-export const LIST_OBJECTS_SERVER_CAP = 500;
-
-/** OpenFGA did not answer in time or failed: the caller must deny (fail closed). */
-export class AuthorizationUnavailableError extends Error {
-  override readonly name = 'AuthorizationUnavailableError';
-}
-
-/** The pinned model is not the reviewed model (FGA-2). */
-export class UnreviewedModelError extends Error {
-  override readonly name = 'UnreviewedModelError';
-}
-
-/**
- * OpenFGA let this process call a method it must never have, so the
- * server's per-method limits are off or wrong (FGA-1): the process stops.
- */
-export class MethodLimitsMissingError extends Error {
-  override readonly name = 'MethodLimitsMissingError';
-}
-
-/** One permission question, entirely from server-side values (FGA-4). */
-export interface PermissionQuery {
-  readonly personId: string;
-  /** The route's declared permission code. */
-  readonly permission: string;
-  readonly object: { readonly type: CheckObjectType; readonly id: string };
-  /** Grant ids from the caller's server-loaded context. */
-  readonly liveGrantIds: readonly string[];
-  /** The server's clock. */
-  readonly now: Date;
-}
-
-/** A ListObjects question: which objects of a type the person may act on. */
-export interface ListQuery {
-  readonly personId: string;
-  readonly permission: string;
-  readonly type: CheckObjectType;
-  readonly liveGrantIds: readonly string[];
-  readonly now: Date;
-}
-
-/** ListObjects answer; `truncated` when the result cap was reached (FGA-6). */
-export interface ListResult {
-  readonly ids: readonly string[];
-  readonly truncated: boolean;
-}
-
-/** What the policy guard needs from OpenFGA. */
-export interface AuthorizationChecker {
-  /** True only on an explicit allow; throws AuthorizationUnavailableError otherwise. */
-  check(query: PermissionQuery): Promise<boolean>;
-  listObjects(query: ListQuery): Promise<ListResult>;
-}
-
-/** The query context: the request-side condition parameters, never from the client. */
-export function queryContext(input: {
-  readonly permission: string;
-  readonly liveGrantIds: readonly string[];
-  readonly now: Date;
-}): Record<string, unknown> {
-  return {
-    current_time: input.now.toISOString(),
-    permission: input.permission,
-    live_grant_ids: [...input.liveGrantIds],
-  };
-}
-
-/** An OpenFGA client for one identity, with this module's timeouts and retries. */
-export function client(settings: {
+function client(settings: {
   readonly apiUrl: string;
   readonly storeId?: string;
   readonly authorizationModelId?: string;
@@ -159,34 +90,6 @@ export function client(settings: {
     baseOptions: { timeout: settings.timeoutMs },
   });
 }
-
-/**
- * A tuple the sync never produces (the nil UUID is never a core id), for
- * the Write probe. The probe deletes it with "missing is an error", so a
- * server that wrongly allows the call answers 400 and changes nothing.
- */
-const PROBE_TUPLE = {
-  user: `${FGA_TYPES.person}:00000000-0000-0000-0000-000000000000`,
-  relation: FGA_RELATIONS.holder,
-  object: `${FGA_TYPES.grant}:00000000-0000-0000-0000-000000000000`,
-} as const;
-
-/**
- * A model OpenFGA rejects as invalid (a relation that points to a missing
- * one), for the model-write probe: OpenFGA checks access before it
- * validates the model, so a server that wrongly allows the call answers
- * 400 and stores nothing.
- */
-const PROBE_MODEL: WriteAuthorizationModelRequest = {
-  schema_version: '1.1',
-  type_definitions: [
-    {
-      type: 'ivu_method_limit_probe',
-      relations: { probe: { computedUserset: { relation: 'missing' } } },
-      metadata: { relations: { probe: { directly_related_user_types: [] } } },
-    },
-  ],
-};
 
 /**
  * True for OpenFGA's access-control refusal: error code `forbidden` ("the
@@ -318,8 +221,7 @@ export class OpenFgaChecker implements AuthorizationChecker {
   }
 }
 
-/** Checks that the model OpenFGA keeps under the id is exactly the reviewed one (FGA-2). */
-export async function verifyPinnedModel(
+async function verifyPinnedModel(
   fga: OpenFgaClient,
   authorizationModelId: string,
   expected: { readonly digest: string; readonly file: string } = {
@@ -338,33 +240,6 @@ export async function verifyPinnedModel(
       `the pinned OpenFGA model is not the reviewed model (${expected.file})`,
     );
   }
-}
-
-function fromKey(key: TupleKey): FgaTuple {
-  return {
-    user: key.user,
-    relation: key.relation,
-    object: key.object,
-    ...(key.condition === undefined || key.condition === null
-      ? {}
-      : {
-          condition: {
-            name: key.condition.name,
-            context: (key.condition.context ?? {}) as Record<string, unknown>,
-          },
-        }),
-  };
-}
-
-function toKey(tuple: FgaTuple): TupleKey {
-  return {
-    user: tuple.user,
-    relation: tuple.relation,
-    object: tuple.object,
-    ...(tuple.condition === undefined
-      ? {}
-      : { condition: { name: tuple.condition.name, context: { ...tuple.condition.context } } }),
-  };
 }
 
 /** Largest page OpenFGA serves for Read. */
@@ -440,12 +315,106 @@ export class OpenFgaTupleStore {
   }
 }
 
-/** Every tuple of the client's store, read page by page with higher consistency. */
-export async function readAllTupleKeys(fga: OpenFgaClient): Promise<TupleKey[]> {
+/**
+ * Writes the reviewed model to the store and checks what OpenFGA kept.
+ * Only the deploy command run by CI calls this (FGA-2), with the
+ * `model_writer` client; OpenFGA models are immutable, so each deployment
+ * gets a new id that the API is then pinned to.
+ */
+export async function deployAuthorizationModel(settings: {
+  readonly apiUrl: string;
+  readonly storeId: string;
+  readonly credentials: OpenFgaCredentials;
+  readonly timeoutMs: number;
+}): Promise<DeployedModel> {
+  const fga = client(settings);
+  const written = await fga.writeAuthorizationModel(AUTHORIZATION_MODEL);
+  await verifyPinnedModel(fga, written.authorization_model_id);
+  return {
+    storeId: settings.storeId,
+    authorizationModelId: written.authorization_model_id,
+    digest: AUTHORIZATION_MODEL_DIGEST,
+  };
+}
+
+/** What one access-control bootstrap run is given. */
+interface BootstrapSettings {
+  readonly apiUrl: string;
+  readonly credentials: OpenFgaCredentials;
+  readonly timeoutMs: number;
+  readonly accessControlStoreId: string | undefined;
+  readonly accessControlModelId: string | undefined;
+  readonly storeId: string | undefined;
+  readonly clients: AccessControlClients;
+  /** Create the stores whose ids are not given (first setup only). */
+  readonly createStores: boolean;
+}
+
+/** A setting the run created. */
+type Created = 'accessControlStore' | 'accessControlModel' | 'store';
+
+/** The two stores, created when missing (the caller has checked that it may). */
+async function ensureStores(
+  settings: BootstrapSettings,
+  created: Created[],
+): Promise<{ accessControlStoreId: string; storeId: string }> {
+  const admin = client(settings);
+  let accessControlStoreId = settings.accessControlStoreId;
+  if (accessControlStoreId === undefined) {
+    accessControlStoreId = (await admin.createStore({ name: 'ivu-access-control' })).id;
+    created.push('accessControlStore');
+  }
+  let storeId = settings.storeId;
+  if (storeId === undefined) {
+    storeId = (await admin.createStore({ name: 'ivu' })).id;
+    created.push('store');
+  }
+  return { accessControlStoreId, storeId };
+}
+
+/** The reviewed access-control model's id: the given one when reviewed, else a new one. */
+async function ensureAccessControlModel(
+  control: OpenFgaClient,
+  givenModelId: string | undefined,
+  created: Created[],
+): Promise<string> {
+  let accessControlModelId = givenModelId;
+  if (accessControlModelId !== undefined) {
+    try {
+      await verifyPinnedModel(control, accessControlModelId, {
+        digest: ACCESS_CONTROL_MODEL_DIGEST,
+        file: 'access-control-model.json',
+      });
+    } catch (error) {
+      if (!(error instanceof UnreviewedModelError)) throw error;
+      accessControlModelId = undefined;
+    }
+  }
+  if (accessControlModelId === undefined) {
+    accessControlModelId = (await control.writeAuthorizationModel(ACCESS_CONTROL_MODEL))
+      .authorization_model_id;
+    await verifyPinnedModel(control, accessControlModelId, {
+      digest: ACCESS_CONTROL_MODEL_DIGEST,
+      file: 'access-control-model.json',
+    });
+    created.push('accessControlModel');
+  }
+
+  return accessControlModelId;
+}
+
+/** Makes the access-control tuples exactly `desired`: every other tuple is deleted. */
+async function syncAccessControlGrants(
+  control: OpenFgaClient,
+  accessControlModelId: string,
+  desired: ReturnType<typeof accessControlGrants>,
+): Promise<{ written: number; deleted: number }> {
+  const key = (tuple: { user: string; relation: string; object: string }) =>
+    `${tuple.user}|${tuple.relation}|${tuple.object}`;
   const existing: TupleKey[] = [];
   let continuationToken: string | undefined;
   do {
-    const page = await fga.read(
+    const page = await control.read(
       {},
       {
         pageSize: READ_PAGE_SIZE,
@@ -456,19 +425,12 @@ export async function readAllTupleKeys(fga: OpenFgaClient): Promise<TupleKey[]> 
     existing.push(...page.tuples.map((tuple) => tuple.key));
     continuationToken = page.continuation_token || undefined;
   } while (continuationToken !== undefined);
-  return existing;
-}
-
-/**
- * Applies a change to the access-control store under its model: deletes in
- * chunks first, then the writes, ignoring duplicates and missing deletes.
- */
-export async function writeAccessControlChange(
-  fga: OpenFgaClient,
-  accessControlModelId: string,
-  deletes: readonly TupleKey[],
-  writes: readonly TupleKey[],
-): Promise<void> {
+  const wanted = new Set(desired.map(key));
+  const present = new Set(existing.map(key));
+  const deletes = existing
+    .filter((tuple) => !wanted.has(key(tuple)))
+    .map(({ user, relation, object }) => ({ user, relation, object }));
+  const writes = desired.filter((tuple) => !present.has(key(tuple)));
   const options = {
     authorizationModelId: accessControlModelId,
     conflict: {
@@ -477,7 +439,54 @@ export async function writeAccessControlChange(
     },
   };
   for (let i = 0; i < deletes.length; i += WRITE_CHUNK) {
-    await fga.write({ deletes: deletes.slice(i, i + WRITE_CHUNK) }, options);
+    await control.write({ deletes: deletes.slice(i, i + WRITE_CHUNK) }, options);
   }
-  if (writes.length > 0) await fga.write({ writes: [...writes] }, options);
+  if (writes.length > 0) await control.write({ writes: [...writes] }, options);
+  return { written: writes.length, deleted: deletes.length };
+}
+
+/**
+ * Sets up OpenFGA's access control (Milestone 1 task 5; FGA-1). Runs only
+ * against the bootstrap server: the same datastore served with access
+ * control off, which only an operator can start. With `createStores`
+ * it creates the access-control store and the IVU store when their ids
+ * are not given; without it a missing id is an error, so a forgotten
+ * setting never moves the grants to a new, empty store. It writes the reviewed access control model when the given model id is
+ * missing or not the reviewed one, and then makes the access-control
+ * tuples exactly the grants of accessControlGrants(): it deletes every
+ * other tuple, so a stale or hand-written grant does not survive a run.
+ * Safe to run again.
+ */
+export async function bootstrapAccessControl(
+  settings: BootstrapSettings,
+): Promise<AccessControlBootstrapResult> {
+  if (
+    !settings.createStores &&
+    (settings.accessControlStoreId === undefined || settings.storeId === undefined)
+  ) {
+    throw new MissingStoreError(
+      'OPENFGA_ACCESS_CONTROL_STORE_ID and OPENFGA_STORE_ID are required; only a first setup creates stores (--create-stores)',
+    );
+  }
+  const created: Created[] = [];
+  const { accessControlStoreId, storeId } = await ensureStores(settings, created);
+  const control = client({ ...settings, storeId: accessControlStoreId });
+  const accessControlModelId = await ensureAccessControlModel(
+    control,
+    settings.accessControlModelId,
+    created,
+  );
+  const { written, deleted } = await syncAccessControlGrants(
+    control,
+    accessControlModelId,
+    accessControlGrants(storeId, settings.clients),
+  );
+  return {
+    accessControlStoreId,
+    accessControlModelId,
+    storeId,
+    created,
+    written,
+    deleted,
+  };
 }

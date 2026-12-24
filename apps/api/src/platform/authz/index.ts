@@ -15,20 +15,19 @@ export {
 } from './model/authorization-model.js';
 export type { CheckObjectType, ObjectScopeType } from './model/authorization-model.js';
 export {
-  AuthorizationUnavailableError,
   OpenFgaChecker,
   OpenFgaTupleStore,
-  UnreviewedModelError,
+  deployAuthorizationModel,
 } from './openfga/openfga-clients.js';
-export { deployAuthorizationModel } from './openfga/openfga-bootstrap.js';
-export type { DeployedModel } from './openfga/openfga-bootstrap.js';
+export { AuthorizationUnavailableError, UnreviewedModelError } from './openfga/openfga-types.js';
 export type {
   AuthorizationChecker,
+  DeployedModel,
   ListQuery,
   ListResult,
   OpenFgaSettings,
   PermissionQuery,
-} from './openfga/openfga-clients.js';
+} from './openfga/openfga-types.js';
 export { AuthzTupleSync, AuthzSyncInputError } from './sync/authz-tuple-sync.js';
 export type {
   AuthzSyncAlert,

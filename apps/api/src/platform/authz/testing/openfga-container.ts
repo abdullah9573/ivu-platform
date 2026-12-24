@@ -8,8 +8,8 @@ import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainer
 import { inject } from 'vitest';
 import { psqlAsSuperuser, type StartedPostgres } from '../../db/testing/postgres-container.js';
 import { accessControlGrants } from '../model/access-control-model.js';
-import { type OpenFgaCredentials, type OpenFgaSettings } from '../openfga/openfga-clients.js';
-import { bootstrapAccessControl, deployAuthorizationModel } from '../openfga/openfga-bootstrap.js';
+import { bootstrapAccessControl, deployAuthorizationModel } from '../openfga/openfga-clients.js';
+import { type OpenFgaCredentials, type OpenFgaSettings } from '../openfga/openfga-types.js';
 import { FakeOidcIssuer } from './fake-oidc-issuer.js';
 
 // The OpenFGA of the integration tests (Milestone 0 task 13, Milestone 1

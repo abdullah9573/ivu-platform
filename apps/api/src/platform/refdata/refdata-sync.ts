@@ -348,7 +348,6 @@ async function recordRun(
   return result.rows[0]!.id;
 }
 
-/** Options of applyRefdata. */
 /** One module's changes in one transaction: removals children first, then writes (D9). */
 async function applySchemaChanges(
   pool: pg.Pool,
@@ -403,6 +402,7 @@ async function applyPlanChanges(
   }
 }
 
+/** Options of applyRefdata. */
 export interface ApplyRefdataOptions {
   /** Plan and return without writing or recording a run. */
   readonly dryRun?: boolean;

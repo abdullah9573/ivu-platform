@@ -82,7 +82,7 @@ function checkSealHeader(
   }
 }
 
-/** The order of the events seen so far in a seal: the last xid and event id. */
+/** Where the walk through a seal's entries is: the next sequence number, the last (xid, event id) and the events checked. */
 interface EntryCursor {
   expectedSeq: bigint;
   previousOrder: [bigint, string] | null;

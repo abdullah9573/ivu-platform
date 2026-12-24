@@ -26,7 +26,6 @@ import { curriculumFileSchema, versionRef } from './refdata-curriculum-schema.js
 // naming who must approve it and the SHA-256 of the data it covers. See
 // refdata-parse.ts for the check.
 
-/** A lowercase canonical UUID, as PostgreSQL prints it (fixed ids, D23). */
 export { approvalSchema, curriculumFileSchema };
 export type { Approval } from './refdata-schema-parts.js';
 

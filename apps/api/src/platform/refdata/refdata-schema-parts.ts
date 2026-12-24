@@ -5,7 +5,7 @@ import * as z from 'zod';
 // sensitive files. The file schemas are in refdata-schemas.ts and
 // refdata-curriculum-schema.ts.
 
-/** Shared schema part `id` of the reference-data files. */
+/** A lowercase canonical UUID, as PostgreSQL prints it (fixed ids, D23). */
 export const id = z
   .string()
   .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, 'lowercase UUID');

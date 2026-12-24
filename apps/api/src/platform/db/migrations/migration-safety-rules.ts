@@ -72,5 +72,3 @@ export const FORBIDDEN: readonly { rule: string; pattern: RegExp; message: strin
       'CREATE INDEX CONCURRENTLY IF NOT EXISTS would accept an INVALID index left by a failed build; drop it and build again instead',
   },
 ];
-
-/** Flags a file may allow with a reason. */

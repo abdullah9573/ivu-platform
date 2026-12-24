@@ -1,14 +1,13 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { ACCESS_CONTROL_MODEL } from '../model/access-control-model.js';
+import { OpenFgaChecker, OpenFgaTupleStore, bootstrapAccessControl } from './openfga-clients.js';
 import {
   AuthorizationUnavailableError,
   MethodLimitsMissingError,
-  OpenFgaChecker,
-  OpenFgaTupleStore,
+  MissingStoreError,
   type OpenFgaSettings,
-} from './openfga-clients.js';
-import { MissingStoreError, bootstrapAccessControl } from './openfga-bootstrap.js';
+} from './openfga-types.js';
 
 // The startup checks of the OpenFGA per-method limits and the bootstrap
 // reconciliation (Milestone 1 task 5; threat model FGA-1), against a local

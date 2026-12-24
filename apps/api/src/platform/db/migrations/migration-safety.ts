@@ -29,6 +29,7 @@ export interface SafetyFinding {
   readonly message: string;
 }
 
+/** Flags a file may allow with a reason. */
 const FLAGS: readonly { flag: string; rule: string; pattern: RegExp; message: string }[] = [
   {
     flag: 'DISABLE_TRIGGER',

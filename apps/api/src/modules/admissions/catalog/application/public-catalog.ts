@@ -150,7 +150,6 @@ async function visibilityOf(
   return visibility.shown ? { intake, program, visibility } : undefined;
 }
 
-/** The public view of one published row, or undefined when it is not shown. */
 /** The intake as the public entry shows it. */
 function intakeView(intake: IntakeFacts): PublicCatalogEntry['intake'] {
   return {
@@ -177,6 +176,7 @@ function recognitionView(
     : { awardingBody: recognition.awardingBody, recognitionNotes: recognition.recognitionNotes };
 }
 
+/** The public view of one published row, or undefined when it is not shown. */
 async function build(
   db: Database,
   row: PublishedRow,
