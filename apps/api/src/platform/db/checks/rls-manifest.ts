@@ -219,6 +219,8 @@ const FRANCHISE_ONBOARDING_OWNER = 'fn_franchise_onboarding';
  * read of the expiry trigger; the only writer of reminders and notices.
  */
 const FRANCHISE_RENEWAL_OWNER = 'fn_franchise_renewal';
+/** The NOLOGIN owner of the franchise exit definers (Milestone 1 task 51). */
+const FRANCHISE_EXIT_OWNER = 'fn_franchise_exit';
 
 /**
  * The separate sensitive role of the services module (Milestone 1 task 45,
@@ -1428,6 +1430,34 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
           'prepared_by',
         ]),
         ...columns('UPDATE', ['status', 'approved_by', 'approved_at', 'row_version', 'updated_at']),
+      },
+      // The exit blockers read whether the plan is active (task 51).
+      [FRANCHISE_EXIT_OWNER]: columns('SELECT', ['tenant_id', 'id', 'status']),
+    },
+  },
+  // The exit case of an ended franchise (Milestone 1 task 51, ExitPlan):
+  // HQ writes it under the guard trigger; the exit definers read it.
+  {
+    table: 'franchise.exit_cases',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_EXIT_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', [
+          'tenant_id',
+          'teach_out_plan_id',
+          'successor_tenant_id',
+          'opened_by',
+        ]),
+        ...columns('UPDATE', [
+          'access_removed_by',
+          'access_removed_at',
+          'students_moved_by',
+          'students_moved_at',
+          'row_version',
+          'updated_at',
+        ]),
       },
     },
   },
@@ -3734,19 +3764,24 @@ const REFUND_TABLES: readonly ManifestTable[] = [
     kind: 'T',
     scopeColumns: ['tenant_id'],
     grants: { ...FINANCE_DOCUMENT_READERS },
-    columnGrants: apiInserts(
-      [
-        'tenant_id',
-        'payment_id',
-        'provider_account_id',
-        'amount_minor',
-        'reason_code',
-        'withdrawn_on',
-        'term_starts_on',
-        'term_ends_on',
-      ],
-      ['status', 'provider_refund_ref', 'refund_date', 'journal_entry_id'],
-    ),
+    columnGrants: {
+      ...apiInserts(
+        [
+          'tenant_id',
+          'payment_id',
+          'provider_account_id',
+          'amount_minor',
+          'reason_code',
+          'withdrawn_on',
+          'term_starts_on',
+          'term_ends_on',
+        ],
+        ['status', 'provider_refund_ref', 'refund_date', 'journal_entry_id'],
+      ),
+      // The exit blockers read whether a refund of the book is in flight
+      // (Milestone 1 task 51).
+      [FRANCHISE_EXIT_OWNER]: columns('SELECT', ['tenant_id', 'status']),
+    },
   },
   {
     table: 'finance.reconciliation_refund_matches',
@@ -4214,6 +4249,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     SIS_LINKS_OWNER,
     SIS_COURSES_OWNER,
     FRANCHISE_RENEWAL_OWNER,
+    FRANCHISE_EXIT_OWNER,
     SIS_LETTERS_OWNER,
   ],
   'app.person_id()': [
@@ -4239,6 +4275,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     SELF_PROFILE_OWNER,
     SIS_COURSES_OWNER,
     FRANCHISE_RENEWAL_OWNER,
+    FRANCHISE_EXIT_OWNER,
     SIS_LETTERS_OWNER,
     SIS_RECORD_OWNER,
     SIS_ACCOMMODATIONS_OWNER,
@@ -4271,6 +4308,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     SIS_LINKS_OWNER,
     SIS_COURSES_OWNER,
     FRANCHISE_RENEWAL_OWNER,
+    FRANCHISE_EXIT_OWNER,
     SIS_LETTERS_OWNER,
     SIS_RECORD_OWNER,
     SIS_ACCOMMODATIONS_OWNER,
@@ -5066,6 +5104,35 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'sis.pending_enrollment_alerts(integer)': ['app_worker'],
   'sis.mark_enrollment_alert_published(uuid)': ['app_worker'],
   'sis.enrollment_alert(uuid)': ['app_worker'],
+  // The franchise exit (Milestone 1 task 51): core ends the franchise's
+  // access through definers of the owners that write those rows; sis closes
+  // the student links; the exit definers read the counts they check.
+  'core.franchise_has_ended(uuid)': [IDENTITY_OWNER],
+  'core.caller_may_exit_franchise(uuid)': [
+    MEMBERSHIPS_OWNER,
+    GRANTS_OWNER,
+    IDENTITY_OWNER,
+    SIS_LINKS_OWNER,
+    FRANCHISE_EXIT_OWNER,
+    'app_api',
+  ],
+  'core.end_franchise_memberships(uuid)': ['app_api'],
+  'core.exit_tenants(uuid)': [MEMBERSHIPS_OWNER, GRANTS_OWNER, IDENTITY_OWNER, SIS_LINKS_OWNER],
+  'core.franchise_exit_members(uuid)': [IDENTITY_OWNER],
+  'core.tenant_under_ended_franchise(uuid)': [],
+  'core.refuse_access_under_ended_franchise()': [],
+  'core.franchise_live_staff(uuid)': [FRANCHISE_EXIT_OWNER],
+  'core.revoke_franchise_role_grants(uuid)': ['app_api'],
+  'core.revoke_franchise_tokens(uuid)': ['app_api'],
+  'core.check_exit_preconditions()': [],
+  'sis.open_student_link(uuid, uuid, text, text, uuid, uuid)': [],
+  'sis.close_student_link(uuid, text, uuid)': [],
+  'sis.end_franchise_student_links(uuid, uuid, uuid, uuid)': ['app_api'],
+  'sis.franchise_open_links(uuid)': [FRANCHISE_EXIT_OWNER],
+  'franchise.exit_step_ready(uuid, text)': ['app_api'],
+  'franchise.exit_case_plan(uuid)': [SIS_LINKS_OWNER],
+  'franchise.exit_blockers(uuid)': ['app_api', TENANCY_OWNER],
+  'franchise.check_exit_case()': [],
   // Course registration (Milestone 1 task 29): the registrar's definers for
   // app_api, the waitlist expiry and the enrolment count for the worker;
   // the helpers and the guards run only inside them (owner or trigger).

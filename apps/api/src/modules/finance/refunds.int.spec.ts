@@ -36,6 +36,7 @@ import { decideCreditNote, requestCreditNote } from './invoices/application/cred
 import { draftInvoice, issueInvoice } from './invoices/application/invoices.js';
 import { readBookStatement } from './invoices/application/book-statement.js';
 import { openAccountingPeriod } from './ledger/application/ledger-writes.js';
+import { readExitRefundObligations } from './refunds/application/exit-obligations.js';
 import { startCheckout } from './payments/application/checkout.js';
 import { openProviderAccount } from './payments/application/provider-accounts.js';
 import { WebhookRefusalAudit } from './payments/application/webhook-refusals.js';
@@ -599,6 +600,28 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
         requestedBy: book.officer,
       });
       const refundId = requested.refund.id;
+      // The exit case of the book's franchise lists the refund in flight and
+      // what the payment still holds (Milestone 1 task 51, FMS-10).
+      const obligations = () =>
+        readExitRefundObligations(
+          api.reader,
+          { tenantIds: [book.tenantId], personId: book.officer, scopeAll: false },
+          book.tenantId,
+        );
+      expect(await obligations()).toEqual({
+        refundsInFlight: 1,
+        paymentsPending: 0,
+        paymentsTruncated: false,
+        payments: [
+          {
+            paymentId: paid.payments[0]!.id,
+            currency: XTS,
+            paidMinor: '100000',
+            refundedMinor: '75000',
+            remainingMinor: '25000',
+          },
+        ],
+      });
 
       // The requester never approves; a finance officer holds no approval code.
       expect(await problemOf(decide(book, refundId, 'approve', book.officer))).toEqual({
@@ -630,6 +653,7 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
       expect(replay.outcome.replayed).toBe(true);
       expect(replay.refund.journalEntryId).toBe(approved.refund.journalEntryId);
       expect(await refundEntries(book, refundId)).toBe(1);
+      expect((await obligations()).refundsInFlight).toBe(0);
       // The franchise dashboard's statement of the book counts the refund
       // once, in its month, beside the payment (M1-34, OPS-01).
       const monthStart = `${DAY.slice(0, 7)}-01`;

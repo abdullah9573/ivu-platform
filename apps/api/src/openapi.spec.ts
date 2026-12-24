@@ -114,6 +114,13 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/franchises/{tenantId}/contract',
       // The franchise dashboard (Milestone 1 task 34, SRS §27).
       '/v1/franchises/{tenantId}/dashboard',
+      // The exit of an ended franchise (Milestone 1 task 51).
+      '/v1/franchises/{tenantId}/exit',
+      '/v1/franchises/{tenantId}/exit-case',
+      '/v1/franchises/{tenantId}/exit-case/move-students',
+      '/v1/franchises/{tenantId}/exit-case/remove-access',
+      '/v1/franchises/{tenantId}/exit/{changeId}/approve',
+      '/v1/franchises/{tenantId}/exit/{changeId}/reject',
       // Franchise expiry and renewal (Milestone 1 task 50).
       '/v1/franchises/{tenantId}/expire',
       '/v1/franchises/{tenantId}/expire/{changeId}/approve',
