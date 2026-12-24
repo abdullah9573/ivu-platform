@@ -332,8 +332,18 @@ async function build(
       },
       openForApplications: visibility.open,
       closedReason: visibility.closedReason,
-      // Only while the gate allows the sale under the published authorization (HEF-03).
-      recognition: recognition ?? null,
+      // Only while the gate allows the sale under the published authorization
+      // (HEF-03), and only the two texts the public sees: the reader also
+      // returns the program id (task 31's checkout check), which the strict
+      // response schema refuses (found by the task 68 journey: every listed
+      // entry answered 500).
+      recognition:
+        recognition === undefined
+          ? null
+          : {
+              awardingBody: recognition.awardingBody,
+              recognitionNotes: recognition.recognitionNotes,
+            },
       fees,
     },
   };
