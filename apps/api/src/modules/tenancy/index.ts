@@ -7,7 +7,9 @@ export { TenancyModule } from './tenancy.module.js';
 export type { TenancyModuleOptions } from './tenancy.module.js';
 // The tenant's country, for country-specific reference data (Milestone 1 task 23).
 // Its lifecycle status, for the onboarding steps (Milestone 1 task 21).
+// Who asked for its pending status change, for the evidence reads (task 6b).
 export {
+  readPendingChangeRequester,
   readTenantCountry,
   readTenantProfile,
   readTenantStatus,

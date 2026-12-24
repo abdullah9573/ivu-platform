@@ -129,4 +129,31 @@ describe('purpose registry (M1-6)', () => {
       'franchise.application',
     ]);
   });
+
+  it('names reviewers only for staff evidence of a decided case, never for sensitive or applicant files (M1-6b)', () => {
+    const reviewed = Object.fromEntries(
+      FilePurposeSchema.options
+        .filter((purpose) => (FILE_PURPOSES[purpose].reviewPermissions ?? []).length > 0)
+        .map((purpose) => [purpose, FILE_PURPOSES[purpose].reviewPermissions]),
+    );
+    // The decider of each case's decide route (tasks 19 to 21, Decisions 53).
+    expect(reviewed).toEqual({
+      'franchise.due_diligence': ['franchise.application.decide'],
+      'franchise.agreement': ['franchise.agreement.approve'],
+      'franchise.onboarding_evidence': ['franchise.lifecycle.activate'],
+      'franchise.staff_check': ['franchise.lifecycle.activate'],
+      'franchise.teach_out_plan': ['franchise.lifecycle.activate'],
+      'franchise.teach_out_funding': ['franchise.funding.check'],
+    });
+    for (const [purpose, codes] of Object.entries(reviewed)) {
+      const definition = FILE_PURPOSES[purpose as keyof typeof FILE_PURPOSES];
+      expect(definition.classification).not.toBe('sensitive');
+      // Applicants' own uploads wait for the nosniff header (task 12).
+      expect(definition.selfUpload).not.toBe(true);
+      for (const code of codes ?? []) {
+        expect(CATALOG_PERMISSIONS).toContain(code);
+        expect(code.startsWith('core.file.')).toBe(false);
+      }
+    }
+  });
 });

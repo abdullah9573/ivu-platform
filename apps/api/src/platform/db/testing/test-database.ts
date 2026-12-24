@@ -90,6 +90,7 @@ export const SCRATCH_DATABASES = [
   'scratch_helpdesk',
   'scratch_equivalence',
   'scratch_students',
+  'scratch_evidence_reads',
   'scratch_course_registration',
   'scratch_student_record',
   'scratch_franchise_dashboard',

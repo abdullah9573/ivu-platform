@@ -1371,6 +1371,7 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
           applicationId: app.id,
           documentId: app.transcriptId,
           expect: 'evidence',
+          enabled: true,
           route: '/v1/applications/:applicationId/documents/:documentId/download',
         });
       expect(await problemOf(hqEvidence())).toMatchObject({ status: 404 });
@@ -1387,6 +1388,7 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
         applicationId: app.id,
         documentId: app.transcriptId,
         expect: 'evidence',
+        enabled: true,
         route: '/v1/tenants/:tenantId/applications/:applicationId/documents/:documentId/download',
       });
       expect(link.url).toContain('example-version');
@@ -1405,6 +1407,7 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
             applicationId: app.id,
             documentId: app.identityDocumentId,
             expect: 'evidence',
+            enabled: true,
             route:
               '/v1/tenants/:tenantId/applications/:applicationId/documents/:documentId/download',
           }),
@@ -1418,6 +1421,7 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
             applicationId: app.id,
             documentId: app.transcriptId,
             expect: 'evidence',
+            enabled: true,
             route:
               '/v1/tenants/:tenantId/applications/:applicationId/documents/:documentId/download',
           }),
@@ -1434,6 +1438,7 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
         applicationId: app.id,
         documentId: app.identityDocumentId,
         expect: 'identity',
+        enabled: true,
         route: '/v1/applications/:applicationId/identity-documents/:documentId/download',
       });
       expect(storage.presigned.at(-1)?.key).toMatch(/^sensitive\//);
@@ -1447,6 +1452,7 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
             applicationId: app.id,
             documentId: app.identityDocumentId,
             expect: 'evidence',
+            enabled: true,
             route: '/v1/applications/:applicationId/documents/:documentId/download',
           }),
         ),
@@ -1459,6 +1465,7 @@ describe('eligibility decisions (M1-26, CMS-ADM-03, OPS-03)', () => {
             applicationId: app.id,
             documentId: app.transcriptId,
             expect: 'identity',
+            enabled: true,
             route: '/v1/applications/:applicationId/identity-documents/:documentId/download',
           }),
         ),
