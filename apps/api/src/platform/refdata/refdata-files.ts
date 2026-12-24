@@ -374,6 +374,9 @@ function checkReferences(set: RefdataSet, problems: string[]): void {
   unique('ref.json', 'currency', [...set.ref.currencies.map((currency) => currency.code)]);
   unique('ref.json', 'country', [...set.ref.countries.map((country) => country.code)]);
   unique('ref.json', 'language', [...set.ref.languages.map((language) => language.code)]);
+  unique('ref.json', 'accommodation type', [
+    ...(set.ref.accommodationTypes ?? []).map((type) => type.code),
+  ]);
   for (const country of set.ref.countries) {
     if (!currencies.has(country.defaultCurrency)) {
       problem(

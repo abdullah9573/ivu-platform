@@ -15,6 +15,7 @@ import {
   RegistrarLettersController,
 } from './letters/api/letters.controller.js';
 import { LetterVerificationLimiter } from './letters/application/letter-verification.js';
+import { StudentRecordController } from './student-record/api/student-record.controller.js';
 import { StudentsController } from './students/api/students.controller.js';
 import {
   StudentTransfersController,
@@ -36,6 +37,13 @@ export interface SisLetterOptions {
 export interface SisModuleOptions {
   /** The enrolment letter routes, when the app wires their dependencies. */
   readonly letters?: SisLetterOptions;
+  /**
+   * The key store for the student record routes (Milestone 1 task 67): the
+   * history decrypts the applicant's qualification, accommodations their
+   * details. Defaults to the letters' key store; without one the routes are
+   * not mounted.
+   */
+  readonly keyStore?: PersonalDataKeyStore;
 }
 
 /**
@@ -43,18 +51,21 @@ export interface SisModuleOptions {
  * structure (calendars, sessions, key dates, intakes, course offerings and
  * sections); since task 28, the student's own record; since task 29, course
  * registration (enrollments, waitlists, overrides, external credit, holds);
- * since task 58, enrolment letters; since task 30, student transfers. It uses the API's database clients from DatabaseModule
+ * since task 58, enrolment letters; since task 67, the academic history and
+ * accommodations; since task 30, student transfers. It uses the API's database
+ * clients from DatabaseModule
  * (global).
  */
 @Module({})
 export class SisModule {
   static forRoot(options: SisModuleOptions = {}): DynamicModule {
     const letters = options.letters;
-    const providers: Provider[] =
-      letters === undefined
+    const keyStore = options.keyStore ?? letters?.keyStore;
+    const providers: Provider[] = [
+      ...(keyStore === undefined ? [] : [{ provide: PERSONAL_DATA_KEY_STORE, useValue: keyStore }]),
+      ...(letters === undefined
         ? []
         : [
-            { provide: PERSONAL_DATA_KEY_STORE, useValue: letters.keyStore },
             { provide: LETTER_FILE_STORAGE, useValue: letters.fileStorage },
             {
               provide: LETTER_VERIFICATION_LIMITER,
@@ -62,7 +73,8 @@ export class SisModule {
                 letters.counters === undefined ? {} : { counters: letters.counters },
               ),
             },
-          ];
+          ]),
+    ];
     return {
       module: SisModule,
       controllers: [
@@ -72,6 +84,7 @@ export class SisModule {
         TransfersController,
         StudentTransfersController,
         TenantTransfersController,
+        ...(keyStore === undefined ? [] : [StudentRecordController]),
         ...(letters === undefined
           ? []
           : [OwnLettersController, RegistrarLettersController, LetterVerificationController]),

@@ -14,5 +14,19 @@
       "defaultTimezone": "UTC"
     }
   ],
-  "languages": []
+  "languages": [],
+  "accommodationTypes": [
+    {
+      "code": "extra_time_25",
+      "label": "Example: 25 % extra time in timed assessments (fake test type)",
+      "extraTimeBp": 2500,
+      "status": "active"
+    },
+    {
+      "code": "screen_reader_materials",
+      "label": "Example: learning materials in a screen-reader format (fake test type)",
+      "extraTimeBp": null,
+      "status": "active"
+    }
+  ]
 }

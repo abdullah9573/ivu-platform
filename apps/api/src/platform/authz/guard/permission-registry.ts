@@ -115,6 +115,10 @@ export const PERMISSION_REGISTRY = {
   // comments once within the limit; on the path's franchise tenant, checked
   // again in the database (owner decision 2026-12-19).
   'sis.transfer.accept': role,
+  // Reading a student's accommodations (Milestone 1 task 67, Decisions 46):
+  // the HQ registrar, the only holder, on the HQ object; the database checks
+  // it again and audits every read (D15).
+  'sis.accommodation.read': role,
   'assessment.grade.release': role,
   'credentials.credential.issue': role,
   'curriculum.version.review': role,
