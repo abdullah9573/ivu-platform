@@ -3,7 +3,7 @@ import type {
   Principal,
   RequestAuthorization,
 } from '../../../../platform/index.js';
-import type { HelpdeskCaller } from '../application/helpdesk.js';
+import type { HelpdeskCaller } from '../application/helpdesk-access.js';
 
 /** Thrown when a route runs without what the guards must have set (a wiring bug, 500). */
 class GuardResultMissingError extends Error {

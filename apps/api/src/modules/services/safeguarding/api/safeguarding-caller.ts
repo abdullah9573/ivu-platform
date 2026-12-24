@@ -3,7 +3,7 @@ import type {
   Principal,
   RequestAuthorization,
 } from '../../../../platform/index.js';
-import type { SafeguardingCaller } from '../application/safeguarding.js';
+import type { SafeguardingCaller } from '../application/safeguarding-access.js';
 
 /** Thrown when a route runs without what the guards must have set (a wiring bug, 500). */
 class GuardResultMissingError extends Error {

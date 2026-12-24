@@ -22,6 +22,7 @@ import {
 } from '../domain/student-rules.js';
 import { recordExternalCredits } from '../../course-registration/application/course-registration.js';
 import { raiseEnrollmentAlert } from './enrollment-alerts.js';
+import { raiseEnrollmentWindowAlert } from './enrollment-window-alerts.js';
 
 // Creating the student record and the program enrollment from an accepted
 // application (Milestone 1 task 28; SRS CMS-ADM-05, HEF-01, CMS-SIS-02;
@@ -160,7 +161,7 @@ export async function enrollAcceptedApplication(
     const decision = await checkEnrollmentGate(db, caller, enrollmentGateRequest(facts));
     if (!decision.allowed) {
       // Staff hear that it is held, never why (owner decision 2026-12-24).
-      await raiseEnrollmentAlert(db, caller.context, applicationId);
+      await raiseHeldAlerts(db, caller.context, applicationId);
       return { kind: 'refused', code: decision.reasonCode };
     }
     const written = await callDefiner(
@@ -177,9 +178,23 @@ export async function enrollAcceptedApplication(
     // Approved transfer credit joins the record (task 29, HEF-02).
     await recordExternalCredits(db, caller.context, applicationId);
   } else if (outcome.kind === 'waiting' && HELD_CODES.has(outcome.code)) {
-    await raiseEnrollmentAlert(db, caller.context, applicationId);
+    await raiseHeldAlerts(db, caller.context, applicationId);
   }
   return outcome;
+}
+
+/**
+ * The alerts of a held application: staff hear once that it is held, and
+ * HQ admissions once more when its intake closes within the alert days
+ * (task 28c; the worker's sweep only, the definer checks).
+ */
+async function raiseHeldAlerts(
+  db: Database,
+  context: TransactionContext,
+  applicationId: string,
+): Promise<void> {
+  await raiseEnrollmentAlert(db, context, applicationId);
+  await raiseEnrollmentWindowAlert(db, context, applicationId);
 }
 
 /**
