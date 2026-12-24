@@ -26,6 +26,7 @@ import {
 import { ROLE_GRANTED_TRIGGER } from './triggers/application/role-granted.js';
 import { SAFEGUARDING_CASE_ASSIGNED_TRIGGER } from './triggers/application/safeguarding-case-assigned.js';
 import { ENROLLMENT_ON_HOLD_TRIGGERS } from './triggers/application/enrollment-on-hold.js';
+import { ENROLLMENT_WINDOW_CLOSING_TRIGGER } from './triggers/application/enrollment-window-closing.js';
 import { ADMISSIONS_NOTICE_TRIGGERS } from './triggers/application/admissions-notices.js';
 import { RENEWAL_NOTICE_TRIGGERS } from './triggers/application/renewal-notices.js';
 
@@ -71,6 +72,9 @@ export const NOTIFICATION_TRIGGERS: readonly NotificationTrigger[] = [
   // Milestone 1 task 28: the handling franchise's counsellors and HQ's
   // admissions officers hear that an accepted applicant is not enrolled yet.
   ...(ENROLLMENT_ON_HOLD_TRIGGERS as readonly NotificationTrigger[]),
+  // Milestone 1 task 28c: HQ admissions hears that a held applicant's
+  // intake closes soon.
+  ENROLLMENT_WINDOW_CLOSING_TRIGGER as NotificationTrigger,
   // Milestone 1 task 50: franchise owners and HQ hear of each renewal
   // reminder, HQ of a lapse and of an overdue remediation item (FMS-10).
   ...(RENEWAL_NOTICE_TRIGGERS as readonly NotificationTrigger[]),
