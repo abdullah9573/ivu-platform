@@ -106,6 +106,13 @@ export const AccommodationSchema = z.strictObject({
   details: z.string().nullable(),
   validFrom: InstantSchema,
   validTo: InstantSchema.nullable(),
+  /** The accommodation this one corrects (task 67c); null for an original. */
+  replacesId: UUID.nullable(),
+  /** When it stopped applying before its end, if it did (task 67c). */
+  endedAt: InstantSchema.nullable(),
+  endReason: z.enum(['no_longer_needed', 'recorded_in_error', 'replaced']).nullable(),
+  /** True once the row's own key was destroyed (erasure or retention, D14). */
+  detailsErased: z.boolean(),
 });
 
 /** The response of the accommodation reads. */
@@ -132,6 +139,26 @@ export const RecordAccommodationRequestSchema = z.strictObject({
 /** The response of a recorded accommodation. */
 export const RecordedAccommodationSchema = z.strictObject({ id: UUID });
 
+/** Path of an accommodation changed by the specialist who holds its case (task 67c). */
+export const CaseAccommodationParamsSchema = z.strictObject({
+  ticketId: UUID,
+  accommodationId: UUID,
+});
+
+/** Path of an accommodation changed by the HQ registrar (task 67c). */
+export const StudentAccommodationParamsSchema = z.strictObject({
+  studentId: UUID,
+  accommodationId: UUID,
+});
+
+/** Body of an ending: why it no longer applies (a code, never free text). */
+export const EndAccommodationRequestSchema = z.strictObject({
+  reasonCode: z.enum(['no_longer_needed', 'recorded_in_error']),
+});
+
+/** Body of a correction: the accommodation as it should be (replaces the old row). */
+export const ReplaceAccommodationRequestSchema = RecordAccommodationRequestSchema;
+
 export type AdmissionEvidence = z.infer<typeof AdmissionEvidenceSchema>;
 export type HistoryProgram = z.infer<typeof HistoryProgramSchema>;
 export type HistoryCourse = z.infer<typeof HistoryCourseSchema>;
@@ -141,3 +168,4 @@ export type Accommodation = z.infer<typeof AccommodationSchema>;
 export type AccommodationList = z.infer<typeof AccommodationListSchema>;
 export type RecordAccommodationRequest = z.infer<typeof RecordAccommodationRequestSchema>;
 export type RecordedAccommodation = z.infer<typeof RecordedAccommodationSchema>;
+export type EndAccommodationRequest = z.infer<typeof EndAccommodationRequestSchema>;

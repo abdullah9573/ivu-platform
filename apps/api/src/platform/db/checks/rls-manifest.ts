@@ -1868,8 +1868,12 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
       [PERSON_LINKS_OWNER]: ['SELECT'],
       [SIS_TRANSFERS_OWNER]: ['SELECT'],
     },
-    // A link is only ever closed.
-    columnGrants: { [SIS_LINKS_OWNER]: { valid_to: ['UPDATE'] } },
+    // A link is only ever closed. The accommodation owner reads the tenants
+    // whose holds keep an accommodation (task 67c).
+    columnGrants: {
+      [SIS_LINKS_OWNER]: { valid_to: ['UPDATE'] },
+      [SIS_ACCOMMODATIONS_OWNER]: columns('SELECT', ['student_id', 'tenant_id']),
+    },
   },
   {
     table: 'sis.program_enrollments',
@@ -1886,6 +1890,8 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
     // Column grants to app_api: the table-level grant is HQ's only (task 25
     // privacy review).
     columnGrants: {
+      // The tenants an accommodation's retention asks holds of (task 67c).
+      [SIS_ACCOMMODATIONS_OWNER]: columns('SELECT', ['student_id', 'enrolled_via_tenant_id']),
       // The offboarding of an exited franchise (task 52).
       [OFFBOARDING_OWNER]: columns('SELECT', [
         'id',
@@ -1991,6 +1997,20 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
   // and inserts, through audited definers; no login role has a grant.
   {
     table: 'sensitive.accommodations',
+    kind: 'S',
+    scopeColumns: ['student_id'],
+    grants: { [SIS_ACCOMMODATIONS_OWNER]: ['SELECT', 'INSERT'] },
+  },
+  // Their endings and key destructions (Milestone 1 task 67c): append-only,
+  // the same owner only.
+  {
+    table: 'sensitive.accommodation_endings',
+    kind: 'S',
+    scopeColumns: ['student_id'],
+    grants: { [SIS_ACCOMMODATIONS_OWNER]: ['SELECT', 'INSERT'] },
+  },
+  {
+    table: 'sensitive.accommodation_key_destructions',
     kind: 'S',
     scopeColumns: ['student_id'],
     grants: { [SIS_ACCOMMODATIONS_OWNER]: ['SELECT', 'INSERT'] },
@@ -3592,6 +3612,13 @@ const SERVICES_TABLES: readonly ManifestTable[] = [
         'reason_code',
       ]),
     },
+  },
+  // Helpdesk ticket keys destroyed under their retention rule (task 67c).
+  {
+    table: 'services.ticket_key_destructions',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [HELPDESK_OWNER]: ['SELECT', 'INSERT'] },
   },
   {
     table: 'services.helpdesk_activity',
@@ -5598,6 +5625,32 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'sis.academic_history(uuid, uuid)': ['app_api'],
   'sis.record_accommodation(uuid, text, uuid, bytea, timestamp with time zone, uuid)': ['app_api'],
   'sis.student_accommodations(uuid, uuid)': ['app_api'],
+  // Accommodation lifecycle and privacy (Milestone 1 task 67c): privacy's
+  // answers for their owners only; the changes, read and erasure steps for
+  // app_api; the retention sweeps for app_worker.
+  'core.caller_holds_privacy_request_permission()': [PRIVACY_REQUESTS_OWNER],
+  'privacy.erasure_allows_sis(uuid, uuid)': [SIS_ACCOMMODATIONS_OWNER],
+  'privacy.export_allows_sis(uuid, uuid)': [SIS_ACCOMMODATIONS_OWNER],
+  'privacy.retention_on_hold(uuid, uuid[])': [SIS_ACCOMMODATIONS_OWNER],
+  'privacy.erasure_started(uuid)': [SIS_ACCOMMODATIONS_OWNER],
+  'privacy.retention_cutoff(text)': [SIS_ACCOMMODATIONS_OWNER, HELPDESK_OWNER],
+  'sis.accommodation_for_change(uuid, uuid, uuid)': [],
+  'sis.end_accommodation(uuid, uuid, uuid, text, uuid)': ['app_api'],
+  'sis.replace_accommodation(uuid, uuid, uuid, text, uuid, bytea, timestamp with time zone, uuid)':
+    ['app_api'],
+  'sis.student_accommodations_v2(uuid, uuid)': ['app_api'],
+  'sis.accommodation_hold_tenants(uuid, uuid)': [],
+  'sis.erasure_accommodation_keys(uuid, uuid)': ['app_api'],
+  'sis.destroy_accommodation_key(uuid, uuid, uuid)': ['app_api'],
+  'sis.export_accommodations(uuid, uuid)': ['app_api'],
+  'sis.guard_accommodation_insert()': [],
+  'sis.retention_accommodation_keys(uuid, integer)': ['app_worker'],
+  'sis.destroy_accommodation_key_for_retention(uuid)': ['app_worker'],
+  'services.ticket_key_due(services.tickets, timestamp with time zone)': [],
+  'services.helpdesk_ticket_held(services.tickets)': [],
+  'services.guard_helpdesk_ticket_delete_v2()': [],
+  'services.retention_ticket_keys(uuid, uuid, integer)': ['app_worker'],
+  'services.destroy_ticket_key_for_retention(uuid, uuid)': ['app_worker'],
   // Enrolment letters (Milestone 1 task 58): core answers the two letter
   // checks to the letter owner only; the helpers run as that owner; the
   // API calls the steps, the reads and the public verification.

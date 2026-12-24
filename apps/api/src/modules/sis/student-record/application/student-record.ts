@@ -9,11 +9,9 @@ import { NotFoundException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import {
   HQ_TENANT_ID,
-  KeyStoreError,
   executeIdempotent,
   getCorrelationId,
   personKeyId,
-  storedCiphertext,
   withTransactionContext,
   type Database,
   type IdempotentOutcome,
@@ -26,6 +24,7 @@ import {
   type StructureWriteRequest,
 } from '../../academic-structure/application/structure-access.js';
 import { courseProblem } from '../../course-registration/application/course-registration.js';
+import { accommodationOf, decryptOrNull, type AccommodationRow } from './accommodation-rows.js';
 
 // The student record: academic history and accommodations (Milestone 1 task
 // 67; SRS CMS-SIS-01, NFR-06; data model 2.7, 2.16; database design D14,
@@ -66,26 +65,6 @@ async function mapped<T>(work: () => Promise<T>): Promise<T> {
     return await work();
   } catch (error) {
     throw courseProblem(error);
-  }
-}
-
-/** Decrypts one value for the reader; null when the key is gone (erasure, D14). */
-async function decryptOrNull(
-  keyStore: PersonalDataKeyStore,
-  readerId: string,
-  dekId: string,
-  bytes: Buffer,
-): Promise<string | null> {
-  try {
-    const plain = await keyStore.decrypt(
-      { kind: 'person', id: readerId },
-      storedCiphertext(dekId, bytes),
-    );
-    return plain.toString('utf8');
-  } catch (error) {
-    // A key store that is not configured still fails (503), never "none".
-    if (error instanceof KeyStoreError && error.message !== 'keystore.not_configured') return null;
-    throw error;
   }
 }
 
@@ -198,21 +177,6 @@ export async function readAcademicHistory(
   });
 }
 
-interface AccommodationRow extends Record<string, unknown> {
-  id: string;
-  accommodation_type: string;
-  label: string | null;
-  extra_time_bp: number | null;
-  dek_id: string;
-  details_enc: Buffer | null;
-  valid_from: Date | string;
-  valid_to: Date | string | null;
-}
-
-function iso(value: Date | string | null): string | null {
-  return value === null ? null : new Date(value).toISOString();
-}
-
 /**
  * A student's accommodations for the student or the HQ registrar only
  * (Decisions 46); the definer audits every read (D15). Unknown student: 404.
@@ -228,28 +192,17 @@ export async function readAccommodations(
     withTransactionContext(db, reader.context, async (tx) => {
       const result = await tx.execute<AccommodationRow>(
         sql`SELECT a.id::text, a.accommodation_type, a.label, a.extra_time_bp, a.dek_id::text,
-                   a.details_enc, a.valid_from, a.valid_to
-              FROM sis.student_accommodations(${studentId}::uuid,
-                                              ${getCorrelationId() ?? null}::uuid) a`,
+                   a.details_enc, a.valid_from, a.valid_to, a.replaces_id::text, a.ended_at,
+                   a.end_reason, a.key_destroyed
+              FROM sis.student_accommodations_v2(${studentId}::uuid,
+                                                 ${getCorrelationId() ?? null}::uuid) a`,
       );
       return result.rows;
     }),
   );
   const accommodations: Accommodation[] = [];
-  for (const row of rows) {
-    accommodations.push({
-      id: row.id,
-      accommodationType: row.accommodation_type,
-      label: row.label,
-      extraTimeBp: row.extra_time_bp,
-      details:
-        row.details_enc === null
-          ? null
-          : await decryptOrNull(keyStore, reader.personId, row.dek_id, row.details_enc),
-      validFrom: iso(row.valid_from)!,
-      validTo: iso(row.valid_to),
-    });
-  }
+  for (const row of rows)
+    accommodations.push(await accommodationOf(keyStore, reader.personId, row));
   return accommodations;
 }
 
@@ -268,8 +221,8 @@ export async function recordAccommodation(
 ): Promise<{ readonly outcome: IdempotentOutcome<string>; readonly id: string }> {
   // The key is made before the transaction (the key store is outside it); a
   // refused or replayed request leaves an unused key, which holds nothing.
-  // TODO(M1-67c): destroy these row keys on the student's erasure and under
-  // a retention rule (a person's erasure destroys only the person's key).
+  // Each row key is destroyed on the student's erasure or under the
+  // retention rule `accommodation` (task 67c, accommodation-privacy.ts).
   const dekId = await keyStore.createDataKey();
   const details =
     body.details === undefined
