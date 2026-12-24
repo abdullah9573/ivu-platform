@@ -94,12 +94,11 @@ describe('OpenFGA model against a real server (FGA-2)', () => {
     });
   }
 
-  it('uses the same pinned image as the local stack', () => {
-    const compose = readFileSync(
-      new URL('../../../../../../docker/openfga/compose.yaml', import.meta.url),
-      'utf8',
-    );
-    expect(compose).toContain(`image: ${OPENFGA_IMAGE}`);
+  it('uses the same pinned image as the local stack and the shared test stack', () => {
+    for (const file of ['docker/openfga/compose.yaml', 'docker/test-shared/compose.yaml']) {
+      const compose = readFileSync(new URL(`../../../../../../${file}`, import.meta.url), 'utf8');
+      expect(compose).toContain(`image: ${OPENFGA_IMAGE}`);
+    }
   });
 
   it('accepts the deployed model as the reviewed one, and refuses any other (FGA-2)', async () => {

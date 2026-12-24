@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainers';
+import { specContainerLabels } from '../../../../platform/db/testing/shared-state.js';
 import { LocalMailSinkSender } from './local-mail-sink-sender.js';
 
 // The local mail sink against the real Mailpit image of docker/mailpit
@@ -23,6 +24,8 @@ describe('local mail sink (Mailpit, M1-7)', () => {
       .withExposedPorts(8025)
       .withWaitStrategy(Wait.forHttp('/readyz', 8025))
       .withStartupTimeout(120_000)
+      // Shared local runs: removed by the next run after a crash (Ryuk is off).
+      .withLabels(specContainerLabels())
       .start();
     baseUrl = `http://${container.getHost()}:${container.getMappedPort(8025)}`;
   });
