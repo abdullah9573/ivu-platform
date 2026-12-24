@@ -36,8 +36,8 @@ import { onboardingWriteOf } from './onboarding.controller.js';
 
 // How a franchise ends (Milestone 1 tasks 21, 50 and 51; FMS-08, FMS-10):
 // termination, expiry and exit, each requested by one HQ person and
-// approved or rejected by a second. See franchise-lifecycle.controller.ts
-// for the route rules.
+// approved by a second; a second person rejects it, or the requester
+// withdraws it. See franchise-lifecycle.controller.ts for the route rules.
 
 /** HQ's routes that end a franchise. */
 @Controller('franchises/:tenantId')
