@@ -9067,6 +9067,23 @@ ALTER FUNCTION core.caller_holds_hq_privacy_permission(p_permission_code text) O
 COMMENT ON FUNCTION core.caller_holds_hq_privacy_permission(p_permission_code text) IS 'The signed-in caller holds the privacy permission (or core.data_export.approve) on the HQ tenant (Milestone 1 task 46).';
 
 --
+-- Name: caller_holds_lifecycle_permission(text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_holds_lifecycle_permission(p_permission_code text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_permission_code = ANY (ARRAY['franchise.lifecycle.activate'::text, 'franchise.lifecycle.suspend'::text, 'franchise.lifecycle.reinstate'::text, 'franchise.lifecycle.terminate'::text])) AND (app.person_id() IS NOT NULL) AND core.holds_hq_permission(app.person_id(), p_permission_code));
+
+ALTER FUNCTION core.caller_holds_lifecycle_permission(p_permission_code text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_holds_lifecycle_permission(p_permission_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_holds_lifecycle_permission(p_permission_code text) IS 'The signed-in caller holds one of the four franchise lifecycle codes on HQ (pending change list, Milestone 1 task 15b).';
+
+--
 -- Name: caller_holds_link_release_permission(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -72099,6 +72116,13 @@ GRANT ALL ON FUNCTION core.caller_holds_hq_admissions_permission(p_permission_co
 
 REVOKE ALL ON FUNCTION core.caller_holds_hq_privacy_permission(p_permission_code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.caller_holds_hq_privacy_permission(p_permission_code text) TO app_api;
+
+--
+-- Name: FUNCTION caller_holds_lifecycle_permission(p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_holds_lifecycle_permission(p_permission_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_holds_lifecycle_permission(p_permission_code text) TO app_api;
 
 --
 -- Name: FUNCTION caller_holds_link_release_permission(); Type: ACL; Schema: core; Owner: fn_core_identity
