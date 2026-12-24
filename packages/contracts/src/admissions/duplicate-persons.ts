@@ -68,9 +68,21 @@ export const DuplicatePersonEventSchema = z.strictObject({
   createdAt: z.iso.datetime(),
 });
 
+/**
+ * An open request to release a `linked` flag (Milestone 1 task 28c; owner
+ * decision 2026-12-24): a second, different HQ officer completes it.
+ */
+export const DuplicateLinkReleaseSchema = z.strictObject({
+  id: UUID,
+  requestedBy: UUID,
+  requestedAt: z.iso.datetime(),
+});
+
 /** One flag with its timeline (GET /v1/duplicate-persons/{flagId}). */
 export const DuplicatePersonFlagDetailSchema = DuplicatePersonFlagSchema.extend({
   events: z.array(DuplicatePersonEventSchema).max(1000),
+  /** The open release request of a linked flag, if any (task 28c). */
+  linkRelease: DuplicateLinkReleaseSchema.nullable(),
 });
 
 /** A page of flags. */
@@ -83,6 +95,9 @@ export const ListDuplicatePersonsQuerySchema = PageQuerySchema.extend({
 
 /** Path of the routes on one flag. */
 export const DuplicatePersonParamsSchema = z.strictObject({ flagId: UUID });
+
+/** Path of the routes on one release of a flag (task 28c). */
+export const DuplicateLinkReleaseParamsSchema = z.strictObject({ flagId: UUID, releaseId: UUID });
 
 /** Body of every step on a flag: the row version it was read at. */
 export const DecideDuplicatePersonRequestSchema = z.strictObject({
@@ -103,3 +118,5 @@ export type DuplicatePersonFlagPage = z.infer<typeof DuplicatePersonFlagPageSche
 export type ListDuplicatePersonsQuery = z.infer<typeof ListDuplicatePersonsQuerySchema>;
 /** Body of every step on a flag. */
 export type DecideDuplicatePersonRequest = z.infer<typeof DecideDuplicatePersonRequestSchema>;
+/** An open release request of a linked flag. */
+export type DuplicateLinkRelease = z.infer<typeof DuplicateLinkReleaseSchema>;

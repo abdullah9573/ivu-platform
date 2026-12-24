@@ -69,6 +69,11 @@ const REFUSALS: Readonly<
     code: 'admissions.duplicate_person_unavailable',
   },
   'admissions.version_conflict': { status: 409, code: 'admissions.version_conflict' },
+  // Two-officer release of a linked flag (task 28c, migration 20261231000200).
+  'admissions.link_release_not_found': { status: 404, code: 'not_found' },
+  'admissions.link_release_exists': { status: 409, code: 'admissions.link_release_exists' },
+  'admissions.link_release_not_open': { status: 409, code: 'admissions.link_release_not_open' },
+  'admissions.link_release_required': { status: 409, code: 'admissions.link_release_required' },
 };
 
 /** The database refusal behind an error: its SQLSTATE, message prefix and constraint. */
@@ -133,6 +138,9 @@ export function leadProblem(error: unknown): unknown {
   // One open lead per person and franchise (OPS-02 deduplication in the tenant).
   if (refusal.sqlState === '23505' && refusal.constraint === 'leads_open_email_unique') {
     return new ConflictException({ code: 'admissions.lead_exists' });
+  }
+  if (refusal.sqlState === '23505' && refusal.constraint === 'duplicate_link_releases_one_live') {
+    return new ConflictException({ code: 'admissions.link_release_exists' });
   }
   // A deadlock or serialisation failure changed nothing (the transaction
   // and its idempotency key rolled back): the client retries with the same key.

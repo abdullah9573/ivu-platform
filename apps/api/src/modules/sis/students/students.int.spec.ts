@@ -51,6 +51,10 @@ import { readOwnEmergencyContact, setOwnEmergencyContact } from '../../identity/
 import { notificationJobSet, type EmailMessage } from '../../notifications/index.js';
 import { publishEnrollmentAlerts } from './application/enrollment-alerts.js';
 import {
+  publishEnrollmentWindowAlerts,
+  readEnrollmentWindowAlert,
+} from './application/enrollment-window-alerts.js';
+import {
   enrollAcceptedApplication,
   reconcileStudentPersonLinks,
   runEnrollmentSweep,
@@ -105,6 +109,11 @@ const COMPLETE: FormAnswers = {
 };
 
 let birthDays = 0;
+
+/** A civil date `days` from today (UTC). */
+function dateFromToday(days: number): string {
+  return new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
 /** The complete answers in a market, with a birth date no other applicant of this file has. */
 function uniqueAnswers(countryOfResidence: string): FormAnswers {
   birthDays += 1;
@@ -1332,6 +1341,56 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
           [app.id],
         ),
       ).toEqual([{ audience: 'hq', recipient: officer.personId }]);
+      // Task 28c: once the intake closes within the alert days (14), HQ
+      // admissions hears again, once, with the days left and no reason.
+      const window = await ownerRows<{ session_id: string; starts_on: string; ends_on: string }>(
+        ['admissions.applications'],
+        `SELECT s.id::text AS session_id, s.starts_on::text, s.ends_on::text
+           FROM admissions.applications a JOIN sis.intakes i ON i.id = a.intake_id
+           JOIN sis.academic_sessions s ON s.id = i.session_id WHERE a.id = $1`,
+        [app.id],
+      );
+      const moveSession = (startsOn: string, endsOn: string) =>
+        ownerRows(
+          [],
+          `UPDATE sis.academic_sessions SET starts_on = $2::date, ends_on = $3::date
+            WHERE id = $1 RETURNING id`,
+          [window[0]!.session_id, startsOn, endsOn],
+        );
+      const workerCaller = {
+        context: { tenantIds: [HQ_TENANT_ID], personId: null, scopeAll: false },
+        actor: { type: 'system' as const, id: null },
+      };
+      try {
+        await moveSession(dateFromToday(-30), dateFromToday(10));
+        for (let run = 0; run < 2; run += 1) {
+          await enrollAcceptedApplication(worker.writer, workerCaller, app.id, facts);
+        }
+        expect(
+          await ownerRows<{ recipient: string; ends: string }>(
+            ['sis.enrollment_window_alerts'],
+            `SELECT recipient_person_id::text AS recipient, window_ends_on::text AS ends
+               FROM sis.enrollment_window_alerts WHERE application_id = $1`,
+            [app.id],
+          ),
+        ).toEqual([{ recipient: officer.personId, ends: dateFromToday(10) }]);
+        expect(await publishEnrollmentWindowAlerts(worker.writer)).toBeGreaterThanOrEqual(1);
+        const read = await withTransactionContext(
+          worker.writer,
+          workerCaller.context,
+          async (tx) => {
+            const [alert] = await ownerRows<{ id: string }>(
+              ['sis.enrollment_window_alerts'],
+              `SELECT id::text FROM sis.enrollment_window_alerts WHERE application_id = $1`,
+              [app.id],
+            );
+            return readEnrollmentWindowAlert(tx, alert!.id);
+          },
+        );
+        expect(read).toMatchObject({ daysLeft: 10, recipientCurrent: true });
+      } finally {
+        await moveSession(window[0]!.starts_on, window[0]!.ends_on);
+      }
       // The history the franchise reads has the neutral reason only, and it
       // reads neither when the student first enrolled nor the record's time.
       const franchiseView = await as(

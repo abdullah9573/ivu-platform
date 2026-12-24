@@ -51,6 +51,7 @@ import {
   attachDocument,
   createApplication,
   createLead,
+  completeLinkRelease,
   decideDuplicatePerson,
   listDuplicatePersons,
   readDuplicatePerson,
@@ -58,6 +59,8 @@ import {
   listTenantApplications,
   readOwnApplication,
   readPrivacyNotice,
+  requestLinkRelease,
+  withdrawLinkRelease,
   readTenantApplication,
   reassignApplication,
   flagOpenDuplicatePersons,
@@ -1866,6 +1869,30 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
       );
     }
 
+    async function release(
+      person: FakePerson,
+      flagId: string,
+      step: 'request' | 'complete' | 'withdraw',
+      arg: number | string,
+    ) {
+      const caller = await callerOf(person);
+      const idempotency = idem(`POST /v1/duplicate-persons/{flagId}/link-releases/${step}`, {
+        arg,
+      });
+      if (step === 'request') {
+        return requestLinkRelease(api.writer, {
+          caller,
+          idempotency,
+          flagId,
+          rowVersion: Number(arg),
+        });
+      }
+      const releaseId = String(arg);
+      return step === 'complete'
+        ? completeLinkRelease(api.writer, { caller, idempotency, flagId, releaseId })
+        : withdrawLinkRelease(api.writer, { caller, idempotency, flagId, releaseId });
+    }
+
     async function duplicatePair(label: string) {
       const birthDate = uniqueBirthDate();
       const first = await submitted(franchiseA, `${label}-first`, birthDate);
@@ -1998,12 +2025,29 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
         status: 409,
         code: 'admissions.duplicate_person_transition_invalid',
       });
-      const reopened = await step(officer, flagId, 'reopen', 3);
+      // One officer can no longer undo a two-officer link (task 28c).
+      expect(await problemOf(step(officer, flagId, 'reopen', 3))).toMatchObject({
+        status: 409,
+        code: 'admissions.link_release_required',
+      });
+      const requested = await release(officer, flagId, 'request', 3);
+      const releaseId = requested.flag.linkRelease!.id;
+      expect(requested.flag).toMatchObject({
+        status: 'linked',
+        linkRelease: { requestedBy: officer.personId },
+      });
+      // The requester never completes their own release.
+      expect(await problemOf(release(officer, flagId, 'complete', releaseId))).toMatchObject({
+        status: 403,
+        code: 'admissions.duplicate_person_self_approval',
+      });
+      const reopened = await release(officerB, flagId, 'complete', releaseId);
       expect(reopened.flag).toMatchObject({
         status: 'open',
         proposedBy: null,
         decidedBy: null,
         rowVersion: 4,
+        linkRelease: null,
       });
       const kept = await step(officerB, flagId, 'keep_separate', 4);
       expect(kept.flag).toMatchObject({ status: 'kept_separate', decidedBy: officerB.personId });
@@ -2012,7 +2056,7 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
         ['open', null],
         ['link_proposed', officer.personId],
         ['linked', officerB.personId],
-        ['open', officer.personId],
+        ['open', officerB.personId],
         ['kept_separate', officerB.personId],
       ]);
       // Each flag and each step is audited on the HQ stream, IDs and codes only.
@@ -2029,7 +2073,7 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
         ['admissions.duplicate_person.flagged', 'identity_match', null],
         ['admissions.duplicate_person.decided', 'propose_link', officer.personId],
         ['admissions.duplicate_person.decided', 'approve_link', officerB.personId],
-        ['admissions.duplicate_person.decided', 'reopen', officer.personId],
+        ['admissions.duplicate_person.decided', 'reopen', officerB.personId],
         ['admissions.duplicate_person.decided', 'keep_separate', officerB.personId],
       ]);
       for (const row of audit) {
@@ -2047,6 +2091,54 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
         ),
       );
       expect(failure.code).toBe('42501');
+    });
+
+    it('keeps one open release per link, withdrawn only by its requester (M1-28c)', async () => {
+      const { flagId } = await duplicatePair('release');
+      await step(officer, flagId, 'propose_link', 1);
+      await step(officerB, flagId, 'approve_link', 2);
+      // Only a link is released, and only at the version read.
+      expect(await problemOf(release(officer, flagId, 'request', 2))).toMatchObject({
+        status: 409,
+        code: 'admissions.version_conflict',
+      });
+      const first = await release(officer, flagId, 'request', 3);
+      const releaseId = first.flag.linkRelease!.id;
+      expect(await problemOf(release(officerB, flagId, 'request', 3))).toMatchObject({
+        status: 409,
+        code: 'admissions.link_release_exists',
+      });
+      expect(await problemOf(release(officerB, flagId, 'withdraw', releaseId))).toMatchObject({
+        status: 409,
+        code: 'admissions.link_release_not_open',
+      });
+      const withdrawn = await release(officer, flagId, 'withdraw', releaseId);
+      expect(withdrawn.flag).toMatchObject({ status: 'linked', linkRelease: null });
+      expect(await problemOf(release(officerB, flagId, 'complete', releaseId))).toMatchObject({
+        status: 409,
+        code: 'admissions.link_release_not_open',
+      });
+      // The release rows are append-only history: never deleted.
+      const failure = await failureOf(
+        asTableOwner(['admissions.duplicate_link_releases'], (client) =>
+          client.query(`DELETE FROM admissions.duplicate_link_releases WHERE flag_id = $1`, [
+            flagId,
+          ]),
+        ),
+      );
+      expect(failure.code).toBe('23001');
+      // Every step is audited on the HQ stream, IDs and codes only.
+      const audit = await asTableOwner(['audit.events'], async (client) => {
+        const { rows } = await client.query<{ action: string }>(
+          `SELECT action FROM audit.events WHERE target_id = $1 ORDER BY occurred_at, id`,
+          [releaseId],
+        );
+        return rows;
+      });
+      expect(audit.map((row) => row.action)).toEqual([
+        'admissions.duplicate_person.release_requested',
+        'admissions.duplicate_person.release_withdrawn',
+      ]);
     });
 
     it('lets a proposer withdraw a proposal, and refuses anyone without the review permission', async () => {

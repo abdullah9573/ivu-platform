@@ -60,6 +60,13 @@ const RENEWAL_TEMPLATE_MIGRATION = fileURLToPath(
   ),
 );
 
+const WINDOW_TEMPLATE_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261231000400_enrollment_window_templates.pre.sql',
+    import.meta.url,
+  ),
+);
+
 const FIXTURE: EmailTemplateContent = {
   code: 'fixture.notice',
   versionNo: 1,
@@ -157,6 +164,15 @@ describe('email templates (data model 2.15, M1-7)', () => {
     for (const template of renewal) {
       expect(sql).toContain(`'\\x${templateContentHash(template).toString('hex')}'::bytea`);
     }
+  });
+
+  it('pins the intake-closing alert by its hash and names the number and days only (M1-28c)', async () => {
+    const sql = await readFile(WINDOW_TEMPLATE_MIGRATION, 'utf8');
+    const template = EMAIL_TEMPLATES[templateKey('sis.enrollment_window_closing_hq', 1, 'en')]!;
+    expect(sql).toContain(`'\\x${templateContentHash(template).toString('hex')}'::bytea`);
+    // Never why it is held: a duplicate-person review is HQ's knowledge (task 25).
+    expect(template.variables).toEqual(['applicationNumber', 'daysLeft']);
+    expect(template.text).not.toMatch(/duplicate|refus|reason/i);
   });
 
   it('changes the hash when the text changes, so a new text needs a new version', () => {

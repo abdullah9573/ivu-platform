@@ -1,5 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
 import type {
+  DuplicateLinkRelease,
   DuplicatePersonEvent,
   DuplicatePersonFlag,
   DuplicatePersonFlagDetail,
@@ -59,7 +60,7 @@ export async function flagDuplicatePersons(
 }
 
 /** The transaction context of an HQ queue route: the HQ tenant only. */
-function hqContext(caller: LeadCaller): TransactionContext {
+export function hqContext(caller: LeadCaller): TransactionContext {
   if (!caller.tenantIds.includes(HQ_TENANT_ID)) throw new NotFoundException();
   return { tenantIds: [HQ_TENANT_ID], personId: caller.personId, scopeAll: false };
 }
@@ -133,7 +134,28 @@ function notAboutCaller(callerId: string) {
   return sql`f.person_id <> ${callerId}::uuid AND f.other_person_id <> ${callerId}::uuid`;
 }
 
-async function readFlagIn(
+/** The open release request of a flag, if any (task 28c). */
+async function openReleaseIn(
+  tx: ContextTransaction,
+  flagId: string,
+): Promise<DuplicateLinkRelease | null> {
+  const result = await tx.execute<{ id: string; requested_by: string; requested_at: string }>(
+    sql`SELECT r.id::text, r.requested_by::text, r.requested_at
+          FROM admissions.duplicate_link_releases r
+         WHERE r.tenant_id = ${HQ_TENANT_ID}::uuid AND r.flag_id = ${flagId}::uuid
+           AND r.status = 'requested'`,
+  );
+  const row = result.rows[0];
+  if (row === undefined) return null;
+  return {
+    id: row.id,
+    requestedBy: row.requested_by,
+    requestedAt: new Date(row.requested_at).toISOString(),
+  };
+}
+
+/** One flag with its timeline and open release, as the caller may see it (404 otherwise). */
+export async function readFlagIn(
   tx: ContextTransaction,
   callerId: string,
   flagId: string,
@@ -152,7 +174,11 @@ async function readFlagIn(
          ORDER BY e.created_at, e.id
          LIMIT 1000`,
   );
-  return { ...toFlag(row), events: events.rows.map(toEvent) };
+  return {
+    ...toFlag(row),
+    events: events.rows.map(toEvent),
+    linkRelease: await openReleaseIn(tx, flagId),
+  };
 }
 
 /** The HQ queue, newest first, in keyset pages (D19). */

@@ -83,6 +83,12 @@ export {
   listDuplicatePersons,
   readDuplicatePerson,
 } from './duplicate-persons/application/duplicate-persons.js';
+// Two-officer release of a linked flag (Milestone 1 task 28c).
+export {
+  completeLinkRelease,
+  requestLinkRelease,
+  withdrawLinkRelease,
+} from './duplicate-persons/application/link-releases.js';
 export type {
   DuplicatePersonAction,
   DuplicatePersonOutcome,

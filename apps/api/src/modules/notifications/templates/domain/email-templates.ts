@@ -366,4 +366,20 @@ export const EMAIL_TEMPLATES: Readonly<Record<string, EmailTemplateContent>> = {
       'This message was sent by IVU. Replies to this address are not read.\n',
     variables: ['itemId'],
   },
+  // A held accepted applicant's intake closes soon (Milestone 1 task 28c,
+  // owner decision 2026-12-24; migration 20261231000400): the application
+  // number and the days left only, never why it is held.
+  [templateKey('sis.enrollment_window_closing_hq', 1, 'en')]: {
+    code: 'sis.enrollment_window_closing_hq',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'IVU: an accepted applicant may miss their intake',
+    text:
+      'Hello,\n\n' +
+      'The applicant of application {{applicationNumber}} accepted their offer but is not ' +
+      'enrolled yet, and the intake closes in {{daysLeft}} days.\n\n' +
+      'Sign in to the IVU staff portal to see what is needed before the intake closes.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['applicationNumber', 'daysLeft'],
+  },
 };
