@@ -149,6 +149,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/franchises/{tenantId}/terminate',
       '/v1/franchises/{tenantId}/terminate/{changeId}/approve',
       '/v1/franchises/{tenantId}/terminate/{changeId}/reject',
+      // The public website inquiry (Milestone 1 task 33).
+      '/v1/inquiries',
       '/v1/intakes',
       '/v1/intakes/{intakeId}',
       '/v1/invitations/accept',

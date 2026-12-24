@@ -8,7 +8,7 @@ import {
 
 // The lead rules the API applies before the database guard (Milestone 1
 // task 23; OPS-02; threat model PG-12). The database guard
-// (admissions.guard_lead_change()) is the wall; these keep the answers and
+// (admissions.guard_lead_change_v2()) is the wall; these keep the answers and
 // the allowed actions the screens show in line with it.
 
 describe('lead status steps (OPS-02)', () => {

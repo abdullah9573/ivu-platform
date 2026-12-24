@@ -8,3 +8,5 @@ export const ADMISSIONS_APPLICANT_CLIENT_IDS = Symbol('ADMISSIONS_APPLICANT_CLIE
 export const ADMISSIONS_FILE_STORAGE = Symbol('ADMISSIONS_FILE_STORAGE');
 /** Whether staff document downloads are served (TODO(M1-12): nosniff first). */
 export const ADMISSIONS_STAFF_DOWNLOADS = Symbol('ADMISSIONS_STAFF_DOWNLOADS');
+/** Whether the public website inquiry route is open (PUBLIC_INQUIRIES_ENABLED; TODO(M1-12)). */
+export const ADMISSIONS_PUBLIC_INQUIRIES = Symbol('ADMISSIONS_PUBLIC_INQUIRIES');

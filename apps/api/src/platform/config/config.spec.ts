@@ -60,6 +60,7 @@ describe('parseConfig', () => {
       AUTH_SERVICE_CLIENT_IDS: ['ivu-worker'],
       AUTH_REGISTRATION_CLIENT_IDS: ['ivu-applicant'],
       SELF_REGISTRATION_ENABLED: false,
+      PUBLIC_INQUIRIES_ENABLED: false,
       ACCOUNTING_EXPORT_PROVIDER: 'none',
       ESIGNATURE_PROVIDER: 'none',
       PAYMENT_PROVIDER: 'none',
@@ -282,6 +283,19 @@ describe('sign-in settings (threat model IDN-2, IDN-9)', () => {
 
     expect(error.variables).toEqual(['SELF_REGISTRATION_ENABLED']);
     expect(parseConfig(productionAuth).SELF_REGISTRATION_ENABLED).toBe(false);
+  });
+
+  it('keeps the public inquiry closed in production until the edge CAPTCHA exists (task 33)', () => {
+    const error = captureError(() =>
+      parseConfig({ ...productionAuth, PUBLIC_INQUIRIES_ENABLED: 'true' }),
+    );
+
+    expect(error.variables).toEqual(['PUBLIC_INQUIRIES_ENABLED']);
+    expect(parseConfig(productionAuth).PUBLIC_INQUIRIES_ENABLED).toBe(false);
+    expect(
+      parseConfig({ NODE_ENV: 'development', PUBLIC_INQUIRIES_ENABLED: 'true' })
+        .PUBLIC_INQUIRIES_ENABLED,
+    ).toBe(true);
   });
 
   it('lets local development open self-registration, and only with exactly true', () => {

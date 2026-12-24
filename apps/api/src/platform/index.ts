@@ -44,6 +44,7 @@ export type { ApiAppSettings } from './http/api-app.js';
 export { ApiRoute, ApiValidationPipe, ResponseContractInterceptor } from './http/api-contract.js';
 export type { ApiRouteContract } from './http/api-contract.js';
 export { BodyLimit, DEFAULT_BODY_LIMIT_BYTES } from './http/body-limit.js';
+export { assertPublicPathOpen } from './http/public-path-gate.js';
 export {
   corsOptions,
   CORS_ALLOWED_HEADERS,
