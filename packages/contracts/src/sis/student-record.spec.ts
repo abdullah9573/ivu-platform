@@ -1,4 +1,8 @@
-import { AccommodationSchema, RecordAccommodationRequestSchema } from '../index.js';
+import {
+  AccommodationSchema,
+  EndAccommodationRequestSchema,
+  RecordAccommodationRequestSchema,
+} from '../index.js';
 
 // Student record contracts (Milestone 1 task 67; CMS-SIS-01, NFR-06). Fake
 // values only.
@@ -44,7 +48,22 @@ describe('student record contracts (CMS-SIS-01)', () => {
         details: null,
         validFrom: '2026-12-27T10:00:00.000Z',
         validTo: null,
+        replacesId: null,
+        endedAt: null,
+        endReason: null,
+        detailsErased: false,
       }).success,
     ).toBe(true);
+  });
+
+  it('ends an accommodation with a known code only (task 67c)', () => {
+    expect(
+      EndAccommodationRequestSchema.safeParse({ reasonCode: 'no_longer_needed' }).success,
+    ).toBe(true);
+    expect(EndAccommodationRequestSchema.safeParse({ reasonCode: 'replaced' }).success).toBe(false);
+    expect(
+      EndAccommodationRequestSchema.safeParse({ reasonCode: 'recorded_in_error', note: 'x' })
+        .success,
+    ).toBe(false);
   });
 });
