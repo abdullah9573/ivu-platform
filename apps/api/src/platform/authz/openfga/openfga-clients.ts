@@ -9,13 +9,6 @@ import {
   type WriteAuthorizationModelRequest,
 } from '@openfga/sdk';
 import {
-  ACCESS_CONTROL_MODEL,
-  ACCESS_CONTROL_MODEL_DIGEST,
-  accessControlGrants,
-  type AccessControlClients,
-} from '../model/access-control-model.js';
-import {
-  AUTHORIZATION_MODEL,
   AUTHORIZATION_MODEL_DIGEST,
   FGA_RELATIONS,
   FGA_TYPES,
@@ -34,7 +27,7 @@ import type { FgaTuple } from '../tuples/tuples.js';
 // - OpenFgaTupleStore (the sync worker, `reader` and `writer`): Read and
 //   Write of tuples;
 // - deployAuthorizationModel (the deploy command run by CI,
-//   `model_writer`): models.
+//   `model_writer`): models (openfga-bootstrap.ts, through client() here).
 // The API and the worker check at startup that the server refuses them the
 // methods they must not have (verifyMethodLimits), so a server running
 // without access control stops them instead of silently trusting them.
@@ -135,7 +128,8 @@ export function queryContext(input: {
   };
 }
 
-function client(settings: {
+/** An OpenFGA client for one identity, with this module's timeouts and retries. */
+export function client(settings: {
   readonly apiUrl: string;
   readonly storeId?: string;
   readonly authorizationModelId?: string;
@@ -324,7 +318,8 @@ export class OpenFgaChecker implements AuthorizationChecker {
   }
 }
 
-async function verifyPinnedModel(
+/** Checks that the model OpenFGA keeps under the id is exactly the reviewed one (FGA-2). */
+export async function verifyPinnedModel(
   fga: OpenFgaClient,
   authorizationModelId: string,
   expected: { readonly digest: string; readonly file: string } = {
@@ -445,128 +440,12 @@ export class OpenFgaTupleStore {
   }
 }
 
-/** Result of a model deployment. */
-export interface DeployedModel {
-  readonly storeId: string;
-  readonly authorizationModelId: string;
-  readonly digest: string;
-}
-
-/**
- * Writes the reviewed model to the store and checks what OpenFGA kept.
- * Only the deploy command run by CI calls this (FGA-2), with the
- * `model_writer` client; OpenFGA models are immutable, so each deployment
- * gets a new id that the API is then pinned to.
- */
-export async function deployAuthorizationModel(settings: {
-  readonly apiUrl: string;
-  readonly storeId: string;
-  readonly credentials: OpenFgaCredentials;
-  readonly timeoutMs: number;
-}): Promise<DeployedModel> {
-  const fga = client(settings);
-  const written = await fga.writeAuthorizationModel(AUTHORIZATION_MODEL);
-  await verifyPinnedModel(fga, written.authorization_model_id);
-  return {
-    storeId: settings.storeId,
-    authorizationModelId: written.authorization_model_id,
-    digest: AUTHORIZATION_MODEL_DIGEST,
-  };
-}
-
-/** The bootstrap was not allowed to create a store whose id is missing. */
-export class MissingStoreError extends Error {
-  override readonly name = 'MissingStoreError';
-}
-
-/** What the access-control bootstrap found, created and changed. */
-export interface AccessControlBootstrapResult {
-  /** OPENFGA_ACCESS_CONTROL_STORE_ID for the OpenFGA server. */
-  readonly accessControlStoreId: string;
-  /** OPENFGA_ACCESS_CONTROL_MODEL_ID for the OpenFGA server. */
-  readonly accessControlModelId: string;
-  /** OPENFGA_STORE_ID: the IVU store the grants are for. */
-  readonly storeId: string;
-  /** Ids this run created (the operator copies them into the settings). */
-  readonly created: readonly ('accessControlStore' | 'accessControlModel' | 'store')[];
-  /** Access-control tuples written and deleted. */
-  readonly written: number;
-  readonly deleted: number;
-}
-
-/**
- * Sets up OpenFGA's access control (Milestone 1 task 5; FGA-1). Runs only
- * against the bootstrap server: the same datastore served with access
- * control off, which only an operator can start. With `createStores`
- * it creates the access-control store and the IVU store when their ids
- * are not given; without it a missing id is an error, so a forgotten
- * setting never moves the grants to a new, empty store. It writes the reviewed access control model when the given model id is
- * missing or not the reviewed one, and then makes the access-control
- * tuples exactly the grants of accessControlGrants(): it deletes every
- * other tuple, so a stale or hand-written grant does not survive a run.
- * Safe to run again.
- */
-export async function bootstrapAccessControl(settings: {
-  readonly apiUrl: string;
-  readonly credentials: OpenFgaCredentials;
-  readonly timeoutMs: number;
-  readonly accessControlStoreId: string | undefined;
-  readonly accessControlModelId: string | undefined;
-  readonly storeId: string | undefined;
-  readonly clients: AccessControlClients;
-  /** Create the stores whose ids are not given (first setup only). */
-  readonly createStores: boolean;
-}): Promise<AccessControlBootstrapResult> {
-  if (
-    !settings.createStores &&
-    (settings.accessControlStoreId === undefined || settings.storeId === undefined)
-  ) {
-    throw new MissingStoreError(
-      'OPENFGA_ACCESS_CONTROL_STORE_ID and OPENFGA_STORE_ID are required; only a first setup creates stores (--create-stores)',
-    );
-  }
-  const created: ('accessControlStore' | 'accessControlModel' | 'store')[] = [];
-  const admin = client(settings);
-  let accessControlStoreId = settings.accessControlStoreId;
-  if (accessControlStoreId === undefined) {
-    accessControlStoreId = (await admin.createStore({ name: 'ivu-access-control' })).id;
-    created.push('accessControlStore');
-  }
-  let storeId = settings.storeId;
-  if (storeId === undefined) {
-    storeId = (await admin.createStore({ name: 'ivu' })).id;
-    created.push('store');
-  }
-  const control = client({ ...settings, storeId: accessControlStoreId });
-  let accessControlModelId = settings.accessControlModelId;
-  if (accessControlModelId !== undefined) {
-    try {
-      await verifyPinnedModel(control, accessControlModelId, {
-        digest: ACCESS_CONTROL_MODEL_DIGEST,
-        file: 'access-control-model.json',
-      });
-    } catch (error) {
-      if (!(error instanceof UnreviewedModelError)) throw error;
-      accessControlModelId = undefined;
-    }
-  }
-  if (accessControlModelId === undefined) {
-    accessControlModelId = (await control.writeAuthorizationModel(ACCESS_CONTROL_MODEL))
-      .authorization_model_id;
-    await verifyPinnedModel(control, accessControlModelId, {
-      digest: ACCESS_CONTROL_MODEL_DIGEST,
-      file: 'access-control-model.json',
-    });
-    created.push('accessControlModel');
-  }
-
-  const desired = accessControlGrants(storeId, settings.clients);
-  const key = (tuple: { user: string; relation: string; object: string }) =>
-    `${tuple.user}|${tuple.relation}|${tuple.object}`;
+/** Every tuple of the client's store, read page by page with higher consistency. */
+export async function readAllTupleKeys(fga: OpenFgaClient): Promise<TupleKey[]> {
   const existing: TupleKey[] = [];
   let continuationToken: string | undefined;
   do {
-    const page = await control.read(
+    const page = await fga.read(
       {},
       {
         pageSize: READ_PAGE_SIZE,
@@ -577,12 +456,19 @@ export async function bootstrapAccessControl(settings: {
     existing.push(...page.tuples.map((tuple) => tuple.key));
     continuationToken = page.continuation_token || undefined;
   } while (continuationToken !== undefined);
-  const wanted = new Set(desired.map(key));
-  const present = new Set(existing.map(key));
-  const deletes = existing
-    .filter((tuple) => !wanted.has(key(tuple)))
-    .map(({ user, relation, object }) => ({ user, relation, object }));
-  const writes = desired.filter((tuple) => !present.has(key(tuple)));
+  return existing;
+}
+
+/**
+ * Applies a change to the access-control store under its model: deletes in
+ * chunks first, then the writes, ignoring duplicates and missing deletes.
+ */
+export async function writeAccessControlChange(
+  fga: OpenFgaClient,
+  accessControlModelId: string,
+  deletes: readonly TupleKey[],
+  writes: readonly TupleKey[],
+): Promise<void> {
   const options = {
     authorizationModelId: accessControlModelId,
     conflict: {
@@ -591,15 +477,7 @@ export async function bootstrapAccessControl(settings: {
     },
   };
   for (let i = 0; i < deletes.length; i += WRITE_CHUNK) {
-    await control.write({ deletes: deletes.slice(i, i + WRITE_CHUNK) }, options);
+    await fga.write({ deletes: deletes.slice(i, i + WRITE_CHUNK) }, options);
   }
-  if (writes.length > 0) await control.write({ writes: [...writes] }, options);
-  return {
-    accessControlStoreId,
-    accessControlModelId,
-    storeId,
-    created,
-    written: writes.length,
-    deleted: deletes.length,
-  };
+  if (writes.length > 0) await fga.write({ writes: [...writes] }, options);
 }

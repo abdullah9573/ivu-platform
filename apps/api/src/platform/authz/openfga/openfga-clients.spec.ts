@@ -4,12 +4,11 @@ import { ACCESS_CONTROL_MODEL } from '../model/access-control-model.js';
 import {
   AuthorizationUnavailableError,
   MethodLimitsMissingError,
-  MissingStoreError,
   OpenFgaChecker,
   OpenFgaTupleStore,
-  bootstrapAccessControl,
   type OpenFgaSettings,
 } from './openfga-clients.js';
+import { MissingStoreError, bootstrapAccessControl } from './openfga-bootstrap.js';
 
 // The startup checks of the OpenFGA per-method limits and the bootstrap
 // reconciliation (Milestone 1 task 5; threat model FGA-1), against a local

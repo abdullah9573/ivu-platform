@@ -1,6 +1,6 @@
 import { exitOnConfigError, parseAuthzDeployConfig } from '../../config/config.js';
 import { AUTHORIZATION_MODEL_DIGEST } from '../model/authorization-model.js';
-import { deployAuthorizationModel } from './openfga-clients.js';
+import { deployAuthorizationModel } from './openfga-bootstrap.js';
 
 // Model deployment (threat model FGA-1, FGA-2; Milestone 0 task 13,
 // Milestone 1 task 5). Models reach OpenFGA only through this command, run

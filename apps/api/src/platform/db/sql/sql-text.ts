@@ -29,6 +29,89 @@ function isIdentifierChar(char: string | undefined): boolean {
   return char !== undefined && /[A-Za-z0-9_$]/.test(char);
 }
 
+/** The index just past a block comment that starts at `i` (nested comments count). */
+function blockCommentEnd(sql: string, i: number): number {
+  let depth = 0;
+  let j = i;
+  while (j < sql.length) {
+    if (sql[j] === '/' && sql[j + 1] === '*') {
+      depth += 1;
+      j += 2;
+    } else if (sql[j] === '*' && sql[j + 1] === '/') {
+      depth -= 1;
+      j += 2;
+      if (depth === 0) break;
+    } else {
+      j += 1;
+    }
+  }
+  return j;
+}
+
+/** The index just past a quoted identifier that starts at `i`. */
+function quotedIdentifierEnd(sql: string, i: number): number {
+  // "" inside is an escaped quote.
+  let j = i + 1;
+  while (j < sql.length) {
+    if (sql[j] === '"') {
+      if (sql[j + 1] === '"') {
+        j += 2;
+        continue;
+      }
+      j += 1;
+      break;
+    }
+    j += 1;
+  }
+  return j;
+}
+
+/** A single-quoted string that starts at `i` (E'' escapes too) and where scanning goes on. */
+function stringLiteral(sql: string, i: number): { segment: Segment; next: number } {
+  const previous = sql[i - 1];
+  const escapes =
+    (previous === 'E' || previous === 'e') && !isIdentifierChar(sql[i - 2] ?? undefined);
+  let j = i + 1;
+  while (j < sql.length) {
+    if (escapes && sql[j] === '\\') {
+      j += 2;
+      continue;
+    }
+    if (sql[j] === "'") {
+      if (sql[j + 1] === "'") {
+        j += 2;
+        continue;
+      }
+      break;
+    }
+    j += 1;
+  }
+  const closed = j < sql.length;
+  return {
+    segment: { kind: 'literal', open: "'", body: sql.slice(i + 1, j), close: closed ? "'" : '' },
+    next: closed ? j + 1 : j,
+  };
+}
+
+/** A dollar-quoted body that starts at `i`, or undefined when no tag starts there. */
+function dollarLiteral(sql: string, i: number): { segment: Segment; next: number } | undefined {
+  const match = DOLLAR_TAG.exec(sql.slice(i));
+  if (match === null) return undefined;
+  const tag = match[0];
+  const bodyStart = i + tag.length;
+  const end = sql.indexOf(tag, bodyStart);
+  const bodyEnd = end === -1 ? sql.length : end;
+  return {
+    segment: {
+      kind: 'literal',
+      open: tag,
+      body: sql.slice(bodyStart, bodyEnd),
+      close: end === -1 ? '' : tag,
+    },
+    next: end === -1 ? sql.length : end + tag.length,
+  };
+}
+
 /** Splits SQL text into code, comments, literals and statement separators. */
 function scan(sql: string): Segment[] {
   const segments: Segment[] = [];
@@ -37,6 +120,11 @@ function scan(sql: string): Segment[] {
   const flushCode = (): void => {
     if (code !== '') segments.push({ kind: 'code', text: code });
     code = '';
+  };
+  const literal = (found: { segment: Segment; next: number }): void => {
+    flushCode();
+    segments.push(found.segment);
+    i = found.next;
   };
 
   while (i < sql.length) {
@@ -53,20 +141,7 @@ function scan(sql: string): Segment[] {
     }
 
     if (char === '/' && next === '*') {
-      let depth = 0;
-      let j = i;
-      while (j < sql.length) {
-        if (sql[j] === '/' && sql[j + 1] === '*') {
-          depth += 1;
-          j += 2;
-        } else if (sql[j] === '*' && sql[j + 1] === '/') {
-          depth -= 1;
-          j += 2;
-          if (depth === 0) break;
-        } else {
-          j += 1;
-        }
-      }
+      const j = blockCommentEnd(sql, i);
       flushCode();
       segments.push({ kind: 'comment', text: sql.slice(i, j) });
       i = j;
@@ -74,70 +149,22 @@ function scan(sql: string): Segment[] {
     }
 
     if (char === '"') {
-      // Quoted identifier: kept as code. "" inside is an escaped quote.
-      let j = i + 1;
-      while (j < sql.length) {
-        if (sql[j] === '"') {
-          if (sql[j + 1] === '"') {
-            j += 2;
-            continue;
-          }
-          j += 1;
-          break;
-        }
-        j += 1;
-      }
+      // Quoted identifier: kept as code.
+      const j = quotedIdentifierEnd(sql, i);
       code += sql.slice(i, j);
       i = j;
       continue;
     }
 
     if (char === "'") {
-      const previous = sql[i - 1];
-      const escapes =
-        (previous === 'E' || previous === 'e') && !isIdentifierChar(sql[i - 2] ?? undefined);
-      let j = i + 1;
-      while (j < sql.length) {
-        if (escapes && sql[j] === '\\') {
-          j += 2;
-          continue;
-        }
-        if (sql[j] === "'") {
-          if (sql[j + 1] === "'") {
-            j += 2;
-            continue;
-          }
-          break;
-        }
-        j += 1;
-      }
-      const closed = j < sql.length;
-      flushCode();
-      segments.push({
-        kind: 'literal',
-        open: "'",
-        body: sql.slice(i + 1, j),
-        close: closed ? "'" : '',
-      });
-      i = closed ? j + 1 : j;
+      literal(stringLiteral(sql, i));
       continue;
     }
 
     if (char === '$' && !isIdentifierChar(sql[i - 1])) {
-      const match = DOLLAR_TAG.exec(sql.slice(i));
-      if (match !== null) {
-        const tag = match[0];
-        const bodyStart = i + tag.length;
-        const end = sql.indexOf(tag, bodyStart);
-        const bodyEnd = end === -1 ? sql.length : end;
-        flushCode();
-        segments.push({
-          kind: 'literal',
-          open: tag,
-          body: sql.slice(bodyStart, bodyEnd),
-          close: end === -1 ? '' : tag,
-        });
-        i = end === -1 ? sql.length : end + tag.length;
+      const found = dollarLiteral(sql, i);
+      if (found !== undefined) {
+        literal(found);
         continue;
       }
     }

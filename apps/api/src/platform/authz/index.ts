@@ -19,11 +19,11 @@ export {
   OpenFgaChecker,
   OpenFgaTupleStore,
   UnreviewedModelError,
-  deployAuthorizationModel,
 } from './openfga/openfga-clients.js';
+export { deployAuthorizationModel } from './openfga/openfga-bootstrap.js';
+export type { DeployedModel } from './openfga/openfga-bootstrap.js';
 export type {
   AuthorizationChecker,
-  DeployedModel,
   ListQuery,
   ListResult,
   OpenFgaSettings,

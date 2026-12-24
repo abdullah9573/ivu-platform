@@ -93,6 +93,31 @@ export class AuthGuard implements CanActivate {
     @Inject(AUTH_POLICY) private readonly policy: AuthPolicy,
   ) {}
 
+  /**
+   * The refusal reason of a route whose decorators cannot be honoured, logged
+   * once; undefined for a well-formed route.
+   */
+  private misconfiguredRoute(
+    audience: string,
+    stepUp: boolean,
+    firstSignIn: boolean,
+  ): DenialReason | undefined {
+    // Step-up is a person's fresh sign-in. On a public or service route it
+    // could never be checked, so the route is refused (fail closed) instead
+    // of silently ignoring the decorator.
+    if (stepUp && audience !== 'person') {
+      this.logger.error('Route combines @RequireStepUp() with a public or service route');
+      return 'misconfigured_step_up_route';
+    }
+    // A first sign-in has no person to step up, and only a person route can
+    // admit one (task 37b (f)): any other combination is refused.
+    if (firstSignIn && (stepUp || audience !== 'person')) {
+      this.logger.error('Route combines @FirstSignInRoute() with step-up or a non-person route');
+      return 'misconfigured_first_sign_in_route';
+    }
+    return undefined;
+  }
+
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const targets = [context.getHandler(), context.getClass()];
     const audience = this.reflector.getAllAndOverride(RouteAudienceMetadata, targets) ?? 'person';
@@ -101,19 +126,8 @@ export class AuthGuard implements CanActivate {
     const firstSignIn = this.reflector.getAllAndOverride(FirstSignInMetadata, targets) === true;
     const http = context.switchToHttp();
 
-    // Step-up is a person's fresh sign-in. On a public or service route it
-    // could never be checked, so the route is refused (fail closed) instead
-    // of silently ignoring the decorator.
-    if (stepUp && audience !== 'person') {
-      this.logger.error('Route combines @RequireStepUp() with a public or service route');
-      return this.deny(http.getResponse<HttpReply>(), 'misconfigured_step_up_route');
-    }
-    // A first sign-in has no person to step up, and only a person route can
-    // admit one (task 37b (f)): any other combination is refused.
-    if (firstSignIn && (stepUp || audience !== 'person')) {
-      this.logger.error('Route combines @FirstSignInRoute() with step-up or a non-person route');
-      return this.deny(http.getResponse<HttpReply>(), 'misconfigured_first_sign_in_route');
-    }
+    const misconfigured = this.misconfiguredRoute(audience, stepUp, firstSignIn);
+    if (misconfigured !== undefined) return this.deny(http.getResponse<HttpReply>(), misconfigured);
     if (audience === 'public') return true;
 
     const request = http.getRequest<HttpRequest>();

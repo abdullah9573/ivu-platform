@@ -132,6 +132,82 @@ async function readTable(
   return result.rows.map((entry) => entry.row);
 }
 
+/** Where a plan collects its changes and refusals. */
+interface PlanOut {
+  readonly changes: RefdataChange[];
+  readonly refusals: RefdataRefusal[];
+}
+
+/** The update of a row the database holds, refusing changes to columns that never change. */
+function planUpdate(
+  table: (typeof REFDATA_TABLES)[number],
+  found: Readonly<Record<string, unknown>>,
+  row: RefdataRow,
+  out: PlanOut,
+): void {
+  const { changes, refusals } = out;
+  const changed: { column: string; from: unknown; to: unknown }[] = [];
+  for (const [column, type] of Object.entries(table.columns)) {
+    const from = found[column] ?? null;
+    const to = row[column] ?? null;
+    if (normalize(type, from) === normalize(type, to)) continue;
+    changed.push({ column, from, to });
+    const rule = table.mutable[column];
+    const reason =
+      rule === undefined
+        ? `${column} never changes once approved`
+        : rule === 'once' && from !== null
+          ? `${column} is set once and never changed`
+          : rule === 'retire' && to !== 'retired'
+            ? `${column} may only become retired`
+            : undefined;
+    if (reason !== undefined) {
+      refusals.push({ table: table.table, key: displayKey(table, row), reason });
+    }
+  }
+  if (changed.length > 0) {
+    const keyRow = Object.fromEntries(table.key.map((column) => [column, row[column]!]));
+    changes.push({
+      table: table.table,
+      kind: 'update',
+      key: displayKey(table, row),
+      row: keyRow,
+      columns: changed,
+    });
+  }
+}
+
+/** Rows the database holds that the files no longer list: deleted, or refused. */
+function planRemovals(
+  table: (typeof REFDATA_TABLES)[number],
+  current: ReadonlyMap<string, Readonly<Record<string, unknown>>>,
+  wantedKeys: ReadonlySet<string>,
+  out: PlanOut,
+): void {
+  const { changes, refusals } = out;
+  for (const [key, row] of current) {
+    if (wantedKeys.has(key)) continue;
+    if (table.removal === 'delete') {
+      const keyRow = Object.fromEntries(
+        table.key.map((column) => [column, row[column] as RefdataValue]),
+      );
+      changes.push({
+        table: table.table,
+        kind: 'delete',
+        key: displayKey(table, row),
+        row: keyRow,
+      });
+    } else {
+      refusals.push({
+        table: table.table,
+        key: displayKey(table, row),
+        reason:
+          'the row is missing from the files; reference rows are retired or ended, never removed',
+      });
+    }
+  }
+}
+
 /**
  * Plans the change from the database to the files, without writing. The
  * caller decides what to do with refusals (applyRefdata refuses the plan).
@@ -173,57 +249,9 @@ export async function planRefdata(
         changes.push({ table: table.table, kind: 'insert', key: displayKey(table, row), row });
         continue;
       }
-      const changed: { column: string; from: unknown; to: unknown }[] = [];
-      for (const [column, type] of Object.entries(table.columns)) {
-        const from = found[column] ?? null;
-        const to = row[column] ?? null;
-        if (normalize(type, from) === normalize(type, to)) continue;
-        changed.push({ column, from, to });
-        const rule = table.mutable[column];
-        const reason =
-          rule === undefined
-            ? `${column} never changes once approved`
-            : rule === 'once' && from !== null
-              ? `${column} is set once and never changed`
-              : rule === 'retire' && to !== 'retired'
-                ? `${column} may only become retired`
-                : undefined;
-        if (reason !== undefined) {
-          refusals.push({ table: table.table, key: displayKey(table, row), reason });
-        }
-      }
-      if (changed.length > 0) {
-        const keyRow = Object.fromEntries(table.key.map((column) => [column, row[column]!]));
-        changes.push({
-          table: table.table,
-          kind: 'update',
-          key: displayKey(table, row),
-          row: keyRow,
-          columns: changed,
-        });
-      }
+      planUpdate(table, found, row, { changes, refusals });
     }
-    for (const [key, row] of current) {
-      if (wantedKeys.has(key)) continue;
-      if (table.removal === 'delete') {
-        const keyRow = Object.fromEntries(
-          table.key.map((column) => [column, row[column] as RefdataValue]),
-        );
-        changes.push({
-          table: table.table,
-          kind: 'delete',
-          key: displayKey(table, row),
-          row: keyRow,
-        });
-      } else {
-        refusals.push({
-          table: table.table,
-          key: displayKey(table, row),
-          reason:
-            'the row is missing from the files; reference rows are retired or ended, never removed',
-        });
-      }
-    }
+    planRemovals(table, current, wantedKeys, { changes, refusals });
   }
   return { checksum: loaded.checksum, changes, refusals };
 }
@@ -321,6 +349,60 @@ async function recordRun(
 }
 
 /** Options of applyRefdata. */
+/** One module's changes in one transaction: removals children first, then writes (D9). */
+async function applySchemaChanges(
+  pool: pg.Pool,
+  tables: readonly RefdataTable[],
+  changes: readonly RefdataChange[],
+): Promise<void> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    // Removals first (junction rows only), children before parents.
+    for (const table of [...tables].reverse()) {
+      await deleteChanges(
+        client,
+        table,
+        changes.filter((change) => change.table === table.table),
+      );
+    }
+    for (const table of tables) {
+      await writeChanges(
+        client,
+        table,
+        changes.filter((change) => change.table === table.table),
+      );
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/** Applies the plan module by module, counting what each committed transaction changed. */
+async function applyPlanChanges(
+  pool: pg.Pool,
+  plan: RefdataPlan,
+  counts: { inserted: number; updated: number; deleted: number },
+): Promise<void> {
+  for (const schema of REFDATA_SCHEMAS) {
+    const tables = REFDATA_TABLES.filter((table) => table.schema === schema);
+    const changes = plan.changes.filter((change) =>
+      tables.some((table) => table.table === change.table),
+    );
+    if (changes.length === 0) continue;
+    await applySchemaChanges(pool, tables, changes);
+    for (const change of changes) {
+      if (change.kind === 'insert') counts.inserted += 1;
+      else if (change.kind === 'update') counts.updated += 1;
+      else counts.deleted += 1;
+    }
+  }
+}
+
 export interface ApplyRefdataOptions {
   /** Plan and return without writing or recording a run. */
   readonly dryRun?: boolean;
@@ -354,43 +436,7 @@ export async function applyRefdata(
       const counts = { inserted: 0, updated: 0, deleted: 0 };
       if (options.dryRun) return { plan, runId: '', ...counts };
       try {
-        for (const schema of REFDATA_SCHEMAS) {
-          const tables = REFDATA_TABLES.filter((table) => table.schema === schema);
-          const changes = plan.changes.filter((change) =>
-            tables.some((table) => table.table === change.table),
-          );
-          if (changes.length === 0) continue;
-          const client = await pool.connect();
-          try {
-            await client.query('BEGIN');
-            // Removals first (junction rows only), children before parents.
-            for (const table of [...tables].reverse()) {
-              await deleteChanges(
-                client,
-                table,
-                changes.filter((change) => change.table === table.table),
-              );
-            }
-            for (const table of tables) {
-              await writeChanges(
-                client,
-                table,
-                changes.filter((change) => change.table === table.table),
-              );
-            }
-            await client.query('COMMIT');
-          } catch (error) {
-            await client.query('ROLLBACK');
-            throw error;
-          } finally {
-            client.release();
-          }
-          for (const change of changes) {
-            if (change.kind === 'insert') counts.inserted += 1;
-            else if (change.kind === 'update') counts.updated += 1;
-            else counts.deleted += 1;
-          }
-        }
+        await applyPlanChanges(pool, plan, counts);
       } catch (error) {
         // The modules applied so far stay applied; a new run converges.
         await recordRun(
@@ -423,32 +469,4 @@ export async function applyRefdata(
   } finally {
     lock.release();
   }
-}
-
-function show(value: unknown): string {
-  return value !== null && typeof value === 'object' ? canonicalJson(value) : String(value);
-}
-
-/** The plan as text: one line per change and a summary (the CI dry-run diff). */
-export function formatRefdataPlan(plan: RefdataPlan): string {
-  const lines = [`reference data checksum ${plan.checksum}`];
-  for (const change of plan.changes) {
-    if (change.kind === 'insert') lines.push(`+ ${change.table} ${change.key}`);
-    else if (change.kind === 'delete') lines.push(`- ${change.table} ${change.key}`);
-    else {
-      const detail = (change.columns ?? [])
-        .map(({ column, from, to }) => `${column} ${show(from)} -> ${show(to)}`)
-        .join('; ');
-      lines.push(`~ ${change.table} ${change.key}: ${detail}`);
-    }
-  }
-  for (const refusal of plan.refusals) {
-    lines.push(`! ${refusal.table} ${refusal.key}: ${refusal.reason}`);
-  }
-  const count = (kind: RefdataChange['kind']) =>
-    plan.changes.filter((change) => change.kind === kind).length;
-  lines.push(
-    `${count('insert')} insert(s), ${count('update')} update(s), ${count('delete')} delete(s), ${plan.refusals.length} refusal(s)`,
-  );
-  return lines.join('\n');
 }

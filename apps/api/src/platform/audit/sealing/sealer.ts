@@ -8,10 +8,6 @@ import {
   type AuditAnchor,
 } from '../anchoring/audit-anchor.js';
 import {
-  eventHash,
-  eventRecordFromRow,
-  eventSelectList,
-  FORMAT_VERSION,
   GENESIS_SEAL_HASH,
   leafHash,
   merkleRoot,
@@ -19,9 +15,16 @@ import {
   type AuditEventRecord,
   type SealContent,
 } from '../chain/encoding.js';
-import { isEnvelope } from '../encryption/envelope.js';
 import type { AuditSigner } from '../signing/audit-signer.js';
-import { loadDetailSchemas, plainDetailsViolation } from './detail-check.js';
+import {
+  groupByStream,
+  selectBatch,
+  streamsBehindAnchor,
+  streamsToSeal,
+  type PreparedSeal,
+  type StreamState,
+} from './seal-batch.js';
+import { sealClock, writeSeal } from './seal-writes.js';
 
 // Stage 2 of the audit seal (database design D12): the sealer job. One active
 // instance per application database (one per cluster in our layout; the
@@ -107,24 +110,7 @@ export type SealRunResult =
       readonly alerts: readonly AuditAlert[];
     };
 
-interface StreamState {
-  lastXid: bigint;
-  lastSeq: bigint;
-  lastSealNo: bigint;
-  lastSealHash: Buffer;
-  lastPeriodEnd: bigint;
-}
-
-interface PreparedSeal {
-  readonly content: SealContent;
-  readonly hash: Buffer;
-  readonly signature: Buffer;
-  readonly head: AnchoredHead;
-  readonly events: readonly { readonly id: string; readonly hash: Buffer }[];
-}
-
 const CLUSTER_CODE = /^[a-z0-9][a-z0-9-]{0,31}$/;
-const REQUIRED_FIELDS = ['tenant_id', 'id', 'writer_xid', 'occurred_at', 'recorded_at'] as const;
 
 export function defaultAuditAlert(): (alert: AuditAlert) => void {
   const logger = new Logger('Audit');
@@ -227,12 +213,9 @@ export class AuditSealer {
     const anchored = await this.options.anchor.latestHeads(this.options.clusterCode);
 
     // After the lock, so a sealer that committed just before is visible.
-    const { rows: horizonRows } = await client.query<{ horizon: string; now_us: string }>(
-      `SELECT pg_catalog.pg_snapshot_xmin(pg_catalog.pg_current_snapshot())::text AS horizon,
-              (extract(epoch FROM pg_catalog.now()) * 1000000)::bigint::text AS now_us`,
-    );
-    let horizon = BigInt(horizonRows[0]!.horizon);
-    const sealedAt = BigInt(horizonRows[0]!.now_us);
+    const clock = await sealClock(client);
+    let horizon = clock.horizon;
+    const sealedAt = clock.sealedAt;
 
     const states = await this.loadStates(client);
     const lower = [...states.values()].reduce(
@@ -248,109 +231,17 @@ export class AuditSealer {
       return { result: { status: 'halted', alerts: [alert] }, heads: [] };
     }
 
-    const { rows } = await client.query<Record<string, unknown>>(
-      `SELECT ${eventSelectList('e')}
-         FROM audit.events e
-        WHERE e.writer_xid >= $1::xid8 AND e.writer_xid < $2::xid8
-        ORDER BY e.writer_xid, e.id
-        LIMIT $3`,
-      [lower.toString(), horizon.toString(), this.maxEventsPerRun + 1],
-    );
-    let selected = rows;
-    if (rows.length > this.maxEventsPerRun) {
-      const cut = BigInt(rows[this.maxEventsPerRun]!.writer_xid as string);
-      const first = BigInt(rows[0]!.writer_xid as string);
-      if (cut === first) {
-        // One transaction holds more than the cap: seal it whole.
-        const { rows: whole } = await client.query<Record<string, unknown>>(
-          `SELECT ${eventSelectList('e')} FROM audit.events e
-            WHERE e.writer_xid = $1::xid8 ORDER BY e.id`,
-          [cut.toString()],
-        );
-        selected = whole;
-        horizon = cut + 1n;
-      } else {
-        selected = rows.filter((row) => BigInt(row.writer_xid as string) < cut);
-        horizon = cut;
-      }
-    }
+    const batch = await selectBatch(client, lower, horizon, this.maxEventsPerRun);
+    const selected = batch.selected;
+    horizon = batch.horizon;
 
-    const alerts: AuditAlert[] = [];
-    const byStream = new Map<string, { record: AuditEventRecord; hash: Buffer }[]>();
-    let quarantined = 0;
-    const schemas = selected.length > 0 ? await loadDetailSchemas(client) : new Map();
-    for (const row of selected) {
-      const tenantId = typeof row.tenant_id === 'string' ? row.tenant_id : undefined;
-      const eventId = typeof row.id === 'string' ? row.id : undefined;
-      let record: AuditEventRecord;
-      let hash: Buffer;
-      try {
-        record = eventRecordFromRow(row);
-        if (REQUIRED_FIELDS.some((field) => record[field] === null)) throw new Error('missing');
-        hash = eventHash(record);
-      } catch {
-        quarantined += 1;
-        alerts.push({
-          code: 'event-unencodable',
-          ...(tenantId === undefined ? {} : { tenantId }),
-          ...(eventId === undefined ? {} : { eventId }),
-          message: 'an event could not be encoded and was left unsealed',
-        });
-        continue;
-      }
-      let violation: string | null;
-      try {
-        violation = plainDetailsViolation(record, schemas);
-      } catch {
-        violation = 'plain details could not be checked';
-      }
-      if (violation !== null) {
-        alerts.push({
-          code: 'plain-details-violation',
-          tenantId: record.tenant_id!,
-          eventId: record.id!,
-          message: violation,
-        });
-      }
-      if (
-        record.details_dek_id !== null &&
-        (record.details === null || !isEnvelope(record.details))
-      ) {
-        alerts.push({
-          code: 'encrypted-details-without-envelope',
-          tenantId: record.tenant_id!,
-          eventId: record.id!,
-          message: 'encrypted details do not hold the key-store envelope',
-        });
-      }
-      const list = byStream.get(record.tenant_id!) ?? [];
-      list.push({ record, hash });
-      byStream.set(record.tenant_id!, list);
-    }
+    const { alerts, byStream, quarantined } = await groupByStream(client, selected);
 
     // Streams with new events, plus streams whose last seal is too old.
-    const due = [...states]
-      .filter(([, state]) => sealedAt - state.lastPeriodEnd >= this.emptySealAfterMicros)
-      .map(([tenantId]) => tenantId);
-    const streams = [...new Set([...byStream.keys(), ...due])].sort();
+    const streams = streamsToSeal(byStream, states, sealedAt, this.emptySealAfterMicros);
 
     // A stream must not be sealed when the database is behind its anchor.
-    const behind = streams
-      .filter((tenantId) => {
-        const head = anchored.get(tenantId);
-        if (head === undefined) return false;
-        const state = states.get(tenantId);
-        return (
-          state === undefined ||
-          state.lastSealNo < head.sealNo ||
-          (state.lastSealNo === head.sealNo && !state.lastSealHash.equals(head.sealHash))
-        );
-      })
-      .map((tenantId): AuditAlert => ({
-        code: 'stream-behind-anchor',
-        tenantId,
-        message: 'the database is behind the anchored head of this stream; sealing is halted',
-      }));
+    const behind = streamsBehindAnchor(streams, anchored, states);
     if (behind.length > 0) return { result: { status: 'halted', alerts: behind }, heads: [] };
 
     // Compute and sign everything first: no write, so no xid, while signing.
@@ -367,7 +258,7 @@ export class AuditSealer {
       );
     }
 
-    for (const seal of prepared) await this.writeSeal(client, seal, horizon);
+    for (const seal of prepared) await writeSeal(client, seal, horizon);
     const heads = prepared.map((seal) => seal.head);
 
     return {
@@ -465,76 +356,5 @@ export class AuditSealer {
       head,
       events: events.map((event) => ({ id: event.record.id!, hash: event.hash })),
     };
-  }
-
-  private async writeSeal(
-    client: pg.PoolClient,
-    seal: PreparedSeal,
-    horizon: bigint,
-  ): Promise<void> {
-    const { content, hash, signature, events } = seal;
-    if (events.length > 0) {
-      await client.query(
-        `INSERT INTO audit.chain_entries (tenant_id, event_id, seq, event_hash, seal_no)
-         SELECT $1::uuid, u.event_id, u.seq, u.event_hash, $5::bigint
-           FROM unnest($2::uuid[], $3::bigint[], $4::bytea[]) AS u (event_id, seq, event_hash)`,
-        [
-          content.tenantId,
-          events.map((event) => event.id),
-          events.map((_, index) => (content.firstSeq + BigInt(index)).toString()),
-          events.map((event) => event.hash),
-          content.sealNo.toString(),
-        ],
-      );
-    }
-    await client.query(
-      `INSERT INTO audit.seals (tenant_id, seal_no, cluster_code, format_version, first_seq,
-                                last_seq, event_count, xid_from, xid_to, merkle_root,
-                                prev_seal_hash, seal_hash, signature, kms_key_id,
-                                signature_algorithm, period_start, period_end, sealed_at)
-       VALUES ($1::uuid, $2::bigint, $3, $4, $5::bigint, $6::bigint, $7::bigint, $8::xid8,
-               $9::xid8, $10, $11, $12, $13, $14, $15,
-               ('epoch'::timestamptz + $16::bigint * interval '1 microsecond'),
-               ('epoch'::timestamptz + $17::bigint * interval '1 microsecond'),
-               ('epoch'::timestamptz + $18::bigint * interval '1 microsecond'))`,
-      [
-        content.tenantId,
-        content.sealNo.toString(),
-        content.clusterCode,
-        FORMAT_VERSION,
-        content.firstSeq.toString(),
-        content.lastSeq.toString(),
-        content.eventCount.toString(),
-        content.xidFrom.toString(),
-        content.xidTo.toString(),
-        content.merkleRoot,
-        content.prevSealHash,
-        hash,
-        signature,
-        content.keyId,
-        content.algorithm,
-        content.periodStart.toString(),
-        content.periodEnd.toString(),
-        content.sealedAt.toString(),
-      ],
-    );
-    await client.query(
-      `INSERT INTO audit.sealer_state (tenant_id, last_xid, last_seq, last_seal_no,
-                                       last_seal_hash, last_period_end, updated_at)
-       VALUES ($1::uuid, $2::xid8, $3::bigint, $4::bigint, $5,
-               ('epoch'::timestamptz + $6::bigint * interval '1 microsecond'), pg_catalog.now())
-       ON CONFLICT (tenant_id) DO UPDATE
-         SET last_xid = EXCLUDED.last_xid, last_seq = EXCLUDED.last_seq,
-             last_seal_no = EXCLUDED.last_seal_no, last_seal_hash = EXCLUDED.last_seal_hash,
-             last_period_end = EXCLUDED.last_period_end, updated_at = EXCLUDED.updated_at`,
-      [
-        content.tenantId,
-        horizon.toString(),
-        content.lastSeq.toString(),
-        content.sealNo.toString(),
-        hash,
-        content.sealedAt.toString(),
-      ],
-    );
   }
 }
