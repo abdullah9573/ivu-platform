@@ -60,6 +60,8 @@ export const COURSE_ERROR_STATUS = {
   // Ending and correcting one (task 67c).
   'sis.accommodation_not_found': 404,
   'sis.accommodation_ended': 409,
+  // No new accommodation once the student's erasure is approved (task 67c).
+  'sis.student_erased': 409,
   'services.permission_denied': 403,
   'services.ticket_not_found': 404,
   'services.accommodation_not_agreed': 409,

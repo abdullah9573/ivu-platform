@@ -27609,6 +27609,72 @@ ALTER FUNCTION privacy.erasure_allows_admissions(p_person_id uuid, p_request_id 
 COMMENT ON FUNCTION privacy.erasure_allows_admissions(p_person_id uuid, p_request_id uuid) IS 'Whether an approved erasure without a hold allows admissions to shred the person''s converted leads (task 24).';
 
 --
+-- Name: erasure_allows_sis(uuid, uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
+--
+
+CREATE FUNCTION privacy.erasure_allows_sis(p_person_id uuid, p_request_id uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN privacy.request_allows('erase', p_person_id, p_request_id);
+END
+$$;
+
+ALTER FUNCTION privacy.erasure_allows_sis(p_person_id uuid, p_request_id uuid) OWNER TO fn_privacy_requests;
+
+--
+-- Name: FUNCTION erasure_allows_sis(p_person_id uuid, p_request_id uuid); Type: COMMENT; Schema: privacy; Owner: fn_privacy_requests
+--
+
+COMMENT ON FUNCTION privacy.erasure_allows_sis(p_person_id uuid, p_request_id uuid) IS 'Whether an approved erasure without a hold allows sis to destroy the person''s accommodation keys (task 67c).';
+
+--
+-- Name: erasure_started(uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
+--
+
+CREATE FUNCTION privacy.erasure_started(p_person_id uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  RETURN EXISTS (SELECT 1 FROM privacy.dsr_requests r
+                  WHERE r.tenant_id = app.hq_tenant_id() AND r.subject_person_id = p_person_id
+                    AND r.kind = 'erase' AND r.status IN ('approved', 'completed'));
+END
+$$;
+
+ALTER FUNCTION privacy.erasure_started(p_person_id uuid) OWNER TO fn_privacy_requests;
+
+--
+-- Name: FUNCTION erasure_started(p_person_id uuid); Type: COMMENT; Schema: privacy; Owner: fn_privacy_requests
+--
+
+COMMENT ON FUNCTION privacy.erasure_started(p_person_id uuid) IS 'Whether an erasure of the person is approved or completed, under the holds lock (task 67c; D14).';
+
+--
+-- Name: export_allows_sis(uuid, uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
+--
+
+CREATE FUNCTION privacy.export_allows_sis(p_person_id uuid, p_request_id uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN privacy.request_allows('export', p_person_id, p_request_id);
+END
+$$;
+
+ALTER FUNCTION privacy.export_allows_sis(p_person_id uuid, p_request_id uuid) OWNER TO fn_privacy_requests;
+
+--
+-- Name: FUNCTION export_allows_sis(p_person_id uuid, p_request_id uuid); Type: COMMENT; Schema: privacy; Owner: fn_privacy_requests
+--
+
+COMMENT ON FUNCTION privacy.export_allows_sis(p_person_id uuid, p_request_id uuid) IS 'Whether a data-access request in progress allows sis to list the person''s accommodations (task 67c).';
+
+--
 -- Name: guard_dsr_export_change(); Type: FUNCTION; Schema: privacy; Owner: app_migrator
 --
 
@@ -28513,6 +28579,157 @@ ALTER FUNCTION privacy.request_allows(p_purpose text, p_person_id uuid, p_reques
 --
 
 COMMENT ON FUNCTION privacy.request_allows(p_purpose text, p_person_id uuid, p_request_id uuid) IS 'Whether a privacy request allows core to erase (approved, no hold) or export (in progress) this person (task 46).';
+
+--
+-- Name: retention_rules; Type: TABLE; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TABLE privacy.retention_rules (
+    id uuid NOT NULL,
+    data_category text NOT NULL,
+    country_code text,
+    version_no integer NOT NULL,
+    legal_basis text NOT NULL,
+    keep_for_months integer,
+    trigger_event text NOT NULL,
+    action text NOT NULL,
+    legal_review text NOT NULL,
+    valid_from date NOT NULL,
+    status text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT retention_rules_action_known CHECK ((action = ANY (ARRAY['delete'::text, 'anonymise'::text, 'shred'::text, 'archive'::text, 'keep'::text]))),
+    CONSTRAINT retention_rules_category_format CHECK ((data_category ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT retention_rules_country_format CHECK ((country_code ~ '^[A-Z]{2}$'::text)),
+    CONSTRAINT retention_rules_keep_for_range CHECK (((keep_for_months >= 1) AND (keep_for_months <= 1200))),
+    CONSTRAINT retention_rules_legal_basis_known CHECK ((legal_basis = ANY (ARRAY['consent'::text, 'contract'::text, 'legal_obligation'::text, 'legitimate_interest'::text, 'vital_interest'::text, 'public_task'::text]))),
+    CONSTRAINT retention_rules_legal_review_known CHECK ((legal_review = ANY (ARRAY['pending'::text, 'confirmed'::text]))),
+    CONSTRAINT retention_rules_permanent_keep CHECK (((keep_for_months IS NULL) = (action = 'keep'::text))),
+    CONSTRAINT retention_rules_status_known CHECK ((status = ANY (ARRAY['published'::text, 'retired'::text]))),
+    CONSTRAINT retention_rules_trigger_known CHECK ((trigger_event = ANY (ARRAY['created'::text, 'course_end'::text, 'graduation'::text, 'withdrawal'::text, 'last_activity'::text, 'contract_end'::text, 'conversion'::text, 'closed'::text]))),
+    CONSTRAINT retention_rules_version_positive CHECK ((version_no >= 1))
+);
+
+ALTER TABLE privacy.retention_rules OWNER TO app_migrator;
+
+--
+-- Name: TABLE retention_rules; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON TABLE privacy.retention_rules IS 'Retention per data category, versioned (SEC-08, TEN-06; data model 2.3); pilot defaults pending legal review.';
+
+--
+-- Name: COLUMN retention_rules.id; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.id IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.data_category; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.data_category IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.country_code; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.country_code IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.version_no; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.version_no IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.legal_basis; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.legal_basis IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.keep_for_months; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.keep_for_months IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.trigger_event; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.trigger_event IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.action; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.action IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.legal_review; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.legal_review IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.valid_from; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.valid_from IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.status; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.status IS 'class=public';
+
+--
+-- Name: COLUMN retention_rules.created_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON COLUMN privacy.retention_rules.created_at IS 'class=internal';
+
+--
+-- Name: retention_cutoff(text); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_retention
+--
+
+CREATE FUNCTION privacy.retention_cutoff(p_category text) RETURNS timestamp with time zone
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (SELECT CASE WHEN ((r.action = 'keep'::text) OR (r.keep_for_months IS NULL)) THEN NULL::timestamp with time zone ELSE (now() - make_interval(months => r.keep_for_months)) END AS "case" FROM privacy.retention_rules r WHERE ((r.data_category = retention_cutoff.p_category) AND (r.country_code IS NULL) AND (r.status = 'published'::text) AND (r.valid_from <= CURRENT_DATE) AND (NOT (EXISTS (SELECT 1 FROM privacy.retention_rules c WHERE ((c.data_category = retention_cutoff.p_category) AND (c.country_code IS NOT NULL) AND (c.status = 'published'::text)))))) ORDER BY r.version_no DESC LIMIT 1);
+
+ALTER FUNCTION privacy.retention_cutoff(p_category text) OWNER TO fn_privacy_retention;
+
+--
+-- Name: FUNCTION retention_cutoff(p_category text); Type: COMMENT; Schema: privacy; Owner: fn_privacy_retention
+--
+
+COMMENT ON FUNCTION privacy.retention_cutoff(p_category text) IS 'The instant before which a row of a category is past its current default retention rule, or NULL (task 67c).';
+
+--
+-- Name: retention_on_hold(uuid, uuid[]); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
+--
+
+CREATE FUNCTION privacy.retention_on_hold(p_person_id uuid, p_tenant_ids uuid[]) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  RETURN privacy.person_on_hold(p_person_id)
+    OR EXISTS (SELECT 1 FROM privacy.legal_holds h
+                WHERE h.tenant_id = app.hq_tenant_id() AND h.released_at IS NULL
+                  AND h.scope_type = 'tenant' AND h.scope_id = ANY (p_tenant_ids));
+END
+$$;
+
+ALTER FUNCTION privacy.retention_on_hold(p_person_id uuid, p_tenant_ids uuid[]) OWNER TO fn_privacy_requests;
+
+--
+-- Name: FUNCTION retention_on_hold(p_person_id uuid, p_tenant_ids uuid[]); Type: COMMENT; Schema: privacy; Owner: fn_privacy_requests
+--
+
+COMMENT ON FUNCTION privacy.retention_on_hold(p_person_id uuid, p_tenant_ids uuid[]) IS 'Whether a legal hold covers a person or any of the tenants, for a retention key destruction (task 67c; SEC-08).';
 
 --
 -- Name: tenant_on_hold(uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
@@ -29596,6 +29813,46 @@ ALTER FUNCTION services.designate_safeguarding_officers(p_officer_person_id uuid
 COMMENT ON FUNCTION services.designate_safeguarding_officers(p_officer_person_id uuid, p_alternate_person_id uuid, p_correlation_id uuid) IS 'A safeguarding lead names the designated HQ officer and the alternate (task 45, OPS-09, Q-37); audited.';
 
 --
+-- Name: destroy_ticket_key_for_retention(uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
+--
+
+CREATE FUNCTION services.destroy_ticket_key_for_retention(p_tenant_id uuid, p_ticket_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_ticket services.tickets;
+BEGIN
+  SELECT t.* INTO v_ticket FROM services.tickets t
+   WHERE t.tenant_id = p_tenant_id AND t.id = p_ticket_id;
+  -- Not due (or no rule), or a legal hold covers the requester or tenant
+  -- now: nothing is destroyed; a hold waits for its release.
+  IF NOT FOUND
+     OR NOT services.ticket_key_due(v_ticket, privacy.retention_cutoff('helpdesk_ticket'))
+     OR services.helpdesk_ticket_held(v_ticket) THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO services.ticket_key_destructions (tenant_id, ticket_id)
+  VALUES (p_tenant_id, p_ticket_id);
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, severity, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'admin', 'services.ticket.key_destroyed',
+          'success', 'retention', 'medium', 'system', NULL, 'services.ticket', p_ticket_id,
+          p_tenant_id);
+  RETURN v_ticket.dek_id;
+END
+$$;
+
+ALTER FUNCTION services.destroy_ticket_key_for_retention(p_tenant_id uuid, p_ticket_id uuid) OWNER TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION destroy_ticket_key_for_retention(p_tenant_id uuid, p_ticket_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_helpdesk
+--
+
+COMMENT ON FUNCTION services.destroy_ticket_key_for_retention(p_tenant_id uuid, p_ticket_id uuid) IS 'Records the retention destruction of one helpdesk ticket key and returns it, or NULL (task 67c; D14).';
+
+--
 -- Name: eligible_case_officers(uuid, uuid[], bytea[], integer, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -30211,6 +30468,34 @@ ALTER FUNCTION services.guard_helpdesk_ticket_delete() OWNER TO fn_services_help
 --
 
 COMMENT ON FUNCTION services.guard_helpdesk_ticket_delete() IS 'Refuses deleting a helpdesk ticket while it is open or under a legal hold (task 55, SEC-08).';
+
+--
+-- Name: guard_helpdesk_ticket_delete_v2(); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
+--
+
+CREATE FUNCTION services.guard_helpdesk_ticket_delete_v2() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF OLD.kind = 'safeguarding' THEN
+    RETURN OLD;
+  END IF;
+  IF OLD.status <> 'closed' OR services.helpdesk_ticket_held(OLD) THEN
+    RAISE EXCEPTION 'services.ticket_not_deletable: the ticket cannot be deleted now'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN OLD;
+END
+$$;
+
+ALTER FUNCTION services.guard_helpdesk_ticket_delete_v2() OWNER TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION guard_helpdesk_ticket_delete_v2(); Type: COMMENT; Schema: services; Owner: fn_services_helpdesk
+--
+
+COMMENT ON FUNCTION services.guard_helpdesk_ticket_delete_v2() IS 'Refuses deleting a helpdesk ticket while it is open or under a legal hold (tasks 55, 67c; SEC-08).';
 
 --
 -- Name: guard_ticket_change(); Type: FUNCTION; Schema: services; Owner: app_migrator
@@ -30901,6 +31186,33 @@ ALTER FUNCTION services.helpdesk_staff_ticket(p_tenant_id uuid, p_ticket_id uuid
 --
 
 COMMENT ON FUNCTION services.helpdesk_staff_ticket(p_tenant_id uuid, p_ticket_id uuid, p_lock boolean) IS 'A ticket the calling agent or specialist may work, or not found (task 55, need to know); its owner only.';
+
+--
+-- Name: helpdesk_ticket_held(services.tickets); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
+--
+
+CREATE FUNCTION services.helpdesk_ticket_held(p_ticket services.tickets) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN privacy.ticket_on_hold(p_ticket.tenant_id, p_ticket.person_id)
+    OR (p_ticket.about_tenant_id IS NOT NULL
+        AND privacy.ticket_on_hold(p_ticket.about_tenant_id, NULL))
+    OR (p_ticket.handling_tenant_id IS NOT NULL
+        AND privacy.ticket_on_hold(p_ticket.handling_tenant_id, NULL))
+    OR (p_ticket.related_tenant_id IS NOT NULL
+        AND privacy.ticket_on_hold(p_ticket.related_tenant_id, NULL));
+END
+$$;
+
+ALTER FUNCTION services.helpdesk_ticket_held(p_ticket services.tickets) OWNER TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION helpdesk_ticket_held(p_ticket services.tickets); Type: COMMENT; Schema: services; Owner: fn_services_helpdesk
+--
+
+COMMENT ON FUNCTION services.helpdesk_ticket_held(p_ticket services.tickets) IS 'Whether a legal hold covers a helpdesk ticket: its tenant, requester, about, handling or related tenant (tasks 55, 67c).';
 
 --
 -- Name: helpdesk_ticket_key(uuid, uuid, text); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
@@ -32513,6 +32825,37 @@ ALTER FUNCTION services.report_safeguarding_concern_v2(p_tenant_id uuid, p_prior
 COMMENT ON FUNCTION services.report_safeguarding_concern_v2(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid) IS 'A safeguarding report with the task 45b applicant tenant rule; routed at once to the designated HQ officer or the alternate (OPS-09).';
 
 --
+-- Name: retention_ticket_keys(uuid, uuid, integer); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
+--
+
+CREATE FUNCTION services.retention_ticket_keys(p_after_tenant uuid, p_after_id uuid, p_limit integer) RETURNS TABLE(tenant_id uuid, ticket_id uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_cutoff timestamptz := privacy.retention_cutoff('helpdesk_ticket');
+BEGIN
+  IF v_cutoff IS NULL OR p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 1000 THEN
+    RETURN;
+  END IF;
+  RETURN QUERY
+    SELECT t.tenant_id, t.id FROM services.tickets t
+     WHERE (p_after_tenant IS NULL OR (t.tenant_id, t.id) > (p_after_tenant, p_after_id))
+       AND services.ticket_key_due(t, v_cutoff)
+     ORDER BY t.tenant_id, t.id
+     LIMIT p_limit;
+END
+$$;
+
+ALTER FUNCTION services.retention_ticket_keys(p_after_tenant uuid, p_after_id uuid, p_limit integer) OWNER TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION retention_ticket_keys(p_after_tenant uuid, p_after_id uuid, p_limit integer); Type: COMMENT; Schema: services; Owner: fn_services_helpdesk
+--
+
+COMMENT ON FUNCTION services.retention_ticket_keys(p_after_tenant uuid, p_after_id uuid, p_limit integer) IS 'Helpdesk tickets whose key is due under the retention rule `helpdesk_ticket` (task 67c).';
+
+--
 -- Name: route_waiting_sensitive_cases(integer); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
 --
 
@@ -32886,6 +33229,61 @@ ALTER FUNCTION services.staff_tickets(p_tenant_id uuid, p_limit integer, p_befor
 COMMENT ON FUNCTION services.staff_tickets(p_tenant_id uuid, p_limit integer, p_before_id uuid, p_correlation_id uuid) IS 'An agent''s queue or a specialist''s cases, newest first (task 55, need to know); audited.';
 
 --
+-- Name: ticket_key_destructions; Type: TABLE; Schema: services; Owner: app_migrator
+--
+
+CREATE TABLE services.ticket_key_destructions (
+    tenant_id uuid NOT NULL,
+    ticket_id uuid NOT NULL,
+    destroyed_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE ONLY services.ticket_key_destructions FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE services.ticket_key_destructions OWNER TO app_migrator;
+
+--
+-- Name: TABLE ticket_key_destructions; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON TABLE services.ticket_key_destructions IS 'Helpdesk tickets whose data key was destroyed under the retention rule (D14; task 67c), append-only.';
+
+--
+-- Name: COLUMN ticket_key_destructions.tenant_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.ticket_key_destructions.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN ticket_key_destructions.ticket_id; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.ticket_key_destructions.ticket_id IS 'class=internal';
+
+--
+-- Name: COLUMN ticket_key_destructions.destroyed_at; Type: COMMENT; Schema: services; Owner: app_migrator
+--
+
+COMMENT ON COLUMN services.ticket_key_destructions.destroyed_at IS 'class=internal';
+
+--
+-- Name: ticket_key_due(services.tickets, timestamp with time zone); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
+--
+
+CREATE FUNCTION services.ticket_key_due(p_ticket services.tickets, p_cutoff timestamp with time zone) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_cutoff IS NOT NULL) AND ((p_ticket).kind <> 'safeguarding'::text) AND ((p_ticket).status = 'closed'::text) AND ((p_ticket).closed_at < p_cutoff) AND (NOT (EXISTS (SELECT 1 FROM services.ticket_key_destructions d WHERE ((d.tenant_id = (ticket_key_due.p_ticket).tenant_id) AND (d.ticket_id = (ticket_key_due.p_ticket).id))))) AND (NOT (EXISTS (SELECT 1 FROM services.tickets o WHERE ((o.related_ticket_id = (ticket_key_due.p_ticket).id) AND (o.status <> 'closed'::text))))));
+
+ALTER FUNCTION services.ticket_key_due(p_ticket services.tickets, p_cutoff timestamp with time zone) OWNER TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION ticket_key_due(p_ticket services.tickets, p_cutoff timestamp with time zone); Type: COMMENT; Schema: services; Owner: fn_services_helpdesk
+--
+
+COMMENT ON FUNCTION services.ticket_key_due(p_ticket services.tickets, p_cutoff timestamp with time zone) IS 'Whether a helpdesk ticket''s key is due for destruction under its retention rule (task 67c).';
+
+--
 -- Name: withdraw_my_ticket(uuid, integer, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
 --
 
@@ -33015,6 +33413,172 @@ ALTER FUNCTION sis.academic_history(p_student_id uuid, p_correlation_id uuid) OW
 --
 
 COMMENT ON FUNCTION sis.academic_history(p_student_id uuid, p_correlation_id uuid) IS 'A student''s read-only academic history, for the student or the HQ registrar; staff reads audited (CMS-SIS-01; task 67).';
+
+--
+-- Name: accommodations; Type: TABLE; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TABLE sensitive.accommodations (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    student_id uuid NOT NULL,
+    accommodation_type text NOT NULL,
+    extra_time_bp integer,
+    dek_id uuid NOT NULL,
+    details_enc bytea,
+    source_ticket_id uuid NOT NULL,
+    source_ticket_tenant_id uuid NOT NULL,
+    approved_by uuid NOT NULL,
+    valid_from timestamp with time zone DEFAULT now() NOT NULL,
+    valid_to timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    replaces_id uuid,
+    CONSTRAINT accommodations_details_envelope CHECK (((substr(details_enc, 1, 4) = '\x49564501'::bytea) AND ((length(details_enc) >= 32) AND (length(details_enc) <= 8192)))),
+    CONSTRAINT accommodations_extra_time_range CHECK (((extra_time_bp >= 1) AND (extra_time_bp <= 20000))),
+    CONSTRAINT accommodations_type_format CHECK ((accommodation_type ~ '^[a-z][a-z0-9_]{0,39}$'::text)),
+    CONSTRAINT accommodations_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))
+);
+
+ALTER TABLE ONLY sensitive.accommodations FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE sensitive.accommodations OWNER TO app_migrator;
+
+--
+-- Name: TABLE accommodations; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON TABLE sensitive.accommodations IS 'Accommodations agreed in accessibility cases (D15, CMS-SIS-01, NFR-06; task 67): student and HQ registrar only, every read audited; append-only.';
+
+--
+-- Name: COLUMN accommodations.id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.student_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.student_id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.accommodation_type; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.accommodation_type IS 'class=sensitive';
+
+--
+-- Name: COLUMN accommodations.extra_time_bp; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.extra_time_bp IS 'class=sensitive';
+
+--
+-- Name: COLUMN accommodations.dek_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.dek_id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.details_enc; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.details_enc IS 'class=sensitive';
+
+--
+-- Name: COLUMN accommodations.source_ticket_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.source_ticket_id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.source_ticket_tenant_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.source_ticket_tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.approved_by; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.approved_by IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.valid_from; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.valid_from IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.valid_to; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.valid_to IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.created_at; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.replaces_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.replaces_id IS 'class=internal';
+
+--
+-- Name: accommodation_for_change(uuid, uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_accommodations
+--
+
+CREATE FUNCTION sis.accommodation_for_change(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid) RETURNS sensitive.accommodations
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_row sensitive.accommodations;
+BEGIN
+  IF v_me IS NULL OR (p_student_id IS NULL) = (p_ticket_id IS NULL) THEN
+    RAISE EXCEPTION 'sis.request_invalid: give either the student or the case'
+      USING ERRCODE = '22023';
+  END IF;
+  IF p_ticket_id IS NOT NULL THEN
+    IF core.caller_holds_record_permission('services.sensitive_case.handle') IS NOT TRUE THEN
+      RAISE EXCEPTION 'sis.permission_denied: the specialist who holds the case changes it'
+        USING ERRCODE = '42501';
+    END IF;
+    -- The specialist holds the agreed case now (raises services' codes).
+    PERFORM 1 FROM services.agreed_accessibility_case(p_ticket_id);
+  ELSIF core.caller_holds_record_permission('sis.record.manage') IS NOT TRUE
+        OR core.caller_holds_record_permission('sis.accommodation.read') IS NOT TRUE THEN
+    RAISE EXCEPTION 'sis.permission_denied: the HQ registrar changes an accommodation'
+      USING ERRCODE = '42501';
+  END IF;
+  SELECT a.* INTO v_row FROM sensitive.accommodations a
+   WHERE a.id = p_accommodation_id
+     AND (a.student_id = p_student_id OR a.source_ticket_id = p_ticket_id);
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'sis.accommodation_not_found: no such accommodation' USING ERRCODE = 'P0002';
+  END IF;
+  IF v_row.student_id = v_me THEN
+    RAISE EXCEPTION 'sis.self_approval: never your own accommodation' USING ERRCODE = '42501';
+  END IF;
+  PERFORM 1 FROM sensitive.accommodation_endings e WHERE e.accommodation_id = v_row.id;
+  IF FOUND OR (v_row.valid_to IS NOT NULL AND v_row.valid_to <= pg_catalog.now()) THEN
+    RAISE EXCEPTION 'sis.accommodation_ended: the accommodation no longer applies'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN v_row;
+END
+$$;
+
+ALTER FUNCTION sis.accommodation_for_change(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid) OWNER TO fn_sis_accommodations;
+
+--
+-- Name: FUNCTION accommodation_for_change(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_accommodations
+--
+
+COMMENT ON FUNCTION sis.accommodation_for_change(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid) IS 'The accommodation the specialist holding its case or the HQ registrar may change, or a fixed refusal (task 67c).';
 
 --
 -- Name: add_course_enrollment(uuid, uuid, uuid, uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
@@ -34094,6 +34658,104 @@ ALTER FUNCTION sis.defer_course_enrollment(p_course_enrollment_id uuid, p_target
 COMMENT ON FUNCTION sis.defer_course_enrollment(p_course_enrollment_id uuid, p_target_offering_id uuid, p_target_section_id uuid, p_reason_code text, p_correlation_id uuid) IS 'The HQ registrar defers a course enrollment, before the census, into a later offering of the same course (CMS-SIS-03; task 29).';
 
 --
+-- Name: destroy_accommodation_key(uuid, uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_accommodations
+--
+
+CREATE FUNCTION sis.destroy_accommodation_key(p_accommodation_id uuid, p_person_id uuid, p_request_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_dek uuid;
+BEGIN
+  IF NOT privacy.erasure_allows_sis(p_person_id, p_request_id) THEN
+    RAISE EXCEPTION 'sis.permission_denied: no approved erasure allows this' USING ERRCODE = '42501';
+  END IF;
+  SELECT a.dek_id INTO v_dek FROM sensitive.accommodations a
+   WHERE a.id = p_accommodation_id AND a.student_id = p_person_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'sis.accommodation_not_found: no such accommodation' USING ERRCODE = 'P0002';
+  END IF;
+  INSERT INTO sensitive.accommodation_key_destructions (accommodation_id, student_id, reason,
+                                                        request_id)
+  VALUES (p_accommodation_id, p_person_id, 'erasure', p_request_id)
+  ON CONFLICT (accommodation_id) DO NOTHING;
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, severity, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'academic', 'sis.accommodation.key_destroyed',
+          'success', 'erasure', 'medium', 'person', app.person_id(), 'sis.accommodation',
+          p_accommodation_id, app.hq_tenant_id());
+  RETURN v_dek;
+END
+$$;
+
+ALTER FUNCTION sis.destroy_accommodation_key(p_accommodation_id uuid, p_person_id uuid, p_request_id uuid) OWNER TO fn_sis_accommodations;
+
+--
+-- Name: FUNCTION destroy_accommodation_key(p_accommodation_id uuid, p_person_id uuid, p_request_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_accommodations
+--
+
+COMMENT ON FUNCTION sis.destroy_accommodation_key(p_accommodation_id uuid, p_person_id uuid, p_request_id uuid) IS 'Records the erasure of one accommodation key and returns it for destruction, or NULL when done before (task 67c; D14).';
+
+--
+-- Name: destroy_accommodation_key_for_retention(uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_accommodations
+--
+
+CREATE FUNCTION sis.destroy_accommodation_key_for_retention(p_accommodation_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_cutoff timestamptz := privacy.retention_cutoff('accommodation');
+  v_row record;
+  v_tenants uuid[];
+BEGIN
+  SELECT a.student_id, a.dek_id, a.source_ticket_tenant_id INTO v_row
+    FROM sensitive.accommodations a
+    LEFT JOIN sensitive.accommodation_endings e ON e.accommodation_id = a.id
+   WHERE a.id = p_accommodation_id AND LEAST(e.ended_at, a.valid_to) < v_cutoff;
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+  -- The case's tenant and every tenant the student enrolled through.
+  SELECT pg_catalog.array_agg(DISTINCT t) INTO v_tenants
+    FROM (SELECT v_row.source_ticket_tenant_id AS t
+          UNION SELECT p.enrolled_via_tenant_id FROM sis.program_enrollments p
+                 WHERE p.student_id = v_row.student_id) tenants;
+  -- A legal hold covers the student or one of those tenants now: nothing
+  -- is destroyed; the row waits for the release.
+  IF privacy.retention_on_hold(v_row.student_id, v_tenants) THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO sensitive.accommodation_key_destructions (accommodation_id, student_id, reason)
+  VALUES (p_accommodation_id, v_row.student_id, 'retention')
+  ON CONFLICT (accommodation_id) DO NOTHING;
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, severity, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'academic', 'sis.accommodation.key_destroyed',
+          'success', 'retention', 'medium', 'system', NULL, 'sis.accommodation',
+          p_accommodation_id, app.hq_tenant_id());
+  RETURN v_row.dek_id;
+END
+$$;
+
+ALTER FUNCTION sis.destroy_accommodation_key_for_retention(p_accommodation_id uuid) OWNER TO fn_sis_accommodations;
+
+--
+-- Name: FUNCTION destroy_accommodation_key_for_retention(p_accommodation_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_accommodations
+--
+
+COMMENT ON FUNCTION sis.destroy_accommodation_key_for_retention(p_accommodation_id uuid) IS 'Records the retention destruction of one accommodation key and returns it, or NULL (not due, held or done; task 67c).';
+
+--
 -- Name: earned_course_grades(uuid); Type: FUNCTION; Schema: sis; Owner: app_migrator
 --
 
@@ -34111,6 +34773,40 @@ ALTER FUNCTION sis.earned_course_grades(p_student_id uuid) OWNER TO app_migrator
 --
 
 COMMENT ON FUNCTION sis.earned_course_grades(p_student_id uuid) IS 'A student''s earned course grades from released results for the requisite rules; no source until Phase 3 (task 29; transfer credit is read from sis.external_credits).';
+
+--
+-- Name: end_accommodation(uuid, uuid, uuid, text, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_accommodations
+--
+
+CREATE FUNCTION sis.end_accommodation(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid, p_reason_code text, p_correlation_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_row sensitive.accommodations;
+BEGIN
+  IF p_reason_code IS NULL OR p_reason_code NOT IN ('no_longer_needed', 'recorded_in_error') THEN
+    RAISE EXCEPTION 'sis.request_invalid: an ending needs a known reason' USING ERRCODE = '22023';
+  END IF;
+  v_row := sis.accommodation_for_change(p_accommodation_id, p_student_id, p_ticket_id);
+  INSERT INTO sensitive.accommodation_endings (accommodation_id, student_id, reason_code, ended_by)
+  VALUES (v_row.id, v_row.student_id, p_reason_code, app.person_id());
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, severity, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, correlation_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'academic', 'sis.accommodation.ended',
+          'success', p_reason_code, 'medium', 'person', app.person_id(), 'sis.accommodation',
+          v_row.id, app.hq_tenant_id(), p_correlation_id);
+END
+$$;
+
+ALTER FUNCTION sis.end_accommodation(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid, p_reason_code text, p_correlation_id uuid) OWNER TO fn_sis_accommodations;
+
+--
+-- Name: FUNCTION end_accommodation(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid, p_reason_code text, p_correlation_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_accommodations
+--
+
+COMMENT ON FUNCTION sis.end_accommodation(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid, p_reason_code text, p_correlation_id uuid) IS 'Ends an accommodation now, with a reason code (task 67c; CMS-SIS-01).';
 
 --
 -- Name: end_course_enrollment(uuid, text, text, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
@@ -34821,6 +35517,35 @@ ALTER FUNCTION sis.enrolment_letter_queue(p_status text, p_limit integer, p_befo
 COMMENT ON FUNCTION sis.enrolment_letter_queue(p_status text, p_limit integer, p_before_id uuid) IS 'The registrar''s enrolment letter queue of one status, newest first (task 58).';
 
 --
+-- Name: erasure_accommodation_keys(uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_accommodations
+--
+
+CREATE FUNCTION sis.erasure_accommodation_keys(p_person_id uuid, p_request_id uuid) RETURNS TABLE(accommodation_id uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT privacy.erasure_allows_sis(p_person_id, p_request_id) THEN
+    RAISE EXCEPTION 'sis.permission_denied: no approved erasure allows this' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+    SELECT a.id FROM sensitive.accommodations a
+     WHERE a.student_id = p_person_id
+       AND NOT EXISTS (SELECT 1 FROM sensitive.accommodation_key_destructions d
+                        WHERE d.accommodation_id = a.id)
+     ORDER BY a.id;
+END
+$$;
+
+ALTER FUNCTION sis.erasure_accommodation_keys(p_person_id uuid, p_request_id uuid) OWNER TO fn_sis_accommodations;
+
+--
+-- Name: FUNCTION erasure_accommodation_keys(p_person_id uuid, p_request_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_accommodations
+--
+
+COMMENT ON FUNCTION sis.erasure_accommodation_keys(p_person_id uuid, p_request_id uuid) IS 'The person''s accommodations whose key is not destroyed yet, for an approved erasure (task 67c; D14).';
+
+--
 -- Name: expire_waitlist_offers(integer); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
 --
 
@@ -34890,6 +35615,48 @@ ALTER FUNCTION sis.expire_waitlist_offers(p_limit integer) OWNER TO fn_sis_cours
 --
 
 COMMENT ON FUNCTION sis.expire_waitlist_offers(p_limit integer) IS 'The worker expires waitlist offers past their hold and places left after the add deadline, and offers every free seat to the queue (task 29).';
+
+--
+-- Name: export_accommodations(uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_accommodations
+--
+
+CREATE FUNCTION sis.export_accommodations(p_person_id uuid, p_request_id uuid) RETURNS TABLE(id uuid, accommodation_type text, label text, extra_time_bp integer, dek_id uuid, details_enc bytea, valid_from timestamp with time zone, valid_to timestamp with time zone, replaces_id uuid, ended_at timestamp with time zone, end_reason text, key_destroyed boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+BEGIN
+  IF NOT privacy.export_allows_sis(p_person_id, p_request_id) THEN
+    RAISE EXCEPTION 'sis.permission_denied: no data-access request in progress allows this'
+      USING ERRCODE = '42501';
+  END IF;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, severity, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'academic', 'sis.accommodation.read',
+          'success', 'privacy_export', 'medium', 'person', app.person_id(), 'sis.student',
+          p_person_id, app.hq_tenant_id());
+  RETURN QUERY
+    SELECT a.id, a.accommodation_type, t.label, a.extra_time_bp, a.dek_id,
+           CASE WHEN d.accommodation_id IS NULL THEN a.details_enc END,
+           a.valid_from, a.valid_to, a.replaces_id, e.ended_at, e.reason_code,
+           d.accommodation_id IS NOT NULL
+      FROM sensitive.accommodations a
+      LEFT JOIN ref.accommodation_types t ON t.code = a.accommodation_type
+      LEFT JOIN sensitive.accommodation_endings e ON e.accommodation_id = a.id
+      LEFT JOIN sensitive.accommodation_key_destructions d ON d.accommodation_id = a.id
+     WHERE a.student_id = p_person_id
+     ORDER BY a.valid_from, a.id;
+END
+$$;
+
+ALTER FUNCTION sis.export_accommodations(p_person_id uuid, p_request_id uuid) OWNER TO fn_sis_accommodations;
+
+--
+-- Name: FUNCTION export_accommodations(p_person_id uuid, p_request_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_accommodations
+--
+
+COMMENT ON FUNCTION sis.export_accommodations(p_person_id uuid, p_request_id uuid) IS 'The person''s accommodations for a data-access request in progress; the read is audited (task 67c; SEC-08).';
 
 --
 -- Name: student_tenant_links; Type: TABLE; Schema: sis; Owner: app_migrator
@@ -34997,6 +35764,37 @@ ALTER FUNCTION sis.franchise_open_links(p_tenant_id uuid) OWNER TO fn_sis_links;
 --
 
 COMMENT ON FUNCTION sis.franchise_open_links(p_tenant_id uuid) IS 'How many student links of a franchise and its centres are open (the exit check, task 51).';
+
+--
+-- Name: guard_accommodation_insert(); Type: FUNCTION; Schema: sis; Owner: fn_sis_accommodations
+--
+
+CREATE FUNCTION sis.guard_accommodation_insert() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF privacy.erasure_started(NEW.student_id) THEN
+    RAISE EXCEPTION 'sis.student_erased: the student''s erasure is approved'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.replaces_id IS NOT NULL
+     AND EXISTS (SELECT 1 FROM sensitive.accommodation_key_destructions d
+                  WHERE d.accommodation_id = NEW.replaces_id) THEN
+    RAISE EXCEPTION 'sis.accommodation_ended: the accommodation''s details are erased'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION sis.guard_accommodation_insert() OWNER TO fn_sis_accommodations;
+
+--
+-- Name: FUNCTION guard_accommodation_insert(); Type: COMMENT; Schema: sis; Owner: fn_sis_accommodations
+--
+
+COMMENT ON FUNCTION sis.guard_accommodation_insert() IS 'Refuses a new accommodation once the student''s erasure runs, or a correction of an erased row (task 67c; D14).';
 
 --
 -- Name: guard_course_enrollment_change(); Type: FUNCTION; Schema: sis; Owner: app_migrator
@@ -37184,6 +37982,60 @@ ALTER FUNCTION sis.release_hold(p_hold_id uuid, p_reason_code text, p_correlatio
 COMMENT ON FUNCTION sis.release_hold(p_hold_id uuid, p_reason_code text, p_correlation_id uuid) IS 'The HQ registrar releases a hold, once, with a reason code (task 29).';
 
 --
+-- Name: replace_accommodation(uuid, uuid, uuid, text, uuid, bytea, timestamp with time zone, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_accommodations
+--
+
+CREATE FUNCTION sis.replace_accommodation(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid, p_accommodation_type text, p_dek_id uuid, p_details_enc bytea, p_valid_to timestamp with time zone, p_correlation_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_row sensitive.accommodations;
+  v_extra integer;
+  v_id uuid;
+BEGIN
+  v_row := sis.accommodation_for_change(p_accommodation_id, p_student_id, p_ticket_id);
+  SELECT t.extra_time_bp INTO v_extra
+    FROM ref.accommodation_types t
+   WHERE t.code = p_accommodation_type AND t.status = 'active';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'sis.accommodation_type_unknown: no active accommodation type with this code'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_dek_id IS NULL OR (p_valid_to IS NOT NULL AND p_valid_to <= pg_catalog.now()) THEN
+    RAISE EXCEPTION 'sis.request_invalid: a data key and a future end are needed'
+      USING ERRCODE = '22023';
+  END IF;
+  -- The ending first: its primary key lets only one change of the row win.
+  INSERT INTO sensitive.accommodation_endings (accommodation_id, student_id, reason_code, ended_by)
+  VALUES (v_row.id, v_row.student_id, 'replaced', app.person_id());
+  INSERT INTO sensitive.accommodations (student_id, accommodation_type, extra_time_bp, dek_id,
+                                        details_enc, source_ticket_id, source_ticket_tenant_id,
+                                        approved_by, valid_to, replaces_id)
+  VALUES (v_row.student_id, p_accommodation_type, v_extra, p_dek_id, p_details_enc,
+          v_row.source_ticket_id, v_row.source_ticket_tenant_id, app.person_id(), p_valid_to,
+          v_row.id)
+  RETURNING id INTO v_id;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, severity, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, correlation_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'academic', 'sis.accommodation.replaced',
+          'success', CASE WHEN p_ticket_id IS NULL THEN 'registrar' ELSE 'specialist' END,
+          'medium', 'person', app.person_id(), 'sis.accommodation', v_id, app.hq_tenant_id(),
+          p_correlation_id);
+  RETURN v_id;
+END
+$$;
+
+ALTER FUNCTION sis.replace_accommodation(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid, p_accommodation_type text, p_dek_id uuid, p_details_enc bytea, p_valid_to timestamp with time zone, p_correlation_id uuid) OWNER TO fn_sis_accommodations;
+
+--
+-- Name: FUNCTION replace_accommodation(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid, p_accommodation_type text, p_dek_id uuid, p_details_enc bytea, p_valid_to timestamp with time zone, p_correlation_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_accommodations
+--
+
+COMMENT ON FUNCTION sis.replace_accommodation(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid, p_accommodation_type text, p_dek_id uuid, p_details_enc bytea, p_valid_to timestamp with time zone, p_correlation_id uuid) IS 'Corrects an accommodation: a new row naming the one it replaces, which ends as replaced (task 67c).';
+
+--
 -- Name: request_enrolment_letter(uuid, text); Type: FUNCTION; Schema: sis; Owner: fn_sis_letters
 --
 
@@ -37259,6 +38111,40 @@ ALTER FUNCTION sis.require_registrar() OWNER TO fn_sis_courses;
 --
 
 COMMENT ON FUNCTION sis.require_registrar() IS 'Refuses a caller without sis.record.manage on HQ (task 29); for fn_sis_courses only.';
+
+--
+-- Name: retention_accommodation_keys(uuid, integer); Type: FUNCTION; Schema: sis; Owner: fn_sis_accommodations
+--
+
+CREATE FUNCTION sis.retention_accommodation_keys(p_after uuid, p_limit integer) RETURNS TABLE(accommodation_id uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_cutoff timestamptz := privacy.retention_cutoff('accommodation');
+BEGIN
+  IF v_cutoff IS NULL OR p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 1000 THEN
+    RETURN;
+  END IF;
+  RETURN QUERY
+    SELECT a.id FROM sensitive.accommodations a
+      LEFT JOIN sensitive.accommodation_endings e ON e.accommodation_id = a.id
+     WHERE (p_after IS NULL OR a.id > p_after)
+       AND LEAST(e.ended_at, a.valid_to) < v_cutoff
+       AND NOT EXISTS (SELECT 1 FROM sensitive.accommodation_key_destructions d
+                        WHERE d.accommodation_id = a.id)
+     ORDER BY a.id
+     LIMIT p_limit;
+END
+$$;
+
+ALTER FUNCTION sis.retention_accommodation_keys(p_after uuid, p_limit integer) OWNER TO fn_sis_accommodations;
+
+--
+-- Name: FUNCTION retention_accommodation_keys(p_after uuid, p_limit integer); Type: COMMENT; Schema: sis; Owner: fn_sis_accommodations
+--
+
+COMMENT ON FUNCTION sis.retention_accommodation_keys(p_after uuid, p_limit integer) IS 'Accommodations past the retention rule `accommodation` whose key is not destroyed yet (task 67c).';
 
 --
 -- Name: revoke_enrolment_letter(uuid, integer, text); Type: FUNCTION; Schema: sis; Owner: fn_sis_letters
@@ -37387,6 +38273,58 @@ ALTER FUNCTION sis.student_accommodations(p_student_id uuid, p_correlation_id uu
 --
 
 COMMENT ON FUNCTION sis.student_accommodations(p_student_id uuid, p_correlation_id uuid) IS 'A student''s accommodations, for the student or the HQ registrar only; every read audited (D15, Decisions 46; task 67).';
+
+--
+-- Name: student_accommodations_v2(uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_accommodations
+--
+
+CREATE FUNCTION sis.student_accommodations_v2(p_student_id uuid, p_correlation_id uuid) RETURNS TABLE(id uuid, accommodation_type text, label text, extra_time_bp integer, dek_id uuid, details_enc bytea, valid_from timestamp with time zone, valid_to timestamp with time zone, replaces_id uuid, ended_at timestamp with time zone, end_reason text, key_destroyed boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+  v_me uuid := app.person_id();
+  v_self boolean;
+BEGIN
+  v_self := p_student_id IS NOT NULL AND v_me IS NOT NULL AND v_me = p_student_id;
+  IF NOT v_self AND core.caller_holds_record_permission('sis.accommodation.read') IS NOT TRUE THEN
+    RAISE EXCEPTION 'sis.permission_denied: the student or the HQ registrar reads accommodations'
+      USING ERRCODE = '42501';
+  END IF;
+  PERFORM 1 FROM sis.students s WHERE s.student_id = p_student_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'sis.student_not_found: no such student' USING ERRCODE = 'P0002';
+  END IF;
+  -- As the task 67 read: audited whether or not any row exists (D15).
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, severity, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, correlation_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'academic', 'sis.accommodation.read',
+          'success', CASE WHEN v_self THEN 'self' ELSE 'registrar' END, 'medium', 'person', v_me,
+          'sis.student', p_student_id, app.hq_tenant_id(), p_correlation_id);
+  RETURN QUERY
+    SELECT a.id, a.accommodation_type, t.label, a.extra_time_bp, a.dek_id,
+           -- A destroyed key leaves nothing to decrypt (D14).
+           CASE WHEN d.accommodation_id IS NULL THEN a.details_enc END,
+           a.valid_from, a.valid_to, a.replaces_id, e.ended_at, e.reason_code,
+           d.accommodation_id IS NOT NULL
+      FROM sensitive.accommodations a
+      LEFT JOIN ref.accommodation_types t ON t.code = a.accommodation_type
+      LEFT JOIN sensitive.accommodation_endings e ON e.accommodation_id = a.id
+      LEFT JOIN sensitive.accommodation_key_destructions d ON d.accommodation_id = a.id
+     WHERE a.student_id = p_student_id
+     ORDER BY a.valid_from, a.id;
+END
+$$;
+
+ALTER FUNCTION sis.student_accommodations_v2(p_student_id uuid, p_correlation_id uuid) OWNER TO fn_sis_accommodations;
+
+--
+-- Name: FUNCTION student_accommodations_v2(p_student_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_accommodations
+--
+
+COMMENT ON FUNCTION sis.student_accommodations_v2(p_student_id uuid, p_correlation_id uuid) IS 'A student''s accommodations with endings and corrections, for the student or the HQ registrar; every read audited (task 67c).';
 
 --
 -- Name: student_registration(uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
@@ -50499,115 +51437,6 @@ COMMENT ON COLUMN privacy.purposes.requires_consent IS 'class=public';
 COMMENT ON COLUMN privacy.purposes.created_at IS 'class=internal';
 
 --
--- Name: retention_rules; Type: TABLE; Schema: privacy; Owner: app_migrator
---
-
-CREATE TABLE privacy.retention_rules (
-    id uuid NOT NULL,
-    data_category text NOT NULL,
-    country_code text,
-    version_no integer NOT NULL,
-    legal_basis text NOT NULL,
-    keep_for_months integer,
-    trigger_event text NOT NULL,
-    action text NOT NULL,
-    legal_review text NOT NULL,
-    valid_from date NOT NULL,
-    status text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT retention_rules_action_known CHECK ((action = ANY (ARRAY['delete'::text, 'anonymise'::text, 'shred'::text, 'archive'::text, 'keep'::text]))),
-    CONSTRAINT retention_rules_category_format CHECK ((data_category ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
-    CONSTRAINT retention_rules_country_format CHECK ((country_code ~ '^[A-Z]{2}$'::text)),
-    CONSTRAINT retention_rules_keep_for_range CHECK (((keep_for_months >= 1) AND (keep_for_months <= 1200))),
-    CONSTRAINT retention_rules_legal_basis_known CHECK ((legal_basis = ANY (ARRAY['consent'::text, 'contract'::text, 'legal_obligation'::text, 'legitimate_interest'::text, 'vital_interest'::text, 'public_task'::text]))),
-    CONSTRAINT retention_rules_legal_review_known CHECK ((legal_review = ANY (ARRAY['pending'::text, 'confirmed'::text]))),
-    CONSTRAINT retention_rules_permanent_keep CHECK (((keep_for_months IS NULL) = (action = 'keep'::text))),
-    CONSTRAINT retention_rules_status_known CHECK ((status = ANY (ARRAY['published'::text, 'retired'::text]))),
-    CONSTRAINT retention_rules_trigger_known CHECK ((trigger_event = ANY (ARRAY['created'::text, 'course_end'::text, 'graduation'::text, 'withdrawal'::text, 'last_activity'::text, 'contract_end'::text, 'conversion'::text, 'closed'::text]))),
-    CONSTRAINT retention_rules_version_positive CHECK ((version_no >= 1))
-);
-
-ALTER TABLE privacy.retention_rules OWNER TO app_migrator;
-
---
--- Name: TABLE retention_rules; Type: COMMENT; Schema: privacy; Owner: app_migrator
---
-
-COMMENT ON TABLE privacy.retention_rules IS 'Retention per data category, versioned (SEC-08, TEN-06; data model 2.3); pilot defaults pending legal review.';
-
---
--- Name: COLUMN retention_rules.id; Type: COMMENT; Schema: privacy; Owner: app_migrator
---
-
-COMMENT ON COLUMN privacy.retention_rules.id IS 'class=public';
-
---
--- Name: COLUMN retention_rules.data_category; Type: COMMENT; Schema: privacy; Owner: app_migrator
---
-
-COMMENT ON COLUMN privacy.retention_rules.data_category IS 'class=public';
-
---
--- Name: COLUMN retention_rules.country_code; Type: COMMENT; Schema: privacy; Owner: app_migrator
---
-
-COMMENT ON COLUMN privacy.retention_rules.country_code IS 'class=public';
-
---
--- Name: COLUMN retention_rules.version_no; Type: COMMENT; Schema: privacy; Owner: app_migrator
---
-
-COMMENT ON COLUMN privacy.retention_rules.version_no IS 'class=public';
-
---
--- Name: COLUMN retention_rules.legal_basis; Type: COMMENT; Schema: privacy; Owner: app_migrator
---
-
-COMMENT ON COLUMN privacy.retention_rules.legal_basis IS 'class=public';
-
---
--- Name: COLUMN retention_rules.keep_for_months; Type: COMMENT; Schema: privacy; Owner: app_migrator
---
-
-COMMENT ON COLUMN privacy.retention_rules.keep_for_months IS 'class=public';
-
---
--- Name: COLUMN retention_rules.trigger_event; Type: COMMENT; Schema: privacy; Owner: app_migrator
---
-
-COMMENT ON COLUMN privacy.retention_rules.trigger_event IS 'class=public';
-
---
--- Name: COLUMN retention_rules.action; Type: COMMENT; Schema: privacy; Owner: app_migrator
---
-
-COMMENT ON COLUMN privacy.retention_rules.action IS 'class=public';
-
---
--- Name: COLUMN retention_rules.legal_review; Type: COMMENT; Schema: privacy; Owner: app_migrator
---
-
-COMMENT ON COLUMN privacy.retention_rules.legal_review IS 'class=public';
-
---
--- Name: COLUMN retention_rules.valid_from; Type: COMMENT; Schema: privacy; Owner: app_migrator
---
-
-COMMENT ON COLUMN privacy.retention_rules.valid_from IS 'class=public';
-
---
--- Name: COLUMN retention_rules.status; Type: COMMENT; Schema: privacy; Owner: app_migrator
---
-
-COMMENT ON COLUMN privacy.retention_rules.status IS 'class=public';
-
---
--- Name: COLUMN retention_rules.created_at; Type: COMMENT; Schema: privacy; Owner: app_migrator
---
-
-COMMENT ON COLUMN privacy.retention_rules.created_at IS 'class=internal';
-
---
 -- Name: status_history; Type: TABLE; Schema: privacy; Owner: app_migrator
 --
 
@@ -50933,109 +51762,111 @@ CREATE TABLE schema_migrations.applied (
 ALTER TABLE schema_migrations.applied OWNER TO app_migrator;
 
 --
--- Name: accommodations; Type: TABLE; Schema: sensitive; Owner: app_migrator
+-- Name: accommodation_endings; Type: TABLE; Schema: sensitive; Owner: app_migrator
 --
 
-CREATE TABLE sensitive.accommodations (
-    id uuid DEFAULT app.uuidv7() NOT NULL,
+CREATE TABLE sensitive.accommodation_endings (
+    accommodation_id uuid NOT NULL,
     student_id uuid NOT NULL,
-    accommodation_type text NOT NULL,
-    extra_time_bp integer,
-    dek_id uuid NOT NULL,
-    details_enc bytea,
-    source_ticket_id uuid NOT NULL,
-    source_ticket_tenant_id uuid NOT NULL,
-    approved_by uuid NOT NULL,
-    valid_from timestamp with time zone DEFAULT now() NOT NULL,
-    valid_to timestamp with time zone,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT accommodations_details_envelope CHECK (((substr(details_enc, 1, 4) = '\x49564501'::bytea) AND ((length(details_enc) >= 32) AND (length(details_enc) <= 8192)))),
-    CONSTRAINT accommodations_extra_time_range CHECK (((extra_time_bp >= 1) AND (extra_time_bp <= 20000))),
-    CONSTRAINT accommodations_type_format CHECK ((accommodation_type ~ '^[a-z][a-z0-9_]{0,39}$'::text)),
-    CONSTRAINT accommodations_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))
+    reason_code text NOT NULL,
+    ended_by uuid NOT NULL,
+    ended_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT accommodation_endings_reason_known CHECK ((reason_code = ANY (ARRAY['no_longer_needed'::text, 'recorded_in_error'::text, 'replaced'::text])))
 );
 
-ALTER TABLE ONLY sensitive.accommodations FORCE ROW LEVEL SECURITY;
+ALTER TABLE ONLY sensitive.accommodation_endings FORCE ROW LEVEL SECURITY;
 
-ALTER TABLE sensitive.accommodations OWNER TO app_migrator;
-
---
--- Name: TABLE accommodations; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON TABLE sensitive.accommodations IS 'Accommodations agreed in accessibility cases (D15, CMS-SIS-01, NFR-06; task 67): student and HQ registrar only, every read audited; append-only.';
+ALTER TABLE sensitive.accommodation_endings OWNER TO app_migrator;
 
 --
--- Name: COLUMN accommodations.id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+-- Name: TABLE accommodation_endings; Type: COMMENT; Schema: sensitive; Owner: app_migrator
 --
 
-COMMENT ON COLUMN sensitive.accommodations.id IS 'class=internal';
+COMMENT ON TABLE sensitive.accommodation_endings IS 'One ending per accommodation, append-only (task 67c): who, when and a reason code.';
 
 --
--- Name: COLUMN accommodations.student_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+-- Name: COLUMN accommodation_endings.accommodation_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
 --
 
-COMMENT ON COLUMN sensitive.accommodations.student_id IS 'class=internal';
+COMMENT ON COLUMN sensitive.accommodation_endings.accommodation_id IS 'class=internal';
 
 --
--- Name: COLUMN accommodations.accommodation_type; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+-- Name: COLUMN accommodation_endings.student_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
 --
 
-COMMENT ON COLUMN sensitive.accommodations.accommodation_type IS 'class=sensitive';
+COMMENT ON COLUMN sensitive.accommodation_endings.student_id IS 'class=internal';
 
 --
--- Name: COLUMN accommodations.extra_time_bp; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+-- Name: COLUMN accommodation_endings.reason_code; Type: COMMENT; Schema: sensitive; Owner: app_migrator
 --
 
-COMMENT ON COLUMN sensitive.accommodations.extra_time_bp IS 'class=sensitive';
+COMMENT ON COLUMN sensitive.accommodation_endings.reason_code IS 'class=internal';
 
 --
--- Name: COLUMN accommodations.dek_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+-- Name: COLUMN accommodation_endings.ended_by; Type: COMMENT; Schema: sensitive; Owner: app_migrator
 --
 
-COMMENT ON COLUMN sensitive.accommodations.dek_id IS 'class=internal';
+COMMENT ON COLUMN sensitive.accommodation_endings.ended_by IS 'class=internal';
 
 --
--- Name: COLUMN accommodations.details_enc; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+-- Name: COLUMN accommodation_endings.ended_at; Type: COMMENT; Schema: sensitive; Owner: app_migrator
 --
 
-COMMENT ON COLUMN sensitive.accommodations.details_enc IS 'class=sensitive';
+COMMENT ON COLUMN sensitive.accommodation_endings.ended_at IS 'class=internal';
 
 --
--- Name: COLUMN accommodations.source_ticket_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+-- Name: accommodation_key_destructions; Type: TABLE; Schema: sensitive; Owner: app_migrator
 --
 
-COMMENT ON COLUMN sensitive.accommodations.source_ticket_id IS 'class=internal';
+CREATE TABLE sensitive.accommodation_key_destructions (
+    accommodation_id uuid NOT NULL,
+    student_id uuid NOT NULL,
+    reason text NOT NULL,
+    request_id uuid,
+    destroyed_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT accommodation_key_destructions_reason_known CHECK ((reason = ANY (ARRAY['erasure'::text, 'retention'::text]))),
+    CONSTRAINT accommodation_key_destructions_request_set CHECK (((reason = 'erasure'::text) = (request_id IS NOT NULL)))
+);
+
+ALTER TABLE ONLY sensitive.accommodation_key_destructions FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE sensitive.accommodation_key_destructions OWNER TO app_migrator;
 
 --
--- Name: COLUMN accommodations.source_ticket_tenant_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+-- Name: TABLE accommodation_key_destructions; Type: COMMENT; Schema: sensitive; Owner: app_migrator
 --
 
-COMMENT ON COLUMN sensitive.accommodations.source_ticket_tenant_id IS 'class=internal';
+COMMENT ON TABLE sensitive.accommodation_key_destructions IS 'Accommodations whose own data key was destroyed (D14; erasure or retention; task 67c), append-only.';
 
 --
--- Name: COLUMN accommodations.approved_by; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+-- Name: COLUMN accommodation_key_destructions.accommodation_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
 --
 
-COMMENT ON COLUMN sensitive.accommodations.approved_by IS 'class=internal';
+COMMENT ON COLUMN sensitive.accommodation_key_destructions.accommodation_id IS 'class=internal';
 
 --
--- Name: COLUMN accommodations.valid_from; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+-- Name: COLUMN accommodation_key_destructions.student_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
 --
 
-COMMENT ON COLUMN sensitive.accommodations.valid_from IS 'class=internal';
+COMMENT ON COLUMN sensitive.accommodation_key_destructions.student_id IS 'class=internal';
 
 --
--- Name: COLUMN accommodations.valid_to; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+-- Name: COLUMN accommodation_key_destructions.reason; Type: COMMENT; Schema: sensitive; Owner: app_migrator
 --
 
-COMMENT ON COLUMN sensitive.accommodations.valid_to IS 'class=internal';
+COMMENT ON COLUMN sensitive.accommodation_key_destructions.reason IS 'class=internal';
 
 --
--- Name: COLUMN accommodations.created_at; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+-- Name: COLUMN accommodation_key_destructions.request_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
 --
 
-COMMENT ON COLUMN sensitive.accommodations.created_at IS 'class=internal';
+COMMENT ON COLUMN sensitive.accommodation_key_destructions.request_id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodation_key_destructions.destroyed_at; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodation_key_destructions.destroyed_at IS 'class=internal';
 
 --
 -- Name: ticket_messages; Type: TABLE; Schema: sensitive; Owner: app_migrator
@@ -54934,11 +55765,32 @@ ALTER TABLE ONLY schema_migrations.applied
     ADD CONSTRAINT applied_pkey PRIMARY KEY (version);
 
 --
--- Name: accommodations accommodations_once_per_case; Type: CONSTRAINT; Schema: sensitive; Owner: app_migrator
+-- Name: accommodation_endings accommodation_endings_pkey; Type: CONSTRAINT; Schema: sensitive; Owner: app_migrator
 --
 
-ALTER TABLE ONLY sensitive.accommodations
-    ADD CONSTRAINT accommodations_once_per_case UNIQUE (source_ticket_id, accommodation_type);
+ALTER TABLE ONLY sensitive.accommodation_endings
+    ADD CONSTRAINT accommodation_endings_pkey PRIMARY KEY (accommodation_id);
+
+--
+-- Name: accommodation_endings accommodation_endings_student_id_unique; Type: CONSTRAINT; Schema: sensitive; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sensitive.accommodation_endings
+    ADD CONSTRAINT accommodation_endings_student_id_unique UNIQUE (student_id, accommodation_id);
+
+--
+-- Name: accommodation_key_destructions accommodation_key_destructions_pkey; Type: CONSTRAINT; Schema: sensitive; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sensitive.accommodation_key_destructions
+    ADD CONSTRAINT accommodation_key_destructions_pkey PRIMARY KEY (accommodation_id);
+
+--
+-- Name: accommodation_key_destructions accommodation_key_destructions_student_id_unique; Type: CONSTRAINT; Schema: sensitive; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sensitive.accommodation_key_destructions
+    ADD CONSTRAINT accommodation_key_destructions_student_id_unique UNIQUE (student_id, accommodation_id);
 
 --
 -- Name: accommodations accommodations_pkey; Type: CONSTRAINT; Schema: sensitive; Owner: app_migrator
@@ -55051,6 +55903,13 @@ ALTER TABLE ONLY services.safeguarding_designations
 
 ALTER TABLE ONLY services.ticket_events
     ADD CONSTRAINT ticket_events_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: ticket_key_destructions ticket_key_destructions_pkey; Type: CONSTRAINT; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE ONLY services.ticket_key_destructions
+    ADD CONSTRAINT ticket_key_destructions_pkey PRIMARY KEY (tenant_id, ticket_id);
 
 --
 -- Name: tickets tickets_pkey; Type: CONSTRAINT; Schema: services; Owner: app_migrator
@@ -56595,6 +57454,12 @@ CREATE INDEX status_history_entity_idx ON privacy.status_history USING btree (te
 --
 
 CREATE INDEX countries_default_currency_idx ON ref.countries USING btree (default_currency);
+
+--
+-- Name: accommodations_original_once_per_case; Type: INDEX; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX accommodations_original_once_per_case ON sensitive.accommodations USING btree (source_ticket_id, accommodation_type) WHERE (replaces_id IS NULL);
 
 --
 -- Name: case_access_current_unique; Type: INDEX; Schema: sensitive; Owner: app_migrator
@@ -59525,6 +60390,18 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON ref.currencies FOR EACH ST
 CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON ref.languages FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
 
 --
+-- Name: accommodation_endings append_only_row; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON sensitive.accommodation_endings FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: accommodation_key_destructions append_only_row; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON sensitive.accommodation_key_destructions FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: accommodations append_only_row; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
 --
 
@@ -59541,6 +60418,18 @@ CREATE TRIGGER append_only_row BEFORE UPDATE ON sensitive.case_unverified_subjec
 --
 
 CREATE TRIGGER append_only_row BEFORE UPDATE ON sensitive.report_receipts FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: accommodation_endings append_only_truncate; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON sensitive.accommodation_endings FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: accommodation_key_destructions append_only_truncate; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON sensitive.accommodation_key_destructions FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
 -- Name: accommodations append_only_truncate; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
@@ -59633,6 +60522,12 @@ CREATE TRIGGER guard_delete BEFORE DELETE ON sensitive.ticket_messages FOR EACH 
 CREATE TRIGGER guard_helpdesk_delete BEFORE DELETE ON sensitive.case_access FOR EACH ROW EXECUTE FUNCTION services.guard_helpdesk_record_delete();
 
 --
+-- Name: accommodations guard_insert; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_insert BEFORE INSERT ON sensitive.accommodations FOR EACH ROW EXECUTE FUNCTION sis.guard_accommodation_insert();
+
+--
 -- Name: case_access guard_unverified_subject; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
 --
 
@@ -59693,6 +60588,12 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON services.safeguarding_
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON services.ticket_events FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: ticket_key_destructions append_only_row; Type: TRIGGER; Schema: services; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON services.ticket_key_destructions FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: case_alerts append_only_truncate; Type: TRIGGER; Schema: services; Owner: app_migrator
 --
 
@@ -59721,6 +60622,12 @@ CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON services.safeguarding_des
 --
 
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON services.ticket_events FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: ticket_key_destructions append_only_truncate; Type: TRIGGER; Schema: services; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON services.ticket_key_destructions FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
 -- Name: idempotency_keys blur_report_times; Type: TRIGGER; Schema: services; Owner: app_migrator
@@ -59753,10 +60660,10 @@ CREATE TRIGGER guard_delete_unverified BEFORE DELETE ON services.tickets FOR EAC
 CREATE TRIGGER guard_helpdesk_change BEFORE INSERT OR UPDATE ON services.tickets FOR EACH ROW EXECUTE FUNCTION services.guard_helpdesk_ticket_change();
 
 --
--- Name: tickets guard_helpdesk_delete; Type: TRIGGER; Schema: services; Owner: app_migrator
+-- Name: tickets guard_helpdesk_delete_v2; Type: TRIGGER; Schema: services; Owner: app_migrator
 --
 
-CREATE TRIGGER guard_helpdesk_delete BEFORE DELETE ON services.tickets FOR EACH ROW EXECUTE FUNCTION services.guard_helpdesk_ticket_delete();
+CREATE TRIGGER guard_helpdesk_delete_v2 BEFORE DELETE ON services.tickets FOR EACH ROW EXECUTE FUNCTION services.guard_helpdesk_ticket_delete_v2();
 
 --
 -- Name: tickets keep_tenant_key; Type: TRIGGER; Schema: services; Owner: app_migrator
@@ -61446,6 +62353,27 @@ ALTER TABLE ONLY ref.countries
     ADD CONSTRAINT countries_default_currency_fkey FOREIGN KEY (default_currency) REFERENCES ref.currencies(code);
 
 --
+-- Name: accommodation_endings accommodation_endings_accommodation_fk; Type: FK CONSTRAINT; Schema: sensitive; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sensitive.accommodation_endings
+    ADD CONSTRAINT accommodation_endings_accommodation_fk FOREIGN KEY (student_id, accommodation_id) REFERENCES sensitive.accommodations(student_id, id);
+
+--
+-- Name: accommodation_key_destructions accommodation_key_destructions_accommodation_fk; Type: FK CONSTRAINT; Schema: sensitive; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sensitive.accommodation_key_destructions
+    ADD CONSTRAINT accommodation_key_destructions_accommodation_fk FOREIGN KEY (student_id, accommodation_id) REFERENCES sensitive.accommodations(student_id, id);
+
+--
+-- Name: accommodations accommodations_replaces_fk; Type: FK CONSTRAINT; Schema: sensitive; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sensitive.accommodations
+    ADD CONSTRAINT accommodations_replaces_fk FOREIGN KEY (student_id, replaces_id) REFERENCES sensitive.accommodations(student_id, id);
+
+--
 -- Name: helpdesk_events helpdesk_events_tenant_id_ticket_id_fkey; Type: FK CONSTRAINT; Schema: services; Owner: app_migrator
 --
 
@@ -61458,6 +62386,13 @@ ALTER TABLE ONLY services.helpdesk_events
 
 ALTER TABLE ONLY services.ticket_events
     ADD CONSTRAINT ticket_events_tenant_id_ticket_id_fkey FOREIGN KEY (tenant_id, ticket_id) REFERENCES services.tickets(tenant_id, id);
+
+--
+-- Name: ticket_key_destructions ticket_key_destructions_tenant_id_ticket_id_fkey; Type: FK CONSTRAINT; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE ONLY services.ticket_key_destructions
+    ADD CONSTRAINT ticket_key_destructions_tenant_id_ticket_id_fkey FOREIGN KEY (tenant_id, ticket_id) REFERENCES services.tickets(tenant_id, id);
 
 --
 -- Name: academic_sessions academic_sessions_calendar_id_fkey; Type: FK CONSTRAINT; Schema: sis; Owner: app_migrator
@@ -62815,6 +63750,12 @@ CREATE POLICY events_insert_grants ON audit.events FOR INSERT TO fn_core_grants 
 CREATE POLICY events_insert_helpdesk ON audit.events FOR INSERT TO fn_services_helpdesk WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (((category = 'admin'::text) AND (action = ANY (ARRAY['services.ticket.opened'::text, 'services.ticket.message_added'::text, 'services.ticket.assigned'::text, 'services.ticket.referred'::text, 'services.ticket.closed'::text, 'services.sensitive_case.access_granted'::text, 'services.sensitive_case.handed_over'::text, 'services.sensitive_case.unassigned'::text]))) OR ((category = 'data_access'::text) AND (action = ANY (ARRAY['services.ticket.listed'::text, 'services.ticket.read'::text, 'services.ticket.queue_listed'::text, 'services.sensitive_case.listed'::text, 'services.sensitive_case.read'::text]))))));
 
 --
+-- Name: events events_insert_helpdesk_retention; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_helpdesk_retention ON audit.events FOR INSERT TO fn_services_helpdesk WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (category = 'admin'::text) AND (action = 'services.ticket.key_destroyed'::text)));
+
+--
 -- Name: events events_insert_hq; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
@@ -62903,6 +63844,12 @@ CREATE POLICY events_insert_self ON audit.events FOR INSERT TO app_api WITH CHEC
 --
 
 CREATE POLICY events_insert_setup_link ON audit.events FOR INSERT TO fn_core_identity WITH CHECK (((category = 'admin'::text) AND (action = 'core.staff.setup_link_requested'::text)));
+
+--
+-- Name: events events_insert_sis_accommodation_changes; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_sis_accommodation_changes ON audit.events FOR INSERT TO fn_sis_accommodations WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (category = 'academic'::text) AND (action = ANY (ARRAY['sis.accommodation.ended'::text, 'sis.accommodation.replaced'::text, 'sis.accommodation.key_destroyed'::text]))));
 
 --
 -- Name: events events_insert_sis_accommodations; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -66244,16 +67191,52 @@ CREATE POLICY t_update ON privacy.dsr_tasks FOR UPDATE TO app_api USING ((tenant
 CREATE POLICY t_update ON privacy.legal_holds FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: accommodation_endings; Type: ROW SECURITY; Schema: sensitive; Owner: app_migrator
+--
+
+ALTER TABLE sensitive.accommodation_endings ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: accommodation_key_destructions; Type: ROW SECURITY; Schema: sensitive; Owner: app_migrator
+--
+
+ALTER TABLE sensitive.accommodation_key_destructions ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: accommodations; Type: ROW SECURITY; Schema: sensitive; Owner: app_migrator
 --
 
 ALTER TABLE sensitive.accommodations ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: accommodation_endings accommodations_insert; Type: POLICY; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE POLICY accommodations_insert ON sensitive.accommodation_endings FOR INSERT TO fn_sis_accommodations WITH CHECK (((ended_by = ( SELECT app.person_id() AS person_id)) AND (student_id <> ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: accommodation_key_destructions accommodations_insert; Type: POLICY; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE POLICY accommodations_insert ON sensitive.accommodation_key_destructions FOR INSERT TO fn_sis_accommodations WITH CHECK (true);
+
+--
 -- Name: accommodations accommodations_insert; Type: POLICY; Schema: sensitive; Owner: app_migrator
 --
 
 CREATE POLICY accommodations_insert ON sensitive.accommodations FOR INSERT TO fn_sis_accommodations WITH CHECK (((approved_by = ( SELECT app.person_id() AS person_id)) AND (student_id <> ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: accommodation_endings accommodations_select; Type: POLICY; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE POLICY accommodations_select ON sensitive.accommodation_endings FOR SELECT TO fn_sis_accommodations USING (true);
+
+--
+-- Name: accommodation_key_destructions accommodations_select; Type: POLICY; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE POLICY accommodations_select ON sensitive.accommodation_key_destructions FOR SELECT TO fn_sis_accommodations USING (true);
 
 --
 -- Name: accommodations accommodations_select; Type: POLICY; Schema: sensitive; Owner: app_migrator
@@ -66422,6 +67405,12 @@ CREATE POLICY helpdesk_insert ON services.helpdesk_activity FOR INSERT TO fn_ser
 CREATE POLICY helpdesk_insert ON services.helpdesk_events FOR INSERT TO fn_services_helpdesk WITH CHECK (true);
 
 --
+-- Name: ticket_key_destructions helpdesk_insert; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY helpdesk_insert ON services.ticket_key_destructions FOR INSERT TO fn_services_helpdesk WITH CHECK (true);
+
+--
 -- Name: tickets helpdesk_insert; Type: POLICY; Schema: services; Owner: app_migrator
 --
 
@@ -66444,6 +67433,12 @@ CREATE POLICY helpdesk_select ON services.helpdesk_activity FOR SELECT TO fn_ser
 --
 
 CREATE POLICY helpdesk_select ON services.helpdesk_events FOR SELECT TO fn_services_helpdesk USING (true);
+
+--
+-- Name: ticket_key_destructions helpdesk_select; Type: POLICY; Schema: services; Owner: app_migrator
+--
+
+CREATE POLICY helpdesk_select ON services.ticket_key_destructions FOR SELECT TO fn_services_helpdesk USING (true);
 
 --
 -- Name: tickets helpdesk_select; Type: POLICY; Schema: services; Owner: app_migrator
@@ -66608,6 +67603,12 @@ CREATE POLICY safeguarding_update ON services.tickets FOR UPDATE TO fn_services_
 ALTER TABLE services.ticket_events ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: ticket_key_destructions; Type: ROW SECURITY; Schema: services; Owner: app_migrator
+--
+
+ALTER TABLE services.ticket_key_destructions ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: tickets; Type: ROW SECURITY; Schema: services; Owner: app_migrator
 --
 
@@ -66655,6 +67656,12 @@ CREATE POLICY academic_select ON sis.status_history FOR SELECT TO app_api USING 
 
 CREATE POLICY academic_select ON sis.students FOR SELECT TO app_api USING ((student_id = ANY (( SELECT array_agg(s.student_id) AS array_agg
    FROM app.scope_students s)::uuid[])));
+
+--
+-- Name: program_enrollments accommodations_select; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY accommodations_select ON sis.program_enrollments FOR SELECT TO fn_sis_accommodations USING (true);
 
 --
 -- Name: students accommodations_select; Type: POLICY; Schema: sis; Owner: app_migrator
@@ -67390,6 +68397,7 @@ GRANT USAGE ON SCHEMA privacy TO fn_admissions_dedupe;
 GRANT USAGE ON SCHEMA privacy TO fn_services_safeguarding;
 GRANT USAGE ON SCHEMA privacy TO fn_services_helpdesk;
 GRANT USAGE ON SCHEMA privacy TO fn_tenant_offboarding;
+GRANT USAGE ON SCHEMA privacy TO fn_sis_accommodations;
 
 --
 -- Name: SCHEMA ref; Type: ACL; Schema: -; Owner: app_migrator
@@ -73292,6 +74300,27 @@ REVOKE ALL ON FUNCTION privacy.erasure_allows_admissions(p_person_id uuid, p_req
 GRANT ALL ON FUNCTION privacy.erasure_allows_admissions(p_person_id uuid, p_request_id uuid) TO fn_admissions_submit;
 
 --
+-- Name: FUNCTION erasure_allows_sis(p_person_id uuid, p_request_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
+--
+
+REVOKE ALL ON FUNCTION privacy.erasure_allows_sis(p_person_id uuid, p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION privacy.erasure_allows_sis(p_person_id uuid, p_request_id uuid) TO fn_sis_accommodations;
+
+--
+-- Name: FUNCTION erasure_started(p_person_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
+--
+
+REVOKE ALL ON FUNCTION privacy.erasure_started(p_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION privacy.erasure_started(p_person_id uuid) TO fn_sis_accommodations;
+
+--
+-- Name: FUNCTION export_allows_sis(p_person_id uuid, p_request_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
+--
+
+REVOKE ALL ON FUNCTION privacy.export_allows_sis(p_person_id uuid, p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION privacy.export_allows_sis(p_person_id uuid, p_request_id uuid) TO fn_sis_accommodations;
+
+--
 -- Name: FUNCTION guard_dsr_export_change(); Type: ACL; Schema: privacy; Owner: app_migrator
 --
 
@@ -73387,6 +74416,31 @@ REVOKE ALL ON FUNCTION privacy.refuse_late_child_row() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION privacy.request_allows(p_purpose text, p_person_id uuid, p_request_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION privacy.request_allows(p_purpose text, p_person_id uuid, p_request_id uuid) TO fn_core_identity;
+
+--
+-- Name: TABLE retention_rules; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE privacy.retention_rules TO app_api;
+GRANT SELECT ON TABLE privacy.retention_rules TO app_api_hq;
+GRANT SELECT ON TABLE privacy.retention_rules TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE privacy.retention_rules TO app_refdata_sync;
+GRANT SELECT ON TABLE privacy.retention_rules TO fn_privacy_retention;
+
+--
+-- Name: FUNCTION retention_cutoff(p_category text); Type: ACL; Schema: privacy; Owner: fn_privacy_retention
+--
+
+REVOKE ALL ON FUNCTION privacy.retention_cutoff(p_category text) FROM PUBLIC;
+GRANT ALL ON FUNCTION privacy.retention_cutoff(p_category text) TO fn_sis_accommodations;
+GRANT ALL ON FUNCTION privacy.retention_cutoff(p_category text) TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION retention_on_hold(p_person_id uuid, p_tenant_ids uuid[]); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
+--
+
+REVOKE ALL ON FUNCTION privacy.retention_on_hold(p_person_id uuid, p_tenant_ids uuid[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION privacy.retention_on_hold(p_person_id uuid, p_tenant_ids uuid[]) TO fn_sis_accommodations;
 
 --
 -- Name: FUNCTION tenant_on_hold(p_tenant_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
@@ -73759,6 +74813,13 @@ REVOKE ALL ON FUNCTION services.designate_safeguarding_officers(p_officer_person
 GRANT ALL ON FUNCTION services.designate_safeguarding_officers(p_officer_person_id uuid, p_alternate_person_id uuid, p_correlation_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION destroy_ticket_key_for_retention(p_tenant_id uuid, p_ticket_id uuid); Type: ACL; Schema: services; Owner: fn_services_helpdesk
+--
+
+REVOKE ALL ON FUNCTION services.destroy_ticket_key_for_retention(p_tenant_id uuid, p_ticket_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.destroy_ticket_key_for_retention(p_tenant_id uuid, p_ticket_id uuid) TO app_worker;
+
+--
 -- Name: FUNCTION eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -73834,6 +74895,12 @@ REVOKE ALL ON FUNCTION services.guard_helpdesk_ticket_change() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION services.guard_helpdesk_ticket_delete() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_helpdesk_ticket_delete_v2(); Type: ACL; Schema: services; Owner: fn_services_helpdesk
+--
+
+REVOKE ALL ON FUNCTION services.guard_helpdesk_ticket_delete_v2() FROM PUBLIC;
 
 --
 -- Name: FUNCTION guard_ticket_change(); Type: ACL; Schema: services; Owner: app_migrator
@@ -73989,6 +75056,12 @@ REVOKE ALL ON FUNCTION services.helpdesk_sla(p_kind text, p_priority text, OUT f
 --
 
 REVOKE ALL ON FUNCTION services.helpdesk_staff_ticket(p_tenant_id uuid, p_ticket_id uuid, p_lock boolean) FROM PUBLIC;
+
+--
+-- Name: FUNCTION helpdesk_ticket_held(p_ticket services.tickets); Type: ACL; Schema: services; Owner: fn_services_helpdesk
+--
+
+REVOKE ALL ON FUNCTION services.helpdesk_ticket_held(p_ticket services.tickets) FROM PUBLIC;
 
 --
 -- Name: FUNCTION helpdesk_ticket_key(p_ticket_id uuid, p_tenant_id uuid, p_role text); Type: ACL; Schema: services; Owner: fn_services_helpdesk
@@ -74417,6 +75490,13 @@ REVOKE ALL ON FUNCTION services.report_safeguarding_concern_v2(p_tenant_id uuid,
 GRANT ALL ON FUNCTION services.report_safeguarding_concern_v2(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION retention_ticket_keys(p_after_tenant uuid, p_after_id uuid, p_limit integer); Type: ACL; Schema: services; Owner: fn_services_helpdesk
+--
+
+REVOKE ALL ON FUNCTION services.retention_ticket_keys(p_after_tenant uuid, p_after_id uuid, p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.retention_ticket_keys(p_after_tenant uuid, p_after_id uuid, p_limit integer) TO app_worker;
+
+--
 -- Name: FUNCTION route_waiting_sensitive_cases(p_limit integer); Type: ACL; Schema: services; Owner: fn_services_helpdesk
 --
 
@@ -74466,6 +75546,18 @@ REVOKE ALL ON FUNCTION services.staff_tickets(p_tenant_id uuid, p_limit integer,
 GRANT ALL ON FUNCTION services.staff_tickets(p_tenant_id uuid, p_limit integer, p_before_id uuid, p_correlation_id uuid) TO app_api;
 
 --
+-- Name: TABLE ticket_key_destructions; Type: ACL; Schema: services; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE services.ticket_key_destructions TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION ticket_key_due(p_ticket services.tickets, p_cutoff timestamp with time zone); Type: ACL; Schema: services; Owner: fn_services_helpdesk
+--
+
+REVOKE ALL ON FUNCTION services.ticket_key_due(p_ticket services.tickets, p_cutoff timestamp with time zone) FROM PUBLIC;
+
+--
 -- Name: FUNCTION withdraw_my_ticket(p_ticket_id uuid, p_row_version integer, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_helpdesk
 --
 
@@ -74478,6 +75570,18 @@ GRANT ALL ON FUNCTION services.withdraw_my_ticket(p_ticket_id uuid, p_row_versio
 
 REVOKE ALL ON FUNCTION sis.academic_history(p_student_id uuid, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION sis.academic_history(p_student_id uuid, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: TABLE accommodations; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE sensitive.accommodations TO fn_sis_accommodations;
+
+--
+-- Name: FUNCTION accommodation_for_change(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_accommodations
+--
+
+REVOKE ALL ON FUNCTION sis.accommodation_for_change(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid) FROM PUBLIC;
 
 --
 -- Name: FUNCTION add_course_enrollment(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_waitlist_entry_id uuid, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_courses
@@ -74623,6 +75727,7 @@ GRANT SELECT(id) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
 GRANT SELECT(student_id) ON TABLE sis.program_enrollments TO app_api;
 GRANT SELECT(student_id) ON TABLE sis.program_enrollments TO fn_sis_letters;
 GRANT SELECT(student_id) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
+GRANT SELECT(student_id) ON TABLE sis.program_enrollments TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN program_enrollments.program_version_id; Type: ACL; Schema: sis; Owner: app_migrator
@@ -74643,6 +75748,7 @@ GRANT SELECT(intake_id) ON TABLE sis.program_enrollments TO app_api;
 
 GRANT SELECT(enrolled_via_tenant_id) ON TABLE sis.program_enrollments TO app_api;
 GRANT SELECT(enrolled_via_tenant_id) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
+GRANT SELECT(enrolled_via_tenant_id) ON TABLE sis.program_enrollments TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN program_enrollments.application_id; Type: ACL; Schema: sis; Owner: app_migrator
@@ -74713,11 +75819,32 @@ REVOKE ALL ON FUNCTION sis.defer_course_enrollment(p_course_enrollment_id uuid, 
 GRANT ALL ON FUNCTION sis.defer_course_enrollment(p_course_enrollment_id uuid, p_target_offering_id uuid, p_target_section_id uuid, p_reason_code text, p_correlation_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION destroy_accommodation_key(p_accommodation_id uuid, p_person_id uuid, p_request_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_accommodations
+--
+
+REVOKE ALL ON FUNCTION sis.destroy_accommodation_key(p_accommodation_id uuid, p_person_id uuid, p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.destroy_accommodation_key(p_accommodation_id uuid, p_person_id uuid, p_request_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION destroy_accommodation_key_for_retention(p_accommodation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_accommodations
+--
+
+REVOKE ALL ON FUNCTION sis.destroy_accommodation_key_for_retention(p_accommodation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.destroy_accommodation_key_for_retention(p_accommodation_id uuid) TO app_worker;
+
+--
 -- Name: FUNCTION earned_course_grades(p_student_id uuid); Type: ACL; Schema: sis; Owner: app_migrator
 --
 
 REVOKE ALL ON FUNCTION sis.earned_course_grades(p_student_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION sis.earned_course_grades(p_student_id uuid) TO fn_sis_courses;
+
+--
+-- Name: FUNCTION end_accommodation(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid, p_reason_code text, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_accommodations
+--
+
+REVOKE ALL ON FUNCTION sis.end_accommodation(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid, p_reason_code text, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.end_accommodation(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid, p_reason_code text, p_correlation_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION end_course_enrollment(p_course_enrollment_id uuid, p_action text, p_reason_code text, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_courses
@@ -74872,11 +75999,25 @@ REVOKE ALL ON FUNCTION sis.enrolment_letter_queue(p_status text, p_limit integer
 GRANT ALL ON FUNCTION sis.enrolment_letter_queue(p_status text, p_limit integer, p_before_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION erasure_accommodation_keys(p_person_id uuid, p_request_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_accommodations
+--
+
+REVOKE ALL ON FUNCTION sis.erasure_accommodation_keys(p_person_id uuid, p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.erasure_accommodation_keys(p_person_id uuid, p_request_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION expire_waitlist_offers(p_limit integer); Type: ACL; Schema: sis; Owner: fn_sis_courses
 --
 
 REVOKE ALL ON FUNCTION sis.expire_waitlist_offers(p_limit integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION sis.expire_waitlist_offers(p_limit integer) TO app_worker;
+
+--
+-- Name: FUNCTION export_accommodations(p_person_id uuid, p_request_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_accommodations
+--
+
+REVOKE ALL ON FUNCTION sis.export_accommodations(p_person_id uuid, p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.export_accommodations(p_person_id uuid, p_request_id uuid) TO app_api;
 
 --
 -- Name: TABLE student_tenant_links; Type: ACL; Schema: sis; Owner: app_migrator
@@ -74899,6 +76040,12 @@ GRANT UPDATE(valid_to) ON TABLE sis.student_tenant_links TO fn_sis_links;
 
 REVOKE ALL ON FUNCTION sis.franchise_open_links(p_tenant_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION sis.franchise_open_links(p_tenant_id uuid) TO fn_franchise_exit;
+
+--
+-- Name: FUNCTION guard_accommodation_insert(); Type: ACL; Schema: sis; Owner: fn_sis_accommodations
+--
+
+REVOKE ALL ON FUNCTION sis.guard_accommodation_insert() FROM PUBLIC;
 
 --
 -- Name: FUNCTION guard_course_enrollment_change(); Type: ACL; Schema: sis; Owner: app_migrator
@@ -75503,6 +76650,13 @@ REVOKE ALL ON FUNCTION sis.release_hold(p_hold_id uuid, p_reason_code text, p_co
 GRANT ALL ON FUNCTION sis.release_hold(p_hold_id uuid, p_reason_code text, p_correlation_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION replace_accommodation(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid, p_accommodation_type text, p_dek_id uuid, p_details_enc bytea, p_valid_to timestamp with time zone, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_accommodations
+--
+
+REVOKE ALL ON FUNCTION sis.replace_accommodation(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid, p_accommodation_type text, p_dek_id uuid, p_details_enc bytea, p_valid_to timestamp with time zone, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.replace_accommodation(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid, p_accommodation_type text, p_dek_id uuid, p_details_enc bytea, p_valid_to timestamp with time zone, p_correlation_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION request_enrolment_letter(p_program_enrollment_id uuid, p_purpose text); Type: ACL; Schema: sis; Owner: fn_sis_letters
 --
 
@@ -75514,6 +76668,13 @@ GRANT ALL ON FUNCTION sis.request_enrolment_letter(p_program_enrollment_id uuid,
 --
 
 REVOKE ALL ON FUNCTION sis.require_registrar() FROM PUBLIC;
+
+--
+-- Name: FUNCTION retention_accommodation_keys(p_after uuid, p_limit integer); Type: ACL; Schema: sis; Owner: fn_sis_accommodations
+--
+
+REVOKE ALL ON FUNCTION sis.retention_accommodation_keys(p_after uuid, p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.retention_accommodation_keys(p_after uuid, p_limit integer) TO app_worker;
 
 --
 -- Name: FUNCTION revoke_enrolment_letter(p_letter_id uuid, p_row_version integer, p_reason_code text); Type: ACL; Schema: sis; Owner: fn_sis_letters
@@ -75534,6 +76695,13 @@ REVOKE ALL ON FUNCTION sis.settle_course_waitlist(p_student_id uuid, p_program_e
 
 REVOKE ALL ON FUNCTION sis.student_accommodations(p_student_id uuid, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION sis.student_accommodations(p_student_id uuid, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION student_accommodations_v2(p_student_id uuid, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_accommodations
+--
+
+REVOKE ALL ON FUNCTION sis.student_accommodations_v2(p_student_id uuid, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.student_accommodations_v2(p_student_id uuid, p_correlation_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION student_registration(p_student_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_courses
@@ -82089,16 +83257,6 @@ GRANT SELECT ON TABLE privacy.purposes TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE privacy.purposes TO app_refdata_sync;
 
 --
--- Name: TABLE retention_rules; Type: ACL; Schema: privacy; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE privacy.retention_rules TO app_api;
-GRANT SELECT ON TABLE privacy.retention_rules TO app_api_hq;
-GRANT SELECT ON TABLE privacy.retention_rules TO app_worker;
-GRANT SELECT,INSERT,UPDATE ON TABLE privacy.retention_rules TO app_refdata_sync;
-GRANT SELECT ON TABLE privacy.retention_rules TO fn_privacy_retention;
-
---
 -- Name: TABLE status_history; Type: ACL; Schema: privacy; Owner: app_migrator
 --
 
@@ -82192,10 +83350,16 @@ GRANT SELECT ON TABLE ref.languages TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE ref.languages TO app_refdata_sync;
 
 --
--- Name: TABLE accommodations; Type: ACL; Schema: sensitive; Owner: app_migrator
+-- Name: TABLE accommodation_endings; Type: ACL; Schema: sensitive; Owner: app_migrator
 --
 
-GRANT SELECT,INSERT ON TABLE sensitive.accommodations TO fn_sis_accommodations;
+GRANT SELECT,INSERT ON TABLE sensitive.accommodation_endings TO fn_sis_accommodations;
+
+--
+-- Name: TABLE accommodation_key_destructions; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE sensitive.accommodation_key_destructions TO fn_sis_accommodations;
 
 --
 -- Name: TABLE ticket_messages; Type: ACL; Schema: sensitive; Owner: app_migrator
@@ -82769,7 +83933,7 @@ GRANT SELECT(student_number) ON TABLE sis.students TO fn_tenant_offboarding;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_release [admin], fn_admissions_release [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set], fn_tenant_offboarding [admin], fn_tenant_offboarding [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_release [admin], fn_admissions_release [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set], fn_sis_transfers [admin], fn_sis_transfers [set], fn_tenant_offboarding [admin], fn_tenant_offboarding [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
@@ -82818,4 +83982,5 @@ GRANT SELECT(student_number) ON TABLE sis.students TO fn_tenant_offboarding;
 -- fn_sis_links NOLOGIN NOINHERIT
 -- fn_sis_record NOLOGIN NOINHERIT
 -- fn_sis_retention NOLOGIN NOINHERIT
+-- fn_sis_transfers NOLOGIN NOINHERIT
 -- fn_tenant_offboarding NOLOGIN NOINHERIT

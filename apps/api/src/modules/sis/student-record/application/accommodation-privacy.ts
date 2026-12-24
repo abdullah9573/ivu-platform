@@ -1,4 +1,5 @@
 import type { Accommodation } from '@ivu/contracts';
+import { ConflictException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import {
   withTransactionContext,
@@ -23,20 +24,15 @@ export interface AccommodationErasure {
   readonly requestId: string;
 }
 
-/**
- * Destroys the key of every accommodation of an erased person, one per
- * transaction (the definer records it and returns the key; the key is
- * destroyed before the commit). Safe to repeat; throws when a destruction
- * fails, so the erasure's key step stays pending. Returns how many it
- * destroyed in this run.
- */
-export async function destroyAccommodationKeys(
+/** Rounds of listing before the erasure gives up for this run. */
+const ERASURE_ROUNDS = 5;
+
+async function pendingKeys(
   db: Database,
-  keyStore: Pick<PersonalDataKeyStore, 'destroyDataKey'>,
   context: TransactionContext,
   erasure: AccommodationErasure,
-): Promise<number> {
-  const ids = await withTransactionContext(db, context, async (tx) => {
+): Promise<string[]> {
+  return withTransactionContext(db, context, async (tx) => {
     const result = await tx.execute<{ accommodation_id: string }>(
       sql`SELECT k.accommodation_id::text AS accommodation_id
             FROM sis.erasure_accommodation_keys(${erasure.personId}::uuid,
@@ -44,21 +40,53 @@ export async function destroyAccommodationKeys(
     );
     return result.rows.map((row) => row.accommodation_id);
   });
+}
+
+async function destroyOne(
+  db: Database,
+  keyStore: Pick<PersonalDataKeyStore, 'destroyDataKey'>,
+  context: TransactionContext,
+  erasure: AccommodationErasure,
+  id: string,
+): Promise<boolean> {
+  return withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{ dek_id: string | null }>(
+      sql`SELECT sis.destroy_accommodation_key(${id}::uuid, ${erasure.personId}::uuid,
+                                               ${erasure.requestId}::uuid)::text AS dek_id`,
+    );
+    const dekId = result.rows[0]?.dek_id ?? null;
+    if (dekId === null) return false;
+    await keyStore.destroyDataKey(dekId);
+    return true;
+  });
+}
+
+/**
+ * Destroys the key of every accommodation of an erased person, one per
+ * transaction (the definer records it and returns the key; the key is
+ * destroyed before the commit). It lists again until nothing is left (a
+ * row recorded just before the erasure was approved commits before the
+ * listing's holds lock; no row is recorded after, the insert guard of
+ * migration 20261231900300). Safe to repeat; throws
+ * `sis.accommodation_keys_pending` when a key is still undestroyed, so the
+ * erasure's key step stays pending. Returns how many it destroyed.
+ */
+export async function destroyAccommodationKeys(
+  db: Database,
+  keyStore: Pick<PersonalDataKeyStore, 'destroyDataKey'>,
+  context: TransactionContext,
+  erasure: AccommodationErasure,
+): Promise<number> {
   let destroyed = 0;
-  for (const id of ids) {
-    await withTransactionContext(db, context, async (tx) => {
-      const result = await tx.execute<{ dek_id: string | null }>(
-        sql`SELECT sis.destroy_accommodation_key(${id}::uuid, ${erasure.personId}::uuid,
-                                                 ${erasure.requestId}::uuid)::text AS dek_id`,
-      );
-      const dekId = result.rows[0]?.dek_id ?? null;
-      if (dekId !== null) {
-        await keyStore.destroyDataKey(dekId);
-        destroyed += 1;
-      }
-    });
+  for (let round = 0; round < ERASURE_ROUNDS; round += 1) {
+    const ids = await pendingKeys(db, context, erasure);
+    if (ids.length === 0) return destroyed;
+    for (const id of ids) {
+      if (await destroyOne(db, keyStore, context, erasure, id)) destroyed += 1;
+    }
   }
-  return destroyed;
+  if ((await pendingKeys(db, context, erasure)).length === 0) return destroyed;
+  throw new ConflictException({ code: 'sis.accommodation_keys_pending' });
 }
 
 /**

@@ -648,10 +648,17 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
     }
 
     /** Loads a row as the table owner (RLS lifted for the load only), as the earlier steps would. */
-    async function asOwner(table: string, text: string, values: unknown[]): Promise<void> {
+    async function asOwner(
+      table: string,
+      text: string,
+      values: unknown[],
+      withoutTriggers = false,
+    ): Promise<void> {
       await asMigrator(async (client) => {
         await client.query(`ALTER TABLE ${table} NO FORCE ROW LEVEL SECURITY`);
+        if (withoutTriggers) await client.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
         await client.query(text, values);
+        if (withoutTriggers) await client.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
         await client.query(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`);
       });
     }
@@ -872,6 +879,20 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
       for (const row of await read()) {
         expect(row).toMatchObject({ details: null, detailsErased: true });
       }
+      // No new accommodation, original or correction, once the erasure is
+      // approved (its key would be missed; commit review of task 67c).
+      const late = { accommodationType: 'example_extra_time_50' };
+      expect(
+        await problemOf(
+          recordAccommodation(
+            api.writer,
+            keyStore,
+            await writeOf(specialist, late),
+            ticketId,
+            late,
+          ),
+        ),
+      ).toEqual({ status: 409, code: 'sis.student_erased' });
     });
 
     it('destroys keys past the retention rule `accommodation`, never under a legal hold', async () => {
@@ -879,6 +900,16 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
       await newStudent(student.personId, franchise);
       const held = await registerFakePerson(api, keyStore, fakeEmail('student-held'));
       await newStudent(held.personId, franchise);
+      // A student enrolled through a franchise under a tenant hold (commit
+      // review of task 67c): the enrollment's tenant counts too.
+      const heldFranchise = await createNetworkTenant(
+        DB,
+        'franchise',
+        HQ_TENANT_ID,
+        'Example Franchise Held',
+      );
+      const tenantHeld = await registerFakePerson(api, keyStore, fakeEmail('student-tenant-held'));
+      await newStudent(tenantHeld.personId, heldFranchise);
       const sync = await connect('app_refdata_sync', DB);
       try {
         await sync.query(
@@ -893,7 +924,7 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
         await sync.end();
       }
       const ids: Record<string, string> = {};
-      for (const person of [student, held]) {
+      for (const person of [student, held, tenantHeld]) {
         const id = randomUUID();
         ids[person.personId] = id;
         const dekId = await keyStore.createDataKey();
@@ -925,6 +956,15 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
            case_reference, placed_by)
          VALUES ($1, 'person', $2, 'litigation', 'CASE-2027-67', $3)`,
         [HQ_TENANT_ID, held.personId, registrar.personId],
+        true,
+      );
+      await asOwner(
+        'privacy.legal_holds',
+        `INSERT INTO privacy.legal_holds (tenant_id, scope_type, scope_id, reason_code,
+           case_reference, placed_by)
+         VALUES ($1, 'tenant', $2, 'litigation', 'CASE-2027-68', $3)`,
+        [HQ_TENANT_ID, heldFranchise, registrar.personId],
+        true,
       );
       const result = await runRowKeySweep(
         worker.writerPool,
@@ -948,6 +988,15 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
         held.personId,
       );
       expect(kept).toEqual([
+        expect.objectContaining({ details: 'Example (fake).', detailsErased: false }),
+      ]);
+      const keptByTenant = await readAccommodations(
+        api.writer,
+        keyStore,
+        selfReader(tenantHeld.personId),
+        tenantHeld.personId,
+      );
+      expect(keptByTenant).toEqual([
         expect.objectContaining({ details: 'Example (fake).', detailsErased: false }),
       ]);
       expect(await auditOf(ids[student.personId]!)).toContainEqual({

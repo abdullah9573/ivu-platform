@@ -17,13 +17,19 @@
 -- - Retention (app_worker): rows that stopped applying (ended, or past
 --   valid_to) before the cutoff of the published default rule
 --   `accommodation` (privacy.retention_cutoff()) and not under a legal hold
---   (privacy.retention_on_hold(), under the same lock).
+--   of the student, the case's tenant or a tenant the student enrolled
+--   through (privacy.retention_on_hold(), under the same lock).
+-- - New rows (sis.guard_accommodation_insert(), a trigger): under the same
+--   lock, no accommodation is recorded or corrected once an erasure of the
+--   student is approved or completed (privacy.erasure_started()), so the
+--   erasure never misses a key; a row whose key was destroyed is never
+--   corrected (its details are gone).
 -- - Export (app_api): sis.export_accommodations() lists the person's rows for
 --   a data-access request in progress (privacy.export_allows_sis()); the read
 --   is audited like every read of them.
 -- Audit events carry codes and ids only (D12, D15).
 --
--- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO, AUDIT_SCHEMA -- reason: definers owned by the NOLOGIN fn_sis_accommodations (D3), executable only by app_api or app_worker as FUNCTION_GRANTS lists; their audit events use the owner's insert policies on audit.events (20261230700600, 20261231900200)
+-- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO, AUDIT_SCHEMA -- reason: definers owned by the NOLOGIN fn_sis_accommodations (D3), executable only by app_api or app_worker as FUNCTION_GRANTS lists; their audit events use the owner's insert policies on audit.events (20261230700600, 20261231900200); the owner reads the student's enrollment tenants (one column grant and a select policy on sis.program_enrollments, as the RLS manifest lists)
 
 CREATE FUNCTION sis.erasure_accommodation_keys(p_person_id uuid, p_request_id uuid)
   RETURNS TABLE (accommodation_id uuid)
@@ -122,14 +128,23 @@ AS $fn$
 DECLARE
   v_cutoff timestamptz := privacy.retention_cutoff('accommodation');
   v_row record;
+  v_tenants uuid[];
 BEGIN
-  SELECT a.student_id, a.dek_id INTO v_row
+  SELECT a.student_id, a.dek_id, a.source_ticket_tenant_id INTO v_row
     FROM sensitive.accommodations a
     LEFT JOIN sensitive.accommodation_endings e ON e.accommodation_id = a.id
    WHERE a.id = p_accommodation_id AND LEAST(e.ended_at, a.valid_to) < v_cutoff;
-  -- Not past the rule (or no rule), or a legal hold covers the student now:
-  -- nothing is destroyed; a hold waits for its release.
-  IF NOT FOUND OR privacy.retention_on_hold(v_row.student_id, NULL) THEN
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+  -- The case's tenant and every tenant the student enrolled through.
+  SELECT pg_catalog.array_agg(DISTINCT t) INTO v_tenants
+    FROM (SELECT v_row.source_ticket_tenant_id AS t
+          UNION SELECT p.enrolled_via_tenant_id FROM sis.program_enrollments p
+                 WHERE p.student_id = v_row.student_id) tenants;
+  -- A legal hold covers the student or one of those tenants now: nothing
+  -- is destroyed; the row waits for the release.
+  IF privacy.retention_on_hold(v_row.student_id, v_tenants) THEN
     RETURN NULL;
   END IF;
   INSERT INTO sensitive.accommodation_key_destructions (accommodation_id, student_id, reason)
@@ -149,6 +164,33 @@ END
 $fn$;
 COMMENT ON FUNCTION sis.destroy_accommodation_key_for_retention(uuid) IS
   'Records the retention destruction of one accommodation key and returns it, or NULL (not due, held or done; task 67c).';
+
+-- Every new accommodation row, by whichever definer (task 67's record and
+-- task 67c's correction): refused once an erasure runs, or as a correction
+-- of a row whose key is gone (commit review of task 67c).
+CREATE FUNCTION sis.guard_accommodation_insert() RETURNS trigger
+  LANGUAGE plpgsql
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  IF privacy.erasure_started(NEW.student_id) THEN
+    RAISE EXCEPTION 'sis.student_erased: the student''s erasure is approved'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.replaces_id IS NOT NULL
+     AND EXISTS (SELECT 1 FROM sensitive.accommodation_key_destructions d
+                  WHERE d.accommodation_id = NEW.replaces_id) THEN
+    RAISE EXCEPTION 'sis.accommodation_ended: the accommodation''s details are erased'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+COMMENT ON FUNCTION sis.guard_accommodation_insert() IS
+  'Refuses a new accommodation once the student''s erasure runs, or a correction of an erased row (task 67c; D14).';
+CREATE TRIGGER guard_insert BEFORE INSERT ON sensitive.accommodations
+  FOR EACH ROW EXECUTE FUNCTION sis.guard_accommodation_insert();
 
 CREATE FUNCTION sis.export_accommodations(p_person_id uuid, p_request_id uuid)
   RETURNS TABLE (id uuid, accommodation_type text, label text, extra_time_bp integer,
@@ -193,6 +235,11 @@ REVOKE ALL ON FUNCTION sis.destroy_accommodation_key(uuid, uuid, uuid) FROM PUBL
 REVOKE ALL ON FUNCTION sis.retention_accommodation_keys(uuid, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION sis.destroy_accommodation_key_for_retention(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION sis.export_accommodations(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION sis.guard_accommodation_insert() FROM PUBLIC;
+GRANT SELECT (student_id, enrolled_via_tenant_id) ON sis.program_enrollments
+  TO fn_sis_accommodations;
+CREATE POLICY accommodations_select ON sis.program_enrollments FOR SELECT
+  TO fn_sis_accommodations USING (true);
 GRANT EXECUTE ON FUNCTION sis.erasure_accommodation_keys(uuid, uuid),
   sis.destroy_accommodation_key(uuid, uuid, uuid), sis.export_accommodations(uuid, uuid)
   TO app_api;
@@ -207,4 +254,5 @@ ALTER FUNCTION sis.destroy_accommodation_key(uuid, uuid, uuid) OWNER TO fn_sis_a
 ALTER FUNCTION sis.retention_accommodation_keys(uuid, integer) OWNER TO fn_sis_accommodations;
 ALTER FUNCTION sis.destroy_accommodation_key_for_retention(uuid) OWNER TO fn_sis_accommodations;
 ALTER FUNCTION sis.export_accommodations(uuid, uuid) OWNER TO fn_sis_accommodations;
+ALTER FUNCTION sis.guard_accommodation_insert() OWNER TO fn_sis_accommodations;
 REVOKE CREATE ON SCHEMA sis FROM fn_sis_accommodations;

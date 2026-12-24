@@ -1866,6 +1866,8 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
     // Column grants to app_api: the table-level grant is HQ's only (task 25
     // privacy review).
     columnGrants: {
+      // The tenants an accommodation's retention asks holds of (task 67c).
+      [SIS_ACCOMMODATIONS_OWNER]: columns('SELECT', ['student_id', 'enrolled_via_tenant_id']),
       // The offboarding of an exited franchise (task 52).
       [OFFBOARDING_OWNER]: columns('SELECT', [
         'id',
@@ -5478,7 +5480,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // app_api; the retention sweeps for app_worker.
   'privacy.erasure_allows_sis(uuid, uuid)': [SIS_ACCOMMODATIONS_OWNER],
   'privacy.export_allows_sis(uuid, uuid)': [SIS_ACCOMMODATIONS_OWNER],
-  'privacy.retention_on_hold(uuid, uuid)': [SIS_ACCOMMODATIONS_OWNER, HELPDESK_OWNER],
+  'privacy.retention_on_hold(uuid, uuid[])': [SIS_ACCOMMODATIONS_OWNER],
+  'privacy.erasure_started(uuid)': [SIS_ACCOMMODATIONS_OWNER],
   'privacy.retention_cutoff(text)': [SIS_ACCOMMODATIONS_OWNER, HELPDESK_OWNER],
   'sis.accommodation_for_change(uuid, uuid, uuid)': [],
   'sis.end_accommodation(uuid, uuid, uuid, text, uuid)': ['app_api'],
@@ -5488,9 +5491,12 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'sis.erasure_accommodation_keys(uuid, uuid)': ['app_api'],
   'sis.destroy_accommodation_key(uuid, uuid, uuid)': ['app_api'],
   'sis.export_accommodations(uuid, uuid)': ['app_api'],
+  'sis.guard_accommodation_insert()': [],
   'sis.retention_accommodation_keys(uuid, integer)': ['app_worker'],
   'sis.destroy_accommodation_key_for_retention(uuid)': ['app_worker'],
   'services.ticket_key_due(services.tickets, timestamp with time zone)': [],
+  'services.helpdesk_ticket_held(services.tickets)': [],
+  'services.guard_helpdesk_ticket_delete_v2()': [],
   'services.retention_ticket_keys(uuid, uuid, integer)': ['app_worker'],
   'services.destroy_ticket_key_for_retention(uuid, uuid)': ['app_worker'],
   // Enrolment letters (Milestone 1 task 58): core answers the two letter

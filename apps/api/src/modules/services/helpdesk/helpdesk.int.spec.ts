@@ -48,6 +48,8 @@ import {
   type OpenTicketInput,
   type StaffSeat,
 } from '../index.js';
+import { runRowKeySweep } from '../../../platform/index.js';
+import { TICKET_KEY_SWEEP } from './helpdesk-jobs.js';
 
 // The helpdesk against the real database (Milestone 1 task 55 "Tests"; SRS
 // CMS-SVC-02, NFR-06, OPS-09, REG-06; migration 20261226200200). Every rule
@@ -885,6 +887,117 @@ describe('the helpdesk (Milestone 1 task 55, CMS-SVC-02)', () => {
     } finally {
       await owner.end();
     }
+  });
+
+  it('destroys a closed ticket key past its retention rule, never under a franchise hold (M1-67c)', async () => {
+    // The complaint about the franchise of the test above stays under its
+    // hold; an applicant's withdrawn ticket at HQ is past the rule.
+    const sync = await connect('app_refdata_sync', DB);
+    try {
+      await sync.query(
+        `INSERT INTO privacy.retention_rules (id, data_category, country_code, version_no,
+           legal_basis, keep_for_months, trigger_event, action, legal_review, valid_from, status)
+         VALUES ($1, 'helpdesk_ticket', NULL, 1, 'legitimate_interest', 72, 'closed', 'shred',
+                 'pending', current_date - 1, 'published')
+         ON CONFLICT DO NOTHING`,
+        [randomUUID()],
+      );
+    } finally {
+      await sync.end();
+    }
+    // A fresh requester of the same franchise (the flood limit counts earlier tests).
+    const complainant = await member(franchise, 'counsellor', 'requester-retention');
+    const complaint = (
+      await open(complainant, {
+        kind: 'complaint',
+        topic: 'service',
+        description: 'Example complaint about the franchise, kept.',
+        aboutMyFranchise: true,
+      })
+    ).body;
+    const atHq = await read(secondHqAgent, agentSeat(HQ_TENANT_ID), complaint.id);
+    await closeTicket(
+      api.writer,
+      keyStore,
+      await staffWrite(
+        secondHqAgent,
+        'POST /v1/tenants/{tenantId}/support-tickets/{ticketId}/closure',
+      ),
+      agentSeat(HQ_TENANT_ID),
+      complaint.id,
+      { outcome: 'upheld', rowVersion: atHq.rowVersion },
+    );
+    const applicant = await registerFakePerson(api, keyStore, fakeEmail('applicant-retention'));
+    const input: OpenTicketInput = {
+      kind: 'support',
+      topic: 'application',
+      priority: 'standard',
+      description: 'Example question, answered long ago.',
+    };
+    const opened = await openApplicantTicket(
+      api.writer,
+      keyStore,
+      alert,
+      { personId: applicant.personId, idempotency: idem('POST /v1/me/tickets', input) },
+      input,
+    );
+    await withdrawMyTicket(
+      api.writer,
+      keyStore,
+      {
+        personId: applicant.personId,
+        idempotency: idem('POST /v1/me/tickets/{ticketId}/withdrawal'),
+      },
+      opened.body.id,
+      opened.body.rowVersion,
+    );
+    const owner = await connect(MIGRATOR_ROLE, DB);
+    try {
+      // A hold on the franchise the complaint is about (the complaint sits
+      // on HQ, so only that tenant keeps it), loaded as the owner.
+      await owner.query('BEGIN');
+      await owner.query('ALTER TABLE privacy.legal_holds NO FORCE ROW LEVEL SECURITY');
+      await owner.query('ALTER TABLE privacy.legal_holds DISABLE TRIGGER USER');
+      await owner.query(
+        `INSERT INTO privacy.legal_holds (tenant_id, scope_type, scope_id, reason_code,
+           case_reference, placed_by)
+         VALUES ($1, 'tenant', $2, 'litigation', 'EX-2027/067', $3)`,
+        [HQ_TENANT_ID, franchise, privacyOfficer.personId],
+      );
+      await owner.query('ALTER TABLE privacy.legal_holds ENABLE TRIGGER USER');
+      await owner.query('ALTER TABLE privacy.legal_holds FORCE ROW LEVEL SECURITY');
+      await owner.query('COMMIT');
+      // Closed seven years ago (as the owner, test-only).
+      await owner.query('BEGIN');
+      await owner.query('ALTER TABLE services.tickets NO FORCE ROW LEVEL SECURITY');
+      await owner.query('ALTER TABLE services.tickets DISABLE TRIGGER USER');
+      await owner.query(
+        `UPDATE services.tickets SET closed_at = now() - interval '7 years'
+          WHERE id = ANY ($1::uuid[])`,
+        [[complaint.id, opened.body.id]],
+      );
+      await owner.query('ALTER TABLE services.tickets ENABLE TRIGGER USER');
+      await owner.query('ALTER TABLE services.tickets FORCE ROW LEVEL SECURITY');
+      await owner.query('COMMIT');
+      const result = await runRowKeySweep(worker.writerPool, keyStore, TICKET_KEY_SWEEP, alert);
+      expect(result.failed).toBe(0);
+      await owner.query('BEGIN');
+      await owner.query('ALTER TABLE services.ticket_key_destructions NO FORCE ROW LEVEL SECURITY');
+      const { rows } = await owner.query<{ ticket_id: string }>(
+        `SELECT ticket_id::text FROM services.ticket_key_destructions
+          WHERE ticket_id = ANY ($1::uuid[])`,
+        [[complaint.id, opened.body.id]],
+      );
+      await owner.query('ROLLBACK');
+      // The franchise it is about is under a hold: its key stays.
+      expect(rows.map((row) => row.ticket_id)).toEqual([opened.body.id]);
+    } finally {
+      await owner.end();
+    }
+    // The applicant's messages read as gone; the ticket itself stays.
+    const mine = await readMyTicket(api.writer, keyStore, applicant.personId, opened.body.id);
+    expect(mine.messages.every((message) => message.text === null)).toBe(true);
+    expect(mine.status).toBe('closed');
   });
 
   it('keeps every helpdesk table behind the tenant wall for every login role', async () => {
