@@ -1,6 +1,6 @@
 import type { CollectionConfig, Field } from 'payload';
 import { recordAndGuardChange, refuseUnauthorizedWrites } from '../access/publish-guard';
-import { editors, publishedOrEditors, publishers } from '../access/roles';
+import { canEdit, editors, publishedOrEditors, publishers } from '../access/roles';
 
 // The shape every public content collection shares (Milestone 1 task 33;
 // SRS CMS-AWARD-04): drafts and versions (editors only save drafts,
@@ -15,9 +15,26 @@ import { editors, publishedOrEditors, publishers } from '../access/roles';
 export const MAX_VERSIONS_PER_DOCUMENT = 50;
 
 /** Who saved a version and who published it: person ids, set by the server. */
+// Staff person ids: CMS staff read them, never the public; nobody writes
+// them (the beforeChange hook sets them; commit review).
+const provenanceAccess = {
+  read: ({ req }: { req: { user?: unknown } }) => canEdit(req.user),
+  create: () => false,
+  update: () => false,
+};
 const provenanceFields: Field[] = [
-  { name: 'lastChangedBy', type: 'text', admin: { readOnly: true, position: 'sidebar' } },
-  { name: 'publishedBy', type: 'text', admin: { readOnly: true, position: 'sidebar' } },
+  {
+    name: 'lastChangedBy',
+    type: 'text',
+    access: provenanceAccess,
+    admin: { readOnly: true, position: 'sidebar' },
+  },
+  {
+    name: 'publishedBy',
+    type: 'text',
+    access: provenanceAccess,
+    admin: { readOnly: true, position: 'sidebar' },
+  },
 ];
 
 /** A slug for a public address: lower-case words joined by hyphens. */

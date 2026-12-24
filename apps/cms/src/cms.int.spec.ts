@@ -1,5 +1,11 @@
 import { createRequire } from 'node:module';
-import { Forbidden, getPayload, type Payload } from 'payload';
+import {
+  Forbidden,
+  createLocalReq,
+  getPayload,
+  restoreVersionOperation,
+  type Payload,
+} from 'payload';
 import { inject } from 'vitest';
 import { SESSION_COOKIE, SESSION_TTL_SECONDS, signSession } from './auth/session';
 
@@ -182,6 +188,51 @@ describe('the website CMS (M1-33, CMS-AWARD-04)', () => {
     });
     const live = await payload.findByID({ collection: 'pages', id: draft.id, depth: 0 });
     expect(live).toMatchObject({ _status: 'published', title: 'Example admissions page' });
+    // A draft save never carries the locale publication switches, which
+    // would unpublish or rewrite history in place (commit review).
+    await expectForbidden(
+      payload.update({
+        collection: 'pages',
+        id: draft.id,
+        data: { title: 'Example sneaky draft' },
+        draft: true,
+        unpublishAllLocales: true,
+        user: editor,
+        overrideAccess: false,
+      } as never),
+    );
+    // Who changed and who published come from the server, never the
+    // client, and only staff read them.
+    await payload.update({
+      collection: 'pages',
+      id: draft.id,
+      data: { title: 'Example forged draft', lastChangedBy: 'forged', publishedBy: 'forged' },
+      draft: true,
+      user: editor,
+      overrideAccess: false,
+    });
+    const staffView = await payload.findByID({
+      collection: 'pages',
+      id: draft.id,
+      draft: true,
+      user: editor,
+      overrideAccess: false,
+      depth: 0,
+    });
+    expect(staffView).toMatchObject({
+      title: 'Example forged draft',
+      lastChangedBy: editor.personId,
+      // A draft version was published by nobody.
+      publishedBy: null,
+    });
+    const publicView = await payload.findByID({
+      collection: 'pages',
+      id: draft.id,
+      overrideAccess: false,
+      depth: 0,
+    });
+    expect(publicView).not.toHaveProperty('lastChangedBy');
+    expect(publicView).not.toHaveProperty('publishedBy');
     // Anonymous readers asking for drafts never get the newer draft: the
     // document is not found as a draft, and a list shows no draft text.
     await expect(
@@ -194,7 +245,7 @@ describe('the website CMS (M1-33, CMS-AWARD-04)', () => {
       }),
     ).rejects.toThrow('Not Found');
     const listed = await payload.find({ collection: 'pages', draft: true, overrideAccess: false });
-    expect(listed.docs.map((doc) => doc.title)).not.toContain('Example newer draft');
+    expect(listed.docs.map((doc) => doc.title)).not.toContain('Example forged draft');
     const plain = await payload.findByID({
       collection: 'pages',
       id: draft.id,
@@ -253,8 +304,22 @@ describe('the website CMS (M1-33, CMS-AWARD-04)', () => {
       overrideAccess: false,
     });
     const earlier = versions.docs[0]!;
-    // An editor never restores onto the live document (only as a draft,
-    // REST `?draft=true`: access/publish-guard.spec.ts).
+    // An editor may restore an old version as a draft (REST `?draft=true`;
+    // the Local API wrapper has no draft option, the operation does): the
+    // live text stays and the restored draft names no publisher.
+    const restoredDraft = (await restoreVersionOperation({
+      id: String(earlier.id),
+      collection: payload.collections.policies,
+      draft: true,
+      overrideAccess: false,
+      req: await createLocalReq({ user: editor as never }, payload),
+    } as never)) as unknown as { title: string; _status: string; publishedBy: unknown };
+    expect(restoredDraft).toMatchObject({ title: 'Example refund policy v1', _status: 'draft' });
+    expect(restoredDraft.publishedBy).toBeNull();
+    expect((await payload.findByID({ collection: 'policies', id: first.id, depth: 0 })).title).toBe(
+      'Example refund policy v2',
+    );
+    // But never onto the live document.
     await expectForbidden(
       payload.restoreVersion({
         collection: 'policies',
