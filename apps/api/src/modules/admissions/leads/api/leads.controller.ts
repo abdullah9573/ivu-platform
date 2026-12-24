@@ -33,16 +33,12 @@ import {
   type Principal,
   type RequestAuthorization,
 } from '../../../../platform/index.js';
-import {
-  checkDuplicateLead,
-  createLead,
-  leadForm,
-  listLeads,
-  readLead,
-  stepLead,
-  withdrawLeadConsent,
-  type LeadCaller,
-} from '../application/leads.js';
+import { checkDuplicateLead } from '../application/check-duplicate-lead.js';
+import { createLead } from '../application/create-lead.js';
+import type { LeadCaller } from '../application/lead-access.js';
+import { leadForm, listLeads, readLead } from '../application/lead-reads.js';
+import { stepLead } from '../application/step-lead.js';
+import { withdrawLeadConsent } from '../application/withdraw-lead-consent.js';
 import type { LeadStep } from '../domain/lead-rules.js';
 import { ADMISSIONS_ALERT_SINK, ADMISSIONS_KEY_STORE } from './admissions-tokens.js';
 

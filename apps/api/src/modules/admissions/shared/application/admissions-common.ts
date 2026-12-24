@@ -6,7 +6,8 @@ import {
   type TransactionContext,
 } from '../../../../platform/index.js';
 
-// Small helpers shared by the admissions write paths (applications, offers):
+// Small helpers shared by the admissions write paths (applications, offers,
+// leads):
 // timestamps in the API's ISO form, the audit route and the replay check.
 
 /** A database timestamp as an ISO 8601 string. */
