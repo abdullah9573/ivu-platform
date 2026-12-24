@@ -885,6 +885,32 @@ export {
   type RefundRuleVersionPage,
 } from './finance/refunds.js';
 
+// Pilot financial reports with export controls (Milestone 1 task 66).
+export {
+  FinanceReportCodeSchema,
+  FinanceReportParamsSchema,
+  FinanceReportQuerySchema,
+  FinanceReportSchema,
+  ReportExportTenantParamsSchema,
+  ReportExportParamsSchema,
+  RequestReportExportRequestSchema,
+  ReportExportSchema,
+  ReportExportLinkSchema,
+  ReportExportFileQuerySchema,
+  ReportExportFileSchema,
+  type FinanceReportCode,
+  type FinanceReportParams,
+  type FinanceReportQuery,
+  type FinanceReport,
+  type ReportExportTenantParams,
+  type ReportExportParams,
+  type RequestReportExportRequest,
+  type ReportExport,
+  type ReportExportLink,
+  type ReportExportFileQuery,
+  type ReportExportFile,
+} from './finance/reports.js';
+
 // Academic structure (Milestone 1 task 22).
 export {
   StructureCodeSchema,

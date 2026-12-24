@@ -17744,6 +17744,133 @@ ALTER FUNCTION finance.guard_refund_rule_version_change() OWNER TO app_migrator;
 COMMENT ON FUNCTION finance.guard_refund_rule_version_change() IS 'BEFORE trigger: refund rule versions proposed and decided by two different HQ finance approvers, never backdated (REG-06, Decisions 45).';
 
 --
+-- Name: guard_report_export_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_report_export_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_actor uuid;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'finance.immutable: report exports are never deleted'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  v_actor := finance.document_actor();
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'requested' OR NEW.package IS NOT NULL OR NEW.package_sha256 IS NOT NULL THEN
+      RAISE EXCEPTION 'finance.status_step_invalid: a report export starts as requested'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.requested_by := v_actor;
+    NEW.requested_at := pg_catalog.now();
+    NEW.released_at := NULL;
+    NEW.row_version := 1;
+    NEW.updated_at := NEW.requested_at;
+    RETURN NEW;
+  END IF;
+  IF (NEW.tenant_id, NEW.id, NEW.data_export_id, NEW.report_code, NEW.period_from,
+      NEW.period_to, NEW.row_count, NEW.subject_count, NEW.requested_by, NEW.requested_at)
+     IS DISTINCT FROM
+     (OLD.tenant_id, OLD.id, OLD.data_export_id, OLD.report_code, OLD.period_from,
+      OLD.period_to, OLD.row_count, OLD.subject_count, OLD.requested_by, OLD.requested_at) THEN
+    RAISE EXCEPTION 'finance.immutable: only the package of a report export is stored'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_actor <> OLD.requested_by THEN
+    RAISE EXCEPTION 'finance.report_export_not_found: only the requester packages an export'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF OLD.status = 'requested' AND NEW.status = 'prepared' THEN
+    IF NEW.package IS NULL OR NEW.package_sha256 IS NULL
+       OR pg_catalog.sha256(NEW.package) <> NEW.package_sha256
+       OR NEW.package_row_count IS NULL OR NEW.package_subject_count IS NULL THEN
+      RAISE EXCEPTION 'finance.report_package_invalid: the package, its hash and its counts are required'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.released_at := NULL;
+  ELSIF OLD.status = 'prepared' AND NEW.status = 'ready' THEN
+    IF (NEW.package, NEW.package_sha256, NEW.package_row_count, NEW.package_subject_count)
+       IS DISTINCT FROM
+       (OLD.package, OLD.package_sha256, OLD.package_row_count, OLD.package_subject_count) THEN
+      RAISE EXCEPTION 'finance.immutable: a prepared package never changes'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.released_at := pg_catalog.now();
+  ELSE
+    RAISE EXCEPTION 'finance.status_step_invalid: report export % -> % is not allowed',
+      OLD.status, NEW.status USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.row_version := OLD.row_version + 1;
+  NEW.updated_at := pg_catalog.now();
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_report_export_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_report_export_change(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_report_export_change() IS 'BEFORE trigger: report exports requested by the acting person, packaged once by the requester (CMS-FIN-06).';
+
+--
+-- Name: guard_report_export_link_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_report_export_link_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_actor uuid;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'finance.immutable: download links are never deleted'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  v_actor := finance.document_actor();
+  IF TG_OP = 'INSERT' THEN
+    IF NOT EXISTS (SELECT 1 FROM finance.report_exports e
+                    WHERE e.tenant_id = NEW.tenant_id AND e.id = NEW.report_export_id
+                      AND e.status = 'ready' AND e.requested_by = v_actor
+                      AND e.released_at > pg_catalog.now() - interval '24 hours') THEN
+      RAISE EXCEPTION 'finance.report_export_not_found: no ready export of the caller'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    NEW.person_id := v_actor;
+    NEW.created_at := pg_catalog.now();
+    NEW.expires_at := NEW.created_at + interval '5 minutes';
+    NEW.used_at := NULL;
+    RETURN NEW;
+  END IF;
+  IF (NEW.tenant_id, NEW.id, NEW.report_export_id, NEW.token_sha256, NEW.person_id,
+      NEW.created_at, NEW.expires_at)
+     IS DISTINCT FROM
+     (OLD.tenant_id, OLD.id, OLD.report_export_id, OLD.token_sha256, OLD.person_id,
+      OLD.created_at, OLD.expires_at)
+     OR OLD.used_at IS NOT NULL OR NEW.used_at IS NULL
+     OR v_actor <> OLD.person_id OR OLD.expires_at <= pg_catalog.now() THEN
+    RAISE EXCEPTION 'finance.report_link_invalid: a link is used once, by its person, before it expires'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.used_at := pg_catalog.now();
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_report_export_link_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_report_export_link_change(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_report_export_link_change() IS 'BEFORE trigger: download links of a ready export, for its requester, five minutes, single use (CMS-FIN-06).';
+
+--
 -- Name: guard_statement_line_insert(); Type: FUNCTION; Schema: finance; Owner: app_migrator
 --
 
@@ -38183,6 +38310,237 @@ COMMENT ON COLUMN finance.refund_rule_versions.row_version IS 'class=internal';
 COMMENT ON COLUMN finance.refund_rule_versions.updated_at IS 'class=internal';
 
 --
+-- Name: report_export_links; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.report_export_links (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    report_export_id uuid NOT NULL,
+    token_sha256 bytea NOT NULL,
+    person_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    used_at timestamp with time zone,
+    CONSTRAINT report_export_links_sha_length CHECK ((octet_length(token_sha256) = 32)),
+    CONSTRAINT report_export_links_window CHECK (((expires_at > created_at) AND (expires_at <= (created_at + '00:10:00'::interval))))
+);
+
+ALTER TABLE ONLY finance.report_export_links FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.report_export_links OWNER TO app_migrator;
+
+--
+-- Name: TABLE report_export_links; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.report_export_links IS 'Five-minute, single-use download links of ready report exports, for their requester only (CMS-FIN-06).';
+
+--
+-- Name: COLUMN report_export_links.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_export_links.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN report_export_links.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_export_links.id IS 'class=internal';
+
+--
+-- Name: COLUMN report_export_links.report_export_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_export_links.report_export_id IS 'class=internal';
+
+--
+-- Name: COLUMN report_export_links.token_sha256; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_export_links.token_sha256 IS 'class=confidential';
+
+--
+-- Name: COLUMN report_export_links.person_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_export_links.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN report_export_links.created_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_export_links.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN report_export_links.expires_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_export_links.expires_at IS 'class=internal';
+
+--
+-- Name: COLUMN report_export_links.used_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_export_links.used_at IS 'class=internal';
+
+--
+-- Name: report_exports; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.report_exports (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    data_export_id uuid NOT NULL,
+    report_code text NOT NULL,
+    period_from date NOT NULL,
+    period_to date NOT NULL,
+    row_count integer NOT NULL,
+    subject_count integer NOT NULL,
+    status text DEFAULT 'requested'::text NOT NULL,
+    requested_by uuid NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    package bytea,
+    package_sha256 bytea,
+    package_row_count integer,
+    package_subject_count integer,
+    released_at timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT report_exports_from_range CHECK (((period_from >= '2000-01-01'::date) AND (period_from < '2200-01-01'::date))),
+    CONSTRAINT report_exports_package_fields CHECK ((((status = ANY (ARRAY['prepared'::text, 'ready'::text])) = (package IS NOT NULL)) AND ((status = ANY (ARRAY['prepared'::text, 'ready'::text])) = (package_sha256 IS NOT NULL)) AND ((status = ANY (ARRAY['prepared'::text, 'ready'::text])) = (package_row_count IS NOT NULL)) AND ((status = ANY (ARRAY['prepared'::text, 'ready'::text])) = (package_subject_count IS NOT NULL)) AND ((status = 'ready'::text) = (released_at IS NOT NULL)))),
+    CONSTRAINT report_exports_package_rows_range CHECK (((package_row_count >= 0) AND (package_row_count <= 10000))),
+    CONSTRAINT report_exports_package_size CHECK (((octet_length(package) >= 1) AND (octet_length(package) <= 5242880))),
+    CONSTRAINT report_exports_package_subjects_range CHECK (((package_subject_count >= 0) AND (package_subject_count <= 10000))),
+    CONSTRAINT report_exports_period_order CHECK ((period_to >= period_from)),
+    CONSTRAINT report_exports_report_known CHECK ((report_code = ANY (ARRAY['trial_balance'::text, 'receivables_ageing'::text, 'invoices_collected'::text, 'refunds'::text, 'deferred_revenue'::text, 'unmatched_reconciliation'::text]))),
+    CONSTRAINT report_exports_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT report_exports_rows_range CHECK (((row_count >= 0) AND (row_count <= 10000))),
+    CONSTRAINT report_exports_sha_length CHECK ((octet_length(package_sha256) = 32)),
+    CONSTRAINT report_exports_status_known CHECK ((status = ANY (ARRAY['requested'::text, 'prepared'::text, 'ready'::text]))),
+    CONSTRAINT report_exports_subjects_range CHECK (((subject_count >= 0) AND (subject_count <= 10000))),
+    CONSTRAINT report_exports_to_range CHECK (((period_to >= '2000-01-01'::date) AND (period_to < '2200-01-01'::date)))
+);
+
+ALTER TABLE ONLY finance.report_exports FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.report_exports OWNER TO app_migrator;
+
+--
+-- Name: TABLE report_exports; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.report_exports IS 'Exports of pilot financial reports, each tied to an approved core.data_exports request; the CSV package is stored once (CMS-FIN-06, TEN-05).';
+
+--
+-- Name: COLUMN report_exports.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_exports.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN report_exports.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_exports.id IS 'class=internal';
+
+--
+-- Name: COLUMN report_exports.data_export_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_exports.data_export_id IS 'class=internal';
+
+--
+-- Name: COLUMN report_exports.report_code; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_exports.report_code IS 'class=internal';
+
+--
+-- Name: COLUMN report_exports.period_from; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_exports.period_from IS 'class=internal';
+
+--
+-- Name: COLUMN report_exports.period_to; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_exports.period_to IS 'class=internal';
+
+--
+-- Name: COLUMN report_exports.row_count; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_exports.row_count IS 'class=internal';
+
+--
+-- Name: COLUMN report_exports.subject_count; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_exports.subject_count IS 'class=internal';
+
+--
+-- Name: COLUMN report_exports.status; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_exports.status IS 'class=internal';
+
+--
+-- Name: COLUMN report_exports.requested_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_exports.requested_by IS 'class=internal';
+
+--
+-- Name: COLUMN report_exports.requested_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_exports.requested_at IS 'class=internal';
+
+--
+-- Name: COLUMN report_exports.package; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_exports.package IS 'class=confidential';
+
+--
+-- Name: COLUMN report_exports.package_sha256; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_exports.package_sha256 IS 'class=internal';
+
+--
+-- Name: COLUMN report_exports.package_row_count; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_exports.package_row_count IS 'class=internal';
+
+--
+-- Name: COLUMN report_exports.package_subject_count; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_exports.package_subject_count IS 'class=internal';
+
+--
+-- Name: COLUMN report_exports.released_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_exports.released_at IS 'class=internal';
+
+--
+-- Name: COLUMN report_exports.row_version; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_exports.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN report_exports.updated_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.report_exports.updated_at IS 'class=internal';
+
+--
 -- Name: statement_voids; Type: TABLE; Schema: finance; Owner: app_migrator
 --
 
@@ -46303,6 +46661,34 @@ ALTER TABLE ONLY finance.refunds
     ADD CONSTRAINT refunds_ref_unique UNIQUE (tenant_id, provider_account_id, provider_refund_ref);
 
 --
+-- Name: report_export_links report_export_links_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.report_export_links
+    ADD CONSTRAINT report_export_links_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: report_export_links report_export_links_token_unique; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.report_export_links
+    ADD CONSTRAINT report_export_links_token_unique UNIQUE (tenant_id, token_sha256);
+
+--
+-- Name: report_exports report_exports_data_export_unique; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.report_exports
+    ADD CONSTRAINT report_exports_data_export_unique UNIQUE (tenant_id, data_export_id);
+
+--
+-- Name: report_exports report_exports_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.report_exports
+    ADD CONSTRAINT report_exports_pkey PRIMARY KEY (tenant_id, id);
+
+--
 -- Name: statement_lines statement_lines_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
 --
 
@@ -48014,6 +48400,18 @@ CREATE INDEX refunds_payment_idx ON finance.refunds USING btree (tenant_id, paym
 --
 
 CREATE INDEX refunds_status_idx ON finance.refunds USING btree (tenant_id, status, id);
+
+--
+-- Name: report_export_links_export_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX report_export_links_export_idx ON finance.report_export_links USING btree (tenant_id, report_export_id);
+
+--
+-- Name: report_exports_requester_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX report_exports_requester_idx ON finance.report_exports USING btree (tenant_id, requested_by, id);
 
 --
 -- Name: statement_lines_ref_idx; Type: INDEX; Schema: finance; Owner: app_migrator
@@ -49756,6 +50154,18 @@ CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON finance.refund_
 CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON finance.refunds FOR EACH ROW EXECUTE FUNCTION finance.guard_refund_change();
 
 --
+-- Name: report_export_links guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON finance.report_export_links FOR EACH ROW EXECUTE FUNCTION finance.guard_report_export_link_change();
+
+--
+-- Name: report_exports guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON finance.report_exports FOR EACH ROW EXECUTE FUNCTION finance.guard_report_export_change();
+
+--
 -- Name: statement_voids guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
@@ -50104,6 +50514,18 @@ CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.refund_rule_versions FOR E
 CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.refunds FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: report_export_links no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.report_export_links FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: report_exports no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.report_exports FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: statement_lines no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
@@ -50216,6 +50638,18 @@ CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON finance.refund_rule_ver
 --
 
 CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON finance.refunds FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: report_export_links refuse_tenant_key_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON finance.report_export_links FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: report_exports refuse_tenant_key_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON finance.report_exports FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
 
 --
 -- Name: statement_voids refuse_tenant_key_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
@@ -52414,6 +52848,13 @@ ALTER TABLE ONLY finance.refunds
 
 ALTER TABLE ONLY finance.refunds
     ADD CONSTRAINT refunds_tenant_id_provider_account_id_currency_fkey FOREIGN KEY (tenant_id, provider_account_id, currency) REFERENCES finance.provider_accounts(tenant_id, id, currency);
+
+--
+-- Name: report_export_links report_export_links_tenant_id_report_export_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.report_export_links
+    ADD CONSTRAINT report_export_links_tenant_id_report_export_id_fkey FOREIGN KEY (tenant_id, report_export_id) REFERENCES finance.report_exports(tenant_id, id);
 
 --
 -- Name: statement_lines statement_lines_tenant_id_statement_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
@@ -55706,6 +56147,54 @@ CREATE POLICY refunds_select ON finance.refunds FOR SELECT TO app_api USING ((te
 --
 
 CREATE POLICY refunds_update ON finance.refunds FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: report_export_links; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.report_export_links ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: report_export_links report_export_links_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY report_export_links_insert ON finance.report_export_links FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: report_export_links report_export_links_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY report_export_links_select ON finance.report_export_links FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (person_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: report_export_links report_export_links_update; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY report_export_links_update ON finance.report_export_links FOR UPDATE TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (person_id = ( SELECT app.person_id() AS person_id)))) WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (person_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: report_exports; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.report_exports ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: report_exports report_exports_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY report_exports_insert ON finance.report_exports FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: report_exports report_exports_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY report_exports_select ON finance.report_exports FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (requested_by = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: report_exports report_exports_update; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY report_exports_update ON finance.report_exports FOR UPDATE TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (requested_by = ( SELECT app.person_id() AS person_id)))) WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (requested_by = ( SELECT app.person_id() AS person_id))));
 
 --
 -- Name: statement_lines; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -61203,6 +61692,18 @@ REVOKE ALL ON FUNCTION finance.guard_refund_change() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION finance.guard_refund_rule_version_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_report_export_change(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_report_export_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_report_export_link_change(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_report_export_link_change() FROM PUBLIC;
 
 --
 -- Name: FUNCTION guard_statement_line_insert(); Type: ACL; Schema: finance; Owner: app_migrator
@@ -67859,6 +68360,114 @@ GRANT INSERT(pro_rata_until_bp) ON TABLE finance.refund_rule_versions TO app_api
 --
 
 GRANT UPDATE(status) ON TABLE finance.refund_rule_versions TO app_api;
+
+--
+-- Name: TABLE report_export_links; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.report_export_links TO app_api;
+
+--
+-- Name: COLUMN report_export_links.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.report_export_links TO app_api;
+
+--
+-- Name: COLUMN report_export_links.report_export_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(report_export_id) ON TABLE finance.report_export_links TO app_api;
+
+--
+-- Name: COLUMN report_export_links.token_sha256; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(token_sha256) ON TABLE finance.report_export_links TO app_api;
+
+--
+-- Name: COLUMN report_export_links.used_at; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(used_at) ON TABLE finance.report_export_links TO app_api;
+
+--
+-- Name: TABLE report_exports; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.report_exports TO app_api;
+
+--
+-- Name: COLUMN report_exports.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.report_exports TO app_api;
+
+--
+-- Name: COLUMN report_exports.data_export_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(data_export_id) ON TABLE finance.report_exports TO app_api;
+
+--
+-- Name: COLUMN report_exports.report_code; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(report_code) ON TABLE finance.report_exports TO app_api;
+
+--
+-- Name: COLUMN report_exports.period_from; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(period_from) ON TABLE finance.report_exports TO app_api;
+
+--
+-- Name: COLUMN report_exports.period_to; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(period_to) ON TABLE finance.report_exports TO app_api;
+
+--
+-- Name: COLUMN report_exports.row_count; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(row_count) ON TABLE finance.report_exports TO app_api;
+
+--
+-- Name: COLUMN report_exports.subject_count; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(subject_count) ON TABLE finance.report_exports TO app_api;
+
+--
+-- Name: COLUMN report_exports.status; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE finance.report_exports TO app_api;
+
+--
+-- Name: COLUMN report_exports.package; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(package) ON TABLE finance.report_exports TO app_api;
+
+--
+-- Name: COLUMN report_exports.package_sha256; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(package_sha256) ON TABLE finance.report_exports TO app_api;
+
+--
+-- Name: COLUMN report_exports.package_row_count; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(package_row_count) ON TABLE finance.report_exports TO app_api;
+
+--
+-- Name: COLUMN report_exports.package_subject_count; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(package_subject_count) ON TABLE finance.report_exports TO app_api;
 
 --
 -- Name: TABLE statement_voids; Type: ACL; Schema: finance; Owner: app_migrator

@@ -273,6 +273,13 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/tenants/{tenantId}/files/{fileId}',
       '/v1/tenants/{tenantId}/files/{fileId}/complete',
       '/v1/tenants/{tenantId}/files/{fileId}/download',
+      // Pilot financial reports and their exports (Milestone 1 task 66).
+      '/v1/tenants/{tenantId}/finance-report-exports',
+      '/v1/tenants/{tenantId}/finance-report-exports/{exportId}',
+      '/v1/tenants/{tenantId}/finance-report-exports/{exportId}/file',
+      '/v1/tenants/{tenantId}/finance-report-exports/{exportId}/links',
+      '/v1/tenants/{tenantId}/finance-report-exports/{exportId}/package',
+      '/v1/tenants/{tenantId}/finance-reports/{reportCode}',
       // Franchise agreements and territory rights (Milestone 1 task 20).
       '/v1/tenants/{tenantId}/franchise-agreement',
       '/v1/tenants/{tenantId}/franchise-agreement/versions',

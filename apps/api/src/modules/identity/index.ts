@@ -86,7 +86,11 @@ export {
 // call in their own transactions, and the alert reads of the notifications
 // module.
 export { hqAccessJobSet, HQ_ACCESS_QUEUE } from './hq-access/hq-access-jobs.js';
-export { releaseDataExport, requestDataExport } from './hq-access/application/data-exports.js';
+export {
+  readDataExport,
+  releaseDataExport,
+  requestDataExport,
+} from './hq-access/application/data-exports.js';
 export type {
   ReleaseDataExportInput,
   RequestDataExportInput,

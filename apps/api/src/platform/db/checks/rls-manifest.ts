@@ -3526,6 +3526,40 @@ const REFUND_TABLES: readonly ManifestTable[] = [
   },
 ];
 
+/**
+ * Pilot financial report exports (Milestone 1 task 66; CMS-FIN-06, TEN-05).
+ * app_api reads in its tenant scope and writes the declared columns; the
+ * guards set the requester, the times and the link's person, store the
+ * package once and use a link once.
+ */
+const REPORT_EXPORT_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'finance.report_exports',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(
+      [
+        'tenant_id',
+        'data_export_id',
+        'report_code',
+        'period_from',
+        'period_to',
+        'row_count',
+        'subject_count',
+      ],
+      ['status', 'package', 'package_sha256', 'package_row_count', 'package_subject_count'],
+    ),
+  },
+  {
+    table: 'finance.report_export_links',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(['tenant_id', 'report_export_id', 'token_sha256'], ['used_at']),
+  },
+];
+
 export const RLS_MANIFEST: readonly ManifestTable[] = [
   // Global reference data (D2 kind R): app roles read, app_refdata_sync writes.
   {
@@ -3842,6 +3876,7 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
   ...PAYMENT_TABLES,
   ...RECONCILIATION_TABLES,
   ...REFUND_TABLES,
+  ...REPORT_EXPORT_TABLES,
   ...SIS_TABLES,
   ...SIS_STUDENT_TABLES,
   ...CATALOG_TABLES,
@@ -4416,6 +4451,9 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'finance.guard_reconciliation_run_refunds()': [],
   'finance.require_refund_sender(uuid, uuid)': ['app_api'],
   'core.caller_holds_refund_permission(uuid, text)': ['app_api'],
+  // Pilot financial report exports (Milestone 1 task 66): trigger functions.
+  'finance.guard_report_export_change()': [],
+  'finance.guard_report_export_link_change()': [],
   // Leads and consent (Milestone 1 task 23). Trigger functions run without
   // an EXECUTE check; the API calls the check and the decision; the worker
   // runs the purge.

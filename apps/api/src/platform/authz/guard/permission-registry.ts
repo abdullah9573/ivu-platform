@@ -200,6 +200,12 @@ export const PERMISSION_REGISTRY = {
   // each code again (core.caller_holds_refund_permission()).
   'finance.refund.request': role,
   'finance.refund_rules.manage': role,
+  // Pilot financial reports (Milestone 1 task 66, CMS-FIN-06; codes of task
+  // 65): finance roles read a book's reports on the book in the path; the HQ
+  // finance officer requests an export, which a second person approves
+  // through core.data_exports (task 57).
+  'finance.report.read': role,
+  'finance.report.export': role,
   // The HQ duplicate-person queue (Milestone 1 task 25): admissions_officer,
   // role-catalog data since Milestone 1 task 1 (no catalog change), checked
   // on the HQ object; the database checks it again with the two-person rule.
