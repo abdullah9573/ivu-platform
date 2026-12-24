@@ -52,7 +52,7 @@ const RENEWAL_MIGRATION = fileURLToPath(
 
 const TRANSFER_MIGRATION = fileURLToPath(
   new URL(
-    '../../../../../db/migrations/notifications/20261230800400_transfer_templates.pre.sql',
+    '../../../../../db/migrations/notifications/20261230900400_transfer_templates.pre.sql',
     import.meta.url,
   ),
 );

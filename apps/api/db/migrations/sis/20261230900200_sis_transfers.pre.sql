@@ -9,8 +9,9 @@
 -- registrar requests it, the receiving franchise accepts or declines it,
 -- the sending franchise may only comment within the time limit (a
 -- versioned setting; it can never refuse), and HQ (a second registrar,
--- never the requester) gives the final approval. Approval completes it in
--- the same transaction: a `successor` link to the receiving franchise
+-- never the requester) gives the final approval, effective now or on a
+-- later day HQ chooses (OPS-06 "with effective dates"); on that day the
+-- transfer completes: a `successor` link to the receiving franchise
 -- opens and the sending franchise's links close (fn_sis_links), so the
 -- student keeps access throughout and the old franchise loses it. No
 -- academic row changes: the program enrollment, its version, cohort,
@@ -79,7 +80,7 @@ CREATE TABLE sis.transfers (
   from_tenant_id uuid NOT NULL,
   to_tenant_id uuid NOT NULL,
   status text NOT NULL DEFAULT 'requested' CONSTRAINT transfers_status_known
-    CHECK (status IN ('requested', 'accepted', 'declined', 'completed', 'rejected')),
+    CHECK (status IN ('requested', 'accepted', 'declined', 'approved', 'completed', 'rejected')),
   requested_by uuid NOT NULL,
   requested_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   -- The end of the sending franchise's comment window (the setting in
@@ -99,7 +100,11 @@ CREATE TABLE sis.transfers (
   receiving_authorization_id uuid,
   approved_by uuid,
   approved_at timestamptz,
+  -- When the transfer takes effect (OPS-06 "with effective dates"): the
+  -- approval, or a later day HQ chose; the worker completes it then.
   effective_at timestamptz,
+  -- When the links moved.
+  completed_at timestamptz,
   -- A decline (the receiving franchise) or a rejection (HQ).
   decided_by uuid,
   decided_at timestamptz,
@@ -121,16 +126,26 @@ CREATE TABLE sis.transfers (
     AND (sender_comment_code IS NULL) = (sender_commented_at IS NULL)),
   CONSTRAINT transfers_accepted_pair CHECK (
     (accepted_by IS NULL) = (accepted_at IS NULL)
-    AND (status NOT IN ('accepted', 'completed') OR accepted_at IS NOT NULL)),
-  CONSTRAINT transfers_completed_set CHECK (
-    (status = 'completed')
-    = (approved_by IS NOT NULL AND approved_at IS NOT NULL AND effective_at IS NOT NULL
-       AND receiving_authorization_id IS NOT NULL)),
+    AND (status NOT IN ('accepted', 'approved', 'completed') OR accepted_at IS NOT NULL)),
+  CONSTRAINT transfers_approved_set CHECK (
+    (approved_by IS NULL) = (approved_at IS NULL)
+    AND (approved_by IS NULL) = (effective_at IS NULL)
+    AND (approved_by IS NULL) = (receiving_authorization_id IS NULL)
+    AND (status NOT IN ('approved', 'completed') OR approved_by IS NOT NULL)
+    AND (effective_at IS NULL OR effective_at >= approved_at)),
+  CONSTRAINT transfers_completed_set CHECK ((status = 'completed') = (completed_at IS NOT NULL)),
   CONSTRAINT transfers_decision_set CHECK (
     (status IN ('declined', 'rejected'))
     = (decided_by IS NOT NULL AND decided_at IS NOT NULL AND decision_reason_code IS NOT NULL)),
-  -- HQ's final approval is a second person (four eyes).
-  CONSTRAINT transfers_approver_not_requester CHECK (approved_by IS DISTINCT FROM requested_by)
+  -- HQ's final approval is a second person (four eyes), and no person
+  -- takes two parties' steps (separation of duties, security review): the
+  -- requester never accepts, the acceptor or the commenter never approves.
+  CONSTRAINT transfers_approver_not_requester CHECK (approved_by IS DISTINCT FROM requested_by),
+  CONSTRAINT transfers_acceptor_not_requester CHECK (accepted_by IS DISTINCT FROM requested_by),
+  CONSTRAINT transfers_approver_not_acceptor
+    CHECK (approved_by IS NULL OR approved_by IS DISTINCT FROM accepted_by),
+  CONSTRAINT transfers_approver_not_commenter
+    CHECK (approved_by IS NULL OR approved_by IS DISTINCT FROM sender_commented_by)
 );
 COMMENT ON TABLE sis.transfers IS
   'Student transfers between franchises: links move, no academic row changes, no money moves (OPS-06, Decisions 18; task 30).';
@@ -152,6 +167,7 @@ COMMENT ON COLUMN sis.transfers.receiving_authorization_id IS 'class=internal';
 COMMENT ON COLUMN sis.transfers.approved_by IS 'class=internal';
 COMMENT ON COLUMN sis.transfers.approved_at IS 'class=internal';
 COMMENT ON COLUMN sis.transfers.effective_at IS 'class=internal';
+COMMENT ON COLUMN sis.transfers.completed_at IS 'class=internal';
 COMMENT ON COLUMN sis.transfers.decided_by IS 'class=internal';
 COMMENT ON COLUMN sis.transfers.decided_at IS 'class=internal';
 COMMENT ON COLUMN sis.transfers.decision_reason_code IS 'class=internal';
@@ -161,16 +177,19 @@ COMMENT ON COLUMN sis.transfers.created_at IS 'class=internal';
 COMMENT ON COLUMN sis.transfers.updated_at IS 'class=internal';
 -- One live transfer per program enrollment.
 CREATE UNIQUE INDEX transfers_one_live ON sis.transfers (program_enrollment_id)
-  WHERE status IN ('requested', 'accepted');
+  WHERE status IN ('requested', 'accepted', 'approved');
 -- The franchise queues (incoming, outgoing) and the serving tenant read.
 CREATE INDEX transfers_to_tenant_idx ON sis.transfers (to_tenant_id, status);
 CREATE INDEX transfers_from_tenant_idx ON sis.transfers (from_tenant_id, status);
-CREATE INDEX transfers_completed_idx ON sis.transfers (program_enrollment_id, approved_at)
+CREATE INDEX transfers_completed_idx ON sis.transfers (program_enrollment_id, completed_at)
   WHERE status = 'completed';
+-- The worker's due approvals.
+CREATE INDEX transfers_due_idx ON sis.transfers (effective_at) WHERE status = 'approved';
 
 -- A transfer keeps its keys, student, enrollment and tenants; it only moves
--- forward (requested -> accepted -> completed; requested -> declined;
--- requested or accepted -> rejected; a comment while live) and is never
+-- forward (requested -> accepted -> approved -> completed, or accepted ->
+-- completed at once; requested -> declined; requested, accepted or
+-- approved -> rejected; a comment before the approval) and is never
 -- deleted.
 CREATE FUNCTION sis.guard_transfer_change() RETURNS trigger
   LANGUAGE plpgsql
@@ -195,6 +214,10 @@ BEGIN
                                OLD.sender_commented_at))
      OR (OLD.accepted_at IS NOT NULL
          AND (NEW.accepted_by, NEW.accepted_at) IS DISTINCT FROM (OLD.accepted_by, OLD.accepted_at))
+     OR (OLD.approved_at IS NOT NULL
+         AND (NEW.approved_by, NEW.approved_at, NEW.effective_at, NEW.receiving_authorization_id)
+             IS DISTINCT FROM (OLD.approved_by, OLD.approved_at, OLD.effective_at,
+                               OLD.receiving_authorization_id))
   THEN
     RAISE EXCEPTION 'sis.transfer_immutable: a transfer''s parties and earlier steps never change'
       USING ERRCODE = 'restrict_violation';
@@ -202,7 +225,8 @@ BEGIN
   IF OLD.status IN ('declined', 'completed', 'rejected')
      OR NOT ((OLD.status = NEW.status)
              OR (OLD.status = 'requested' AND NEW.status IN ('accepted', 'declined', 'rejected'))
-             OR (OLD.status = 'accepted' AND NEW.status IN ('completed', 'rejected'))) THEN
+             OR (OLD.status = 'accepted' AND NEW.status IN ('approved', 'completed', 'rejected'))
+             OR (OLD.status = 'approved' AND NEW.status IN ('completed', 'rejected'))) THEN
     RAISE EXCEPTION 'sis.transfer_transition_invalid: a transfer moves forward only'
       USING ERRCODE = 'restrict_violation';
   END IF;
@@ -228,12 +252,14 @@ CREATE TABLE sis.transfer_events (
   student_id uuid NOT NULL,
   transfer_id uuid NOT NULL,
   event text NOT NULL CONSTRAINT transfer_events_event_known CHECK (event IN (
-    'requested', 'accepted', 'declined', 'commented', 'completed', 'rejected')),
+    'requested', 'accepted', 'declined', 'commented', 'approved', 'completed', 'rejected')),
   reason_code text CONSTRAINT transfer_events_reason_format
     CHECK (reason_code ~ '^[a-z][a-z0-9_]{0,63}$'),
-  actor_id uuid NOT NULL,
+  -- Empty only for the worker's completion on the effective day.
+  actor_id uuid,
   created_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
   PRIMARY KEY (id),
+  CONSTRAINT transfer_events_actor_set CHECK (actor_id IS NOT NULL OR event = 'completed'),
   CONSTRAINT transfer_events_student_id_unique UNIQUE (student_id, id),
   CONSTRAINT transfer_events_transfer_fk FOREIGN KEY (student_id, transfer_id)
     REFERENCES sis.transfers (student_id, id)
@@ -290,15 +316,13 @@ ALTER TABLE sis.transfer_events FORCE ROW LEVEL SECURITY;
 ALTER TABLE sis.transfer_notices ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sis.transfer_notices FORCE ROW LEVEL SECURITY;
 
--- The student and HQ read transfers directly; a franchise reads only
--- through sis.tenant_transfers(), which never names the other franchise
--- (a franchise never learns where a student studied or goes, task 25).
-CREATE POLICY self_select ON sis.transfers FOR SELECT TO app_api
-  USING (student_id = (SELECT app.person_id()));
+-- HQ reads transfers directly; the student reads only through
+-- sis.student_transfers() (never the staff ids on the row, security
+-- review) and a franchise only through sis.tenant_transfers(), which never
+-- names the other franchise (a franchise never learns where a student
+-- studied or goes, task 25).
 CREATE POLICY hq_select ON sis.transfers FOR SELECT TO app_api_hq
   USING ((SELECT app.scope_all()));
-CREATE POLICY self_select ON sis.transfer_events FOR SELECT TO app_api
-  USING (student_id = (SELECT app.person_id()));
 CREATE POLICY hq_select ON sis.transfer_events FOR SELECT TO app_api_hq
   USING ((SELECT app.scope_all()));
 
@@ -308,13 +332,13 @@ CREATE POLICY transfers_insert ON sis.transfers FOR INSERT TO fn_sis_transfers
   WITH CHECK (status = 'requested' AND requested_by = (SELECT app.person_id())
               AND student_id <> (SELECT app.person_id()));
 CREATE POLICY transfers_update ON sis.transfers FOR UPDATE TO fn_sis_transfers
-  USING (status IN ('requested', 'accepted'))
-  WITH CHECK (student_id <> (SELECT app.person_id()));
+  USING (status IN ('requested', 'accepted', 'approved'))
+  WITH CHECK (student_id IS DISTINCT FROM (SELECT app.person_id()));
 CREATE POLICY links_select ON sis.transfers FOR SELECT TO fn_sis_links
   USING (status = 'completed');
 CREATE POLICY transfers_select ON sis.transfer_events FOR SELECT TO fn_sis_transfers USING (true);
 CREATE POLICY transfers_insert ON sis.transfer_events FOR INSERT TO fn_sis_transfers
-  WITH CHECK (actor_id = (SELECT app.person_id()));
+  WITH CHECK (actor_id IS NOT DISTINCT FROM (SELECT app.person_id()));
 CREATE POLICY transfers_select ON sis.transfer_notices FOR SELECT TO fn_sis_transfers
   USING (true);
 CREATE POLICY transfers_insert ON sis.transfer_notices FOR INSERT TO fn_sis_transfers
@@ -327,12 +351,12 @@ CREATE POLICY transfers_update ON sis.transfer_notices FOR UPDATE TO fn_sis_tran
 -- ---------------------------------------------------------------------------
 
 GRANT SELECT ON sis.transfer_settings TO app_api, app_api_hq, fn_sis_transfers;
-GRANT SELECT ON sis.transfers, sis.transfer_events TO app_api, app_api_hq;
+GRANT SELECT ON sis.transfers, sis.transfer_events TO app_api_hq;
 GRANT USAGE ON SCHEMA sis TO fn_sis_transfers;
 GRANT SELECT, INSERT ON sis.transfers TO fn_sis_transfers;
 GRANT UPDATE (status, sender_comment_code, sender_commented_by, sender_commented_at, accepted_by,
               accepted_at, receiving_authorization_id, approved_by, approved_at, effective_at,
-              decided_by, decided_at, decision_reason_code)
+              completed_at, decided_by, decided_at, decision_reason_code)
   ON sis.transfers TO fn_sis_transfers;
 GRANT SELECT, INSERT ON sis.transfer_events TO fn_sis_transfers;
 GRANT SELECT, INSERT ON sis.transfer_notices TO fn_sis_transfers;

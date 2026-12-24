@@ -1,5 +1,5 @@
 // The refusals of student transfers (Milestone 1 task 30; OPS-06; owner
-// decision 2026-12-19; migrations 20261230800200 and 20261230800300). The
+// decision 2026-12-19; migrations 20261230900200 and 20261230900300). The
 // rules live in the definers (owner fn_sis_transfers): who may take each
 // step, the order of the steps, the comment window and four eyes. This file
 // maps their fixed codes to HTTP statuses; a database message is never
@@ -16,8 +16,13 @@ export const TRANSFER_ERROR_STATUS = {
   'sis.program_enrollment_not_found': 404,
   'sis.request_invalid': 422,
   'sis.transfer_target_invalid': 422,
+  'sis.transfer_effective_invalid': 422,
   'sis.program_enrollment_not_active': 409,
   'sis.transfer_exists': 409,
+  // Another transfer moved the program enrollment meanwhile.
+  'sis.transfer_stale': 409,
+  // The serving franchise holds no link (it exited; HQ teaches out).
+  'sis.transfer_source_not_serving': 409,
   'sis.transfer_not_open': 409,
   'sis.transfer_not_accepted': 409,
   'sis.transfer_comment_exists': 409,

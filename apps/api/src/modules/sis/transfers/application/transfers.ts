@@ -47,7 +47,7 @@ import { TRANSFER_ERROR_STATUS, transferErrorOf } from '../domain/transfer-rules
 
 // Student transfers between franchises (Milestone 1 task 30; SRS OPS-06,
 // FMS-08, REG-06; owner decision 2026-12-19; Q-20; Decisions 18;
-// migrations 20261230800000 to 20261230800300; decision log 2026-12-24,
+// migrations 20261230900000 to 20261230900300; decision log 2026-12-24,
 // task 30). The HQ registrar requests; the receiving franchise's admin
 // accepts or declines; the sending franchise's admin may comment once
 // within the time limit and can never refuse; a second registrar approves
@@ -128,6 +128,7 @@ interface TransferRow {
   readonly sender_comment_code: string | null;
   readonly accepted_at: string | null;
   readonly effective_at: string | null;
+  readonly completed_at: string | null;
   readonly decided_at: string | null;
   readonly decision_reason_code: string | null;
   readonly row_version: number;
@@ -146,6 +147,7 @@ function transferOf(row: TransferRow): Transfer {
     senderCommentCode: row.sender_comment_code,
     acceptedAt: instant(row.accepted_at),
     effectiveAt: instant(row.effective_at),
+    completedAt: instant(row.completed_at),
     decidedAt: instant(row.decided_at),
     decisionReasonCode: row.decision_reason_code,
     rowVersion: row.row_version,
@@ -161,7 +163,7 @@ async function transfersIn(
     sql`SELECT t.id::text, t.student_id::text, t.program_enrollment_id::text,
                t.from_tenant_id::text, t.to_tenant_id::text, t.status, t.requested_at,
                t.comment_deadline, t.sender_comment_code, t.accepted_at, t.effective_at,
-               t.decided_at, t.decision_reason_code, t.row_version
+               t.completed_at, t.decided_at, t.decision_reason_code, t.row_version
           FROM sis.student_transfers(${studentId}::uuid, ${transferId}::uuid) t`,
   );
   return result.rows.map(transferOf);
@@ -337,6 +339,7 @@ export function approveTransfer(
   db: Database,
   request: TransferWrite,
   transferId: string,
+  effectiveAt?: string,
 ): Promise<TransferChange<Transfer>> {
   return mapped(async () => {
     const context = structureContext(request.caller);
@@ -355,11 +358,14 @@ export function approveTransfer(
     const change = await hqWrite(db, request, 200, async (tx, correlationId) => {
       await tx.execute(
         sql`SELECT sis.decide_transfer(${transferId}::uuid, true, ${authorizationId}::uuid,
-                                       NULL, ${correlationId}::uuid)`,
+                                       ${effectiveAt ?? null}::timestamptz, NULL,
+                                       ${correlationId}::uuid)`,
       );
       return transferId;
     });
-    if (!change.outcome.replayed) {
+    // A future-dated approval moves the links on its day (the worker); the
+    // person-link repair follows them then.
+    if (!change.outcome.replayed && change.value.status === 'completed') {
       await linkStudentPersons(db, context, change.value.studentId);
     }
     return change;
@@ -376,7 +382,7 @@ export function rejectTransfer(
   return mapped(() =>
     hqWrite(db, request, 200, async (tx, correlationId) => {
       await tx.execute(
-        sql`SELECT sis.decide_transfer(${transferId}::uuid, false, NULL, ${reasonCode},
+        sql`SELECT sis.decide_transfer(${transferId}::uuid, false, NULL, NULL, ${reasonCode},
                                        ${correlationId}::uuid)`,
       );
       return transferId;

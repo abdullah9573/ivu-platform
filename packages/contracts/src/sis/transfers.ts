@@ -20,6 +20,7 @@ export const TransferStatusSchema = z.enum([
   'requested',
   'accepted',
   'declined',
+  'approved',
   'completed',
   'rejected',
 ]);
@@ -69,6 +70,13 @@ export const DeclineTransferRequestSchema = z.strictObject({
 export const CommentOnTransferRequestSchema = z.strictObject({
   commentCode: TransferCommentCodeSchema,
 });
+/**
+ * Body of HQ's approval: effective now (no day, or a past one) or on a
+ * later day within a year (OPS-06 "with effective dates").
+ */
+export const ApproveTransferRequestSchema = z.strictObject({
+  effectiveAt: InstantSchema.optional(),
+});
 /** Body of HQ's rejection. */
 export const RejectTransferRequestSchema = z.strictObject({
   reasonCode: TransferRejectReasonSchema,
@@ -86,7 +94,10 @@ export const TransferSchema = z.strictObject({
   commentDeadline: InstantSchema,
   senderCommentCode: TransferCommentCodeSchema.nullable(),
   acceptedAt: InstantSchema.nullable(),
+  /** When it takes (or took) effect, once approved. */
   effectiveAt: InstantSchema.nullable(),
+  /** When the links moved. */
+  completedAt: InstantSchema.nullable(),
   decidedAt: InstantSchema.nullable(),
   decisionReasonCode: z.string().nullable(),
   rowVersion: z.int().positive(),
@@ -120,6 +131,8 @@ export type TransferCommentCode = z.infer<typeof TransferCommentCodeSchema>;
 export type TransferDeclineReason = z.infer<typeof TransferDeclineReasonSchema>;
 /** HQ's rejection reason. */
 export type TransferRejectReason = z.infer<typeof TransferRejectReasonSchema>;
+/** Body of HQ's approval. */
+export type ApproveTransferRequest = z.infer<typeof ApproveTransferRequestSchema>;
 /** Body of a request. */
 export type RequestTransferRequest = z.infer<typeof RequestTransferRequestSchema>;
 /** A transfer as the student and HQ read it. */

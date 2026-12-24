@@ -32,6 +32,7 @@ import {
   addCourseEnrollment,
   approveEnrollmentOverride,
 } from '../course-registration/application/course-registration.js';
+import { completeDueTransfers, repairTransferLinks } from './application/transfer-links.js';
 import { publishTransferNotices, TRANSFER_NOTICE_EVENT } from './application/transfer-notices.js';
 import {
   acceptTransfer,
@@ -48,7 +49,7 @@ import {
 
 // Student transfers against the migrated database (Milestone 1 task 30
 // "Done when"; OPS-06, FMS-08, REG-06; owner decision 2026-12-19; Q-20;
-// migrations 20261230800000 to 20261230800400): the transfer keeps
+// migrations 20261230900000 to 20261230900400): the transfer keeps
 // completed courses without a duplicate enrollment; the old franchise
 // loses academic access when its link closes; the sending franchise cannot
 // block the transfer; HQ's approval is a second registrar's; a franchise
@@ -235,8 +236,12 @@ describe('student transfers (M1-30, OPS-06)', () => {
     return person;
   }
 
-  async function franchiseAdmin(tenantId: string, label: string): Promise<FakePerson> {
-    const person = await registerFakePerson(api, keyStore, fakeEmail(label));
+  async function franchiseAdmin(
+    tenantId: string,
+    label: string,
+    existing?: FakePerson,
+  ): Promise<FakePerson> {
+    const person = existing ?? (await registerFakePerson(api, keyStore, fakeEmail(label)));
     const access = await loadCallerAccess(api.writer, seeded.operator.personId);
     const membershipId = await joinTenant(
       api,
@@ -344,8 +349,19 @@ describe('student transfers (M1-30, OPS-06)', () => {
     return requestTransfer(api.writer, await writeOf(who, REQUEST, body), body);
   }
 
-  async function approve(transferId: string, who = registrar2) {
-    return approveTransfer(api.writer, await writeOf(who, APPROVE), transferId);
+  async function approve(transferId: string, who = registrar2, effectiveAt?: string) {
+    const body = effectiveAt === undefined ? {} : { effectiveAt };
+    return approveTransfer(api.writer, await writeOf(who, APPROVE, body), transferId, effectiveAt);
+  }
+
+  async function openLinks(studentId: string): Promise<string[]> {
+    const rows = await ownerRead<{ tenant_id: string }>(
+      ['sis.student_tenant_links'],
+      `SELECT tenant_id::text FROM sis.student_tenant_links
+        WHERE student_id = $1 AND valid_to IS NULL`,
+      [studentId],
+    );
+    return rows.map((row) => row.tenant_id).sort();
   }
 
   async function accept(transferId: string, tenantId: string, who: FakePerson) {
@@ -388,6 +404,22 @@ describe('student transfers (M1-30, OPS-06)', () => {
       (tx) =>
         tx.execute<{ id: string }>(
           sql`SELECT id::text FROM sis.program_enrollments WHERE id = ${programEnrollmentId}::uuid`,
+        ),
+    );
+    return rows.length;
+  }
+
+  async function franchiseReadsCourse(
+    who: FakePerson,
+    tenantId: string,
+    courseEnrollmentId: string,
+  ): Promise<number> {
+    const { rows } = await withTransactionContext(
+      api.reader,
+      { tenantIds: [tenantId], personId: who.personId, scopeAll: false },
+      (tx) =>
+        tx.execute<{ id: string }>(
+          sql`SELECT id::text FROM sis.course_enrollments WHERE id = ${courseEnrollmentId}::uuid`,
         ),
     );
     return rows.length;
@@ -585,13 +617,16 @@ describe('student transfers (M1-30, OPS-06)', () => {
         status: 404,
         code: undefined,
       });
-      // No franchise reads the transfer table itself.
-      const { rows } = await withTransactionContext(
+      // No franchise reads the transfer table itself (no app_api grant).
+      const denied = await withTransactionContext(
         api.reader,
         { tenantIds: [franchiseB], personId: adminB.personId, scopeAll: false },
         (tx) => tx.execute<{ id: string }>(sql`SELECT id::text FROM sis.transfers`),
+      ).then(
+        () => 'read',
+        (error: Error) => error.message,
       );
-      expect(rows).toEqual([]);
+      expect(denied).not.toBe('read');
     });
 
     it('needs the receiving franchise to accept and the sender to comment or time out', async () => {
@@ -693,8 +728,11 @@ describe('student transfers (M1-30, OPS-06)', () => {
       expect(await franchiseReadsEnrollment(adminA, franchiseA, student.programEnrollmentId)).toBe(
         0,
       );
+      // The receiving franchise never reads the program enrollment row: it
+      // names the recruiting franchise (security review); it reads the
+      // transfer through its own list and the courses it delivers.
       expect(await franchiseReadsEnrollment(adminB, franchiseB, student.programEnrollmentId)).toBe(
-        1,
+        0,
       );
       // A course added after the transfer is delivered by the receiving franchise.
       const overrideBody = {
@@ -744,6 +782,7 @@ describe('student transfers (M1-30, OPS-06)', () => {
         'requested',
         'accepted',
         'commented',
+        'approved',
         'completed',
       ]);
       const audit = await ownerRead<{ action: string; tenant_id: string }>(
@@ -756,6 +795,7 @@ describe('student transfers (M1-30, OPS-06)', () => {
         'sis.transfer.requested',
         'sis.transfer.accepted',
         'sis.transfer.commented',
+        'sis.transfer.approved',
         'sis.transfer.completed',
       ]);
       expect(new Set(audit.map((row) => row.tenant_id))).toEqual(new Set([HQ_TENANT_ID]));
@@ -816,6 +856,19 @@ describe('student transfers (M1-30, OPS-06)', () => {
       const student = await newStudent(franchiseA);
       // A second program through the same franchise shares its one link.
       const second = await newStudent(franchiseA, student.studentId, false);
+      // A course of the program that moves, delivered by the old franchise.
+      const body = {
+        programEnrollmentId: student.programEnrollmentId,
+        courseOfferingId: offerings.ex101!,
+      };
+      const added = await addCourseEnrollment(
+        api.writer,
+        await writeOf(registrar, ADD, body),
+        student.studentId,
+        body,
+      );
+      const courseId = added.value.courseEnrollments[0]!.id;
+      expect(await franchiseReadsCourse(adminA, franchiseA, courseId)).toBe(1);
       const { value } = await request(student, franchiseB);
       await accept(value.id, franchiseB, adminB);
       await comment(value.id, franchiseA, adminA);
@@ -834,6 +887,190 @@ describe('student transfers (M1-30, OPS-06)', () => {
       expect(await franchiseReadsEnrollment(adminA, franchiseA, student.programEnrollmentId)).toBe(
         0,
       );
+      // Its course rows follow it (security review), and the receiving
+      // franchise never reads a course another franchise delivered.
+      expect(await franchiseReadsCourse(adminA, franchiseA, courseId)).toBe(0);
+      expect(await franchiseReadsCourse(adminB, franchiseB, courseId)).toBe(0);
+      // The student still reads their own course.
+      const own = await withTransactionContext(
+        api.reader,
+        { tenantIds: [], personId: student.studentId, scopeAll: false },
+        (tx) =>
+          tx.execute<{ id: string }>(
+            sql`SELECT id::text FROM sis.course_enrollments WHERE id = ${courseId}::uuid`,
+          ),
+      );
+      expect(own.rows).toHaveLength(1);
+
+      // The second program ends later: the old franchise keeps its link to
+      // the record it delivered (domain review), and the repair leaves it.
+      await asMigrator(async (client) => {
+        await client.query('ALTER TABLE sis.program_enrollments NO FORCE ROW LEVEL SECURITY');
+        await client.query(
+          `UPDATE sis.program_enrollments SET status = 'withdrawn' WHERE id = $1`,
+          [second.programEnrollmentId],
+        );
+        await client.query('ALTER TABLE sis.program_enrollments FORCE ROW LEVEL SECURITY');
+      });
+      await repairTransferLinks(worker.writerPool);
+      expect(await openLinks(student.studentId)).toEqual([franchiseA, franchiseB].sort());
+    });
+
+    it('repairs a link of the old franchise that a race left open', async () => {
+      const student = await newStudent(franchiseA);
+      const { value } = await request(student, franchiseB);
+      await accept(value.id, franchiseB, adminB);
+      await comment(value.id, franchiseA, adminA);
+      await approve(value.id);
+      expect(await openLinks(student.studentId)).toEqual([franchiseB]);
+      // A delivering link to the old franchise written after the move.
+      await asDefinerOwner('fn_sis_links', (client) =>
+        client.query(
+          `INSERT INTO sis.student_tenant_links (student_id, tenant_id, valid_from, reason,
+                                                 source_type, source_id)
+           VALUES ($1, $2, now(), 'delivering', 'program_enrollment', $3)`,
+          [student.studentId, franchiseA, student.programEnrollmentId],
+        ),
+      );
+      expect(await repairTransferLinks(worker.writerPool)).toBeGreaterThanOrEqual(1);
+      expect(await openLinks(student.studentId)).toEqual([franchiseB]);
+    });
+  });
+
+  describe('effective dates (OPS-06)', () => {
+    it('keeps a future-dated approval until its day, then the worker completes it', async () => {
+      const student = await newStudent(franchiseA);
+      const { value } = await request(student, franchiseC);
+      await accept(value.id, franchiseC, adminC);
+      await comment(value.id, franchiseA, adminA);
+      expect(await problemOf(approve(value.id, registrar2, daysFromNow(400)))).toEqual({
+        status: 422,
+        code: 'sis.transfer_effective_invalid',
+      });
+      const approved = await approve(value.id, registrar2, daysFromNow(2));
+      expect(approved.value).toMatchObject({ status: 'approved', completedAt: null });
+      expect(await openLinks(student.studentId)).toEqual([franchiseA]);
+      // Comments close with the approval; a second request stays refused.
+      expect(await problemOf(comment(value.id, franchiseA, adminA))).toEqual({
+        status: 409,
+        code: 'sis.transfer_not_open',
+      });
+      expect(await problemOf(request(student, franchiseB))).toEqual({
+        status: 409,
+        code: 'sis.transfer_exists',
+      });
+      expect(await completeDueTransfers(worker.writerPool)).toBe(0);
+      // The day comes.
+      await asMigrator(async (client) => {
+        await client.query('ALTER TABLE sis.transfers DISABLE TRIGGER guard_change');
+        await client.query('ALTER TABLE sis.transfers NO FORCE ROW LEVEL SECURITY');
+        await client.query(`UPDATE sis.transfers SET effective_at = approved_at WHERE id = $1`, [
+          value.id,
+        ]);
+        await client.query('ALTER TABLE sis.transfers FORCE ROW LEVEL SECURITY');
+        await client.query('ALTER TABLE sis.transfers ENABLE TRIGGER guard_change');
+      });
+      expect(await completeDueTransfers(worker.writerPool)).toBeGreaterThanOrEqual(1);
+      expect(await openLinks(student.studentId)).toEqual([franchiseC]);
+      const [done] = (await readOwnTransfers(api.reader, student.studentId)).items;
+      expect(done).toMatchObject({ id: value.id, status: 'completed' });
+      expect(done!.completedAt).not.toBeNull();
+      const events = await ownerRead<{ event: string; actor: string | null }>(
+        ['sis.transfer_events'],
+        `SELECT event, actor_id::text AS actor FROM sis.transfer_events
+          WHERE transfer_id = $1 ORDER BY created_at, id`,
+        [value.id],
+      );
+      expect(events.at(-1)).toEqual({ event: 'completed', actor: null });
+    });
+
+    it('refuses a request when the serving franchise holds no link', async () => {
+      const student = await newStudent(franchiseA, randomUUID(), false);
+      expect(await problemOf(request(student, franchiseB))).toEqual({
+        status: 409,
+        code: 'sis.transfer_source_not_serving',
+      });
+    });
+
+    it('keeps the transfer rows away from direct student reads', async () => {
+      const student = await newStudent(franchiseA);
+      await request(student, franchiseB);
+      const failure = await withTransactionContext(
+        api.reader,
+        { tenantIds: [], personId: student.studentId, scopeAll: false },
+        (tx) => tx.execute(sql`SELECT requested_by FROM sis.transfers`),
+      ).then(
+        () => 'read',
+        (error: Error) => error.message,
+      );
+      expect(failure).not.toBe('read');
+    });
+  });
+
+  describe('separation of duties (security review)', () => {
+    let dual: FakePerson;
+
+    beforeAll(async () => {
+      // A registrar who is also franchise C's admin.
+      dual = await hqHolder('registrar');
+      await franchiseAdmin(franchiseC, 'dual', dual);
+    });
+
+    it('never lets the requester answer, nor the acceptor approve', async () => {
+      const student = await newStudent(franchiseA);
+      const { value } = await request(student, franchiseC, dual);
+      expect(await problemOf(accept(value.id, franchiseC, dual))).toEqual({
+        status: 403,
+        code: 'sis.transfer_self_approval',
+      });
+      await accept(value.id, franchiseC, adminC);
+      expect(await problemOf(approve(value.id, dual))).toEqual({
+        status: 403,
+        code: 'sis.transfer_self_approval',
+      });
+      await rejectTransfer(
+        api.writer,
+        await writeOf(registrar2, REJECT, { reasonCode: 'other_reason' }),
+        value.id,
+        'other_reason',
+      );
+
+      const other = await newStudent(franchiseA);
+      const second = await request(other, franchiseC);
+      await accept(second.value.id, franchiseC, dual);
+      expect(await problemOf(approve(second.value.id, dual))).toEqual({
+        status: 403,
+        code: 'sis.transfer_self_approval',
+      });
+      await comment(second.value.id, franchiseA, adminA);
+      expect((await approve(second.value.id)).value.status).toBe('completed');
+    });
+
+    it('never lets the sending franchise commenter approve', async () => {
+      const student = await newStudent(franchiseC);
+      const { value } = await request(student, franchiseB);
+      await accept(value.id, franchiseB, adminB);
+      await comment(value.id, franchiseC, dual);
+      expect(await problemOf(approve(value.id, dual))).toEqual({
+        status: 403,
+        code: 'sis.transfer_self_approval',
+      });
+      expect((await approve(value.id)).value.status).toBe('completed');
+    });
+
+    it('backs the separation with constraints on the row', async () => {
+      const student = await newStudent(franchiseA);
+      const { value } = await request(student, franchiseC);
+      const failure = await asMigrator(async (client) => {
+        await client.query('ALTER TABLE sis.transfers NO FORCE ROW LEVEL SECURITY');
+        await client.query(
+          `UPDATE sis.transfers SET status = 'accepted', accepted_by = requested_by,
+                                    accepted_at = now() WHERE id = $1`,
+          [value.id],
+        );
+        return 'updated';
+      }).catch((error: Error) => error.message);
+      expect(failure).toMatch(/transfers_acceptor_not_requester/);
     });
   });
 

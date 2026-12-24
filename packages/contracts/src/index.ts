@@ -1133,6 +1133,7 @@ export {
 } from './sis/letters.js';
 // Student transfers between franchises (Milestone 1 task 30).
 export {
+  ApproveTransferRequestSchema,
   CommentOnTransferRequestSchema,
   DeclineTransferRequestSchema,
   RejectTransferRequestSchema,
@@ -1150,6 +1151,7 @@ export {
   TransferRejectReasonSchema,
   TransferSchema,
   TransferStatusSchema,
+  type ApproveTransferRequest,
   type RequestTransferRequest,
   type StudentTransferList,
   type TenantTransfer,

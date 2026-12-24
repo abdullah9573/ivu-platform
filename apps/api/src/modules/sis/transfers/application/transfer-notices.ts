@@ -10,7 +10,7 @@ import {
 } from '../../../../platform/index.js';
 
 // Telling the student that their transfer is complete (Milestone 1 task 30;
-// OPS-06 "the student is notified"; migration 20261230800300). The approval
+// OPS-06 "the student is notified"; migration 20261230900300). The approval
 // queues one notice on the receiving franchise (sis.transfer_notices); the
 // worker publishes it as a core outbox event on that tenant in a core
 // transaction (D9), and the notification trigger sends one in-app notice

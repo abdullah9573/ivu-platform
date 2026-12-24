@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Header, Inject, Param, Post } from '@nestjs/common';
 import {
+  ApproveTransferRequestSchema,
   CommentOnTransferRequestSchema,
   DeclineTransferRequestSchema,
   RejectTransferRequestSchema,
@@ -75,6 +76,8 @@ export class StudentTransfersParamsDto extends createZodDto(StudentTransfersPara
 export class TenantTransfersParamsDto extends createZodDto(TenantTransfersParamsSchema) {}
 /** Path of one transfer on a franchise tenant. */
 export class TenantTransferParamsDto extends createZodDto(TenantTransferParamsSchema) {}
+/** Body of HQ's approval. */
+export class ApproveTransferDto extends createZodDto(ApproveTransferRequestSchema) {}
 /** Body of a decline. */
 export class DeclineTransferDto extends createZodDto(DeclineTransferRequestSchema) {}
 /** Body of the sending franchise's comment. */
@@ -124,19 +127,23 @@ export class TransfersController {
   @RequirePermission('sis.record.manage', HQ_TENANT_OBJECT)
   @Header('Cache-Control', 'no-store')
   @ApiRoute({
-    summary: 'Approve and complete an accepted transfer (a second HQ registrar, step-up)',
+    summary:
+      'Approve an accepted transfer, effective now or later (a second HQ registrar, step-up)',
     status: 200,
     response: TransferSchema,
     errors: WRITE_ERRORS,
   })
   async approve(
     @Param() params: TransferParamsDto,
+    @Body() body: ApproveTransferDto,
     @CurrentPrincipal() principal: Principal | undefined,
     @CurrentAuthorization() authorization: RequestAuthorization | undefined,
     @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
   ): Promise<IdempotentResponse<Transfer>> {
     const request = structureWriteRequest(principal, authorization, idempotency);
-    return answer(await approveTransfer(this.api.writer, request, params.transferId));
+    return answer(
+      await approveTransfer(this.api.writer, request, params.transferId, body.effectiveAt),
+    );
   }
 
   @Post(':transferId/rejection')
