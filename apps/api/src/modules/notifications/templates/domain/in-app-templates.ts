@@ -115,6 +115,16 @@ export function renderInApp(
  */
 export const IN_APP_AUDIENCES: Readonly<Record<string, { readonly role: string }>> = {
   'identity.privileged_removal_requested': { role: 'security_auditor' },
+  // Milestone 1 task 57: break-glass reviews and bulk exports (TEN-05, Q-6).
+  'identity.break_glass_review_due': { role: 'security_auditor' },
+  'identity.bulk_export_requested': { role: 'security_auditor' },
+  // Milestone 1 task 45: safeguarding case alerts (OPS-09), only while the
+  // reader is still a safeguarding officer.
+  'services.safeguarding_case_assigned': { role: 'safeguarding_officer' },
+  // Milestone 1 task 28: an accepted applicant not enrolled yet, only while
+  // the reader is still a counsellor (franchise) or an admissions officer (HQ).
+  'sis.enrollment_on_hold_franchise': { role: 'counsellor' },
+  'sis.enrollment_on_hold_hq': { role: 'admissions_officer' },
 };
 
 /** Every in-app template version in code, keyed by templateKey(). */
@@ -145,5 +155,189 @@ export const IN_APP_TEMPLATES: Readonly<Record<string, InAppTemplateContent>> = 
       'days: {{recentRequests}}. Suspected takeover of a privacy officer or security auditor: ' +
       '{{namesApprover}}.',
     variables: { requestId: 'id', recentRequests: 'count', namesApprover: 'flag' },
+  },
+  // A break-glass grant ended and needs an independent review (Milestone 1
+  // task 57, TEN-05): the review id only.
+  [templateKey('identity.break_glass_review_due', 1, 'en')]: {
+    code: 'identity.break_glass_review_due',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Emergency access ended: review needed',
+    text:
+      'An emergency (break-glass) access grant has ended (review {{reviewId}}). Check that it ' +
+      'was used only for its stated purpose and record the outcome.',
+    variables: { reviewId: 'id' },
+  },
+  // A bulk export was requested (Milestone 1 task 57, threat model Q-6): the
+  // export id and its size only.
+  [templateKey('identity.bulk_export_requested', 1, 'en')]: {
+    code: 'identity.bulk_export_requested',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Bulk data export requested',
+    text:
+      'A bulk data export was requested (export {{exportId}}): data of {{subjectCount}} people ' +
+      'across {{tenantCount}} tenants. It needs a second approver within 72 hours.',
+    variables: { exportId: 'id', subjectCount: 'count', tenantCount: 'count' },
+  },
+  // A safeguarding case was routed to an officer (Milestone 1 task 45,
+  // OPS-09): the case id only, never its content.
+  [templateKey('services.safeguarding_case_assigned', 1, 'en')]: {
+    code: 'services.safeguarding_case_assigned',
+    versionNo: 1,
+    locale: 'en',
+    title: 'New safeguarding case',
+    text:
+      'A safeguarding case has been assigned to you (case {{caseId}}). Open the safeguarding ' +
+      'queue to read it.',
+    variables: { caseId: 'id' },
+  },
+  // Admissions decisions and offers to the applicant (Milestone 1 task 27,
+  // CMS-ADM-04): no values (the notice's subject names the application
+  // notice); the reasons stay behind the page.
+  [templateKey('admissions.offer_issued', 1, 'en')]: {
+    code: 'admissions.offer_issued',
+    versionNo: 1,
+    locale: 'en',
+    title: 'You have an offer',
+    text: 'You have an offer of a place. Please accept or decline it before it expires.',
+    variables: {},
+  },
+  [templateKey('admissions.offer_accepted', 1, 'en')]: {
+    code: 'admissions.offer_accepted',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Offer accepted',
+    text: 'You accepted the offer of a place. We will tell you about the next steps.',
+    variables: {},
+  },
+  [templateKey('admissions.offer_declined', 1, 'en')]: {
+    code: 'admissions.offer_declined',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Offer declined',
+    text: 'You declined the offer of a place. This application is closed; you may apply again for a later intake.',
+    variables: {},
+  },
+  [templateKey('admissions.offer_expired', 1, 'en')]: {
+    code: 'admissions.offer_expired',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Offer expired',
+    text: 'The offer of a place expired before it was answered.',
+    variables: {},
+  },
+  [templateKey('admissions.offer_withdrawn', 1, 'en')]: {
+    code: 'admissions.offer_withdrawn',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Offer withdrawn',
+    text: 'The offer of a place was withdrawn. Open the application to see the reason.',
+    variables: {},
+  },
+  [templateKey('admissions.condition_decided', 1, 'en')]: {
+    code: 'admissions.condition_decided',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Offer condition reviewed',
+    text: 'A condition of your offer was reviewed. Open the application to see the result.',
+    variables: {},
+  },
+  [templateKey('admissions.application_under_review', 1, 'en')]: {
+    code: 'admissions.application_under_review',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Application under review',
+    text: 'Your application is under review. We will tell you when a decision is made.',
+    variables: {},
+  },
+  [templateKey('admissions.application_waitlisted', 1, 'en')]: {
+    code: 'admissions.application_waitlisted',
+    versionNo: 1,
+    locale: 'en',
+    title: 'On the waiting list',
+    text: 'Your application is on the waiting list. We will tell you when a decision is made.',
+    variables: {},
+  },
+  [templateKey('admissions.application_rejected', 1, 'en')]: {
+    code: 'admissions.application_rejected',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Decision on your application',
+    text: 'We cannot offer you a place. Open the application to see the reason. You may appeal within 30 days.',
+    variables: {},
+  },
+  [templateKey('admissions.appeal_received', 1, 'en')]: {
+    code: 'admissions.appeal_received',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Appeal received',
+    text: 'We received your appeal. Someone who took no part in the decision will review it.',
+    variables: {},
+  },
+  [templateKey('admissions.appeal_upheld', 1, 'en')]: {
+    code: 'admissions.appeal_upheld',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Appeal upheld',
+    text: 'Your appeal was upheld. Your application is under review again.',
+    variables: {},
+  },
+  [templateKey('admissions.appeal_dismissed', 1, 'en')]: {
+    code: 'admissions.appeal_dismissed',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Appeal not upheld',
+    text: 'Your appeal was not upheld. Open the application to see the reason.',
+    variables: {},
+  },
+  // An accepted applicant could not be enrolled yet (Milestone 1 task 28,
+  // owner decision 2026-12-24): no value and no reason; the notice's
+  // subject names the alert, and the page behind it the application.
+  [templateKey('sis.enrollment_on_hold_franchise', 1, 'en')]: {
+    code: 'sis.enrollment_on_hold_franchise',
+    versionNo: 1,
+    locale: 'en',
+    title: 'An accepted applicant is not enrolled yet',
+    text: 'An applicant accepted their offer, but could not be enrolled yet. HQ admissions has been told.',
+    variables: {},
+  },
+  [templateKey('sis.enrollment_on_hold_hq', 1, 'en')]: {
+    code: 'sis.enrollment_on_hold_hq',
+    versionNo: 1,
+    locale: 'en',
+    title: 'An accepted applicant is not enrolled yet',
+    text: 'An applicant accepted their offer, but could not be enrolled yet. Open the admissions queue to see what is needed.',
+    variables: {},
+  },
+  // Franchise renewal messages (Milestone 1 task 50, FMS-10): ids and a
+  // day count only.
+  [templateKey('franchise.renewal_reminder', 1, 'en')]: {
+    code: 'franchise.renewal_reminder',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Franchise agreement renewal due',
+    text:
+      'A franchise agreement (version {{versionId}}) expires in {{daysLeft}} days. Its renewal ' +
+      'needs open remediation put right and a fresh teach-out funding check.',
+    variables: { versionId: 'id', daysLeft: 'count' },
+  },
+  [templateKey('franchise.agreement_lapsed', 1, 'en')]: {
+    code: 'franchise.agreement_lapsed',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Franchise agreement expired',
+    text:
+      'A franchise agreement (version {{versionId}}) has expired without a renewal. Record the ' +
+      'franchise expiry with a second HQ person; students keep their access.',
+    variables: { versionId: 'id' },
+  },
+  [templateKey('franchise.remediation_overdue', 1, 'en')]: {
+    code: 'franchise.remediation_overdue',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Remediation item overdue',
+    text: 'A remediation item of a franchise renewal (item {{itemId}}) is past its due date.',
+    variables: { itemId: 'id' },
   },
 };

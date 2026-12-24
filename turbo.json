@@ -19,6 +19,7 @@
     },
     "test": {
       "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/security/subprocessors.md"],
       "passThroughEnv": ["DOCKER_HOST", "TESTCONTAINERS_*"]
     },
     "test:e2e": {
@@ -83,6 +84,10 @@
         "SELF_REGISTRATION_ENABLED",
         "ACCOUNTING_EXPORT_PROVIDER",
         "ESIGNATURE_PROVIDER",
+        "PAYMENT_PROVIDER",
+        "PAYMENT_WEBHOOK_SECRET",
+        "PAYMENT_WEBHOOK_TOLERANCE_SECONDS",
+        "PAYMENT_WEBHOOK_RATE_LIMIT_PER_MINUTE",
         "OPENFGA_API_URL",
         "OPENFGA_STORE_ID",
         "OPENFGA_AUTHORIZATION_MODEL_ID",
@@ -155,6 +160,10 @@
         "EMAIL_PROVIDER",
         "ACCOUNTING_EXPORT_PROVIDER",
         "ESIGNATURE_PROVIDER",
+        "PAYMENT_PROVIDER",
+        "PAYMENT_WEBHOOK_SECRET",
+        "PAYMENT_WEBHOOK_TOLERANCE_SECONDS",
+        "PAYMENT_WEBHOOK_RATE_LIMIT_PER_MINUTE",
         "EMAIL_FROM_ADDRESS",
         "EMAIL_LOCAL_SINK_URL",
         "FILES_BUCKET",

@@ -9,7 +9,13 @@ import { Logger as NestLogger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Logger } from 'nestjs-pino';
 import { workerFileJobs } from './modules/files/index.js';
+import { admissionsJobSet } from './modules/admissions/index.js';
+import { sisJobSet } from './modules/sis/index.js';
+import { franchiseJobSet } from './modules/franchise/index.js';
+import { hqAccessJobSet } from './modules/identity/index.js';
+import { helpdeskJobSet } from './modules/services/index.js';
 import { workerNotificationJobs } from './modules/notifications/index.js';
+import { privacyJobSet } from './modules/privacy/index.js';
 import {
   exitOnConfigError,
   parseWorkerConfig,
@@ -45,7 +51,8 @@ function readConfig(): { config: WorkerConfig; identityJobs: IdentityJobConfig |
  * The module job sets: the email jobs (Milestone 1 task 7;
  * workerNotificationJobs() stops startup only when no key store is passed,
  * review S2/D4) and the file checks (task 6; the fake malware scanner is
- * refused outside development and test).
+ * refused outside development and test) and the privacy retention purges
+ * (task 46).
  */
 function moduleJobs(
   config: WorkerConfig,
@@ -55,6 +62,19 @@ function moduleJobs(
     return [
       ...workerNotificationJobs(config, keyStore, new NestLogger('Worker')),
       ...workerFileJobs(config),
+      // The privacy retention purges (Milestone 1 task 46).
+      privacyJobSet(),
+      // The teach-out funding re-check and the suspension review alert (task 21).
+      franchiseJobSet(),
+      // The repair of stale applicant person links and the deferred shred
+      // of converted leads after a legal hold (task 24).
+      admissionsJobSet(keyStore),
+      // The enrollment sweep and the student person-link repair (task 28).
+      sisJobSet(),
+      // The break-glass review opening and the export expiry (task 57).
+      hqAccessJobSet(),
+      // The routing of sensitive helpdesk cases that wait for a specialist (task 55).
+      helpdeskJobSet(),
     ];
   } catch (error) {
     return exitOnConfigError(error);

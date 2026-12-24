@@ -152,3 +152,107 @@ export async function readPrivilegedRemovalAlertAddress(
   );
   return plain.toString('utf8');
 }
+
+/** A security auditor's alert about an ended break-glass grant or a bulk export (Milestone 1 task 57). */
+export interface HqAccessAlertNotice {
+  readonly alertId: string;
+  readonly kind: 'break_glass_review' | 'bulk_export';
+  /** The review to record, for a break-glass alert. */
+  readonly reviewId: string | null;
+  /** The export, and its people and tenants, for a bulk-export alert. */
+  readonly exportId: string | null;
+  readonly subjectCount: number | null;
+  readonly tenantCount: number | null;
+  readonly recipientPersonId: string;
+  /** True while the recipient still holds security_auditor on HQ. */
+  readonly recipientCurrent: boolean;
+}
+
+/**
+ * Reads an HQ access alert (Milestone 1 task 57) through its definer
+ * function; undefined for an unknown alert. Alerts are HQ-operational
+ * (kind G) and their events are on the HQ tenant.
+ */
+export async function readHqAccessAlert(
+  tx: ContextTransaction,
+  alertId: string,
+): Promise<HqAccessAlertNotice | undefined> {
+  const result = await tx.execute<{
+    kind_out: HqAccessAlertNotice['kind'];
+    review_id_out: string | null;
+    export_id_out: string | null;
+    recipient_person_id_out: string;
+    recipient_current_out: boolean;
+    subject_count_out: string | null;
+    tenant_count_out: string | null;
+  }>(
+    sql`SELECT kind_out, review_id_out::text, export_id_out::text,
+               recipient_person_id_out::text, recipient_current_out,
+               subject_count_out::text, tenant_count_out::text
+          FROM core.hq_access_alert(${alertId}::uuid)`,
+  );
+  const row = result.rows[0];
+  return row === undefined
+    ? undefined
+    : {
+        alertId,
+        kind: row.kind_out,
+        reviewId: row.review_id_out,
+        exportId: row.export_id_out,
+        // Capped far below 2^53 by the table's CHECKs.
+        subjectCount: row.subject_count_out === null ? null : Number(row.subject_count_out),
+        tenantCount: row.tenant_count_out === null ? null : Number(row.tenant_count_out),
+        recipientPersonId: row.recipient_person_id_out,
+        recipientCurrent: row.recipient_current_out,
+      };
+}
+
+/**
+ * The email address of an HQ access alert's recipient, decrypted through
+ * the key store, only while they still hold security_auditor on HQ;
+ * undefined otherwise (as readPrivilegedRemovalAlertAddress(); Milestone 1
+ * task 57).
+ */
+export async function readHqAccessAlertAddress(
+  tx: ContextTransaction,
+  keyStore: PersonalDataKeyStore,
+  principal: DecryptPrincipal,
+  alertId: string,
+): Promise<string | undefined> {
+  const result = await tx.execute<{ dek_id_out: string; email_enc_out: Buffer | null }>(
+    sql`SELECT dek_id_out::text, email_enc_out
+          FROM core.hq_access_alert_address(${alertId}::uuid)`,
+  );
+  const row = result.rows[0];
+  if (row?.email_enc_out === null || row?.email_enc_out === undefined) return undefined;
+  const plain = await keyStore.decrypt(
+    principal,
+    storedCiphertext(row.dek_id_out, row.email_enc_out),
+  );
+  return plain.toString('utf8');
+}
+
+/**
+ * The email address of a current HQ safeguarding officer (Milestone 1 task
+ * 45), decrypted through the key store; undefined for anyone else. The case
+ * alert's recipient is checked again by the services alert read; this read
+ * itself answers only for a person who still handles cases.
+ */
+export async function readSafeguardingOfficerAddress(
+  tx: ContextTransaction,
+  keyStore: PersonalDataKeyStore,
+  principal: DecryptPrincipal,
+  personId: string,
+): Promise<string | undefined> {
+  const result = await tx.execute<{ dek_id_out: string; email_enc_out: Buffer | null }>(
+    sql`SELECT dek_id_out::text, email_enc_out
+          FROM core.safeguarding_officer_address(${personId}::uuid)`,
+  );
+  const row = result.rows[0];
+  if (row?.email_enc_out === null || row?.email_enc_out === undefined) return undefined;
+  const plain = await keyStore.decrypt(
+    principal,
+    storedCiphertext(row.dek_id_out, row.email_enc_out),
+  );
+  return plain.toString('utf8');
+}

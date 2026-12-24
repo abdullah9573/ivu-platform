@@ -7,6 +7,7 @@ import type {
   LeadPage,
   LeadStatus,
   RecordContactRequest,
+  WithdrawLeadConsentRequest,
 } from '@ivu/contracts';
 import { sql } from 'drizzle-orm';
 import { findActiveMembershipId } from '../../../identity/index.js';
@@ -16,6 +17,7 @@ import {
   readTenantCountry,
 } from '../../../tenancy/index.js';
 import {
+  HQ_TENANT_ID,
   encodeIdCursor,
   executeIdempotent,
   getCorrelationId,
@@ -41,7 +43,12 @@ import {
   type CheckFacts,
 } from './check-alerts.js';
 import { readProgramVersionFacts } from '../../catalog/infrastructure/program-facts.js';
-import { databaseRefusal, leadProblem } from './lead-errors.js';
+import {
+  databaseRefusal,
+  leadDailyCapRefusal,
+  leadProblem,
+  type LeadDailyCapRefusal,
+} from './lead-errors.js';
 
 // The franchise lead paths (Milestone 1 task 23; SRS OPS-02; database design
 // D3, D9, D14; data model 2.3, 2.6, 3.2; threat model PG-12).
@@ -55,6 +62,9 @@ import { databaseRefusal, leadProblem } from './lead-errors.js';
 //   (privacy.consent_events, subject_type `lead`; a lead without consent is
 //   never stored) and the audit event. The admissions-privacy transaction
 //   is the D9 exception of decision log 2026-12-22.
+//   A lead past the tenant's daily limit (HQ's setting, else 500; task
+//   23b) is refused by the lead guard with 429 and audited in its own
+//   transaction with the count and the limit only.
 // - Steps: `contacted` (records the first-contact evidence), `qualified`,
 //   `lost`; the database guard has the same table.
 // - Duplicate check: admissions.check_duplicate_lead() takes only the
@@ -158,6 +168,7 @@ interface LeadRow extends Record<string, unknown> {
   updated_at: Date | string;
   check_result: 'none' | 'duplicate' | null;
   dispute_id: string | null;
+  shredded: boolean;
 }
 
 const LEAD_SELECT = sql`
@@ -165,7 +176,8 @@ const LEAD_SELECT = sql`
          l.assigned_membership_id::text AS assigned_membership_id, l.status,
          l.dek_id::text AS dek_id, l.given_name_enc, l.family_name_enc, l.phone_enc,
          l.first_contact_at, l.first_contact_method, l.created_at, l.updated_at,
-         c.result AS check_result, k.dispute_id::text AS dispute_id
+         c.result AS check_result, k.dispute_id::text AS dispute_id,
+         l.pii_shredded_at IS NOT NULL AS shredded
     FROM admissions.leads l
     LEFT JOIN LATERAL (
       SELECT d.result FROM admissions.duplicate_checks d
@@ -180,19 +192,32 @@ const LEAD_SELECT = sql`
        ORDER BY x.id
        LIMIT 1) k ON true`;
 
+/** A lead's current contact consent and when it was recorded. */
+interface ConsentState {
+  readonly action: NonNullable<Lead['consent']>;
+  readonly at: Date | string;
+}
+
 async function currentConsents(
   tx: ContextTransaction,
   tenantId: string,
   leadIds: readonly string[],
-): Promise<Map<string, Lead['consent']>> {
+): Promise<Map<string, ConsentState>> {
   if (leadIds.length === 0) return new Map();
-  const result = await tx.execute<{ subject_id: string; action: NonNullable<Lead['consent']> }>(
-    sql`SELECT c.subject_id::text AS subject_id, c.action FROM privacy.current_consents c
+  const result = await tx.execute<{
+    subject_id: string;
+    action: NonNullable<Lead['consent']>;
+    occurred_at: Date | string;
+  }>(
+    sql`SELECT c.subject_id::text AS subject_id, c.action, c.occurred_at
+          FROM privacy.current_consents c
          WHERE c.tenant_id = ${tenantId}::uuid AND c.subject_type = 'lead'
            AND c.purpose_code = ${LEAD_CONTACT_PURPOSE} AND c.subject_ref_type IS NULL
            AND c.subject_id = ANY (${`{${leadIds.join(',')}}`}::uuid[])`,
   );
-  return new Map(result.rows.map((row) => [row.subject_id, row.action]));
+  return new Map(
+    result.rows.map((row) => [row.subject_id, { action: row.action, at: row.occurred_at }]),
+  );
 }
 
 async function decryptText(
@@ -213,11 +238,20 @@ async function toLead(
   keyStore: PersonalDataKeyStore,
   reader: string,
   row: LeadRow,
-  consent: Lead['consent'],
+  consentState: ConsentState | undefined,
 ): Promise<Lead> {
-  const given = await decryptText(keyStore, reader, row.dek_id, row.given_name_enc);
-  const family = await decryptText(keyStore, reader, row.dek_id, row.family_name_enc);
-  const phone = await decryptText(keyStore, reader, row.dek_id, row.phone_enc);
+  const consent = consentState?.action ?? null;
+  // A shredded lead's key is destroyed (task 24): nothing is decrypted. A
+  // converted lead whose person withdrew their consent reads the same,
+  // shredded or not: its contact data is no longer the franchise's to use,
+  // and a shred deferred by a legal hold must not show (SEC-08; commit
+  // security review of task 24).
+  const hidden = row.shredded || (row.status === 'converted' && consent === 'withdrawn');
+  const given = hidden ? null : await decryptText(keyStore, reader, row.dek_id, row.given_name_enc);
+  const family = hidden
+    ? null
+    : await decryptText(keyStore, reader, row.dek_id, row.family_name_enc);
+  const phone = hidden ? null : await decryptText(keyStore, reader, row.dek_id, row.phone_enc);
   // A lead in a dispute is a duplicate for both franchises, whoever checked.
   const duplicateCheck: DuplicateCheckResult =
     row.dispute_id !== null ? 'duplicate' : (row.check_result ?? 'not_checked');
@@ -236,7 +270,12 @@ async function toLead(
     firstContactAt: row.first_contact_at === null ? null : iso(row.first_contact_at),
     firstContactMethod: row.first_contact_method,
     createdAt: iso(row.created_at),
-    updatedAt: iso(row.updated_at),
+    // A hidden lead reports its consent withdrawal as its last change: the
+    // row's own time would show whether a legal hold deferred its shred and
+    // when the hold ended (SEC-08; security review of task 24).
+    updatedAt: iso(
+      hidden && consentState?.action === 'withdrawn' ? consentState.at : row.updated_at,
+    ),
     allowedActions: allowedLeadActions(row.status),
   };
 }
@@ -254,7 +293,7 @@ async function readLeadIn(
   const row = result.rows[0];
   if (row === undefined) throw new NotFoundException();
   const consents = await currentConsents(tx, tenantId, [row.id]);
-  return toLead(keyStore, reader, row, consents.get(row.id) ?? null);
+  return toLead(keyStore, reader, row, consents.get(row.id));
 }
 
 /** One lead of the path's tenant; another tenant's id answers 404 (API-2). */
@@ -295,7 +334,7 @@ export async function listLeads(
     );
     const items: Lead[] = [];
     for (const row of rows) {
-      items.push(await toLead(keyStore, caller.personId, row, consents.get(row.id) ?? null));
+      items.push(await toLead(keyStore, caller.personId, row, consents.get(row.id)));
     }
     const last = rows.at(-1);
     return {
@@ -527,9 +566,58 @@ export async function createLead(
       { keySchema: 'admissions' },
     );
   } catch (error) {
+    const refused = leadDailyCapRefusal(error);
+    if (refused !== undefined) {
+      // A lead refused at the tenant's daily limit left nothing behind (the
+      // transaction rolled back), so the refusal is audited on its own, on
+      // the tenant's stream, with the count and the limit only: nothing
+      // about the person (task 23b, SEC-08).
+      await auditLeadCapRefusal(db, context, {
+        tenantId,
+        personId: caller.personId,
+        route: auditRoute(request.idempotency),
+        refused,
+      });
+    }
     throw leadProblem(error);
   }
   return { outcome, lead: await readLeadAfter(db, keyStore, caller, tenantId, outcome) };
+}
+
+async function auditLeadCapRefusal(
+  db: Database,
+  context: TransactionContext,
+  input: {
+    readonly tenantId: string;
+    readonly personId: string;
+    readonly route: string;
+    readonly refused: LeadDailyCapRefusal;
+  },
+): Promise<void> {
+  const correlationId = getCorrelationId();
+  await withTransactionContext(db, context, (tx) =>
+    writeAuditEvent(tx, {
+      tenantId: input.tenantId,
+      occurredAt: new Date(),
+      category: 'api_activity',
+      action: 'admissions.lead.create_refused',
+      outcome: 'denied',
+      reasonCode: 'lead_daily_cap',
+      severity: 'medium',
+      actor: { type: 'person', id: input.personId },
+      target: { type: 'core.tenant', id: input.tenantId, tenantId: input.tenantId },
+      route: input.route,
+      ...(correlationId === undefined ? {} : { correlationId }),
+      details: {
+        kind: 'plain',
+        schemaVersion: 1,
+        values: {
+          lead_count: input.refused.leadCount,
+          daily_cap: input.refused.dailyCap,
+        },
+      },
+    }),
+  );
 }
 
 async function readLeadAfter(
@@ -664,6 +752,172 @@ export async function stepLead(
         now: now(),
       });
     }
+  }
+  return { outcome, lead: await readLeadAfter(db, keyStore, caller, tenantId, outcome) };
+}
+
+// ---------------------------------------------------------------------------
+// Consent withdrawal (Milestone 1 task 46 follow-up to task 23)
+// ---------------------------------------------------------------------------
+
+/**
+ * The notice version a withdrawal names: the one the person last agreed
+ * under when it is still valid for the purpose, otherwise the current lead
+ * notice for the franchise's country (the insert guard checks it again).
+ */
+async function withdrawalNotice(
+  tx: ContextTransaction,
+  tenantId: string,
+  leadId: string,
+  countryCode: string | null,
+): Promise<string | undefined> {
+  const last = await tx.execute<{ id: string }>(
+    sql`SELECT c.notice_version_id::text AS id
+          FROM privacy.current_consents c
+          JOIN privacy.notice_versions v ON v.id = c.notice_version_id
+          JOIN privacy.notice_version_purposes p
+            ON p.notice_version_id = v.id AND p.purpose_code = c.purpose_code
+         WHERE c.tenant_id = ${tenantId}::uuid AND c.subject_type = 'lead'
+           AND c.subject_id = ${leadId}::uuid AND c.purpose_code = ${LEAD_CONTACT_PURPOSE}
+           AND c.subject_ref_type IS NULL
+           AND v.status = 'published' AND v.effective_from <= current_date`,
+  );
+  return last.rows[0]?.id ?? (await currentLeadNotice(tx, countryCode))?.id;
+}
+
+/** Whether a legal hold covers a converted lead: its person or its tenant (privacy's answer). */
+async function leadOnHold(
+  tx: ContextTransaction,
+  tenantId: string,
+  leadId: string,
+): Promise<boolean> {
+  const result = await tx.execute<{ held: boolean }>(
+    sql`SELECT privacy.lead_on_hold(${tenantId}::uuid, ${leadId}::uuid) AS held`,
+  );
+  return result.rows[0]?.held === true;
+}
+
+/**
+ * The person withdrew their consent to be contacted (OPS-02; follow-up of
+ * task 23, owner decision 2026-12-22): the withdrawal is a new consent event
+ * (never an edit), and an open lead is closed as lost in the same
+ * transaction. A lost lead takes no contact step (the lead guard) and is
+ * neither checked nor matched by the duplicate check, so nobody contacts or
+ * compares it again. A converted lead keeps its status and is shredded
+ * (blind indexes cleared, its key destroyed), so the duplicate check never
+ * matches it again (Milestone 1 task 24); while a legal hold covers it the
+ * lead is only taken out of matching and the shred waits for the release
+ * (the worker completes it and destroys the key).
+ */
+export async function withdrawLeadConsent(
+  db: Database,
+  keyStore: PersonalDataKeyStore,
+  request: LeadWrite & {
+    readonly leadId: string;
+    readonly body: WithdrawLeadConsentRequest;
+  },
+): Promise<LeadOutcome> {
+  const { caller, tenantId, leadId, body } = request;
+  const context = leadContext(caller, tenantId);
+  // The country reads only core, in its own transaction (D9).
+  const countryCode = await withTransactionContext(db, context, (tx) =>
+    readTenantCountry(tx, tenantId),
+  );
+  let outcome: IdempotentOutcome<string>;
+  try {
+    outcome = await executeIdempotent(
+      db,
+      context,
+      { ...request.idempotency, tenantId, principalId: caller.personId },
+      async (tx) => {
+        const found = await tx.execute<{ status: LeadStatus; shredded: boolean }>(
+          sql`SELECT l.status, l.pii_shredded_at IS NOT NULL AS shredded
+                FROM admissions.leads l
+               WHERE l.tenant_id = ${tenantId}::uuid AND l.id = ${leadId}::uuid
+                 FOR NO KEY UPDATE`,
+        );
+        const current = found.rows[0];
+        if (current === undefined) throw new NotFoundException();
+        const consents = await currentConsents(tx, tenantId, [leadId]);
+        if (consents.get(leadId)?.action === 'withdrawn') {
+          throw new ConflictException({ code: 'admissions.consent_already_withdrawn' });
+        }
+        const noticeVersionId = await withdrawalNotice(tx, tenantId, leadId, countryCode);
+        if (noticeVersionId === undefined) {
+          throw new ConflictException({ code: 'admissions.consent_notice_invalid' });
+        }
+        await tx.execute(
+          sql`INSERT INTO privacy.consent_events (tenant_id, subject_type, subject_id,
+                                                  purpose_code, notice_version_id, action, method)
+              VALUES (${tenantId}::uuid, 'lead', ${leadId}::uuid, ${LEAD_CONTACT_PURPOSE},
+                      ${noticeVersionId}::uuid, 'withdrawn', ${body.method})`,
+        );
+        if (statusAfter(current.status, 'lost') !== undefined) {
+          await tx.execute(
+            sql`UPDATE admissions.leads SET status = 'lost'
+                 WHERE tenant_id = ${tenantId}::uuid AND id = ${leadId}::uuid`,
+          );
+        } else if (
+          current.status === 'converted' &&
+          !current.shredded &&
+          (await leadOnHold(tx, tenantId, leadId))
+        ) {
+          // A legal hold covers the lead (its person or its tenant; SEC-08,
+          // task 46): the withdrawal is recorded and the lead is taken out
+          // of duplicate matching (random blind indexes), but nothing is
+          // destroyed; the worker's deferred shred completes it after the
+          // release (task 24). The hold is HQ's matter: the deferral is
+          // audited on the HQ stream only, and the franchise sees the lead
+          // as it sees a shredded one.
+          await tx.execute(
+            sql`UPDATE admissions.leads SET matching_disabled_at = now()
+                 WHERE tenant_id = ${tenantId}::uuid AND id = ${leadId}::uuid`,
+          );
+          const correlationId = getCorrelationId();
+          await writeAuditEvent(tx, {
+            tenantId: HQ_TENANT_ID,
+            occurredAt: new Date(),
+            category: 'api_activity',
+            action: 'admissions.lead.shred_deferred',
+            outcome: 'success',
+            severity: 'info',
+            reasonCode: 'legal_hold',
+            actor: { type: 'person', id: caller.personId },
+            target: { type: 'admissions.lead', id: leadId, tenantId },
+            route: auditRoute(request.idempotency),
+            ...(correlationId === undefined ? {} : { correlationId }),
+          });
+        } else if (current.status === 'converted' && !current.shredded) {
+          // A converted lead keeps its status, but its blind indexes are
+          // cleared (the guard also sets matching_disabled_at), so the
+          // duplicate check never matches it again (task 46 follow-up,
+          // Milestone 1 task 24; D14). The person's data now lives in their
+          // own record; the guard allows this only after the withdrawal
+          // written just above. Its key is now pending destruction: the
+          // worker destroys it in its own transaction under the holds lock.
+          await tx.execute(
+            sql`UPDATE admissions.leads
+                   SET email_hmac = NULL, phone_hmac = NULL, pii_shredded_at = now()
+                 WHERE tenant_id = ${tenantId}::uuid AND id = ${leadId}::uuid`,
+          );
+        }
+        await auditLead(tx, {
+          tenantId,
+          personId: caller.personId,
+          action: 'admissions.lead.consent_withdrawn',
+          reasonCode: body.method,
+          leadId,
+          route: auditRoute(request.idempotency),
+        });
+        return {
+          result: { statusCode: 200, resourceType: 'admissions.lead', resourceId: leadId },
+          value: leadId,
+        };
+      },
+      { keySchema: 'admissions' },
+    );
+  } catch (error) {
+    throw leadProblem(error);
   }
   return { outcome, lead: await readLeadAfter(db, keyStore, caller, tenantId, outcome) };
 }

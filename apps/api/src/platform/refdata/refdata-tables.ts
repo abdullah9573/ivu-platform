@@ -71,6 +71,16 @@ export const REFDATA_TABLES: readonly RefdataTable[] = [
     removal: 'never',
   },
   {
+    // Configurable accommodation types (Milestone 1 task 67, Decisions 46):
+    // the label changes, a type only retires.
+    table: 'ref.accommodation_types',
+    schema: 'ref',
+    columns: { code: 'text', label: 'text', extra_time_bp: 'integer', status: 'text' },
+    key: ['code'],
+    mutable: { label: 'free', status: 'retire' },
+    removal: 'never',
+  },
+  {
     table: 'core.permissions',
     schema: 'core',
     columns: { code: 'text', module: 'text', description: 'text', is_sensitive: 'boolean' },
@@ -153,6 +163,14 @@ export const REFDATA_TABLES: readonly RefdataTable[] = [
     columns: { code: 'text', label: 'text', source_standard: 'text' },
     key: ['code'],
     mutable: { label: 'free', source_standard: 'free' },
+    removal: 'never',
+  },
+  {
+    table: 'curriculum.subjects',
+    schema: 'curriculum',
+    columns: { code: 'text', name: 'text' },
+    key: ['code'],
+    mutable: { name: 'free' },
     removal: 'never',
   },
   {
@@ -263,9 +281,17 @@ export const REFDATA_TABLES: readonly RefdataTable[] = [
   {
     table: 'curriculum.programs',
     schema: 'curriculum',
-    columns: { id: 'uuid', code: 'text', name: 'text', level: 'text', awarding_body: 'text' },
+    columns: {
+      id: 'uuid',
+      code: 'text',
+      name: 'text',
+      level: 'text',
+      subject_code: 'text',
+      awarding_body: 'text',
+    },
     key: ['id'],
-    mutable: { name: 'free' },
+    // The subject is set once (task 22b, migration 20261222160040).
+    mutable: { name: 'free', subject_code: 'once' },
     removal: 'never',
   },
   {
@@ -287,6 +313,66 @@ export const REFDATA_TABLES: readonly RefdataTable[] = [
     },
     key: ['id'],
     mutable: versioned,
+    removal: 'never',
+  },
+  {
+    // Eligibility rules (Milestone 1 task 26): versioned on their own, not a
+    // child of the program version (a new rule version may follow it).
+    table: 'curriculum.eligibility_rule_versions',
+    schema: 'curriculum',
+    columns: {
+      id: 'uuid',
+      program_version_id: 'uuid',
+      version_no: 'integer',
+      status: 'text',
+      effective_from: 'date',
+      checks: 'jsonb',
+      approved_by: 'text',
+      approval_ref: 'text',
+    },
+    key: ['id'],
+    mutable: versioned,
+    removal: 'never',
+  },
+  {
+    // Versioned credit frameworks (Milestone 1 task 56, HEF-02).
+    table: 'curriculum.credit_framework_versions',
+    schema: 'curriculum',
+    columns: {
+      id: 'uuid',
+      credit_type: 'text',
+      version_no: 'integer',
+      status: 'text',
+      effective_from: 'date',
+      learning_hours_per_credit_x100: 'integer',
+      full_time_year_credits_x100: 'integer',
+      approved_by: 'text',
+      approval_ref: 'text',
+    },
+    key: ['id'],
+    mutable: versioned,
+    removal: 'never',
+  },
+  {
+    // Approved equivalence mappings (Milestone 1 task 56, HEF-02): they
+    // retire or end once, never change.
+    table: 'curriculum.equivalence_mappings',
+    schema: 'curriculum',
+    columns: {
+      id: 'uuid',
+      source_institution: 'text',
+      source_course_code: 'text',
+      source_framework_version_id: 'uuid',
+      min_source_credits_x100: 'integer',
+      target_course_id: 'uuid',
+      status: 'text',
+      valid_from: 'date',
+      valid_to: 'date',
+      approved_by: 'text',
+      approval_ref: 'text',
+    },
+    key: ['id'],
+    mutable: { status: 'retire', valid_to: 'once' },
     removal: 'never',
   },
   {
@@ -448,6 +534,26 @@ export const REFDATA_TABLES: readonly RefdataTable[] = [
     mutable: {},
     removal: 'never',
     parent: { table: 'privacy.notice_versions', column: 'notice_version_id' },
+  },
+  {
+    table: 'privacy.retention_rules',
+    schema: 'privacy',
+    columns: {
+      id: 'uuid',
+      data_category: 'text',
+      country_code: 'text',
+      version_no: 'integer',
+      legal_basis: 'text',
+      keep_for_months: 'integer',
+      trigger_event: 'text',
+      action: 'text',
+      legal_review: 'text',
+      valid_from: 'date',
+      status: 'text',
+    },
+    key: ['id'],
+    mutable: versioned,
+    removal: 'never',
   },
   {
     table: 'finance.tax_codes',

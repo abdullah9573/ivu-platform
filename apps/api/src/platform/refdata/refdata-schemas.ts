@@ -22,6 +22,8 @@ const catalogCode = z.string().regex(/^[A-Z0-9][A-Z0-9_-]{0,39}$/, 'upper-case c
 /** A grade code of a grade scheme (A, B+, P, F). */
 const gradeCode = z.string().regex(/^[A-Z][A-Z0-9+-]{0,7}$/, 'grade code');
 const countryCode = z.string().regex(/^[A-Z]{2}$/, 'ISO 3166-1 alpha-2 code');
+/** A subject code (curriculum.subjects, task 22b). */
+const subjectCode = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/, 'lower-case subject code');
 /** Visible text: no control characters (they hide content in reviews). */
 const label = (max: number) =>
   z
@@ -68,7 +70,7 @@ const approvals = z.array(approvalSchema).min(1);
 const approvalRef = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, 'change id');
 
 // ---------------------------------------------------------------------------
-// ref.json: currencies, countries, languages (not sensitive)
+// ref.json: currencies, countries, languages, accommodation types (not sensitive)
 // ---------------------------------------------------------------------------
 
 /** apps/api/refdata/ref.json */
@@ -95,6 +97,22 @@ export const refFileSchema = z.strictObject({
       direction: z.enum(['ltr', 'rtl']),
     }),
   ),
+  /**
+   * Accommodation types (Milestone 1 task 67, Decisions 46): instructions
+   * for the people who apply them, never reasons. Optional: the production
+   * file holds none until the owner supplies the accommodations policy.
+   */
+  accommodationTypes: z
+    .array(
+      z.strictObject({
+        code: z.string().regex(/^[a-z][a-z0-9_]{0,39}$/, 'lower-case code'),
+        label: label(200),
+        /** Extra time in timed assessments, basis points of the set time; null for none. */
+        extraTimeBp: z.int().min(1).max(20000).nullable(),
+        status: z.enum(['active', 'retired']),
+      }),
+    )
+    .optional(),
 });
 
 // ---------------------------------------------------------------------------
@@ -159,6 +177,11 @@ export const curriculumFileSchema = z.strictObject({
       sourceStandard: z.string().max(200),
     }),
   ),
+  /**
+   * Subjects that group programs for catalog search (task 22b). Optional so
+   * a file written before them stays valid (and keeps its approval hash).
+   */
+  subjects: z.array(z.strictObject({ code: subjectCode, name: label(200) })).optional(),
   gradeSchemes: z.array(
     z.strictObject({
       id,
@@ -236,6 +259,8 @@ export const curriculumFileSchema = z.strictObject({
       code: catalogCode,
       name: label(300),
       level: z.enum(['ug', 'pg', 'ce', 'micro']),
+      /** The program's subject (task 22b); set once, never changed. */
+      subject: subjectCode.optional(),
       awardingBody: label(300),
       versions: z.array(
         z.strictObject({
@@ -298,6 +323,96 @@ export const curriculumFileSchema = z.strictObject({
       ),
     }),
   ),
+  /**
+   * Eligibility rules per program version (Milestone 1 task 26, CMS-ADM-03):
+   * versioned on their own, so a new rule version may follow a program
+   * version that already exists. Optional so a file written before them
+   * stays valid (and keeps its approval hash).
+   */
+  eligibilityRules: z
+    .array(
+      z.strictObject({
+        id,
+        /** The program version the rule is for. */
+        programVersion: versionRef,
+        versionNo: positive,
+        status: versionStatus,
+        effectiveFrom: date,
+        approval: approvalRef,
+        /** The checks an applicant must pass; the counsellor verifies each. */
+        checks: z
+          .array(
+            z.strictObject({
+              code: z.string().regex(/^[a-z][a-z0-9_]{0,39}$/, 'check code'),
+              kind: z.enum(['academic', 'language', 'experience', 'other']),
+              /** The document kind that evidences it when verified from an upload. */
+              evidence: z.enum(['transcript', 'english_test', 'other']),
+            }),
+          )
+          .min(1)
+          .max(20),
+      }),
+    )
+    .optional(),
+  /**
+   * Versioned credit frameworks (Milestone 1 task 56, HEF-02): the workload
+   * one credit stands for and the credits of a full-time year, per version
+   * of a credit type. Optional so a file written before them stays valid.
+   */
+  creditFrameworks: z
+    .array(
+      z.strictObject({
+        id,
+        creditType: z.string().regex(/^(?:[a-z][a-z0-9_]{0,31}|ext:[a-z0-9_.-]{1,60})$/),
+        versionNo: positive,
+        status: versionStatus,
+        effectiveFrom: date,
+        /** Hundredths of an hour (ECTS: 25 to 30 hours, so 2500 to 3000). */
+        learningHoursPerCreditX100: z.int().min(1).max(1_000_000),
+        /** Hundredths of a credit (ECTS: 60, so 6000). */
+        fullTimeYearCreditsX100: z.int().min(1).max(1_000_000),
+        approval: approvalRef,
+      }),
+    )
+    .optional(),
+  /**
+   * Approved equivalence mappings (Milestone 1 task 56, CMS-ADM-06, HEF-02):
+   * a course of another institution, counted in a framework version with at
+   * least the minimum credits, is equivalent to one IVU course. A transfer
+   * between two frameworks is approved only through such a row; a human
+   * approver still decides every request.
+   */
+  equivalenceMappings: z
+    .array(
+      z.strictObject({
+        id,
+        /** One canonical spelling (NFKC, single spaces, trimmed), as the table checks. */
+        sourceInstitution: label(200).refine(
+          (value) =>
+            value === value.normalize('NFKC') &&
+            !/[\t\n\v\f\r\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\u2800\ufff9-\ufffb]|\p{Default_Ignorable_Code_Point}/u.test(
+              value,
+            ) &&
+            !value.includes('  ') &&
+            value === value.trim(),
+          'one canonical spelling: NFKC, single spaces, nothing to trim',
+        ),
+        sourceCourseCode: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,39}$/, 'course code'),
+        /** The framework version the source credits are counted in. */
+        sourceFramework: z.strictObject({
+          creditType: z.string().regex(/^(?:[a-z][a-z0-9_]{0,31}|ext:[a-z0-9_.-]{1,60})$/),
+          version: positive,
+        }),
+        minSourceCreditsX100: z.int().min(1).max(100_000),
+        /** The IVU course (its code) the course is equivalent to. */
+        targetCourse: catalogCode,
+        status: versionStatus,
+        validFrom: date,
+        validTo: date.nullable(),
+        approval: approvalRef,
+      }),
+    )
+    .optional(),
 });
 
 // ---------------------------------------------------------------------------
@@ -458,6 +573,44 @@ export const privacyFileSchema = z.strictObject({
           purposes: z.array(code).min(1),
         }),
       ),
+    }),
+  ),
+  /**
+   * Retention per data category (Milestone 1 task 46; SEC-08, TEN-06;
+   * Decisions 38). A published rule never changes: a confirmed or corrected
+   * period is a new version. `legalReview` stays `pending` until legal
+   * confirms the period for the country (Q-33).
+   */
+  retentionRules: z.array(
+    z.strictObject({
+      id,
+      dataCategory: code,
+      countryCode: countryCode.nullable(),
+      versionNo: positive,
+      legalBasis: z.enum([
+        'consent',
+        'contract',
+        'legal_obligation',
+        'legitimate_interest',
+        'vital_interest',
+        'public_task',
+      ]),
+      /** Months kept after the trigger event; null: kept permanently. */
+      keepForMonths: z.int().min(1).max(1200).nullable(),
+      triggerEvent: z.enum([
+        'created',
+        'course_end',
+        'graduation',
+        'withdrawal',
+        'last_activity',
+        'contract_end',
+        'conversion',
+        'closed',
+      ]),
+      action: z.enum(['delete', 'anonymise', 'shred', 'archive', 'keep']),
+      legalReview: z.enum(['pending', 'confirmed']),
+      validFrom: date,
+      status: z.enum(['published', 'retired']),
     }),
   ),
 });

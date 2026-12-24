@@ -32,21 +32,16 @@ const FUTURE = fixtureStudentId(4); // linked to A from next year
 const BOTH_ROLES = <T>(value: T) => ({ app_api: value, app_api_hq: value });
 
 const ENTRIES: ManifestTable[] = [
-  // The fixture link table, as the sis module will list it.
+  // sis.student_tenant_links is the real, migrated table (task 28), listed
+  // in RLS_MANIFEST.
   {
-    table: 'sis.student_tenant_links',
-    kind: 'S',
-    scopeColumns: ['student_id', 'tenant_id'],
-    grants: BOTH_ROLES(['SELECT'] as const),
-  },
-  {
-    table: 'services.attempts',
+    table: 'integrations.attempts',
     kind: 'S',
     scopeColumns: ['student_id'],
     grants: BOTH_ROLES(['SELECT'] as const),
   },
   {
-    table: 'services.agent_runs',
+    table: 'integrations.agent_runs',
     kind: 'M',
     scopeColumns: ['tenant_id', 'student_id'],
     grants: BOTH_ROLES(['SELECT'] as const),
@@ -60,13 +55,13 @@ describe('student-keyed table template (D4, DM-6)', () => {
   let template: string;
 
   beforeAll(async () => {
-    template = await renderStudentTableTemplate('services', 'attempts', 'agent_runs');
+    template = await renderStudentTableTemplate('integrations', 'attempts', 'agent_runs');
     migrator = await connect('app_migrator', DB);
     // Like the real database (docker/postgres/init): no PUBLIC TEMPORARY.
     await migrator.query(`REVOKE TEMPORARY ON DATABASE ${DB} FROM PUBLIC`);
     await migrator.query(STUDENT_SCOPE_FIXTURE_SQL);
-    await migrator.query('CREATE SCHEMA services');
-    await migrator.query('GRANT USAGE ON SCHEMA services TO app_api, app_api_hq');
+    await migrator.query('CREATE SCHEMA integrations');
+    await migrator.query('GRANT USAGE ON SCHEMA integrations TO app_api, app_api_hq');
     await migrator.query(template);
     // Fixture rows as the owner, with FORCE lifted for the load only (app
     // roles have no write grant on these tables, 02 D4).
@@ -78,18 +73,18 @@ describe('student-keyed table template (D4, DM-6)', () => {
         ('${MOVED}', '${FRANCHISE_A}', '2025-01-01', '2025-12-31'),
         ('${MOVED}', '${FRANCHISE_B}', '2026-01-01', NULL),
         ('${FUTURE}', '${FRANCHISE_A}', now() + interval '1 year', NULL);
-      ALTER TABLE services.attempts NO FORCE ROW LEVEL SECURITY;
-      ALTER TABLE services.agent_runs NO FORCE ROW LEVEL SECURITY;
-      INSERT INTO services.attempts (student_id, delivering_tenant_id, status)
+      ALTER TABLE integrations.attempts NO FORCE ROW LEVEL SECURITY;
+      ALTER TABLE integrations.agent_runs NO FORCE ROW LEVEL SECURITY;
+      INSERT INTO integrations.attempts (student_id, delivering_tenant_id, status)
       SELECT s, '${FRANCHISE_A}', 'submitted'
         FROM unnest(ARRAY['${LINKED}', '${AT_B}', '${MOVED}', '${FUTURE}']::uuid[]) s;
-      INSERT INTO services.agent_runs (tenant_id, student_id, purpose)
+      INSERT INTO integrations.agent_runs (tenant_id, student_id, purpose)
       SELECT '${FRANCHISE_A}', s, 'tutoring'
         FROM unnest(ARRAY['${LINKED}', '${AT_B}', '${MOVED}', '${FUTURE}']::uuid[]) s;
-      INSERT INTO services.agent_runs (tenant_id, student_id, purpose) VALUES
+      INSERT INTO integrations.agent_runs (tenant_id, student_id, purpose) VALUES
         ('${FRANCHISE_A}', NULL, 'staff'), ('${FRANCHISE_B}', NULL, 'staff');
-      ALTER TABLE services.attempts FORCE ROW LEVEL SECURITY;
-      ALTER TABLE services.agent_runs FORCE ROW LEVEL SECURITY;
+      ALTER TABLE integrations.attempts FORCE ROW LEVEL SECURITY;
+      ALTER TABLE integrations.agent_runs FORCE ROW LEVEL SECURITY;
       ALTER TABLE sis.student_tenant_links FORCE ROW LEVEL SECURITY;
     `);
     api = createTestClients('app_api', DB);
@@ -105,7 +100,7 @@ describe('student-keyed table template (D4, DM-6)', () => {
   it('passes every migration-safety rule as a pre-deploy migration', () => {
     expect(
       checkMigrationSafety({
-        relativePath: 'services/20270101000000_attempts.pre.sql',
+        relativePath: 'integrations/20270101000000_attempts.pre.sql',
         phase: 'pre',
         transactional: true,
         sql: template,
@@ -120,8 +115,8 @@ describe('student-keyed table template (D4, DM-6)', () => {
   });
 
   it.each([
-    ['services.attempts', undefined],
-    ['services.agent_runs', 'tenant_id'],
+    ['integrations.attempts', undefined],
+    ['integrations.agent_runs', 'tenant_id'],
   ] as const)('keeps %s inside the academic scope for every login role', async (table, tenant) => {
     expect(
       await checkStudentScopeIsolation({
@@ -136,19 +131,19 @@ describe('student-keyed table template (D4, DM-6)', () => {
         },
         self: { student: LINKED, other: AT_B },
         readers: ['app_api'],
-        updateColumn: table === 'services.attempts' ? 'status' : 'purpose',
+        updateColumn: table === 'integrations.attempts' ? 'status' : 'purpose',
         updateValue: sql`'planted'`,
         insertProbe: (student) =>
-          table === 'services.attempts'
-            ? sql`INSERT INTO services.attempts (student_id, delivering_tenant_id, status)
+          table === 'integrations.attempts'
+            ? sql`INSERT INTO integrations.attempts (student_id, delivering_tenant_id, status)
                   VALUES (${student}::uuid, ${FRANCHISE_A}::uuid, 'planted')`
-            : sql`INSERT INTO services.agent_runs (tenant_id, student_id, purpose)
+            : sql`INSERT INTO integrations.agent_runs (tenant_id, student_id, purpose)
                   VALUES (${FRANCHISE_A}::uuid, ${student}::uuid, 'planted')`,
         ...(tenant === undefined
           ? {}
           : {
               insertTenantProbe: (other: string) =>
-                sql`INSERT INTO services.agent_runs (tenant_id, student_id, purpose)
+                sql`INSERT INTO integrations.agent_runs (tenant_id, student_id, purpose)
                     VALUES (${other}::uuid, NULL, 'planted')`,
             }),
       }),
@@ -161,7 +156,7 @@ describe('student-keyed table template (D4, DM-6)', () => {
     const rows = await withTransactionContext(api.writer, scopeContext([FRANCHISE_A]), async (tx) =>
       (
         await tx.execute<{ student: string | null }>(
-          sql`SELECT student_id::text AS student FROM services.agent_runs ORDER BY student_id`,
+          sql`SELECT student_id::text AS student FROM integrations.agent_runs ORDER BY student_id`,
         )
       ).rows.map((row) => row.student),
     );
@@ -174,8 +169,11 @@ describe('student-keyed table template (D4, DM-6)', () => {
         hq.writer,
         context,
         async (tx) =>
-          (await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM services.attempts`))
-            .rows[0]?.n,
+          (
+            await tx.execute<{ n: number }>(
+              sql`SELECT count(*)::int AS n FROM integrations.attempts`,
+            )
+          ).rows[0]?.n,
       );
     expect(await count(hqContext())).toBe(4);
     expect(await count(scopeContext([FRANCHISE_A]))).toBe(0);

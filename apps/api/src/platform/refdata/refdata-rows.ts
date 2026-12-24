@@ -74,6 +74,14 @@ export function refdataRows(set: RefdataSet): RefdataRows {
       direction: language.direction,
     });
   }
+  for (const type of set.ref.accommodationTypes ?? []) {
+    add('ref.accommodation_types', {
+      code: type.code,
+      label: type.label,
+      extra_time_bp: type.extraTimeBp,
+      status: type.status,
+    });
+  }
 
   // Role catalog (D16). Conflicts are stored once per pair, lower id first.
   const catalog = set.roleCatalog;
@@ -134,6 +142,9 @@ export function refdataRows(set: RefdataSet): RefdataRows {
       label: type.label,
       source_standard: type.sourceStandard,
     });
+  }
+  for (const subject of curriculum.subjects ?? []) {
+    add('curriculum.subjects', { code: subject.code, name: subject.name });
   }
   for (const scheme of curriculum.gradeSchemes) {
     add('curriculum.grade_schemes', { id: scheme.id, code: scheme.code, name: scheme.name });
@@ -219,6 +230,7 @@ export function refdataRows(set: RefdataSet): RefdataRows {
       code: program.code,
       name: program.name,
       level: program.level,
+      subject_code: program.subject ?? null,
       awarding_body: program.awardingBody,
     });
     for (const version of program.versions) {
@@ -286,6 +298,54 @@ export function refdataRows(set: RefdataSet): RefdataRows {
         });
       }
     }
+  }
+
+  // Eligibility rules (CMS-ADM-03; task 26), after their program versions.
+  for (const rule of curriculum.eligibilityRules ?? []) {
+    add('curriculum.eligibility_rule_versions', {
+      id: rule.id,
+      program_version_id: programVersionId.get(
+        `${rule.programVersion.code}@${rule.programVersion.version}`,
+      )!,
+      version_no: rule.versionNo,
+      status: rule.status,
+      effective_from: rule.effectiveFrom,
+      checks: rule.checks,
+      ...approvedCurriculum(rule.approval),
+    });
+  }
+
+  // Credit frameworks and equivalence mappings (HEF-02; task 56), after the
+  // credit types and courses.
+  const frameworkId = new Map<string, string>();
+  for (const framework of curriculum.creditFrameworks ?? []) {
+    frameworkId.set(`${framework.creditType}@${framework.versionNo}`, framework.id);
+    add('curriculum.credit_framework_versions', {
+      id: framework.id,
+      credit_type: framework.creditType,
+      version_no: framework.versionNo,
+      status: framework.status,
+      effective_from: framework.effectiveFrom,
+      learning_hours_per_credit_x100: framework.learningHoursPerCreditX100,
+      full_time_year_credits_x100: framework.fullTimeYearCreditsX100,
+      ...approvedCurriculum(framework.approval),
+    });
+  }
+  for (const mapping of curriculum.equivalenceMappings ?? []) {
+    add('curriculum.equivalence_mappings', {
+      id: mapping.id,
+      source_institution: mapping.sourceInstitution,
+      source_course_code: mapping.sourceCourseCode,
+      source_framework_version_id: frameworkId.get(
+        `${mapping.sourceFramework.creditType}@${mapping.sourceFramework.version}`,
+      )!,
+      min_source_credits_x100: mapping.minSourceCreditsX100,
+      target_course_id: courseId.get(mapping.targetCourse)!,
+      status: mapping.status,
+      valid_from: mapping.validFrom,
+      valid_to: mapping.validTo,
+      ...approvedCurriculum(mapping.approval),
+    });
   }
 
   // Compliance (REG-01, REG-02, HEF-01).
@@ -368,6 +428,22 @@ export function refdataRows(set: RefdataSet): RefdataRows {
         });
       }
     }
+  }
+
+  for (const rule of set.privacy.retentionRules) {
+    add('privacy.retention_rules', {
+      id: rule.id,
+      data_category: rule.dataCategory,
+      country_code: rule.countryCode,
+      version_no: rule.versionNo,
+      legal_basis: rule.legalBasis,
+      keep_for_months: rule.keepForMonths,
+      trigger_event: rule.triggerEvent,
+      action: rule.action,
+      legal_review: rule.legalReview,
+      valid_from: rule.validFrom,
+      status: rule.status,
+    });
   }
 
   // Tax (FINF-03).

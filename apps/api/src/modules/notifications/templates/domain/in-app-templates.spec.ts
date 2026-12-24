@@ -22,6 +22,41 @@ const MIGRATION = fileURLToPath(
   ),
 );
 
+// Later message types add their in-app rows in their own migration.
+const HQ_ACCESS_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261223170100_hq_access_templates.pre.sql',
+    import.meta.url,
+  ),
+);
+
+const ENROLLMENT_ALERT_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261225000600_enrollment_alert_templates.pre.sql',
+    import.meta.url,
+  ),
+);
+const SAFEGUARDING_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261224300600_safeguarding_templates.pre.sql',
+    import.meta.url,
+  ),
+);
+
+const RENEWAL_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261228900400_renewal_templates.pre.sql',
+    import.meta.url,
+  ),
+);
+
+const ADMISSIONS_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261224200500_admissions_notice_templates.pre.sql',
+    import.meta.url,
+  ),
+);
+
 const FIXTURE: InAppTemplateContent = {
   code: 'fixture.notice',
   versionNo: 1,
@@ -53,7 +88,13 @@ describe('in-app templates (M1-59)', () => {
   });
 
   it('pins every in-app text by the hash its migration stores', async () => {
-    const sql = await readFile(MIGRATION, 'utf8');
+    const sql =
+      (await readFile(MIGRATION, 'utf8')) +
+      (await readFile(HQ_ACCESS_MIGRATION, 'utf8')) +
+      (await readFile(ADMISSIONS_MIGRATION, 'utf8')) +
+      (await readFile(SAFEGUARDING_MIGRATION, 'utf8')) +
+      (await readFile(ENROLLMENT_ALERT_MIGRATION, 'utf8')) +
+      (await readFile(RENEWAL_MIGRATION, 'utf8'));
     for (const template of Object.values(IN_APP_TEMPLATES)) {
       expect(sql).toContain(`'\\x${inAppContentHash(template).toString('hex')}'::bytea`);
     }
@@ -123,6 +164,17 @@ describe('in-app templates (M1-59)', () => {
     for (const code of Object.keys(IN_APP_AUDIENCES)) expect(codes.has(code)).toBe(true);
     expect(IN_APP_AUDIENCES['identity.privileged_removal_requested']).toEqual({
       role: 'security_auditor',
+    });
+    // Break-glass reviews and bulk exports (Milestone 1 task 57).
+    expect(IN_APP_AUDIENCES['identity.break_glass_review_due']).toEqual({
+      role: 'security_auditor',
+    });
+    expect(IN_APP_AUDIENCES['identity.bulk_export_requested']).toEqual({
+      role: 'security_auditor',
+    });
+    // Safeguarding case alerts (Milestone 1 task 45): current officers only.
+    expect(IN_APP_AUDIENCES['services.safeguarding_case_assigned']).toEqual({
+      role: 'safeguarding_officer',
     });
     // A notice about the person themself needs no role.
     expect(IN_APP_AUDIENCES['identity.role_granted']).toBeUndefined();

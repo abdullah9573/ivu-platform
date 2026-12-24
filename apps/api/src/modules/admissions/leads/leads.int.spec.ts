@@ -38,9 +38,13 @@ import {
   listLeadDisputes,
   listLeads,
   readLead,
+  readLeadDailyCap,
+  setLeadDailyCap,
   stepLead,
+  withdrawLeadConsent,
   type LeadCaller,
 } from '../index.js';
+import { lifecycleReadyFor } from '../../../platform/db/testing/onboarding-fixtures.js';
 
 // Franchise leads and the duplicate-lead check against the migrated
 // database (Milestone 1 task 23; SRS OPS-02; FMS-08; threat model PG-12;
@@ -119,6 +123,8 @@ describe('franchise leads (task 23, OPS-02)', () => {
       HQ_TENANT_ID,
       `Example Franchise ${tenantCounter}`,
     );
+    // Every franchise precondition of contracting and activation (task 21).
+    await lifecycleReadyFor(DB, tenantId);
     const steps =
       status === 'active'
         ? ['contracted', 'onboarding', 'active']
@@ -539,6 +545,59 @@ describe('franchise leads (task 23, OPS-02)', () => {
     });
   });
 
+  describe('consent withdrawal (task 46 follow-up, OPS-02)', () => {
+    async function withdraw(person: FakePerson, tenantId: string, leadId: string) {
+      const body = { method: 'recorded_verbal' as const };
+      return withdrawLeadConsent(api.writer, keyStore, {
+        caller: await callerOf(person),
+        tenantId,
+        leadId,
+        idempotency: idempotency(
+          'POST /v1/tenants/{tenantId}/leads/{leadId}/consent-withdrawal',
+          body,
+        ),
+        body,
+      });
+    }
+
+    it('records the withdrawal as a new event, closes the lead and stops contact and checks', async () => {
+      const leadId = await contactedLead(counsellorA, franchiseA, fakeEmail('lead-withdraw'));
+      const withdrawn = await withdraw(counsellorA, franchiseA, leadId);
+      expect(withdrawn.lead).toMatchObject({ status: 'lost', consent: 'withdrawn' });
+      expect(withdrawn.lead.allowedActions).toEqual([]);
+      const events = await as(
+        counsellorA,
+        sql`SELECT action, captured_by::text AS captured_by FROM privacy.consent_events
+             WHERE tenant_id = ${franchiseA}::uuid AND subject_id = ${leadId}::uuid
+             ORDER BY occurred_at, id`,
+      );
+      expect(events.map((event) => event['action'])).toEqual(['given', 'withdrawn']);
+      expect(events[1]!['captured_by']).toBe(counsellorA.personId);
+      // No more contact steps and no duplicate check for this lead.
+      expect(await httpStatusOf(step(counsellorA, franchiseA, leadId, 'qualified'))).toMatchObject({
+        status: 409,
+      });
+      expect(await httpStatusOf(check(counsellorA, franchiseA, leadId))).toEqual({
+        status: 409,
+        code: 'admissions.lead_not_checkable',
+      });
+      // A second withdrawal is refused; the audit holds codes only.
+      expect(await httpStatusOf(withdraw(counsellorA, franchiseA, leadId))).toEqual({
+        status: 409,
+        code: 'admissions.consent_already_withdrawn',
+      });
+      const audit = await auditRows(franchiseA, leadId);
+      expect(audit.map((row) => row.action)).toContain('admissions.lead.consent_withdrawn');
+    });
+
+    it("refuses another franchise's lead as not found (API-2)", async () => {
+      const { lead } = await addLead(counsellorA, franchiseA, fakeEmail('lead-withdraw-other'));
+      expect(await httpStatusOf(withdraw(counsellorB, franchiseB, lead.id))).toMatchObject({
+        status: 404,
+      });
+    });
+  });
+
   describe('the duplicate check (OPS-02, PG-12)', () => {
     // Fresh franchises for this group, so the per-minute check limit of
     // one franchise is not shared with the other groups' checks.
@@ -717,7 +776,7 @@ describe('franchise leads (task 23, OPS-02)', () => {
       ]);
     });
 
-    it('refuses new leads past the daily cap of a franchise (500)', async () => {
+    it('refuses new leads past the default daily cap of a franchise (500)', async () => {
       const tenant = await newFranchise('active');
       const person = await counsellor(tenant, 'counsellor-cap');
       const envelope = sql`'\\x49564501'::bytea || decode(repeat('00', 40), 'hex')`;
@@ -1232,6 +1291,183 @@ describe('franchise leads (task 23, OPS-02)', () => {
     });
   });
 
+  describe('per-tenant daily lead limit (task 23b)', () => {
+    async function setCap(person: FakePerson, tenantId: string, dailyCap: number, version: number) {
+      const body = { dailyCap, version };
+      return setLeadDailyCap(api.writer, {
+        caller: await callerOf(person),
+        tenantId,
+        idempotency: idempotency('PUT /v1/tenants/{tenantId}/lead-daily-cap', body),
+        body,
+      });
+    }
+
+    async function leadCount(tenantId: string): Promise<number> {
+      const rows = await as(
+        directorB,
+        sql`SELECT count(*)::int AS n FROM admissions.leads WHERE tenant_id = ${tenantId}::uuid`,
+      );
+      return rows[0]!.n as number;
+    }
+
+    async function tenantAudit(tenantId: string, action: string) {
+      const rows = await auditRows(tenantId, tenantId);
+      return rows
+        .filter((row) => row.action === action)
+        .map((row) => ({
+          outcome: row.outcome,
+          reasonCode: row.reason_code,
+          details:
+            row.details === null ? null : (JSON.parse(row.details.toString('utf8')) as unknown),
+        }));
+    }
+
+    it('keeps the default of 500 until HQ sets a limit', async () => {
+      const tenant = await newFranchise('active');
+      expect(await readLeadDailyCap(api.reader, await callerOf(directorB), tenant)).toEqual({
+        tenantId: tenant,
+        dailyCap: 500,
+        isDefault: true,
+        version: 0,
+        setBy: null,
+        setAt: null,
+      });
+    });
+
+    it('refuses a tenant at its lower limit while another tenant is not, with one audit event and no lead', async () => {
+      const low = await newFranchise('active');
+      const other = await newFranchise('active');
+      const lowCounsellor = await counsellor(low, 'counsellor-cap-low');
+      const otherCounsellor = await counsellor(other, 'counsellor-cap-other');
+      await setCap(directorB, low, 2, 0);
+      await addLead(lowCounsellor, low, fakeEmail('cap-low-1'));
+      await addLead(lowCounsellor, low, fakeEmail('cap-low-2'));
+      expect(await httpStatusOf(addLead(lowCounsellor, low, fakeEmail('cap-low-3')))).toEqual({
+        status: 429,
+        code: 'admissions.lead_daily_cap',
+      });
+      expect(await leadCount(low)).toBe(2);
+      // The refusal: the tenant, the count and the limit; nothing about the lead.
+      expect(await tenantAudit(low, 'admissions.lead.create_refused')).toEqual([
+        {
+          outcome: 'denied',
+          reasonCode: 'lead_daily_cap',
+          details: { daily_cap: 2, lead_count: 2 },
+        },
+      ]);
+      for (const n of [1, 2, 3]) await addLead(otherCounsellor, other, fakeEmail(`cap-other-${n}`));
+      expect(await leadCount(other)).toBe(3);
+      expect(await tenantAudit(other, 'admissions.lead.create_refused')).toEqual([]);
+    });
+
+    it('applies a changed limit to the next lead and audits the change with the old and new limit and the person', async () => {
+      const tenant = await newFranchise('active');
+      const person = await counsellor(tenant, 'counsellor-cap-change');
+      const first = await setCap(directorB, tenant, 1, 0);
+      expect(first.cap).toMatchObject({ dailyCap: 1, isDefault: false, version: 1 });
+      expect(first.cap.setBy).toBe(directorB.personId);
+      await addLead(person, tenant, fakeEmail('cap-change-1'));
+      expect((await httpStatusOf(addLead(person, tenant, fakeEmail('cap-change-2')))).status).toBe(
+        429,
+      );
+      const second = await setCap(directorC, tenant, 2, 1);
+      expect(second.cap).toMatchObject({ dailyCap: 2, version: 2, setBy: directorC.personId });
+      await addLead(person, tenant, fakeEmail('cap-change-2'));
+      expect(await leadCount(tenant)).toBe(2);
+      expect(await tenantAudit(tenant, 'admissions.lead_daily_cap.changed')).toEqual([
+        {
+          outcome: 'success',
+          reasonCode: null,
+          details: { daily_cap: 1, previous_cap: 500, version: 1 },
+        },
+        {
+          outcome: 'success',
+          reasonCode: null,
+          details: { daily_cap: 2, previous_cap: 1, version: 2 },
+        },
+      ]);
+      const { rows } = await sealer.writerPool.query<{ actor_id: string }>(
+        `SELECT actor_id::text FROM audit.events
+          WHERE tenant_id = $1 AND action = 'admissions.lead_daily_cap.changed'
+          ORDER BY recorded_at, id`,
+        [tenant],
+      );
+      expect(rows.map((row) => row.actor_id)).toEqual([directorB.personId, directorC.personId]);
+      // A stale version is refused, and changes nothing.
+      expect(await httpStatusOf(setCap(directorB, tenant, 5, 1))).toEqual({
+        status: 409,
+        code: 'admissions.version_conflict',
+      });
+      expect((await readLeadDailyCap(api.reader, await callerOf(directorB), tenant)).dailyCap).toBe(
+        2,
+      );
+    });
+
+    it('lets only HQ change a limit, in the API and in the database', async () => {
+      const tenant = await newFranchise('active');
+      const person = await counsellor(tenant, 'counsellor-cap-self');
+      // Outside HQ's scope both routes answer 404 (API-2): the franchise's
+      // own staff neither read nor change their limit or another's.
+      const personCaller = await callerOf(person);
+      for (const target of [tenant, franchiseB]) {
+        expect(
+          (await httpStatusOf(readLeadDailyCap(api.reader, personCaller, target))).status,
+        ).toBe(404);
+        expect((await httpStatusOf(setCap(person, target, 9000, 0))).status).toBe(404);
+      }
+      expect((await httpStatusOf(setCap(directorB, HQ_TENANT_ID, 9000, 0))).status).toBe(404);
+      // The database refuses the franchise's own staff, an HQ person without
+      // the franchise permission, and HQ's own tenant.
+      for (const [caller, target] of [
+        [person, tenant],
+        [officer, tenant],
+        [directorB, HQ_TENANT_ID],
+      ] as const) {
+        const failure = await failureOf(
+          as(caller, sql`SELECT * FROM admissions.set_lead_daily_cap(${target}::uuid, 9000, 0)`),
+        );
+        expect(failure.code).toBe('42501');
+      }
+      // A value out of range is refused (the contract refuses it first).
+      for (const dailyCap of [0, 10_001]) {
+        expect(await httpStatusOf(setCap(directorB, tenant, dailyCap, 0))).toEqual({
+          status: 422,
+          code: 'admissions.lead_cap_invalid',
+        });
+      }
+      // No login role writes the limits directly; history is append-only.
+      await setCap(directorB, tenant, 7, 0);
+      for (const statement of [
+        sql`INSERT INTO admissions.lead_daily_caps (tenant_id, version, daily_cap, previous_cap, set_by)
+            VALUES (${tenant}::uuid, 2, 9000, 7, ${directorB.personId}::uuid)`,
+        sql`UPDATE admissions.lead_daily_caps SET daily_cap = 9000 WHERE tenant_id = ${tenant}::uuid`,
+        sql`DELETE FROM admissions.lead_daily_caps WHERE tenant_id = ${tenant}::uuid`,
+      ]) {
+        expect((await failureOf(as(directorB, statement))).code).toBe('42501');
+      }
+      expect((await readLeadDailyCap(api.reader, await callerOf(directorB), tenant)).dailyCap).toBe(
+        7,
+      );
+    });
+
+    it('holds the limit under parallel requests', async () => {
+      const tenant = await newFranchise('active');
+      const person = await counsellor(tenant, 'counsellor-cap-parallel');
+      await setCap(directorB, tenant, 2, 0);
+      const results = await Promise.all(
+        [1, 2, 3, 4, 5].map((n) =>
+          addLead(person, tenant, fakeEmail(`cap-parallel-${n}`)).then(
+            () => 201,
+            (error: unknown) => (error instanceof HttpException ? error.getStatus() : 500),
+          ),
+        ),
+      );
+      expect(results.filter((status) => status === 201)).toHaveLength(2);
+      expect(results.filter((status) => status === 429)).toHaveLength(3);
+      expect(await leadCount(tenant)).toBe(2);
+    });
+  });
+
   describe('tenant walls (TEN-01, TEN-02)', () => {
     // Fresh franchises for this group, so the per-minute check limit of
     // one franchise is not shared with the other groups' checks.
@@ -1248,12 +1484,23 @@ describe('franchise leads (task 23, OPS-02)', () => {
       const email = fakeEmail('wall');
       await contactedLead(counsellorA, franchiseA, email);
       await contactedLead(counsellorB, franchiseB, email);
+      // A daily lead limit on both franchises (task 23b).
+      for (const tenantId of [franchiseA, franchiseB]) {
+        const body = { dailyCap: 500, version: 0 };
+        await setLeadDailyCap(api.writer, {
+          caller: await callerOf(directorB),
+          tenantId,
+          idempotency: idempotency('PUT /v1/tenants/{tenantId}/lead-daily-cap', body),
+          body,
+        });
+      }
       for (const table of [
         'admissions.leads',
         'admissions.duplicate_checks',
         'admissions.lead_dispute_links',
         'admissions.status_history',
         'privacy.consent_events',
+        'admissions.lead_daily_caps',
       ]) {
         const violations = await checkCrossTenantIsolation({
           database: DB,

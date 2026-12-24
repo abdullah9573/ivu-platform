@@ -8,7 +8,7 @@ import {
   type Database,
   type TransactionContext,
 } from '../../../../platform/index.js';
-import { agreementRefusal } from '../../../franchise/index.js';
+import { agreementRefusal, teachOutRefusal } from '../../../franchise/index.js';
 import {
   centreCountryCode,
   governingFranchiseId,
@@ -46,7 +46,11 @@ import {
 //    delivery mode (an online-only franchise sells online delivery only)
 //    and, for a named territory, holds a current right on it or an
 //    ancestor (task 20; FMS-02, FMS-03, FMS-06; core.
-//    governing_franchise_id() and franchise.agreement_refusal());
+//    governing_franchise_id() and franchise.agreement_refusal()); and, for
+//    a new enrolment, its teach-out is funded: the latest decided funding
+//    check of its current plan is sufficient (task 21; HEF-12, Decisions 37
+//    and 44; franchise.teach_out_refusal()). A shortfall stops new
+//    enrolment, never existing students' access (FMS-08, REG-06);
 // 6. the tenant's country (none for HQ and regions) and the delivery
 //    country are approved, with a
 //    complete legal review and five distinct signatories, and a current
@@ -57,9 +61,6 @@ import {
 // (HEF-01 "deny and log"). There is no override argument and no
 // override path: no role, franchise or HQ, can pass a refusal (OPS-03);
 // the only way through is a reviewed change to the reference data.
-//
-// TODO(M1-21): refuse enrollment while the franchise's teach-out funding
-// falls short (HEF-12, decision log 2026-12-21).
 //
 // The delivery country and place come from the caller, who derives them
 // from server-side records (the applicant's or student's country for
@@ -130,6 +131,84 @@ export async function assertEnrollmentAllowed(
   return { programAuthorizationId: decision.programAuthorizationId };
 }
 
+/** The program enrollment a further course belongs to, decided from sis's own facts. */
+export interface ContinuingStudyRequest {
+  readonly studentId: string;
+  readonly programEnrollmentId: string;
+}
+
+/**
+ * The gate for an existing student's further course (Milestone 1 task 29;
+ * FMS-08, REG-06, FINF-07, Decisions 44; milestone rule "Enrollment only
+ * through the gate"). A course within a current program enrollment is
+ * continuing study, not a new sale or enrollment: the program enrollment
+ * passed the full gate when it was made and keeps its authorization for
+ * life (CMS-SIS-02), so a suspended or closing franchise, an unfunded
+ * teach-out, a retired program version or a lapsed authorization never
+ * stops it. The gate decides that itself, in its own transaction, from the
+ * program enrollment sis holds (sis.continuing_study_facts(), for the
+ * student or the HQ registrar only), never from caller input (task 21
+ * security review): the enrollment must exist, be the student's and be
+ * active. A refusal is audited (HEF-01 "deny and log") and thrown as
+ * EnrollmentRefusedError. Returns the program enrollment's authorization.
+ */
+export async function assertContinuingStudy(
+  db: Database,
+  caller: EnrollmentGateCaller,
+  request: ContinuingStudyRequest,
+  options: EnrollmentGateOptions = {},
+): Promise<{ readonly programAuthorizationId: string }> {
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const facts =
+    uuid.test(request.studentId) && uuid.test(request.programEnrollmentId)
+      ? await withTransactionContext(db, caller.context, async (tx) => {
+          const result = await tx.execute<{
+            student_id: string;
+            tenant_id: string;
+            program_version_id: string;
+            status: string;
+            program_authorization_id: string;
+          }>(
+            sql`SELECT f.student_id::text, f.tenant_id::text, f.program_version_id::text,
+                       f.status, f.program_authorization_id::text
+                  FROM sis.continuing_study_facts(${request.programEnrollmentId}::uuid) f`,
+          );
+          return result.rows[0];
+        })
+      : undefined;
+  if (facts?.student_id === request.studentId && facts.status === 'active') {
+    return { programAuthorizationId: facts.program_authorization_id };
+  }
+  const now = options.now ?? (() => new Date());
+  const correlationId = getCorrelationId();
+  // HQ's stream: the record is HQ's, and the caller may not be in the
+  // franchise's scope (codes and ids only, D12).
+  await withTransactionContext(db, caller.context, (tx) =>
+    writeAuditEvent(tx, {
+      tenantId: HQ_TENANT_ID,
+      occurredAt: now(),
+      category: 'authorization',
+      action: 'compliance.enrollment.denied',
+      outcome: 'denied',
+      reasonCode: 'compliance.not_continuing_student',
+      severity: 'low',
+      actor: caller.actor,
+      ...(correlationId === undefined ? {} : { correlationId }),
+      details: {
+        kind: 'plain',
+        schemaVersion: 1,
+        values: {
+          activity: 'enrol',
+          delivery_mode: null,
+          location_type: null,
+          program_version_id: facts?.program_version_id ?? null,
+        },
+      },
+    }),
+  );
+  throw new EnrollmentRefusedError('compliance.not_continuing_student', 'enrol');
+}
+
 /**
  * The gate's decision without the refusal audit event, for read-only
  * callers that only show whether a sale is allowed: the public catalog
@@ -149,28 +228,51 @@ export function previewEnrollmentGate(
 export interface AuthorizationRecognition {
   readonly awardingBody: string;
   readonly recognitionNotes: string;
+  /**
+   * The curriculum program the authorization covers, so a payment can check
+   * that the disclosure a student confirmed belongs to the invoice's program
+   * (Milestone 1 task 31).
+   */
+  readonly programId: string;
 }
 
 /**
  * The awarding body and recognition notes of an authorization, exactly as
- * signed (HEF-03, milestone Decisions 16), or undefined for an unknown id.
- * Kind R reference data, read in a transaction of its own (D9).
+ * signed (HEF-03, milestone Decisions 16), and its program, or undefined for
+ * an unknown id. Kind R reference data, each schema read in a transaction
+ * of its own (D9).
  */
-export function readAuthorizationRecognition(
+export async function readAuthorizationRecognition(
   db: Database,
   context: TransactionContext,
   programAuthorizationId: string,
 ): Promise<AuthorizationRecognition | undefined> {
-  return withTransactionContext(db, context, async (tx) => {
-    const result = await tx.execute<{ awarding_body: string; recognition_notes: string }>(
-      sql`SELECT a.awarding_body, a.recognition_notes FROM compliance.program_authorizations a
+  const authorization = await withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{
+      awarding_body: string;
+      recognition_notes: string;
+      program_version_id: string;
+    }>(
+      sql`SELECT a.awarding_body, a.recognition_notes, a.program_version_id::text AS program_version_id
+            FROM compliance.program_authorizations a
            WHERE a.id = ${programAuthorizationId}::uuid`,
     );
-    const row = result.rows[0];
-    return row === undefined
-      ? undefined
-      : { awardingBody: row.awarding_body, recognitionNotes: row.recognition_notes };
+    return result.rows[0];
   });
+  if (authorization === undefined) return undefined;
+  const programId = await withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{ program_id: string }>(
+      sql`SELECT v.program_id::text AS program_id FROM curriculum.program_versions v
+           WHERE v.id = ${authorization.program_version_id}::uuid`,
+    );
+    return result.rows[0]?.program_id;
+  });
+  if (programId === undefined) return undefined;
+  return {
+    awardingBody: authorization.awarding_body,
+    recognitionNotes: authorization.recognition_notes,
+    programId,
+  };
 }
 
 async function decide(
@@ -260,6 +362,16 @@ async function decide(
       }),
     );
     if (refusal !== null) return refuse(refusal);
+    // Every `enrol` here is a new program enrollment. An existing student's
+    // further course goes through assertContinuingStudy() instead (task 29)
+    // and never reaches this check (Decisions 44: a shortfall never touches
+    // existing students' learning).
+    if (request.activity === 'enrol') {
+      const unfunded = await withTransactionContext(db, context, (tx) =>
+        teachOutRefusal(tx, franchiseId),
+      );
+      if (unfunded !== null) return refuse(unfunded);
+    }
   }
 
   const answer = await withTransactionContext(db, context, async (tx) => {

@@ -34,6 +34,7 @@ import {
   type EnrollmentGateCaller,
   type EnrollmentGateRequest,
 } from '../index.js';
+import { lifecycleReadyFor } from '../../../platform/db/testing/onboarding-fixtures.js';
 
 // The enrollment gate (Milestone 1 task 16; REG-01, REG-02, HEF-01, OPS-03,
 // SRS §30, milestone Decisions 20; migration 20261222100000) against the
@@ -276,6 +277,8 @@ describe('enrollment gate (task 16, REG-01, REG-02, HEF-01)', () => {
       countries: TEST_COUNTRIES,
       exclusivity: 'non_exclusive',
     });
+    // Every franchise precondition of contracting and activation (task 21).
+    await lifecycleReadyFor(DB, tenantId);
     const paths: Readonly<Record<string, readonly TenantStatus[]>> = {
       approved: [],
       active: ['contracted', 'onboarding', 'active'],
@@ -447,10 +450,62 @@ describe('enrollment gate (task 16, REG-01, REG-02, HEF-01)', () => {
 
     franchiseXb = await newFranchise('active', 'XB');
     franchiseXe = await newFranchise('active', 'XE');
+    // XE went live while approved (lifecycleReadyFor() approves a country
+    // that may not launch, as activation requires since the task 21
+    // follow-up); its launch is withdrawn afterwards by a newer blocked
+    // version, the state the blocked-country tests need.
+    await asRefdataSync((client) =>
+      insertPolicy(client, { country: 'XE', status: 'blocked', versionNo: 3 }),
+    );
   });
 
   afterAll(async () => {
     await Promise.all([api.close(), hq.close(), worker.close(), sealer.close()]);
+  });
+
+  describe('teach-out funding (Milestone 1 task 21; HEF-12, Decisions 44)', () => {
+    it("refuses a new enrolment after a funding shortfall, never recruiting or an existing student's next course", async () => {
+      const tenantId = await newFranchise('active', 'XB');
+      // A decided shortfall on the current plan, as the table owner (the
+      // HQ check itself is tested in franchise-onboarding.int.spec.ts).
+      const owner = await connect(MIGRATOR_ROLE, DB);
+      try {
+        await owner.query('BEGIN');
+        await owner.query(
+          'ALTER TABLE franchise.teach_out_funding_checks NO FORCE ROW LEVEL SECURITY',
+        );
+        await owner.query('ALTER TABLE franchise.teach_out_plans NO FORCE ROW LEVEL SECURITY');
+        await owner.query(
+          `INSERT INTO franchise.teach_out_funding_checks (tenant_id, plan_id, reason, instrument,
+             currency, amount_minor, term_cost_minor, delivery_cost_6m_minor, evidence_file_id,
+             enrolled_count, submitted_by, status, checked_by, checked_at, check_reason_code)
+           SELECT $1, p.id, 'term_start', 'deposit', 'XTS', 1, 50000, 60000, $2, 0, $3,
+                  'shortfall', $4, now() + interval '1 second', 'example_checked'
+             FROM franchise.teach_out_plans p
+            WHERE p.tenant_id = $1 AND p.status = 'approved'`,
+          [tenantId, randomUUID(), randomUUID(), randomUUID()],
+        );
+        await owner.query('ALTER TABLE franchise.teach_out_plans FORCE ROW LEVEL SECURITY');
+        await owner.query(
+          'ALTER TABLE franchise.teach_out_funding_checks FORCE ROW LEVEL SECURITY',
+        );
+        await owner.query('COMMIT');
+      } finally {
+        await owner.end();
+      }
+      const caller = franchiseStaff(tenantId);
+      expect(await checkEnrollmentGate(api.writer, caller, online(tenantId, 'XB'))).toEqual({
+        allowed: false,
+        reasonCode: 'franchise.teach_out_unfunded',
+      });
+      expect(
+        await checkEnrollmentGate(
+          api.writer,
+          caller,
+          online(tenantId, 'XB', { activity: 'recruit' }),
+        ),
+      ).toMatchObject({ allowed: true });
+    });
   });
 
   describe('allowed', () => {

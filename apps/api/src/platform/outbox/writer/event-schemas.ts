@@ -28,6 +28,42 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CODE = /^[A-Za-z0-9_.:+/-]{1,128}$/;
 
 /**
+ * The kinds of message an applicant gets about offers, decisions and appeals
+ * (Milestone 1 task 27, CMS-ADM-04): one outbox event type each,
+ * `admissions.applicant_notice.<kind>`.
+ */
+export const APPLICANT_NOTICE_KINDS = [
+  'offer_issued',
+  'offer_accepted',
+  'offer_declined',
+  'offer_expired',
+  'offer_withdrawn',
+  'condition_decided',
+  'application_under_review',
+  'application_waitlisted',
+  'application_rejected',
+  'appeal_received',
+  'appeal_upheld',
+  'appeal_dismissed',
+] as const;
+
+/** One kind of applicant notice. */
+export type ApplicantNoticeKind = (typeof APPLICANT_NOTICE_KINDS)[number];
+
+/**
+ * The kinds of renewal message (Milestone 1 task 50, FMS-10): one outbox
+ * event type each, `franchise.renewal_notice.<kind>`.
+ */
+export const RENEWAL_NOTICE_KINDS = [
+  'renewal_reminder',
+  'agreement_lapsed',
+  'remediation_overdue',
+] as const;
+
+/** One kind of renewal notice. */
+export type RenewalNoticeKind = (typeof RENEWAL_NOTICE_KINDS)[number];
+
+/**
  * Every event type a module may write, keyed `<event type>@<version>`. The
  * tenant-tree events are written by the database trigger
  * core.outbox_tenant_tree_change() (migration 20261219000400) and are listed
@@ -197,6 +233,49 @@ export const OUTBOX_EVENT_SCHEMAS: Readonly<Record<string, OutboxEventSchema>> =
     aggregateType: 'core.privileged_removal_request',
     fields: { request_id: 'uuid' },
   },
+  // A security auditor is to review an ended break-glass grant, or to know
+  // of a bulk export request (Milestone 1 task 57; TEN-05, threat model Q-6):
+  // one event per alert row, written by core.open_break_glass_reviews() and
+  // core.request_data_export() (migration 20261223170000); the email job
+  // re-reads the alert row, never the payload alone.
+  'core.break_glass.review_due@1': {
+    eventType: 'core.break_glass.review_due',
+    schemaVersion: 1,
+    aggregateType: 'core.hq_access_alert',
+    fields: { alert_id: 'uuid', review_id: 'uuid' },
+  },
+  'core.data_export.bulk_requested@1': {
+    eventType: 'core.data_export.bulk_requested',
+    schemaVersion: 1,
+    aggregateType: 'core.hq_access_alert',
+    fields: { alert_id: 'uuid', export_id: 'uuid' },
+  },
+  // A safeguarding case was routed or assigned to an officer (Milestone 1
+  // task 45, OPS-09): one event per case and recipient, written by the
+  // services definers (migration 20261224300500); the email job re-reads the
+  // alert row and sends only "new case, sign in" with the case id.
+  'services.safeguarding_case.assigned@1': {
+    eventType: 'services.safeguarding_case.assigned',
+    schemaVersion: 1,
+    aggregateType: 'services.case_alert',
+    fields: { alert_id: 'uuid' },
+  },
+  // An accepted applicant is not enrolled yet (Milestone 1 task 28, owner
+  // decision 2026-12-24): the worker publishes each sis.enrollment_alerts
+  // row on its tenant, one event type per audience (each has its own
+  // template); the notification job re-reads the alert, never the payload.
+  'sis.enrollment_alert.franchise@1': {
+    eventType: 'sis.enrollment_alert.franchise',
+    schemaVersion: 1,
+    aggregateType: 'sis.enrollment_alert',
+    fields: { alert_id: 'uuid' },
+  },
+  'sis.enrollment_alert.hq@1': {
+    eventType: 'sis.enrollment_alert.hq',
+    schemaVersion: 1,
+    aggregateType: 'sis.enrollment_alert',
+    fields: { alert_id: 'uuid' },
+  },
   // The uploader said a file's upload is done (Milestone 1 task 6): written
   // by the complete route in the same transaction; the worker's verification
   // job re-reads the file row and checks the object itself.
@@ -205,7 +284,36 @@ export const OUTBOX_EVENT_SCHEMAS: Readonly<Record<string, OutboxEventSchema>> =
     schemaVersion: 1,
     aggregateType: 'core.file',
     fields: { file_id: 'uuid' },
-  },
+  }, // An applicant must hear of an offer, decision or appeal step (Milestone 1
+  // task 27): the worker publishes each admissions.applicant_notices row
+  // once committed (admissions-applicant-notices); the email job re-reads
+  // the notice, never the payload alone.
+  ...Object.fromEntries(
+    APPLICANT_NOTICE_KINDS.map((kind) => [
+      `admissions.applicant_notice.${kind}@1`,
+      {
+        eventType: `admissions.applicant_notice.${kind}`,
+        schemaVersion: 1,
+        aggregateType: 'admissions.applicant_notice',
+        fields: { notice_id: 'uuid' },
+      },
+    ]),
+  ),
+  // A franchise owner or HQ must hear of a renewal reminder, a lapse or an
+  // overdue remediation item (Milestone 1 task 50, FMS-10): the worker
+  // publishes each franchise.renewal_notices row once committed
+  // (franchise-renewal-notices); the email job re-reads the notice.
+  ...Object.fromEntries(
+    RENEWAL_NOTICE_KINDS.map((kind) => [
+      `franchise.renewal_notice.${kind}@1`,
+      {
+        eventType: `franchise.renewal_notice.${kind}`,
+        schemaVersion: 1,
+        aggregateType: 'franchise.renewal_notice',
+        fields: { notice_id: 'uuid' },
+      },
+    ]),
+  ),
 };
 
 /** Error codes of payload validation; messages never echo a value (TOP-8). */

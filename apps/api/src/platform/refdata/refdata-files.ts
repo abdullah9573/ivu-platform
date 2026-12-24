@@ -228,7 +228,10 @@ function mergeFile<T extends object>(base: T, extra: T): T {
   const merged: Record<string, unknown> = { ...(base as Record<string, unknown>) };
   for (const [key, value] of Object.entries(extra)) {
     const current = merged[key];
-    merged[key] = Array.isArray(current) && Array.isArray(value) ? [...current, ...value] : current;
+    // A list the base file leaves out (an optional one, such as the
+    // curriculum subjects of task 22b) takes the extra file's rows.
+    const base = current === undefined && Array.isArray(value) ? [] : current;
+    merged[key] = Array.isArray(base) && Array.isArray(value) ? [...base, ...value] : base;
   }
   return merged as T;
 }
@@ -350,12 +353,16 @@ function checkReferences(set: RefdataSet, problems: string[]): void {
         ...version.requirements.map((requirement) => requirement.id),
       ]),
     ]),
+    ...(set.curriculum.eligibilityRules ?? []).map((rule) => rule.id),
+    ...(set.curriculum.creditFrameworks ?? []).map((framework) => framework.id),
+    ...(set.curriculum.equivalenceMappings ?? []).map((mapping) => mapping.id),
     ...set.compliance.countryPolicies.map((policy) => policy.id),
     ...set.compliance.programAuthorizations.map((authorization) => authorization.id),
     ...set.privacy.notices.flatMap((notice) => [
       notice.id,
       ...notice.versions.map((version) => version.id),
     ]),
+    ...set.privacy.retentionRules.map((rule) => rule.id),
     ...set.financeTax.taxCodes.flatMap((tax) => [tax.id, ...tax.rates.map((rate) => rate.id)]),
     ...set.territories.territories.map((territory) => territory.id),
   ];
@@ -367,6 +374,9 @@ function checkReferences(set: RefdataSet, problems: string[]): void {
   unique('ref.json', 'currency', [...set.ref.currencies.map((currency) => currency.code)]);
   unique('ref.json', 'country', [...set.ref.countries.map((country) => country.code)]);
   unique('ref.json', 'language', [...set.ref.languages.map((language) => language.code)]);
+  unique('ref.json', 'accommodation type', [
+    ...(set.ref.accommodationTypes ?? []).map((type) => type.code),
+  ]);
   for (const country of set.ref.countries) {
     if (!currencies.has(country.defaultCurrency)) {
       problem(
@@ -501,12 +511,21 @@ function checkReferences(set: RefdataSet, problems: string[]): void {
     }
   }
   const programVersions = new Map<string, { level: string; awardingBody: string }>();
+  const subjects = new Set((curriculum.subjects ?? []).map((subject) => subject.code));
+  unique(
+    'curriculum.json',
+    'subject',
+    (curriculum.subjects ?? []).map((subject) => subject.code),
+  );
   unique(
     'curriculum.json',
     'program',
     curriculum.programs.map((program) => program.code),
   );
   for (const program of curriculum.programs) {
+    if (program.subject !== undefined && !subjects.has(program.subject)) {
+      problem(`curriculum.json: program ${program.code} names unknown subject ${program.subject}`);
+    }
     unique(
       'curriculum.json',
       `${program.code} version`,
@@ -559,6 +578,65 @@ function checkReferences(set: RefdataSet, problems: string[]): void {
         `${name} outcome position`,
         version.outcomes.map((outcome) => String(outcome.position)),
       );
+    }
+  }
+
+  // Eligibility rules (task 26): each names a known program version, its
+  // version numbers and check codes are unique, and it is approved.
+  const rules = curriculum.eligibilityRules ?? [];
+  unique(
+    'curriculum.json',
+    'eligibility rule version',
+    rules.map(
+      (rule) => `${rule.programVersion.code}@${rule.programVersion.version}#${rule.versionNo}`,
+    ),
+  );
+  for (const rule of rules) {
+    const name = `eligibility rule ${rule.programVersion.code} v${rule.programVersion.version} #${rule.versionNo}`;
+    needApproval('curriculum', name, rule.approval);
+    if (!programVersions.has(`${rule.programVersion.code}@${rule.programVersion.version}`)) {
+      problem(`curriculum.json: ${name} names an unknown program version`);
+    }
+    unique(
+      'curriculum.json',
+      `${name} check`,
+      rule.checks.map((check) => check.code),
+    );
+  }
+
+  // Credit frameworks and equivalence mappings (task 56, HEF-02): each
+  // framework names a known credit type, once per version; each mapping
+  // names a known framework version and course, with an end after its start.
+  const frameworks = curriculum.creditFrameworks ?? [];
+  unique(
+    'curriculum.json',
+    'credit framework version',
+    frameworks.map((framework) => `${framework.creditType}@${framework.versionNo}`),
+  );
+  const frameworkVersions = new Set<string>();
+  for (const framework of frameworks) {
+    const name = `credit framework ${framework.creditType} v${framework.versionNo}`;
+    needApproval('curriculum', name, framework.approval);
+    if (!creditTypes.has(framework.creditType)) {
+      problem(`curriculum.json: ${name} names an unknown credit type`);
+    }
+    frameworkVersions.add(`${framework.creditType}@${framework.versionNo}`);
+  }
+  for (const mapping of curriculum.equivalenceMappings ?? []) {
+    const name = `equivalence mapping ${mapping.id}`;
+    needApproval('curriculum', name, mapping.approval);
+    if (
+      !frameworkVersions.has(
+        `${mapping.sourceFramework.creditType}@${mapping.sourceFramework.version}`,
+      )
+    ) {
+      problem(`curriculum.json: ${name} names an unknown credit framework version`);
+    }
+    if (!courses.has(mapping.targetCourse)) {
+      problem(`curriculum.json: ${name} names an unknown course`);
+    }
+    if (mapping.validTo !== null && mapping.validTo <= mapping.validFrom) {
+      problem(`curriculum.json: ${name} ends before it starts`);
     }
   }
 
@@ -657,6 +735,28 @@ function checkReferences(set: RefdataSet, problems: string[]): void {
     if (purpose.requiresConsent !== (purpose.legalBasis === 'consent')) {
       problem(
         `privacy.json: purpose ${purpose.code} needs consent exactly when its basis is consent`,
+      );
+    }
+  }
+  // Retention rules (task 46): one row per category, country and version;
+  // permanent data is kept and only permanent data is (the database CHECK
+  // too); a country rule names a known country.
+  unique(
+    'privacy.json',
+    'retention rule version',
+    set.privacy.retentionRules.map(
+      (rule) => `${rule.dataCategory}/${rule.countryCode ?? '*'}/${rule.versionNo}`,
+    ),
+  );
+  for (const rule of set.privacy.retentionRules) {
+    if ((rule.keepForMonths === null) !== (rule.action === 'keep')) {
+      problem(
+        `privacy.json: retention rule ${rule.dataCategory} keeps data permanently exactly when its action is keep`,
+      );
+    }
+    if (rule.countryCode !== null && !countries.has(rule.countryCode)) {
+      problem(
+        `privacy.json: retention rule ${rule.dataCategory} names unknown country ${rule.countryCode}`,
       );
     }
   }

@@ -32,6 +32,9 @@ import {
   type SeededOperator,
 } from './platform/db/testing/identity-fixtures.js';
 import { createTestClients, databaseInfo } from './platform/db/testing/test-database.js';
+import { FIXTURE_PROGRAM_VERSION } from './platform/db/testing/catalog-fixtures.js';
+import { makeTestStudent } from './platform/db/testing/student-fixtures.js';
+import { createCalendar, createIntake, createSession } from './modules/sis/index.js';
 import { valkeyApiInfo } from './platform/jobs/testing/valkey-container.js';
 import { LocalKeyStore } from './platform/key-store/testing/local-key-store.js';
 import {
@@ -292,6 +295,42 @@ describe('ledger read routes (Milestone 1 task 17)', () => {
     );
     feeVersion = await approvedFeeVersion(franchiseA, officerA.personId);
     feeVersionB = (await approvedFeeVersion(franchiseB, officerB.personId)).id;
+    // A book bills only its own students (task 28b): the person these
+    // tests bill is a student enrolled through franchise A (the HQ book's
+    // rule needs the active enrollment).
+    const structure = () => {
+      const key = `test-${randomUUID()}`;
+      return {
+        caller: { personId: randomUUID(), tenantIds: [HQ_TENANT_ID] },
+        idempotency: {
+          key,
+          route: 'POST /v1/test',
+          requestHash: idempotencyRequestHash({ method: 'POST', route: '/test', body: key }),
+        },
+      };
+    };
+    const calendar = await createCalendar(api.writer, structure(), {
+      code: 'CAL-FINANCE-API',
+      name: 'Example calendar',
+    });
+    const session = await createSession(api.writer, structure(), calendar.value.id, {
+      sessionType: 'term',
+      code: 'T2027-FINANCE-API',
+      name: 'Example term 2027',
+      startsOn: '2027-01-01',
+      endsOn: '2027-06-30',
+      timezone: 'UTC',
+    });
+    const intake = await createIntake(api.writer, structure(), {
+      programVersionId: FIXTURE_PROGRAM_VERSION,
+      sessionId: session.value.id,
+      applicationDeadline: '2026-12-01T00:00:00Z',
+    });
+    await makeTestStudent(DB, {
+      personId: officerB.personId,
+      tenantId: franchiseA,
+      intakeId: intake.value.id,
+    });
 
     await new AuthzTupleSync({
       db: worker.writer,
@@ -685,6 +724,130 @@ describe('ledger read routes (Milestone 1 task 17)', () => {
       const approved = await post(`${base}/${awardId}/approve`, await staffToken(approverA));
       expect(approved.statusCode).toBe(200);
       expect(approved.json()).toMatchObject({ status: 'approved', decidedBy: approverA.personId });
+    });
+  });
+
+  describe('provider statement reconciliation routes (Milestone 1 task 32)', () => {
+    const id = () => randomUUID();
+    /** Every reconciliation route of `tenant`, with the rule it declares. */
+    function routes(tenant: string) {
+      const base = `/v1/tenants/${tenant}`;
+      return {
+        reads: [
+          `${base}/provider-statements/${id()}`,
+          `${base}/reconciliation-runs/${id()}`,
+          `${base}/reconciliation-items`,
+          `${base}/reconciliation-adjustments/${id()}`,
+        ],
+        manage: [
+          {
+            url: `${base}/provider-statement-files`,
+            body: { sizeBytes: 10, sha256: 'a'.repeat(64) },
+          },
+          { url: `${base}/provider-statement-files/${id()}/complete`, body: {} },
+          { url: `${base}/provider-statements`, body: { providerAccountId: id(), fileId: id() } },
+          { url: `${base}/provider-statements/${id()}/voids`, body: { reasonCode: 'wrong_file' } },
+          {
+            url: `${base}/provider-accounts/${id()}/reconciliation-openings`,
+            body: { cutoffDate: '2027-01-01' },
+          },
+          { url: `${base}/provider-statements/${id()}/reconciliation-runs`, body: {} },
+          {
+            url: `${base}/reconciliation-runs/${id()}/adjustments`,
+            body: { amountMinor: '1', reasonCode: 'provider_error' },
+          },
+        ],
+        approve: [
+          { url: `${base}/reconciliation-runs/${id()}/post`, body: {} },
+          { url: `${base}/reconciliation-runs/${id()}/close`, body: {} },
+          {
+            url: `${base}/reconciliation-adjustments/${id()}/decision`,
+            body: { action: 'approve' },
+          },
+          { url: `${base}/statement-voids/${id()}/decision`, body: { action: 'approve' } },
+          {
+            url: `${base}/reconciliation-openings/${id()}/decision`,
+            body: { action: 'approve' },
+          },
+        ],
+        fileRead: `${base}/provider-statement-files/${id()}`,
+      };
+    }
+
+    it('answers 404 on every reconciliation route of a book outside the caller subtree (TEN-01)', async () => {
+      const token = await staffToken(officerB);
+      const all = routes(franchiseA);
+      for (const url of [...all.reads, all.fileRead]) {
+        expect({ url, status: (await get(url, token)).statusCode }).toEqual({ url, status: 404 });
+      }
+      for (const { url, body } of [...all.manage, ...all.approve]) {
+        expect({ url, status: (await post(url, token, body)).statusCode }).toEqual({
+          url,
+          status: 404,
+        });
+      }
+    });
+
+    it('keeps each route to its permission: franchise roles and the wrong HQ role are refused (SEC-02)', async () => {
+      const own = routes(franchiseA);
+      const admin = await staffToken(adminA);
+      for (const url of own.reads) {
+        expect({ url, status: (await get(url, admin)).statusCode }).toEqual({ url, status: 403 });
+      }
+      const franchiseOfficer = await staffToken(officerA);
+      const hqOfficerToken = await staffToken(hqOfficer);
+      const hqApproverToken = await staffToken(hqApprover);
+      for (const { url, body } of [...own.manage, ...own.approve]) {
+        expect({ url, status: (await post(url, franchiseOfficer, body)).statusCode }).toEqual({
+          url,
+          status: 403,
+        });
+      }
+      // The officer never posts, decides or closes; the approver never imports.
+      for (const { url, body } of own.approve) {
+        expect({ url, status: (await post(url, hqOfficerToken, body)).statusCode }).toEqual({
+          url,
+          status: 403,
+        });
+      }
+      for (const { url, body } of own.manage) {
+        expect({ url, status: (await post(url, hqApproverToken, body)).statusCode }).toEqual({
+          url,
+          status: 403,
+        });
+      }
+      // Readers of the ledger reach the read routes (an unknown id is 404).
+      for (const url of own.reads.filter((url) => !url.endsWith('reconciliation-items'))) {
+        expect({ url, status: (await get(url, franchiseOfficer)).statusCode }).toEqual({
+          url,
+          status: 404,
+        });
+      }
+      expect((await get(own.reads[2]!, franchiseOfficer)).statusCode).toBe(200);
+    });
+
+    it('posts, closes and decides only after a fresh step-up sign-in (D16)', async () => {
+      const own = routes(franchiseA);
+      const stale = await staffToken(hqApprover, { stale: true });
+      const fresh = await staffToken(hqApprover);
+      for (const { url, body } of own.approve) {
+        expect([401, 403]).toContain((await post(url, stale, body)).statusCode);
+        // With a fresh sign-in the guards pass; the unknown id answers 404.
+        expect({ url, status: (await post(url, fresh, body)).statusCode }).toEqual({
+          url,
+          status: 404,
+        });
+      }
+    });
+
+    it('answers 503 on import while no payment provider is chosen (Q-7)', async () => {
+      const response = await post(
+        `/v1/tenants/${franchiseA}/provider-statements`,
+        await staffToken(hqOfficer),
+        { providerAccountId: id(), fileId: id() },
+      );
+      // A 503 answers the generic problem code (no internal detail).
+      expect(response.statusCode).toBe(503);
     });
   });
 });

@@ -18,7 +18,7 @@ import { CrossModuleViolation } from './cross-module-guard.js';
 
 const core = pgSchema('core');
 const sis = pgSchema('sis');
-const services = pgSchema('services');
+const integrations = pgSchema('integrations');
 
 const tenants = core.table('tenants', { id: uuid().primaryKey(), name: text().notNull() });
 const studentLinks = sis.table('student_tenant_links', {
@@ -26,7 +26,7 @@ const studentLinks = sis.table('student_tenant_links', {
   tenantId: uuid('tenant_id').notNull(),
 });
 
-const guardExamples = services.table('guard_examples', {
+const guardExamples = integrations.table('guard_examples', {
   tenantId: uuid('tenant_id').notNull(),
   id: uuid().primaryKey(),
   name: text().notNull(),
@@ -149,18 +149,18 @@ describe('cross-module guard: the one allowed audit insert, on the real audit.ev
   beforeAll(async () => {
     migrator = await connect('app_migrator', 'scratch_audit');
     await migrator.query(`
-      CREATE SCHEMA services;
-      CREATE TABLE services.guard_examples (tenant_id uuid NOT NULL, id uuid PRIMARY KEY,
+      CREATE SCHEMA integrations;
+      CREATE TABLE integrations.guard_examples (tenant_id uuid NOT NULL, id uuid PRIMARY KEY,
                                              name text NOT NULL);
-      GRANT USAGE ON SCHEMA services TO app_api;
-      GRANT SELECT, INSERT, UPDATE ON services.guard_examples TO app_api;
+      GRANT USAGE ON SCHEMA integrations TO app_api;
+      GRANT SELECT, INSERT, UPDATE ON integrations.guard_examples TO app_api;
     `);
     clients = createTestClients('app_api', 'scratch_audit');
   });
 
   afterAll(async () => {
     await clients.close();
-    await migrator.query('DROP SCHEMA services CASCADE');
+    await migrator.query('DROP SCHEMA integrations CASCADE');
     await migrator.end();
   });
 
@@ -177,7 +177,7 @@ describe('cross-module guard: the one allowed audit insert, on the real audit.ev
     });
 
     const { rows } = await migrator.query<{ count: string }>(
-      'SELECT count(*) FROM services.guard_examples WHERE id = $1',
+      'SELECT count(*) FROM integrations.guard_examples WHERE id = $1',
       [id],
     );
     expect(Number(rows[0]?.count)).toBe(1);

@@ -1,9 +1,11 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import {
   ConflictException,
   ForbiddenException,
   HttpException,
   HttpStatus,
   NotFoundException,
+  ServiceUnavailableException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import type {
@@ -90,6 +92,15 @@ export interface FileCaller {
   readonly grants: readonly GlobalScopeGrant[];
 }
 
+/**
+ * A file of a generated purpose (Milestone 1 task 58): its module serves it
+ * under its own rules, never these generic routes, so the server-side
+ * uploader (the approving registrar) cannot fetch it here.
+ */
+function isGenerated(row: FileRow): boolean {
+  return filePurpose(row.purpose).generated === true;
+}
+
 /** The transaction context of a file route: the path's tenant only. */
 function fileContext(caller: FileCaller, tenantId: string): TransactionContext {
   // The guard answered 404 outside the scope already; this keeps the rule
@@ -148,6 +159,10 @@ export async function createUpload(
   const { body, caller, tenantId } = input;
   const now = input.now ?? (() => new Date());
   const purpose = filePurpose(body.purpose);
+  // Only the server writes a generated purpose (task 58, storeGeneratedFile()).
+  if (purpose.generated === true) {
+    throw new ForbiddenException({ code: 'files.purpose_not_allowed' });
+  }
   if (!purpose.contentTypes.includes(body.contentType)) {
     throw new UnprocessableEntityException({ code: 'files.type_not_allowed' });
   }
@@ -249,7 +264,7 @@ export async function completeUpload(
       const row = await readFile(tx, tenantId, fileId);
       // Another person's upload answers 404 like a missing file, so its
       // existence is not revealed (security review S3).
-      if (row === undefined || row.uploadedBy !== caller.personId) {
+      if (row === undefined || row.uploadedBy !== caller.personId || isGenerated(row)) {
         throw new NotFoundException();
       }
       if (row.status !== 'awaiting_upload' || !(await markUploaded(tx, tenantId, fileId))) {
@@ -289,7 +304,9 @@ async function readRow(
   const row = await withTransactionContext(db, fileContext(caller, tenantId), (tx) =>
     readFile(tx, tenantId, fileId),
   );
-  if (row === undefined || row.uploadedBy !== caller.personId) throw new NotFoundException();
+  if (row === undefined || row.uploadedBy !== caller.personId || isGenerated(row)) {
+    throw new NotFoundException();
+  }
   return row;
 }
 
@@ -321,7 +338,7 @@ export async function issueDownload(
   const { caller, tenantId, fileId } = input;
   const row = await withTransactionContext(db, fileContext(caller, tenantId), async (tx) => {
     const found = await readFile(tx, tenantId, fileId);
-    if (found === undefined || found.uploadedBy !== caller.personId) {
+    if (found === undefined || found.uploadedBy !== caller.personId || isGenerated(found)) {
       throw new NotFoundException();
     }
     if (found.status !== 'available' || found.scanStatus !== 'clean' || found.versionId === null) {
@@ -389,6 +406,13 @@ export async function createSelfUpload(
     readonly idempotency: IdempotencyRequest;
     readonly body: CreateSelfFileUploadRequest;
     readonly now?: () => Date;
+    /**
+     * Whether this process may take sensitive uploads (an identity
+     * document, task 24): only where the upload policy can name the
+     * sensitive class's KMS key, which comes with the AWS key setup
+     * (TODO(M1-14)); development and test only until then. Fails closed.
+     */
+    readonly sensitiveUploads?: boolean;
   },
 ): Promise<CreatedUpload> {
   const { body, caller } = input;
@@ -396,6 +420,9 @@ export async function createSelfUpload(
   const purpose = filePurpose(body.purpose);
   if (purpose.selfUpload !== true) {
     throw new ForbiddenException({ code: 'files.purpose_not_allowed' });
+  }
+  if (purpose.classification === 'sensitive' && input.sensitiveUploads !== true) {
+    throw new ServiceUnavailableException({ code: 'files.sensitive_uploads_unavailable' });
   }
   if (!purpose.contentTypes.includes(body.contentType)) {
     throw new UnprocessableEntityException({ code: 'files.type_not_allowed' });
@@ -605,4 +632,91 @@ export async function readFileFacts(
       ]),
     );
   });
+}
+
+// ---------------------------------------------------------------------------
+// Checked content for another module (Milestone 1 task 32)
+// ---------------------------------------------------------------------------
+
+/** The checked bytes of an available file, read for another module. */
+export interface AvailableFileContent {
+  readonly id: string;
+  readonly uploadedBy: string;
+  /** SHA-256 of `bytes`, as the worker checked it. */
+  readonly sha256: Uint8Array;
+  readonly bytes: Uint8Array;
+}
+
+/** Why a file's content cannot be read (fixed codes, never the key or bytes). */
+export type FileContentRefusal = 'files.not_found' | 'files.not_available' | 'files.too_large';
+
+/** Thrown by readAvailableFileContent(); the caller maps it to its own problem. */
+export class FileContentError extends Error {
+  override readonly name = 'FileContentError';
+
+  constructor(readonly code: FileContentRefusal) {
+    super(code);
+  }
+}
+
+/**
+ * Reads the bytes of one `available` file of `purpose` in `tenantId` (clean
+ * malware scan, pinned version; D11), at most `maxBytes`, for the module the
+ * purpose belongs to. The row is read in a transaction of its own (D9) in the
+ * caller's scope; a file of another tenant or purpose answers not found,
+ * anything not yet checked or rejected answers not available (fail closed).
+ * The bytes come from the pinned version and are hashed again against the
+ * stored SHA-256, so what the caller parses is exactly what was scanned.
+ */
+export async function readAvailableFileContent(
+  db: Database,
+  storage: ObjectStorage,
+  input: {
+    readonly context: TransactionContext;
+    readonly tenantId: string;
+    readonly fileId: string;
+    readonly purpose: FilePurpose;
+    readonly maxBytes: number;
+  },
+): Promise<AvailableFileContent> {
+  if (!UUID_PATTERN.test(input.fileId)) throw new FileContentError('files.not_found');
+  // The tenant must be in the caller's server-side scope (TEN-01), as
+  // fileContext() requires for the file routes; the read runs in it alone.
+  if (!input.context.tenantIds.includes(input.tenantId)) {
+    throw new FileContentError('files.not_found');
+  }
+  const context: TransactionContext = { ...input.context, tenantIds: [input.tenantId] };
+  const row = await withTransactionContext(db, context, (tx) =>
+    readFile(tx, input.tenantId, input.fileId),
+  );
+  if (row === undefined || row.purpose !== input.purpose) {
+    throw new FileContentError('files.not_found');
+  }
+  if (row.status !== 'available' || row.scanStatus !== 'clean' || row.versionId === null) {
+    throw new FileContentError('files.not_available');
+  }
+  if (row.sizeBytes > input.maxBytes) throw new FileContentError('files.too_large');
+  const chunks: Uint8Array[] = [];
+  let read = 0;
+  const hash = createHash('sha256');
+  for await (const chunk of storage.read(row.key, row.versionId)) {
+    read += chunk.length;
+    // Never hold more than was declared and allowed, whatever the version holds.
+    if (read > row.sizeBytes || read > input.maxBytes) {
+      throw new FileContentError('files.not_available');
+    }
+    hash.update(chunk);
+    chunks.push(chunk);
+  }
+  const digest = hash.digest();
+  if (read !== row.sizeBytes || !timingSafeEqual(digest, Buffer.from(row.sha256))) {
+    throw new FileContentError('files.not_available');
+  }
+  const bytes = new Uint8Array(read);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return { id: row.id, uploadedBy: row.uploadedBy, sha256: digest, bytes };
 }

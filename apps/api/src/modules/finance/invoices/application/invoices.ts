@@ -41,6 +41,7 @@ import {
   type FinanceWriteRequest,
 } from '../../shared/application/finance-access.js';
 import { requireIssueDate } from '../domain/issue-date.js';
+import { requireBillableStudent } from '../../shared/application/billed-student.js';
 import { billingAccounts, ensureBillingAccounts } from './billing-accounts.js';
 
 // Invoices (Milestone 1 task 18; database design D5, D6, D13; data model
@@ -318,6 +319,11 @@ export async function draftInvoice(
   request: FinanceWriteRequest,
   body: DraftInvoiceRequest,
 ): Promise<InvoiceOutcome> {
+  // The book bills only its own students (task 28b), asked of sis before
+  // anything is written.
+  await refusalsMapped(() =>
+    requireBillableStudent(db, request, body.studentPersonId, 'finance.invoice.draft'),
+  );
   // The book key and the ciphertext come before the business transaction:
   // the key store is not part of it.
   const { dekId, legalName, address, taxId } = await refusalsMapped(async () => {
@@ -344,9 +350,8 @@ export async function draftInvoice(
       );
       const currency = version.rows[0]?.currency;
       if (currency === undefined) throw notFound();
-      // TODO(M1-28): check the student against sis.student_tenant_links of
-      // the book once the student record exists; until then the student is
-      // a loose person reference chosen by the book's finance staff (D9).
+      // The student stays a loose person reference (D9); sis answered above
+      // that the book may bill them (task 28b).
       const inserted = await tx.execute<{ id: string }>(
         sql`INSERT INTO finance.invoices (tenant_id, bill_to_person_id, fee_tenant_id,
                                           fee_schedule_version_id, currency,
@@ -470,6 +475,11 @@ export async function issueInvoice(
   });
   if (draft === undefined) throw notFound();
   if (draft.status === 'draft') {
+    // Still the book's student at issue (a link may have closed since the
+    // draft, task 28b).
+    await refusalsMapped(() =>
+      requireBillableStudent(db, request, draft.bill_to_person_id, 'finance.invoice.issue'),
+    );
     await refusalsMapped(() =>
       ensureBillingAccounts(
         db,

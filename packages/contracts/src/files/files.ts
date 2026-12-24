@@ -21,6 +21,17 @@ export const FilePurposeSchema = z.enum([
   'franchise.agreement',
   'admissions.evidence',
   'franchise.application',
+  'franchise.onboarding_evidence',
+  'franchise.staff_check',
+  'franchise.teach_out_plan',
+  'franchise.teach_out_funding',
+  'admissions.identity_document',
+  'finance.provider_statement',
+  // Evidence that a renewal remediation item was put right (FMS-10, task 50).
+  'franchise.remediation_evidence',
+  // An enrolment letter the server generates on approval (Milestone 1 task
+  // 58, CMS-SIS-06); never uploaded through a route.
+  'sis.enrolment_letter',
 ]);
 
 /**
@@ -28,10 +39,22 @@ export const FilePurposeSchema = z.enum([
  * `POST /v1/me/files` (Milestone 1 task 19): a franchise applicant's
  * documents (FMS-05).
  */
-export const SelfFilePurposeSchema = z.enum(['franchise.application']);
+export const SelfFilePurposeSchema = z.enum([
+  'franchise.application',
+  // An applicant's academic evidence and identity document (Milestone 1
+  // task 24; milestone Decisions 51).
+  'admissions.evidence',
+  'admissions.identity_document',
+]);
 
 /** The types an upload may declare; the server checks the real bytes against it. */
-export const FileContentTypeSchema = z.enum(['application/pdf', 'image/png', 'image/jpeg']);
+export const FileContentTypeSchema = z.enum([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  // Plain CSV text: provider statements only (Milestone 1 task 32).
+  'text/csv',
+]);
 
 /** The largest size any purpose allows (100 MiB); each purpose has its own, lower limit. */
 export const MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024;

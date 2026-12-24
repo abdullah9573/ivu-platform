@@ -19,7 +19,15 @@ import { purgeExpiredDeliveryKeys } from './deliveries/infrastructure/delivery-k
 import type { EmailSender } from './email/domain/email-sender.js';
 import type { EmailTemplateContent } from './templates/domain/email-templates.js';
 import { PRIVILEGED_REMOVAL_REQUESTED_TRIGGER } from './triggers/application/privileged-removal-requested.js';
+import {
+  BREAK_GLASS_REVIEW_DUE_TRIGGER,
+  BULK_EXPORT_REQUESTED_TRIGGER,
+} from './triggers/application/hq-access-alerts.js';
 import { ROLE_GRANTED_TRIGGER } from './triggers/application/role-granted.js';
+import { SAFEGUARDING_CASE_ASSIGNED_TRIGGER } from './triggers/application/safeguarding-case-assigned.js';
+import { ENROLLMENT_ON_HOLD_TRIGGERS } from './triggers/application/enrollment-on-hold.js';
+import { ADMISSIONS_NOTICE_TRIGGERS } from './triggers/application/admissions-notices.js';
+import { RENEWAL_NOTICE_TRIGGERS } from './triggers/application/renewal-notices.js';
 
 // The notifications module's jobs in the worker (Milestone 1 task 7;
 // module-jobs.ts): one tenant job queue `notifications` (tenant-fair, API-7),
@@ -50,6 +58,22 @@ export const NOTIFICATION_TRIGGERS: readonly NotificationTrigger[] = [
   // Milestone 1 task 4: every security auditor hears of each requested
   // removal of an HQ privileged holder.
   PRIVILEGED_REMOVAL_REQUESTED_TRIGGER,
+  // Milestone 1 task 57: every independent security auditor hears of each
+  // ended break-glass grant and each bulk export request (TEN-05, Q-6).
+  BREAK_GLASS_REVIEW_DUE_TRIGGER,
+  BULK_EXPORT_REQUESTED_TRIGGER,
+  // Milestone 1 task 45: the officer a safeguarding case is routed or
+  // assigned to hears "new case, sign in" with its id (OPS-09).
+  SAFEGUARDING_CASE_ASSIGNED_TRIGGER,
+  // Milestone 1 task 27: the applicant hears of each offer, decision and
+  // appeal transition (CMS-ADM-04).
+  ...(ADMISSIONS_NOTICE_TRIGGERS as readonly NotificationTrigger[]),
+  // Milestone 1 task 28: the handling franchise's counsellors and HQ's
+  // admissions officers hear that an accepted applicant is not enrolled yet.
+  ...(ENROLLMENT_ON_HOLD_TRIGGERS as readonly NotificationTrigger[]),
+  // Milestone 1 task 50: franchise owners and HQ hear of each renewal
+  // reminder, HQ of a lapse and of an overdue remediation item (FMS-10).
+  ...(RENEWAL_NOTICE_TRIGGERS as readonly NotificationTrigger[]),
 ];
 
 /** What the notification jobs need from the app shell. */

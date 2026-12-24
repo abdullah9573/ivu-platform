@@ -6,7 +6,13 @@
 export { TenancyModule } from './tenancy.module.js';
 export type { TenancyModuleOptions } from './tenancy.module.js';
 // The tenant's country, for country-specific reference data (Milestone 1 task 23).
-export { readTenantCountry } from './tenants/application/tenant-country.js';
+// Its lifecycle status, for the onboarding steps (Milestone 1 task 21).
+export {
+  readTenantCountry,
+  readTenantProfile,
+  readTenantStatus,
+} from './tenants/application/tenant-country.js';
+export type { TenantProfile } from './tenants/application/tenant-country.js';
 export {
   LIFECYCLE_TENANT_TYPES,
   TENANT_STATUSES,
@@ -40,9 +46,36 @@ export type {
   LifecycleOutcome,
   LifecycleWrite,
 } from './lifecycle/application/tenant-lifecycle.js';
+// The suspension review alert of the worker (Milestone 1 task 21, PR #47 (e)).
+export {
+  SUSPENSION_REVIEW_PERIOD,
+  alertOnOverdueSuspensionReviews,
+} from './lifecycle/application/suspension-reviews.js';
 // Franchise tenants from approved applications (Milestone 1 task 19).
 export {
   FranchiseTenantRefusedError,
   createFranchiseTenant,
   isKnownTimezone,
 } from './tenants/application/franchise-tenants.js';
+// Tenant offboarding of an exited franchise (Milestone 1 task 52, TEN-09).
+export {
+  checkOffboardingIdentities,
+  createOffboardingExportLink,
+  deleteOffboardingLocalCopies,
+  disableOffboardingIntegrations,
+  downloadOffboardingExport,
+  openOffboarding,
+  readOffboarding,
+  readOffboardingExportDetails,
+  releaseOffboardingExport,
+  requestOffboardingExport,
+  reviewOffboarding,
+  revokeOffboardingDomains,
+  submitOffboarding,
+} from './offboarding/application/offboarding.js';
+export type {
+  OffboardingCaller,
+  OffboardingOutcome,
+  OffboardingWrite,
+  RecipientCaller,
+} from './offboarding/application/offboarding.js';

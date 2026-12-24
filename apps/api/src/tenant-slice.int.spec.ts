@@ -640,15 +640,44 @@ describe('end-to-end slice: POST /v1/tenants and the first routes (Milestone 0 "
         access: [
           {
             tenantId: HQ_TENANT_ID,
+            // The tenant's name and type, read in the caller's scope (task 37b (a)).
+            tenantName: 'Imperial Virtual University HQ',
+            tenantType: 'hq',
             appliesTo: 'subtree',
             object: null,
             // core.tenant.offboard: Milestone 1 task 65 (tenant offboarding, task 52).
             permissions: ['core.tenant.create', 'core.tenant.offboard', 'core.tenant.read'],
           },
         ],
+        // A staff-client sign-in holds no self-scope role (task 37b (c)).
+        selfPermissions: [],
       });
       // No personal data: the registered names and email never appear.
       expect(plain.body).not.toMatch(/Alex|Example|@example\.com/);
+    });
+
+    it("names each entry's tenant and type, only for the caller's own tenants (task 37b (a), TEN-01)", async () => {
+      const token = await staffToken(franchiseAdmin, randomUUID(), 'otp');
+
+      const me = await call('GET', '/v1/me', token);
+
+      expect(me.statusCode).toBe(200);
+      const body = me.json<{
+        access: { tenantId: string; tenantName: string; tenantType: string }[];
+        selfPermissions: string[];
+      }>();
+      expect(
+        body.access.map(({ tenantId, tenantName, tenantType }) => ({
+          tenantId,
+          tenantName,
+          tenantType,
+        })),
+      ).toEqual([
+        { tenantId: franchiseA, tenantName: 'Example Franchise A', tenantType: 'franchise' },
+      ]);
+      expect(body.selfPermissions).toEqual([]);
+      // Another tenant's name never appears.
+      expect(me.body).not.toContain('Example Franchise B');
     });
 
     it('drops a revoked grant and an ended membership once the context reloads (at most 60 s)', async () => {
@@ -700,34 +729,40 @@ describe('end-to-end slice: POST /v1/tenants and the first routes (Milestone 0 "
     });
 
     it('names the object type of an object-scoped grant, read from the role catalog (review N4)', async () => {
-      const me = await describeMe(api.reader, {
-        personId: networkAdmin.personId,
-        memberships: [],
-        grants: [
-          {
-            id: randomUUID(),
-            tenantId: HQ_TENANT_ID,
-            scopeObjectId: '019b2a00-0000-7000-8000-0000000000e1',
-            kind: 'standard',
-            status: 'approved',
-            revokedAt: null,
-            validFrom: new Date(),
-            validTo: null,
-            role: {
-              code: 'marker',
-              inheritsDown: false,
-              allowsGlobalScope: false,
-              permissions: ['assessment.grade.propose'],
+      const me = await describeMe(
+        api.reader,
+        {
+          personId: networkAdmin.personId,
+          memberships: [],
+          grants: [
+            {
+              id: randomUUID(),
+              tenantId: HQ_TENANT_ID,
+              scopeObjectId: '019b2a00-0000-7000-8000-0000000000e1',
+              kind: 'standard',
+              status: 'approved',
+              revokedAt: null,
+              validFrom: new Date(),
+              validTo: null,
+              role: {
+                code: 'marker',
+                inheritsDown: false,
+                allowsGlobalScope: false,
+                permissions: ['assessment.grade.propose'],
+              },
             },
-          },
-        ],
-        tenantIds: [],
-        validUntil: null,
-      });
+          ],
+          tenantIds: [HQ_TENANT_ID],
+          validUntil: null,
+        },
+        [],
+      );
 
       expect(me.access).toEqual([
         {
           tenantId: HQ_TENANT_ID,
+          tenantName: 'Imperial Virtual University HQ',
+          tenantType: 'hq',
           appliesTo: 'object',
           object: { type: 'section', id: '019b2a00-0000-7000-8000-0000000000e1' },
           permissions: ['assessment.grade.propose'],

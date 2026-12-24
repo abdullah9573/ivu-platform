@@ -1,4 +1,6 @@
 import {
+  APPLICANT_NOTICE_KINDS,
+  RENEWAL_NOTICE_KINDS,
   ConfigError,
   type ContextDatabase,
   type OutboxEnvelope,
@@ -70,6 +72,26 @@ describe('notification job set (M1-7)', () => {
     expect(jobs.exhaustedAlertCodes).toEqual({
       'notifications.role-granted': 'notifications-email-failed',
       'notifications.privileged-removal-requested': 'notifications-email-failed',
+      'notifications.break-glass-review-due': 'notifications-email-failed',
+      'notifications.bulk-export-requested': 'notifications-email-failed',
+      'notifications.safeguarding-case-assigned': 'notifications-email-failed',
+      // Milestone 1 task 27: one per applicant notice kind.
+      ...Object.fromEntries(
+        APPLICANT_NOTICE_KINDS.map((kind) => [
+          `notifications.admissions-${kind.replaceAll('_', '-')}`,
+          'notifications-email-failed',
+        ]),
+      ),
+      // Milestone 1 task 28: one per enrollment-alert audience.
+      'notifications.sis-enrollment-on-hold-franchise': 'notifications-email-failed',
+      'notifications.sis-enrollment-on-hold-hq': 'notifications-email-failed',
+      // Milestone 1 task 50: one per renewal notice kind.
+      ...Object.fromEntries(
+        RENEWAL_NOTICE_KINDS.map((kind) => [
+          `notifications.franchise-${kind.replaceAll('_', '-')}`,
+          'notifications-email-failed',
+        ]),
+      ),
     });
     expect(jobs.scheduledTasks?.map((task) => [task.name, task.cron])).toEqual([
       ['notifications-delivery-key-purge', '0 30 2 * * *'],
@@ -86,6 +108,34 @@ describe('the privileged-removal alert trigger (Milestone 1 task 4)', () => {
     const alert = { ...EVENT, eventType: 'core.privileged_removal.alert' };
 
     expect(subscription?.eventTypes).toEqual(['core.privileged_removal.alert']);
+    expect(subscription?.sourceId(alert)).toBe(alert.aggregateId);
+  });
+});
+
+describe('the HQ access alert triggers (Milestone 1 task 57)', () => {
+  it('queues one job per break-glass review alert and per bulk-export alert, keyed by the alert id', () => {
+    const subscriptions = notificationSubscriptions({} as TenantJobQueue);
+    for (const [consumer, eventType] of [
+      ['notifications.break-glass-review-due', 'core.break_glass.review_due'],
+      ['notifications.bulk-export-requested', 'core.data_export.bulk_requested'],
+    ] as const) {
+      const subscription = subscriptions.find((candidate) => candidate.consumer === consumer);
+      const alert = { ...EVENT, eventType };
+
+      expect(subscription?.eventTypes).toEqual([eventType]);
+      expect(subscription?.sourceId(alert)).toBe(alert.aggregateId);
+    }
+  });
+});
+
+describe('the safeguarding case alert trigger (Milestone 1 task 45)', () => {
+  it('queues one job per case alert, keyed by the alert id', () => {
+    const subscription = notificationSubscriptions({} as TenantJobQueue).find(
+      (candidate) => candidate.consumer === 'notifications.safeguarding-case-assigned',
+    );
+    const alert = { ...EVENT, eventType: 'services.safeguarding_case.assigned' };
+
+    expect(subscription?.eventTypes).toEqual(['services.safeguarding_case.assigned']);
     expect(subscription?.sourceId(alert)).toBe(alert.aggregateId);
   });
 });

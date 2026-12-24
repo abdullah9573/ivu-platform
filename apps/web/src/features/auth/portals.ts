@@ -205,8 +205,9 @@ export const PORTALS: Record<PortalId, Portal> = {
         search: 'Search applicants by name or ID',
       },
     ],
-    // Left out until the role catalog has a code for them: Question bank and AI professors
-    // (teacher), Exam timetable and Academic quality (registry), People and purchasing (office).
+    // Not in the menu yet: Question bank and AI professors (teacher), Exam timetable and Academic
+    // quality (registry), People and purchasing (office). Task 64 added their later-phase read codes
+    // (docs/screen-data.md); the frontend track adds the items.
     // Users and roles (office) is the HQ console's People and access, laid out as 06-staff-portal
     // page 03, so it is not repeated here.
     nav: [
@@ -232,7 +233,8 @@ export const PORTALS: Record<PortalId, Portal> = {
         label: 'Appeals',
         icon: 'flag',
         href: '/staff/appeals',
-        needs: 'assessment.appeal.decide',
+        // Later-phase (Phase 3): the read code opens it with sample data; deciding stays locked.
+        needs: ['assessment.appeal.read', 'assessment.appeal.decide'],
         phone: true,
         count: 'staff.appeals',
         groups: ['teacher'],
@@ -383,11 +385,11 @@ export const PORTALS: Record<PortalId, Portal> = {
         phone: true,
       },
       {
-        // Later-phase (OPS-09). A read code proposed for task 64.
+        // Later-phase (OPS-09). The read code of task 64.
         label: 'Support cases',
         icon: 'help',
         href: '/franchise/support',
-        needs: 'support.case.read',
+        needs: 'services.ticket.read',
         count: 'franchise.support',
       },
       {
@@ -402,7 +404,8 @@ export const PORTALS: Record<PortalId, Portal> = {
         label: 'Compliance',
         icon: 'shield',
         href: '/franchise/quality',
-        needs: 'franchise.audit.respond',
+        // Later-phase (Phase 4): the read code opens it; responding stays locked (task 64).
+        needs: ['franchise.audit.read', 'franchise.audit.respond'],
         count: 'franchise.compliance',
       },
     ],
@@ -413,6 +416,9 @@ export const PORTALS: Record<PortalId, Portal> = {
       { href: '/franchise/applications', needs: 'admissions.application.review' },
       { href: '/franchise/settlements', needs: 'finance.settlement.read' },
       { href: '/franchise/transfers', needs: 'sis.transfer.accept' },
+      // Never opened by the Compliance item's audit read code: safeguarding concerns stay with the
+      // HQ case roles (OPS-09). Closed to every catalog role until task 47 gives it its own code.
+      { href: '/franchise/quality/safeguarding', needs: 'franchise.audit.respond' },
     ],
     openPaths: ['/franchise/search', '/franchise/help', '/franchise/notifications'],
   },
@@ -425,7 +431,7 @@ export const PORTALS: Record<PortalId, Portal> = {
     search: 'Search centres, agents or countries',
     // The eight items of 07-franchise-and-hq page 02 in their order, then the HQ operations areas
     // of task 43 (decision log 2026-12-21), which have no screen design, in a second section.
-    // AI agents is left out until the role catalog has a code for it.
+    // AI agents is not in the menu yet; task 64 added its read code `ai.agent.read`.
     nav: [
       {
         label: 'Network',
@@ -438,7 +444,8 @@ export const PORTALS: Record<PortalId, Portal> = {
         label: 'Territories',
         icon: 'tree',
         href: '/hq/territories',
-        needs: 'franchise.territory.read',
+        // Territory rights are read through the agreement routes of task 20 (task 64).
+        needs: 'franchise.agreement.approve',
       },
       {
         // The franchise pipeline starts with the applications (07-franchise-and-hq page 07);
@@ -454,13 +461,15 @@ export const PORTALS: Record<PortalId, Portal> = {
         label: 'Country launches',
         icon: 'flag',
         href: '/hq/authorizations',
-        needs: 'curriculum.authorization.manage',
+        // Read only: authorizations change only through owner-approved reference data (task 16).
+        needs: 'compliance.authorization.read',
       },
       {
         label: 'Royalties',
         icon: 'card',
         href: '/hq/settlements',
-        needs: 'finance.settlement.approve',
+        // Later-phase (Phase 2): the read code opens it; approving stays locked (task 64).
+        needs: ['finance.settlement.read', 'finance.settlement.approve'],
       },
       {
         // Not built yet (07-franchise-and-hq page 16): publishing public claims (OPS-10).
@@ -486,7 +495,8 @@ export const PORTALS: Record<PortalId, Portal> = {
         label: 'Contracts',
         icon: 'task',
         href: '/hq/contracts',
-        needs: 'franchise.contract.read',
+        // Agreements are read through the routes of task 20, which check this code (task 64).
+        needs: 'franchise.agreement.approve',
         section: 'operations',
       },
       {
@@ -517,7 +527,7 @@ export const PORTALS: Record<PortalId, Portal> = {
         needs: [
           'sis.intake.manage',
           'admissions.catalog_entry.manage',
-          'curriculum.authorization.manage',
+          'compliance.authorization.read',
         ],
         section: 'operations',
       },
@@ -536,7 +546,8 @@ export const PORTALS: Record<PortalId, Portal> = {
       },
     ],
     pages: [
-      { href: '/hq/quality', needs: 'franchise.audit.close' },
+      // Later-phase (Phases 2 and 4): quality reports open it; closing a finding stays locked.
+      { href: '/hq/quality', needs: ['quality.report.read', 'franchise.audit.close'] },
       { href: '/hq/people/staff', needs: ['core.membership.manage', 'core.person.offboard'] },
       { href: '/hq/people/grants', needs: 'core.role_grant.manage' },
       // Task 4: reads need core.privileged_removal.read (requesters, their own) or .approve.

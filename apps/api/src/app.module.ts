@@ -2,14 +2,26 @@ import { Module, type DynamicModule } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import type { DestinationStream } from 'pino';
 import { AdmissionsModule } from './modules/admissions/index.js';
-import { FilesModule, S3ObjectStorage, type ObjectStorage } from './modules/files/index.js';
-import { createAccountingExport, FinanceModule } from './modules/finance/index.js';
+import {
+  FilesModule,
+  S3ObjectStorage,
+  type ObjectStorage,
+  type ObjectWriter,
+} from './modules/files/index.js';
+import {
+  createAccountingExport,
+  createPaymentProvider,
+  createStatementParser,
+  FinanceModule,
+} from './modules/finance/index.js';
 import { FranchiseModule, createESignatureProvider } from './modules/franchise/index.js';
 import { HealthModule } from './modules/health/index.js';
 import { IdentityModule } from './modules/identity/index.js';
 import { NotificationsModule } from './modules/notifications/index.js';
+import { PrivacyModule } from './modules/privacy/index.js';
 import { SecurityModule } from './modules/security/index.js';
-import { SisModule } from './modules/sis/index.js';
+import { ServicesModule } from './modules/services/index.js';
+import { SisModule, isStudent } from './modules/sis/index.js';
 import { TenancyModule } from './modules/tenancy/index.js';
 import {
   AuthContextCache,
@@ -47,8 +59,11 @@ export interface AppModuleOptions {
   readonly keyStore?: PersonalDataKeyStore;
   /** Where log lines go; tests capture them (for example: no token in a log). */
   readonly logDestination?: DestinationStream;
-  /** Where file objects live; defaults to S3 (or the emulator) from the config (task 6). */
-  readonly fileStorage?: ObjectStorage;
+  /**
+   * Where file objects live; defaults to S3 (or the emulator) from the config
+   * (task 6). The server writes its generated letters there too (task 58).
+   */
+  readonly fileStorage?: ObjectStorage & ObjectWriter;
   /** Where operational alerts of request work go (create-then-check, task 23); defaults to logs. */
   readonly alert?: AlertSink;
   /** The clock that checks invoice and credit-note dates; tests inject one (task 18). */
@@ -97,6 +112,15 @@ export class AppModule {
     // bill-to copies, franchise applications and leads (D14; never the local
     // fake in production).
     const keyStore = options.keyStore ?? createPersonalDataKeyStore(config.NODE_ENV);
+    // Uploads and checked downloads (Milestone 1 task 6); the finance module
+    // reads provider statement files from the same storage (task 32).
+    const fileStorage =
+      options.fileStorage ??
+      new S3ObjectStorage({
+        bucket: config.FILES_BUCKET,
+        region: config.AWS_REGION,
+        ...(config.AWS_ENDPOINT_URL === undefined ? {} : { endpoint: config.AWS_ENDPOINT_URL }),
+      });
     const cache = new ValkeyCacheStore(apiCacheSettings(config));
     const contexts = new AuthContextCache({
       cache,
@@ -145,25 +169,28 @@ export class AppModule {
         IdentityModule.forRoot({
           keyStore,
           selfRegistrationEnabled: config.SELF_REGISTRATION_ENABLED,
+          // Applicant-client sign-ins hold the applicant self-scope role (task 37b).
+          applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
           // An accepted invitation shows in the person's scope at once.
           forgetCallerContext: (principal) => contexts.forget(principal),
+          // Students hold the student self-scope role (task 28).
+          isStudent,
         }),
         // A creator sees the new tenant at once (task 14 review).
-        TenancyModule.forRoot({ forgetCallerContext: (principal) => contexts.forget(principal) }),
-        // Uploads and checked downloads (Milestone 1 task 6): presigning only,
-        // the API never handles file bytes.
+        TenancyModule.forRoot({
+          forgetCallerContext: (principal) => contexts.forget(principal),
+          keyStore,
+        }),
+        // Uploads and checked downloads (Milestone 1 task 6): presigning only;
+        // the API reads file bytes only for a provider statement import (task
+        // 32, at most 1 MiB of a checked file).
         FilesModule.forRoot({
           // Only applicants upload their own documents (Decisions 13; task 19).
           applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
-          storage:
-            options.fileStorage ??
-            new S3ObjectStorage({
-              bucket: config.FILES_BUCKET,
-              region: config.AWS_REGION,
-              ...(config.AWS_ENDPOINT_URL === undefined
-                ? {}
-                : { endpoint: config.AWS_ENDPOINT_URL }),
-            }),
+          storage: fileStorage,
+          // Identity documents (task 24) need the sensitive KMS key in the
+          // upload policy, which comes with the AWS key setup (TODO(M1-14)).
+          sensitiveUploads: config.NODE_ENV === 'development' || config.NODE_ENV === 'test',
         }),
         // The ledger read routes and the accounting export of this
         // environment: never the CSV fake in production (task 17); fees,
@@ -172,11 +199,26 @@ export class AppModule {
           accountingExport: createAccountingExport(config),
           keyStore,
           ...(options.financeClock === undefined ? {} : { now: options.financeClock }),
+          // Hosted checkout and signed webhooks (task 31): never the fake in
+          // production; the webhook limit and refusal counts in Valkey.
+          paymentProvider: createPaymentProvider(config),
+          counters: cache,
+          webhookRatePerMinute: config.PAYMENT_WEBHOOK_RATE_LIMIT_PER_MINUTE,
+          // Provider statement reconciliation (task 32): the statement file
+          // is read from the same storage; the parser of the configured
+          // provider, never the fake's in production.
+          fileStorage,
+          statementParser: createStatementParser(config),
+          ...(options.alert === undefined ? {} : { alert: options.alert }),
         }),
         // Franchise leads, their consent, the duplicate check and the HQ
         // dispute queue (Milestone 1 task 23), with the same key store.
         AdmissionsModule.forRoot({
           keyStore,
+          // Only applicants use their own application routes (Decisions 13; task 24).
+          applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
+          // Staff downloads of application documents (task 26).
+          fileStorage,
           ...(options.alert === undefined ? {} : { alert: options.alert }),
         }),
         // Franchise applications and due diligence (Milestone 1 task 19).
@@ -192,7 +234,23 @@ export class AppModule {
         SecurityModule.forRoot({ auditReader }),
         // Academic structure (Milestone 1 task 22); the catalog routes live in
         // AdmissionsModule above.
-        SisModule.forRoot(),
+        SisModule.forRoot({
+          // Enrolment letters (Milestone 1 task 58): the registrar's approval
+          // decrypts the student's name, writes the generated letter to the
+          // files storage; the public check counts in Valkey.
+          letters: { keyStore, fileStorage, counters: cache },
+        }),
+        // Data-subject requests, legal holds and retention (Milestone 1 task
+        // 46), with the same key store (exports decrypt, erasure destroys).
+        PrivacyModule.forRoot({ keyStore }),
+        // The safeguarding report route (Milestone 1 task 45, go-live gate
+        // (b)), with the same key store (case envelopes and reporter HMACs).
+        ServicesModule.forRoot({
+          keyStore,
+          // Only applicants use the applicant's report routes (Decisions 13).
+          applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
+          ...(options.alert === undefined ? {} : { alert: options.alert }),
+        }),
       ],
       providers: [
         // Registered first, so it checks the body last, after the

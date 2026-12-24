@@ -14,6 +14,10 @@ import { PageQuerySchema, pageSchema } from '../common/pagination.js';
 // - POST /v1/tenants/{tenantId}/leads/{leadId}/{contacted|qualified|lost}:
 //   a status step (`contacted` takes the first-contact evidence: method and
 //   time);
+// - POST /v1/tenants/{tenantId}/leads/{leadId}/consent-withdrawal: the
+//   person withdrew their consent to be contacted (Milestone 1 task 46): the
+//   withdrawal is recorded and an open lead is closed as lost, so nobody
+//   contacts or checks it again;
 // - POST /v1/tenants/{tenantId}/leads/{leadId}/check-duplicate: the check
 //   against other franchises. It answers only "duplicate or not" and a
 //   dispute id, never which franchise or what it holds (OPS-02, PG-12).
@@ -23,6 +27,14 @@ import { PageQuerySchema, pageSchema } from '../common/pagination.js';
 // - GET  /v1/lead-disputes: the HQ queue (IDs only, no contact data);
 // - POST /v1/lead-disputes/{disputeId}/decision: which side keeps the
 //   person, or both.
+//
+// And for HQ on a franchise (`franchise.lifecycle.activate`, the HQ
+// franchise director; Milestone 1 task 23b):
+//
+// - GET  /v1/tenants/{tenantId}/lead-daily-cap: the franchise's daily lead
+//   limit in force (500 until HQ sets one);
+// - PUT  /v1/tenants/{tenantId}/lead-daily-cap: a new limit, naming the
+//   version read (0 for the default); audited with the old and new limit.
 //
 // Request schemas are strict: a field that would set the tenant, the
 // status, the counsellor, a time or who captured the consent is refused
@@ -121,6 +133,15 @@ export const ContactMethodSchema = z.enum(['phone', 'email', 'in_person', 'messa
 export const RecordContactRequestSchema = z.strictObject({
   method: ContactMethodSchema,
   contactedAt: z.iso.datetime(),
+});
+
+/**
+ * Body of POST /v1/tenants/{tenantId}/leads/{leadId}/consent-withdrawal: how
+ * the person withdrew their consent to be contacted (Milestone 1 task 46,
+ * OPS-02). Who recorded it and when come from the server.
+ */
+export const WithdrawLeadConsentRequestSchema = z.strictObject({
+  method: ConsentMethodSchema,
 });
 
 /** Path of the routes on the tenant's leads. */
@@ -243,6 +264,37 @@ export const DecideLeadDisputeRequestSchema = z.strictObject({
   decision: LeadDisputeDecisionSchema,
 });
 
+/**
+ * The daily lead limit of a tenant without an HQ setting (owner decision
+ * 2026-12-22, task 23); the database guard has the same default.
+ */
+export const DEFAULT_LEAD_DAILY_CAP = 500;
+/** The highest daily lead limit HQ may set (task 23b; the database checks it too). */
+export const MAX_LEAD_DAILY_CAP = 10_000;
+
+const DAILY_CAP = z.number().int().min(1).max(MAX_LEAD_DAILY_CAP);
+
+/** A tenant's daily lead limit in force (task 23b). */
+export const LeadDailyCapSchema = z.strictObject({
+  tenantId: UUID,
+  /** New leads allowed in any rolling 24 hours. */
+  dailyCap: DAILY_CAP,
+  /** True while HQ has never set a limit (the default applies). */
+  isDefault: z.boolean(),
+  /** The setting's version; 0 for the default. Name it when changing the limit. */
+  version: z.number().int().min(0),
+  /** The HQ person who set the limit in force; null for the default. */
+  setBy: UUID.nullable(),
+  setAt: z.iso.datetime().nullable(),
+});
+
+/** Body of PUT /v1/tenants/{tenantId}/lead-daily-cap. */
+export const SetLeadDailyCapRequestSchema = z.strictObject({
+  dailyCap: DAILY_CAP,
+  /** The version read (optimistic lock); a stale one answers 409. */
+  version: z.number().int().min(0).max(2_147_483_647),
+});
+
 /** Lead status. */
 export type LeadStatus = z.infer<typeof LeadStatusSchema>;
 /** A step on a lead, or the duplicate check. */
@@ -255,6 +307,8 @@ export type ConsentMethod = z.infer<typeof ConsentMethodSchema>;
 export type ContactMethod = z.infer<typeof ContactMethodSchema>;
 /** Body of POST .../leads/{leadId}/contacted. */
 export type RecordContactRequest = z.infer<typeof RecordContactRequestSchema>;
+/** Body of POST .../leads/{leadId}/consent-withdrawal. */
+export type WithdrawLeadConsentRequest = z.infer<typeof WithdrawLeadConsentRequestSchema>;
 /** Body of POST /v1/tenants/{tenantId}/leads. */
 export type CreateLeadRequest = z.infer<typeof CreateLeadRequestSchema>;
 /** Query of GET /v1/tenants/{tenantId}/leads. */
@@ -277,3 +331,7 @@ export type LeadDisputeStatus = z.infer<typeof LeadDisputeStatusSchema>;
 export type ListLeadDisputesQuery = z.infer<typeof ListLeadDisputesQuerySchema>;
 /** Body of POST /v1/lead-disputes/{disputeId}/decision. */
 export type DecideLeadDisputeRequest = z.infer<typeof DecideLeadDisputeRequestSchema>;
+/** A tenant's daily lead limit in force. */
+export type LeadDailyCap = z.infer<typeof LeadDailyCapSchema>;
+/** Body of PUT /v1/tenants/{tenantId}/lead-daily-cap. */
+export type SetLeadDailyCapRequest = z.infer<typeof SetLeadDailyCapRequestSchema>;

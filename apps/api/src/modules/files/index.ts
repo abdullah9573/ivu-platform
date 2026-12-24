@@ -18,7 +18,10 @@ export {
   createFilesS3Client,
 } from './storage/infrastructure/s3-object-storage.js';
 export type { S3ObjectStorageOptions } from './storage/infrastructure/s3-object-storage.js';
-export type { ObjectStorage } from './storage/domain/object-storage.js';
+export type { ObjectStorage, ObjectWriter } from './storage/domain/object-storage.js';
+// Files the server generates itself (Milestone 1 task 58).
+export { storeGeneratedFile } from './files/application/generated-files.js';
+export type { GeneratedFileInput } from './files/application/generated-files.js';
 export type { MalwareScanner, ScanVerdict } from './scanning/domain/malware-scanner.js';
 export {
   FILE_VERIFICATION_JOB,
@@ -35,5 +38,20 @@ export {
   completeSelfUpload,
   createSelfUpload,
   readFileFacts,
+  // Checked bytes of an available file for its module (Milestone 1 task 32).
+  FileContentError,
+  readAvailableFileContent,
+  // Uploads of a module's own purpose through the module's routes (task 32).
+  completeUpload,
+  createUpload,
+  readFileRecord,
 } from './files/application/file-uploads.js';
-export type { FileFacts, SelfFileCaller } from './files/application/file-uploads.js';
+export type {
+  AvailableFileContent,
+  CompletedUpload,
+  CreatedUpload,
+  FileCaller,
+  FileContentRefusal,
+  FileFacts,
+  SelfFileCaller,
+} from './files/application/file-uploads.js';

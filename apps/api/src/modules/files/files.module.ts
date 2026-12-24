@@ -1,6 +1,10 @@
 import { Module, type DynamicModule } from '@nestjs/common';
 import { FilesController } from './files/api/files.controller.js';
-import { FILE_APPLICANT_CLIENT_IDS, FILE_OBJECT_STORAGE } from './files/api/files-tokens.js';
+import {
+  FILE_APPLICANT_CLIENT_IDS,
+  FILE_OBJECT_STORAGE,
+  FILE_SENSITIVE_UPLOADS,
+} from './files/api/files-tokens.js';
 import { SelfFilesController } from './files/api/self-files.controller.js';
 import type { ObjectStorage } from './storage/domain/object-storage.js';
 
@@ -13,6 +17,12 @@ export interface FilesModuleOptions {
    * only they may use the self upload routes (milestone Decisions 13).
    */
   readonly applicantClientIds: readonly string[];
+  /**
+   * Whether sensitive uploads (an applicant's identity document, task 24)
+   * are taken: never in production until the upload policy names the
+   * sensitive class's KMS key (TODO(M1-14)). Defaults to false (fail closed).
+   */
+  readonly sensitiveUploads?: boolean;
 }
 
 /**
@@ -30,6 +40,7 @@ export class FilesModule {
       providers: [
         { provide: FILE_OBJECT_STORAGE, useValue: options.storage },
         { provide: FILE_APPLICANT_CLIENT_IDS, useValue: options.applicantClientIds },
+        { provide: FILE_SENSITIVE_UPLOADS, useValue: options.sensitiveUploads === true },
       ],
     };
   }

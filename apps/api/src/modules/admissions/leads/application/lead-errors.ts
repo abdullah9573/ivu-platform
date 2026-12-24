@@ -41,7 +41,34 @@ const REFUSALS: Readonly<
   },
   'admissions.contact_rate_limited': { status: 429, code: 'admissions.contact_rate_limited' },
   'admissions.lead_daily_cap': { status: 429, code: 'admissions.lead_daily_cap' },
+  // HQ's daily lead limit (task 23b): out of range is a bad value.
+  'admissions.lead_cap_invalid': { status: 422, code: 'admissions.lead_cap_invalid' },
   'privacy.notice_not_valid': { status: 422, code: 'admissions.consent_notice_invalid' },
+  // A hold placed between the check and the shred (task 24): the generic
+  // retry answer, never one that names the hold (SEC-08).
+  'admissions.lead_shred_held': { status: 409, code: 'admissions.retry' },
+  'admissions.lead_shred_invalid': { status: 409, code: 'admissions.lead_status_invalid' },
+  // The HQ duplicate-person queue (task 25, migration 20261223180200). An
+  // unavailable person (erased, or under a legal hold) gets one generic
+  // code that never names a hold (SEC-08).
+  'admissions.duplicate_person_not_found': { status: 404, code: 'not_found' },
+  'admissions.duplicate_person_action_invalid': {
+    status: 422,
+    code: 'admissions.duplicate_person_action_invalid',
+  },
+  'admissions.duplicate_person_transition_invalid': {
+    status: 409,
+    code: 'admissions.duplicate_person_transition_invalid',
+  },
+  'admissions.duplicate_person_self_approval': {
+    status: 403,
+    code: 'admissions.duplicate_person_self_approval',
+  },
+  'admissions.duplicate_person_unavailable': {
+    status: 409,
+    code: 'admissions.duplicate_person_unavailable',
+  },
+  'admissions.version_conflict': { status: 409, code: 'admissions.version_conflict' },
 };
 
 /** The database refusal behind an error: its SQLSTATE, message prefix and constraint. */
@@ -63,6 +90,35 @@ export function databaseRefusal(error: unknown): DatabaseRefusal | undefined {
         prefix: /^((?:admissions|privacy)\.[a-z_]+):/.exec(current.message)?.[1],
         constraint: typeof constraint === 'string' ? constraint : undefined,
       };
+    }
+    current = current.cause;
+  }
+  return undefined;
+}
+
+/** The count and the limit of a lead refused at the tenant's daily limit (task 23b). */
+export interface LeadDailyCapRefusal {
+  readonly leadCount: number;
+  readonly dailyCap: number;
+}
+
+const DAILY_CAP_MESSAGE =
+  /^admissions\.lead_daily_cap: (\d{1,9}) new leads in the last day reach the limit of (\d{1,5})$/;
+
+/**
+ * The count and limit of a daily-limit refusal (the lead guard's message,
+ * migration 20261229200300), for its audit event only: the message never
+ * reaches the client (API-8). Undefined for any other error.
+ */
+export function leadDailyCapRefusal(error: unknown): LeadDailyCapRefusal | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current instanceof Error; depth += 1) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) {
+      if (code !== '54000') return undefined;
+      const match = DAILY_CAP_MESSAGE.exec(current.message);
+      if (match === null) return undefined;
+      return { leadCount: Number(match[1]), dailyCap: Number(match[2]) };
     }
     current = current.cause;
   }

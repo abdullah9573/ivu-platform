@@ -29,9 +29,20 @@ export interface DecryptPrincipal {
  * What a blind index is for; each purpose has its own HMAC input domain.
  * Franchise leads use their own purposes (`lead_email`, `lead_phone`;
  * Milestone 1 task 23), so a lead's blind index never equals the person's
- * and leads cannot be joined with core.person_pii (D14, OPS-02).
+ * and leads cannot be joined with core.person_pii (D14, OPS-02). A
+ * safeguarding reporter is matched by `safeguarding_reporter` over their
+ * person id (Milestone 1 task 45), so a case never names its reporter in
+ * the clear and the HMAC joins nothing else; a report's receipt token is
+ * stored only as its `safeguarding_receipt` HMAC (task 45 hardening).
  */
-export type BlindIndexPurpose = 'email' | 'phone' | 'identity' | 'lead_email' | 'lead_phone';
+export type BlindIndexPurpose =
+  | 'email'
+  | 'phone'
+  | 'identity'
+  | 'lead_email'
+  | 'lead_phone'
+  | 'safeguarding_reporter'
+  | 'safeguarding_receipt';
 
 /** A keyed HMAC-SHA-256 of a normalized value, with the HMAC key version. */
 export interface BlindIndex {
@@ -51,6 +62,14 @@ export interface PersonalDataKeyStore extends AuditKeyStore {
   decrypt(principal: DecryptPrincipal, ciphertext: Ciphertext): Promise<Buffer>;
   /** Keyed HMAC of an already normalized value (see normalizeEmail and normalizePhone). */
   blindIndex(purpose: BlindIndexPurpose, normalizedValue: string): Promise<BlindIndex>;
+  /**
+   * Destroys one person's data key (crypto-shredding, D14; Milestone 1 task
+   * 46): every value encrypted under it, audit details included, becomes
+   * unreadable. Destroying a key that is already gone succeeds, so an
+   * erasure can be retried. Erasure completes when the last key-store
+   * backup holding the key expires (D14).
+   */
+  destroyDataKey(dekId: string): Promise<void>;
 }
 
 /** Injection token for the PersonalDataKeyStore. */

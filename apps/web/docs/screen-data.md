@@ -35,7 +35,7 @@ otherwise shows "Your organisation" and places the tenant by its codes alone (se
 
 | Screen             | Endpoint (proposed)                                | Fields                                                                                                                        |
 | ------------------ | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Programmes         | `GET /v1/public/catalog?limit&cursor&country` (task 22, no sign-in) | `PublicCatalogPage` of `@ivu/contracts`: keyset pages of at most 20, `nextCursor`; only `country` filters |
+| Programmes         | `GET /v1/public/catalog?limit&cursor&country&level&subject&mode&q` (tasks 22 and 22b, no sign-in); `GET /v1/public/catalog/filters` | `PublicCatalogPage` of `@ivu/contracts`: keyset pages of at most 20, `nextCursor`; filters applied by the API before paging (comma lists, any value matches; every `q` word starts a word of the name); `PublicCatalogFilters`: the markets and subjects with a shown programme |
 | Programme detail   | `GET /v1/public/catalog/{entryId}` (task 22, no sign-in) | `PublicCatalogEntryDetail`: the entry plus `entryCriteria[], outcomes[], courses[], deadlines[]`; `recognition` word for word or null |
 | Enquiry            | `POST /v1/inquiries` (task 33, public; proposed shape in `src/features/public/inquiry.ts`) | sends `catalogEntryId, givenName, familyName, email, phone?, message, consentGiven`; answers `reference` |
 | Register           | `POST /v1/registrations` (task 2 contract)          | sends `givenName, familyName` only; the email comes from the verified token; no Idempotency-Key                               |
@@ -210,14 +210,22 @@ both lists with the catalog. Deny by default: any other code opens nothing.
 **Added by task 65** (now in the catalog): `services.ticket.create`, `services.ticket.manage`,
 `sis.letter.request`, `finance.refund.request`.
 
-**Proposed by the web app, for task 64 to accept, rename or reject:**
+**Later-phase codes of task 64** (now in the catalog; Decisions 22 and 25). A read code opens its
+page with sample data only; an action code is held by no role, so the action stays locked. Each
+is confirmed again when its feature is built, and no API route uses one before then.
 
-| Area         | Codes                                                                                                                                                                     |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Staff        | `assessment.appeal.decide`                                                                                                                                                |
-| Franchise    | `finance.settlement.read`, `sis.transfer.accept`, `franchise.audit.respond`, `support.case.read`                                                                          |
-| Student      | `sis.enrolment.change_own`, `assessment.appeal.submit_own`, `classroom.discussion.post_own`                                                                               |
-| Headquarters | `franchise.network.read`, `franchise.territory.read`, `franchise.contract.read`, `finance.settlement.approve`, `curriculum.authorization.manage`, `franchise.audit.close` |
+| Area         | Read codes (page)                                                                                                                    | Action codes (locked)                                                                                    |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| Staff        | `assessment.appeal.read`, `assessment.item_bank.read` (Question bank), `assessment.exam_schedule.read` (Exam timetable), `ai.agent.read` (AI professors), `quality.report.read` (Academic quality), `people.staff_record.read` and `finance.procurement.read` (People and purchasing) | `assessment.appeal.decide`, `assessment.item_bank.manage`, `assessment.exam_schedule.manage`, `ai.agent.approve`, `finance.procurement.submit`, `finance.procurement.approve` |
+| Franchise    | `finance.settlement.read`, `franchise.audit.read`, `services.ticket.read` (Support cases), `franchise.agreement.read`, `franchise.centre_request.read` | `franchise.audit.respond`, `franchise.centre_request.submit`, `sis.transfer.accept` (task 30 grants it) |
+| Student      | (pages use `sis.record.read_own`)                                                                                                    | `sis.enrolment.change_own` (task 29 grants it), `assessment.appeal.submit_own`, `classroom.discussion.post_own` |
+| Headquarters | `franchise.network.read`, `compliance.authorization.read` (Country launches), `finance.settlement.read`, `quality.report.read`, `ai.agent.read` (AI agents) | `finance.settlement.approve`, `franchise.audit.close`, `franchise.centre_request.decide`             |
+
+Renamed or rejected by task 64: `support.case.read` became `services.ticket.read`;
+`franchise.territory.read` and `franchise.contract.read` became `franchise.agreement.approve`, the
+code the agreement and territory-right routes of task 20 check; `curriculum.authorization.manage`
+was rejected, since authorizations change only through owner-approved reference data (task 16), and
+the read-only page uses `compliance.authorization.read`.
 
 The portal homes (`/staff`, `/hq`) open for any code of their portal, so a person whose codes are
 all pending still lands somewhere they may be.

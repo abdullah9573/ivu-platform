@@ -68,6 +68,8 @@ export const IDEMPOTENCY_KEY_SCHEMAS = [
   'franchise',
   'notifications',
   'sis',
+  'privacy',
+  'services',
 ] as const;
 /** A schema with an idempotency-key table. */
 export type IdempotencyKeySchema = (typeof IDEMPOTENCY_KEY_SCHEMAS)[number];
@@ -97,6 +99,16 @@ const KEY_TABLES: Readonly<Record<IdempotencyKeySchema, IdempotencyKeyTable>> = 
   // Milestone 1 task 22: the registrar's academic structure routes (the
   // catalog entry routes share admissions' table above, task 23).
   sis: pgSchema('sis').table(
+    'idempotency_keys',
+    idempotencyKeyColumns(),
+  ) as unknown as IdempotencyKeyTable,
+  // Milestone 1 task 46: data-subject requests and legal holds.
+  privacy: pgSchema('privacy').table(
+    'idempotency_keys',
+    idempotencyKeyColumns(),
+  ) as unknown as IdempotencyKeyTable,
+  // Milestone 1 task 45: the safeguarding report route.
+  services: pgSchema('services').table(
     'idempotency_keys',
     idempotencyKeyColumns(),
   ) as unknown as IdempotencyKeyTable,

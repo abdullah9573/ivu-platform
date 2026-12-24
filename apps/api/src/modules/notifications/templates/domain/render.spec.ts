@@ -26,6 +26,40 @@ const REMOVAL_TEMPLATE_MIGRATION = fileURLToPath(
   ),
 );
 
+const HQ_ACCESS_TEMPLATE_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261223170100_hq_access_templates.pre.sql',
+    import.meta.url,
+  ),
+);
+
+const ENROLLMENT_ALERT_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261225000600_enrollment_alert_templates.pre.sql',
+    import.meta.url,
+  ),
+);
+const SAFEGUARDING_TEMPLATE_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261224300600_safeguarding_templates.pre.sql',
+    import.meta.url,
+  ),
+);
+
+const ADMISSIONS_TEMPLATE_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261224200500_admissions_notice_templates.pre.sql',
+    import.meta.url,
+  ),
+);
+
+const RENEWAL_TEMPLATE_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261228900400_renewal_templates.pre.sql',
+    import.meta.url,
+  ),
+);
+
 const FIXTURE: EmailTemplateContent = {
   code: 'fixture.notice',
   versionNo: 1,
@@ -50,6 +84,17 @@ describe('email templates (data model 2.15, M1-7)', () => {
     }
   });
 
+  it('pins the enrollment-on-hold alerts by their hashes and names the application only (M1-28)', async () => {
+    const sql = await readFile(ENROLLMENT_ALERT_MIGRATION, 'utf8');
+    for (const code of ['sis.enrollment_on_hold_franchise', 'sis.enrollment_on_hold_hq']) {
+      const template = EMAIL_TEMPLATES[templateKey(code, 1, 'en')]!;
+      expect(sql).toContain(`'\\x${templateContentHash(template).toString('hex')}'::bytea`);
+      // Never why: a duplicate-person review is HQ's knowledge (task 25).
+      expect(template.variables).toEqual(['applicationNumber']);
+      expect(template.text).not.toMatch(/duplicate|refus|reason/i);
+    }
+  });
+
   it('pins the role-granted text by the hash the migration stores', async () => {
     const sql = await readFile(MIGRATION, 'utf8');
     const template = EMAIL_TEMPLATES[templateKey('identity.role_granted', 1, 'en')]!;
@@ -65,6 +110,53 @@ describe('email templates (data model 2.15, M1-7)', () => {
     expect(sql).toContain(`'\\x${templateContentHash(template).toString('hex')}'::bytea`);
     // IDs only: the notice never names who is removed or who asked.
     expect(template.variables).toEqual(['requestId', 'recentRequests', 'namesApprover']);
+  });
+
+  it('pins the break-glass review and bulk-export alert texts by their hashes (M1-57)', async () => {
+    const sql = await readFile(HQ_ACCESS_TEMPLATE_MIGRATION, 'utf8');
+    const review = EMAIL_TEMPLATES[templateKey('identity.break_glass_review_due', 1, 'en')]!;
+    const bulk = EMAIL_TEMPLATES[templateKey('identity.bulk_export_requested', 1, 'en')]!;
+
+    expect(sql).toContain(`'\\x${templateContentHash(review).toString('hex')}'::bytea`);
+    expect(sql).toContain(`'\\x${templateContentHash(bulk).toString('hex')}'::bytea`);
+    // IDs and counts only: never the grantee, the requester or the data.
+    expect(review.variables).toEqual(['reviewId']);
+    expect(bulk.variables).toEqual(['exportId', 'subjectCount', 'tenantCount']);
+  });
+
+  it('pins the applicant admissions texts by their hashes (M1-27)', async () => {
+    const sql = await readFile(ADMISSIONS_TEMPLATE_MIGRATION, 'utf8');
+    const admissions = Object.values(EMAIL_TEMPLATES).filter((t) =>
+      t.code.startsWith('admissions.'),
+    );
+    expect(admissions).toHaveLength(12);
+    for (const template of admissions) {
+      expect(sql).toContain(`'\\x${templateContentHash(template).toString('hex')}'::bytea`);
+      // The application number only: the reasons stay behind the sign-in.
+      expect(template.variables).toEqual(['applicationNumber']);
+    }
+  });
+
+  it('pins the safeguarding case alert by its hash and names the case id only (M1-45)', async () => {
+    const sql = await readFile(SAFEGUARDING_TEMPLATE_MIGRATION, 'utf8');
+    const alert = EMAIL_TEMPLATES[templateKey('services.safeguarding_case_assigned', 1, 'en')]!;
+
+    expect(sql).toContain(`'\\x${templateContentHash(alert).toString('hex')}'::bytea`);
+    // "New case, sign in" with the case id: no names or content (task 45).
+    expect(alert.variables).toEqual(['caseId']);
+  });
+
+  it('pins the franchise renewal texts by their hashes and names ids and a day count only (M1-50)', async () => {
+    const sql = await readFile(RENEWAL_TEMPLATE_MIGRATION, 'utf8');
+    const renewal = Object.values(EMAIL_TEMPLATES).filter((t) => t.code.startsWith('franchise.'));
+    expect(renewal.map((t) => [t.code, t.variables])).toEqual([
+      ['franchise.renewal_reminder', ['versionId', 'daysLeft']],
+      ['franchise.agreement_lapsed', ['versionId']],
+      ['franchise.remediation_overdue', ['itemId']],
+    ]);
+    for (const template of renewal) {
+      expect(sql).toContain(`'\\x${templateContentHash(template).toString('hex')}'::bytea`);
+    }
   });
 
   it('changes the hash when the text changes, so a new text needs a new version', () => {

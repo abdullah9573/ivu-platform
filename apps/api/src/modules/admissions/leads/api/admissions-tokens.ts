@@ -2,3 +2,7 @@
 export const ADMISSIONS_KEY_STORE = Symbol('ADMISSIONS_KEY_STORE');
 /** Injection token of the admissions module's alert sink (create-then-check, PG-12). */
 export const ADMISSIONS_ALERT_SINK = Symbol('ADMISSIONS_ALERT_SINK');
+/** Injection token of the client IDs applicants sign in through (Decisions 13; task 24). */
+export const ADMISSIONS_APPLICANT_CLIENT_IDS = Symbol('ADMISSIONS_APPLICANT_CLIENT_IDS');
+/** Injection token of the file storage the staff document downloads presign from (task 26). */
+export const ADMISSIONS_FILE_STORAGE = Symbol('ADMISSIONS_FILE_STORAGE');
