@@ -1848,6 +1848,10 @@ const SIS_TABLES: readonly ManifestTable[] = [
       },
     },
   },
+  // The roster roles of a section (Milestone 2 task 13; data model 2.7,
+  // 2.19.1): read by app.scope_sections for the kind C wall; person ids
+  // only; no app role writes it yet.
+  { table: 'sis.section_staff', kind: 'G', scopeColumns: [], grants: SIS_STRUCTURE_READERS },
 ];
 
 /** app_api and app_api_hq read the student tables under the academic policy (D4). */
