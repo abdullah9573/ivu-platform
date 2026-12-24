@@ -36,11 +36,9 @@ import { SERVICES_ALERT_SINK, SERVICES_KEY_STORE } from './safeguarding-tokens.j
 // outside the caller's scope), and the database checks it again on the
 // caller's verified membership: the case tenant never comes from the body.
 // The reporter sees only the status of their own report. Answers are never
-// cached.
-//
-// TODO(M1-28): the student's own report route (the catalog's `student` role
-// holds `safeguarding.report.create`) needs the student record and a self
-// rule code, which is a role-catalog question for the owner.
+// cached. Students and applicants report through the self route
+// `POST /v1/me/safeguarding-reports` (applicant-safeguarding-reports
+// .controller.ts; Milestone 2 task 2).
 
 /** Path of the tenant's report route. */
 export class SafeguardingTenantParamsDto extends createZodDto(SafeguardingTenantParamsSchema) {}
