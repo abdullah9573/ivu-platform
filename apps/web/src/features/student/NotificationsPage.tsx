@@ -27,8 +27,14 @@ const EMAIL_STATUS: Record<string, string> = {
 export function NotificationsPage() {
   const client = useQueryClient();
   const keyFor = useIdempotencyKey();
-  const noticesQ = useQuery({ queryKey: ['me', 'notifications'], queryFn: () => api.inAppNotifications() });
-  const prefsQ = useQuery({ queryKey: ['me', 'notification-preferences'], queryFn: () => api.notificationPreferences() });
+  const noticesQ = useQuery({
+    queryKey: ['me', 'notifications'],
+    queryFn: () => api.inAppNotifications(),
+  });
+  const prefsQ = useQuery({
+    queryKey: ['me', 'notification-preferences'],
+    queryFn: () => api.notificationPreferences(),
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -49,15 +55,23 @@ export function NotificationsPage() {
     <>
       <PageHead title="Notifications" meta="Messages about your account, classes and fees." />
       {error ? (
-        <div role="alert"><Banner tone="danger" title="This was not saved.">{error}</Banner></div>
+        <div role="alert">
+          <Banner tone="danger" title="This was not saved.">
+            {error}
+          </Banner>
+        </div>
       ) : null}
       <QueryState q={noticesQ}>
         {(page) => (
           <NoticeList
             list={page.items}
             busy={busy}
-            onMarkOne={(id) => void run(() => api.markNotificationRead(id, keyFor(['read-one', id])))}
-            onMarkAll={(id) => void run(() => api.markAllNotificationsRead({ upToId: id }, keyFor(['read-all', id])))}
+            onMarkOne={(id) =>
+              void run(() => api.markNotificationRead(id, keyFor(['read-one', id])))
+            }
+            onMarkAll={(id) =>
+              void run(() => api.markAllNotificationsRead({ upToId: id }, keyFor(['read-all', id])))
+            }
           />
         )}
       </QueryState>
@@ -92,13 +106,18 @@ function NoticeList({
   onMarkOne: (id: string) => void;
   onMarkAll: (id: string) => void;
 }) {
-  if (list.length === 0) return <EmptyState title="You are up to date" text="New messages appear here." />;
+  if (list.length === 0)
+    return <EmptyState title="You are up to date" text="New messages appear here." />;
   const newest = list[0];
   const hasUnread = list.some((n) => n.readAt === null);
   return (
     <section className="app-group">
       {newest && hasUnread ? (
-        <div><Button disabled={busy} onClick={() => onMarkAll(newest.id)}>Mark all as read</Button></div>
+        <div>
+          <Button disabled={busy} onClick={() => onMarkAll(newest.id)}>
+            Mark all as read
+          </Button>
+        </div>
       ) : null}
       {list.map((n) => (
         <div className="lesson-row" key={n.id}>
@@ -114,7 +133,9 @@ function NoticeList({
             </span>
           </div>
           {n.readAt === null ? (
-            <Button disabled={busy} onClick={() => onMarkOne(n.id)}>Mark read</Button>
+            <Button disabled={busy} onClick={() => onMarkOne(n.id)}>
+              Mark read
+            </Button>
           ) : null}
         </div>
       ))}
@@ -134,13 +155,23 @@ function PreferencesSection({
   return (
     <section className="app-group" aria-label="Preferences">
       <h2>How we contact you</h2>
-      <p className="muted">Important security and account messages are always sent and cannot be switched off.</p>
+      <p className="muted">
+        Important security and account messages are always sent and cannot be switched off.
+      </p>
       {prefs.topics.map((t) => (
         <fieldset className="ivu-radio" key={t.topic} disabled={t.mandatory || busy}>
           <legend>{TOPIC_LABEL[t.topic] ?? t.topic.replaceAll('_', ' ')}</legend>
           <div className="row">
-            <Checkbox label="Email" checked={t.channels.email} onChange={(v) => onToggle(t.topic, 'email', v)} />
-            <Checkbox label="In the portal" checked={t.channels.in_app} onChange={(v) => onToggle(t.topic, 'in_app', v)} />
+            <Checkbox
+              label="Email"
+              checked={t.channels.email}
+              onChange={(v) => onToggle(t.topic, 'email', v)}
+            />
+            <Checkbox
+              label="In the portal"
+              checked={t.channels.in_app}
+              onChange={(v) => onToggle(t.topic, 'in_app', v)}
+            />
           </div>
         </fieldset>
       ))}

@@ -6,7 +6,18 @@ import type { DueDiligenceCheckType, FranchiseApplicationSummary } from '@ivu/co
 import type { Api } from '@/lib/api';
 import { ApiError } from '@/lib/errors';
 import { franchiseApplications as seedApps } from './hq-franchise-data';
-import { allow, conflict, copy, createOnce, find, inHq, notFound, notOwn, now, page } from './hq-helpers';
+import {
+  allow,
+  conflict,
+  copy,
+  createOnce,
+  find,
+  inHq,
+  notFound,
+  notOwn,
+  now,
+  page,
+} from './hq-helpers';
 
 let applications = structuredClone(seedApps);
 let replies = new Map<string, unknown>();
@@ -94,7 +105,11 @@ export const hqApplicationsMockApi: Pick<
       if (app.status !== 'due_diligence') throw conflict();
       if (app.checks.length < 4 || app.checks.some((c) => c.status !== 'passed'))
         throw new ApiError(422, 'Every due-diligence check must pass before approval.');
-      if (app.checks.some((c) => c.openedBy === viewer.personId || c.reviewerPersonId === viewer.personId))
+      if (
+        app.checks.some(
+          (c) => c.openedBy === viewer.personId || c.reviewerPersonId === viewer.personId,
+        )
+      )
         throw notOwn();
       app.status = 'approved';
       app.decidedBy = viewer.personId;
@@ -110,7 +125,11 @@ export const hqApplicationsMockApi: Pick<
       allow(viewer, 'franchise.application.decide');
       const app = find(applications, id);
       if (app.status !== 'submitted' && app.status !== 'due_diligence') throw conflict();
-      if (app.checks.some((c) => c.openedBy === viewer.personId || c.reviewerPersonId === viewer.personId))
+      if (
+        app.checks.some(
+          (c) => c.openedBy === viewer.personId || c.reviewerPersonId === viewer.personId,
+        )
+      )
         throw notOwn();
       app.status = 'rejected';
       app.decidedBy = viewer.personId;

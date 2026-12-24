@@ -13,7 +13,10 @@ import { NetworkOverview } from '@/features/hq/NetworkOverview';
 import { CountryLaunchPage, RoyaltySettlementsPage } from '@/features/hq/LaterPhasePages';
 import { RenewalExitPage } from '@/features/hq/RenewalExitPage';
 import { SecurityPrivacyPage } from '@/features/hq/SecurityPrivacyPage';
-import { EnrolmentLettersPage, EquivalenceQueuePage } from '@/features/staff/EquivalenceLettersPage';
+import {
+  EnrolmentLettersPage,
+  EquivalenceQueuePage,
+} from '@/features/staff/EquivalenceLettersPage';
 import { FinanceOfficePage } from '@/features/staff/FinanceOfficePage';
 import { FranchiseApplicationsPage } from '@/features/hq/FranchiseApplicationsPage';
 import { NotificationsPage } from '@/features/student/NotificationsPage';

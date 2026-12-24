@@ -1,6 +1,10 @@
 'use client';
 
-import type { FranchiseApplicationStatus, FranchiseApplicationSummary, FranchiseModel } from '@ivu/contracts';
+import type {
+  FranchiseApplicationStatus,
+  FranchiseApplicationSummary,
+  FranchiseModel,
+} from '@ivu/contracts';
 import { useState } from 'react';
 import { DataTable, EmptyState, StatusChip } from '@/design-system';
 import { Columns, PageHead } from '@/layouts/Screen';
@@ -17,7 +21,10 @@ const STATUS_LABEL: Record<FranchiseApplicationStatus, string> = {
   rejected: 'Declined',
   withdrawn: 'Withdrawn',
 };
-const STATUS_TONE: Record<FranchiseApplicationStatus, 'warning' | 'neutral' | 'success' | 'danger'> = {
+const STATUS_TONE: Record<
+  FranchiseApplicationStatus,
+  'warning' | 'neutral' | 'success' | 'danger'
+> = {
   draft: 'neutral',
   submitted: 'warning',
   due_diligence: 'warning',
@@ -60,7 +67,12 @@ export function FranchiseApplicationsPage() {
                       label: 'Applicant',
                       render: (r) => (
                         <>
-                          <button type="button" className="ivu-text-btn" aria-pressed={chosen?.id === r.id} onClick={() => setChosenId(r.id)}>
+                          <button
+                            type="button"
+                            className="ivu-text-btn"
+                            aria-pressed={chosen?.id === r.id}
+                            onClick={() => setChosenId(r.id)}
+                          >
                             <strong>{r.legalEntityName}</strong>
                           </button>
                           <br />
@@ -68,9 +80,25 @@ export function FranchiseApplicationsPage() {
                         </>
                       ),
                     },
-                    { key: 'franchiseModel', label: 'Type', render: (r) => MODEL_LABEL[r.franchiseModel] },
-                    { key: 'submittedAt', label: 'Submitted', render: (r) => (r.submittedAt ? formatDate(r.submittedAt) : 'Draft') },
-                    { key: 'status', label: 'Status', render: (r) => <StatusChip tone={STATUS_TONE[r.status]}>{STATUS_LABEL[r.status]}</StatusChip> },
+                    {
+                      key: 'franchiseModel',
+                      label: 'Type',
+                      render: (r) => MODEL_LABEL[r.franchiseModel],
+                    },
+                    {
+                      key: 'submittedAt',
+                      label: 'Submitted',
+                      render: (r) => (r.submittedAt ? formatDate(r.submittedAt) : 'Draft'),
+                    },
+                    {
+                      key: 'status',
+                      label: 'Status',
+                      render: (r) => (
+                        <StatusChip tone={STATUS_TONE[r.status]}>
+                          {STATUS_LABEL[r.status]}
+                        </StatusChip>
+                      ),
+                    },
                   ]}
                 />
               }

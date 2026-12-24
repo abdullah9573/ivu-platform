@@ -47,7 +47,11 @@ export function TerritoriesPage() {
             }}
           </QueryState>
         }
-        actions={<Button variant="primary" disabled>Add a territory</Button>}
+        actions={
+          <Button variant="primary" disabled>
+            Add a territory
+          </Button>
+        }
       />
       <Tabs label="Territory views" tabs={TABS} current={tab} onChange={setTab} />
       {tab !== 'tree' ? (
@@ -82,11 +86,17 @@ function TerritoryTreeTable({ nodes }: { nodes: { node: TerritoryNode; depth: nu
             {nodes.map(({ node, depth }) => (
               <tr key={`${depth}-${node.name}`}>
                 <th scope="row" className={INDENT[Math.min(depth, INDENT.length - 1)]}>
-                  {depth > 0 ? <span aria-hidden="true" className="muted">{'\u2514 '}</span> : null}
+                  {depth > 0 ? (
+                    <span aria-hidden="true" className="muted">
+                      {'\u2514 '}
+                    </span>
+                  ) : null}
                   <strong>{node.name}</strong>
                 </th>
                 <td>{node.kind}</td>
-                <td><StatusChip tone={tone(node.status)}>{node.status}</StatusChip></td>
+                <td>
+                  <StatusChip tone={tone(node.status)}>{node.status}</StatusChip>
+                </td>
                 <td>{node.note ?? ''}</td>
               </tr>
             ))}

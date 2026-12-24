@@ -78,7 +78,10 @@ export const hqAgreementsMockApi: Pick<
         renewalNoticeOn: renewalDate,
         subFranchisingAllowed: false,
         preparedBy: viewer.personId,
-        programs: body.programs.map((p) => ({ programId: p.programId, capacity: p.capacity ?? null })),
+        programs: body.programs.map((p) => ({
+          programId: p.programId,
+          capacity: p.capacity ?? null,
+        })),
         services: body.services,
         territoryRights: [],
         signedEvidence: null,

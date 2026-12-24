@@ -6,7 +6,18 @@
 import type { Api } from '@/lib/api';
 import { ApiError } from '@/lib/errors';
 import * as data from './hq-services-data';
-import { allow, conflict, copy, createOnce, find, inHq, notFound, notOwn, now, page } from './hq-helpers';
+import {
+  allow,
+  conflict,
+  copy,
+  createOnce,
+  find,
+  inHq,
+  notFound,
+  notOwn,
+  now,
+  page,
+} from './hq-helpers';
 
 let store = structuredClone({
   privacyRequests: data.privacyRequests,
@@ -82,7 +93,8 @@ export const hqServicesMockApi: Pick<
         req.identityVerifiedAt = now();
         req.verifiedBy = viewer.personId;
         req.status = 'in_progress';
-        req.allowedActions = req.kind === 'erase' ? ['plan_erasure', 'reject'] : ['prepare_export', 'reject'];
+        req.allowedActions =
+          req.kind === 'erase' ? ['plan_erasure', 'reject'] : ['prepare_export', 'reject'];
       } else if (step === 'export') {
         req.status = 'awaiting_approval';
         req.allowedActions = ['approve_export', 'reject'];
@@ -97,7 +109,9 @@ export const hqServicesMockApi: Pick<
         req.status = 'awaiting_approval';
         req.allowedActions = ['approve_erasure', 'reject'];
       } else if (step === 'approve-erasure') {
-        if (store.legalHolds.some((h) => h.status !== 'released' && h.scopeId === req.subjectPersonId))
+        if (
+          store.legalHolds.some((h) => h.status !== 'released' && h.scopeId === req.subjectPersonId)
+        )
           throw new ApiError(409, 'An active legal hold blocks erasure for this subject.');
         req.approvedBy = viewer.personId;
         req.approvedAt = now();
@@ -175,7 +189,11 @@ export const hqServicesMockApi: Pick<
       allow(viewer, 'core.break_glass.review');
       const r = find(store.breakGlassReviews, reviewId);
       if (r.status !== 'pending') throw conflict();
-      if ([r.granteePersonId, r.requestedBy, r.approvedBy, r.secondApproverId].includes(viewer.personId))
+      if (
+        [r.granteePersonId, r.requestedBy, r.approvedBy, r.secondApproverId].includes(
+          viewer.personId,
+        )
+      )
         throw notOwn();
       r.status = 'reviewed';
       r.outcome = body.outcome;
@@ -215,7 +233,8 @@ export const hqServicesMockApi: Pick<
     once(key, () => {
       allow(viewer, 'safeguarding.case.handle');
       const detail = store.safeguardingDetails[caseId];
-      if (!detail || detail.status === 'closed' || detail.rowVersion !== body.rowVersion) throw conflict();
+      if (!detail || detail.status === 'closed' || detail.rowVersion !== body.rowVersion)
+        throw conflict();
       detail.status = 'closed';
       detail.outcome = body.outcome;
       detail.closedAt = now();
@@ -246,10 +265,7 @@ export const hqServicesMockApi: Pick<
     allow(viewer, 'safeguarding.case.assign');
     return copy({
       caseId,
-      personIds: [
-        '00000000-0000-4000-8000-00000000sg02',
-        '00000000-0000-4000-8000-00000000sg03',
-      ],
+      personIds: ['00000000-0000-4000-8000-00000000sg02', '00000000-0000-4000-8000-00000000sg03'],
     });
   },
   assignSafeguardingCase: (viewer, caseId, body, key) =>
@@ -268,7 +284,13 @@ export const hqServicesMockApi: Pick<
     once(key, () => {
       allow(viewer, 'safeguarding.report.create');
       const id = `00000000-0000-4000-8000-${String(600 + store.safeguardingCases.length + 1).padStart(12, '0')}`;
-      const receipt = { id, tenantId, priority: body.priority, status: 'open' as const, createdAt: now() };
+      const receipt = {
+        id,
+        tenantId,
+        priority: body.priority,
+        status: 'open' as const,
+        createdAt: now(),
+      };
       store.safeguardingCases.unshift({ ...receipt, rowVersion: 1, overLimit: false });
       return receipt;
     }),

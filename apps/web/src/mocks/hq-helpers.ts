@@ -40,10 +40,12 @@ export const find = <T extends { id: string }>(list: T[], id: string): T => {
 };
 
 /** Creates an idempotent runner backed by a per-store reply map. */
-export const createOnce = (replies: Map<string, unknown>) => async <T>(key: string, work: () => T): Promise<T> => {
-  await delay(null);
-  if (replies.has(key)) return structuredClone(replies.get(key) as T);
-  const result = work();
-  replies.set(key, structuredClone(result));
-  return structuredClone(result);
-};
+export const createOnce =
+  (replies: Map<string, unknown>) =>
+  async <T>(key: string, work: () => T): Promise<T> => {
+    await delay(null);
+    if (replies.has(key)) return structuredClone(replies.get(key) as T);
+    const result = work();
+    replies.set(key, structuredClone(result));
+    return structuredClone(result);
+  };

@@ -3,7 +3,15 @@
 import type { LegalHold, LegalHoldPage, PrivacyRequest, PrivacyRequestPage } from '@ivu/contracts';
 import type { UseQueryResult } from '@tanstack/react-query';
 import { useState } from 'react';
-import { Button, DataTable, Dialog, EmptyState, Select, StatusChip, TextField } from '@/design-system';
+import {
+  Button,
+  DataTable,
+  Dialog,
+  EmptyState,
+  Select,
+  StatusChip,
+  TextField,
+} from '@/design-system';
 import { useViewer } from '@/features/auth/useViewer';
 import { api } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
@@ -27,13 +35,25 @@ const STATUS_TONE: Record<string, 'warning' | 'info' | 'success' | 'neutral'> = 
   completed: 'success',
   rejected: 'neutral',
 };
-const HOLD_WORD = { active: 'Active', release_requested: 'Release requested', released: 'Released' } as const;
+const HOLD_WORD = {
+  active: 'Active',
+  release_requested: 'Release requested',
+  released: 'Released',
+} as const;
 const HOLD_TONE = { active: 'warning', release_requested: 'info', released: 'neutral' } as const;
 
 type RunAction = (work: () => Promise<unknown>, message: string) => Promise<void>;
 
 /** Privacy requests queue (task 46): step-by-step workflow matching `allowedActions`. */
-export function DsrTab({ q, busy, run }: { q: UseQueryResult<PrivacyRequestPage>; busy: boolean; run: RunAction }) {
+export function DsrTab({
+  q,
+  busy,
+  run,
+}: {
+  q: UseQueryResult<PrivacyRequestPage>;
+  busy: boolean;
+  run: RunAction;
+}) {
   const viewer = useViewer();
   const keyFor = useIdempotencyKey();
   const canApproveExport = viewer.permissions.includes('core.data_export.approve');
@@ -53,12 +73,25 @@ export function DsrTab({ q, busy, run }: { q: UseQueryResult<PrivacyRequestPage>
               {
                 key: 'status',
                 label: 'Status',
-                render: (r) => <StatusChip tone={STATUS_TONE[r.status] ?? 'neutral'}>{STATUS_WORD[r.status] ?? r.status}</StatusChip>,
+                render: (r) => (
+                  <StatusChip tone={STATUS_TONE[r.status] ?? 'neutral'}>
+                    {STATUS_WORD[r.status] ?? r.status}
+                  </StatusChip>
+                ),
               },
               {
                 key: 'id',
                 label: 'Next step',
-                render: (r) => <DsrRowActions r={r} busy={busy} canApproveExport={canApproveExport} viewer={viewer} keyFor={keyFor} run={run} />,
+                render: (r) => (
+                  <DsrRowActions
+                    r={r}
+                    busy={busy}
+                    canApproveExport={canApproveExport}
+                    viewer={viewer}
+                    keyFor={keyFor}
+                    run={run}
+                  />
+                ),
               },
             ]}
           />
@@ -83,32 +116,69 @@ function DsrRowActions({
   keyFor: ReturnType<typeof useIdempotencyKey>;
   run: RunAction;
 }) {
-  const step = (s: Parameters<typeof api.privacyRequestStep>[2], label: string, body: Record<string, unknown> = {}) => (
-    <Button key={s} disabled={busy} onClick={() => void run(() => api.privacyRequestStep(viewer, r.id, s, body, keyFor([r.id, s])), `${label} saved.`)}>
+  const step = (
+    s: Parameters<typeof api.privacyRequestStep>[2],
+    label: string,
+    body: Record<string, unknown> = {},
+  ) => (
+    <Button
+      key={s}
+      disabled={busy}
+      onClick={() =>
+        void run(
+          () => api.privacyRequestStep(viewer, r.id, s, body, keyFor([r.id, s])),
+          `${label} saved.`,
+        )
+      }
+    >
       {label}
     </Button>
   );
   const actions = [
     r.allowedActions.includes('accept_intake') ? step('intake-approval', 'Accept intake') : null,
-    r.allowedActions.includes('verify_identity') ? step('verify-identity', 'Verify identity', { method: 'document_check' }) : null,
+    r.allowedActions.includes('verify_identity')
+      ? step('verify-identity', 'Verify identity', { method: 'document_check' })
+      : null,
     r.allowedActions.includes('prepare_export') ? step('export', 'Prepare export') : null,
-    r.allowedActions.includes('approve_export') && canApproveExport ? step('approve-export', 'Approve export') : null,
+    r.allowedActions.includes('approve_export') && canApproveExport
+      ? step('approve-export', 'Approve export')
+      : null,
     r.allowedActions.includes('plan_erasure') ? step('erasure-plan', 'Plan erasure') : null,
-    r.allowedActions.includes('approve_erasure') ? step('approve-erasure', 'Approve erasure') : null,
-    r.allowedActions.includes('reject') ? step('reject', 'Reject', { refusalBasis: 'exempt' }) : null,
+    r.allowedActions.includes('approve_erasure')
+      ? step('approve-erasure', 'Approve erasure')
+      : null,
+    r.allowedActions.includes('reject')
+      ? step('reject', 'Reject', { refusalBasis: 'exempt' })
+      : null,
   ].filter(Boolean);
-  return actions.length > 0 ? <span className="row">{actions}</span> : <span>{STATUS_WORD[r.status] ?? r.status}</span>;
+  return actions.length > 0 ? (
+    <span className="row">{actions}</span>
+  ) : (
+    <span>{STATUS_WORD[r.status] ?? r.status}</span>
+  );
 }
 
 /** Legal holds tab (task 46): two-officer release (`release-request` then `release`). */
-export function LegalHoldsTab({ q, busy, run }: { q: UseQueryResult<LegalHoldPage>; busy: boolean; run: RunAction }) {
+export function LegalHoldsTab({
+  q,
+  busy,
+  run,
+}: {
+  q: UseQueryResult<LegalHoldPage>;
+  busy: boolean;
+  run: RunAction;
+}) {
   const viewer = useViewer();
   const keyFor = useIdempotencyKey();
   const [open, setOpen] = useState(false);
 
   return (
     <>
-      <div><Button variant="primary" onClick={() => setOpen(true)}>Place legal hold</Button></div>
+      <div>
+        <Button variant="primary" onClick={() => setOpen(true)}>
+          Place legal hold
+        </Button>
+      </div>
       <HqQueryState q={q}>
         {(page) =>
           page.items.length === 0 ? (
@@ -119,10 +189,26 @@ export function LegalHoldsTab({ q, busy, run }: { q: UseQueryResult<LegalHoldPag
               rows={page.items.map((r) => ({ ...r }))}
               columns={[
                 { key: 'caseReference', label: 'Case reference' },
-                { key: 'scopeType', label: 'Scope', render: (r) => (r.scopeType === 'person' ? 'Person' : 'Tenant') },
+                {
+                  key: 'scopeType',
+                  label: 'Scope',
+                  render: (r) => (r.scopeType === 'person' ? 'Person' : 'Tenant'),
+                },
                 { key: 'placedAt', label: 'Placed', render: (r) => formatDateTime(r.placedAt) },
-                { key: 'status', label: 'Status', render: (r) => <StatusChip tone={HOLD_TONE[r.status]}>{HOLD_WORD[r.status]}</StatusChip> },
-                { key: 'id', label: 'Action', render: (r) => <HoldActions hold={r} busy={busy} viewer={viewer} keyFor={keyFor} run={run} /> },
+                {
+                  key: 'status',
+                  label: 'Status',
+                  render: (r) => (
+                    <StatusChip tone={HOLD_TONE[r.status]}>{HOLD_WORD[r.status]}</StatusChip>
+                  ),
+                },
+                {
+                  key: 'id',
+                  label: 'Action',
+                  render: (r) => (
+                    <HoldActions hold={r} busy={busy} viewer={viewer} keyFor={keyFor} run={run} />
+                  ),
+                },
               ]}
             />
           )
@@ -150,7 +236,18 @@ function HoldActions({
     return (
       <Button
         disabled={busy}
-        onClick={() => void run(() => api.requestLegalHoldRelease(viewer, hold.id, { reasonCode: 'matter_closed' }, keyFor(['lh-req', hold.id])), 'Release requested. A second officer must confirm.')}
+        onClick={() =>
+          void run(
+            () =>
+              api.requestLegalHoldRelease(
+                viewer,
+                hold.id,
+                { reasonCode: 'matter_closed' },
+                keyFor(['lh-req', hold.id]),
+              ),
+            'Release requested. A second officer must confirm.',
+          )
+        }
       >
         Request release
       </Button>
@@ -160,37 +257,82 @@ function HoldActions({
     return (
       <Button
         disabled={busy}
-        onClick={() => void run(() => api.releaseLegalHold(viewer, hold.id, keyFor(['lh-rel', hold.id])), 'Legal hold released.')}
+        onClick={() =>
+          void run(
+            () => api.releaseLegalHold(viewer, hold.id, keyFor(['lh-rel', hold.id])),
+            'Legal hold released.',
+          )
+        }
       >
         Confirm release
       </Button>
     );
   }
-  return <span>{hold.status === 'release_requested' ? 'Waiting for second officer' : 'Released'}</span>;
+  return (
+    <span>{hold.status === 'release_requested' ? 'Waiting for second officer' : 'Released'}</span>
+  );
 }
 
-function PlaceHoldDialog({ open, busy, onClose, run }: { open: boolean; busy: boolean; onClose: () => void; run: RunAction }) {
+const SCOPE_OPTIONS = [
+  { value: 'person', label: 'Person' },
+  { value: 'tenant', label: 'Tenant' },
+];
+
+function PlaceHoldDialog({
+  open,
+  busy,
+  onClose,
+  run,
+}: {
+  open: boolean;
+  busy: boolean;
+  onClose: () => void;
+  run: RunAction;
+}) {
   const viewer = useViewer();
   const keyFor = useIdempotencyKey();
   const [scopeId, setScopeId] = useState('');
   const [caseReference, setCaseReference] = useState('');
   const [scopeType, setScopeType] = useState<'person' | 'tenant'>('person');
-
   const submit = () =>
     void run(async () => {
-      await api.placeLegalHold(viewer, { scopeType, scopeId: scopeId.trim(), reasonCode: 'legal_matter', caseReference: caseReference.trim() }, keyFor(['lh-new', scopeId, caseReference]));
+      const body = {
+        scopeType,
+        scopeId: scopeId.trim(),
+        reasonCode: 'legal_matter',
+        caseReference: caseReference.trim(),
+      };
+      await api.placeLegalHold(viewer, body, keyFor(['lh-new', scopeId, caseReference]));
       onClose();
       setScopeId('');
       setCaseReference('');
     }, 'Legal hold placed.');
-
   return (
     <Dialog open={open} title="Place legal hold" onClose={onClose}>
-      <Select label="Scope" value={scopeType} onChange={(v) => setScopeType(v as 'person' | 'tenant')} options={[{ value: 'person', label: 'Person' }, { value: 'tenant', label: 'Tenant' }]} />
-      <TextField label="Subject or tenant ID" value={scopeId} onChange={(e) => setScopeId(e.target.value)} />
-      <TextField label="Case reference" value={caseReference} onChange={(e) => setCaseReference(e.target.value)} />
+      <Select
+        label="Scope"
+        value={scopeType}
+        onChange={(v) => setScopeType(v as 'person' | 'tenant')}
+        options={SCOPE_OPTIONS}
+      />
+      <TextField
+        label="Subject or tenant ID"
+        value={scopeId}
+        onChange={(e) => setScopeId(e.target.value)}
+      />
+      <TextField
+        label="Case reference"
+        value={caseReference}
+        onChange={(e) => setCaseReference(e.target.value)}
+      />
       <div className="row">
-        <Button variant="primary" disabled={busy || !scopeId.trim() || !caseReference.trim()} onClick={submit}>Place hold</Button>
+        <Button
+          variant="primary"
+          disabled={busy || !scopeId.trim() || !caseReference.trim()}
+          onClick={submit}
+        >
+          Place hold
+        </Button>
         <Button onClick={onClose}>Cancel</Button>
       </div>
     </Dialog>
