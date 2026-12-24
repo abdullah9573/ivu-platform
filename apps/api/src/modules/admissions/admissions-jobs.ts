@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import { publishApplicantNotices } from './offers/application/applicant-notices.js';
-import { expireOffers } from './offers/application/offers.js';
+import { expireOffers } from './offers/application/offer-expiry.js';
 import type {
   AlertSink,
   ModuleJobSet,
