@@ -161,8 +161,18 @@ describe('reference-data sync (task 1, D2, D23)', () => {
       '019b2a00-0000-7000-8000-000000000118': ['description', 'inherits_down'],
       '019b2a00-0000-7000-8000-000000000119': ['description', 'inherits_down'],
     };
+    const approvedPermissionUpdates: Readonly<Record<string, readonly string[]>> = {
+      // Approval m1-30-transfer-accept (PR #132): the reserved code's
+      // description once task 30 grants it.
+      'sis.transfer.accept': ['description'],
+    };
     const approved = (change: (typeof plan.changes)[number]): boolean => {
-      const allowed = change.table === 'core.roles' ? approvedUpdates[change.key] : undefined;
+      const allowed =
+        change.table === 'core.roles'
+          ? approvedUpdates[change.key]
+          : change.table === 'core.permissions'
+            ? approvedPermissionUpdates[change.key]
+            : undefined;
       return (
         change.kind === 'update' &&
         allowed !== undefined &&
