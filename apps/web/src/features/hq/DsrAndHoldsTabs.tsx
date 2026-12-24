@@ -89,12 +89,13 @@ function DsrRowActions({
     </Button>
   );
   const actions = [
+    r.allowedActions.includes('accept_intake') ? step('intake-approval', 'Accept intake') : null,
     r.allowedActions.includes('verify_identity') ? step('verify-identity', 'Verify identity', { method: 'document_check' }) : null,
     r.allowedActions.includes('prepare_export') ? step('export', 'Prepare export') : null,
     r.allowedActions.includes('approve_export') && canApproveExport ? step('approve-export', 'Approve export') : null,
     r.allowedActions.includes('plan_erasure') ? step('erasure-plan', 'Plan erasure') : null,
     r.allowedActions.includes('approve_erasure') ? step('approve-erasure', 'Approve erasure') : null,
-    r.allowedActions.includes('reject') ? step('reject', 'Reject', { basis: 'exempt' }) : null,
+    r.allowedActions.includes('reject') ? step('reject', 'Reject', { refusalBasis: 'exempt' }) : null,
   ].filter(Boolean);
   return actions.length > 0 ? <span className="row">{actions}</span> : <span>{STATUS_WORD[r.status] ?? r.status}</span>;
 }

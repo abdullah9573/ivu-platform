@@ -38,7 +38,7 @@ export function SecurityPrivacyPage() {
   const exQ = useHqQuery('data-exports', (v) => api.dataExports(v), canEx);
   const sgQ = useHqQuery(
     'safeguarding-cases',
-    (v) => (canHandle ? api.safeguardingCases(v) : api.safeguardingAssignments(v)),
+    (v) => (canHandle ? api.safeguardingCases(v) : api.safeguardingAssignments(v)) as Promise<import('@ivu/contracts').SafeguardingCasePage | import('@ivu/contracts').SafeguardingAssignmentPage>,
     canHandle || canAssign,
   );
   const run = async (work: () => Promise<unknown>, message: string) => {

@@ -75,6 +75,7 @@ export const inAppMockApi: Pick<
   | 'myFranchiseApplications'
   | 'createFranchiseApplication'
   | 'updateFranchiseApplication'
+  | 'attachFranchiseApplicationDocument'
   | 'submitFranchiseApplication'
 > = {
   inAppNotifications: async () => copy({ items: inAppNotices, nextCursor: null }),
@@ -144,6 +145,18 @@ export const inAppMockApi: Pick<
         isApplicant: o.isApplicant ?? false,
       }));
     }
+    app.updatedAt = new Date().toISOString();
+    return copy(app);
+  },
+  attachFranchiseApplicationDocument: async (id, body) => {
+    const app = myFranchiseApps.find((a) => a.id === id);
+    if (!app) throw new ApiError(404, 'Application not found.');
+    app.documents.push({
+      id: `00000000-0000-4000-8000-${String(850 + app.documents.length + 1).padStart(12, '0')}`,
+      kind: body.kind,
+      fileId: body.fileId,
+      attachedAt: new Date().toISOString(),
+    });
     app.updatedAt = new Date().toISOString();
     return copy(app);
   },

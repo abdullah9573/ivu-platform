@@ -45,7 +45,7 @@ describe('security, privacy and safeguarding (tasks 45, 46 and 57)', () => {
 
 describe('renewals, exit and offboarding (tasks 50-52)', () => {
   it('shows the closing panel and protection banner', async () => {
-    show('hq', '/hq/contracts/renewals', <RenewalExitPage />, ['franchise.renewal.manage', 'franchise.exit.approve', 'core.tenant.offboard', 'core.offboarding.review']);
+    show('hq', '/hq/contracts/renewals', <RenewalExitPage tenantId="00000000-0000-4000-8000-000000000001" />, ['franchise.renewal.manage', 'franchise.exit.approve', 'core.tenant.offboard', 'core.offboarding.review']);
     expect(await screen.findByText('Students stay protected.')).toBeInTheDocument();
     expect(await screen.findByText('Students moved to a continuing centre')).toBeInTheDocument();
     await userEvent.click(await screen.findByRole('button', { name: 'Move students' }));

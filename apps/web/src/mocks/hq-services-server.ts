@@ -56,6 +56,7 @@ export const hqServicesMockApi: Pick<
   | 'safeguardingCaseDetail'
   | 'closeSafeguardingCase'
   | 'safeguardingAssignments'
+  | 'safeguardingEligibleOfficers'
   | 'assignSafeguardingCase'
   | 'createSafeguardingReport'
   | 'creditTransferQueue'
@@ -214,7 +215,7 @@ export const hqServicesMockApi: Pick<
     once(key, () => {
       allow(viewer, 'safeguarding.case.handle');
       const detail = store.safeguardingDetails[caseId];
-      if (!detail || detail.status === 'closed') throw conflict();
+      if (!detail || detail.status === 'closed' || detail.rowVersion !== body.rowVersion) throw conflict();
       detail.status = 'closed';
       detail.outcome = body.outcome;
       detail.closedAt = now();
@@ -228,15 +229,40 @@ export const hqServicesMockApi: Pick<
     }),
   safeguardingAssignments: async (viewer) => {
     allow(viewer, 'safeguarding.case.assign');
-    return copy(page(store.safeguardingCases));
+    return copy(
+      page(
+        store.safeguardingCases.map((c) => ({
+          id: c.id,
+          tenantId: c.tenantId,
+          priority: c.priority,
+          status: c.status,
+          createdAt: c.createdAt,
+          assigneePersonIds: ['00000000-0000-4000-8000-00000000sg02'],
+        })),
+      ),
+    );
   },
-  assignSafeguardingCase: (viewer, caseId, officerPersonId, key) =>
+  safeguardingEligibleOfficers: async (viewer, caseId) => {
+    allow(viewer, 'safeguarding.case.assign');
+    return copy({
+      caseId,
+      personIds: [
+        '00000000-0000-4000-8000-00000000sg02',
+        '00000000-0000-4000-8000-00000000sg03',
+      ],
+    });
+  },
+  assignSafeguardingCase: (viewer, caseId, body, key) =>
     once(key, () => {
       allow(viewer, 'safeguarding.case.assign');
       const sum = find(store.safeguardingCases, caseId);
-      if (officerPersonId === viewer.personId) throw notOwn();
+      if (body.personId === viewer.personId) throw notOwn();
       sum.rowVersion += 1;
-      return sum;
+      return {
+        id: `00000000-0000-4000-8000-${String(650 + sum.rowVersion).padStart(12, '0')}`,
+        caseId,
+        personId: body.personId,
+      };
     }),
   createSafeguardingReport: (viewer, tenantId, body, key) =>
     once(key, () => {

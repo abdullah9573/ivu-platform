@@ -3,12 +3,13 @@
 import type {
   BreakGlassReviewPage,
   DataExportPage,
+  SafeguardingAssignmentPage,
   SafeguardingCasePage,
   SafeguardingOutcome,
 } from '@ivu/contracts';
 import type { UseQueryResult } from '@tanstack/react-query';
-import { useState } from 'react';
-import { Button, DataTable, Dialog, EmptyState, Select, StatusChip, TextField } from '@/design-system';
+import { useEffect, useState } from 'react';
+import { Button, DataTable, Dialog, EmptyState, Select, StatusChip } from '@/design-system';
 import { useViewer } from '@/features/auth/useViewer';
 import { api } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
@@ -130,12 +131,12 @@ function DataExportsTable({ q, busy, run }: { q: UseQueryResult<DataExportPage>;
 }
 
 /** Safeguarding officer queue (`handle`) and routing queue (`assign`, IDs only). */
-export function SafeguardingTab({ q, busy, run }: { q: UseQueryResult<SafeguardingCasePage>; busy: boolean; run: RunAction }) {
+export function SafeguardingTab({ q, busy, run }: { q: UseQueryResult<SafeguardingCasePage | SafeguardingAssignmentPage>; busy: boolean; run: RunAction }) {
   const viewer = useViewer();
   const keyFor = useIdempotencyKey();
   const canHandle = viewer.permissions.includes('safeguarding.case.handle');
   const canAssign = viewer.permissions.includes('safeguarding.case.assign');
-  const [closingId, setClosingId] = useState<string | null>(null);
+  const [closing, setClosing] = useState<{ id: string; rowVersion: number } | null>(null);
   const [assignId, setAssignId] = useState<string | null>(null);
 
   return (
@@ -154,12 +155,12 @@ export function SafeguardingTab({ q, busy, run }: { q: UseQueryResult<Safeguardi
                 { key: 'createdAt', label: 'Reported', render: (r) => formatDateTime(r.createdAt) },
                 { key: 'status', label: 'Status', render: (r) => <StatusChip tone={r.status === 'open' ? 'danger' : 'success'}>{SG_STATUS[r.status]}</StatusChip> },
                 {
-                  key: 'rowVersion',
+                  key: 'tenantId',
                   label: 'Action',
                   render: (r) => (
                     <span className="row">
                       {canAssign && r.status === 'open' ? <Button disabled={busy} onClick={() => setAssignId(r.id)}>Assign</Button> : null}
-                      {canHandle && r.status === 'open' ? <Button disabled={busy} onClick={() => setClosingId(r.id)}>Close case</Button> : null}
+                      {canHandle && r.status === 'open' && 'rowVersion' in r ? <Button disabled={busy} onClick={() => setClosing({ id: r.id, rowVersion: r.rowVersion })}>Close case</Button> : null}
                       {r.status === 'closed' ? <span>Closed</span> : null}
                     </span>
                   ),
@@ -169,17 +170,17 @@ export function SafeguardingTab({ q, busy, run }: { q: UseQueryResult<Safeguardi
           )
         }
       </HqQueryState>
-      <CloseCaseDialog caseId={closingId} busy={busy} onClose={() => setClosingId(null)} run={run} keyFor={keyFor} />
+      <CloseCaseDialog target={closing} busy={busy} onClose={() => setClosing(null)} run={run} keyFor={keyFor} />
       <AssignCaseDialog caseId={assignId} busy={busy} onClose={() => setAssignId(null)} run={run} keyFor={keyFor} />
     </>
   );
 }
 
-function CloseCaseDialog({ caseId, busy, onClose, run, keyFor }: { caseId: string | null; busy: boolean; onClose: () => void; run: RunAction; keyFor: ReturnType<typeof useIdempotencyKey> }) {
+function CloseCaseDialog({ target, busy, onClose, run, keyFor }: { target: { id: string; rowVersion: number } | null; busy: boolean; onClose: () => void; run: RunAction; keyFor: ReturnType<typeof useIdempotencyKey> }) {
   const viewer = useViewer();
   const [outcome, setOutcome] = useState<SafeguardingOutcome>('support_provided');
   return (
-    <Dialog open={Boolean(caseId)} title="Close safeguarding case" onClose={onClose}>
+    <Dialog open={Boolean(target)} title="Close safeguarding case" onClose={onClose}>
       <Select
         label="Outcome"
         value={outcome}
@@ -192,7 +193,7 @@ function CloseCaseDialog({ caseId, busy, onClose, run, keyFor }: { caseId: strin
         ]}
       />
       <div className="row">
-        <Button variant="primary" disabled={busy} onClick={() => caseId && void run(async () => { await api.closeSafeguardingCase(viewer, caseId, { outcome, rowVersion: 1 }, keyFor(['sg-c', caseId, outcome])); onClose(); }, 'Case closed.')}>Close case</Button>
+        <Button variant="primary" disabled={busy} onClick={() => target && void run(async () => { await api.closeSafeguardingCase(viewer, target.id, { outcome, rowVersion: target.rowVersion }, keyFor(['sg-c', target.id, target.rowVersion, outcome])); onClose(); }, 'Case closed.')}>Close case</Button>
         <Button onClick={onClose}>Cancel</Button>
       </div>
     </Dialog>
@@ -201,12 +202,28 @@ function CloseCaseDialog({ caseId, busy, onClose, run, keyFor }: { caseId: strin
 
 function AssignCaseDialog({ caseId, busy, onClose, run, keyFor }: { caseId: string | null; busy: boolean; onClose: () => void; run: RunAction; keyFor: ReturnType<typeof useIdempotencyKey> }) {
   const viewer = useViewer();
-  const [officerId, setOfficerId] = useState('');
+  const [officers, setOfficers] = useState<string[]>([]);
+  const [personId, setPersonId] = useState('');
+  const [mode, setMode] = useState<'reassign' | 'add'>('reassign');
+  const [loadError, setLoadError] = useState('');
+  useEffect(() => {
+    if (!caseId) return;
+    setLoadError('');
+    void api.safeguardingEligibleOfficers(viewer, caseId).then((res) => {
+      setOfficers(res.personIds);
+      setPersonId(res.personIds[0] ?? '');
+    }).catch(() => setLoadError('We could not load eligible officers.'));
+  }, [caseId, viewer]);
   return (
     <Dialog open={Boolean(caseId)} title="Assign safeguarding officer" onClose={onClose}>
-      <TextField label="Eligible officer ID" value={officerId} onChange={(e) => setOfficerId(e.target.value)} />
+      {loadError ? <p role="alert">{loadError}</p> : officers.length > 0 ? (
+        <Select label="Eligible officer" value={personId} onChange={setPersonId} options={officers.map((id) => ({ value: id, label: `Officer ${id.slice(0, 8)}` }))} />
+      ) : (
+        <p className="muted">No eligible officers available for this case.</p>
+      )}
+      <Select label="Assignment mode" value={mode} onChange={(v) => setMode(v as 'reassign' | 'add')} options={[{ value: 'reassign', label: 'Reassign (replace current officers)' }, { value: 'add', label: 'Add alongside current officers' }]} />
       <div className="row">
-        <Button variant="primary" disabled={busy || !officerId.trim()} onClick={() => caseId && void run(async () => { await api.assignSafeguardingCase(viewer, caseId, officerId.trim(), keyFor(['sg-a', caseId, officerId])); onClose(); setOfficerId(''); }, 'Case assigned.')}>Assign officer</Button>
+        <Button variant="primary" disabled={busy || !personId} onClick={() => caseId && void run(async () => { await api.assignSafeguardingCase(viewer, caseId, { personId, mode }, keyFor(['sg-a', caseId, personId, mode])); onClose(); }, 'Case assigned.')}>Assign officer</Button>
         <Button onClick={onClose}>Cancel</Button>
       </div>
     </Dialog>
