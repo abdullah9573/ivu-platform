@@ -143,6 +143,30 @@ export const FranchiseRenewalSchema = z.strictObject({
   reminders: z.array(RenewalReminderSchema),
 });
 
+/**
+ * The franchise's own view of a remediation item (owner decision
+ * 2026-12-25 on PR #140): no HQ staff person id. `ownerPersonId` and an
+ * evidence's `submittedBy` are kept only when they are current staff of the
+ * franchise, and null otherwise; `createdBy` and `closedBy` (always HQ) are
+ * null.
+ */
+export const OwnRemediationItemSchema = RemediationItemSchema.extend({
+  ownerPersonId: UUID.nullable(),
+  createdBy: UUID.nullable(),
+  closedBy: UUID.nullable(),
+  evidence: z.array(RemediationEvidenceSchema.extend({ submittedBy: UUID.nullable() })),
+});
+
+/** The franchise's own view of a renewal case: `openedBy` and `decidedBy` (HQ) are null. */
+export const OwnRenewalCaseSchema = RenewalCaseSchema.extend({
+  items: z.array(OwnRemediationItemSchema),
+});
+
+/** The franchise's own view of its renewal (`GET /v1/franchises/{tenantId}/renewal/own`). */
+export const OwnFranchiseRenewalSchema = FranchiseRenewalSchema.extend({
+  case: OwnRenewalCaseSchema.nullable(),
+});
+
 /** Body of opening a case for the current version before its first reminder. */
 export const OpenRenewalCaseRequestSchema = z.strictObject({});
 
@@ -198,6 +222,9 @@ export type RenewalCase = z.infer<typeof RenewalCaseSchema>;
 export type RenewalReminder = z.infer<typeof RenewalReminderSchema>;
 export type RenewalAgreementVersion = z.infer<typeof RenewalAgreementVersionSchema>;
 export type FranchiseRenewal = z.infer<typeof FranchiseRenewalSchema>;
+export type OwnRemediationItem = z.infer<typeof OwnRemediationItemSchema>;
+export type OwnRenewalCase = z.infer<typeof OwnRenewalCaseSchema>;
+export type OwnFranchiseRenewal = z.infer<typeof OwnFranchiseRenewalSchema>;
 export type OpenRenewalCaseRequest = z.infer<typeof OpenRenewalCaseRequestSchema>;
 export type CreateRemediationItemRequest = z.infer<typeof CreateRemediationItemRequestSchema>;
 export type SubmitRemediationEvidenceRequest = z.infer<

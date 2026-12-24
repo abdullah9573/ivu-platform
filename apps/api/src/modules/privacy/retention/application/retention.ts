@@ -43,6 +43,13 @@ export const RETENTION_PURGES: readonly RetentionPurge[] = [
   { category: 'dsr_export_package', fn: 'privacy.purge_expired_export_packages' },
 ];
 
+/**
+ * Categories whose rows keep their own data keys: their modules' worker
+ * tasks destroy the keys (runRowKeySweep(), task 67c), since the key store
+ * is outside the database. They count as handled here.
+ */
+export const KEY_SWEEP_CATEGORIES: readonly string[] = ['accommodation', 'helpdesk_ticket'];
+
 /** Rows removed per call; a run repeats until a batch comes back short. */
 export const RETENTION_BATCH = 500;
 const MAX_BATCHES = 20;
@@ -105,7 +112,10 @@ export async function runRetention(
     `SELECT DISTINCT r.data_category FROM privacy.retention_rules r
       WHERE r.status = 'published' AND r.country_code IS NOT NULL`,
   );
-  const handled = new Set(RETENTION_PURGES.map((purge) => purge.category));
+  const handled = new Set([
+    ...RETENTION_PURGES.map((purge) => purge.category),
+    ...KEY_SWEEP_CATEGORIES,
+  ]);
   for (const row of countryRules.rows) {
     if (handled.has(row.data_category)) {
       alert?.({

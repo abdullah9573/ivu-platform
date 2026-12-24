@@ -140,10 +140,9 @@ export class AccessTokenVerifier {
     return this.readClaims(payload);
   }
 
-  private readClaims(payload: JWTPayload): VerifiedAccessToken {
+  /** The principal kind from the audience, and the client it must come from. */
+  private principalOf(payload: JWTPayload): { kind: PrincipalKind; clientId: string } {
     const { options } = this;
-    if (payload.typ !== ACCESS_TOKEN_PAYLOAD_TYPE) throw new InvalidTokenError('type');
-
     const audiences = typeof payload.aud === 'string' ? [payload.aud] : (payload.aud ?? []);
     const forPerson = audiences.includes(options.personAudience);
     const forService = audiences.includes(options.serviceAudience);
@@ -155,6 +154,14 @@ export class AccessTokenVerifier {
     if (typeof clientId !== 'string' || !allowedClients.includes(clientId)) {
       throw new InvalidTokenError('client');
     }
+    return { kind, clientId };
+  }
+
+  private readClaims(payload: JWTPayload): VerifiedAccessToken {
+    const { options } = this;
+    if (payload.typ !== ACCESS_TOKEN_PAYLOAD_TYPE) throw new InvalidTokenError('type');
+
+    const { kind, clientId } = this.principalOf(payload);
 
     const {
       sub,

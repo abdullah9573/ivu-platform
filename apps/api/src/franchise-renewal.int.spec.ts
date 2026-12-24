@@ -1123,10 +1123,22 @@ describe('franchise renewal reminders and remediation (M1-50)', () => {
 
       const own = await readOwnRenewal(api.reader, await callerOf(admin), tenantId);
       expect(own.case!.items.map((item) => item.id).sort()).toEqual([local.id, hqItem.id].sort());
+      // No HQ staff person id reaches the franchise (owner decision 2026-12-25):
+      // the franchise's own staff owner stays, HQ's owner, creator and opener do not.
+      expect(own.case!.openedBy).toBeNull();
+      const byId = new Map(own.case!.items.map((item) => [item.id, item]));
+      expect(byId.get(local.id)).toMatchObject({
+        ownerPersonId: localStaff.personId,
+        createdBy: null,
+      });
+      expect(byId.get(hqItem.id)).toMatchObject({ ownerPersonId: null, createdBy: null });
+      expect(JSON.stringify(own)).not.toContain(directorA.personId);
+      expect(JSON.stringify(own)).not.toContain(directorB.personId);
 
       const submitted = await submitOwn(admin, tenantId, local.id, local.rowVersion);
       const after = submitted.renewal.case!.items.find((item) => item.id === local.id)!;
       expect(after).toMatchObject({ status: 'evidence_submitted' });
+      // The franchise admin is franchise staff: their own submission stays named.
       expect(after.evidence[0]!.submittedBy).toBe(admin.personId);
       // An HQ item is not the franchise's to evidence: its row lock sees none.
       await expect(submitOwn(admin, tenantId, hqItem.id, hqItem.rowVersion)).rejects.toBeInstanceOf(

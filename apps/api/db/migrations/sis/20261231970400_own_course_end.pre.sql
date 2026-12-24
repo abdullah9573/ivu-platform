@@ -15,6 +15,7 @@
 -- enrollment is not found, never "not yours") and the reason is always
 -- `student_request`.
 --
+-- migration-safety: allow AUDIT_SCHEMA -- reason: the self steps write their audit events (codes and ids only, D12) only through the existing sis.course_audit() under the existing HQ-stream policy of 20261230400300, as the registrar's steps do; no statement here changes the audit schema
 -- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: one definer owned by the NOLOGIN fn_sis_courses (D3), executable only by app_api as FUNCTION_GRANTS lists
 
 CREATE FUNCTION sis.end_own_course_enrollment(p_course_enrollment_id uuid, p_action text,

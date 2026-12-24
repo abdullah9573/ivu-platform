@@ -405,6 +405,9 @@ export {
   FranchiseRenewalSchema,
   NonRenewalReasonSchema,
   OpenRenewalCaseRequestSchema,
+  OwnFranchiseRenewalSchema,
+  OwnRemediationItemSchema,
+  OwnRenewalCaseSchema,
   RemediationAssigneeSchema,
   RemediationCategorySchema,
   RemediationEvidenceSchema,
@@ -423,6 +426,9 @@ export {
   type FranchiseRenewal,
   type NonRenewalReason,
   type OpenRenewalCaseRequest,
+  type OwnFranchiseRenewal,
+  type OwnRemediationItem,
+  type OwnRenewalCase,
   type RemediationAssignee,
   type RemediationCategory,
   type RemediationEvidence,
@@ -1127,6 +1133,10 @@ export {
   AccessibilityCaseParamsSchema,
   RecordAccommodationRequestSchema,
   RecordedAccommodationSchema,
+  CaseAccommodationParamsSchema,
+  StudentAccommodationParamsSchema,
+  EndAccommodationRequestSchema,
+  ReplaceAccommodationRequestSchema,
   type AdmissionEvidence,
   type HistoryProgram,
   type HistoryCourse,
@@ -1136,6 +1146,7 @@ export {
   type AccommodationList,
   type RecordAccommodationRequest,
   type RecordedAccommodation,
+  type EndAccommodationRequest,
 } from './sis/student-record.js';
 // Enrolment letters (Milestone 1 task 58).
 export {

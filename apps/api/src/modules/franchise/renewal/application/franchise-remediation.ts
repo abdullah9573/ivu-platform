@@ -1,11 +1,19 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import type { FranchiseRenewal, SubmitRemediationEvidenceRequest } from '@ivu/contracts';
+import type {
+  FranchiseRenewal,
+  OwnFranchiseRenewal,
+  OwnRemediationItem,
+  RemediationItem,
+  SubmitRemediationEvidenceRequest,
+} from '@ivu/contracts';
 import { sql } from 'drizzle-orm';
 import {
   HQ_TENANT_ID,
+  withTransactionContext,
   type Database,
   type TransactionContext,
 } from '../../../../platform/index.js';
+import { findActiveMembershipId } from '../../../identity/index.js';
 import {
   assertCheckedFile,
   auditStep,
@@ -25,8 +33,11 @@ import { execute, lockItem, written, type RenewalOutcome } from './renewal-steps
 // the evidence, as another person (four eyes), and decides the renewal.
 // Every read and write runs in the caller's scope narrowed to the franchise
 // in the path (TEN-01), and the database checks both codes again
-// (migrations 20261231800000 and 20261231800100): another franchise's case,
-// an HQ-assigned item or a closed item is never written.
+// (migrations 20261231970000 and 20261231970100): another franchise's case,
+// an HQ-assigned item or a closed item is never written. The franchise's
+// view shows no HQ staff person id (owner decision 2026-12-25 on PR #140):
+// the owner and the evidence submitters only when they are current staff of
+// the franchise, and never who created, closed, opened or decided.
 
 /**
  * The caller's scope narrowed to their franchise, or 404 when the path names
@@ -42,13 +53,71 @@ export function franchiseRenewalContext(
   return { tenantIds: [tenantId], personId: caller.personId, scopeAll: false };
 }
 
-/** The franchise's own renewal: its current version, latest case and reminders. */
+/** The ids among `personIds` that are current staff of the franchise (identity's own read, D9). */
+async function franchiseStaff(
+  db: Database,
+  context: TransactionContext,
+  tenantId: string,
+  personIds: readonly string[],
+): Promise<ReadonlySet<string>> {
+  return withTransactionContext(db, context, async (tx) => {
+    const staff = new Set<string>();
+    for (const personId of new Set(personIds)) {
+      if ((await findActiveMembershipId(tx, tenantId, personId)) !== null) staff.add(personId);
+    }
+    return staff;
+  });
+}
+
+function ownItem(item: RemediationItem, staff: ReadonlySet<string>): OwnRemediationItem {
+  const shown = (personId: string): string | null => (staff.has(personId) ? personId : null);
+  return {
+    ...item,
+    ownerPersonId: shown(item.ownerPersonId),
+    createdBy: null,
+    closedBy: null,
+    evidence: item.evidence.map((entry) => ({ ...entry, submittedBy: shown(entry.submittedBy) })),
+  };
+}
+
+/** The renewal without HQ staff person ids, for the franchise (owner decision 2026-12-25). */
+async function ownView(
+  db: Database,
+  context: TransactionContext,
+  renewal: FranchiseRenewal,
+): Promise<OwnFranchiseRenewal> {
+  if (renewal.case === null) return { ...renewal, case: null };
+  const items = renewal.case.items;
+  const people = items.flatMap((item) => [
+    item.ownerPersonId,
+    ...item.evidence.map((entry) => entry.submittedBy),
+  ]);
+  const staff = await franchiseStaff(db, context, renewal.tenantId, people);
+  return {
+    ...renewal,
+    case: {
+      ...renewal.case,
+      openedBy: null,
+      decidedBy: null,
+      items: items.map((item) => ownItem(item, staff)),
+    },
+  };
+}
+
+/** The franchise's own renewal: its current version, latest case and reminders, no HQ staff ids. */
 export async function readOwnRenewal(
   db: Database,
   caller: OnboardingCaller,
   tenantId: string,
-): Promise<FranchiseRenewal> {
-  return readRenewalView(db, franchiseRenewalContext(caller, tenantId), tenantId);
+): Promise<OwnFranchiseRenewal> {
+  const context = franchiseRenewalContext(caller, tenantId);
+  return ownView(db, context, await readRenewalView(db, context, tenantId));
+}
+
+/** A franchise write's outcome and its own view of the renewal after it. */
+export interface OwnRenewalOutcome {
+  readonly outcome: RenewalOutcome['outcome'];
+  readonly renewal: OwnFranchiseRenewal;
 }
 
 /**
@@ -62,7 +131,7 @@ export async function submitOwnRemediationEvidence(
   write: OnboardingWrite,
   itemId: string,
   body: SubmitRemediationEvidenceRequest,
-): Promise<RenewalOutcome> {
+): Promise<OwnRenewalOutcome> {
   const { caller, tenantId } = write;
   const context = franchiseRenewalContext(caller, tenantId);
   await assertCheckedFile(db, context, tenantId, body.fileId, 'franchise.remediation_evidence');
@@ -93,5 +162,8 @@ export async function submitOwnRemediationEvidence(
     });
     return written('franchise.remediation_evidence', result.rows[0]!.id, 201);
   });
-  return { outcome, renewal: await readRenewalView(db, context, tenantId) };
+  return {
+    outcome,
+    renewal: await ownView(db, context, await readRenewalView(db, context, tenantId)),
+  };
 }

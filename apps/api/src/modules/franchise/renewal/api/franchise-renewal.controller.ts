@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Header, Inject, Param, Post } from '@nestjs/common';
-import { FranchiseRenewalSchema, type FranchiseRenewal } from '@ivu/contracts';
+import { OwnFranchiseRenewalSchema, type OwnFranchiseRenewal } from '@ivu/contracts';
 import {
   API_DATABASE,
   ApiRoute,
@@ -36,8 +36,9 @@ import {
 // open items HQ assigned to the franchise
 // (`franchise.remediation_evidence.submit`), each on the franchise in the
 // path (404 outside the caller's scope); the database checks both codes
-// again. HQ's routes on the same case stay under `.../renewal`. Submitting
-// needs an Idempotency-Key.
+// again. The answer shows no HQ staff person id (owner decision
+// 2026-12-25). HQ's routes on the same case stay under `.../renewal`.
+// Submitting needs an Idempotency-Key.
 
 const TENANT = { type: 'tenant', from: 'param', name: 'tenantId' } as const;
 const SMALL_BODY_BYTES = 2048;
@@ -54,14 +55,14 @@ export class FranchiseRenewalController {
     summary:
       "The franchise's own renewal: its current agreement version, latest renewal case and reminders",
     status: 200,
-    response: FranchiseRenewalSchema,
+    response: OwnFranchiseRenewalSchema,
     errors: [403, 404, 503],
   })
   read(
     @Param() params: RenewalParamsDto,
     @CurrentPrincipal() principal: Principal | undefined,
     @CurrentAuthorization() authorization: RequestAuthorization | undefined,
-  ): Promise<FranchiseRenewal> {
+  ): Promise<OwnFranchiseRenewal> {
     return readOwnRenewal(
       this.api.reader,
       onboardingCallerOf(principal, authorization),
@@ -78,7 +79,7 @@ export class FranchiseRenewalController {
     summary:
       "Submit the caller's checked evidence upload for an open item HQ assigned to the franchise",
     status: 201,
-    response: FranchiseRenewalSchema,
+    response: OwnFranchiseRenewalSchema,
     errors: [403, 404, 409, 422, 503],
   })
   async submitEvidence(
@@ -87,7 +88,7 @@ export class FranchiseRenewalController {
     @CurrentPrincipal() principal: Principal | undefined,
     @CurrentAuthorization() authorization: RequestAuthorization | undefined,
     @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
-  ): Promise<IdempotentResponse<FranchiseRenewal>> {
+  ): Promise<IdempotentResponse<OwnFranchiseRenewal>> {
     const outcome = await submitOwnRemediationEvidence(
       this.api.writer,
       onboardingWriteOf(principal, authorization, idempotency, params.tenantId),

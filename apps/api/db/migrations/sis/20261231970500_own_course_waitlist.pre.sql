@@ -13,6 +13,7 @@
 -- caller is the student (sis.require_own_change() and the student check;
 -- another student's program enrollment or place is not found).
 --
+-- migration-safety: allow AUDIT_SCHEMA -- reason: the self steps write their audit events (codes and ids only, D12) only through the existing sis.course_audit() under the existing HQ-stream policy of 20261230400300, as the registrar's steps do; no statement here changes the audit schema
 -- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: two definers owned by the NOLOGIN fn_sis_courses (D3), executable only by app_api as FUNCTION_GRANTS lists
 
 CREATE FUNCTION sis.join_own_course_waitlist(p_program_enrollment_id uuid,

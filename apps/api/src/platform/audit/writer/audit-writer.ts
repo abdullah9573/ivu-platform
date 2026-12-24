@@ -161,19 +161,11 @@ export interface AuditWriterOptions {
 
 type InsertRow = typeof auditEventsInsert.$inferInsert;
 
-/** Builds the row; throws before anything is sent when details break a rule. */
-export function auditEventRow(input: AuditEventInput, options: AuditWriterOptions = {}): InsertRow {
-  if (input.actor.type !== 'system' && input.actor.id === null) {
-    throw new AuditEventError('audit.actor_id_required');
-  }
-  const occurredAt = input.occurredAt.getTime();
-  if (
-    !Number.isFinite(occurredAt) ||
-    occurredAt < MIN_OCCURRED_AT ||
-    occurredAt > MAX_OCCURRED_AT
-  ) {
-    throw new AuditEventError('audit.occurred_at_range');
-  }
+/** The checked details of an event: plain ones against their registered schema. */
+function checkedDetails(
+  input: AuditEventInput,
+  options: AuditWriterOptions,
+): { schemaVersion: number; details: Buffer | null; detailsDekId: string | null } {
   let schemaVersion = 1;
   let details: Buffer | null = null;
   let detailsDekId: string | null = null;
@@ -194,7 +186,11 @@ export function auditEventRow(input: AuditEventInput, options: AuditWriterOption
     details = Buffer.from(ciphertext.bytes);
     detailsDekId = ciphertext.keyId;
   }
-  const source = input.sourceContext;
+  return { schemaVersion, details, detailsDekId };
+}
+
+/** The one key id of the encrypted source context (both parts under the same key), or null. */
+function checkedContextKeyId(source: AuditEventInput['sourceContext']): string | null {
   const contextParts = [source?.sourceIp, source?.userAgent].filter(
     (part): part is Ciphertext => part !== undefined,
   );
@@ -205,6 +201,25 @@ export function auditEventRow(input: AuditEventInput, options: AuditWriterOption
     }
     if (!isEnvelope(part.bytes)) throw new AuditEventError('audit.envelope_invalid');
   }
+  return contextKeyId;
+}
+
+/** Builds the row; throws before anything is sent when details break a rule. */
+export function auditEventRow(input: AuditEventInput, options: AuditWriterOptions = {}): InsertRow {
+  if (input.actor.type !== 'system' && input.actor.id === null) {
+    throw new AuditEventError('audit.actor_id_required');
+  }
+  const occurredAt = input.occurredAt.getTime();
+  if (
+    !Number.isFinite(occurredAt) ||
+    occurredAt < MIN_OCCURRED_AT ||
+    occurredAt > MAX_OCCURRED_AT
+  ) {
+    throw new AuditEventError('audit.occurred_at_range');
+  }
+  const { schemaVersion, details, detailsDekId } = checkedDetails(input, options);
+  const source = input.sourceContext;
+  const contextKeyId = checkedContextKeyId(source);
   return {
     tenantId: input.tenantId,
     occurredAt: input.occurredAt,
