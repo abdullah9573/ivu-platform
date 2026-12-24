@@ -35,6 +35,10 @@ export const REFUND_ERROR_STATUS = {
   'finance.refund_rules_permission': 403,
   'finance.refund_rules_hq_only': 422,
   'finance.refund_rule_backdated': 422,
+  // Below the pilot default of Decisions 36 (Milestone 2 task 6).
+  'finance.refund_rule_below_floor': 422,
+  // A withdrawal refund's credit note is requested with it (task 6).
+  'finance.credit_note_refund_invalid': 409,
   'finance.refund_rule_pending': 409,
   'finance.refund_rule_decided': 409,
 } as const;

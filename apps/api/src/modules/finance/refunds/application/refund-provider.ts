@@ -18,6 +18,7 @@ import {
   type FinanceWriteRequest,
 } from '../../shared/application/finance-access.js';
 import { RefundError } from '../domain/refund-error.js';
+import { rejectRefundCreditNote } from './refund-credit-notes.js';
 import { refundRefusalsMapped } from './refund-access.js';
 
 // Step 3 of a refund (Milestone 1 task 54; Decisions 36; database design
@@ -153,6 +154,11 @@ async function recordProviderAnswer(
            WHERE f.tenant_id = ${request.tenantId}::uuid AND f.id = ${refundId}::uuid`,
     );
     await auditRefund(tx, request, refundId, facts, `finance.refund.${status}`);
+    // A failed refund takes its unpaid-rest credit note with it (Milestone 2
+    // task 6): the note is issued only for a succeeded refund.
+    if (status === 'failed') {
+      await rejectRefundCreditNote(tx, request, refundId, facts.payer_person_id, 'refund_failed');
+    }
     return;
   }
   await recordSucceeded(tx, request, refundId, facts, answer, now);

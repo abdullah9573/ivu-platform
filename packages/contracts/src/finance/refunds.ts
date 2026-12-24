@@ -83,6 +83,8 @@ export const RefundSchema = z.strictObject({
   decidedBy: UUID.nullable(),
   refundDate: DateSchema.nullable(),
   journalEntryId: UUID.nullable(),
+  /** The credit note of a withdrawal's unpaid rest requested with it (Milestone 2 task 6). */
+  creditNoteId: UUID.nullable(),
 });
 
 /** Query of GET /v1/tenants/{tenantId}/refunds. */
