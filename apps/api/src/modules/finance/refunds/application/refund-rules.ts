@@ -24,6 +24,7 @@ import {
   type FinanceWriteRequest,
 } from '../../shared/application/finance-access.js';
 import { RefundError } from '../domain/refund-error.js';
+import { belowRefundFloor } from '../domain/refund-floor.js';
 import { refundProblem, refundRefusalsMapped, refundWrite } from './refund-access.js';
 
 // The franchise refund rules (Milestone 1 task 54; REG-06, CMS-FIN-03;
@@ -140,6 +141,11 @@ export async function proposeRefundRule(
     readTenantStatus(tx, rulesTenantId),
   );
   if (status === null) throw refundProblem(new RefundError('finance.rules_tenant_not_found'));
+  // Never below the pilot default of Decisions 36 (Milestone 2 task 6; the
+  // database checks it too, refund_rule_versions_floor).
+  if (belowRefundFloor(body.preTermRefundBp, body.proRataUntilBp)) {
+    throw refundProblem(new RefundError('finance.refund_rule_below_floor'));
+  }
   const outcome = await refundWrite(
     db,
     request,

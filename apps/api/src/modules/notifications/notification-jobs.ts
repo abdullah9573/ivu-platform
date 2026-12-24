@@ -30,6 +30,7 @@ import { ENROLLMENT_WINDOW_CLOSING_TRIGGER } from './triggers/application/enroll
 import { ADMISSIONS_NOTICE_TRIGGERS } from './triggers/application/admissions-notices.js';
 import { RENEWAL_NOTICE_TRIGGERS } from './triggers/application/renewal-notices.js';
 import { TRANSFER_COMPLETED_TRIGGER } from './triggers/application/transfer-completed.js';
+import { REFUND_SUCCEEDED_TRIGGER } from './triggers/application/refund-succeeded.js';
 import { INVITATION_CREATED_TRIGGER } from './triggers/application/invitation-created.js';
 import { INVITATION_EMAIL_KEY_SWEEP } from '../identity/index.js';
 
@@ -78,6 +79,8 @@ export const NOTIFICATION_TRIGGERS: readonly NotificationTrigger[] = [
   ...(RENEWAL_NOTICE_TRIGGERS as readonly NotificationTrigger[]),
   // Milestone 1 task 30: the student hears that their transfer is complete.
   TRANSFER_COMPLETED_TRIGGER as NotificationTrigger,
+  // Milestone 2 task 6: the student hears that their refund is complete.
+  REFUND_SUCCEEDED_TRIGGER as NotificationTrigger,
   // Milestone 2 task 3: the invitee gets the invitation with its one-time
   // code, made at send time (decision log 2026-12-20, review DN3).
   INVITATION_CREATED_TRIGGER as NotificationTrigger,

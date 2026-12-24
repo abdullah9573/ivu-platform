@@ -10,7 +10,7 @@ import {
 
 // What the notification module's invitation email reads and writes in
 // identity (Milestone 2 task 3; SRS OPS-05, CMS-AWARD-05; migration
-// 20270104000000; threat model IDN-12). The invitee's address is kept
+// 20270113500000; threat model IDN-12). The invitee's address is kept
 // encrypted under the invitation's own data key until the email is sent;
 // the one-time token is made at send time, only its SHA-256 is stored, and
 // the token itself goes only into the email: never into a log, a URL, a

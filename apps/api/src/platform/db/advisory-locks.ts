@@ -115,7 +115,7 @@ export const ADVISORY_LOCK_KEYS = {
   exportLinks: 25,
   /**
    * admissions.check_duplicate_lead() and the first-contact step of
-   * admissions.guard_lead_change(): a keyed lock class, not a single lock.
+   * admissions.guard_lead_change_v2(): a keyed lock class, not a single lock.
    * The duplicate checks and contacted steps of one tenant run one at a
    * time, so their per-minute and daily limits count every earlier one (threat
    * model PG-12; Milestone 1 task 23). A new lead and

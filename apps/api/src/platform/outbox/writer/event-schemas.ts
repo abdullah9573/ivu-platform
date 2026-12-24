@@ -285,6 +285,15 @@ export const OUTBOX_EVENT_SCHEMAS: Readonly<Record<string, OutboxEventSchema>> =
     aggregateType: 'sis.enrollment_alert',
     fields: { alert_id: 'uuid' },
   },
+  // A refund succeeded (Milestone 2 task 6, CMS-FIN-03): the worker
+  // publishes each finance.refund_notices row on the refund's book; the
+  // notification job re-reads the notice, never the payload.
+  'finance.refund_notice.succeeded@1': {
+    eventType: 'finance.refund_notice.succeeded',
+    schemaVersion: 1,
+    aggregateType: 'finance.refund_notice',
+    fields: { notice_id: 'uuid' },
+  },
   // A student's transfer is complete (Milestone 1 task 30, OPS-06): the
   // worker publishes each sis.transfer_notices row on the receiving
   // franchise; the notification job re-reads the notice, never the payload.

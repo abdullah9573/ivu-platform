@@ -28,16 +28,18 @@
 -- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO, AUDIT_SCHEMA -- reason: definers (invite_member_v2 writes its audit event through core.write_identity_audit()) owned by the NOLOGIN fn_core_memberships (D3), executable only by app_api, app_api_hq and app_worker as FUNCTION_GRANTS lists; exact column grants of the RLS manifest entry for the token and the encrypted address
 
 -- A ciphertext always has its key; a key without a ciphertext is one whose
--- ciphertext an erasure cleared and the sweep has yet to destroy.
+-- ciphertext an erasure cleared and the sweep has yet to destroy. Both
+-- checks are added NOT VALID and validated after the deploy
+-- (20270113500010, D20); existing rows have neither column set.
 -- token_attempt: the delivery attempt that issued the current token hash
 -- (0: none yet); a lower attempt never replaces it (review finding 1).
 ALTER TABLE core.invitations
   ADD COLUMN email_enc bytea,
   ADD COLUMN email_dek_id uuid,
   ADD COLUMN token_attempt integer NOT NULL DEFAULT 0,
-  ADD CONSTRAINT invitations_token_attempt_nonnegative CHECK (token_attempt >= 0),
+  ADD CONSTRAINT invitations_token_attempt_nonnegative CHECK (token_attempt >= 0) NOT VALID,
   ADD CONSTRAINT invitations_email_enc_key
-    CHECK (email_enc IS NULL OR email_dek_id IS NOT NULL);
+    CHECK (email_enc IS NULL OR email_dek_id IS NOT NULL) NOT VALID;
 COMMENT ON COLUMN core.invitations.email_enc IS 'class=confidential; the invitee''s email, encrypted under email_dek_id until the invitation ends';
 COMMENT ON COLUMN core.invitations.email_dek_id IS 'class=internal';
 COMMENT ON COLUMN core.invitations.token_attempt IS 'class=internal';
