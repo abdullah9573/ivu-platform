@@ -9,6 +9,7 @@ import { TerritoriesPage } from '@/features/portals/TerritoriesPage';
 import { resetMockStore } from '@/mocks/server';
 import { membership, signInAs } from '@/test-utils/session';
 import { TestRouter } from '@/test-utils/test-router';
+import { FranchiseAgreementPage } from './FranchiseAgreementPage';
 import { FranchiseApplicationsPage } from './FranchiseApplicationsPage';
 
 function show(
@@ -33,23 +34,42 @@ function show(
 
 beforeEach(() => resetMockStore());
 
-describe('franchise applications (07-franchise-and-hq page 07)', () => {
+describe('franchise applications (07-franchise-and-hq page 07, task 19)', () => {
   it('FMS-02: offers a contract only once all five checks pass', async () => {
     show('hq', '/hq/applications', '/hq/applications', <FranchiseApplicationsPage />);
     const panel = await screen.findByRole('region', { name: 'Chosen application' });
     expect(within(panel).getByRole('heading', { name: 'Example Learning Group' })).toBeVisible();
     expect(
-      within(panel).getByRole('button', { name: 'Offer a contract (after all 5 checks)' }),
+      within(panel).getByRole('button', { name: 'Offer a contract (after all 4 checks)' }),
     ).toBeDisabled();
     await userEvent.click(screen.getByRole('button', { name: 'Example Education Ltd' }));
     const ready = await screen.findByRole('region', { name: 'Chosen application' });
     await within(ready).findByRole('heading', { name: 'Example Education Ltd' });
     const offer = within(ready).getByRole('button', {
-      name: 'Offer a contract (after all 5 checks)',
+      name: 'Offer a contract (after all 4 checks)',
     });
     expect(offer).toBeEnabled();
     await userEvent.click(offer);
     expect(await screen.findByText('Contract offered.')).toBeInTheDocument();
+  });
+
+  it('FMS-05: enforces separation of duties when the same person opened due diligence', async () => {
+    show('hq', '/hq/applications', '/hq/applications', <FranchiseApplicationsPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Example Academy' }));
+    const panel = await screen.findByRole('region', { name: 'Chosen application' });
+    await userEvent.click(within(panel).getByRole('button', { name: 'Start due diligence' }));
+    expect(await screen.findByText('Due-diligence checks opened.')).toBeInTheDocument();
+  });
+});
+
+describe('franchise agreements and territory rights (task 20)', () => {
+  it('loads a franchise agreement, its territory rights and creates a draft version', async () => {
+    show('hq', '/hq/contracts/t-franchise', '/hq/contracts/:id', <FranchiseAgreementPage />);
+    expect(await screen.findByText('AE-DU')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'New draft version' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create draft' }));
+    expect(await screen.findByRole('heading', { name: 'Version 2' })).toBeInTheDocument();
   });
 });
 

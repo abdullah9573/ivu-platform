@@ -1,14 +1,34 @@
 import {
   PublicCatalogQuerySchema,
+  type AgreementVersion,
+  type ApproveAgreementVersionRequest,
+  type ApproveFranchiseApplicationRequest,
   type CatalogDeliveryMode,
   type CatalogProgramLevel,
+  type CreateAgreementVersionRequest,
   type CreateInvitationRequest,
   type CreatedInvitation,
+  type CreateLeadRequest,
+  type DueDiligenceCheckType,
+  type FranchiseAgreement,
+  type FranchiseApplicationPage,
+  type FranchiseApplicationReview,
+  type GrantTerritoryRightRequest,
+  type Lead,
+  type LeadCommand,
+  type LeadForm,
+  type LeadPage,
   type Membership as StaffMembership,
   type PublicCatalogEntryDetail,
   type PublicCatalogFilters,
   type PublicCatalogPage,
+  type RecordContactRequest,
+  type RecordDueDiligenceCheckRequest,
+  type RecordSignedEvidenceRequest,
+  type RejectFranchiseApplicationRequest,
+  type WithdrawAgreementVersionRequest,
 } from '@ivu/contracts';
+import { createPilotApi } from './api-pilot';
 import type { InquiryReceipt, InquiryRequest } from '@/features/public/inquiry';
 import type * as fr from '@/features/franchise/model';
 import type * as fx from '@/mocks/fixtures';
@@ -556,6 +576,131 @@ export const liveApi = {
     ),
   territories: (tenantId: string) => http<pd.TerritoryNode[]>(tenantPath(tenantId, '/territories')),
 
+  // HQ franchise network (Milestone 1 task 42; tasks 19 and 20 contracts).
+  /** Franchise applications waiting for HQ review or already decided (task 19). */
+  hqFranchiseApplications: (_viewer: Viewer, cursor?: string) =>
+    http<FranchiseApplicationPage>(
+      `/franchise-applications${cursor ? `?cursor=${seg(cursor)}` : ''}`,
+    ),
+  /** One franchise application with its owners, documents and due-diligence checks (task 19). */
+  hqFranchiseApplication: (_viewer: Viewer, id: string) =>
+    http<FranchiseApplicationReview>(`/franchise-applications/${recordId(id)}`),
+  /** Starts due diligence on a submitted franchise application (task 19). */
+  startFranchiseDueDiligence: (_viewer: Viewer, id: string, key: string) =>
+    post<FranchiseApplicationReview>(`/franchise-applications/${recordId(id)}/due-diligence`, key),
+  /** Records one due-diligence check outcome (task 19). */
+  recordFranchiseCheck: (
+    _viewer: Viewer,
+    id: string,
+    checkType: DueDiligenceCheckType,
+    body: RecordDueDiligenceCheckRequest,
+    key: string,
+  ) =>
+    post<FranchiseApplicationReview>(
+      `/franchise-applications/${recordId(id)}/checks/${seg(checkType)}`,
+      key,
+      body,
+    ),
+  /** Approves a franchise application after all four checks pass (task 19; step-up). */
+  approveFranchiseApplication: (
+    _viewer: Viewer,
+    id: string,
+    body: ApproveFranchiseApplicationRequest,
+    key: string,
+  ) =>
+    post<FranchiseApplicationReview>(`/franchise-applications/${recordId(id)}/approve`, key, body),
+  /** Rejects a franchise application (task 19). */
+  rejectFranchiseApplication: (
+    _viewer: Viewer,
+    id: string,
+    body: RejectFranchiseApplicationRequest,
+    key: string,
+  ) =>
+    post<FranchiseApplicationReview>(`/franchise-applications/${recordId(id)}/reject`, key, body),
+  /** A franchise's agreement and versions (task 20). */
+  franchiseAgreement: (_viewer: Viewer, tenantId: string) =>
+    http<FranchiseAgreement>(tenantPath(tenantId, '/franchise-agreement')),
+  /** One agreement version with its programs, services, territory rights and approvals (task 20). */
+  agreementVersion: (_viewer: Viewer, tenantId: string, versionId: string) =>
+    http<AgreementVersion>(
+      tenantPath(tenantId, `/franchise-agreement/versions/${recordId(versionId)}`),
+    ),
+  /** Creates a new draft agreement version for a franchise tenant (task 20). */
+  createAgreementVersion: (
+    _viewer: Viewer,
+    tenantId: string,
+    body: CreateAgreementVersionRequest,
+    key: string,
+  ) => post<AgreementVersion>(tenantPath(tenantId, '/franchise-agreement/versions'), key, body),
+  /** Grants a territory right on a draft agreement version (task 20). */
+  grantTerritoryRight: (
+    _viewer: Viewer,
+    tenantId: string,
+    versionId: string,
+    body: GrantTerritoryRightRequest,
+    key: string,
+  ) =>
+    post<AgreementVersion>(
+      tenantPath(tenantId, `/franchise-agreement/versions/${recordId(versionId)}/territory-rights`),
+      key,
+      body,
+    ),
+  /** Removes a territory right from a draft agreement version (task 20). */
+  revokeTerritoryRight: (
+    _viewer: Viewer,
+    tenantId: string,
+    versionId: string,
+    rightId: string,
+    key: string,
+  ) =>
+    http<AgreementVersion>(
+      tenantPath(
+        tenantId,
+        `/franchise-agreement/versions/${recordId(versionId)}/territory-rights/${recordId(rightId)}`,
+      ),
+      { method: 'DELETE', headers: { 'Idempotency-Key': key } },
+    ),
+  /** Records the signed PDF evidence for a draft agreement version (task 20). */
+  recordAgreementSignedEvidence: (
+    _viewer: Viewer,
+    tenantId: string,
+    versionId: string,
+    body: RecordSignedEvidenceRequest,
+    key: string,
+  ) =>
+    post<AgreementVersion>(
+      tenantPath(tenantId, `/franchise-agreement/versions/${recordId(versionId)}/signed-evidence`),
+      key,
+      body,
+    ),
+  /** Approves an agreement version; two different HQ approvers sign it (task 20; step-up). */
+  approveAgreementVersion: (
+    _viewer: Viewer,
+    tenantId: string,
+    versionId: string,
+    body: ApproveAgreementVersionRequest,
+    key: string,
+  ) =>
+    post<AgreementVersion>(
+      tenantPath(tenantId, `/franchise-agreement/versions/${recordId(versionId)}/approve`),
+      key,
+      body,
+    ),
+  /** Withdraws an unsigned draft agreement version (task 20). */
+  withdrawAgreementVersion: (
+    _viewer: Viewer,
+    tenantId: string,
+    versionId: string,
+    body: WithdrawAgreementVersionRequest,
+    key: string,
+  ) =>
+    post<AgreementVersion>(
+      tenantPath(tenantId, `/franchise-agreement/versions/${recordId(versionId)}/withdraw`),
+      key,
+      body,
+    ),
+  ...createPilotApi({ http, post, patch, tenantPath, recordId, seg, route }),
+
   // Headquarters operations (Milestone 1 task 43). Each list is on the session's HQ tenant, in the
   // path (Decisions 17). A decision on a row a franchise owns (local fees, catalog entries,
   // applications it handles) is sent under the row's own tenant, as the task 3 contract does for
@@ -736,15 +881,26 @@ export const liveApi = {
     throw new ApiError(404, 'This feature is coming.');
   },
   /** Leads of the caller's franchise (task 23). */
-  leads: (viewer: Viewer) => http<fr.Lead[]>(`/tenants/${tenantOf(viewer)}/leads`),
+  leads: (viewer: Viewer, cursor?: string) =>
+    http<LeadPage>(`/tenants/${tenantOf(viewer)}/leads${cursor ? `?cursor=${seg(cursor)}` : ''}`),
   /** What the add-lead form offers: the franchise's catalog entries and the consent notice. */
-  leadForm: (viewer: Viewer) => http<fr.LeadForm>(`/tenants/${tenantOf(viewer)}/leads/form`),
+  leadForm: (viewer: Viewer) => http<LeadForm>(`/tenants/${tenantOf(viewer)}/leads/form`),
   /** Adds a lead with the person's consent. The server sets status, counsellor and times. */
-  createLead: (viewer: Viewer, body: fr.NewLead, key: string) =>
-    post<fr.Lead>(`/tenants/${tenantOf(viewer)}/leads`, key, body),
+  createLead: (viewer: Viewer, body: CreateLeadRequest, key: string) =>
+    post<Lead>(`/tenants/${tenantOf(viewer)}/leads`, key, body),
   /** One named command on a lead, such as the duplicate check. The server decides the result. */
-  leadCommand: (viewer: Viewer, id: string, command: fr.LeadCommand, key: string) =>
-    post<fr.Lead>(`/tenants/${tenantOf(viewer)}/leads/${seg(id)}/${route(command)}`, key),
+  leadCommand: (
+    viewer: Viewer,
+    id: string,
+    command: LeadCommand,
+    key: string,
+    contact?: RecordContactRequest,
+  ) =>
+    post<Lead>(
+      `/tenants/${tenantOf(viewer)}/leads/${seg(id)}/${route(command)}`,
+      key,
+      command === 'contacted' ? contact : undefined,
+    ),
   /** Applications this franchise handles (tasks 24, 26, 27). */
   franchiseApplications: (viewer: Viewer) =>
     http<fr.ApplicationSummary[]>(`/tenants/${tenantOf(viewer)}/applications`),
