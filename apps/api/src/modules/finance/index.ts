@@ -13,6 +13,10 @@
 // the follow-up of tasks 18, 31 and 27 (milestone "Follow-ups to merged
 // tasks"; decision log 2026-12-22 and 2026-12-26).
 export { ACCOUNTING_EXPORT, FinanceModule } from './finance.module.js';
+// The worker's finance tasks and the refund notices (Milestone 2 task 6).
+export { FINANCE_QUEUE, financeJobSet } from './finance-jobs.js';
+export { REFUND_NOTICE_EVENT, readRefundNotice } from './refunds/application/refund-notices.js';
+export type { RefundNoticeFacts } from './refunds/application/refund-notices.js';
 export type { FinanceModuleOptions } from './finance.module.js';
 export { createAccountingExport } from './accounting-export/infrastructure/accounting-export-factory.js';
 export type {
