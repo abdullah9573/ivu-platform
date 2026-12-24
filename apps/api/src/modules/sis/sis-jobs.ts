@@ -41,6 +41,33 @@ import {
 /** The tenant job queue of the sis module (no event jobs yet). */
 export const SIS_QUEUE = 'sis';
 
+/** The student transfer tasks (task 30): notices, due completions and the link repair. */
+function transferTasks(context: Parameters<ModuleJobSet['build']>[0]): ScheduledTask[] {
+  return [
+    {
+      name: 'sis-transfer-notices',
+      everyMs: 60 * 1000,
+      run: async () => {
+        await publishTransferNotices(context.db);
+      },
+    },
+    {
+      name: 'sis-transfer-completions',
+      everyMs: 5 * 60 * 1000,
+      run: async () => {
+        await completeDueTransfers(context.db);
+      },
+    },
+    {
+      name: 'sis-transfer-links',
+      everyMs: 15 * 60 * 1000,
+      run: async () => {
+        await repairTransferLinks(context.pool);
+      },
+    },
+  ];
+}
+
 /** The sis module's scheduled repairs. */
 export function sisJobSet(): ModuleJobSet {
   return {
@@ -65,27 +92,7 @@ export function sisJobSet(): ModuleJobSet {
             await publishEnrollmentAlerts(context.db);
           },
         },
-        {
-          name: 'sis-transfer-notices',
-          everyMs: 60 * 1000,
-          run: async () => {
-            await publishTransferNotices(context.db);
-          },
-        },
-        {
-          name: 'sis-transfer-completions',
-          everyMs: 5 * 60 * 1000,
-          run: async () => {
-            await completeDueTransfers(context.db);
-          },
-        },
-        {
-          name: 'sis-transfer-links',
-          everyMs: 15 * 60 * 1000,
-          run: async () => {
-            await repairTransferLinks(context.pool);
-          },
-        },
+        ...transferTasks(context),
         {
           name: 'sis-waitlist-expiry',
           everyMs: 5 * 60 * 1000,
