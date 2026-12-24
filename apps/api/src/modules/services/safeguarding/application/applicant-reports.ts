@@ -19,20 +19,24 @@ import {
 } from './safeguarding-access.js';
 import { mapped } from './safeguarding-errors.js';
 
-// A signed-in applicant's safeguarding report (Milestone 1 tasks 45 and
-// 45b; owner decision 2026-12-24).
+// A signed-in applicant's or student's own safeguarding report (Milestone 1
+// tasks 45 and 45b, owner decision 2026-12-24; for students Milestone 2
+// task 2, migration 20270102000200). The database decides the tenant: a
+// student's current franchise, otherwise the applicant's handling
+// franchise (task 45b rule).
 
 /**
- * The tenant a signed-in applicant reports to (owner decision 2026-12-24):
- * the handling franchise of their latest live application or, without one,
- * of their latest application closed within 90 days (task 45b), read by the
- * database in self scope, never a client value. 404 without one.
+ * The tenant a signed-in student or applicant reports to, read by the
+ * database in self scope, never a client value: a student's current
+ * franchise (Milestone 2 task 2); otherwise the handling franchise of the
+ * applicant's latest live application or, without one, of their latest
+ * application closed within 90 days (task 45b). 404 without one.
  */
 async function applicantTenant(db: Database, personId: string): Promise<string> {
   const tenantId = await mapped(() =>
     withTransactionContext(db, selfContext(personId), async (tx) => {
       const result = await tx.execute<{ tenant_id: string | null }>(
-        sql`SELECT services.my_report_tenant_v2()::text AS tenant_id`,
+        sql`SELECT services.my_report_tenant_v3()::text AS tenant_id`,
       );
       return result.rows[0]?.tenant_id ?? null;
     }),
@@ -41,7 +45,7 @@ async function applicantTenant(db: Database, personId: string): Promise<string> 
   return tenantId;
 }
 
-/** An applicant's report: to the handling franchise of their live application. */
+/** A student's or applicant's report: to the student's current franchise, else the application's. */
 export async function reportConcernAsApplicant(
   db: Database,
   keyStore: PersonalDataKeyStore,
@@ -74,7 +78,7 @@ export async function reportConcernAsApplicant(
   );
 }
 
-/** An applicant's own report: its status only, matched by their reporter HMAC on any tenant. */
+/** A student's or applicant's own report: its status only, matched by their reporter HMAC on any tenant. */
 export async function readOwnReportAsApplicant(
   db: Database,
   keyStore: PersonalDataKeyStore,
@@ -89,7 +93,7 @@ export async function readOwnReportAsApplicant(
       const result = await tx.execute<ReportRow & { tenant_id_out: string }>(
         sql`SELECT tenant_id_out::text AS tenant_id_out, ticket_id_out::text AS ticket_id_out,
                    priority_out, status_out, created_at_out
-              FROM services.my_own_report(${reportId}::uuid, ${index.hmac}::bytea,
+              FROM services.my_own_report_v2(${reportId}::uuid, ${index.hmac}::bytea,
                                           ${correlation()}::uuid)`,
       );
       const row = result.rows[0];

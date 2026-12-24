@@ -9067,6 +9067,23 @@ ALTER FUNCTION core.caller_holds_hq_privacy_permission(p_permission_code text) O
 COMMENT ON FUNCTION core.caller_holds_hq_privacy_permission(p_permission_code text) IS 'The signed-in caller holds the privacy permission (or core.data_export.approve) on the HQ tenant (Milestone 1 task 46).';
 
 --
+-- Name: caller_holds_lifecycle_permission(text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_holds_lifecycle_permission(p_permission_code text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_permission_code = ANY (ARRAY['franchise.lifecycle.activate'::text, 'franchise.lifecycle.suspend'::text, 'franchise.lifecycle.reinstate'::text, 'franchise.lifecycle.terminate'::text])) AND (app.person_id() IS NOT NULL) AND core.holds_hq_permission(app.person_id(), p_permission_code));
+
+ALTER FUNCTION core.caller_holds_lifecycle_permission(p_permission_code text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_holds_lifecycle_permission(p_permission_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_holds_lifecycle_permission(p_permission_code text) IS 'The signed-in caller holds one of the four franchise lifecycle codes on HQ (pending change list, Milestone 1 task 15b).';
+
+--
 -- Name: caller_holds_link_release_permission(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -16982,6 +16999,40 @@ ALTER FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_membership_id 
 COMMENT ON FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text) IS 'Person, eligibility, existing account and encrypted name and email for the staff provisioning job (task 3).';
 
 --
+-- Name: student_may_open_ticket(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.student_may_open_ticket() RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM (core.roles r JOIN core.role_permissions rp ON ((rp.role_id = r.id))) WHERE ((r.code = 'student'::text) AND (r.scope_level = 'self'::text) AND (r.status = 'active'::text) AND (rp.permission_code = 'services.ticket.create'::text))));
+
+ALTER FUNCTION core.student_may_open_ticket() OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION student_may_open_ticket(); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.student_may_open_ticket() IS 'Whether the self-scope student role holds services.ticket.create in the catalog (Milestone 2 task 2).';
+
+--
+-- Name: student_may_report(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.student_may_report() RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM (core.roles r JOIN core.role_permissions rp ON ((rp.role_id = r.id))) WHERE ((r.code = 'student'::text) AND (r.scope_level = 'self'::text) AND (r.status = 'active'::text) AND (rp.permission_code = 'safeguarding.report.create'::text))));
+
+ALTER FUNCTION core.student_may_report() OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION student_may_report(); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.student_may_report() IS 'Whether the self-scope student role holds safeguarding.report.create in the catalog (Milestone 2 task 2).';
+
+--
 -- Name: student_may_request_letter(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -17127,6 +17178,23 @@ ALTER FUNCTION core.tenant_lifecycle_refusal(p_tenant_id uuid, p_activity text) 
 --
 
 COMMENT ON FUNCTION core.tenant_lifecycle_refusal(p_tenant_id uuid, p_activity text) IS 'Why a tenant may not recruit or enrol now, NULL when it may (FMS-07, FMS-08).';
+
+--
+-- Name: tenant_no_longer_active(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.tenant_no_longer_active(p_tenant_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM (core.tenant_closure c JOIN core.tenants t ON ((t.id = c.ancestor_id))) WHERE ((c.descendant_id = tenant_no_longer_active.p_tenant_id) AND ((c.depth = 0) OR (t.type = ANY (ARRAY['franchise'::text, 'master_franchise'::text]))) AND (t.status = ANY (ARRAY['suspended'::text, 'expired'::text, 'terminated'::text, 'exited'::text])))));
+
+ALTER FUNCTION core.tenant_no_longer_active(p_tenant_id uuid) OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION tenant_no_longer_active(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.tenant_no_longer_active(p_tenant_id uuid) IS 'Whether a tenant, or a franchise or master franchise above it, has been suspended, has expired, was terminated or has exited (Milestone 2 task 2: its students'' cases go to HQ).';
 
 --
 -- Name: tenant_parent_type_allowed(text, text); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -29424,6 +29492,37 @@ ALTER FUNCTION services.assert_safeguarding_caller_v2(p_tenant_id uuid, p_code t
 COMMENT ON FUNCTION services.assert_safeguarding_caller_v2(p_tenant_id uuid, p_code text) IS 'The signed-in caller holds a safeguarding code on a tenant in scope, or reports as an applicant of a live or recently closed application (task 45b); its owner only.';
 
 --
+-- Name: assert_safeguarding_caller_v3(uuid, text); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.assert_safeguarding_caller_v3(p_tenant_id uuid, p_code text) RETURNS uuid
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+BEGIN
+  IF v_me IS NULL OR p_tenant_id IS NULL
+     OR NOT (p_tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]))
+     OR NOT (core.caller_holds_safeguarding_permission(p_tenant_id, p_code)
+             OR (p_code = 'safeguarding.report.create'
+                 AND p_tenant_id IS NOT DISTINCT FROM services.self_report_tenant())) THEN
+    RAISE EXCEPTION 'services.permission_denied: the caller may not do this'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN v_me;
+END
+$$;
+
+ALTER FUNCTION services.assert_safeguarding_caller_v3(p_tenant_id uuid, p_code text) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION assert_safeguarding_caller_v3(p_tenant_id uuid, p_code text); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.assert_safeguarding_caller_v3(p_tenant_id uuid, p_code text) IS 'The signed-in caller holds a safeguarding code on a tenant in scope, or reports as a student or an applicant to their own tenant (Milestone 2 task 2); its owner only.';
+
+--
 -- Name: assign_ticket(uuid, uuid, uuid, integer, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
 --
 
@@ -29908,6 +30007,40 @@ ALTER FUNCTION services.check_open_ticket(p_tenant_id uuid, p_self boolean, p_ki
 --
 
 COMMENT ON FUNCTION services.check_open_ticket(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid) IS 'The checks of a new helpdesk ticket, before its data key is made (task 55).';
+
+--
+-- Name: check_open_ticket_v2(uuid, boolean, text, text, text, boolean, boolean, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
+--
+
+CREATE FUNCTION services.check_open_ticket_v2(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM services.helpdesk_open_plan_v2(p_tenant_id, p_self, p_kind, p_topic, p_priority,
+                                      p_sensitive, p_about_franchise, p_related_ticket_id);
+  -- Still under the person lock the plan took: at most 20 passed attempts
+  -- in 24 hours, so even parallel requests below the ticket limit make at
+  -- most 20 data keys a day (task 55 security review).
+  IF (SELECT pg_catalog.count(*) FROM services.helpdesk_activity a
+       WHERE a.tenant_id = app.hq_tenant_id() AND a.person_id = app.person_id()
+         AND a.activity = 'attempt'
+         AND a.created_at > pg_catalog.now() - interval '24 hours') >= 20 THEN
+    RAISE EXCEPTION 'services.ticket_limit: too many new tickets today'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  INSERT INTO services.helpdesk_activity (tenant_id, person_id, activity)
+  VALUES (app.hq_tenant_id(), app.person_id(), 'attempt');
+END
+$$;
+
+ALTER FUNCTION services.check_open_ticket_v2(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid) OWNER TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION check_open_ticket_v2(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_helpdesk
+--
+
+COMMENT ON FUNCTION services.check_open_ticket_v2(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid) IS 'The checks of a new helpdesk ticket, before its data key is made, with the student and applicant self tenant rule (Milestone 2 task 2).';
 
 --
 -- Name: close_safeguarding_case(uuid, text, integer, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
@@ -31287,6 +31420,107 @@ ALTER FUNCTION services.helpdesk_open_plan(p_tenant_id uuid, p_self boolean, p_k
 COMMENT ON FUNCTION services.helpdesk_open_plan(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid, OUT tenant_out uuid, OUT handling_out uuid, OUT about_out uuid, OUT sensitive_out boolean, OUT related_tenant_out uuid, OUT related_ticket_out uuid) IS 'Every check of a new helpdesk ticket and where it goes (task 55); its owner only.';
 
 --
+-- Name: helpdesk_open_plan_v2(uuid, boolean, text, text, text, boolean, boolean, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
+--
+
+CREATE FUNCTION services.helpdesk_open_plan_v2(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid, OUT tenant_out uuid, OUT handling_out uuid, OUT about_out uuid, OUT sensitive_out boolean, OUT related_tenant_out uuid, OUT related_ticket_out uuid) RETURNS record
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_franchise uuid;
+  v_tenant uuid;
+  v_handling uuid;
+  v_about uuid;
+  v_sensitive boolean;
+  v_related services.tickets;
+BEGIN
+  IF v_me IS NULL OR p_tenant_id IS NULL
+     OR NOT (p_tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]))
+     OR NOT (CASE WHEN p_self THEN p_tenant_id IS NOT DISTINCT FROM services.self_ticket_tenant()
+                  ELSE core.caller_holds_ticket_permission(p_tenant_id, 'services.ticket.create')
+             END) THEN
+    RAISE EXCEPTION 'services.permission_denied: the caller may not do this'
+      USING ERRCODE = '42501';
+  END IF;
+  IF p_kind IS NULL OR p_kind NOT IN ('support', 'accessibility', 'complaint', 'appeal',
+                                      'counselling_referral')
+     OR NOT services.helpdesk_topic_valid(p_kind, p_topic)
+     OR p_priority IS NULL OR p_priority NOT IN ('critical', 'high', 'standard')
+     OR (p_about_franchise AND p_kind <> 'complaint')
+     OR ((p_kind = 'appeal') <> (p_related_ticket_id IS NOT NULL)) THEN
+    RAISE EXCEPTION 'services.ticket_invalid: the request does not fit the kind'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  -- Counted and recorded one at a time per person (advisory key 50): at
+  -- most 10 new tickets in 24 hours across all tenants.
+  PERFORM services.helpdesk_lock_person(v_me);
+  IF (SELECT pg_catalog.count(*) FROM services.helpdesk_activity a
+       WHERE a.tenant_id = app.hq_tenant_id() AND a.person_id = v_me AND a.activity = 'ticket'
+         AND a.created_at > pg_catalog.now() - interval '24 hours') >= 10 THEN
+    RAISE EXCEPTION 'services.ticket_limit: too many new tickets today'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  v_franchise := core.ticket_handling_tenant(p_tenant_id);
+  v_sensitive := p_kind IN ('accessibility', 'counselling_referral') OR COALESCE(p_sensitive, false);
+  IF p_kind = 'appeal' THEN
+    -- The requester's own closed complaint, decided within 30 days, not
+    -- withdrawn and not appealed yet (checked under the person lock).
+    SELECT t.* INTO v_related
+      FROM services.helpdesk_activity a
+      JOIN services.tickets t ON t.tenant_id = a.ticket_tenant_id AND t.id = a.ticket_id
+     WHERE a.tenant_id = app.hq_tenant_id() AND a.person_id = v_me AND a.activity = 'ticket'
+       AND a.ticket_id = p_related_ticket_id AND t.person_id = v_me AND t.kind = 'complaint'
+       AND t.status = 'closed' AND t.outcome <> 'withdrawn'
+       AND t.closed_at > pg_catalog.now() - interval '30 days';
+    -- Appeals are raised on HQ only, so the second look stays on one tenant.
+    IF NOT FOUND OR EXISTS (SELECT 1 FROM services.tickets a
+                             WHERE a.tenant_id = app.hq_tenant_id() AND a.kind = 'appeal'
+                               AND a.person_id = v_me
+                               AND a.related_ticket_id = p_related_ticket_id) THEN
+      RAISE EXCEPTION 'services.appeal_invalid: no complaint to appeal'
+        USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    v_tenant := app.hq_tenant_id();
+    v_handling := app.hq_tenant_id();
+    v_about := COALESCE(v_related.about_tenant_id,
+                        NULLIF(v_related.handling_tenant_id, app.hq_tenant_id()));
+    v_sensitive := v_sensitive OR v_related.sensitive;
+  ELSIF p_about_franchise
+        OR (p_kind = 'complaint' AND p_topic IN ('staff_conduct', 'discrimination')
+            AND v_franchise <> app.hq_tenant_id()) THEN
+    -- About the franchise the requester belongs to: HQ's alone (REG-06).
+    IF v_franchise = app.hq_tenant_id() THEN
+      RAISE EXCEPTION 'services.ticket_invalid: no franchise to complain about'
+        USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    v_tenant := app.hq_tenant_id();
+    v_handling := app.hq_tenant_id();
+    v_about := v_franchise;
+  ELSE
+    v_tenant := p_tenant_id;
+    v_handling := CASE WHEN p_priority = 'critical' THEN app.hq_tenant_id() ELSE v_franchise END;
+    v_about := NULL;
+  END IF;
+  tenant_out := v_tenant;
+  handling_out := v_handling;
+  about_out := v_about;
+  sensitive_out := v_sensitive;
+  related_tenant_out := v_related.tenant_id;
+  related_ticket_out := v_related.id;
+END
+$$;
+
+ALTER FUNCTION services.helpdesk_open_plan_v2(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid, OUT tenant_out uuid, OUT handling_out uuid, OUT about_out uuid, OUT sensitive_out boolean, OUT related_tenant_out uuid, OUT related_ticket_out uuid) OWNER TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION helpdesk_open_plan_v2(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid, OUT tenant_out uuid, OUT handling_out uuid, OUT about_out uuid, OUT sensitive_out boolean, OUT related_tenant_out uuid, OUT related_ticket_out uuid); Type: COMMENT; Schema: services; Owner: fn_services_helpdesk
+--
+
+COMMENT ON FUNCTION services.helpdesk_open_plan_v2(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid, OUT tenant_out uuid, OUT handling_out uuid, OUT about_out uuid, OUT sensitive_out boolean, OUT related_tenant_out uuid, OUT related_ticket_out uuid) IS 'Where a new ticket goes, with the student and applicant self tenant rule (Milestone 2 task 2); its owner only.';
+
+--
 -- Name: helpdesk_own_ticket(uuid, boolean); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
 --
 
@@ -31776,6 +32010,50 @@ ALTER FUNCTION services.my_own_report(p_ticket_id uuid, p_reporter_index bytea, 
 COMMENT ON FUNCTION services.my_own_report(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) IS 'An applicant reads the status of their own safeguarding report, by their HMAC only (task 45); audited.';
 
 --
+-- Name: my_own_report_v2(uuid, bytea, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.my_own_report_v2(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) RETURNS TABLE(tenant_id_out uuid, ticket_id_out uuid, priority_out text, status_out text, created_at_out timestamp with time zone)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_tenant uuid;
+  v_dek uuid;
+  v_reporter bytea;
+BEGIN
+  IF app.person_id() IS NULL
+     OR NOT (core.applicant_may_report() OR core.student_may_report()) THEN
+    RAISE EXCEPTION 'services.permission_denied: the caller may not do this'
+      USING ERRCODE = '42501';
+  END IF;
+  SELECT t.tenant_id, t.dek_id, n.reporter_enc INTO v_tenant, v_dek, v_reporter
+    FROM services.tickets t
+    JOIN sensitive.case_notes n
+      ON n.tenant_id = t.tenant_id AND n.ticket_id = t.id AND n.kind = 'report'
+   WHERE t.id = p_ticket_id AND n.reporter_index = p_reporter_index;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'services.case_not_found: no such report'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  RETURN QUERY
+    SELECT t.tenant_id, t.id, t.priority, t.status, t.created_at
+      FROM services.tickets t WHERE t.tenant_id = v_tenant AND t.id = p_ticket_id;
+  PERFORM services.audit_reporter_event(
+    'data_access', 'services.safeguarding_report.read', 'reporter', 'info', p_ticket_id,
+    v_tenant, v_dek, v_reporter, p_correlation_id);
+END
+$$;
+
+ALTER FUNCTION services.my_own_report_v2(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION my_own_report_v2(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.my_own_report_v2(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) IS 'A student or an applicant reads the status of their own safeguarding report, by their HMAC only (Milestone 2 task 2); audited.';
+
+--
 -- Name: idempotency_keys; Type: TABLE; Schema: services; Owner: app_migrator
 --
 
@@ -31921,6 +32199,78 @@ ALTER FUNCTION services.my_report_tenant_v2() OWNER TO fn_services_safeguarding;
 COMMENT ON FUNCTION services.my_report_tenant_v2() IS 'The tenant a signed-in applicant reports to, live or closed within 90 days, or NULL (task 45b).';
 
 --
+-- Name: caller_case_tenant(); Type: FUNCTION; Schema: sis; Owner: fn_sis_links
+--
+
+CREATE FUNCTION sis.caller_case_tenant() RETURNS uuid
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_tenants uuid[];
+BEGIN
+  IF v_me IS NULL
+     OR NOT EXISTS (SELECT 1 FROM sis.student_tenant_links l WHERE l.student_id = v_me) THEN
+    RETURN NULL;
+  END IF;
+  SELECT pg_catalog.array_agg(DISTINCT l.tenant_id) INTO v_tenants
+    FROM sis.student_tenant_links l
+   WHERE l.student_id = v_me AND l.reason IN ('delivering', 'successor', 'teach_out')
+     AND l.valid_from <= pg_catalog.now()
+     AND (l.valid_to IS NULL OR l.valid_to > pg_catalog.now());
+  -- One current franchise that is still active; HQ otherwise.
+  IF pg_catalog.cardinality(v_tenants) = 1
+     AND NOT core.tenant_no_longer_active(v_tenants[1]) THEN
+    RETURN v_tenants[1];
+  END IF;
+  RETURN app.hq_tenant_id();
+END
+$$;
+
+ALTER FUNCTION sis.caller_case_tenant() OWNER TO fn_sis_links;
+
+--
+-- Name: FUNCTION caller_case_tenant(); Type: COMMENT; Schema: sis; Owner: fn_sis_links
+--
+
+COMMENT ON FUNCTION sis.caller_case_tenant() IS 'A signed-in student''s case tenant: their one current, still active franchise, else HQ; NULL without a student record (Milestone 2 task 2).';
+
+--
+-- Name: self_report_tenant(); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.self_report_tenant() RETURNS uuid
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN COALESCE(CASE WHEN ((app.person_id() IS NOT NULL) AND core.student_may_report()) THEN sis.caller_case_tenant() ELSE NULL::uuid END, services.applicant_report_tenant_v2());
+
+ALTER FUNCTION services.self_report_tenant() OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION self_report_tenant(); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.self_report_tenant() IS 'The tenant a signed-in student (current franchise) or applicant (task 45b rule) reports to, or NULL (Milestone 2 task 2); its owner only.';
+
+--
+-- Name: my_report_tenant_v3(); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.my_report_tenant_v3() RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN services.self_report_tenant();
+
+ALTER FUNCTION services.my_report_tenant_v3() OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION my_report_tenant_v3(); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.my_report_tenant_v3() IS 'The tenant a signed-in student or applicant reports to, or NULL (Milestone 2 task 2).';
+
+--
 -- Name: my_ticket(uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
 --
 
@@ -31985,6 +32335,40 @@ ALTER FUNCTION services.my_ticket_tenant() OWNER TO fn_services_helpdesk;
 --
 
 COMMENT ON FUNCTION services.my_ticket_tenant() IS 'The tenant a signed-in applicant''s new ticket goes to (task 55).';
+
+--
+-- Name: self_ticket_tenant(); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
+--
+
+CREATE FUNCTION services.self_ticket_tenant() RETURNS uuid
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN COALESCE(CASE WHEN ((app.person_id() IS NOT NULL) AND core.student_may_open_ticket()) THEN sis.caller_case_tenant() ELSE NULL::uuid END, services.applicant_ticket_tenant());
+
+ALTER FUNCTION services.self_ticket_tenant() OWNER TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION self_ticket_tenant(); Type: COMMENT; Schema: services; Owner: fn_services_helpdesk
+--
+
+COMMENT ON FUNCTION services.self_ticket_tenant() IS 'The tenant of a signed-in student''s (current franchise) or applicant''s (task 55 rule) new ticket (Milestone 2 task 2); its owner only.';
+
+--
+-- Name: my_ticket_tenant_v2(); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
+--
+
+CREATE FUNCTION services.my_ticket_tenant_v2() RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN services.self_ticket_tenant();
+
+ALTER FUNCTION services.my_ticket_tenant_v2() OWNER TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION my_ticket_tenant_v2(); Type: COMMENT; Schema: services; Owner: fn_services_helpdesk
+--
+
+COMMENT ON FUNCTION services.my_ticket_tenant_v2() IS 'The tenant a signed-in student''s or applicant''s new ticket goes to (Milestone 2 task 2).';
 
 --
 -- Name: my_tickets(integer, uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
@@ -32393,6 +32777,61 @@ ALTER FUNCTION services.open_ticket(p_tenant_id uuid, p_self boolean, p_kind tex
 --
 
 COMMENT ON FUNCTION services.open_ticket(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid, p_dek_id uuid, p_body_enc bytea, p_correlation_id uuid) IS 'A requester opens a helpdesk ticket, accessibility request, complaint, appeal or counselling referral (task 55); audited.';
+
+--
+-- Name: open_ticket_v2(uuid, boolean, text, text, text, boolean, boolean, uuid, uuid, bytea, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
+--
+
+CREATE FUNCTION services.open_ticket_v2(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid, p_dek_id uuid, p_body_enc bytea, p_correlation_id uuid) RETURNS TABLE(ticket_id_out uuid, tenant_id_out uuid, sensitive_out boolean, routed_out boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_plan record;
+  v_ticket services.tickets;
+  v_routed uuid;
+BEGIN
+  SELECT * INTO v_plan
+    FROM services.helpdesk_open_plan_v2(p_tenant_id, p_self, p_kind, p_topic, p_priority,
+                                     p_sensitive, p_about_franchise, p_related_ticket_id);
+  INSERT INTO services.tickets (tenant_id, kind, priority, dek_id, person_id, handling_tenant_id,
+                                sensitive, topic, about_tenant_id, related_tenant_id,
+                                related_ticket_id)
+  VALUES (v_plan.tenant_out, p_kind, p_priority, p_dek_id, v_me, v_plan.handling_out,
+          v_plan.sensitive_out, p_topic, v_plan.about_out, v_plan.related_tenant_out,
+          v_plan.related_ticket_out)
+  RETURNING * INTO v_ticket;
+  INSERT INTO services.helpdesk_activity (tenant_id, person_id, activity, ticket_tenant_id,
+                                          ticket_id)
+  VALUES (app.hq_tenant_id(), v_me, 'ticket', v_ticket.tenant_id, v_ticket.id);
+  INSERT INTO services.helpdesk_events (tenant_id, ticket_id, event, actor_type, actor_id,
+                                        reason_code)
+  VALUES (v_ticket.tenant_id, v_ticket.id, 'opened', 'person', v_me, p_kind);
+  INSERT INTO sensitive.ticket_messages (tenant_id, ticket_id, author_person_id, author_role,
+                                         body_enc)
+  VALUES (v_ticket.tenant_id, v_ticket.id, v_me, 'requester', p_body_enc);
+  -- A sensitive case's kind never sits next to its requester in a clear
+  -- audit column (D15, SEC-07): audit readers are not on the need-to-know
+  -- list of a counselling referral or an accessibility request.
+  PERFORM services.audit_helpdesk(
+    'admin', 'services.ticket.opened',
+    CASE WHEN v_ticket.sensitive THEN 'sensitive' ELSE p_kind END, 'info', v_me, v_ticket.id,
+    v_ticket.tenant_id, p_correlation_id);
+  IF v_ticket.sensitive THEN
+    v_routed := services.helpdesk_route(v_ticket, p_correlation_id, true);
+  END IF;
+  RETURN QUERY SELECT v_ticket.id, v_ticket.tenant_id, v_ticket.sensitive, v_routed IS NOT NULL;
+END
+$$;
+
+ALTER FUNCTION services.open_ticket_v2(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid, p_dek_id uuid, p_body_enc bytea, p_correlation_id uuid) OWNER TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION open_ticket_v2(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid, p_dek_id uuid, p_body_enc bytea, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_helpdesk
+--
+
+COMMENT ON FUNCTION services.open_ticket_v2(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid, p_dek_id uuid, p_body_enc bytea, p_correlation_id uuid) IS 'A new helpdesk ticket, with the student and applicant self tenant rule (Milestone 2 task 2).';
 
 --
 -- Name: own_new_case(uuid, uuid, bytea); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
@@ -33104,6 +33543,156 @@ ALTER FUNCTION services.report_safeguarding_concern_v2(p_tenant_id uuid, p_prior
 COMMENT ON FUNCTION services.report_safeguarding_concern_v2(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid) IS 'A safeguarding report with the task 45b applicant tenant rule; routed at once to the designated HQ officer or the alternate (OPS-09).';
 
 --
+-- Name: report_safeguarding_concern_v3(uuid, text, uuid, bytea, integer, bytea, bytea, uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.report_safeguarding_concern_v3(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid) RETURNS TABLE(ticket_id_out uuid, assigned_out boolean, over_limit_out boolean, first_over_limit_out boolean, unassigned_alert_out boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid;
+  v_ticket uuid;
+  v_officer uuid;
+  v_alternate uuid;
+  v_recipient uuid;
+  v_reason text;
+  v_over boolean;
+  v_first boolean;
+  v_alert boolean;
+BEGIN
+  v_me := services.assert_safeguarding_caller_v3(p_tenant_id, 'safeguarding.report.create');
+  IF p_priority IS NULL OR p_priority NOT IN ('high', 'standard') THEN
+    RAISE EXCEPTION 'services.report_invalid: unknown priority'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  IF p_reporter_index IS NULL OR pg_catalog.length(p_reporter_index) <> 32 THEN
+    RAISE EXCEPTION 'services.report_invalid: the reporter index is a 32-byte HMAC'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    73868535, pg_catalog.hashtext(pg_catalog.encode(p_reporter_index, 'hex')));
+  -- Every report uses up an attempt of its own: fewer reports than recorded
+  -- attempts in the window, at most 5 attempts.
+  IF services.recent_report_attempts(p_tenant_id, p_reporter_index) < 1
+     OR (p_priority <> 'high'
+         AND services.recent_report_attempts(p_tenant_id, p_reporter_index) > 5)
+     OR (SELECT pg_catalog.count(*) FROM sensitive.case_notes n
+          WHERE n.tenant_id = p_tenant_id AND n.kind = 'report'
+            AND n.reporter_index = p_reporter_index
+            AND n.created_at > pg_catalog.now() - interval '24 hours')
+        >= services.recent_report_attempts(p_tenant_id, p_reporter_index) THEN
+    RAISE EXCEPTION 'services.report_limit: too many reports from one person'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- D9: the named subject must be a person related to the tenant (a
+  -- mistyped id would route the case to its real subject and miss their
+  -- legal hold).
+  IF p_subject_person_id IS NOT NULL
+     AND NOT core.person_related_to_tenant(p_subject_person_id, p_tenant_id) THEN
+    RAISE EXCEPTION 'services.report_invalid: unknown subject'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  -- Past the limit (only a high-priority report gets here): stored and
+  -- routed and flagged; the alert is decided below, once the recipient is
+  -- known, all under advisory key 35.
+  v_over := services.recent_report_attempts(p_tenant_id, p_reporter_index) > 5;
+  -- The reporter's first over-limit case of the 24 hours: the API raises one
+  -- operational alert per reporter a day, not one per report.
+  v_first := v_over AND NOT EXISTS (
+    SELECT 1 FROM services.tickets t
+      JOIN sensitive.case_notes n
+        ON n.tenant_id = t.tenant_id AND n.ticket_id = t.id AND n.kind = 'report'
+     WHERE t.tenant_id = p_tenant_id AND t.over_limit
+       AND n.reporter_index = p_reporter_index
+       AND t.created_at > pg_catalog.now() - interval '24 hours');
+  INSERT INTO services.tickets (tenant_id, kind, priority, dek_id, over_limit)
+  VALUES (p_tenant_id, 'safeguarding', p_priority, p_dek_id, v_over)
+  RETURNING id INTO v_ticket;
+  INSERT INTO sensitive.case_notes (tenant_id, ticket_id, kind, subject_person_id,
+                                    reporter_index, reporter_index_key_version, reporter_enc,
+                                    body_enc)
+  VALUES (p_tenant_id, v_ticket, 'report', p_subject_person_id, p_reporter_index,
+          p_reporter_index_key_version, p_reporter_enc, p_body_enc);
+  INSERT INTO services.ticket_events (tenant_id, ticket_id, event, actor_type, reason_code)
+  VALUES (p_tenant_id, v_ticket, 'reported', 'reporter', p_priority);
+  PERFORM services.audit_reporter_event(
+    'admin', 'services.safeguarding_case.reported', p_priority,
+    CASE WHEN p_priority = 'high' THEN 'high' ELSE 'medium' END, v_ticket, p_tenant_id,
+    p_dek_id, p_reporter_enc, p_correlation_id);
+
+  SELECT d.officer_person_id, d.alternate_person_id INTO v_officer, v_alternate
+    FROM services.safeguarding_designations d
+   WHERE d.tenant_id = app.hq_tenant_id()
+   ORDER BY d.created_at DESC, d.id DESC
+   LIMIT 1;
+  IF v_officer IS NOT NULL AND v_officer <> v_me
+     AND v_officer IS DISTINCT FROM p_subject_person_id
+     AND core.person_holds_safeguarding_handle(v_officer) THEN
+    v_recipient := v_officer;
+    v_reason := 'designated_officer';
+  ELSIF v_alternate IS NOT NULL AND v_alternate <> v_me
+        AND v_alternate IS DISTINCT FROM p_subject_person_id
+        AND core.person_holds_safeguarding_handle(v_alternate) THEN
+    v_recipient := v_alternate;
+    v_reason := 'designated_alternate';
+  END IF;
+
+  -- One combined alert per recipient: an over-limit case alerts its
+  -- recipient unless that same person was already alerted for an earlier
+  -- over-limit case of this reporter in the 24 hours (so a case routed to
+  -- the alternate, or after an unassigned one, still reaches someone).
+  v_alert := NOT v_over OR NOT EXISTS (
+    SELECT 1 FROM services.tickets t
+      JOIN sensitive.case_notes n
+        ON n.tenant_id = t.tenant_id AND n.ticket_id = t.id AND n.kind = 'report'
+      JOIN services.case_alerts ca
+        ON ca.tenant_id = app.hq_tenant_id() AND ca.ticket_tenant_id = t.tenant_id
+       AND ca.ticket_id = t.id AND ca.recipient_person_id = v_recipient
+     WHERE t.tenant_id = p_tenant_id AND t.over_limit AND t.id <> v_ticket
+       AND n.reporter_index = p_reporter_index
+       AND t.created_at > pg_catalog.now() - interval '24 hours');
+
+  -- The unassigned operational alert: every case under the limit, but only
+  -- the reporter's first unassigned over-limit case of the 24 hours, so a
+  -- scripted run cannot flood operations (security review, final round).
+  unassigned_alert_out := v_recipient IS NULL AND (NOT v_over OR NOT EXISTS (
+    SELECT 1 FROM services.tickets t
+      JOIN sensitive.case_notes n
+        ON n.tenant_id = t.tenant_id AND n.ticket_id = t.id AND n.kind = 'report'
+      JOIN services.ticket_events e
+        ON e.tenant_id = t.tenant_id AND e.ticket_id = t.id AND e.event = 'unassigned'
+     WHERE t.tenant_id = p_tenant_id AND t.over_limit AND t.id <> v_ticket
+       AND n.reporter_index = p_reporter_index
+       AND t.created_at > pg_catalog.now() - interval '24 hours'));
+
+  IF v_recipient IS NULL THEN
+    INSERT INTO services.ticket_events (tenant_id, ticket_id, event, actor_type, reason_code)
+    VALUES (p_tenant_id, v_ticket, 'unassigned', 'system', 'no_designated_officer');
+    PERFORM services.audit_safeguarding(
+      'admin', 'services.safeguarding_case.unassigned', 'no_designated_officer', 'high',
+      'system', NULL, 'services.ticket', v_ticket, p_tenant_id, p_correlation_id);
+  ELSE
+    PERFORM services.grant_case_access(p_tenant_id, v_ticket, v_recipient, 'automatic',
+                                       v_reason, v_alert, p_correlation_id);
+  END IF;
+  ticket_id_out := v_ticket;
+  assigned_out := v_recipient IS NOT NULL;
+  over_limit_out := v_over;
+  first_over_limit_out := v_first;
+  RETURN NEXT;
+END
+$$;
+
+ALTER FUNCTION services.report_safeguarding_concern_v3(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION report_safeguarding_concern_v3(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.report_safeguarding_concern_v3(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid) IS 'A safeguarding report with the student and applicant tenant rule (Milestone 2 task 2); routed at once to the designated HQ officer or the alternate (OPS-09).';
+
+--
 -- Name: retention_ticket_keys(uuid, uuid, integer); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
 --
 
@@ -33395,6 +33984,70 @@ ALTER FUNCTION services.safeguarding_report_precheck_v2(p_tenant_id uuid, p_repo
 --
 
 COMMENT ON FUNCTION services.safeguarding_report_precheck_v2(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) IS 'The report pre-check with the task 45b applicant tenant rule: records the attempt; ok, ok_unverified, limit or invalid.';
+
+--
+-- Name: safeguarding_report_precheck_v3(uuid, bytea, uuid, text, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
+--
+
+CREATE FUNCTION services.safeguarding_report_precheck_v3(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_over boolean := false;
+BEGIN
+  PERFORM services.assert_safeguarding_caller_v3(p_tenant_id, 'safeguarding.report.create');
+  IF p_reporter_index IS NULL OR pg_catalog.length(p_reporter_index) <> 32
+     OR p_priority IS NULL OR p_priority NOT IN ('high', 'standard') THEN
+    RETURN 'invalid';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    73868535, pg_catalog.hashtext(pg_catalog.encode(p_reporter_index, 'hex')));
+  IF services.recent_report_attempts(p_tenant_id, p_reporter_index) >= 5 THEN
+    IF p_priority <> 'high' THEN
+      RETURN 'limit';
+    END IF;
+    v_over := true;
+    PERFORM services.audit_safeguarding(
+      'admin', 'services.safeguarding_report.over_limit', 'high_priority', 'high', 'system',
+      NULL, NULL, NULL, p_tenant_id, p_correlation_id);
+  END IF;
+  -- Past 20 unrelated-subject attempts today (only reachable past the
+  -- daily limit, where the answer is the same 201 either way), no further
+  -- unrelated-subject row is written: this only bounds the growth of
+  -- services.invalid_subject_attempts. The attempt itself still counts. A
+  -- related subject is still routed away from; an unrelated one is kept
+  -- unverified.
+  IF p_subject_person_id IS NOT NULL
+     AND (SELECT pg_catalog.count(*) FROM services.invalid_subject_attempts a
+           WHERE a.tenant_id = p_tenant_id AND a.reporter_index = p_reporter_index
+             AND a.created_at > pg_catalog.now() - interval '24 hours') >= 20 THEN
+    INSERT INTO services.report_attempts (tenant_id, reporter_index)
+    VALUES (p_tenant_id, p_reporter_index);
+    RETURN CASE WHEN core.person_related_to_tenant(p_subject_person_id, p_tenant_id)
+                THEN 'ok' ELSE 'ok_unverified' END;
+  END IF;
+  IF p_subject_person_id IS NOT NULL
+     AND NOT core.person_related_to_tenant(p_subject_person_id, p_tenant_id) THEN
+    INSERT INTO services.invalid_subject_attempts (tenant_id, reporter_index)
+    VALUES (p_tenant_id, p_reporter_index);
+    INSERT INTO services.report_attempts (tenant_id, reporter_index)
+    VALUES (p_tenant_id, p_reporter_index);
+    RETURN CASE WHEN v_over THEN 'ok_unverified' ELSE 'invalid' END;
+  END IF;
+  INSERT INTO services.report_attempts (tenant_id, reporter_index)
+  VALUES (p_tenant_id, p_reporter_index);
+  RETURN 'ok';
+END
+$$;
+
+ALTER FUNCTION services.safeguarding_report_precheck_v3(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) OWNER TO fn_services_safeguarding;
+
+--
+-- Name: FUNCTION safeguarding_report_precheck_v3(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_safeguarding
+--
+
+COMMENT ON FUNCTION services.safeguarding_report_precheck_v3(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) IS 'The report pre-check with the student and applicant tenant rule (Milestone 2 task 2): records the attempt; ok, ok_unverified, limit or invalid.';
 
 --
 -- Name: staff_ticket(uuid, uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
@@ -70693,6 +71346,8 @@ GRANT USAGE ON SCHEMA sis TO fn_sis_record;
 GRANT USAGE ON SCHEMA sis TO fn_sis_accommodations;
 GRANT USAGE ON SCHEMA sis TO fn_tenant_offboarding;
 GRANT USAGE ON SCHEMA sis TO fn_sis_transfers;
+GRANT USAGE ON SCHEMA sis TO fn_services_safeguarding;
+GRANT USAGE ON SCHEMA sis TO fn_services_helpdesk;
 
 --
 -- Name: FUNCTION admission_evidence(p_application_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_eligibility
@@ -72480,6 +73135,13 @@ REVOKE ALL ON FUNCTION core.caller_holds_hq_privacy_permission(p_permission_code
 GRANT ALL ON FUNCTION core.caller_holds_hq_privacy_permission(p_permission_code text) TO app_api;
 
 --
+-- Name: FUNCTION caller_holds_lifecycle_permission(p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_holds_lifecycle_permission(p_permission_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_holds_lifecycle_permission(p_permission_code text) TO app_api;
+
+--
 -- Name: FUNCTION caller_holds_link_release_permission(); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -74235,6 +74897,20 @@ REVOKE ALL ON FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_member
 GRANT ALL ON FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text) TO app_worker;
 
 --
+-- Name: FUNCTION student_may_open_ticket(); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.student_may_open_ticket() FROM PUBLIC;
+GRANT ALL ON FUNCTION core.student_may_open_ticket() TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION student_may_report(); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.student_may_report() FROM PUBLIC;
+GRANT ALL ON FUNCTION core.student_may_report() TO fn_services_safeguarding;
+
+--
 -- Name: FUNCTION student_may_request_letter(); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -74271,6 +74947,13 @@ REVOKE ALL ON FUNCTION core.tenant_lifecycle_refusal(p_tenant_id uuid, p_activit
 GRANT ALL ON FUNCTION core.tenant_lifecycle_refusal(p_tenant_id uuid, p_activity text) TO app_api;
 GRANT ALL ON FUNCTION core.tenant_lifecycle_refusal(p_tenant_id uuid, p_activity text) TO app_api_hq;
 GRANT ALL ON FUNCTION core.tenant_lifecycle_refusal(p_tenant_id uuid, p_activity text) TO app_worker;
+
+--
+-- Name: FUNCTION tenant_no_longer_active(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.tenant_no_longer_active(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.tenant_no_longer_active(p_tenant_id uuid) TO fn_sis_links;
 
 --
 -- Name: FUNCTION tenant_parent_type_allowed(p_child_type text, p_parent_type text); Type: ACL; Schema: core; Owner: app_migrator
@@ -76920,6 +77603,12 @@ REVOKE ALL ON FUNCTION services.assert_safeguarding_caller(p_tenant_id uuid, p_c
 REVOKE ALL ON FUNCTION services.assert_safeguarding_caller_v2(p_tenant_id uuid, p_code text) FROM PUBLIC;
 
 --
+-- Name: FUNCTION assert_safeguarding_caller_v3(p_tenant_id uuid, p_code text); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.assert_safeguarding_caller_v3(p_tenant_id uuid, p_code text) FROM PUBLIC;
+
+--
 -- Name: FUNCTION assign_ticket(p_tenant_id uuid, p_ticket_id uuid, p_assignee uuid, p_row_version integer, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_helpdesk
 --
 
@@ -77099,6 +77788,13 @@ GRANT ALL ON FUNCTION services.case_officer_candidates_v2(p_ticket_id uuid) TO a
 
 REVOKE ALL ON FUNCTION services.check_open_ticket(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION services.check_open_ticket(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION check_open_ticket_v2(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid); Type: ACL; Schema: services; Owner: fn_services_helpdesk
+--
+
+REVOKE ALL ON FUNCTION services.check_open_ticket_v2(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.check_open_ticket_v2(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION close_safeguarding_case(p_ticket_id uuid, p_outcome text, p_row_version integer, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
@@ -77350,6 +78046,12 @@ REVOKE ALL ON FUNCTION services.helpdesk_lock_person(p_person_id uuid) FROM PUBL
 REVOKE ALL ON FUNCTION services.helpdesk_open_plan(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid, OUT tenant_out uuid, OUT handling_out uuid, OUT about_out uuid, OUT sensitive_out boolean, OUT related_tenant_out uuid, OUT related_ticket_out uuid) FROM PUBLIC;
 
 --
+-- Name: FUNCTION helpdesk_open_plan_v2(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid, OUT tenant_out uuid, OUT handling_out uuid, OUT about_out uuid, OUT sensitive_out boolean, OUT related_tenant_out uuid, OUT related_ticket_out uuid); Type: ACL; Schema: services; Owner: fn_services_helpdesk
+--
+
+REVOKE ALL ON FUNCTION services.helpdesk_open_plan_v2(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid, OUT tenant_out uuid, OUT handling_out uuid, OUT about_out uuid, OUT sensitive_out boolean, OUT related_tenant_out uuid, OUT related_ticket_out uuid) FROM PUBLIC;
+
+--
 -- Name: FUNCTION helpdesk_own_ticket(p_ticket_id uuid, p_lock boolean); Type: ACL; Schema: services; Owner: fn_services_helpdesk
 --
 
@@ -77431,6 +78133,13 @@ GRANT ALL ON FUNCTION services.lead_safeguarding_cases_v2(p_limit integer, p_bef
 
 REVOKE ALL ON FUNCTION services.my_own_report(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION services.my_own_report(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION my_own_report_v2(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.my_own_report_v2(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.my_own_report_v2(p_ticket_id uuid, p_reporter_index bytea, p_correlation_id uuid) TO app_api;
 
 --
 -- Name: TABLE idempotency_keys; Type: ACL; Schema: services; Owner: app_migrator
@@ -77524,6 +78233,27 @@ REVOKE ALL ON FUNCTION services.my_report_tenant_v2() FROM PUBLIC;
 GRANT ALL ON FUNCTION services.my_report_tenant_v2() TO app_api;
 
 --
+-- Name: FUNCTION caller_case_tenant(); Type: ACL; Schema: sis; Owner: fn_sis_links
+--
+
+REVOKE ALL ON FUNCTION sis.caller_case_tenant() FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.caller_case_tenant() TO fn_services_safeguarding;
+GRANT ALL ON FUNCTION sis.caller_case_tenant() TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION self_report_tenant(); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.self_report_tenant() FROM PUBLIC;
+
+--
+-- Name: FUNCTION my_report_tenant_v3(); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.my_report_tenant_v3() FROM PUBLIC;
+GRANT ALL ON FUNCTION services.my_report_tenant_v3() TO app_api;
+
+--
 -- Name: FUNCTION my_ticket(p_ticket_id uuid, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_helpdesk
 --
 
@@ -77543,6 +78273,19 @@ GRANT ALL ON FUNCTION services.my_ticket_key_tenant(p_key text) TO app_api;
 
 REVOKE ALL ON FUNCTION services.my_ticket_tenant() FROM PUBLIC;
 GRANT ALL ON FUNCTION services.my_ticket_tenant() TO app_api;
+
+--
+-- Name: FUNCTION self_ticket_tenant(); Type: ACL; Schema: services; Owner: fn_services_helpdesk
+--
+
+REVOKE ALL ON FUNCTION services.self_ticket_tenant() FROM PUBLIC;
+
+--
+-- Name: FUNCTION my_ticket_tenant_v2(); Type: ACL; Schema: services; Owner: fn_services_helpdesk
+--
+
+REVOKE ALL ON FUNCTION services.my_ticket_tenant_v2() FROM PUBLIC;
+GRANT ALL ON FUNCTION services.my_ticket_tenant_v2() TO app_api;
 
 --
 -- Name: FUNCTION my_tickets(p_limit integer, p_before_id uuid, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_helpdesk
@@ -77683,6 +78426,13 @@ REVOKE ALL ON FUNCTION services.open_ticket(p_tenant_id uuid, p_self boolean, p_
 GRANT ALL ON FUNCTION services.open_ticket(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid, p_dek_id uuid, p_body_enc bytea, p_correlation_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION open_ticket_v2(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid, p_dek_id uuid, p_body_enc bytea, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_helpdesk
+--
+
+REVOKE ALL ON FUNCTION services.open_ticket_v2(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid, p_dek_id uuid, p_body_enc bytea, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.open_ticket_v2(p_tenant_id uuid, p_self boolean, p_kind text, p_topic text, p_priority text, p_sensitive boolean, p_about_franchise boolean, p_related_ticket_id uuid, p_dek_id uuid, p_body_enc bytea, p_correlation_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION own_new_case(p_tenant_id uuid, p_ticket_id uuid, p_reporter_index bytea); Type: ACL; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -77806,6 +78556,13 @@ REVOKE ALL ON FUNCTION services.report_safeguarding_concern_v2(p_tenant_id uuid,
 GRANT ALL ON FUNCTION services.report_safeguarding_concern_v2(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION report_safeguarding_concern_v3(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.report_safeguarding_concern_v3(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.report_safeguarding_concern_v3(p_tenant_id uuid, p_priority text, p_subject_person_id uuid, p_reporter_index bytea, p_reporter_index_key_version integer, p_reporter_enc bytea, p_body_enc bytea, p_dek_id uuid, p_correlation_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION retention_ticket_keys(p_after_tenant uuid, p_after_id uuid, p_limit integer); Type: ACL; Schema: services; Owner: fn_services_helpdesk
 --
 
@@ -77846,6 +78603,13 @@ GRANT ALL ON FUNCTION services.safeguarding_report_precheck(p_tenant_id uuid, p_
 
 REVOKE ALL ON FUNCTION services.safeguarding_report_precheck_v2(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION services.safeguarding_report_precheck_v2(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION safeguarding_report_precheck_v3(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
+--
+
+REVOKE ALL ON FUNCTION services.safeguarding_report_precheck_v3(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.safeguarding_report_precheck_v3(p_tenant_id uuid, p_reporter_index bytea, p_subject_person_id uuid, p_priority text, p_correlation_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION staff_ticket(p_tenant_id uuid, p_ticket_id uuid, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_helpdesk
