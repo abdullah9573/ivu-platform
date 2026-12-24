@@ -1059,6 +1059,29 @@ export {
   type Hold,
   type StudentRegistration,
 } from './sis/course-enrollments.js';
+// The student record: academic history and accommodations (Milestone 1 task 67).
+export {
+  AdmissionEvidenceSchema,
+  HistoryProgramSchema,
+  HistoryCourseSchema,
+  HistoryCreditSchema,
+  AcademicHistorySchema,
+  AccommodationTypeCodeSchema,
+  AccommodationSchema,
+  AccommodationListSchema,
+  AccessibilityCaseParamsSchema,
+  RecordAccommodationRequestSchema,
+  RecordedAccommodationSchema,
+  type AdmissionEvidence,
+  type HistoryProgram,
+  type HistoryCourse,
+  type HistoryCredit,
+  type AcademicHistory,
+  type Accommodation,
+  type AccommodationList,
+  type RecordAccommodationRequest,
+  type RecordedAccommodation,
+} from './sis/student-record.js';
 // Enrolment letters (Milestone 1 task 58).
 export {
   ApproveLetterRequestSchema,

@@ -47,6 +47,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/academic-sessions/{sessionId}',
       '/v1/academic-sessions/{sessionId}/course-offerings',
       '/v1/academic-sessions/{sessionId}/dates/{kind}',
+      // An accommodation from an agreed accessibility case (Milestone 1 task 67).
+      '/v1/accessibility-cases/{ticketId}/accommodations',
       // Eligibility for the HQ admissions officer (Milestone 1 task 26).
       '/v1/applications/{applicationId}/documents/{documentId}/download',
       '/v1/applications/{applicationId}/eligibility',
@@ -241,6 +243,9 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/sensitive-cases/{ticketId}/messages',
       // The student's own record (Milestone 1 task 28).
       '/v1/students/me',
+      // The student record (Milestone 1 task 67).
+      '/v1/students/me/academic-history',
+      '/v1/students/me/accommodations',
       '/v1/students/me/checkout-sessions/{sessionId}',
       // A student's own enrolment letters (Milestone 1 task 58).
       '/v1/students/me/enrolment-letters',
@@ -248,6 +253,9 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/students/me/invoices/{invoiceId}/checkout-sessions',
       // Course registration (Milestone 1 task 29).
       '/v1/students/me/registration',
+      // The student record for the HQ registrar (Milestone 1 task 67).
+      '/v1/students/{studentId}/academic-history',
+      '/v1/students/{studentId}/accommodations',
       '/v1/students/{studentId}/course-enrollments',
       '/v1/students/{studentId}/course-enrollments/{courseEnrollmentId}/deferral',
       '/v1/students/{studentId}/course-enrollments/{courseEnrollmentId}/drop',
