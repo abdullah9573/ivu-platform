@@ -1942,6 +1942,7 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
           'decidedBy',
           'events',
           'id',
+          'linkRelease',
           'otherPersonId',
           'personId',
           'proposedAt',
