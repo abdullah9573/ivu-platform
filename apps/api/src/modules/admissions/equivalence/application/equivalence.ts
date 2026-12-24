@@ -12,7 +12,6 @@ import type {
   CreditTransferStatus,
   DecideCreditTransferRequest,
   EquivalenceMapping,
-  FileDownload,
 } from '@ivu/contracts';
 import { sql } from 'drizzle-orm';
 import {
@@ -28,7 +27,6 @@ import {
   type IdempotentOutcome,
   type TransactionContext,
 } from '../../../../platform/index.js';
-import type { ObjectStorage } from '../../../files/index.js';
 import { recordExternalCredits } from '../../../sis/index.js';
 import { allowedCreditTransferActions, creditTransferStatus } from '../domain/equivalence-rules.js';
 import { equivalenceProblem } from './equivalence-errors.js';
@@ -67,9 +65,6 @@ export interface HqEquivalenceWrite {
   readonly idempotency: IdempotencyRequest;
 }
 
-/** How long a download link lives (the files module's window, D11). */
-const DOWNLOAD_WINDOW_SECONDS = 60;
-
 // ---------------------------------------------------------------------------
 // Contexts
 // ---------------------------------------------------------------------------
@@ -86,7 +81,7 @@ function tenantContext(caller: EquivalenceCaller, tenantId: string): Transaction
  * that inherits down reads every franchise's applications (as the HQ
  * eligibility officer does, task 26); the definers check HQ itself is in it.
  */
-function hqContext(caller: EquivalenceCaller): TransactionContext {
+export function hqContext(caller: EquivalenceCaller): TransactionContext {
   if (!caller.tenantIds.includes(HQ_TENANT_ID)) throw new NotFoundException();
   return { tenantIds: caller.tenantIds, personId: caller.personId, scopeAll: false };
 }
@@ -104,7 +99,8 @@ function auditRoute(request: IdempotencyRequest): string {
   return request.route.replace(/^[A-Z]+ /, '');
 }
 
-async function auditEquivalence(
+/** The audit event of an equivalence step: ids and codes only (D12). */
+export async function auditEquivalence(
   tx: ContextTransaction,
   input: {
     readonly tenantId: string;
@@ -132,7 +128,8 @@ async function auditEquivalence(
   });
 }
 
-async function mapped<T>(work: () => Promise<T>): Promise<T> {
+/** Runs `work`, turning database refusals into fixed problems. */
+export async function mapped<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (error) {
@@ -687,61 +684,4 @@ export async function decideCreditTransfer(
     await recordExternalCredits(db, context, view.request.applicationId);
   }
   return { outcome, view };
-}
-
-// ---------------------------------------------------------------------------
-// The approver's evidence download (CMS-ADM-02; Decisions 51)
-// ---------------------------------------------------------------------------
-
-/**
- * A presigned GET of a request's evidence document for an HQ equivalence
- * approver while the request is undecided; the database answers the object
- * only when the file is the applicant's own clean evidence upload, and the
- * read is audited on HQ's stream before the link exists (SEC-07).
- */
-export async function issueCreditTransferDocumentDownload(
-  db: Database,
-  storage: ObjectStorage,
-  input: { readonly caller: EquivalenceCaller; readonly requestId: string; readonly route: string },
-): Promise<FileDownload> {
-  const { caller, requestId } = input;
-  const file = await mapped(() =>
-    withTransactionContext(db, hqContext(caller), async (tx) => {
-      const result = await tx.execute<{
-        file_id: string;
-        object_key: string;
-        version_id: string;
-        content_type: string;
-      }>(
-        sql`SELECT f.file_id::text, f.object_key, f.version_id, f.content_type
-              FROM admissions.credit_transfer_document_file(${requestId}::uuid) f`,
-      );
-      const row = result.rows[0];
-      if (row === undefined) throw new NotFoundException();
-      await auditEquivalence(tx, {
-        tenantId: HQ_TENANT_ID,
-        personId: caller.personId,
-        action: 'admissions.credit_transfer_document.download_issued',
-        requestId,
-        route: input.route,
-        reasonCode: 'academic_evidence',
-        category: 'data_access',
-      });
-      return row;
-    }),
-  );
-  const extension =
-    file.content_type === 'application/pdf'
-      ? 'pdf'
-      : file.content_type === 'image/png'
-        ? 'png'
-        : 'jpg';
-  const get = await storage.presignDownload({
-    key: file.object_key,
-    versionId: file.version_id,
-    contentType: file.content_type,
-    fileName: `${file.file_id}.${extension}`,
-    expiresInSeconds: DOWNLOAD_WINDOW_SECONDS,
-  });
-  return { url: get.url, expiresAt: get.expiresAt.toISOString() };
 }

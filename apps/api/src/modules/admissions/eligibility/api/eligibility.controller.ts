@@ -39,18 +39,21 @@ import {
 } from '../../../../platform/index.js';
 import type { ObjectStorage } from '../../../files/index.js';
 import { idempotencyOf, leadCaller } from '../../leads/api/leads.controller.js';
-import { ADMISSIONS_FILE_STORAGE } from '../../leads/api/admissions-tokens.js';
+import {
+  ADMISSIONS_FILE_STORAGE,
+  ADMISSIONS_STAFF_DOWNLOADS,
+} from '../../leads/api/admissions-tokens.js';
 import {
   confirmApplicantIdentity,
   decideEligibilityException,
   evaluateEligibility,
-  issueStaffDocumentDownload,
   listEligibilityExceptions,
   readHqEligibility,
   readTenantEligibility,
   recordEligibilityCheck,
   requestEligibilityException,
 } from '../application/eligibility.js';
+import { issueStaffDocumentDownload } from '../application/staff-documents.js';
 
 // Eligibility routes (Milestone 1 task 26; SRS CMS-ADM-02, CMS-ADM-03,
 // OPS-03; milestone Q-16, Decisions 51). The counsellor of the handling
@@ -98,6 +101,7 @@ export class TenantEligibilityController {
   constructor(
     @Inject(API_DATABASE) private readonly api: DatabaseClients,
     @Inject(ADMISSIONS_FILE_STORAGE) private readonly storage: ObjectStorage,
+    @Inject(ADMISSIONS_STAFF_DOWNLOADS) private readonly downloads: boolean,
   ) {}
 
   @Get('eligibility')
@@ -237,6 +241,7 @@ export class TenantEligibilityController {
       applicationId: params.applicationId,
       documentId: params.documentId,
       expect: 'evidence',
+      enabled: this.downloads,
       route: '/v1/tenants/:tenantId/applications/:applicationId/documents/:documentId/download',
     });
   }
@@ -248,6 +253,7 @@ export class HqEligibilityController {
   constructor(
     @Inject(API_DATABASE) private readonly api: DatabaseClients,
     @Inject(ADMISSIONS_FILE_STORAGE) private readonly storage: ObjectStorage,
+    @Inject(ADMISSIONS_STAFF_DOWNLOADS) private readonly downloads: boolean,
   ) {}
 
   @Get('eligibility-exceptions')
@@ -368,6 +374,7 @@ export class HqEligibilityController {
       applicationId: params.applicationId,
       documentId: params.documentId,
       expect: 'evidence',
+      enabled: this.downloads,
       route: '/v1/applications/:applicationId/documents/:documentId/download',
     });
   }
@@ -394,6 +401,7 @@ export class HqEligibilityController {
       applicationId: params.applicationId,
       documentId: params.documentId,
       expect: 'identity',
+      enabled: this.downloads,
       route: '/v1/applications/:applicationId/identity-documents/:documentId/download',
     });
   }
