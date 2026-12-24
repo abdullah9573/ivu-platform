@@ -17163,6 +17163,23 @@ ALTER FUNCTION core.tenant_lifecycle_refusal(p_tenant_id uuid, p_activity text) 
 COMMENT ON FUNCTION core.tenant_lifecycle_refusal(p_tenant_id uuid, p_activity text) IS 'Why a tenant may not recruit or enrol now, NULL when it may (FMS-07, FMS-08).';
 
 --
+-- Name: tenant_no_longer_active(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.tenant_no_longer_active(p_tenant_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM (core.tenant_closure c JOIN core.tenants t ON ((t.id = c.ancestor_id))) WHERE ((c.descendant_id = tenant_no_longer_active.p_tenant_id) AND ((c.depth = 0) OR (t.type = ANY (ARRAY['franchise'::text, 'master_franchise'::text]))) AND (t.status = ANY (ARRAY['suspended'::text, 'expired'::text, 'terminated'::text, 'exited'::text])))));
+
+ALTER FUNCTION core.tenant_no_longer_active(p_tenant_id uuid) OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION tenant_no_longer_active(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.tenant_no_longer_active(p_tenant_id uuid) IS 'Whether a tenant, or a franchise or master franchise above it, has been suspended, has expired, was terminated or has exited (Milestone 2 task 2: its students'' cases go to HQ).';
+
+--
 -- Name: tenant_parent_type_allowed(text, text); Type: FUNCTION; Schema: core; Owner: app_migrator
 --
 
@@ -31932,103 +31949,34 @@ ALTER FUNCTION services.my_report_tenant_v2() OWNER TO fn_services_safeguarding;
 COMMENT ON FUNCTION services.my_report_tenant_v2() IS 'The tenant a signed-in applicant reports to, live or closed within 90 days, or NULL (task 45b).';
 
 --
--- Name: student_tenant_links; Type: TABLE; Schema: sis; Owner: app_migrator
---
-
-CREATE TABLE sis.student_tenant_links (
-    student_id uuid NOT NULL,
-    tenant_id uuid NOT NULL,
-    valid_from timestamp with time zone NOT NULL,
-    valid_to timestamp with time zone,
-    reason text NOT NULL,
-    source_type text NOT NULL,
-    source_id uuid NOT NULL,
-    created_by uuid,
-    id uuid DEFAULT app.uuidv7() NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT student_tenant_links_reason_known CHECK ((reason = ANY (ARRAY['delivering'::text, 'successor'::text, 'teach_out'::text, 'exam_centre'::text, 'support_centre'::text]))),
-    CONSTRAINT student_tenant_links_source_known CHECK ((source_type = ANY (ARRAY['program_enrollment'::text, 'transfer'::text, 'teach_out_plan'::text]))),
-    CONSTRAINT student_tenant_links_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))
-);
-
-ALTER TABLE ONLY sis.student_tenant_links FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE sis.student_tenant_links OWNER TO app_migrator;
-
---
--- Name: TABLE student_tenant_links; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON TABLE sis.student_tenant_links IS 'The only source of franchise access to academic data (D4). Scope-defining: written only by fn_sis_links.';
-
---
--- Name: COLUMN student_tenant_links.student_id; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.student_tenant_links.student_id IS 'class=internal';
-
---
--- Name: COLUMN student_tenant_links.tenant_id; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.student_tenant_links.tenant_id IS 'class=internal';
-
---
--- Name: COLUMN student_tenant_links.valid_from; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.student_tenant_links.valid_from IS 'class=internal';
-
---
--- Name: COLUMN student_tenant_links.valid_to; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.student_tenant_links.valid_to IS 'class=internal';
-
---
--- Name: COLUMN student_tenant_links.reason; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.student_tenant_links.reason IS 'class=internal';
-
---
--- Name: COLUMN student_tenant_links.source_type; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.student_tenant_links.source_type IS 'class=internal';
-
---
--- Name: COLUMN student_tenant_links.source_id; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.student_tenant_links.source_id IS 'class=internal';
-
---
--- Name: COLUMN student_tenant_links.created_by; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.student_tenant_links.created_by IS 'class=internal';
-
---
--- Name: COLUMN student_tenant_links.id; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.student_tenant_links.id IS 'class=internal';
-
---
--- Name: COLUMN student_tenant_links.created_at; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.student_tenant_links.created_at IS 'class=internal';
-
---
 -- Name: caller_case_tenant(); Type: FUNCTION; Schema: sis; Owner: fn_sis_links
 --
 
 CREATE FUNCTION sis.caller_case_tenant() RETURNS uuid
-    LANGUAGE sql STABLE SECURITY DEFINER
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN (SELECT l.tenant_id FROM sis.student_tenant_links l WHERE ((app.person_id() IS NOT NULL) AND (l.student_id = app.person_id()) AND (l.reason = ANY (ARRAY['delivering'::text, 'successor'::text, 'teach_out'::text])) AND (l.valid_from <= now()) AND ((l.valid_to IS NULL) OR (l.valid_to > now()))) ORDER BY l.valid_from DESC, l.id DESC LIMIT 1);
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_tenants uuid[];
+BEGIN
+  IF v_me IS NULL
+     OR NOT EXISTS (SELECT 1 FROM sis.student_tenant_links l WHERE l.student_id = v_me) THEN
+    RETURN NULL;
+  END IF;
+  SELECT pg_catalog.array_agg(DISTINCT l.tenant_id) INTO v_tenants
+    FROM sis.student_tenant_links l
+   WHERE l.student_id = v_me AND l.reason IN ('delivering', 'successor', 'teach_out')
+     AND l.valid_from <= pg_catalog.now()
+     AND (l.valid_to IS NULL OR l.valid_to > pg_catalog.now());
+  -- One current franchise that is still active; HQ otherwise.
+  IF pg_catalog.cardinality(v_tenants) = 1
+     AND NOT core.tenant_no_longer_active(v_tenants[1]) THEN
+    RETURN v_tenants[1];
+  END IF;
+  RETURN app.hq_tenant_id();
+END
+$$;
 
 ALTER FUNCTION sis.caller_case_tenant() OWNER TO fn_sis_links;
 
@@ -32036,7 +31984,7 @@ ALTER FUNCTION sis.caller_case_tenant() OWNER TO fn_sis_links;
 -- Name: FUNCTION caller_case_tenant(); Type: COMMENT; Schema: sis; Owner: fn_sis_links
 --
 
-COMMENT ON FUNCTION sis.caller_case_tenant() IS 'The tenant of the signed-in student''s current delivering, successor or teach-out link, or NULL (Milestone 2 task 2).';
+COMMENT ON FUNCTION sis.caller_case_tenant() IS 'A signed-in student''s case tenant: their one current, still active franchise, else HQ; NULL without a student record (Milestone 2 task 2).';
 
 --
 -- Name: self_report_tenant(); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
@@ -34424,6 +34372,96 @@ COMMENT ON COLUMN sis.program_enrollments.created_at IS 'class=internal';
 --
 
 COMMENT ON COLUMN sis.program_enrollments.updated_at IS 'class=internal';
+
+--
+-- Name: student_tenant_links; Type: TABLE; Schema: sis; Owner: app_migrator
+--
+
+CREATE TABLE sis.student_tenant_links (
+    student_id uuid NOT NULL,
+    tenant_id uuid NOT NULL,
+    valid_from timestamp with time zone NOT NULL,
+    valid_to timestamp with time zone,
+    reason text NOT NULL,
+    source_type text NOT NULL,
+    source_id uuid NOT NULL,
+    created_by uuid,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT student_tenant_links_reason_known CHECK ((reason = ANY (ARRAY['delivering'::text, 'successor'::text, 'teach_out'::text, 'exam_centre'::text, 'support_centre'::text]))),
+    CONSTRAINT student_tenant_links_source_known CHECK ((source_type = ANY (ARRAY['program_enrollment'::text, 'transfer'::text, 'teach_out_plan'::text]))),
+    CONSTRAINT student_tenant_links_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))
+);
+
+ALTER TABLE ONLY sis.student_tenant_links FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE sis.student_tenant_links OWNER TO app_migrator;
+
+--
+-- Name: TABLE student_tenant_links; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON TABLE sis.student_tenant_links IS 'The only source of franchise access to academic data (D4). Scope-defining: written only by fn_sis_links.';
+
+--
+-- Name: COLUMN student_tenant_links.student_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.student_tenant_links.student_id IS 'class=internal';
+
+--
+-- Name: COLUMN student_tenant_links.tenant_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.student_tenant_links.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN student_tenant_links.valid_from; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.student_tenant_links.valid_from IS 'class=internal';
+
+--
+-- Name: COLUMN student_tenant_links.valid_to; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.student_tenant_links.valid_to IS 'class=internal';
+
+--
+-- Name: COLUMN student_tenant_links.reason; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.student_tenant_links.reason IS 'class=internal';
+
+--
+-- Name: COLUMN student_tenant_links.source_type; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.student_tenant_links.source_type IS 'class=internal';
+
+--
+-- Name: COLUMN student_tenant_links.source_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.student_tenant_links.source_id IS 'class=internal';
+
+--
+-- Name: COLUMN student_tenant_links.created_by; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.student_tenant_links.created_by IS 'class=internal';
+
+--
+-- Name: COLUMN student_tenant_links.id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.student_tenant_links.id IS 'class=internal';
+
+--
+-- Name: COLUMN student_tenant_links.created_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.student_tenant_links.created_at IS 'class=internal';
 
 --
 -- Name: accommodation_hold_tenants(uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_accommodations
@@ -74508,6 +74546,13 @@ GRANT ALL ON FUNCTION core.tenant_lifecycle_refusal(p_tenant_id uuid, p_activity
 GRANT ALL ON FUNCTION core.tenant_lifecycle_refusal(p_tenant_id uuid, p_activity text) TO app_worker;
 
 --
+-- Name: FUNCTION tenant_no_longer_active(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.tenant_no_longer_active(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.tenant_no_longer_active(p_tenant_id uuid) TO fn_sis_links;
+
+--
 -- Name: FUNCTION tenant_parent_type_allowed(p_child_type text, p_parent_type text); Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -77736,34 +77781,6 @@ REVOKE ALL ON FUNCTION services.my_report_tenant_v2() FROM PUBLIC;
 GRANT ALL ON FUNCTION services.my_report_tenant_v2() TO app_api;
 
 --
--- Name: TABLE student_tenant_links; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE sis.student_tenant_links TO app_api_hq;
-GRANT SELECT ON TABLE sis.student_tenant_links TO app_api;
-GRANT SELECT,INSERT ON TABLE sis.student_tenant_links TO fn_sis_links;
-GRANT SELECT ON TABLE sis.student_tenant_links TO fn_core_person_links;
-GRANT SELECT ON TABLE sis.student_tenant_links TO fn_sis_transfers;
-
---
--- Name: COLUMN student_tenant_links.student_id; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT SELECT(student_id) ON TABLE sis.student_tenant_links TO fn_sis_accommodations;
-
---
--- Name: COLUMN student_tenant_links.tenant_id; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT SELECT(tenant_id) ON TABLE sis.student_tenant_links TO fn_sis_accommodations;
-
---
--- Name: COLUMN student_tenant_links.valid_to; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT UPDATE(valid_to) ON TABLE sis.student_tenant_links TO fn_sis_links;
-
---
 -- Name: FUNCTION caller_case_tenant(); Type: ACL; Schema: sis; Owner: fn_sis_links
 --
 
@@ -78296,6 +78313,34 @@ GRANT SELECT(created_at) ON TABLE sis.program_enrollments TO app_api;
 --
 
 GRANT SELECT(updated_at) ON TABLE sis.program_enrollments TO app_api;
+
+--
+-- Name: TABLE student_tenant_links; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE sis.student_tenant_links TO app_api_hq;
+GRANT SELECT ON TABLE sis.student_tenant_links TO app_api;
+GRANT SELECT,INSERT ON TABLE sis.student_tenant_links TO fn_sis_links;
+GRANT SELECT ON TABLE sis.student_tenant_links TO fn_core_person_links;
+GRANT SELECT ON TABLE sis.student_tenant_links TO fn_sis_transfers;
+
+--
+-- Name: COLUMN student_tenant_links.student_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(student_id) ON TABLE sis.student_tenant_links TO fn_sis_accommodations;
+
+--
+-- Name: COLUMN student_tenant_links.tenant_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(tenant_id) ON TABLE sis.student_tenant_links TO fn_sis_accommodations;
+
+--
+-- Name: COLUMN student_tenant_links.valid_to; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(valid_to) ON TABLE sis.student_tenant_links TO fn_sis_links;
 
 --
 -- Name: FUNCTION accommodation_hold_tenants(p_student_id uuid, p_case_tenant_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_accommodations

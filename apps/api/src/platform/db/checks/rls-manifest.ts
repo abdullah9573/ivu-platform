@@ -5362,6 +5362,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'sis.caller_case_tenant()': [SAFEGUARDING_OWNER, HELPDESK_OWNER],
   'core.student_may_report()': [SAFEGUARDING_OWNER],
   'core.student_may_open_ticket()': [HELPDESK_OWNER],
+  'core.tenant_no_longer_active(uuid)': [SIS_LINKS_OWNER],
   'services.self_report_tenant()': [],
   'services.my_report_tenant_v3()': ['app_api'],
   'services.assert_safeguarding_caller_v3(uuid, text)': [],

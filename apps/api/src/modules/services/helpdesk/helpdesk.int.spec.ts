@@ -707,6 +707,25 @@ describe('the helpdesk (Milestone 1 task 55, CMS-SVC-02)', () => {
       return student;
     }
 
+    /** Test-only, as the table owners: another current link, or a suspended franchise. */
+    async function asOwner(statements: readonly [string, readonly unknown[]][], table: string) {
+      const client = await connect(MIGRATOR_ROLE, DB);
+      try {
+        await client.query('BEGIN');
+        await client.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+        await client.query(`ALTER TABLE ${table} NO FORCE ROW LEVEL SECURITY`);
+        for (const [text, values] of statements) await client.query(text, [...values]);
+        await client.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
+        await client.query(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`);
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        await client.end();
+      }
+    }
+
     const studentOpen = (student: FakePerson, input: OpenTicketInput) =>
       openApplicantTicket(
         api.writer,
@@ -793,6 +812,45 @@ describe('the helpdesk (Milestone 1 task 55, CMS-SVC-02)', () => {
       expect((await studentOpen(taughtOut, input)).body.tenantId).toBe(otherFranchise);
       const ended = await seedStudent(franchise, 'delivering', true);
       expect((await studentOpen(ended, input)).body.tenantId).toBe(HQ_TENANT_ID);
+    });
+
+    it('sends a ticket to HQ mid-transfer and when the franchise is no longer active', async () => {
+      const input: OpenTicketInput = {
+        kind: 'support',
+        topic: 'other',
+        priority: 'standard',
+        description: 'Example question while moving.',
+      };
+      const moving = await seedStudent(franchise);
+      await asOwner(
+        [
+          [
+            `INSERT INTO sis.student_tenant_links (student_id, tenant_id, valid_from, reason,
+                                                   source_type, source_id)
+             VALUES ($1, $2, now() - interval '1 hour', 'delivering', 'transfer',
+                     gen_random_uuid())`,
+            [moving.personId, otherFranchise],
+          ],
+        ],
+        'sis.student_tenant_links',
+      );
+      expect((await studentOpen(moving, input)).body.tenantId).toBe(HQ_TENANT_ID);
+      const suspended = await createNetworkTenant(
+        DB,
+        'franchise',
+        HQ_TENANT_ID,
+        `Example Suspended ${randomUUID().slice(0, 8)}`,
+      );
+      await asOwner(
+        [[`UPDATE core.tenants SET status = 'suspended' WHERE id = $1`, [suspended]]],
+        'core.tenants',
+      );
+      const stranded = await seedStudent(suspended);
+      expect((await studentOpen(stranded, input)).body.tenantId).toBe(HQ_TENANT_ID);
+      // A centre under the suspended franchise counts as no longer active too.
+      const centre = await createNetworkTenant(DB, 'centre', suspended, 'Example Centre Below');
+      const atCentre = await seedStudent(centre);
+      expect((await studentOpen(atCentre, input)).body.tenantId).toBe(HQ_TENANT_ID);
     });
 
     it("refuses a student's flood of new tickets", async () => {

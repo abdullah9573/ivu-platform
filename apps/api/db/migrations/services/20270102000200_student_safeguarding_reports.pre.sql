@@ -5,12 +5,15 @@
 -- A signed-in student reports through the same self route as an applicant
 -- (`POST /v1/me/safeguarding-reports`, self rule `safeguarding.self.report`)
 -- and reads their report's status there. The case tenant is decided in the
--- database, never from the request: the student's current franchise
--- (sis.caller_case_tenant(): delivering, successor or teach-out link) while
--- the catalog's student role holds `safeguarding.report.create`
--- (core.student_may_report()); otherwise the applicant rule of task 45b
+-- database, never from the request: for a student
+-- (sis.caller_case_tenant()), their one current franchise while it is still
+-- active, and HQ when they are mid-transfer (two current links), their
+-- franchise is no longer active, or they have no current link, so a
+-- student's report is never refused; this while the catalog's student role
+-- holds `safeguarding.report.create` (core.student_may_report()). For
+-- anyone else the applicant rule of task 45b
 -- (services.applicant_report_tenant_v2()). A student who is also an
--- applicant reports to their current franchise. Everything else of task 45
+-- applicant reports as a student. Everything else of task 45
 -- stays: the per-person limit and its high-priority exception, field caps,
 -- the encrypted reporter, routing to the designated HQ officer only, and the
 -- audit.

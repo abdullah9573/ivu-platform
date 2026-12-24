@@ -5,11 +5,14 @@
 -- A signed-in student opens a ticket through the same self route as an
 -- applicant (`POST /v1/me/tickets`) and reads, answers and withdraws it
 -- under /v1/me/tickets as before. The ticket's tenant is decided in the
--- database, never from the request: the student's current franchise
--- (sis.caller_case_tenant()) while the catalog's student role holds
--- `services.ticket.create` (core.student_may_open_ticket()); otherwise the
--- applicant rule of task 55 (services.applicant_ticket_tenant(): the live
--- application's franchise, or HQ). Everything else of task 55 stays: a
+-- database, never from the request: for a student
+-- (sis.caller_case_tenant()), their one current franchise while it is still
+-- active, and HQ when they are mid-transfer, their franchise is no longer
+-- active or they have no current link; this while the catalog's student
+-- role holds `services.ticket.create` (core.student_may_open_ticket()). For
+-- anyone else the applicant rule of task 55
+-- (services.applicant_ticket_tenant(): the live application's franchise,
+-- or HQ). Everything else of task 55 stays: a
 -- complaint about the requester's own franchise and every appeal are raised
 -- on HQ, so the student stays hidden from the franchise complained about;
 -- the per-person limits, field caps and encrypted description.

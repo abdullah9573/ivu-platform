@@ -1220,6 +1220,49 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
       return student;
     }
 
+    /** Test-only: runs statements on one table as its owner, RLS and triggers lifted, in one transaction. */
+    async function asTableOwner(table: string, work: () => Promise<unknown>): Promise<void> {
+      await owner.query('BEGIN');
+      try {
+        await owner.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+        await owner.query(`ALTER TABLE ${table} NO FORCE ROW LEVEL SECURITY`);
+        await work();
+        await owner.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
+        await owner.query(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`);
+        await owner.query('COMMIT');
+      } catch (error) {
+        await owner.query('ROLLBACK');
+        throw error;
+      }
+    }
+
+    /** Test-only: another current delivering link (mid-transfer). */
+    async function addLink(student: FakePerson, tenantId: string): Promise<void> {
+      await asTableOwner('sis.student_tenant_links', () =>
+        owner.query(
+          `INSERT INTO sis.student_tenant_links (student_id, tenant_id, valid_from, reason,
+                                                 source_type, source_id)
+           VALUES ($1, $2, now() - interval '1 hour', 'delivering', 'transfer',
+                   gen_random_uuid())`,
+          [student.personId, tenantId],
+        ),
+      );
+    }
+
+    /** Test-only: a new franchise that is no longer active (and optionally a centre under it). */
+    async function suspendedFranchise(): Promise<string> {
+      const tenantId = await createNetworkTenant(
+        DB,
+        'franchise',
+        HQ_TENANT_ID,
+        `Example Suspended ${randomUUID().slice(0, 8)}`,
+      );
+      await asTableOwner('core.tenants', () =>
+        owner.query(`UPDATE core.tenants SET status = 'suspended' WHERE id = $1`, [tenantId]),
+      );
+      return tenantId;
+    }
+
     const studentWrite = (person: FakePerson, description = 'Example student concern.') => ({
       write: {
         personId: person.personId,
@@ -1273,26 +1316,44 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
       expect(reported.body.tenantId).toBe(franchise);
     });
 
-    it('follows a teach-out link; without a current link there is nowhere to report', async () => {
+    it('follows a teach-out link; without a current link the report goes to HQ (never refused)', async () => {
       const taughtOut = await seedStudent(otherFranchise, 'teach_out');
       const first = studentWrite(taughtOut, 'Example concern during teach-out.');
-      const reported = await reportConcernAsApplicant(
-        api.writer,
-        keyStore,
-        alert,
-        first.write,
-        first.input,
-      );
-      expect(reported.body.tenantId).toBe(otherFranchise);
+      expect(
+        (await reportConcernAsApplicant(api.writer, keyStore, alert, first.write, first.input)).body
+          .tenantId,
+      ).toBe(otherFranchise);
       const ended = await seedStudent(franchise, 'delivering', true);
       const second = studentWrite(ended, 'Example concern after the link ended.');
       expect(
-        (
-          await problemOf(
-            reportConcernAsApplicant(api.writer, keyStore, alert, second.write, second.input),
-          )
-        ).status,
-      ).toBe(404);
+        (await reportConcernAsApplicant(api.writer, keyStore, alert, second.write, second.input))
+          .body.tenantId,
+      ).toBe(HQ_TENANT_ID);
+    });
+
+    it('sends a report to HQ mid-transfer and when the franchise is no longer active', async () => {
+      const moving = await seedStudent(franchise);
+      await addLink(moving, otherFranchise);
+      const first = studentWrite(moving, 'Example concern during a transfer.');
+      expect(
+        (await reportConcernAsApplicant(api.writer, keyStore, alert, first.write, first.input)).body
+          .tenantId,
+      ).toBe(HQ_TENANT_ID);
+      const suspended = await suspendedFranchise();
+      const stranded = await seedStudent(suspended);
+      const second = studentWrite(stranded, 'Example concern at a suspended franchise.');
+      expect(
+        (await reportConcernAsApplicant(api.writer, keyStore, alert, second.write, second.input))
+          .body.tenantId,
+      ).toBe(HQ_TENANT_ID);
+      // A centre under the suspended franchise counts as no longer active too.
+      const centre = await createNetworkTenant(DB, 'centre', suspended, 'Example Centre Below');
+      const atCentre = await seedStudent(centre);
+      const third = studentWrite(atCentre, 'Example concern at a centre of a suspended franchise.');
+      expect(
+        (await reportConcernAsApplicant(api.writer, keyStore, alert, third.write, third.input)).body
+          .tenantId,
+      ).toBe(HQ_TENANT_ID);
     });
 
     it("refuses a student's flood like anyone's", async () => {
