@@ -59326,11 +59326,11 @@ ALTER TABLE ONLY core.data_exports
     ADD CONSTRAINT data_exports_decided_by_fkey FOREIGN KEY (decided_by) REFERENCES core.persons(id);
 
 --
--- Name: data_exports data_exports_recipient_person_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+-- Name: data_exports data_exports_recipient_fk; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
 --
 
 ALTER TABLE ONLY core.data_exports
-    ADD CONSTRAINT data_exports_recipient_person_id_fkey FOREIGN KEY (recipient_person_id) REFERENCES core.persons(id);
+    ADD CONSTRAINT data_exports_recipient_fk FOREIGN KEY (recipient_person_id) REFERENCES core.persons(id);
 
 --
 -- Name: data_exports data_exports_requested_by_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator

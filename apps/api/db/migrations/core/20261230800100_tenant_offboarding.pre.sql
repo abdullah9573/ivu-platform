@@ -189,13 +189,19 @@ COMMENT ON FUNCTION core.offboarding_live_access(uuid) IS
 -- ---------------------------------------------------------------------------
 
 ALTER TABLE core.data_exports
-  ADD COLUMN recipient_person_id uuid REFERENCES core.persons (id),
+  ADD COLUMN recipient_person_id uuid,
   ADD COLUMN lawful_basis text
     CONSTRAINT data_exports_lawful_basis_known
     CHECK (lawful_basis IN ('data_processing_agreement', 'exit_agreement')),
   ADD COLUMN lawful_basis_ref text
     CONSTRAINT data_exports_lawful_basis_ref_format
     CHECK (lawful_basis_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}$');
+-- The recipient is a person; the reference is added NOT VALID (no long
+-- lock) and validated after the deploy (20261230800110), as the
+-- curriculum's program subjects are (20261222160000).
+ALTER TABLE core.data_exports
+  ADD CONSTRAINT data_exports_recipient_fk FOREIGN KEY (recipient_person_id)
+    REFERENCES core.persons (id) NOT VALID;
 COMMENT ON COLUMN core.data_exports.recipient_person_id IS 'class=internal';
 COMMENT ON COLUMN core.data_exports.lawful_basis IS 'class=internal';
 COMMENT ON COLUMN core.data_exports.lawful_basis_ref IS 'class=internal';
