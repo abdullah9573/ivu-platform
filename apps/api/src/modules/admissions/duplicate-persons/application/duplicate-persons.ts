@@ -139,8 +139,13 @@ async function openReleaseIn(
   tx: ContextTransaction,
   flagId: string,
 ): Promise<DuplicateLinkRelease | null> {
-  const result = await tx.execute<{ id: string; requested_by: string; requested_at: string }>(
-    sql`SELECT r.id::text, r.requested_by::text, r.requested_at
+  const result = await tx.execute<{
+    id: string;
+    action: 'reopen' | 'keep_separate';
+    requested_by: string;
+    requested_at: string;
+  }>(
+    sql`SELECT r.id::text, r.action, r.requested_by::text, r.requested_at
           FROM admissions.duplicate_link_releases r
          WHERE r.tenant_id = ${HQ_TENANT_ID}::uuid AND r.flag_id = ${flagId}::uuid
            AND r.status = 'requested'`,
@@ -149,6 +154,7 @@ async function openReleaseIn(
   if (row === undefined) return null;
   return {
     id: row.id,
+    action: row.action,
     requestedBy: row.requested_by,
     requestedAt: new Date(row.requested_at).toISOString(),
   };

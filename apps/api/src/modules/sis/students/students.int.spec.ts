@@ -1361,33 +1361,54 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
         context: { tenantIds: [HQ_TENANT_ID], personId: null, scopeAll: false },
         actor: { type: 'system' as const, id: null },
       };
+      const windowRows = () =>
+        ownerRows<{ recipient: string; closes: string }>(
+          ['sis.enrollment_window_alerts'],
+          `SELECT recipient_person_id::text AS recipient, window_closes_at::text AS closes
+             FROM sis.enrollment_window_alerts WHERE application_id = $1`,
+          [app.id],
+        );
       try {
+        // Outside the 14 days, or already closed: nobody is told.
+        await moveSession(dateFromToday(-30), dateFromToday(30));
+        await enrollAcceptedApplication(worker.writer, workerCaller, app.id, facts);
+        await moveSession(dateFromToday(-30), dateFromToday(-2));
+        await enrollAcceptedApplication(worker.writer, workerCaller, app.id, facts);
+        expect(await windowRows()).toEqual([]);
+        // Within the window (no add deadline set: the session's end), an API
+        // caller writes nothing; the worker raises one alert per HQ officer,
+        // never the franchise or a person linked to the applicant.
         await moveSession(dateFromToday(-30), dateFromToday(10));
+        await enrollAcceptedApplication(
+          api.writer,
+          { context: selfOf(app.applicant), actor: { type: 'person', id: app.applicant.personId } },
+          app.id,
+          facts,
+        );
+        expect(await windowRows()).toEqual([]);
         for (let run = 0; run < 2; run += 1) {
           await enrollAcceptedApplication(worker.writer, workerCaller, app.id, facts);
         }
-        expect(
-          await ownerRows<{ recipient: string; ends: string }>(
-            ['sis.enrollment_window_alerts'],
-            `SELECT recipient_person_id::text AS recipient, window_ends_on::text AS ends
-               FROM sis.enrollment_window_alerts WHERE application_id = $1`,
-            [app.id],
-          ),
-        ).toEqual([{ recipient: officer.personId, ends: dateFromToday(10) }]);
+        const rows = await windowRows();
+        expect(rows.map((row) => row.recipient)).toEqual([officer.personId]);
         expect(await publishEnrollmentWindowAlerts(worker.writer)).toBeGreaterThanOrEqual(1);
-        const read = await withTransactionContext(
-          worker.writer,
-          workerCaller.context,
-          async (tx) => {
-            const [alert] = await ownerRows<{ id: string }>(
-              ['sis.enrollment_window_alerts'],
-              `SELECT id::text FROM sis.enrollment_window_alerts WHERE application_id = $1`,
-              [app.id],
-            );
-            return readEnrollmentWindowAlert(tx, alert!.id);
-          },
+        const [alert] = await ownerRows<{ id: string }>(
+          ['sis.enrollment_window_alerts'],
+          `SELECT id::text FROM sis.enrollment_window_alerts WHERE application_id = $1`,
+          [app.id],
         );
-        expect(read).toMatchObject({ daysLeft: 10, recipientCurrent: true });
+        const read = await withTransactionContext(worker.writer, workerCaller.context, (tx) =>
+          readEnrollmentWindowAlert(tx, alert!.id),
+        );
+        expect(read?.recipientCurrent).toBe(true);
+        expect(read?.daysLeft).toBeGreaterThanOrEqual(10);
+        expect(read?.daysLeft).toBeLessThanOrEqual(12);
+        // The window moved: the pre-send re-check no longer sends it.
+        await moveSession(dateFromToday(-30), dateFromToday(20));
+        const moved = await withTransactionContext(worker.writer, workerCaller.context, (tx) =>
+          readEnrollmentWindowAlert(tx, alert!.id),
+        );
+        expect(moved?.recipientCurrent).toBe(false);
       } finally {
         await moveSession(window[0]!.starts_on, window[0]!.ends_on);
       }

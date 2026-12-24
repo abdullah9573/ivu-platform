@@ -3,13 +3,15 @@
 -- decision 2026-12-24 on duplicates, the alert the task 28 decision log
 -- proposed; CMS-ADM-05; task 59 notifications; D9, D13).
 --
--- The worker's enrollment sweep stops enrolling an accepted application
--- once its intake's session has ended (sis.pending_enrollments()). While the
--- application is held (a check not passed, a duplicate-person review, or a
--- refusal of the enrollment gate), HQ's admissions officers get one alert
--- per application when the window is within the alert days of the setting
--- in force (default 14), naming the application number and the days left,
--- never the reason.
+-- An accepted application that stays held (a check not passed, a
+-- duplicate-person review, or a refusal of the enrollment gate: every held
+-- accepted applicant, standing-authority default pending the owner) may
+-- miss its intake. The window closes at the intake session's add deadline
+-- (task 29 key dates, sis.session_dates; the standing-authority default
+-- pending the owner), or at the end of the session's last day when none is
+-- set. HQ's admissions officers get one alert per application when the
+-- window closes within the alert days of the setting in force (default 14),
+-- naming the application number and the days left, never the reason.
 --
 -- - sis.enrollment_window_settings (kind G): the alert days, versioned by
 --   effective date; a new value is a new row (reviewed migration).
@@ -19,14 +21,15 @@
 --   - sis.raise_enrollment_window_alert(p_application_id) (app_worker
 --     only): re-reads the admissions facts (admissions.enrollment_facts(),
 --     key 33) and raises alerts only while the application is accepted with
---     every condition met, has no enrollment, and its intake ends within the
---     alert days but has not ended;
+--     every condition met, has no enrollment, and its window closes within
+--     the alert days but has not closed;
 --   - sis.pending_enrollment_window_alerts(p_limit) and
 --     sis.mark_enrollment_window_alert_published(p_alert_id) (app_worker):
 --     the worker publishes each as a core outbox event on HQ (D9);
 --   - sis.enrollment_window_alert(p_alert_id) (app_worker): the
---     notification job's re-read, with whether the recipient still holds the
---     code and the application is still not enrolled.
+--     notification job's re-read: the recipient still holds the code, the
+--     application is still accepted, held and not enrolled, and its window
+--     still closes when the alert said and has not closed.
 --
 -- Squawk: days are small bounded integers, not keys.
 -- squawk-ignore-file prefer-bigint-over-int
@@ -66,8 +69,9 @@ CREATE TABLE sis.enrollment_window_alerts (
   handling_tenant_id uuid NOT NULL,
   application_number text NOT NULL CONSTRAINT enrollment_window_alerts_number_format
     CHECK (application_number ~ '^A[0-9]{4}-[0-9]{7,}$'),
-  -- The intake's last day (its session's end), for the days left.
-  window_ends_on date NOT NULL,
+  -- When the window closes (the add deadline, else the session's end), for
+  -- the days left and the pre-send re-check.
+  window_closes_at timestamptz NOT NULL,
   recipient_person_id uuid NOT NULL,
   published_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
@@ -82,7 +86,7 @@ COMMENT ON COLUMN sis.enrollment_window_alerts.id IS 'class=internal';
 COMMENT ON COLUMN sis.enrollment_window_alerts.application_id IS 'class=internal';
 COMMENT ON COLUMN sis.enrollment_window_alerts.handling_tenant_id IS 'class=internal';
 COMMENT ON COLUMN sis.enrollment_window_alerts.application_number IS 'class=internal';
-COMMENT ON COLUMN sis.enrollment_window_alerts.window_ends_on IS 'class=internal';
+COMMENT ON COLUMN sis.enrollment_window_alerts.window_closes_at IS 'class=internal';
 COMMENT ON COLUMN sis.enrollment_window_alerts.recipient_person_id IS 'class=internal';
 COMMENT ON COLUMN sis.enrollment_window_alerts.published_at IS 'class=internal';
 COMMENT ON COLUMN sis.enrollment_window_alerts.created_at IS 'class=internal';
@@ -98,6 +102,54 @@ CREATE POLICY enrollment_insert ON sis.enrollment_window_alerts FOR INSERT
 CREATE POLICY enrollment_update ON sis.enrollment_window_alerts FOR UPDATE
   TO fn_sis_enrollment USING (published_at IS NULL) WITH CHECK (published_at IS NOT NULL);
 GRANT SELECT ON sis.enrollment_window_settings TO app_api, app_api_hq, fn_sis_enrollment;
+GRANT SELECT (session_id, kind, at) ON sis.session_dates TO fn_sis_enrollment;
+
+-- When an intake's enrollment window closes: its session's add deadline,
+-- else the end of the session's last day in the session's zone.
+CREATE FUNCTION sis.enrollment_window_closes_at(p_intake_id uuid) RETURNS timestamptz
+  LANGUAGE sql
+  STABLE
+  SET search_path = pg_catalog, pg_temp
+  RETURN (SELECT COALESCE(
+                   (SELECT d.at FROM sis.session_dates d
+                     WHERE d.session_id = s.id AND d.kind = 'add_deadline'),
+                   (s.ends_on + 1)::timestamp AT TIME ZONE s.timezone)
+            FROM sis.intakes i JOIN sis.academic_sessions s ON s.id = i.session_id
+           WHERE i.id = p_intake_id);
+COMMENT ON FUNCTION sis.enrollment_window_closes_at(uuid) IS
+  'When an intake''s enrollment window closes: its add deadline, else its session''s end (task 28c); for fn_sis_enrollment only.';
+
+-- Whether an application is still held, accepted and not enrolled (the
+-- admissions facts, key 33), for the raise and the pre-send re-check.
+CREATE FUNCTION sis.enrollment_still_held(p_application_id uuid)
+  RETURNS TABLE (person_id uuid, handling_tenant_id uuid, intake_id uuid,
+                 application_number text, linked_person_ids uuid[])
+  LANGUAGE plpgsql
+  VOLATILE
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_facts record;
+BEGIN
+  SELECT f.* INTO v_facts FROM admissions.enrollment_facts(p_application_id) f;
+  -- Not accepted any more, or a condition pending: nobody is told. A ready
+  -- application (no waiting code) passes: the gate refused it (the sweep
+  -- calls this only for a held outcome).
+  IF NOT FOUND OR v_facts.application_number IS NULL
+     OR v_facts.waiting_code IN ('not_accepted', 'conditions_not_met') THEN
+    RETURN;
+  END IF;
+  PERFORM 1 FROM sis.program_enrollments e WHERE e.application_id = p_application_id;
+  IF FOUND THEN
+    RETURN;
+  END IF;
+  RETURN QUERY SELECT v_facts.person_id, v_facts.handling_tenant_id, v_facts.intake_id,
+                      v_facts.application_number,
+                      COALESCE(v_facts.linked_person_ids, '{}'::uuid[]);
+END
+$fn$;
+COMMENT ON FUNCTION sis.enrollment_still_held(uuid) IS
+  'An accepted application still held and not enrolled, with its facts (task 28c); for fn_sis_enrollment only.';
 GRANT SELECT, INSERT, UPDATE (published_at) ON sis.enrollment_window_alerts TO fn_sis_enrollment;
 
 CREATE FUNCTION sis.raise_enrollment_window_alert(p_application_id uuid) RETURNS integer
@@ -107,8 +159,8 @@ CREATE FUNCTION sis.raise_enrollment_window_alert(p_application_id uuid) RETURNS
   SET search_path = pg_catalog, pg_temp
 AS $fn$
 DECLARE
-  v_facts record;
-  v_ends date;
+  v_held record;
+  v_closes timestamptz;
   v_days integer;
   v_count integer;
 BEGIN
@@ -116,36 +168,28 @@ BEGIN
   IF NOT COALESCE(app.person_id() IS NULL AND SESSION_USER = 'app_worker', false) THEN
     RETURN 0;
   END IF;
-  SELECT f.* INTO v_facts FROM admissions.enrollment_facts(p_application_id) f;
-  IF NOT FOUND OR v_facts.application_number IS NULL
-     OR v_facts.waiting_code IN ('not_accepted', 'conditions_not_met') THEN
+  SELECT h.* INTO v_held FROM sis.enrollment_still_held(p_application_id) h;
+  IF NOT FOUND THEN
     RETURN 0;
   END IF;
-  PERFORM 1 FROM sis.program_enrollments e WHERE e.application_id = p_application_id;
-  IF FOUND THEN
-    RETURN 0;
-  END IF;
-  SELECT s.ends_on INTO v_ends FROM sis.intakes i
-    JOIN sis.academic_sessions s ON s.id = i.session_id
-   WHERE i.id = v_facts.intake_id;
+  v_closes := sis.enrollment_window_closes_at(v_held.intake_id);
   SELECT w.alert_days INTO v_days FROM sis.enrollment_window_settings w
    WHERE w.effective_from <= pg_catalog.now() ORDER BY w.effective_from DESC LIMIT 1;
-  IF v_ends IS NULL OR v_days IS NULL
-     OR v_ends < (pg_catalog.now() AT TIME ZONE 'UTC')::date
-     OR v_ends > (pg_catalog.now() AT TIME ZONE 'UTC')::date + v_days THEN
+  IF v_closes IS NULL OR v_days IS NULL OR v_closes <= pg_catalog.now()
+     OR v_closes > pg_catalog.now() + pg_catalog.make_interval(days => v_days) THEN
     RETURN 0;
   END IF;
   -- HQ's admissions officers only; never the applicant or a person HQ
   -- linked to them.
   INSERT INTO sis.enrollment_window_alerts (tenant_id, application_id, handling_tenant_id,
-                                            application_number, window_ends_on,
+                                            application_number, window_closes_at,
                                             recipient_person_id)
-  SELECT app.hq_tenant_id(), p_application_id, v_facts.handling_tenant_id,
-         v_facts.application_number, v_ends, r.person_id
-    FROM core.enrollment_alert_recipients(v_facts.handling_tenant_id) r
+  SELECT app.hq_tenant_id(), p_application_id, v_held.handling_tenant_id,
+         v_held.application_number, v_closes, r.person_id
+    FROM core.enrollment_alert_recipients(v_held.handling_tenant_id) r
    WHERE r.tenant_id = app.hq_tenant_id()
-     AND r.person_id <> v_facts.person_id
-     AND NOT r.person_id = ANY (COALESCE(v_facts.linked_person_ids, '{}'::uuid[]))
+     AND r.person_id <> v_held.person_id
+     AND NOT r.person_id = ANY (v_held.linked_person_ids)
   ON CONFLICT ON CONSTRAINT enrollment_window_alerts_once DO NOTHING;
   GET DIAGNOSTICS v_count = ROW_COUNT;
   RETURN v_count;
@@ -184,25 +228,43 @@ COMMENT ON FUNCTION sis.mark_enrollment_window_alert_published(uuid) IS
 CREATE FUNCTION sis.enrollment_window_alert(p_alert_id uuid)
   RETURNS TABLE (alert_id uuid, tenant_id uuid, recipient_person_id uuid,
                  application_number text, days_left integer, recipient_current boolean)
-  LANGUAGE sql
-  STABLE
+  LANGUAGE plpgsql
+  VOLATILE
   SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
 AS $fn$
-  SELECT a.id, a.tenant_id, a.recipient_person_id, a.application_number,
-         GREATEST(a.window_ends_on - (pg_catalog.now() AT TIME ZONE 'UTC')::date, 0),
-         EXISTS (SELECT 1 FROM core.enrollment_alert_recipients(a.handling_tenant_id) r
-                  WHERE r.tenant_id = a.tenant_id AND r.person_id = a.recipient_person_id)
-         -- An alert published after the enrollment happened is no longer true.
-         AND NOT EXISTS (SELECT 1 FROM sis.program_enrollments e
-                          WHERE e.application_id = a.application_id)
-    FROM sis.enrollment_window_alerts a
-   WHERE a.id = p_alert_id AND a.tenant_id = ANY (app.tenant_ids())
+DECLARE
+  v_alert record;
+  v_held record;
+  v_current boolean;
+BEGIN
+  SELECT a.* INTO v_alert FROM sis.enrollment_window_alerts a
+   WHERE a.id = p_alert_id AND a.tenant_id = ANY (app.tenant_ids());
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
+  -- The pre-send re-check: the recipient still holds the code, the
+  -- application is still accepted, held and not enrolled, and its window
+  -- still closes when the alert said and has not closed.
+  SELECT h.* INTO v_held FROM sis.enrollment_still_held(v_alert.application_id) h;
+  v_current := FOUND
+    AND EXISTS (SELECT 1 FROM core.enrollment_alert_recipients(v_alert.handling_tenant_id) r
+                 WHERE r.tenant_id = v_alert.tenant_id AND r.person_id = v_alert.recipient_person_id)
+    AND sis.enrollment_window_closes_at(v_held.intake_id) IS NOT DISTINCT FROM v_alert.window_closes_at
+    AND v_alert.window_closes_at > pg_catalog.now();
+  RETURN QUERY SELECT v_alert.id, v_alert.tenant_id, v_alert.recipient_person_id,
+                      v_alert.application_number,
+                      GREATEST(pg_catalog.ceil(pg_catalog.date_part(
+                        'epoch', v_alert.window_closes_at - pg_catalog.now()) / 86400), 0)::integer,
+                      COALESCE(v_current, false);
+END
 $fn$;
 COMMENT ON FUNCTION sis.enrollment_window_alert(uuid) IS
   'One window alert for its notification job, on HQ only (task 28c).';
 
 -- Privileges first: the ACL moves with the ownership.
+REVOKE ALL ON FUNCTION sis.enrollment_window_closes_at(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION sis.enrollment_still_held(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION sis.raise_enrollment_window_alert(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION sis.pending_enrollment_window_alerts(integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION sis.mark_enrollment_window_alert_published(uuid) FROM PUBLIC;
@@ -214,6 +276,8 @@ GRANT EXECUTE ON FUNCTION sis.raise_enrollment_window_alert(uuid),
 -- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
 -- only for the hand-over and revoked right after.
 GRANT CREATE ON SCHEMA sis TO fn_sis_enrollment;
+ALTER FUNCTION sis.enrollment_window_closes_at(uuid) OWNER TO fn_sis_enrollment;
+ALTER FUNCTION sis.enrollment_still_held(uuid) OWNER TO fn_sis_enrollment;
 ALTER FUNCTION sis.raise_enrollment_window_alert(uuid) OWNER TO fn_sis_enrollment;
 ALTER FUNCTION sis.pending_enrollment_window_alerts(integer) OWNER TO fn_sis_enrollment;
 ALTER FUNCTION sis.mark_enrollment_window_alert_published(uuid) OWNER TO fn_sis_enrollment;

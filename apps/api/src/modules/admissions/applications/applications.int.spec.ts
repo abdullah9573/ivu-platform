@@ -2049,7 +2049,15 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
         rowVersion: 4,
         linkRelease: null,
       });
-      const kept = await step(officerB, flagId, 'keep_separate', 4);
+      // Keeping a released link apart takes two officers too (task 28c
+      // default pending the owner): one officer alone is refused.
+      expect(await problemOf(step(officerB, flagId, 'keep_separate', 4))).toMatchObject({
+        status: 409,
+        code: 'admissions.link_release_required',
+      });
+      const separation = await release(officer, flagId, 'request', 4);
+      expect(separation.flag.linkRelease).toMatchObject({ action: 'keep_separate' });
+      const kept = await release(officerB, flagId, 'complete', separation.flag.linkRelease!.id);
       expect(kept.flag).toMatchObject({ status: 'kept_separate', decidedBy: officerB.personId });
       // Every step stays in the append-only timeline, with who took it.
       expect(kept.flag.events.map((event) => [event.toStatus, event.actorId])).toEqual([
@@ -2166,6 +2174,39 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
             as(
               counsellorA,
               sql`SELECT admissions.decide_duplicate_person(${flagId}::uuid, 'keep_separate', 3, NULL)`,
+            ),
+          )
+        ).code,
+      ).toBe('42501');
+      // The release routes (task 28c): a franchise caller is not found, a
+      // non-reviewer is refused, also by the database, and no franchise
+      // reads a release.
+      expect(await problemOf(release(counsellorA, flagId, 'request', 3))).toMatchObject({
+        status: 404,
+      });
+      expect(await problemOf(release(privacyOfficer, flagId, 'request', 3))).toMatchObject({
+        status: 403,
+        code: 'admissions.permission_denied',
+      });
+      for (const call of [
+        sql`SELECT admissions.request_link_release(${flagId}::uuid, 3, NULL)`,
+        sql`SELECT * FROM admissions.complete_link_release(${randomUUID()}::uuid, NULL)`,
+        sql`SELECT admissions.withdraw_link_release(${randomUUID()}::uuid, NULL)`,
+      ]) {
+        expect((await failureOf(as(privacyOfficer, call))).code).toBe('42501');
+      }
+      expect(await as(counsellorA, sql`SELECT id FROM admissions.duplicate_link_releases`)).toEqual(
+        [],
+      );
+      expect(
+        (
+          await failureOf(
+            as(
+              officer,
+              sql`INSERT INTO admissions.duplicate_link_releases
+                    (tenant_id, flag_id, flag_row_version, action, requested_by)
+                  VALUES (${HQ_TENANT_ID}::uuid, ${flagId}::uuid, 3, 'reopen',
+                          ${officer.personId}::uuid)`,
             ),
           )
         ).code,
@@ -2374,8 +2415,19 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
         limit: 100,
       });
       expect(page.items.map((item) => item.id)).not.toContain(flagId);
-      // Another officer decides it.
-      expect((await step(officer, flagId, 'keep_separate', 1)).flag.status).toBe('kept_separate');
+      // Two others link it; the officer it is about takes no release step.
+      await step(officer, flagId, 'propose_link', 1);
+      await step(officerB, flagId, 'approve_link', 2);
+      expect(await problemOf(release(officerApplicant, flagId, 'request', 3))).toMatchObject({
+        status: 403,
+        code: 'admissions.permission_denied',
+      });
+      const requested = await release(officer, flagId, 'request', 3);
+      expect(
+        await problemOf(
+          release(officerApplicant, flagId, 'complete', requested.flag.linkRelease!.id),
+        ),
+      ).toMatchObject({ status: 403, code: 'admissions.permission_denied' });
     });
 
     it('keeps a held applicant’s fingerprint on withdrawal and clears it after the release', async () => {

@@ -1760,6 +1760,8 @@ const SIS_TABLES: readonly ManifestTable[] = [
     grants: { ...SIS_STRUCTURE_READERS, [SIS_COURSES_OWNER]: ['SELECT'] },
     columnGrants: {
       app_api: { ...columns('INSERT', ['session_id', 'kind']), at: ['INSERT', 'UPDATE'] },
+      // The intake-closing alert reads the add deadline (task 28c).
+      [SIS_ENROLLMENT_OWNER]: columns('SELECT', ['session_id', 'kind', 'at']),
     },
   },
   {
@@ -5067,8 +5069,10 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // Two-officer release of a linked flag (Milestone 1 task 28c).
   'core.caller_holds_link_release_permission()': [LINK_RELEASE_OWNER],
   'admissions.guard_link_release_change()': [],
+  'admissions.require_release_caller()': [],
   'admissions.link_release_flag(uuid)': [],
   'admissions.link_release_audit(text, uuid, uuid)': [],
+  'admissions.link_was_released(uuid)': [],
   'admissions.request_link_release(uuid, integer, uuid)': ['app_api'],
   'admissions.complete_link_release(uuid, uuid)': ['app_api'],
   'admissions.withdraw_link_release(uuid, uuid)': ['app_api'],
@@ -5317,6 +5321,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'sis.mark_enrollment_alert_published(uuid)': ['app_worker'],
   'sis.enrollment_alert(uuid)': ['app_worker'],
   // The intake-closing alerts (Milestone 1 task 28c).
+  'sis.enrollment_window_closes_at(uuid)': [],
+  'sis.enrollment_still_held(uuid)': [],
   'sis.raise_enrollment_window_alert(uuid)': ['app_worker'],
   'sis.pending_enrollment_window_alerts(integer)': ['app_worker'],
   'sis.mark_enrollment_window_alert_published(uuid)': ['app_worker'],

@@ -51,7 +51,7 @@ describe('duplicate-person contracts (M1-25)', () => {
   });
 
   it('shows an open link release with its requester only (M1-28c)', () => {
-    const release = { id: OTHER, requestedBy: ID, requestedAt: NOW };
+    const release = { id: OTHER, action: 'reopen', requestedBy: ID, requestedAt: NOW };
     expect(
       DuplicatePersonFlagDetailSchema.safeParse({ ...flag, status: 'linked', linkRelease: release })
         .success,

@@ -20,7 +20,9 @@ import { hqContext, readFlagIn } from './duplicate-persons.js';
 // 20261231000200): one requests the release (the first approval), a
 // second, different one completes it, both with a fresh step-up at the
 // route; the completion reopens the flag through task 25's definer in the
-// same transaction, which the flag trigger checks. The requester may
+// same transaction, which the flag trigger checks; once a link was
+// released, keeping the persons separate takes the same two steps
+// (standing-authority default pending the owner). The requester may
 // withdraw an open request. One Idempotency-Key per step (D13); refusals
 // are fixed codes (PG-8).
 
@@ -88,15 +90,20 @@ export function requestLinkRelease(
 
 /**
  * The completion: a second, different officer completes the release and the
- * flag reopens through task 25's definer, in one transaction.
+ * flag reopens (or, for a link released before, is kept separate) through
+ * task 25's definer, in one transaction.
  */
 export function completeLinkRelease(
   db: Database,
   request: LinkReleaseRequest & { readonly releaseId: string },
 ): Promise<LinkReleaseOutcome> {
   return releaseStep(db, request, async (tx, correlationId) => {
-    const completed = await tx.execute<{ flag_id: string; flag_row_version: number }>(
-      sql`SELECT c.flag_id::text, c.flag_row_version
+    const completed = await tx.execute<{
+      flag_id: string;
+      flag_row_version: number;
+      action: 'reopen' | 'keep_separate';
+    }>(
+      sql`SELECT c.flag_id::text, c.flag_row_version, c.action
             FROM admissions.complete_link_release(${request.releaseId}::uuid,
                                                   ${correlationId}::uuid) c`,
     );
@@ -104,7 +111,7 @@ export function completeLinkRelease(
     // The path names the flag: a release of another flag is not found.
     if (row?.flag_id !== request.flagId) throw new NotFoundException();
     await tx.execute(
-      sql`SELECT admissions.decide_duplicate_person(${request.flagId}::uuid, 'reopen',
+      sql`SELECT admissions.decide_duplicate_person(${request.flagId}::uuid, ${row.action},
                                                     ${row.flag_row_version}::integer,
                                                     ${correlationId}::uuid)`,
     );

@@ -74,6 +74,8 @@ export const DuplicatePersonEventSchema = z.strictObject({
  */
 export const DuplicateLinkReleaseSchema = z.strictObject({
   id: UUID,
+  /** `reopen` a linked flag, or `keep_separate` a link released before. */
+  action: z.enum(['reopen', 'keep_separate']),
   requestedBy: UUID,
   requestedAt: z.iso.datetime(),
 });
