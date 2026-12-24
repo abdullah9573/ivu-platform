@@ -110,6 +110,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/franchise-applications/{applicationId}/due-diligence',
       '/v1/franchise-applications/{applicationId}/evidence-files/{fileId}/download',
       '/v1/franchise-applications/{applicationId}/reject',
+      // Pending franchise lifecycle changes for HQ approvers (Milestone 1 task 15b).
+      '/v1/franchise-lifecycle-changes',
       // The franchise lifecycle and onboarding (Milestone 1 task 21).
       '/v1/franchises/{tenantId}/activate',
       '/v1/franchises/{tenantId}/activate/{changeId}',
