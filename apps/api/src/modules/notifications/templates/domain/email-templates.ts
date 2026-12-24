@@ -397,4 +397,19 @@ export const EMAIL_TEMPLATES: Readonly<Record<string, EmailTemplateContent>> = {
       'This message was sent by IVU. Replies to this address are not read.\n',
     variables: ['applicationNumber', 'daysLeft'],
   },
+  // A refund succeeded (Milestone 2 task 6; CMS-FIN-03; decision log
+  // 2026-12-24, task 54): no amount, method or reason (D12).
+  [templateKey('finance.refund_succeeded', 1, 'en')]: {
+    code: 'finance.refund_succeeded',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'IVU: your refund is complete',
+    text:
+      'Hello,\n\n' +
+      'A refund to the payment method you paid with is complete. It may take a few days to show ' +
+      'with your bank or card provider.\n\n' +
+      'Sign in to the IVU student portal to see your invoices and payments.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: [],
+  },
 };
