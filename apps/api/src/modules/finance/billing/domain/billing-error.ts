@@ -41,6 +41,13 @@ export const BILLING_ERROR_STATUS = {
   'finance.credit_note_empty': 422,
   'finance.credit_note_transition': 409,
   'finance.credit_note_issued': 409,
+  // A withdrawal refund's credit note waits until its refund has succeeded
+  // (Milestone 2 task 6).
+  'finance.credit_note_waits_for_refund': 409,
+  // A payment came in after the unpaid-rest note was requested.
+  'finance.credit_note_exceeds_open': 409,
+  // Money on the invoice is still refundable, or a refund is in flight.
+  'finance.credit_note_refund_open': 409,
   'finance.credit_note_posting_mismatch': 500,
   'finance.number_invalid': 500,
   'finance.credit_tax_invalid': 500,
