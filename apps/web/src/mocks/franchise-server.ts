@@ -66,7 +66,7 @@ const LEAD_COMMANDS: Record<LeadCommand, { from: Lead['status'][]; to?: Lead['st
   contacted: { from: ['new'], to: 'contacted' },
   qualified: { from: ['contacted'], to: 'qualified' },
   lost: { from: ['new', 'contacted', 'qualified'], to: 'lost' },
-  'check-duplicate': { from: ['new', 'contacted', 'qualified'] },
+  'check-duplicate': { from: ['contacted', 'qualified'] },
 };
 
 const leadView = (stored: data.StoredLead, viewer: Viewer): Lead => {
@@ -74,15 +74,16 @@ const leadView = (stored: data.StoredLead, viewer: Viewer): Lead => {
   const visible: Omit<Lead, 'allowedActions'> = {
     id: stored.id,
     displayName: stored.displayName,
-    programme: stored.programme,
+    catalogEntryId: stored.catalogEntryId,
     campaignSource: stored.campaignSource,
-    assignedTo: stored.assignedTo,
+    assignedMembershipId: stored.assignedMembershipId,
     status: stored.status,
     consent: stored.consent,
     duplicateCheck: stored.duplicateCheck,
     disputeId: stored.disputeId,
     phoneMasked: stored.phoneMasked,
-    contactAllowedBy: stored.contactAllowedBy,
+    firstContactAt: stored.firstContactAt,
+    firstContactMethod: stored.firstContactMethod,
     createdAt: stored.createdAt,
     updatedAt: stored.updatedAt,
   };
@@ -225,7 +226,10 @@ export const franchiseMockApi: FranchiseCalls = {
   leads: async (viewer) => {
     await delay(null);
     allow(viewer, LEADS);
-    return leads.filter((l) => l.tenantId === viewer.tenantId).map((l) => leadView(l, viewer));
+    return {
+      items: leads.filter((l) => l.tenantId === viewer.tenantId).map((l) => leadView(l, viewer)),
+      nextCursor: null,
+    };
   },
   createLead: async (viewer, body, key) => {
     await delay(null, 150);
@@ -235,7 +239,6 @@ export const franchiseMockApi: FranchiseCalls = {
     const notice = data.leadNotice;
     if (
       body.consent?.noticeVersionId !== notice.noticeVersionId ||
-      body.consent.purposeCode !== notice.purposeCode ||
       !['web', 'paper', 'api', 'recorded_verbal'].includes(body.consent.method)
     )
       throw invalid("A lead needs the person's consent to be contacted. Ask them first.");
@@ -249,15 +252,16 @@ export const franchiseMockApi: FranchiseCalls = {
       id: `ld-${leads.length + 1}`,
       tenantId: viewer.tenantId ?? '',
       displayName: `${body.givenName.trim()} ${body.familyName.trim()}`,
-      programme: entry.title,
+      catalogEntryId: entry.id,
       campaignSource: body.campaignSource,
-      assignedTo: null,
+      assignedMembershipId: null,
       status: 'new',
       consent: 'given',
       duplicateCheck: 'not_checked',
       disputeId: null,
-      phoneMasked: null,
-      contactAllowedBy: 'Email',
+      phoneMasked: body.phone ?? null,
+      firstContactAt: null,
+      firstContactMethod: null,
       createdAt: now(),
       updatedAt: now(),
       matchesElsewhere: data.EMAILS_HELD_ELSEWHERE.includes(body.email.trim().toLowerCase()),
@@ -267,7 +271,7 @@ export const franchiseMockApi: FranchiseCalls = {
     leads.push(created);
     return leadView(created, viewer);
   },
-  leadCommand: async (viewer, id, command, key) => {
+  leadCommand: async (viewer, id, command, key, contact) => {
     await delay(null, 150);
     allow(viewer, LEADS);
     const lead = ownLead(viewer, id);
@@ -275,17 +279,21 @@ export const franchiseMockApi: FranchiseCalls = {
     const rule = LEAD_COMMANDS[command];
     if (!rule) throw forbidden();
     if (!rule.from.includes(lead.status)) throw conflict();
-    if (command === 'check-duplicate') {
+    if (command === 'contacted') {
+      if (!contact || !['phone', 'email', 'in_person', 'message'].includes(contact.method))
+        throw invalid('Choose how you first contacted this person.');
+      lead.firstContactMethod = contact.method;
+      lead.firstContactAt = contact.contactedAt;
+      lead.status = 'contacted';
+    } else if (command === 'check-duplicate') {
       // 3 checks per lead per day (data model 2.6 `duplicate_checks`); the answer is a yes or no
       // and a dispute id, never the other tenant's name or record (OPS-02).
       if (lead.checksToday >= 3) {
-        lead.duplicateCheck = 'refused_rate_limit';
         throw new ApiError(429, 'This lead was checked 3 times today. Try again tomorrow.');
       }
       lead.checksToday += 1;
       if (lead.matchesElsewhere) {
         lead.duplicateCheck = 'duplicate';
-        lead.status = 'disputed';
         lead.disputeId = `dsp-${id}`;
       } else {
         lead.duplicateCheck = 'none';
