@@ -2176,10 +2176,25 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
         },
       );
       expect(statuses).toEqual([{ id: stale.flag.linkRelease!.id, status: 'withdrawn' }]);
+      // A first approval holds for 7 days, then the next request replaces it.
+      await asTableOwner(['admissions.duplicate_link_releases'], async (client) => {
+        await client.query('ALTER TABLE admissions.duplicate_link_releases DISABLE TRIGGER USER');
+        await client.query(
+          `UPDATE admissions.duplicate_link_releases
+              SET requested_at = now() - interval '8 days' WHERE id = $1`,
+          [fresh.flag.linkRelease!.id],
+        );
+        await client.query('ALTER TABLE admissions.duplicate_link_releases ENABLE TRIGGER USER');
+      });
+      expect(
+        await problemOf(release(officer, flagId, 'complete', fresh.flag.linkRelease!.id)),
+      ).toMatchObject({ status: 409, code: 'admissions.link_release_not_open' });
+      const renewed = await release(officer, flagId, 'request', 6);
+      expect(renewed.flag.linkRelease).toMatchObject({ requestedBy: officer.personId });
       // The path names the flag: a release of another flag is not found.
       const other = await duplicatePair('stale-other');
       expect(
-        await problemOf(release(officer, other.flagId, 'complete', fresh.flag.linkRelease!.id)),
+        await problemOf(release(officerB, other.flagId, 'complete', renewed.flag.linkRelease!.id)),
       ).toMatchObject({ status: 404 });
     });
 

@@ -243,18 +243,21 @@ BEGIN
     RAISE EXCEPTION 'admissions.version_conflict: the flag changed since it was read'
       USING ERRCODE = 'check_violation';
   END IF;
-  -- A request made at an older version can never complete: it is closed,
-  -- so one stale or abandoned request never blocks the flag (security
-  -- review).
+  -- A request made at an older version, or more than 7 days ago, can never
+  -- complete: it is closed, so one stale or abandoned request never blocks
+  -- the flag (security review).
   PERFORM admissions.link_release_audit('admissions.duplicate_person.release_withdrawn', r.id,
                                         p_correlation_id)
      FROM admissions.duplicate_link_releases r
     WHERE r.tenant_id = app.hq_tenant_id() AND r.flag_id = p_flag_id
-      AND r.status = 'requested' AND r.flag_row_version <> p_row_version;
+      AND r.status = 'requested'
+      AND (r.flag_row_version <> p_row_version
+           OR r.requested_at <= pg_catalog.now() - interval '7 days');
   UPDATE admissions.duplicate_link_releases
      SET status = 'withdrawn', withdrawn_at = pg_catalog.now()
    WHERE tenant_id = app.hq_tenant_id() AND flag_id = p_flag_id AND status = 'requested'
-     AND flag_row_version <> p_row_version;
+     AND (flag_row_version <> p_row_version
+          OR requested_at <= pg_catalog.now() - interval '7 days');
   PERFORM 1 FROM admissions.duplicate_link_releases r
    WHERE r.tenant_id = app.hq_tenant_id() AND r.flag_id = p_flag_id AND r.status = 'requested';
   IF FOUND THEN
@@ -297,9 +300,12 @@ BEGIN
   END IF;
   SELECT f.status, f.row_version INTO v_flag
     FROM admissions.link_release_flag(v_release.flag_id) f;
+  -- A first approval holds for 7 days: an old request (its requester may
+  -- have lost the role since) is never completed (security review).
   SELECT r.flag_id, r.flag_row_version, r.action, r.status, r.requested_by INTO v_release
     FROM admissions.duplicate_link_releases r
    WHERE r.tenant_id = app.hq_tenant_id() AND r.id = p_release_id AND r.status = 'requested'
+     AND r.requested_at > pg_catalog.now() - interval '7 days'
      FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'admissions.link_release_not_open: the release is already decided'
