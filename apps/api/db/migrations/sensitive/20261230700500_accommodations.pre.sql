@@ -17,8 +17,9 @@
 -- Rows are append-only: an accommodation ends at its valid_to, set when it is
 -- recorded. Ending or correcting a recorded accommodation, and erasure and
 -- retention of the rows (each row's own key, which a person's erasure does
--- not destroy), come with task 67c (TODO(M1-67c)); nothing uses
--- accommodations before then. The type and extra time are in the clear, as
+-- not destroy), come with task 67c (TODO(M1-67c)); no production
+-- accommodation type exists before the owner's policy, so none can be
+-- recorded, and the first production type waits for task 67c. The type and extra time are in the clear, as
 -- data model 2.16 designed them for the later join to exam deadlines: a
 -- deviation from D15 "a dump reveals nothing", open for the owner.
 --

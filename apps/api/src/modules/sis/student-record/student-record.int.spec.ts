@@ -526,8 +526,9 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
         { action: 'sis.accommodation.read', reason: 'self' },
       ]);
       expect(JSON.stringify(audit)).not.toContain('extra_time');
-      // No accommodation event names the student in a clear column (security
-      // review): an audit reader cannot list who has an accommodation.
+      // No accommodation event has a subject (security review): the recorded
+      // event targets the accommodation, never the student; a read event
+      // targets the student but is written whether or not a row exists.
       const sealer = await connect('app_audit_sealer', DB);
       try {
         const { rows } = await sealer.query<{ subject: string | null }>(
