@@ -1453,3 +1453,18 @@ export {
   type TicketTopic,
   type WithdrawTicketRequest,
 } from './services/helpdesk.js';
+export {
+  IDEMPOTENCY_KEY_PATTERN,
+  MAX_MESSAGE_LENGTH,
+  MODEL_CALL_ERROR_STATUS,
+  MODEL_CALL_PURPOSES,
+  ModelCallRequestSchema,
+  ModelCallResponseSchema,
+  ModelMessageSchema,
+  STUDENT_PURPOSES,
+  type ModelCallErrorCode,
+  type ModelCallPurpose,
+  type ModelCallRequest,
+  type ModelCallResponse,
+  type ModelMessage,
+} from './ai/model-calls.js';

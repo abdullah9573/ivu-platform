@@ -255,6 +255,17 @@ const LONG_FUNCTION_FILES = [
   'apps/web/src/mocks/student-data.ts',
 ];
 
+// Every model call goes through the AI gateway process (ADR-005; Milestone 2
+// task 17): apps/api lists @ivu/ai-gateway as a devDependency only, for the
+// database test of the real run store, so no API code may import it (its
+// call path inside the API would skip the gateway's sign-in, quotas and
+// credential boundary). Spec files are exempt.
+const AI_GATEWAY_IMPORT_BAN = {
+  group: ['@ivu/ai-gateway', '@ivu/ai-gateway/**', '**/apps/ai-gateway/**', '**/ai-gateway/src/**'],
+  message:
+    'apps/api never imports the AI gateway: call it over HTTP (ADR-005). Only the database spec may.',
+};
+
 export default tseslint.config(
   {
     ignores: [
@@ -431,9 +442,22 @@ export default tseslint.config(
               message:
                 'Only platform/authz may mint all-tenant scope (authorizeGlobalScope, D3); import the types only.',
             },
+            AI_GATEWAY_IMPORT_BAN,
           ],
         },
       ],
+    },
+  },
+  {
+    // The files the block above exempts still never import the AI gateway.
+    files: [
+      'apps/api/src/platform/authz/**/*.ts',
+      'apps/api/src/platform/db/context/**/*.ts',
+      'apps/api/src/platform/db/index.ts',
+    ],
+    ignores: ['apps/api/src/**/*.spec.ts'],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': ['error', { patterns: [AI_GATEWAY_IMPORT_BAN] }],
     },
   },
   {
@@ -554,6 +578,34 @@ export default tseslint.config(
     ignores: ['apps/api/src/**/*.spec.ts'],
     rules: {
       'no-restricted-syntax': ['error', ...TENANT_CONTEXT_SELECTORS],
+    },
+  },
+  {
+    // The AI gateway (Milestone 2 task 17): only infrastructure/run-context.ts
+    // sets the tenant context (D21, PG-3), and production code never imports
+    // the testing/ fakes.
+    files: ['apps/ai-gateway/src/**/*.ts'],
+    ignores: [
+      'apps/ai-gateway/src/infrastructure/run-context.ts',
+      'apps/ai-gateway/src/**/*.spec.ts',
+    ],
+    rules: { 'no-restricted-syntax': ['error', ...TENANT_CONTEXT_SELECTORS] },
+  },
+  {
+    files: ['apps/ai-gateway/src/**/*.ts'],
+    ignores: ['apps/ai-gateway/src/**/*.spec.ts', 'apps/ai-gateway/src/testing/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/testing/**', './testing/*', '../testing/*'],
+              message: 'testing/ fakes are for tests only; never import them from production code.',
+            },
+          ],
+        },
+      ],
     },
   },
   {
