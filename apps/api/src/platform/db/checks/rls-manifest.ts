@@ -4769,6 +4769,9 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.tenant_status_permission(text, text)': [TENANCY_OWNER],
   // A definer owned by fn_core_identity: the lifecycle approvals' permission check.
   'core.holds_hq_permission(uuid, text)': [TENANCY_OWNER],
+  // The pending lifecycle change list (task 15b): the caller's own HQ
+  // lifecycle code, for app_api.
+  'core.caller_holds_lifecycle_permission(text)': ['app_api'],
   // Trigger functions: the tenant status wall and the franchise birth status.
   'core.tenant_status_guard()': [],
   'core.tenant_birth_status_guard()': [],
