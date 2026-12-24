@@ -7,8 +7,11 @@ import {
 
 // The program enrollments an exited franchise delivered, for its
 // offboarding export (Milestone 1 task 52; SRS TEN-09; migration
-// 20261230800600). HQ keeps the authoritative record; this is a read in a
-// sis transaction of its own (D9), checked again by the definer.
+// 20261230800600). Since task 30 (migration 20261231750500) by the tenant
+// serving each enrollment now: one that moved away keeps a row frozen at
+// the transfer, never the receiving franchise's data. HQ keeps the
+// authoritative record; this is a read in a sis transaction of its own
+// (D9), checked again by the definer.
 
 /** One enrollment row of the export: a count, or one enrollment. */
 export interface OffboardingEnrollmentRow {
@@ -25,8 +28,8 @@ export interface OffboardingEnrollmentRow {
 }
 
 /**
- * The enrollments made through the franchise or its centres: counts per
- * status, or (`detailed`, only under an approved export with a recorded
+ * The enrollments the franchise or its centres serve now, and those that
+ * moved away from them (frozen at the transfer): counts per status, or (`detailed`, only under an approved export with a recorded
  * lawful basis) one row each with the student number.
  */
 export async function offboardingExportEnrollments(
@@ -47,7 +50,7 @@ export async function offboardingExportEnrollments(
     }>(
       sql`SELECT r.record_id::text, r.status, r.code, r.record_date::text, r.end_date::text,
                  r.n::text, r.person_id::text
-            FROM sis.offboarding_export_rows(${tenantId}::uuid, ${detailed}) r`,
+            FROM sis.offboarding_export_rows_v2(${tenantId}::uuid, ${detailed}) r`,
     );
     return result.rows.map((row) => ({
       recordType: 'program_enrollment' as const,

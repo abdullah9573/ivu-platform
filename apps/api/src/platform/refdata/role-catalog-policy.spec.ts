@@ -461,7 +461,6 @@ const RESERVED: Readonly<Record<string, readonly string[]>> = {
   'quality.report.read': ['academic_board', 'franchise_director', 'registrar'],
   'services.ticket.read': ['centre_manager', 'franchise_admin'],
   'sis.enrolment.change_own': [],
-  'sis.transfer.accept': [],
 };
 const RESERVED_PREFIX = 'Reserved by task 64 (Phase ';
 const isReadCode = (code: string): boolean => code.endsWith('.read');
