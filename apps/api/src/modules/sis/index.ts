@@ -56,6 +56,10 @@ export {
   verifyLetter,
 } from './letters/application/letter-verification.js';
 export type { SisLetterOptions, SisModuleOptions } from './sis.module.js';
+// The completed-transfer notices, for the notification triggers (task 30).
+export { TRANSFER_NOTICE_EVENT } from './transfers/application/transfer-notices.js';
+export { readTransferNotice } from './transfers/application/transfer-notice.js';
+export type { TransferNoticeFacts } from './transfers/application/transfer-notice.js';
 // The intake-closing alerts, for the notification triggers (task 28c).
 export {
   ENROLLMENT_WINDOW_ALERT_EVENT,

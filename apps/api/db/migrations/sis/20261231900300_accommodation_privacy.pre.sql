@@ -32,10 +32,11 @@
 --   is audited like every read of them.
 -- Audit events carry codes and ids only (D12, D15).
 --
--- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO, AUDIT_SCHEMA -- reason: definers owned by the NOLOGIN fn_sis_accommodations (D3), executable only by app_api or app_worker as FUNCTION_GRANTS lists; their audit events use the owner's insert policies on audit.events (20261230700600, 20261231900200); the owner reads the student's enrollment tenants (one column grant and a select policy on sis.program_enrollments, as the RLS manifest lists)
+-- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO, AUDIT_SCHEMA -- reason: definers owned by the NOLOGIN fn_sis_accommodations (D3), executable only by app_api or app_worker as FUNCTION_GRANTS lists; their audit events use the owner's insert policies on audit.events (20261230700600, 20261231900200); the owner reads the student's enrollment tenants (column grants and select policies on sis.program_enrollments and sis.student_tenant_links, as the RLS manifest lists)
 
--- The tenants whose legal holds keep an accommodation: its case's tenant
--- and every tenant the student enrolled through.
+-- The tenants whose legal holds keep an accommodation: its case's tenant,
+-- every tenant the student enrolled through and every tenant the student
+-- was ever linked to (a transfer's receiving franchise too, task 30).
 CREATE FUNCTION sis.accommodation_hold_tenants(p_student_id uuid, p_case_tenant_id uuid)
   RETURNS uuid[]
   LANGUAGE sql
@@ -45,7 +46,9 @@ CREATE FUNCTION sis.accommodation_hold_tenants(p_student_id uuid, p_case_tenant_
   RETURN (SELECT pg_catalog.array_agg(DISTINCT t)
             FROM (SELECT p_case_tenant_id AS t
                   UNION SELECT p.enrolled_via_tenant_id FROM sis.program_enrollments p
-                         WHERE p.student_id = p_student_id) tenants);
+                         WHERE p.student_id = p_student_id
+                  UNION SELECT l.tenant_id FROM sis.student_tenant_links l
+                         WHERE l.student_id = p_student_id) tenants);
 COMMENT ON FUNCTION sis.accommodation_hold_tenants(uuid, uuid) IS
   'The case tenant and enrollment tenants whose holds keep an accommodation (task 67c; SEC-08).';
 
@@ -265,6 +268,9 @@ REVOKE ALL ON FUNCTION sis.guard_accommodation_insert() FROM PUBLIC;
 GRANT SELECT (student_id, enrolled_via_tenant_id) ON sis.program_enrollments
   TO fn_sis_accommodations;
 CREATE POLICY accommodations_select ON sis.program_enrollments FOR SELECT
+  TO fn_sis_accommodations USING (true);
+GRANT SELECT (student_id, tenant_id) ON sis.student_tenant_links TO fn_sis_accommodations;
+CREATE POLICY accommodations_select ON sis.student_tenant_links FOR SELECT
   TO fn_sis_accommodations USING (true);
 GRANT EXECUTE ON FUNCTION sis.erasure_accommodation_keys(uuid, uuid),
   sis.destroy_accommodation_key(uuid, uuid, uuid), sis.export_accommodations(uuid, uuid)

@@ -40,8 +40,9 @@ export interface RecheckRunOptions {
   /** The clock (UTC); defaults to the system clock. */
   readonly now?: () => Date;
   /**
-   * The franchise's current enrolment (its active program enrollments,
-   * sis.current_enrollment_count(), task 29), or null while no count exists.
+   * The franchise's current enrolment (the active program enrollments it
+   * serves now, sis.current_serving_enrollment_count(), task 30), or null
+   * while no count exists.
    */
   readonly enrolledCount?: (tenantId: string) => Promise<number | null>;
 }

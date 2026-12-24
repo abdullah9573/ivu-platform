@@ -60,6 +60,12 @@ const RENEWAL_TEMPLATE_MIGRATION = fileURLToPath(
   ),
 );
 
+const TRANSFER_TEMPLATE_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261231750400_transfer_templates.pre.sql',
+    import.meta.url,
+  ),
+);
 const WINDOW_TEMPLATE_MIGRATION = fileURLToPath(
   new URL(
     '../../../../../db/migrations/notifications/20261231700400_enrollment_window_templates.pre.sql',
@@ -164,6 +170,14 @@ describe('email templates (data model 2.15, M1-7)', () => {
     for (const template of renewal) {
       expect(sql).toContain(`'\\x${templateContentHash(template).toString('hex')}'::bytea`);
     }
+  });
+
+  it('pins the completed-transfer text by its hash and names no franchise or grade (M1-30)', async () => {
+    const sql = await readFile(TRANSFER_TEMPLATE_MIGRATION, 'utf8');
+    const template = EMAIL_TEMPLATES[templateKey('sis.transfer_completed', 1, 'en')]!;
+    expect(sql).toContain(`'\\x${templateContentHash(template).toString('hex')}'::bytea`);
+    // A franchise never learns of another, and the student's grades stay out of mail.
+    expect(template.variables).toEqual([]);
   });
 
   it('pins the intake-closing alert by its hash and names the number and days only (M1-28c)', async () => {

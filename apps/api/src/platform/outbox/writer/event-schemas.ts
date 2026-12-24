@@ -276,6 +276,15 @@ export const OUTBOX_EVENT_SCHEMAS: Readonly<Record<string, OutboxEventSchema>> =
     aggregateType: 'sis.enrollment_alert',
     fields: { alert_id: 'uuid' },
   },
+  // A student's transfer is complete (Milestone 1 task 30, OPS-06): the
+  // worker publishes each sis.transfer_notices row on the receiving
+  // franchise; the notification job re-reads the notice, never the payload.
+  'sis.transfer_notice.completed@1': {
+    eventType: 'sis.transfer_notice.completed',
+    schemaVersion: 1,
+    aggregateType: 'sis.transfer_notice',
+    fields: { notice_id: 'uuid' },
+  },
   // A held accepted applicant's intake closes soon (Milestone 1 task 28c):
   // the worker publishes each sis.enrollment_window_alerts row on HQ; the
   // notification job re-reads the alert, never the payload.
