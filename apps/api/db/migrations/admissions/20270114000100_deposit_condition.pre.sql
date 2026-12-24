@@ -3,7 +3,7 @@
 -- CMS-FIN-02; database design D3, D9).
 --
 -- An intake asks for a deposit when HQ's approved fee schedule in force
--- holds a `deposit` fee item for it (finance, migration 20270108000000):
+-- holds a `deposit` fee item for it (finance, migration 20270114000000):
 -- off by default, switched on per intake through the two-person fee
 -- approval. An offer for such an intake then carries the condition
 -- `deposit`, which is met only when its deposit invoice is paid through
@@ -13,44 +13,54 @@
 -- counsellor's finding takes no deposit, and a client never reaches the
 -- worker's definer. HQ may still waive it through the two-person waiver of
 -- task 27b. Met once: a met condition is never decided again, so a
--- replayed webhook or a second job run changes nothing.
+-- replayed webhook or a second job run changes nothing. Unpaid 30 days
+-- after the offer was accepted, the worker marks it failed (method
+-- `unpaid`, admissions.fail_overdue_deposits()), and the counsellor may
+-- then withdraw the offer with `conditions_cannot_be_met` (decision log
+-- 2026-12-26, for owner review).
 --
 -- admissions.issue_offer() is owned by the NOINHERIT fn_admissions_offers
 -- and cannot be replaced, so admissions.issue_offer_v2() sits beside it
--- with the deposit flag (the API asks finance for it, D9); the old one can
--- still never add a deposit condition (its code list has none).
+-- with the deposit flag (the API asks finance for it, D9). The old one
+-- could issue an offer without the deposit an intake asks for, so its
+-- EXECUTE is taken from app_api (as its owner, which the migrator may act
+-- as for the hand-over).
 --
 -- migration-safety: allow AUDIT_SCHEMA -- reason: the text gate reads the functions' `SELECT ... INTO` as unqualified DML in a file whose functions set search_path; every table is schema-qualified and nothing touches the audit schema
--- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: definers owned by the NOLOGIN fn_admissions_offers (D3), executable only by app_api, app_api_hq or app_worker as FUNCTION_GRANTS lists
+-- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: definers owned by the NOLOGIN fn_admissions_offers (D3), executable only by app_api or app_worker as FUNCTION_GRANTS lists; the old issue_offer() loses app_api's EXECUTE
 
 -- ---------------------------------------------------------------------------
--- The condition code and the `payment` method
+-- The condition code and the `payment` and `unpaid` methods
 -- ---------------------------------------------------------------------------
 
+-- The wider checks are added NOT VALID here and the narrower ones they
+-- replace are dropped after the deploy, where these are validated
+-- (20270114000110, D20). Until then the old checks refuse a deposit
+-- condition; no intake asks for a deposit before HQ approves a deposit fee
+-- after this release, so nothing waits on them.
 ALTER TABLE admissions.offer_conditions
-  DROP CONSTRAINT offer_conditions_code_known,
   ADD CONSTRAINT offer_conditions_code_known_v2 CHECK (code = ANY (ARRAY[
     'final_transcript', 'english_test_result', 'qualification_completion',
-    'original_documents', 'deposit'])),
-  DROP CONSTRAINT offer_conditions_method_known_v2,
+    'original_documents', 'deposit'])) NOT VALID,
   ADD CONSTRAINT offer_conditions_method_known_v3 CHECK (method = ANY (ARRAY[
-    'document', 'video_call', 'post', 'waiver', 'payment'])),
-  -- A payment, not a person, meets a deposit: no decider then.
-  DROP CONSTRAINT offer_conditions_decided_set,
+    'document', 'video_call', 'post', 'waiver', 'payment', 'unpaid'])) NOT VALID,
+  -- A payment, or its absence by the deadline, decides a deposit, not a
+  -- person: no decider then.
   ADD CONSTRAINT offer_conditions_decided_set_v2 CHECK (
     ((status = 'pending') = (decided_at IS NULL))
     AND ((status = 'pending') = (method IS NULL))
-    AND ((status = 'pending' OR method IS NOT DISTINCT FROM 'payment') = (decided_by IS NULL))),
+    AND ((status = 'pending' OR method IN ('payment', 'unpaid')) = (decided_by IS NULL))) NOT VALID,
   ADD CONSTRAINT offer_conditions_payment_deposit CHECK (
-    (method IS NOT DISTINCT FROM 'payment') <= (code = 'deposit' AND status = 'met'));
+    ((method IS NOT DISTINCT FROM 'payment') <= (code = 'deposit' AND status = 'met'))
+    AND ((method IS NOT DISTINCT FROM 'unpaid') <= (code = 'deposit' AND status = 'failed')))
+    NOT VALID;
 
 -- A deposit is met only by its payment (the worker's definer) or by an
--- approved HQ waiver (task 27b's guard checks the waiver), never by a
--- counsellor's finding, and never failed: an offer whose deposit is not
--- paid ends by expiry or withdrawal. The `payment` method only for a
--- deposit and only from admissions.meet_deposit_condition() (owner
--- fn_admissions_offers; the counsellor's definer of the same owner takes no
--- `payment` method).
+-- approved HQ waiver (task 27b's guard checks the waiver), and fails only
+-- unpaid by its deadline (the worker's definer), never by a counsellor's
+-- finding. The `payment` and `unpaid` methods only for a deposit and only
+-- from the worker's definers (owner fn_admissions_offers; the counsellor's
+-- definer of the same owner takes neither method).
 CREATE FUNCTION admissions.guard_deposit_condition() RETURNS trigger
   LANGUAGE plpgsql
   SET search_path = pg_catalog, pg_temp
@@ -61,30 +71,33 @@ BEGIN
     RETURN NEW;
   END IF;
   IF NEW.status IS DISTINCT FROM OLD.status AND NEW.code = 'deposit'
-     AND NOT (NEW.status = 'met' AND NEW.method IN ('payment', 'waiver')) THEN
-    RAISE EXCEPTION 'admissions.deposit_condition_locked: a deposit is met only by its payment or an approved waiver'
+     AND NOT ((NEW.status = 'met' AND NEW.method IN ('payment', 'waiver'))
+              OR (NEW.status = 'failed' AND NEW.method = 'unpaid')) THEN
+    RAISE EXCEPTION 'admissions.deposit_condition_locked: a deposit is decided only by its payment, its deadline or an approved waiver'
       USING ERRCODE = '42501';
   END IF;
-  IF NEW.method IS NOT DISTINCT FROM 'payment' AND OLD.method IS DISTINCT FROM 'payment'
+  IF NEW.method IN ('payment', 'unpaid') AND OLD.method IS DISTINCT FROM NEW.method
      AND (NEW.code <> 'deposit' OR CURRENT_USER <> 'fn_admissions_offers') THEN
-    RAISE EXCEPTION 'admissions.deposit_condition_locked: only a deposit is met by payment'
+    RAISE EXCEPTION 'admissions.deposit_condition_locked: only a deposit is decided by payment or deadline'
       USING ERRCODE = '42501';
   END IF;
   RETURN NEW;
 END
 $fn$;
 COMMENT ON FUNCTION admissions.guard_deposit_condition() IS
-  'Offer condition guard: a deposit is met only by its payment or an approved waiver (Milestone 2 task 5).';
+  'Offer condition guard: a deposit is decided only by its payment, its deadline or an approved waiver (Milestone 2 task 5).';
 CREATE TRIGGER guard_deposit BEFORE UPDATE ON admissions.offer_conditions
   FOR EACH ROW EXECUTE FUNCTION admissions.guard_deposit_condition();
 
 -- The definers' update policy checks that the signed-in person decides; a
--- deposit met by its payment has no person, so it gets its own, as narrow
--- as the trigger: a pending deposit, met by payment, with no decider.
+-- deposit decided by its payment or deadline has no person, so it gets its
+-- own, as narrow as the trigger.
 CREATE POLICY offers_update_deposit ON admissions.offer_conditions FOR UPDATE
   TO fn_admissions_offers
   USING (status = 'pending' AND code = 'deposit')
-  WITH CHECK (code = 'deposit' AND status = 'met' AND method = 'payment' AND decided_by IS NULL);
+  WITH CHECK (code = 'deposit' AND decided_by IS NULL
+              AND ((status = 'met' AND method = 'payment')
+                   OR (status = 'failed' AND method = 'unpaid')));
 
 -- ---------------------------------------------------------------------------
 -- Issuing an offer with the deposit flag (app_api, the counsellor)

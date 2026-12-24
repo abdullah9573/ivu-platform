@@ -15,8 +15,8 @@ import {
 import { WORKER_CONTEXT, auditOffer } from './offer-access.js';
 
 // The deposit offer condition (Milestone 2 task 5; Q-8, Decisions 55;
-// CMS-ADM-04, CMS-FIN-01, CMS-FIN-02; migrations 20270108000100 and
-// 20270108000200). An intake asks for a deposit when HQ's approved fee
+// CMS-ADM-04, CMS-FIN-01, CMS-FIN-02; migrations 20270114000100 and
+// 20270114000200). An intake asks for a deposit when HQ's approved fee
 // version in force holds a deposit item for it (finance decides, asked in
 // its own transaction, D9); its offers then carry the condition `deposit`.
 // The worker meets it once finance reports the deposit invoice paid through
