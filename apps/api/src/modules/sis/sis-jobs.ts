@@ -1,8 +1,14 @@
-import type { ModuleJobSet, ScheduledTask } from '../../platform/index.js';
+import {
+  runRowKeySweep,
+  type ModuleJobSet,
+  type PersonalDataKeyStore,
+  type ScheduledTask,
+} from '../../platform/index.js';
 import {
   expireWaitlistOffers,
   syncExternalCredits,
 } from './course-registration/application/course-registration.js';
+import { ACCOMMODATION_KEY_SWEEP } from './student-record/application/accommodation-privacy.js';
 import { publishEnrollmentAlerts } from './students/application/enrollment-alerts.js';
 import {
   reconcileStudentPersonLinks,
@@ -28,12 +34,15 @@ import {
 // offers the freed seats to the next in line (sis.expire_waitlist_offers()).
 // `sis-external-credits` (every 15 minutes, task 29) copies approved
 // transfer credit a path missed into sis.external_credits.
+// `sis-accommodation-key-retention` (daily, task 67c; only with a key store)
+// destroys the own key of each accommodation past the retention rule
+// `accommodation` that no legal hold keeps (runRowKeySweep()).
 
 /** The tenant job queue of the sis module (no event jobs yet). */
 export const SIS_QUEUE = 'sis';
 
-/** The sis module's scheduled repairs. */
-export function sisJobSet(): ModuleJobSet {
+/** The sis module's scheduled repairs (the key retention only with a key store). */
+export function sisJobSet(keyStore?: Pick<PersonalDataKeyStore, 'destroyDataKey'>): ModuleJobSet {
   return {
     queueName: SIS_QUEUE,
     build: (context) => {
@@ -78,6 +87,15 @@ export function sisJobSet(): ModuleJobSet {
           },
         },
       ];
+      if (keyStore !== undefined) {
+        scheduledTasks.push({
+          name: 'sis-accommodation-key-retention',
+          everyMs: 24 * 60 * 60 * 1000,
+          run: async () => {
+            await runRowKeySweep(context.pool, keyStore, ACCOMMODATION_KEY_SWEEP, context.alert);
+          },
+        });
+      }
       return { handlers: [], subscriptions: () => [], scheduledTasks };
     },
   };

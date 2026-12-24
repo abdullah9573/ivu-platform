@@ -15,6 +15,7 @@ import {
   RegistrarLettersController,
 } from './letters/api/letters.controller.js';
 import { LetterVerificationLimiter } from './letters/application/letter-verification.js';
+import { AccommodationChangesController } from './student-record/api/accommodation-changes.controller.js';
 import { StudentRecordController } from './student-record/api/student-record.controller.js';
 import { StudentsController } from './students/api/students.controller.js';
 
@@ -75,7 +76,9 @@ export class SisModule {
         AcademicStructureController,
         StudentsController,
         CourseRegistrationController,
-        ...(keyStore === undefined ? [] : [StudentRecordController]),
+        ...(keyStore === undefined
+          ? []
+          : [StudentRecordController, AccommodationChangesController]),
         ...(letters === undefined
           ? []
           : [OwnLettersController, RegistrarLettersController, LetterVerificationController]),

@@ -2,6 +2,7 @@ import { NotFoundException } from '@nestjs/common';
 import type { StaffTicketDetail, TicketKind, TicketPriority, TicketTopic } from '@ivu/contracts';
 import {
   HQ_TENANT_ID,
+  KeyStoreError,
   personKeyId,
   storedCiphertext,
   type AlertSink,
@@ -102,16 +103,25 @@ export function seatTenant(seat: StaffSeat): string | null {
   return seat.role === 'agent' ? seat.tenantId : null;
 }
 
-/** A ticket text decrypted for `personId` (decryption is metered per person). */
+/**
+ * A ticket text decrypted for `personId` (decryption is metered per person);
+ * null once the ticket's key was destroyed under its retention rule (task
+ * 67c, D14). A key store that is not configured still fails (503).
+ */
 export async function decryptText(
   keyStore: PersonalDataKeyStore,
   personId: string,
   dekId: string,
   bytes: Buffer,
-): Promise<string> {
-  return (
-    await keyStore.decrypt({ kind: 'person', id: personId }, storedCiphertext(dekId, bytes))
-  ).toString('utf8');
+): Promise<string | null> {
+  try {
+    return (
+      await keyStore.decrypt({ kind: 'person', id: personId }, storedCiphertext(dekId, bytes))
+    ).toString('utf8');
+  } catch (error) {
+    if (error instanceof KeyStoreError && error.message !== 'keystore.not_configured') return null;
+    throw error;
+  }
 }
 
 /** A ticket text sealed under the ticket's data key. */

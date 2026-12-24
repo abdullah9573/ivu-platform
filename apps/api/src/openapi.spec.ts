@@ -49,6 +49,9 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/academic-sessions/{sessionId}/dates/{kind}',
       // An accommodation from an agreed accessibility case (Milestone 1 task 67).
       '/v1/accessibility-cases/{ticketId}/accommodations',
+      // Ending and correcting one (Milestone 1 task 67c).
+      '/v1/accessibility-cases/{ticketId}/accommodations/{accommodationId}/end',
+      '/v1/accessibility-cases/{ticketId}/accommodations/{accommodationId}/replace',
       // Eligibility for the HQ admissions officer (Milestone 1 task 26).
       '/v1/applications/{applicationId}/documents/{documentId}/download',
       '/v1/applications/{applicationId}/eligibility',
@@ -268,6 +271,8 @@ describe('OpenAPI document (task 14)', () => {
       // The student record for the HQ registrar (Milestone 1 task 67).
       '/v1/students/{studentId}/academic-history',
       '/v1/students/{studentId}/accommodations',
+      '/v1/students/{studentId}/accommodations/{accommodationId}/end',
+      '/v1/students/{studentId}/accommodations/{accommodationId}/replace',
       '/v1/students/{studentId}/course-enrollments',
       '/v1/students/{studentId}/course-enrollments/{courseEnrollmentId}/deferral',
       '/v1/students/{studentId}/course-enrollments/{courseEnrollmentId}/drop',

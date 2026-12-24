@@ -1,5 +1,12 @@
 import type pg from 'pg';
-import type { AlertSink, ModuleJobSet } from '../../../platform/index.js';
+import {
+  runRowKeySweep,
+  type AlertSink,
+  type ModuleJobSet,
+  type PersonalDataKeyStore,
+  type RowKeySweep,
+  type ScheduledTask,
+} from '../../../platform/index.js';
 
 // The helpdesk routing sweep in the worker (Milestone 1 task 55; SRS
 // CMS-SVC-02 "Route sensitive case to authorized specialist";
@@ -10,6 +17,10 @@ import type { AlertSink, ModuleJobSet } from '../../../platform/index.js';
 // lost the role) goes to the current specialist with the fewest open cases.
 // A case that still waits raises the operational alert
 // `services.sensitive-case-unassigned` (a count only), so it is never silent.
+// `services-ticket-key-retention` (daily, task 67c; only with a key store)
+// destroys the key of each closed helpdesk ticket past the retention rule
+// `helpdesk_ticket` that no legal hold or open appeal keeps (migration
+// 20261231900400; runRowKeySweep()); its messages then read as null.
 
 /** The tenant job queue of the helpdesk jobs (no event jobs). */
 export const HELPDESK_QUEUE = 'services-helpdesk';
@@ -39,14 +50,23 @@ export async function routeWaitingSensitiveCases(
   return { routed, waiting };
 }
 
-/** The services module's helpdesk sweep for WorkerModule.forRoot(). */
-export function helpdeskJobSet(): ModuleJobSet {
+/** The retention sweep of helpdesk ticket keys (rule `helpdesk_ticket`), as app_worker. */
+export const TICKET_KEY_SWEEP: RowKeySweep = {
+  source: 'services',
+  failureCode: 'ticket-key-destruction-failed',
+  list: 'SELECT tenant_id, ticket_id FROM services.retention_ticket_keys($1::uuid, $2::uuid, $3::int)',
+  destroy: 'SELECT services.destroy_ticket_key_for_retention($1::uuid, $2::uuid)::text AS dek_id',
+  keyWidth: 2,
+};
+
+/** The services module's helpdesk sweeps for WorkerModule.forRoot(). */
+export function helpdeskJobSet(
+  keyStore?: Pick<PersonalDataKeyStore, 'destroyDataKey'>,
+): ModuleJobSet {
   return {
     queueName: HELPDESK_QUEUE,
-    build: (context) => ({
-      handlers: [],
-      subscriptions: () => [],
-      scheduledTasks: [
+    build: (context) => {
+      const scheduledTasks: ScheduledTask[] = [
         {
           name: 'services-sensitive-routing',
           everyMs: 300_000,
@@ -54,7 +74,17 @@ export function helpdeskJobSet(): ModuleJobSet {
             await routeWaitingSensitiveCases(context.pool, context.alert);
           },
         },
-      ],
-    }),
+      ];
+      if (keyStore !== undefined) {
+        scheduledTasks.push({
+          name: 'services-ticket-key-retention',
+          everyMs: 24 * 60 * 60 * 1000,
+          run: async () => {
+            await runRowKeySweep(context.pool, keyStore, TICKET_KEY_SWEEP, context.alert);
+          },
+        });
+      }
+      return { handlers: [], subscriptions: () => [], scheduledTasks };
+    },
   };
 }

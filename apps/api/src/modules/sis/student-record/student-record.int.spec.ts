@@ -31,6 +31,13 @@ import {
   readStaffTicket,
   routeWaitingSensitiveCases,
 } from '../../services/index.js';
+import { runRowKeySweep } from '../../../platform/index.js';
+import { endAccommodation, replaceAccommodation } from './application/accommodation-changes.js';
+import {
+  ACCOMMODATION_KEY_SWEEP,
+  destroyAccommodationKeys,
+  exportAccommodations,
+} from './application/accommodation-privacy.js';
 import {
   readAcademicHistory,
   readAccommodations,
@@ -615,6 +622,338 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
           ),
       ).catch((error: Error) => (error.cause as Error | undefined)?.message ?? error.message);
       expect(String(denied)).toContain('sis.permission_denied');
+    });
+  });
+
+  describe('ending, correcting and erasing an accommodation (M1-67c, SEC-08, D14)', () => {
+    let requester: FakePerson;
+    let ticketId: string;
+
+    async function record(type: string, details?: string): Promise<string> {
+      const body =
+        details === undefined ? { accommodationType: type } : { accommodationType: type, details };
+      return (
+        await recordAccommodation(
+          api.writer,
+          keyStore,
+          await writeOf(specialist, body),
+          ticketId,
+          body,
+        )
+      ).id;
+    }
+
+    async function read() {
+      return readAccommodations(api.writer, keyStore, await staffOf(registrar), requester.personId);
+    }
+
+    /** Loads a row as the table owner (RLS lifted for the load only), as the earlier steps would. */
+    async function asOwner(table: string, text: string, values: unknown[]): Promise<void> {
+      await asMigrator(async (client) => {
+        await client.query(`ALTER TABLE ${table} NO FORCE ROW LEVEL SECURITY`);
+        await client.query(text, values);
+        await client.query(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`);
+      });
+    }
+
+    async function privacyRequest(kind: 'erase' | 'access', status: string): Promise<string> {
+      const id = randomUUID();
+      await asMigrator(async (client) => {
+        await client.query('ALTER TABLE privacy.dsr_requests NO FORCE ROW LEVEL SECURITY');
+        await client.query('ALTER TABLE privacy.dsr_requests DISABLE TRIGGER USER');
+        await client.query(
+          `INSERT INTO privacy.dsr_requests (tenant_id, id, subject_person_id, requested_by, kind,
+             received_via, due_at, status, approved_by, approved_at)
+           VALUES ($1, $2, $3, $3, $4, 'self_service', now() + interval '30 days', $5,
+                   CASE WHEN $5 = 'approved' THEN $6::uuid END,
+                   CASE WHEN $5 = 'approved' THEN now() END)`,
+          [HQ_TENANT_ID, id, requester.personId, kind, status, registrar.personId],
+        );
+        await client.query('ALTER TABLE privacy.dsr_requests ENABLE TRIGGER USER');
+        await client.query('ALTER TABLE privacy.dsr_requests FORCE ROW LEVEL SECURITY');
+      });
+      return id;
+    }
+
+    const END = 'POST /v1/students/:studentId/accommodations/:accommodationId/end';
+
+    beforeAll(async () => {
+      requester = await registerFakePerson(api, keyStore, fakeEmail('student-lifecycle'));
+      await newStudent(requester.personId, franchise);
+      ticketId = await agreedCase(requester);
+    });
+
+    it('ends one by the registrar and corrects one by the specialist, append-only and audited', async () => {
+      const ended = await record('extra_time_25', 'Example: a quiet room (fake).');
+      const endBody = { reasonCode: 'no_longer_needed' as const };
+      const registrarWrite = {
+        ...(await writeOf(registrar, endBody)),
+        idempotency: idem(END, endBody),
+      };
+      await endAccommodation(
+        api.writer,
+        registrarWrite,
+        { accommodationId: ended, studentId: requester.personId },
+        endBody,
+      );
+      // A replay answers the same; a second ending is refused.
+      await endAccommodation(
+        api.writer,
+        registrarWrite,
+        { accommodationId: ended, studentId: requester.personId },
+        endBody,
+      );
+      expect(
+        await problemOf(
+          endAccommodation(
+            api.writer,
+            { ...(await writeOf(registrar, endBody)), idempotency: idem(END, endBody) },
+            { accommodationId: ended, studentId: requester.personId },
+            endBody,
+          ),
+        ),
+      ).toEqual({ status: 409, code: 'sis.accommodation_ended' });
+      // The same type of the case may be recorded again once a correction
+      // names it; an original is still once per case and type.
+      const sync = await connect('app_refdata_sync', DB);
+      try {
+        await sync.query(
+          `INSERT INTO ref.accommodation_types (code, label, extra_time_bp, status)
+           VALUES ('example_extra_time_50', 'Example: 50 % extra time (fake)', 5000, 'active')
+           ON CONFLICT DO NOTHING`,
+        );
+      } finally {
+        await sync.end();
+      }
+      const wrong = await record('example_extra_time_50');
+      const fix = { accommodationType: 'extra_time_25', details: 'Example: corrected (fake).' };
+      const replaced = await replaceAccommodation(
+        api.writer,
+        keyStore,
+        await writeOf(specialist, fix),
+        { accommodationId: wrong, ticketId },
+        fix,
+      );
+      const rows = await read();
+      expect(rows.find((row) => row.id === ended)).toMatchObject({
+        endReason: 'no_longer_needed',
+        detailsErased: false,
+      });
+      expect(rows.find((row) => row.id === ended)?.endedAt).not.toBeNull();
+      expect(rows.find((row) => row.id === wrong)).toMatchObject({ endReason: 'replaced' });
+      expect(rows.find((row) => row.id === replaced.id)).toMatchObject({
+        replacesId: wrong,
+        accommodationType: 'extra_time_25',
+        extraTimeBp: 2500,
+        details: 'Example: corrected (fake).',
+        endedAt: null,
+      });
+      // A replaced row is not changed twice.
+      expect(
+        await problemOf(
+          replaceAccommodation(
+            api.writer,
+            keyStore,
+            await writeOf(specialist, fix),
+            { accommodationId: wrong, ticketId },
+            fix,
+          ),
+        ),
+      ).toEqual({ status: 409, code: 'sis.accommodation_ended' });
+      expect((await auditOf(ended)).map((row) => row.action)).toContain('sis.accommodation.ended');
+      expect(await auditOf(replaced.id)).toContainEqual({
+        action: 'sis.accommodation.replaced',
+        reason: 'specialist',
+      });
+    });
+
+    it('refuses a mismatched case or student, other staff and the student themself', async () => {
+      const id = await record('example_rest_breaks');
+      const body = { reasonCode: 'recorded_in_error' as const };
+      const other = await registerFakePerson(api, keyStore, fakeEmail('student-other'));
+      await newStudent(other.personId, franchise);
+      // The registrar by another student, the specialist by another case.
+      expect(
+        await problemOf(
+          endAccommodation(
+            api.writer,
+            await writeOf(registrar, body),
+            { accommodationId: id, studentId: other.personId },
+            body,
+          ),
+        ),
+      ).toEqual({ status: 404, code: undefined });
+      const otherCase = await agreedCase(other);
+      expect(
+        await problemOf(
+          endAccommodation(
+            api.writer,
+            await writeOf(specialist, body),
+            { accommodationId: id, ticketId: otherCase },
+            body,
+          ),
+        ),
+      ).toEqual({ status: 404, code: undefined });
+      // HQ staff without the codes, and the specialist by the student route.
+      for (const person of [seeded.operator, specialist]) {
+        expect(
+          await problemOf(
+            endAccommodation(
+              api.writer,
+              await writeOf(person, body),
+              { accommodationId: id, studentId: requester.personId },
+              body,
+            ),
+          ),
+        ).toEqual({ status: 403, code: 'sis.permission_denied' });
+      }
+      // The student cannot end their own (no role code, and the definer refuses).
+      const denied = await withTransactionContext(
+        api.writer,
+        selfReader(requester.personId).context,
+        (tx) =>
+          tx.execute(
+            sql`SELECT sis.end_accommodation(${id}::uuid, ${requester.personId}::uuid, NULL,
+                                             'recorded_in_error', NULL)`,
+          ),
+      ).catch((error: Error) => (error.cause as Error | undefined)?.message ?? error.message);
+      expect(String(denied)).toContain('sis.permission_denied');
+      expect((await read()).find((row) => row.id === id)?.endedAt).toBeNull();
+    });
+
+    it('exports them for an access request in progress only, decrypted for the officer', async () => {
+      const officer = await staffOf(registrar);
+      const refused = await exportAccommodations(
+        api.writer,
+        keyStore,
+        officer.context,
+        registrar.personId,
+        { personId: requester.personId, requestId: randomUUID() },
+      ).catch((error: Error) => (error.cause as Error | undefined)?.message ?? error.message);
+      expect(String(refused)).toContain('sis.permission_denied');
+      const requestId = await privacyRequest('access', 'in_progress');
+      const exported = await exportAccommodations(
+        api.writer,
+        keyStore,
+        officer.context,
+        registrar.personId,
+        { personId: requester.personId, requestId },
+      );
+      expect(exported.map((row) => row.id).sort()).toEqual(
+        (await read()).map((row) => row.id).sort(),
+      );
+      expect(exported.some((row) => row.details === 'Example: corrected (fake).')).toBe(true);
+      expect(await auditOf(requester.personId)).toContainEqual({
+        action: 'sis.accommodation.read',
+        reason: 'privacy_export',
+      });
+    });
+
+    it('destroys every row key under an approved erasure only, and the details read as gone', async () => {
+      const officer = await staffOf(registrar);
+      const refused = await destroyAccommodationKeys(api.writer, keyStore, officer.context, {
+        personId: requester.personId,
+        requestId: randomUUID(),
+      }).catch((error: Error) => (error.cause as Error | undefined)?.message ?? error.message);
+      expect(String(refused)).toContain('sis.permission_denied');
+      const approved = await privacyRequest('erase', 'approved');
+      const erasure = { personId: requester.personId, requestId: approved };
+      const destroyed = await destroyAccommodationKeys(
+        api.writer,
+        keyStore,
+        officer.context,
+        erasure,
+      );
+      expect(destroyed).toBe((await read()).length);
+      // Safe to repeat: nothing is left.
+      expect(await destroyAccommodationKeys(api.writer, keyStore, officer.context, erasure)).toBe(
+        0,
+      );
+      for (const row of await read()) {
+        expect(row).toMatchObject({ details: null, detailsErased: true });
+      }
+    });
+
+    it('destroys keys past the retention rule `accommodation`, never under a legal hold', async () => {
+      const student = await registerFakePerson(api, keyStore, fakeEmail('student-retention'));
+      await newStudent(student.personId, franchise);
+      const held = await registerFakePerson(api, keyStore, fakeEmail('student-held'));
+      await newStudent(held.personId, franchise);
+      const sync = await connect('app_refdata_sync', DB);
+      try {
+        await sync.query(
+          `INSERT INTO privacy.retention_rules (id, data_category, country_code, version_no,
+             legal_basis, keep_for_months, trigger_event, action, legal_review, valid_from, status)
+           VALUES ($1, 'accommodation', NULL, 1, 'legal_obligation', 72, 'closed', 'shred',
+                   'pending', current_date - 1, 'published')
+           ON CONFLICT DO NOTHING`,
+          [randomUUID()],
+        );
+      } finally {
+        await sync.end();
+      }
+      const ids: Record<string, string> = {};
+      for (const person of [student, held]) {
+        const id = randomUUID();
+        ids[person.personId] = id;
+        const dekId = await keyStore.createDataKey();
+        const details = Buffer.from(
+          (await keyStore.encrypt(personKeyId(dekId), Buffer.from('Example (fake).', 'utf8')))
+            .bytes,
+        );
+        // Ended seven years ago (loaded as the owner, as task 67c's steps would).
+        await asOwner(
+          'sensitive.accommodations',
+          `INSERT INTO sensitive.accommodations (id, student_id, accommodation_type, extra_time_bp,
+             dek_id, details_enc, source_ticket_id, source_ticket_tenant_id, approved_by,
+             valid_from, created_at)
+           VALUES ($1, $2, 'extra_time_25', 2500, $3, $4, $5, $6, $7, now() - interval '8 years',
+                   now() - interval '8 years')`,
+          [id, person.personId, dekId, details, randomUUID(), HQ_TENANT_ID, specialist.personId],
+        );
+        await asOwner(
+          'sensitive.accommodation_endings',
+          `INSERT INTO sensitive.accommodation_endings (accommodation_id, student_id, reason_code,
+             ended_by, ended_at)
+           VALUES ($1, $2, 'no_longer_needed', $3, now() - interval '7 years')`,
+          [id, person.personId, registrar.personId],
+        );
+      }
+      await asOwner(
+        'privacy.legal_holds',
+        `INSERT INTO privacy.legal_holds (tenant_id, scope_type, scope_id, reason_code,
+           case_reference, placed_by)
+         VALUES ($1, 'person', $2, 'litigation', 'CASE-2027-67', $3)`,
+        [HQ_TENANT_ID, held.personId, registrar.personId],
+      );
+      const result = await runRowKeySweep(
+        worker.writerPool,
+        keyStore,
+        ACCOMMODATION_KEY_SWEEP,
+        (raised) => alerts.push(raised),
+      );
+      expect(result.failed).toBe(0);
+      expect(result.destroyed).toBeGreaterThanOrEqual(1);
+      const own = await readAccommodations(
+        api.writer,
+        keyStore,
+        selfReader(student.personId),
+        student.personId,
+      );
+      expect(own).toEqual([expect.objectContaining({ details: null, detailsErased: true })]);
+      const kept = await readAccommodations(
+        api.writer,
+        keyStore,
+        selfReader(held.personId),
+        held.personId,
+      );
+      expect(kept).toEqual([
+        expect.objectContaining({ details: 'Example (fake).', detailsErased: false }),
+      ]);
+      expect(await auditOf(ids[student.personId]!)).toContainEqual({
+        action: 'sis.accommodation.key_destroyed',
+        reason: 'retention',
+      });
     });
   });
 });

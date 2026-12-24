@@ -57,6 +57,9 @@ export const COURSE_ERROR_STATUS = {
   'sis.requester_not_student': 409,
   'sis.accommodation_type_unknown': 422,
   'sis.accommodation_exists': 409,
+  // Ending and correcting one (task 67c).
+  'sis.accommodation_not_found': 404,
+  'sis.accommodation_ended': 409,
   'services.permission_denied': 403,
   'services.ticket_not_found': 404,
   'services.accommodation_not_agreed': 409,
@@ -96,5 +99,8 @@ export function duplicateCodeOf(constraint: string | undefined): CourseErrorCode
   if (constraint === 'holds_one_open_per_type') return 'sis.hold_exists';
   if (constraint === 'enrollment_overrides_once') return 'sis.override_exists';
   if (constraint === 'accommodations_once_per_case') return 'sis.accommodation_exists';
+  if (constraint === 'accommodations_original_once_per_case') return 'sis.accommodation_exists';
+  // Two changes of one accommodation at once: the ending's key lets one win.
+  if (constraint === 'accommodation_endings_pkey') return 'sis.accommodation_ended';
   return 'sis.course_enrollment_duplicate';
 }
