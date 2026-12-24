@@ -20,7 +20,7 @@ import {
   type TransactionContext,
 } from '../../../../platform/index.js';
 import { leadProblem } from '../../leads/application/lead-errors.js';
-import type { LeadCaller } from '../../leads/application/leads.js';
+import type { LeadCaller } from '../../leads/application/lead-access.js';
 
 // Duplicate-person detection and the HQ review queue (Milestone 1 task 25;
 // SRS "global student identity"; database design D3, D9, D14, D23;
