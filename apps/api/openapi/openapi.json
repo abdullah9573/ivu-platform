@@ -27468,6 +27468,118 @@
         }
       }
     },
+    "/v1/inquiries": {
+      "post": {
+        "operationId": "Inquiries.create",
+        "summary": "Send an admissions inquiry from the public website (creates one lead with consent)",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "givenName": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "allOf": [
+                      {
+                        "pattern": "^(?:[^\\p{Cc}\\p{Cf}]|[\\u200C\\u200D])+$"
+                      },
+                      {
+                        "pattern": "^[^<>&\"$%!#?\\u00A7;*~/\\\\|^=[\\]{}()]+$"
+                      }
+                    ]
+                  },
+                  "familyName": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "allOf": [
+                      {
+                        "pattern": "^(?:[^\\p{Cc}\\p{Cf}]|[\\u200C\\u200D])+$"
+                      },
+                      {
+                        "pattern": "^[^<>&\"$%!#?\\u00A7;*~/\\\\|^=[\\]{}()]+$"
+                      }
+                    ]
+                  },
+                  "email": {
+                    "type": "string",
+                    "maxLength": 320,
+                    "format": "email",
+                    "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+                  },
+                  "phone": {
+                    "type": "string",
+                    "pattern": "^\\+[1-9][0-9]{6,14}$"
+                  },
+                  "catalogEntryId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "campaignSource": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
+                  },
+                  "consentNoticeVersionId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  }
+                },
+                "required": [
+                  "givenName",
+                  "familyName",
+                  "email",
+                  "catalogEntryId",
+                  "consentNoticeVersionId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Success"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "415": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/v1/intakes": {
       "post": {
         "operationId": "AcademicStructure.createIntake",
@@ -101812,6 +101924,18 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "creditNoteId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -101832,7 +101956,8 @@
                     "requestedBy",
                     "decidedBy",
                     "refundDate",
-                    "journalEntryId"
+                    "journalEntryId",
+                    "creditNoteId"
                   ],
                   "additionalProperties": false
                 }
@@ -106118,6 +106243,18 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "creditNoteId": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           }
                         },
                         "required": [
@@ -106138,7 +106275,8 @@
                           "requestedBy",
                           "decidedBy",
                           "refundDate",
-                          "journalEntryId"
+                          "journalEntryId",
+                          "creditNoteId"
                         ],
                         "additionalProperties": false
                       }
@@ -106370,6 +106508,18 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "creditNoteId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -106390,7 +106540,8 @@
                     "requestedBy",
                     "decidedBy",
                     "refundDate",
-                    "journalEntryId"
+                    "journalEntryId",
+                    "creditNoteId"
                   ],
                   "additionalProperties": false
                 }
@@ -106635,6 +106786,18 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "creditNoteId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -106655,7 +106818,8 @@
                     "requestedBy",
                     "decidedBy",
                     "refundDate",
-                    "journalEntryId"
+                    "journalEntryId",
+                    "creditNoteId"
                   ],
                   "additionalProperties": false
                 }
@@ -106889,6 +107053,18 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "creditNoteId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -106909,7 +107085,8 @@
                     "requestedBy",
                     "decidedBy",
                     "refundDate",
-                    "journalEntryId"
+                    "journalEntryId",
+                    "creditNoteId"
                   ],
                   "additionalProperties": false
                 }

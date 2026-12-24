@@ -364,4 +364,15 @@ export const IN_APP_TEMPLATES: Readonly<Record<string, InAppTemplateContent>> = 
       'Open the admissions queue to see what is needed.',
     variables: { daysLeft: 'count' },
   },
+  // Milestone 2 task 6: a refund succeeded (CMS-FIN-03).
+  [templateKey('finance.refund_succeeded', 1, 'en')]: {
+    code: 'finance.refund_succeeded',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Your refund is complete',
+    text:
+      'A refund to the payment method you paid with is complete. It may take a few days to ' +
+      'show with your bank or card provider.',
+    variables: {},
+  },
 };
