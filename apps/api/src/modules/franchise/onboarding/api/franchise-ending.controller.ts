@@ -42,6 +42,9 @@ import { onboardingWriteOf } from './onboarding.controller.js';
 /** HQ's routes that end a franchise. */
 @Controller('franchises/:tenantId')
 export class FranchiseEndingController {
+  /** The routes keep the operation ids they had in FranchiseLifecycleController. */
+  static readonly operationGroup = 'FranchiseLifecycle';
+
   constructor(@Inject(API_DATABASE) private readonly api: DatabaseClients) {}
 
   @Post('terminate')
