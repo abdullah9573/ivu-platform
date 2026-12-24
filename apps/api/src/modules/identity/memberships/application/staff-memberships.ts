@@ -29,7 +29,7 @@ import { endMembership, inviteMember, revokeInvitation } from './memberships.js'
 
 // Invitations and memberships behind the staff routes (Milestone 1 task 3;
 // data model 2.19.3; threat model IDN-12, TEN-04, API-2). Writes go through
-// the definer functions (core.invite_member, core.revoke_invitation,
+// the definer functions (core.invite_member_v2, core.revoke_invitation,
 // core.end_membership), which check `core.membership.manage` and target
 // protection in the database; reads run under row-level security in the
 // caller's scope, and the route's tenant must be in that scope (404

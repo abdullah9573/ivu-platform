@@ -79,6 +79,9 @@ CREATE TRIGGER refuse_without_address BEFORE INSERT ON core.invitations
 -- migration 20261223110200): the ciphertext goes in the same update, and the
 -- key is left for the daily sweep to destroy (the invitation is revoked or
 -- accepted by then, so it is ended). SEC-08, D14; domain review finding 2.
+-- It fires on any change of email_hmac: a future blind-index key rotation
+-- that re-hashes invitations would clear the address of pending ones too,
+-- so that task must keep it (decision log 2026-12-25).
 CREATE FUNCTION core.clear_invitation_email_on_erasure() RETURNS trigger
   LANGUAGE plpgsql
   SET search_path = pg_catalog, pg_temp
