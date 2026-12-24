@@ -1,94 +1,131 @@
 import type { ReferenceContext } from './reference-context.js';
 
 // The cross references of the course content in curriculum.json (Milestone
-// 2 task 14; rule 3 of refdata-files.ts; LMS-COURSE-01, LMS-COURSE-06):
-// licenses are approved and named once; every asset names a known license
-// and language; a language variant names another asset of the same course
-// version in another language; outcome codes, positions and content ids are
-// unique; an assessed outcome maps to at least one outcome of an approved
-// program version (the database checks it again at commit).
+// 2 task 14; rule 3 of refdata-files.ts; LMS-COURSE-01, LMS-COURSE-06,
+// AI-TEACH-08, D17): licenses are approved and named once; every asset names
+// a known license and language, and its classification matches the license
+// (learning under an open license, restricted under a restricted one); a
+// language variant names another original asset of the same course version,
+// in another language, with the same classification; outcome codes,
+// positions, mappings and content ids are unique; an assessed outcome maps
+// to at least one outcome of an approved program version that lists the
+// course. The database checks the license, variant and trace rules again.
 
 type Curriculum = ReferenceContext['set']['curriculum'];
 type CourseVersion = Curriculum['courses'][number]['versions'][number];
 type Unit = NonNullable<CourseVersion['units']>[number];
+type License = NonNullable<Curriculum['licenses']>[number];
 
-/** Program outcome codes by `PROGRAM@version`, and whether each version is approved. */
+/** Per `PROGRAM@version`: its outcome codes, the course codes it lists, and whether it is approved. */
 interface ProgramOutcomeFacts {
   readonly outcomes: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly courses: ReadonlyMap<string, ReadonlySet<string>>;
   readonly approved: ReadonlySet<string>;
 }
 
 function programOutcomeFacts(curriculum: Curriculum): ProgramOutcomeFacts {
   const outcomes = new Map<string, Set<string>>();
+  const courses = new Map<string, Set<string>>();
   const approved = new Set<string>();
   for (const program of curriculum.programs) {
     for (const version of program.versions) {
       const key = `${program.code}@${version.versionNo}`;
       outcomes.set(key, new Set(version.outcomes.map((outcome) => outcome.code)));
+      // Listed directly or in a requirement's course list (the database reads both).
+      courses.set(
+        key,
+        new Set([
+          ...version.courses.map((entry) => entry.course.code),
+          ...version.requirements.flatMap((requirement) => requirement.courses),
+        ]),
+      );
       if (version.status === 'approved') approved.add(key);
     }
   }
-  return { outcomes, approved };
+  return { outcomes, courses, approved };
 }
 
-/** Licenses: approved, codes and ids unique. Returns the known codes. */
-function checkLicenses(ctx: ReferenceContext): Set<string> {
+/** Licenses: approved, codes and ids unique. Returns them by code. */
+function checkLicenses(ctx: ReferenceContext): Map<string, License> {
   const licenses = ctx.set.curriculum.licenses ?? [];
   ctx.unique(
     'curriculum.json',
     'license',
     licenses.map((license) => license.code),
   );
+  ctx.unique(
+    'curriculum.json',
+    'license id',
+    licenses.map((license) => license.id),
+  );
   for (const license of licenses) {
     ctx.needApproval('curriculum', `license ${license.code}`, license.approval);
   }
-  return new Set(licenses.map((license) => license.code));
+  return new Map(licenses.map((license) => [license.code, license]));
 }
 
-/** A course version's outcomes: unique, and an assessed one traces to an approved program outcome. */
+/** One outcome's mappings: known targets, none twice; true when one traces (LMS-COURSE-01). */
+function outcomeTraced(
+  ctx: ReferenceContext,
+  where: string,
+  course: string,
+  outcome: NonNullable<CourseVersion['outcomes']>[number],
+  facts: ProgramOutcomeFacts,
+): boolean {
+  let traced = false;
+  const targets = outcome.programOutcomes.map(
+    (target) => `${target.program.code}@${target.program.version} ${target.code}`,
+  );
+  ctx.unique('curriculum.json', `${where} mapping`, targets);
+  for (const target of outcome.programOutcomes) {
+    const key = `${target.program.code}@${target.program.version}`;
+    if (facts.outcomes.get(key)?.has(target.code) !== true) {
+      ctx.problem(
+        `curriculum.json: ${where} maps to unknown program outcome ${key} ${target.code}`,
+      );
+    } else if (facts.approved.has(key) && facts.courses.get(key)?.has(course) === true) {
+      traced = true;
+    }
+  }
+  return traced;
+}
+
+/** A course version's outcomes: unique, and an assessed one traces to approved curriculum. */
 function checkOutcomes(
   ctx: ReferenceContext,
-  name: string,
+  course: { readonly code: string; readonly name: string },
   version: CourseVersion,
   facts: ProgramOutcomeFacts,
 ): void {
   const outcomes = version.outcomes ?? [];
   ctx.unique(
     'curriculum.json',
-    `${name} outcome`,
+    `${course.name} outcome`,
     outcomes.map((o) => o.code),
   );
   ctx.unique(
     'curriculum.json',
-    `${name} outcome position`,
+    `${course.name} outcome position`,
     outcomes.map((o) => String(o.position)),
   );
   for (const outcome of outcomes) {
-    let traced = false;
-    for (const target of outcome.programOutcomes) {
-      const key = `${target.program.code}@${target.program.version}`;
-      if (facts.outcomes.get(key)?.has(target.code) !== true) {
-        ctx.problem(
-          `curriculum.json: ${name} outcome ${outcome.code} maps to unknown program outcome ${key} ${target.code}`,
-        );
-      } else if (facts.approved.has(key)) {
-        traced = true;
-      }
-    }
-    if (outcome.assessed && !traced) {
-      ctx.problem(
-        `curriculum.json: ${name} assessed outcome ${outcome.code} maps to no outcome of an approved program version (LMS-COURSE-01)`,
-      );
-    }
+    const where = `${course.name} outcome ${outcome.code}`;
+    if (outcomeTraced(ctx, where, course.code, outcome, facts) || !outcome.assessed) continue;
+    ctx.problem(
+      `curriculum.json: ${course.name} assessed outcome ${outcome.code} maps to no outcome of an approved program version that lists the course (LMS-COURSE-01)`,
+    );
   }
 }
 
-/** One unit's activities and assets: positions unique, licenses and languages known. */
+/** One unit's activities and assets: positions unique, licenses and languages known and fitting. */
 function checkUnit(
   ctx: ReferenceContext,
   name: string,
   unit: Unit,
-  known: { readonly licenses: ReadonlySet<string>; readonly languages: ReadonlySet<string> },
+  known: {
+    readonly licenses: ReadonlyMap<string, License>;
+    readonly languages: ReadonlySet<string>;
+  },
 ): void {
   const where = `${name} unit ${unit.id}`;
   ctx.unique(
@@ -97,9 +134,19 @@ function checkUnit(
     unit.activities.map((a) => String(a.position)),
   );
   for (const asset of unit.assets) {
-    if (!known.licenses.has(asset.license)) {
+    const license = known.licenses.get(asset.license);
+    if (license === undefined) {
       ctx.problem(
         `curriculum.json: ${where} asset ${asset.id} names unknown license ${asset.license}`,
+      );
+    } else if (
+      (asset.classification === 'learning' && license.restriction !== 'open') ||
+      (asset.classification === 'restricted' && license.restriction !== 'restricted')
+    ) {
+      // A learning asset may be embedded for the tutor (D17), so it must not
+      // outlive a restricted license; LMS-COURSE-06.
+      ctx.problem(
+        `curriculum.json: ${where} asset ${asset.id} is ${asset.classification} under a ${license.restriction} license`,
       );
     }
     if (!known.languages.has(asset.language)) {
@@ -110,7 +157,7 @@ function checkUnit(
   }
 }
 
-/** Language variants: the original is another asset of the version, in another language, not a variant itself. */
+/** Language variants: another original asset of the version, other language, same classification. */
 function checkVariants(ctx: ReferenceContext, name: string, units: readonly Unit[]): void {
   const assets = new Map(units.flatMap((unit) => unit.assets).map((asset) => [asset.id, asset]));
   for (const asset of assets.values()) {
@@ -123,6 +170,11 @@ function checkVariants(ctx: ReferenceContext, name: string, units: readonly Unit
     } else if (original.language === asset.language || original.variantOf !== null) {
       ctx.problem(
         `curriculum.json: ${name} asset ${asset.id} must vary the language of an original asset`,
+      );
+    } else if (original.classification !== asset.classification) {
+      // A translated exam item is still an exam item (AI-TEACH-08, D17).
+      ctx.problem(
+        `curriculum.json: ${name} asset ${asset.id} must keep the classification of its original`,
       );
     }
   }
@@ -141,7 +193,7 @@ export function checkContentReferences(ctx: ReferenceContext): void {
     for (const version of course.versions) {
       const name = `course ${course.code} v${version.versionNo}`;
       const units = version.units ?? [];
-      checkOutcomes(ctx, name, version, facts);
+      checkOutcomes(ctx, { code: course.code, name }, version, facts);
       ctx.unique(
         'curriculum.json',
         `${name} unit position`,

@@ -239,17 +239,17 @@ export const curriculumFileSchema = z.strictObject({
     )
     .optional(),
   /**
+   * Licenses of content assets (Milestone 2 task 14, LMS-COURSE-06).
+   * Optional so a file written before them stays valid.
+   */
+  licenses: z.array(licenseSchema).max(500).optional(),
+  /**
    * Approved equivalence mappings (Milestone 1 task 56, CMS-ADM-06, HEF-02):
    * a course of another institution, counted in a framework version with at
    * least the minimum credits, is equivalent to one IVU course. A transfer
    * between two frameworks is approved only through such a row; a human
    * approver still decides every request.
    */
-  /**
-   * Licenses of content assets (Milestone 2 task 14, LMS-COURSE-06).
-   * Optional so a file written before them stays valid.
-   */
-  licenses: z.array(licenseSchema).optional(),
   equivalenceMappings: z
     .array(
       z.strictObject({

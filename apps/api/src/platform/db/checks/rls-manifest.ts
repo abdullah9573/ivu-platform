@@ -5104,10 +5104,12 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // the child-row trigger of the catalog facts is owned by fn_core_refdata.
   'curriculum.refuse_late_catalog_child_row()': [],
   // The course content model (Milestone 2 task 14): the child-row trigger
-  // of the content tables (owned by fn_core_refdata) and the deferred
-  // LMS-COURSE-01 trace check, both trigger functions.
+  // of the content tables (owned by fn_core_refdata), the deferred
+  // LMS-COURSE-01 trace check and the asset license and variant check, all
+  // trigger functions.
   'curriculum.refuse_late_content_row()': [],
   'curriculum.check_outcome_traced()': [],
+  'curriculum.check_content_asset()': [],
   'sis.guard_structure_write()': [],
   'sis.check_structure_row()': [],
   'sis.purge_expired_idempotency_keys(integer)': ['app_worker'],

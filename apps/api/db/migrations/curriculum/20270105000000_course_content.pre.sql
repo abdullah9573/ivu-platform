@@ -164,11 +164,13 @@ CREATE TABLE curriculum.content_assets (
   -- A language variant of another asset of the same course version.
   variant_of uuid,
   created_at timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT content_assets_course_version_unique UNIQUE (course_version_id, id),
+  -- A variant keeps its original's version and classification: a translated
+  -- exam item is still an exam item (AI-TEACH-08, D17).
+  CONSTRAINT content_assets_variant_target UNIQUE (course_version_id, id, classification),
   CONSTRAINT content_assets_unit_fk FOREIGN KEY (course_version_id, unit_id)
     REFERENCES curriculum.units (course_version_id, id),
-  CONSTRAINT content_assets_variant_fk FOREIGN KEY (course_version_id, variant_of)
-    REFERENCES curriculum.content_assets (course_version_id, id),
+  CONSTRAINT content_assets_variant_fk FOREIGN KEY (course_version_id, variant_of, classification)
+    REFERENCES curriculum.content_assets (course_version_id, id, classification),
   CONSTRAINT content_assets_variant_not_self CHECK (variant_of IS DISTINCT FROM id)
 );
 COMMENT ON TABLE curriculum.content_assets IS
@@ -189,7 +191,8 @@ COMMENT ON COLUMN curriculum.content_assets.variant_of IS 'class=public';
 COMMENT ON COLUMN curriculum.content_assets.created_at IS 'class=internal';
 CREATE INDEX content_assets_unit_idx ON curriculum.content_assets (course_version_id, unit_id);
 CREATE INDEX content_assets_license_idx ON curriculum.content_assets (license_id);
-CREATE INDEX content_assets_variant_idx ON curriculum.content_assets (course_version_id, variant_of);
+CREATE INDEX content_assets_variant_idx
+  ON curriculum.content_assets (course_version_id, variant_of, classification);
 
 -- Immutable rows (data model 2.5), no TRUNCATE (task 1, N6); a license's
 -- expiry may change (a renewal).
@@ -219,8 +222,10 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.content_assets
   FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
 
 -- LMS-COURSE-01: at commit, an assessed course outcome maps to at least one
--- outcome of an approved program version. Runs as the writer (the sync),
--- which reads every curriculum table.
+-- outcome of an approved program version that lists the course (any version
+-- of it, directly or in a requirement's course list): an approved program
+-- version cannot gain children, so a new course version is matched by its
+-- course. Runs as the writer (the sync), which reads every curriculum table.
 CREATE FUNCTION curriculum.check_outcome_traced() RETURNS trigger
   LANGUAGE plpgsql
   SET search_path = pg_catalog, pg_temp
@@ -232,8 +237,24 @@ BEGIN
          JOIN curriculum.program_versions v ON v.id = m.program_version_id
         WHERE m.course_version_id = NEW.course_version_id
           AND m.course_outcome_code = NEW.code
-          AND v.status = 'approved') THEN
-    RAISE EXCEPTION 'refdata.outcome_not_traced: assessed outcome % of course version % maps to no outcome of an approved program version', NEW.code, NEW.course_version_id
+          AND v.status = 'approved'
+          AND EXISTS (
+                SELECT 1
+                  FROM curriculum.course_versions mine
+                 WHERE mine.id = NEW.course_version_id
+                   AND (EXISTS (
+                          SELECT 1
+                            FROM curriculum.program_version_courses pc
+                            JOIN curriculum.course_versions listed ON listed.id = pc.course_version_id
+                           WHERE pc.program_version_id = v.id
+                             AND listed.course_id = mine.course_id)
+                        OR EXISTS (
+                          SELECT 1
+                            FROM curriculum.program_requirements r
+                            JOIN curriculum.requirement_courses rc ON rc.requirement_id = r.id
+                           WHERE r.program_version_id = v.id
+                             AND rc.course_id = mine.course_id)))) THEN
+    RAISE EXCEPTION 'refdata.outcome_not_traced: assessed outcome % of course version % maps to no outcome of an approved program version that lists the course', NEW.code, NEW.course_version_id
       USING ERRCODE = 'check_violation';
   END IF;
   RETURN NULL;
@@ -245,6 +266,46 @@ REVOKE ALL ON FUNCTION curriculum.check_outcome_traced() FROM PUBLIC;
 CREATE CONSTRAINT TRIGGER outcome_traced AFTER INSERT ON curriculum.course_outcomes
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION curriculum.check_outcome_traced();
+
+-- An asset fits its license and its original (LMS-COURSE-06, D17): a
+-- learning asset (which may be embedded for the tutor) needs an open
+-- license, a restricted asset a restricted one; a variant is in another
+-- language than its original, which is not a variant itself. A license's
+-- restriction and an asset never change, so the check at insert holds.
+-- Runs as the writer (the sync), which reads both tables.
+CREATE FUNCTION curriculum.check_content_asset() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_restriction text;
+BEGIN
+  -- A missing license or classification is left to the NOT NULL constraints.
+  IF NEW.license_id IS NULL OR NEW.classification IS NULL THEN
+    RETURN NEW;
+  END IF;
+  SELECT l.restriction INTO v_restriction FROM curriculum.licenses l WHERE l.id = NEW.license_id;
+  IF (NEW.classification = 'learning' AND v_restriction IS DISTINCT FROM 'open')
+     OR (NEW.classification = 'restricted' AND v_restriction IS DISTINCT FROM 'restricted') THEN
+    RAISE EXCEPTION 'refdata.asset_license_mismatch: a % asset cannot use a % license', NEW.classification, v_restriction
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.variant_of IS NOT NULL AND EXISTS (
+       SELECT 1
+         FROM curriculum.content_assets o
+        WHERE o.id = NEW.variant_of
+          AND (o.language = NEW.language OR o.variant_of IS NOT NULL)) THEN
+    RAISE EXCEPTION 'refdata.asset_variant_invalid: a variant is in another language than its original, which is no variant'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+COMMENT ON FUNCTION curriculum.check_content_asset() IS
+  'An asset fits its license and its original (LMS-COURSE-06, D17; task M2-14).';
+REVOKE ALL ON FUNCTION curriculum.check_content_asset() FROM PUBLIC;
+CREATE TRIGGER content_asset_fits BEFORE INSERT ON curriculum.content_assets
+  FOR EACH ROW EXECUTE FUNCTION curriculum.check_content_asset();
 
 -- A content row arrives only with its new course version (task 1, B1,
 -- P-xmin). course_versions already registers each inserted row in
@@ -280,6 +341,12 @@ CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON curriculum.content_ass
   FOR EACH ROW EXECUTE FUNCTION curriculum.refuse_late_content_row();
 
 -- Kind R (D2): app roles read; only app_refdata_sync writes, without DELETE.
+-- The rows hold metadata only (no content body). License terms are a
+-- public summary, never the contract itself (task M2-14 decision).
+-- TODO(M2-15): the asset-access decision filters by classification and
+-- enrollment, and file and video links are issued only through it, never
+-- from a file or video id alone (AI-TEACH-08).
+-- TODO(M2-34): retrieval ingests only `learning` assets (D17), with a test.
 GRANT SELECT ON curriculum.licenses, curriculum.course_outcomes, curriculum.outcome_mappings,
   curriculum.units, curriculum.activities, curriculum.content_assets
   TO app_api, app_api_hq, app_worker;

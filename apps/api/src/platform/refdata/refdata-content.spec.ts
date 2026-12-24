@@ -100,6 +100,72 @@ describe('course content in curriculum.json (M2-14)', () => {
     ]);
   });
 
+  it('fails a language variant with another classification than its original (AI-TEACH-08)', async () => {
+    const { prod, fix } = await committed();
+    changed(fix, () => {
+      const variant = structuredClone(assets(fix)[3]!);
+      variant['id'] = '019b2a01-0000-7000-8000-0000000007e0';
+      variant['language'] = 'ar';
+      variant['classification'] = 'learning';
+      variant['variantOf'] = assets(fix)[3]!['id'];
+      assets(fix).push(variant);
+    });
+    expect(problemsOf(prod, fix)).toEqual([
+      expect.stringContaining('must keep the classification of its original'),
+    ]);
+  });
+
+  it('fails a learning asset under a restricted license and a restricted one under an open license', async () => {
+    const { prod, fix } = await committed();
+    changed(fix, () => {
+      assets(fix)[2]!['license'] = 'example-open';
+      assets(fix)[0]!['license'] = 'example-restricted';
+      assets(fix)[1]!['license'] = 'example-restricted';
+    });
+    expect(problemsOf(prod, fix)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('is restricted under a open license'),
+        expect.stringContaining('is learning under a restricted license'),
+      ]),
+    );
+  });
+
+  it('fails a repeated license id and a repeated mapping', async () => {
+    const { prod, fix } = await committed();
+    changed(fix, () => {
+      const licenses = fix['curriculum.json']['licenses'] as Json[];
+      licenses[1]!['id'] = licenses[0]!['id'];
+      const outcome = (contentVersion(fix)['outcomes'] as Json[])[0]!;
+      const targets = outcome['programOutcomes'] as Json[];
+      targets.push(structuredClone(targets[0]!));
+    });
+    expect(problemsOf(prod, fix)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('license id'),
+        expect.stringContaining('outcome CLO1 mapping'),
+      ]),
+    );
+  });
+
+  it('fails an assessed outcome mapped only to a program that does not list the course (LMS-COURSE-01)', async () => {
+    const { prod, fix } = await committed();
+    changed(fix, () => {
+      const programs = fix['curriculum.json']['programs'] as Json[];
+      const version = (programs[0]!['versions'] as Json[])[1]!;
+      version['courses'] = (version['courses'] as Json[]).filter(
+        (entry) => (entry['course'] as Json)['code'] !== 'EX101',
+      );
+      for (const requirement of version['requirements'] as Json[]) {
+        requirement['courses'] = (requirement['courses'] as string[]).filter(
+          (code) => code !== 'EX101',
+        );
+      }
+    });
+    expect(problemsOf(prod, fix)).toEqual(
+      expect.arrayContaining([expect.stringContaining('assessed outcome CLO1 maps to no outcome')]),
+    );
+  });
+
   it('fails an assessed outcome that traces to no approved program outcome (LMS-COURSE-01)', async () => {
     const { prod, fix } = await committed();
     changed(fix, () => {

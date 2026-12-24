@@ -17440,6 +17440,47 @@ ALTER FUNCTION core.write_role_access_changed(p_role_id uuid) OWNER TO fn_core_i
 COMMENT ON FUNCTION core.write_role_access_changed(p_role_id uuid) IS 'Helper of core.outbox_role_catalog_change(): one core.role.access_changed event (task 13).';
 
 --
+-- Name: check_content_asset(); Type: FUNCTION; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE FUNCTION curriculum.check_content_asset() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_restriction text;
+BEGIN
+  -- A missing license or classification is left to the NOT NULL constraints.
+  IF NEW.license_id IS NULL OR NEW.classification IS NULL THEN
+    RETURN NEW;
+  END IF;
+  SELECT l.restriction INTO v_restriction FROM curriculum.licenses l WHERE l.id = NEW.license_id;
+  IF (NEW.classification = 'learning' AND v_restriction IS DISTINCT FROM 'open')
+     OR (NEW.classification = 'restricted' AND v_restriction IS DISTINCT FROM 'restricted') THEN
+    RAISE EXCEPTION 'refdata.asset_license_mismatch: a % asset cannot use a % license', NEW.classification, v_restriction
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.variant_of IS NOT NULL AND EXISTS (
+       SELECT 1
+         FROM curriculum.content_assets o
+        WHERE o.id = NEW.variant_of
+          AND (o.language = NEW.language OR o.variant_of IS NOT NULL)) THEN
+    RAISE EXCEPTION 'refdata.asset_variant_invalid: a variant is in another language than its original, which is no variant'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION curriculum.check_content_asset() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_content_asset(); Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION curriculum.check_content_asset() IS 'An asset fits its license and its original (LMS-COURSE-06, D17; task M2-14).';
+
+--
 -- Name: check_outcome_traced(); Type: FUNCTION; Schema: curriculum; Owner: app_migrator
 --
 
@@ -17454,8 +17495,24 @@ BEGIN
          JOIN curriculum.program_versions v ON v.id = m.program_version_id
         WHERE m.course_version_id = NEW.course_version_id
           AND m.course_outcome_code = NEW.code
-          AND v.status = 'approved') THEN
-    RAISE EXCEPTION 'refdata.outcome_not_traced: assessed outcome % of course version % maps to no outcome of an approved program version', NEW.code, NEW.course_version_id
+          AND v.status = 'approved'
+          AND EXISTS (
+                SELECT 1
+                  FROM curriculum.course_versions mine
+                 WHERE mine.id = NEW.course_version_id
+                   AND (EXISTS (
+                          SELECT 1
+                            FROM curriculum.program_version_courses pc
+                            JOIN curriculum.course_versions listed ON listed.id = pc.course_version_id
+                           WHERE pc.program_version_id = v.id
+                             AND listed.course_id = mine.course_id)
+                        OR EXISTS (
+                          SELECT 1
+                            FROM curriculum.program_requirements r
+                            JOIN curriculum.requirement_courses rc ON rc.requirement_id = r.id
+                           WHERE r.program_version_id = v.id
+                             AND rc.course_id = mine.course_id)))) THEN
+    RAISE EXCEPTION 'refdata.outcome_not_traced: assessed outcome % of course version % maps to no outcome of an approved program version that lists the course', NEW.code, NEW.course_version_id
       USING ERRCODE = 'check_violation';
   END IF;
   RETURN NULL;
@@ -57255,18 +57312,18 @@ ALTER TABLE ONLY curriculum.activities
     ADD CONSTRAINT activities_position_unique UNIQUE (unit_id, "position");
 
 --
--- Name: content_assets content_assets_course_version_unique; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
---
-
-ALTER TABLE ONLY curriculum.content_assets
-    ADD CONSTRAINT content_assets_course_version_unique UNIQUE (course_version_id, id);
-
---
 -- Name: content_assets content_assets_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
 --
 
 ALTER TABLE ONLY curriculum.content_assets
     ADD CONSTRAINT content_assets_pkey PRIMARY KEY (id);
+
+--
+-- Name: content_assets content_assets_variant_target; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.content_assets
+    ADD CONSTRAINT content_assets_variant_target UNIQUE (course_version_id, id, classification);
 
 --
 -- Name: course_outcomes course_outcomes_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
@@ -59864,7 +59921,7 @@ CREATE INDEX content_assets_unit_idx ON curriculum.content_assets USING btree (c
 -- Name: content_assets_variant_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
 --
 
-CREATE INDEX content_assets_variant_idx ON curriculum.content_assets USING btree (course_version_id, variant_of);
+CREATE INDEX content_assets_variant_idx ON curriculum.content_assets USING btree (course_version_id, variant_of, classification);
 
 --
 -- Name: course_versions_credit_type_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
@@ -61665,6 +61722,12 @@ CREATE TRIGGER tenant_birth_status BEFORE INSERT ON core.tenants FOR EACH ROW WH
 --
 
 CREATE TRIGGER tenant_status_guard BEFORE UPDATE OF status ON core.tenants FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION core.tenant_status_guard();
+
+--
+-- Name: content_assets content_asset_fits; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER content_asset_fits BEFORE INSERT ON curriculum.content_assets FOR EACH ROW EXECUTE FUNCTION curriculum.check_content_asset();
 
 --
 -- Name: course_outcomes outcome_traced; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
@@ -64739,7 +64802,7 @@ ALTER TABLE ONLY curriculum.content_assets
 --
 
 ALTER TABLE ONLY curriculum.content_assets
-    ADD CONSTRAINT content_assets_variant_fk FOREIGN KEY (course_version_id, variant_of) REFERENCES curriculum.content_assets(course_version_id, id);
+    ADD CONSTRAINT content_assets_variant_fk FOREIGN KEY (course_version_id, variant_of, classification) REFERENCES curriculum.content_assets(course_version_id, id, classification);
 
 --
 -- Name: course_outcomes course_outcomes_course_version_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
@@ -75590,6 +75653,12 @@ GRANT ALL ON FUNCTION core.write_identity_audit(p_tenant_id uuid, p_category tex
 --
 
 REVOKE ALL ON FUNCTION core.write_role_access_changed(p_role_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION check_content_asset(); Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION curriculum.check_content_asset() FROM PUBLIC;
 
 --
 -- Name: FUNCTION check_outcome_traced(); Type: ACL; Schema: curriculum; Owner: app_migrator
