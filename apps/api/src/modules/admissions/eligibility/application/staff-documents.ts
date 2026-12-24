@@ -87,11 +87,11 @@ export async function issueStaffDocumentDownload(
       return row;
     }),
   );
-  return presign(storage, file);
+  return presignStaffDocument(storage, file);
 }
 
 /** The 60-second attachment GET of the checked version, named by id and type. */
-async function presign(
+export async function presignStaffDocument(
   storage: ObjectStorage,
   file: { file_id: string; object_key: string; version_id: string; content_type: string },
 ): Promise<FileDownload> {
