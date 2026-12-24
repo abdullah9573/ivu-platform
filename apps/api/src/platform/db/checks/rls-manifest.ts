@@ -2340,6 +2340,8 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       app_api: ['SELECT'],
       app_api_hq: ['SELECT'],
       [ADMISSIONS_OFFERS_OWNER]: ['SELECT'],
+      // An appeal's deciders never decide the equivalence (task 56 follow-up).
+      [ADMISSIONS_EQUIVALENCE_OWNER]: ['SELECT'],
     },
     columnGrants: {
       [ADMISSIONS_OFFERS_OWNER]: {
@@ -4413,6 +4415,9 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.route_foreign_credential()': [],
   'admissions.guard_equivalence_result()': [],
   'admissions.guard_appeal_equivalence_independence()': [],
+  // The exception's independence from the equivalence (push review of PR #109).
+  'admissions.guard_exception_equivalence_independence()': [],
+  'admissions.guard_transfer_exception_independence()': [],
   'admissions.equivalence_application(uuid)': [],
   'admissions.assert_equivalence_approver(admissions.applications)': [],
   'admissions.foreign_credential_settled(uuid)': [

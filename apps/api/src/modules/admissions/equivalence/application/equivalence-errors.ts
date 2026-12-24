@@ -24,6 +24,12 @@ const REFUSALS: Readonly<
     status: 403,
     code: 'admissions.equivalence_self_decision',
   },
+  // Nobody who decided the application's exception or appeal decides its
+  // equivalence (task 56 follow-up).
+  'admissions.exception_independence_required': {
+    status: 403,
+    code: 'admissions.exception_independence_required',
+  },
   // Two different approvers approve (HEF-02, task 65).
   'admissions.equivalence_second_approver_required': {
     status: 403,

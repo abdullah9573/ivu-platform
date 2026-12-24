@@ -91,6 +91,22 @@ const text200 = z
   .max(200)
   // eslint-disable-next-line no-control-regex -- the check is for control characters
   .regex(/^[^\u0000-\u001f\u007f\u00ad\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]*$/);
+/**
+ * An institution in its one canonical spelling (task 56, push review of PR
+ * #109): Unicode NFKC, only single ASCII spaces as whitespace, no
+ * default-ignorable (invisible) character, nothing to trim, as the database
+ * checks, so one source course has one key.
+ */
+const institution = text200.refine(
+  (value) =>
+    value === value.normalize('NFKC') &&
+    !/[\t\n\v\f\r\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\u2800\ufff9-\ufffb]|\p{Default_Ignorable_Code_Point}/u.test(
+      value,
+    ) &&
+    !value.includes('  ') &&
+    value === value.trim(),
+  { message: 'one canonical spelling: NFKC, single spaces, nothing to trim' },
+);
 const sourceCourseCode = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,39}$/);
 
 /** One IVU course version a request is for. */
@@ -226,7 +242,7 @@ export const CreateCreditTransferRequestSchema = z
   .strictObject({
     kind: z.enum(['transfer_credit', 'prior_learning']),
     targetCourseVersionId: UUID,
-    sourceInstitution: text200,
+    sourceInstitution: institution,
     sourceCourseCode: sourceCourseCode.nullable().default(null),
     sourceCourseTitle: text200.nullable().default(null),
     sourceCreditsX100: z.int().min(1).max(100_000).nullable().default(null),

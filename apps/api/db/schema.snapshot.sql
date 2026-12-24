@@ -3144,6 +3144,38 @@ ALTER FUNCTION admissions.guard_equivalence_result() OWNER TO app_migrator;
 COMMENT ON FUNCTION admissions.guard_equivalence_result() IS 'No finding replaces an equivalence result for its check (CMS-ADM-06, HEF-02; task 56).';
 
 --
+-- Name: guard_exception_equivalence_independence(); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+CREATE FUNCTION admissions.guard_exception_equivalence_independence() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NEW.decided_by_kind = 'person'
+     AND NEW.outcome IN ('exception_first_approval', 'exception_approved', 'not_eligible')
+     AND EXISTS (SELECT 1 FROM admissions.credit_transfer_requests r
+                  WHERE r.application_id = NEW.application_id
+                    AND (r.requested_by = NEW.decided_by
+                         OR EXISTS (SELECT 1 FROM admissions.credit_transfer_decisions d
+                                     WHERE d.request_id = r.id
+                                       AND d.decided_by = NEW.decided_by))) THEN
+    RAISE EXCEPTION 'admissions.exception_independence_required: a person with no part in the application''s equivalence decides the exception'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION admissions.guard_exception_equivalence_independence() OWNER TO fn_admissions_equivalence;
+
+--
+-- Name: FUNCTION guard_exception_equivalence_independence(); Type: COMMENT; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+COMMENT ON FUNCTION admissions.guard_exception_equivalence_independence() IS 'No requester or approver of the application''s equivalence requests decides its eligibility exception (CMS-ADM-03, Decisions 50; task 56).';
+
+--
 -- Name: guard_lead_change(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
 --
 
@@ -3450,6 +3482,42 @@ ALTER FUNCTION admissions.guard_offer_condition_change() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION admissions.guard_offer_condition_change() IS 'Offer condition guard: pending first, then met or failed once (task 27).';
+
+--
+-- Name: guard_transfer_exception_independence(); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+CREATE FUNCTION admissions.guard_transfer_exception_independence() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_application uuid;
+BEGIN
+  SELECT r.application_id INTO v_application
+    FROM admissions.credit_transfer_requests r WHERE r.id = NEW.request_id;
+  IF EXISTS (SELECT 1 FROM admissions.eligibility_decisions e
+              WHERE e.application_id = v_application AND e.decided_by_kind = 'person'
+                AND e.outcome IN ('exception_first_approval', 'exception_approved',
+                                  'not_eligible')
+                AND e.decided_by = NEW.decided_by)
+     OR EXISTS (SELECT 1 FROM admissions.decision_appeals p
+                 WHERE p.application_id = v_application
+                   AND (p.first_upheld_by = NEW.decided_by OR p.decided_by = NEW.decided_by)) THEN
+    RAISE EXCEPTION 'admissions.exception_independence_required: a person who decided the application''s exception or appeal never decides its equivalence'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION admissions.guard_transfer_exception_independence() OWNER TO fn_admissions_equivalence;
+
+--
+-- Name: FUNCTION guard_transfer_exception_independence(); Type: COMMENT; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+COMMENT ON FUNCTION admissions.guard_transfer_exception_independence() IS 'No decider of the application''s exception or appeal decides its equivalence requests (CMS-ADM-03, Decisions 50; task 56).';
 
 --
 -- Name: has_live_offer(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
@@ -4955,7 +5023,7 @@ COMMENT ON FUNCTION admissions.shred_released_converted_leads(p_limit integer) I
 CREATE FUNCTION admissions.source_course_key(p_institution text, p_course_code text) RETURNS text
     LANGUAGE sql IMMUTABLE
     SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN ((regexp_replace(lower(btrim(p_institution)), '\s+'::text, ' '::text, 'g'::text) || '|'::text) || regexp_replace(lower(p_course_code), '[ ._/-]'::text, ''::text, 'g'::text));
+    RETURN ((lower(btrim(regexp_replace("normalize"(p_institution, 'NFKC'::text), '[ \t\n\v\f\r\u0085\u00a0\u1680\u180e\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff]+'::text, ' '::text, 'g'::text))) || '|'::text) || regexp_replace(lower(p_course_code), '[ ._/-]'::text, ''::text, 'g'::text));
 
 ALTER FUNCTION admissions.source_course_key(p_institution text, p_course_code text) OWNER TO app_migrator;
 
@@ -4963,7 +5031,7 @@ ALTER FUNCTION admissions.source_course_key(p_institution text, p_course_code te
 -- Name: FUNCTION source_course_key(p_institution text, p_course_code text); Type: COMMENT; Schema: admissions; Owner: app_migrator
 --
 
-COMMENT ON FUNCTION admissions.source_course_key(p_institution text, p_course_code text) IS 'The spelling-independent key of a source course (HEF-02; task 56).';
+COMMENT ON FUNCTION admissions.source_course_key(p_institution text, p_course_code text) IS 'The spelling-independent key of a source course: NFKC, whitespace as one space, trimmed, lower case (HEF-02; task 56).';
 
 --
 -- Name: staff_document_file(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_eligibility
@@ -29403,6 +29471,7 @@ CREATE TABLE admissions.credit_transfer_requests (
     CONSTRAINT credit_transfer_requests_course_format CHECK ((source_course_code ~ '^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,39}$'::text)),
     CONSTRAINT credit_transfer_requests_credits_range CHECK (((source_credits_x100 >= 1) AND (source_credits_x100 <= 100000))),
     CONSTRAINT credit_transfer_requests_document_method CHECK (((method = 'document'::text) = (document_id IS NOT NULL))),
+    CONSTRAINT credit_transfer_requests_institution_canonical CHECK (((source_institution IS NULL) OR (is_normalized(source_institution, 'NFKC'::text) AND (source_institution !~ '[\t\n\v\f\r\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\u180e\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]'::text) AND (source_institution !~ '  '::text) AND (source_institution = btrim(source_institution))))),
     CONSTRAINT credit_transfer_requests_institution_shape CHECK ((((char_length(source_institution) >= 1) AND (char_length(source_institution) <= 200)) AND (source_institution !~ '[[:cntrl:]]'::text) AND (source_institution !~ '[\u00ad\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]'::text))),
     CONSTRAINT credit_transfer_requests_kind_fields CHECK ((((kind = 'foreign_credential'::text) AND (eligibility_check_id IS NOT NULL) AND (check_code IS NOT NULL) AND (rule_version_id IS NOT NULL) AND (target_course_version_id IS NULL) AND (source_institution IS NULL) AND (source_course_code IS NULL) AND (source_course_title IS NULL) AND (source_credits_x100 IS NULL) AND (source_credit_type IS NULL)) OR ((kind = 'transfer_credit'::text) AND (eligibility_check_id IS NULL) AND (check_code IS NULL) AND (rule_version_id IS NULL) AND (target_course_version_id IS NOT NULL) AND (source_institution IS NOT NULL) AND (source_course_code IS NOT NULL) AND (source_credits_x100 IS NOT NULL) AND (source_credit_type IS NOT NULL)) OR ((kind = 'prior_learning'::text) AND (eligibility_check_id IS NULL) AND (check_code IS NULL) AND (rule_version_id IS NULL) AND (target_course_version_id IS NOT NULL) AND (source_institution IS NOT NULL) AND (source_course_code IS NULL) AND (source_credits_x100 IS NULL) AND (source_credit_type IS NULL)))),
     CONSTRAINT credit_transfer_requests_kind_known CHECK ((kind = ANY (ARRAY['foreign_credential'::text, 'transfer_credit'::text, 'prior_learning'::text]))),
@@ -34477,6 +34546,7 @@ CREATE TABLE curriculum.equivalence_mappings (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT equivalence_mappings_approver_format CHECK ((approved_by ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
     CONSTRAINT equivalence_mappings_course_format CHECK ((source_course_code ~ '^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,39}$'::text)),
+    CONSTRAINT equivalence_mappings_institution_canonical CHECK ((is_normalized(source_institution, 'NFKC'::text) AND (source_institution !~ '[\t\n\v\f\r\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\u180e\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]'::text) AND (source_institution !~ '  '::text) AND (source_institution = btrim(source_institution)))),
     CONSTRAINT equivalence_mappings_institution_shape CHECK ((((char_length(source_institution) >= 1) AND (char_length(source_institution) <= 200)) AND (source_institution !~ '[[:cntrl:]]'::text))),
     CONSTRAINT equivalence_mappings_min_credits_range CHECK (((min_source_credits_x100 >= 1) AND (min_source_credits_x100 <= 100000))),
     CONSTRAINT equivalence_mappings_ref_format CHECK ((approval_ref ~ '^[a-z0-9][a-z0-9_.:/#-]{0,127}$'::text)),
@@ -46845,6 +46915,12 @@ CREATE TRIGGER guard_decision BEFORE INSERT ON admissions.eligibility_decisions 
 CREATE TRIGGER guard_equivalence_independence BEFORE UPDATE ON admissions.decision_appeals FOR EACH ROW EXECUTE FUNCTION admissions.guard_appeal_equivalence_independence();
 
 --
+-- Name: eligibility_decisions guard_equivalence_independence; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_equivalence_independence BEFORE INSERT ON admissions.eligibility_decisions FOR EACH ROW EXECUTE FUNCTION admissions.guard_exception_equivalence_independence();
+
+--
 -- Name: eligibility_checks guard_equivalence_result; Type: TRIGGER; Schema: admissions; Owner: app_migrator
 --
 
@@ -46855,6 +46931,12 @@ CREATE TRIGGER guard_equivalence_result BEFORE INSERT ON admissions.eligibility_
 --
 
 CREATE TRIGGER guard_flag BEFORE INSERT OR UPDATE ON admissions.duplicate_person_flags FOR EACH ROW EXECUTE FUNCTION admissions.guard_duplicate_person_flag();
+
+--
+-- Name: credit_transfer_decisions guard_independence; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_independence BEFORE INSERT ON admissions.credit_transfer_decisions FOR EACH ROW EXECUTE FUNCTION admissions.guard_transfer_exception_independence();
 
 --
 -- Name: catalog_entries keep_tenant_key; Type: TRIGGER; Schema: admissions; Owner: app_migrator
@@ -51091,6 +51173,12 @@ CREATE POLICY equivalence_select ON admissions.credit_transfer_decisions FOR SEL
 --
 
 CREATE POLICY equivalence_select ON admissions.credit_transfer_requests FOR SELECT TO fn_admissions_equivalence USING (true);
+
+--
+-- Name: decision_appeals equivalence_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY equivalence_select ON admissions.decision_appeals FOR SELECT TO fn_admissions_equivalence USING (true);
 
 --
 -- Name: eligibility_checks equivalence_select; Type: POLICY; Schema: admissions; Owner: app_migrator
@@ -56008,6 +56096,12 @@ REVOKE ALL ON FUNCTION admissions.guard_eligibility_decision() FROM PUBLIC;
 REVOKE ALL ON FUNCTION admissions.guard_equivalence_result() FROM PUBLIC;
 
 --
+-- Name: FUNCTION guard_exception_equivalence_independence(); Type: ACL; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+REVOKE ALL ON FUNCTION admissions.guard_exception_equivalence_independence() FROM PUBLIC;
+
+--
 -- Name: FUNCTION guard_lead_change(); Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
@@ -56024,6 +56118,12 @@ REVOKE ALL ON FUNCTION admissions.guard_offer_change() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION admissions.guard_offer_condition_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_transfer_exception_independence(); Type: ACL; Schema: admissions; Owner: fn_admissions_equivalence
+--
+
+REVOKE ALL ON FUNCTION admissions.guard_transfer_exception_independence() FROM PUBLIC;
 
 --
 -- Name: FUNCTION has_live_offer(p_application_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
@@ -62005,6 +62105,7 @@ GRANT INSERT(requested_for_tenant_id) ON TABLE admissions.credit_transfer_reques
 GRANT SELECT ON TABLE admissions.decision_appeals TO app_api;
 GRANT SELECT ON TABLE admissions.decision_appeals TO app_api_hq;
 GRANT SELECT ON TABLE admissions.decision_appeals TO fn_admissions_offers;
+GRANT SELECT ON TABLE admissions.decision_appeals TO fn_admissions_equivalence;
 
 --
 -- Name: COLUMN decision_appeals.application_id; Type: ACL; Schema: admissions; Owner: app_migrator
