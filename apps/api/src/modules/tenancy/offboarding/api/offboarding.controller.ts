@@ -1,22 +1,10 @@
-import { Body, Controller, Get, Header, Inject, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Header, Inject, Param, Post } from '@nestjs/common';
 import {
-  OffboardingExportDetailsSchema,
-  OffboardingExportFileQuerySchema,
-  OffboardingExportFileSchema,
-  OffboardingExportLinkSchema,
-  OffboardingExportParamsSchema,
-  OffboardingParamsSchema,
   OffboardingSchema,
-  OffboardingStepRequestSchema,
   OffboardingStepResultSchema,
-  RequestOffboardingExportRequestSchema,
   type Offboarding,
-  type OffboardingExportDetails,
-  type OffboardingExportFile,
-  type OffboardingExportLink,
   type OffboardingStepResult,
 } from '@ivu/contracts';
-import { createZodDto } from 'nestjs-zod';
 import {
   API_DATABASE,
   ApiRoute,
@@ -24,12 +12,10 @@ import {
   CurrentAuthorization,
   CurrentIdempotencyRequest,
   CurrentPrincipal,
-  HQ_TENANT_OBJECT,
   Idempotent,
   PERSONAL_DATA_KEY_STORE,
   RequirePermission,
   RequireStepUp,
-  SelfPermission,
   idempotentResponse,
   type DatabaseClients,
   type IdempotencyRequest,
@@ -38,24 +24,32 @@ import {
   type Principal,
   type RequestAuthorization,
 } from '../../../../platform/index.js';
+import { deleteOffboardingLocalCopies } from '../application/local-copies.js';
+import { readOffboarding } from '../application/offboarding-checklist.js';
 import {
-  checkOffboardingIdentities,
-  createOffboardingExportLink,
-  deleteOffboardingLocalCopies,
-  disableOffboardingIntegrations,
-  downloadOffboardingExport,
-  openOffboarding,
-  readOffboarding,
-  readOffboardingExportDetails,
   releaseOffboardingExport,
   requestOffboardingExport,
+} from '../application/offboarding-export.js';
+import {
+  openOffboarding,
   reviewOffboarding,
-  revokeOffboardingDomains,
   submitOffboarding,
-  type OffboardingCaller,
-  type OffboardingWrite,
-  type RecipientCaller,
-} from '../application/offboarding.js';
+} from '../application/offboarding-lifecycle.js';
+import {
+  checkOffboardingIdentities,
+  disableOffboardingIntegrations,
+  revokeOffboardingDomains,
+} from '../application/offboarding-steps.js';
+import {
+  EXPORT_BODY_BYTES,
+  OffboardingParamsDto,
+  OffboardingStepDto,
+  RequestOffboardingExportDto,
+  SMALL_BODY_BYTES,
+  TENANT,
+  callerOf,
+  writeOf,
+} from './offboarding-request.js';
 
 // Tenant offboarding of an exited franchise (Milestone 1 task 52, go-live
 // gate (e); SRS TEN-09; threat model API-1, TOP-6). Under
@@ -70,56 +64,6 @@ import {
 // `/v1/offboarding-exports/{exportId}` with the self rule
 // `core.self.download_export`: the database answers only the export's own
 // recipient while the export is open to them. Nothing is cached.
-
-/** Path of the offboarding routes of one franchise. */
-export class OffboardingParamsDto extends createZodDto(OffboardingParamsSchema) {}
-/** Body of a step route (empty). */
-export class OffboardingStepDto extends createZodDto(OffboardingStepRequestSchema) {}
-/** Body of POST .../offboarding/export. */
-export class RequestOffboardingExportDto extends createZodDto(
-  RequestOffboardingExportRequestSchema,
-) {}
-/** Path of the recipient's routes. */
-export class OffboardingExportParamsDto extends createZodDto(OffboardingExportParamsSchema) {}
-/** Query of the recipient's download. */
-export class OffboardingExportFileQueryDto extends createZodDto(OffboardingExportFileQuerySchema) {}
-
-/** A guard or interceptor result is missing: a wiring bug, never a client error. */
-class GuardResultMissingError extends Error {
-  constructor(what: string) {
-    super(`offboarding route without ${what}`);
-    this.name = 'GuardResultMissingError';
-  }
-}
-
-function callerOf(
-  principal: Principal | undefined,
-  authorization: RequestAuthorization | undefined,
-): OffboardingCaller {
-  if (principal?.kind !== 'person') throw new GuardResultMissingError('a person principal');
-  const access = authorization?.access;
-  if (access === undefined) throw new GuardResultMissingError('a caller context');
-  return { personId: principal.personId, tenantIds: access.tenantIds };
-}
-
-function writeOf(
-  principal: Principal | undefined,
-  authorization: RequestAuthorization | undefined,
-  idempotency: IdempotencyRequest | undefined,
-  tenantId: string,
-): OffboardingWrite {
-  if (idempotency === undefined) throw new GuardResultMissingError('an idempotency request');
-  return { caller: callerOf(principal, authorization), tenantId, idempotency };
-}
-
-function recipientOf(principal: Principal | undefined): RecipientCaller {
-  if (principal?.kind !== 'person') throw new GuardResultMissingError('a person principal');
-  return { personId: principal.personId };
-}
-
-const TENANT = { type: 'tenant', from: 'param', name: 'tenantId' } as const;
-const SMALL_BODY_BYTES = 256;
-const EXPORT_BODY_BYTES = 1024;
 
 /** HQ's routes on an exited franchise's offboarding checklist. */
 @Controller('tenants/:tenantId/offboarding')
@@ -400,84 +344,5 @@ export class OffboardingController {
       writeOf(principal, authorization, idempotency, params.tenantId),
     );
     return idempotentResponse(done.outcome, done.body);
-  }
-}
-
-/** The second approver's and the recipient's routes on an offboarding export. */
-@Controller('offboarding-exports/:exportId')
-export class OffboardingExportController {
-  constructor(@Inject(API_DATABASE) private readonly api: DatabaseClients) {}
-
-  @Get()
-  @RequirePermission('core.data_export.approve', HQ_TENANT_OBJECT)
-  @Header('Cache-Control', 'no-store')
-  @ApiRoute({
-    summary:
-      'The recipient, lawful basis and size of an offboarding export, for its second approver',
-    status: 200,
-    response: OffboardingExportDetailsSchema,
-    errors: [403, 404, 503],
-  })
-  details(
-    @Param() params: OffboardingExportParamsDto,
-    @CurrentPrincipal() principal: Principal | undefined,
-    @CurrentAuthorization() authorization: RequestAuthorization | undefined,
-  ): Promise<OffboardingExportDetails> {
-    return readOffboardingExportDetails(
-      this.api.writer,
-      callerOf(principal, authorization),
-      params.exportId,
-    );
-  }
-
-  @Post('links')
-  @Idempotent()
-  @BodyLimit(SMALL_BODY_BYTES)
-  // Bulk data about other people: a fresh second-factor sign-in, so a
-  // stolen session alone never takes the package (security review).
-  @RequireStepUp()
-  @SelfPermission('core.self.download_export')
-  @Header('Cache-Control', 'no-store')
-  @ApiRoute({
-    summary:
-      'A five-minute, single-use download link for the export recipient (within 7 days of the release)',
-    status: 201,
-    response: OffboardingExportLinkSchema,
-    errors: [403, 404, 409, 503],
-  })
-  link(
-    @Param() params: OffboardingExportParamsDto,
-    @CurrentPrincipal() principal: Principal | undefined,
-    @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
-  ): Promise<OffboardingExportLink> {
-    if (idempotency === undefined) throw new GuardResultMissingError('an idempotency request');
-    return createOffboardingExportLink(
-      this.api.writer,
-      recipientOf(principal),
-      idempotency,
-      params.exportId,
-    );
-  }
-
-  @Get('file')
-  @SelfPermission('core.self.download_export')
-  @Header('Cache-Control', 'no-store')
-  @ApiRoute({
-    summary: 'Download the export with a link made for the caller (single use, audited)',
-    status: 200,
-    response: OffboardingExportFileSchema,
-    errors: [403, 404, 503],
-  })
-  file(
-    @Param() params: OffboardingExportParamsDto,
-    @Query() query: OffboardingExportFileQueryDto,
-    @CurrentPrincipal() principal: Principal | undefined,
-  ): Promise<OffboardingExportFile> {
-    return downloadOffboardingExport(
-      this.api.writer,
-      recipientOf(principal),
-      params.exportId,
-      query.token,
-    );
   }
 }
