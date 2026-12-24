@@ -34,4 +34,12 @@ describe('course registration refusals (CMS-SIS-03)', () => {
     expect(duplicateCodeOf('holds_one_open_per_type')).toBe('sis.hold_exists');
     expect(duplicateCodeOf(undefined)).toBe('sis.course_enrollment_duplicate');
   });
+
+  it('passes the services codes of an accessibility case through (task 67)', () => {
+    expect(courseErrorOf(new Error('services.ticket_not_found: no such ticket'))).toBe(
+      'services.ticket_not_found',
+    );
+    expect(COURSE_ERROR_STATUS['services.ticket_not_found']).toBe(404);
+    expect(duplicateCodeOf('accommodations_once_per_case')).toBe('sis.accommodation_exists');
+  });
 });

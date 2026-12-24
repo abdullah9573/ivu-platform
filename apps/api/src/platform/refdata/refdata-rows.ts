@@ -74,6 +74,14 @@ export function refdataRows(set: RefdataSet): RefdataRows {
       direction: language.direction,
     });
   }
+  for (const type of set.ref.accommodationTypes ?? []) {
+    add('ref.accommodation_types', {
+      code: type.code,
+      label: type.label,
+      extra_time_bp: type.extraTimeBp,
+      status: type.status,
+    });
+  }
 
   // Role catalog (D16). Conflicts are stored once per pair, lower id first.
   const catalog = set.roleCatalog;

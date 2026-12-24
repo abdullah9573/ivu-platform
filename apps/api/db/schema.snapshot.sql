@@ -261,6 +261,33 @@ CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
 COMMENT ON EXTENSION vector IS 'vector data type and ivfflat and hnsw access methods';
 
 --
+-- Name: admission_evidence(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_eligibility
+--
+
+CREATE FUNCTION admissions.admission_evidence(p_application_id uuid) RETURNS TABLE(application_number text, submitted_at timestamp with time zone, answers_dek_id uuid, form_answers_enc bytea, documents jsonb)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT a.application_number, a.submitted_at, a.answers_dek_id, a.form_answers_enc,
+         COALESCE((SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+                            'kind', d.kind, 'attachedAt', d.created_at,
+                            'verified', d.verified_at IS NOT NULL)
+                          ORDER BY d.created_at, d.id)
+                     FROM admissions.application_documents d
+                    WHERE d.application_id = a.id), '[]'::jsonb)
+    FROM admissions.applications a
+   WHERE a.id = p_application_id AND a.submitted_at IS NOT NULL
+$$;
+
+ALTER FUNCTION admissions.admission_evidence(p_application_id uuid) OWNER TO fn_admissions_eligibility;
+
+--
+-- Name: FUNCTION admission_evidence(p_application_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_eligibility
+--
+
+COMMENT ON FUNCTION admissions.admission_evidence(p_application_id uuid) IS 'An enrolled application''s number, submission, encrypted answers and document summary, for the academic history (task 67); for fn_sis_record only.';
+
+--
 -- Name: applicant_notice(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
 --
 
@@ -8324,6 +8351,23 @@ ALTER FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid
 --
 
 COMMENT ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) IS 'core.has_permission() without break-glass grants (Milestone 1 task 57, TEN-05).';
+
+--
+-- Name: caller_holds_record_permission(text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_holds_record_permission(p_permission_code text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((app.person_id() IS NOT NULL) AND CASE WHEN (p_permission_code = 'sis.record.manage'::text) THEN core.has_permission(app.person_id(), app.hq_tenant_id(), p_permission_code) WHEN (p_permission_code = ANY (ARRAY['sis.accommodation.read'::text, 'services.sensitive_case.handle'::text])) THEN core.holds_standard_permission(app.person_id(), app.hq_tenant_id(), p_permission_code) ELSE false END);
+
+ALTER FUNCTION core.caller_holds_record_permission(p_permission_code text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_holds_record_permission(p_permission_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_holds_record_permission(p_permission_code text) IS 'The signed-in caller holds one of three student-record codes on the HQ tenant (Milestone 1 task 67).';
 
 --
 -- Name: caller_holds_refund_permission(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -26479,6 +26523,37 @@ ALTER FUNCTION services.add_staff_message(p_tenant_id uuid, p_ticket_id uuid, p_
 COMMENT ON FUNCTION services.add_staff_message(p_tenant_id uuid, p_ticket_id uuid, p_body_enc bytea, p_correlation_id uuid) IS 'An agent or specialist replies on a ticket they work (task 55, OPS-09 first-response timer); audited.';
 
 --
+-- Name: agreed_accessibility_case(uuid); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
+--
+
+CREATE FUNCTION services.agreed_accessibility_case(p_ticket_id uuid) RETURNS TABLE(requester_person_id uuid, ticket_tenant_id uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_ticket services.tickets;
+BEGIN
+  -- The specialist's own case only (permission, current grant, not their
+  -- own ticket); task 55's checks, unchanged.
+  v_ticket := services.helpdesk_staff_ticket(NULL, p_ticket_id, false);
+  IF v_ticket.kind IS DISTINCT FROM 'accessibility' OR v_ticket.status IS DISTINCT FROM 'closed'
+     OR v_ticket.outcome IS DISTINCT FROM 'accommodation_agreed' OR v_ticket.person_id IS NULL THEN
+    RAISE EXCEPTION 'services.accommodation_not_agreed: the case is not an agreed accessibility request'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN QUERY SELECT v_ticket.person_id, v_ticket.tenant_id;
+END
+$$;
+
+ALTER FUNCTION services.agreed_accessibility_case(p_ticket_id uuid) OWNER TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION agreed_accessibility_case(p_ticket_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_helpdesk
+--
+
+COMMENT ON FUNCTION services.agreed_accessibility_case(p_ticket_id uuid) IS 'The requester of an accessibility case closed as agreed, for the specialist who holds it (task 67); for fn_sis_accommodations only.';
+
+--
 -- Name: applicant_report_tenant(); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -30699,6 +30774,96 @@ ALTER FUNCTION services.withdraw_my_ticket(p_ticket_id uuid, p_row_version integ
 COMMENT ON FUNCTION services.withdraw_my_ticket(p_ticket_id uuid, p_row_version integer, p_correlation_id uuid) IS 'A requester withdraws their own open ticket (task 55); audited.';
 
 --
+-- Name: academic_history(uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_record
+--
+
+CREATE FUNCTION sis.academic_history(p_student_id uuid, p_correlation_id uuid) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_self boolean;
+  v_document jsonb;
+BEGIN
+  v_self := p_student_id IS NOT NULL AND v_me IS NOT NULL AND v_me = p_student_id;
+  -- IS NOT TRUE: a NULL answer fails closed.
+  IF NOT v_self AND core.caller_holds_record_permission('sis.record.manage') IS NOT TRUE THEN
+    RAISE EXCEPTION 'sis.permission_denied: the student or the HQ registrar reads the history'
+      USING ERRCODE = '42501';
+  END IF;
+  SELECT pg_catalog.jsonb_build_object(
+    'studentId', s.student_id,
+    'studentNumber', s.student_number,
+    'programs', COALESCE((
+      SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+               'programEnrollmentId', e.id, 'status', e.status,
+               'startedOn', e.started_on, 'completedOn', e.completed_on,
+               'programVersionId', e.program_version_id, 'programCode', p.code,
+               'programName', p.name, 'versionNo', v.version_no,
+               'intakeId', e.intake_id, 'sessionName', ses.name,
+               'admission', (SELECT pg_catalog.jsonb_build_object(
+                                      'applicationNumber', x.application_number,
+                                      'submittedAt', x.submitted_at,
+                                      'answersDekId', x.answers_dek_id,
+                                      'answersEnc', pg_catalog.encode(x.form_answers_enc, 'base64'),
+                                      'documents', x.documents)
+                               FROM admissions.admission_evidence(e.application_id) x))
+             ORDER BY e.created_at, e.id)
+        FROM sis.program_enrollments e
+        JOIN curriculum.program_versions v ON v.id = e.program_version_id
+        JOIN curriculum.programs p ON p.id = v.program_id
+        JOIN sis.intakes i ON i.id = e.intake_id
+        JOIN sis.academic_sessions ses ON ses.id = i.session_id
+       WHERE e.student_id = s.student_id), '[]'::jsonb),
+    'courses', COALESCE((
+      SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+               'courseEnrollmentId', c.id, 'programEnrollmentId', c.program_enrollment_id,
+               'courseCode', cc.code, 'courseTitle', cc.title, 'sessionName', cs.name,
+               'attemptNo', c.attempt_no, 'repeatCode', c.repeat_code, 'status', c.status,
+               'enrolledAt', c.enrolled_at, 'endedAt', c.ended_at)
+             ORDER BY c.enrolled_at, c.id)
+        FROM sis.course_enrollments c
+        JOIN curriculum.courses cc ON cc.id = c.course_id
+        JOIN sis.academic_sessions cs ON cs.id = c.session_id
+       WHERE c.student_id = s.student_id), '[]'::jsonb),
+    'externalCredits', COALESCE((
+      SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+               'id', x.id, 'programEnrollmentId', x.program_enrollment_id,
+               'sourceInstitution', x.source_institution,
+               'sourceCourseCode', x.source_course_code,
+               'sourceCourseTitle', x.source_course_title, 'creditsX100', x.credits_x100,
+               'creditType', x.credit_type, 'equivalentCourseCode', ec.code,
+               'creditBasis', x.credit_basis, 'approvedAt', x.approved_at)
+             ORDER BY x.approved_at, x.id)
+        FROM sis.external_credits x
+        JOIN curriculum.courses ec ON ec.id = x.equivalent_course_id
+       WHERE x.student_id = s.student_id), '[]'::jsonb))
+    INTO v_document
+    FROM sis.students s WHERE s.student_id = p_student_id;
+  -- A staff read of a student's record is audited (SEC-07); the student's
+  -- own read is not (it is theirs).
+  IF v_document IS NOT NULL AND NOT v_self THEN
+    INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                              reason_code, actor_type, actor_id, target_type, target_id,
+                              target_tenant_id, subject_person_id, correlation_id)
+    VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'academic', 'sis.academic_history.read',
+            'success', 'registrar', 'person', v_me, 'sis.student', p_student_id,
+            app.hq_tenant_id(), p_student_id, p_correlation_id);
+  END IF;
+  RETURN v_document;
+END
+$$;
+
+ALTER FUNCTION sis.academic_history(p_student_id uuid, p_correlation_id uuid) OWNER TO fn_sis_record;
+
+--
+-- Name: FUNCTION academic_history(p_student_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_record
+--
+
+COMMENT ON FUNCTION sis.academic_history(p_student_id uuid, p_correlation_id uuid) IS 'A student''s read-only academic history, for the student or the HQ registrar; staff reads audited (CMS-SIS-01; task 67).';
+
+--
 -- Name: add_course_enrollment(uuid, uuid, uuid, uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
 --
 
@@ -34177,6 +34342,79 @@ ALTER FUNCTION sis.raise_enrollment_alert(p_application_id uuid) OWNER TO fn_sis
 COMMENT ON FUNCTION sis.raise_enrollment_alert(p_application_id uuid) IS 'Tells the handling franchise''s counsellors and HQ''s admissions officers, once each, that an accepted applicant is not enrolled yet (task 28).';
 
 --
+-- Name: record_accommodation(uuid, text, uuid, bytea, timestamp with time zone, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_accommodations
+--
+
+CREATE FUNCTION sis.record_accommodation(p_ticket_id uuid, p_accommodation_type text, p_dek_id uuid, p_details_enc bytea, p_valid_to timestamp with time zone, p_correlation_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_case record;
+  v_type record;
+  v_id uuid;
+BEGIN
+  IF core.caller_holds_record_permission('services.sensitive_case.handle') IS NOT TRUE THEN
+    RAISE EXCEPTION 'sis.permission_denied: the HQ support specialist records an accommodation'
+      USING ERRCODE = '42501';
+  END IF;
+  -- The specialist's own agreed case (task 55's checks, in services).
+  SELECT c.requester_person_id, c.ticket_tenant_id INTO v_case
+    FROM services.agreed_accessibility_case(p_ticket_id) c;
+  IF NOT FOUND OR v_case.requester_person_id IS NULL THEN
+    RAISE EXCEPTION 'services.accommodation_not_agreed: the case is not an agreed accessibility request'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  PERFORM 1 FROM sis.students s WHERE s.student_id = v_case.requester_person_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'sis.requester_not_student: the person who asked has no student record'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_case.requester_person_id IS NOT DISTINCT FROM v_me THEN
+    RAISE EXCEPTION 'sis.self_approval: a specialist never records their own accommodation'
+      USING ERRCODE = '42501';
+  END IF;
+  SELECT t.extra_time_bp INTO v_type
+    FROM ref.accommodation_types t
+   WHERE t.code = p_accommodation_type AND t.status = 'active';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'sis.accommodation_type_unknown: no active accommodation type with this code'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_dek_id IS NULL OR (p_valid_to IS NOT NULL AND p_valid_to <= pg_catalog.now()) THEN
+    RAISE EXCEPTION 'sis.request_invalid: a data key and a future end are needed'
+      USING ERRCODE = '22023';
+  END IF;
+  INSERT INTO sensitive.accommodations (student_id, accommodation_type, extra_time_bp, dek_id,
+                                        details_enc, source_ticket_id, source_ticket_tenant_id,
+                                        approved_by, valid_to)
+  VALUES (v_case.requester_person_id, p_accommodation_type, v_type.extra_time_bp, p_dek_id,
+          p_details_enc, p_ticket_id, v_case.ticket_tenant_id, v_me, p_valid_to)
+  RETURNING id INTO v_id;
+  -- Codes and ids only: never the type or the details (D12, D15), and no
+  -- student in a clear column: the event would tell every audit reader that
+  -- the person has an accommodation (security review; as task 55's helpdesk
+  -- audit). The accommodation id resolves only through the audited definer.
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, severity, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, correlation_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'academic', 'sis.accommodation.recorded',
+          'success', 'agreed_case', 'medium', 'person', v_me, 'sis.accommodation', v_id,
+          app.hq_tenant_id(), p_correlation_id);
+  RETURN v_id;
+END
+$$;
+
+ALTER FUNCTION sis.record_accommodation(p_ticket_id uuid, p_accommodation_type text, p_dek_id uuid, p_details_enc bytea, p_valid_to timestamp with time zone, p_correlation_id uuid) OWNER TO fn_sis_accommodations;
+
+--
+-- Name: FUNCTION record_accommodation(p_ticket_id uuid, p_accommodation_type text, p_dek_id uuid, p_details_enc bytea, p_valid_to timestamp with time zone, p_correlation_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_accommodations
+--
+
+COMMENT ON FUNCTION sis.record_accommodation(p_ticket_id uuid, p_accommodation_type text, p_dek_id uuid, p_details_enc bytea, p_valid_to timestamp with time zone, p_correlation_id uuid) IS 'The HQ support specialist records an accommodation from an agreed accessibility case they hold (CMS-SIS-01, NFR-06; task 67).';
+
+--
 -- Name: record_external_credits(uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
 --
 
@@ -34498,6 +34736,56 @@ ALTER FUNCTION sis.settle_course_waitlist(p_student_id uuid, p_program_enrollmen
 --
 
 COMMENT ON FUNCTION sis.settle_course_waitlist(p_student_id uuid, p_program_enrollment_id uuid, p_course_id uuid, p_offering_id uuid, p_course_enrollment_id uuid, p_correlation_id uuid) IS 'Accepts or withdraws a student''s live waitlist places for a course they are now enrolled in (task 29); for fn_sis_courses only.';
+
+--
+-- Name: student_accommodations(uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_accommodations
+--
+
+CREATE FUNCTION sis.student_accommodations(p_student_id uuid, p_correlation_id uuid) RETURNS TABLE(id uuid, accommodation_type text, label text, extra_time_bp integer, dek_id uuid, details_enc bytea, valid_from timestamp with time zone, valid_to timestamp with time zone)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+  v_me uuid := app.person_id();
+  v_self boolean;
+BEGIN
+  v_self := p_student_id IS NOT NULL AND v_me IS NOT NULL AND v_me = p_student_id;
+  IF NOT v_self AND core.caller_holds_record_permission('sis.accommodation.read') IS NOT TRUE THEN
+    RAISE EXCEPTION 'sis.permission_denied: the student or the HQ registrar reads accommodations'
+      USING ERRCODE = '42501';
+  END IF;
+  PERFORM 1 FROM sis.students s WHERE s.student_id = p_student_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'sis.student_not_found: no such student' USING ERRCODE = 'P0002';
+  END IF;
+  -- Every read of special-category data is audited, the student's own too
+  -- (D15); codes and ids only. The event is written whether or not any row
+  -- exists, so it says that someone looked, never that the student has an
+  -- accommodation; the student is the target only (no subject column).
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, severity, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id, correlation_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'academic', 'sis.accommodation.read',
+          'success', CASE WHEN v_self THEN 'self' ELSE 'registrar' END, 'medium', 'person', v_me,
+          'sis.student', p_student_id, app.hq_tenant_id(), p_correlation_id);
+  RETURN QUERY
+    SELECT a.id, a.accommodation_type, t.label, a.extra_time_bp, a.dek_id, a.details_enc,
+           a.valid_from, a.valid_to
+      FROM sensitive.accommodations a
+      LEFT JOIN ref.accommodation_types t ON t.code = a.accommodation_type
+     WHERE a.student_id = p_student_id
+     ORDER BY a.valid_from, a.id;
+END
+$$;
+
+ALTER FUNCTION sis.student_accommodations(p_student_id uuid, p_correlation_id uuid) OWNER TO fn_sis_accommodations;
+
+--
+-- Name: FUNCTION student_accommodations(p_student_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_accommodations
+--
+
+COMMENT ON FUNCTION sis.student_accommodations(p_student_id uuid, p_correlation_id uuid) IS 'A student''s accommodations, for the student or the HQ registrar only; every read audited (D15, Decisions 46; task 67).';
 
 --
 -- Name: student_registration(uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
@@ -47733,6 +48021,60 @@ COMMENT ON COLUMN privacy.status_history.correlation_id IS 'class=internal';
 COMMENT ON COLUMN privacy.status_history.created_at IS 'class=internal';
 
 --
+-- Name: accommodation_types; Type: TABLE; Schema: ref; Owner: app_migrator
+--
+
+CREATE TABLE ref.accommodation_types (
+    code text NOT NULL,
+    label text NOT NULL,
+    extra_time_bp integer,
+    status text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT accommodation_types_code_format CHECK ((code ~ '^[a-z][a-z0-9_]{0,39}$'::text)),
+    CONSTRAINT accommodation_types_extra_time_range CHECK (((extra_time_bp >= 1) AND (extra_time_bp <= 20000))),
+    CONSTRAINT accommodation_types_label_shape CHECK ((((char_length(label) >= 1) AND (char_length(label) <= 200)) AND (label !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT accommodation_types_status_known CHECK ((status = ANY (ARRAY['active'::text, 'retired'::text])))
+);
+
+ALTER TABLE ref.accommodation_types OWNER TO app_migrator;
+
+--
+-- Name: TABLE accommodation_types; Type: COMMENT; Schema: ref; Owner: app_migrator
+--
+
+COMMENT ON TABLE ref.accommodation_types IS 'Configurable accommodation types: instructions, never reasons (CMS-SIS-01, NFR-06, Decisions 46; task 67).';
+
+--
+-- Name: COLUMN accommodation_types.code; Type: COMMENT; Schema: ref; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ref.accommodation_types.code IS 'class=public';
+
+--
+-- Name: COLUMN accommodation_types.label; Type: COMMENT; Schema: ref; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ref.accommodation_types.label IS 'class=public';
+
+--
+-- Name: COLUMN accommodation_types.extra_time_bp; Type: COMMENT; Schema: ref; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ref.accommodation_types.extra_time_bp IS 'class=public';
+
+--
+-- Name: COLUMN accommodation_types.status; Type: COMMENT; Schema: ref; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ref.accommodation_types.status IS 'class=public';
+
+--
+-- Name: COLUMN accommodation_types.created_at; Type: COMMENT; Schema: ref; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ref.accommodation_types.created_at IS 'class=internal';
+
+--
 -- Name: countries; Type: TABLE; Schema: ref; Owner: app_migrator
 --
 
@@ -47893,6 +48235,111 @@ CREATE TABLE schema_migrations.applied (
 );
 
 ALTER TABLE schema_migrations.applied OWNER TO app_migrator;
+
+--
+-- Name: accommodations; Type: TABLE; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TABLE sensitive.accommodations (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    student_id uuid NOT NULL,
+    accommodation_type text NOT NULL,
+    extra_time_bp integer,
+    dek_id uuid NOT NULL,
+    details_enc bytea,
+    source_ticket_id uuid NOT NULL,
+    source_ticket_tenant_id uuid NOT NULL,
+    approved_by uuid NOT NULL,
+    valid_from timestamp with time zone DEFAULT now() NOT NULL,
+    valid_to timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT accommodations_details_envelope CHECK (((substr(details_enc, 1, 4) = '\x49564501'::bytea) AND ((length(details_enc) >= 32) AND (length(details_enc) <= 8192)))),
+    CONSTRAINT accommodations_extra_time_range CHECK (((extra_time_bp >= 1) AND (extra_time_bp <= 20000))),
+    CONSTRAINT accommodations_type_format CHECK ((accommodation_type ~ '^[a-z][a-z0-9_]{0,39}$'::text)),
+    CONSTRAINT accommodations_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))
+);
+
+ALTER TABLE ONLY sensitive.accommodations FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE sensitive.accommodations OWNER TO app_migrator;
+
+--
+-- Name: TABLE accommodations; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON TABLE sensitive.accommodations IS 'Accommodations agreed in accessibility cases (D15, CMS-SIS-01, NFR-06; task 67): student and HQ registrar only, every read audited; append-only.';
+
+--
+-- Name: COLUMN accommodations.id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.student_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.student_id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.accommodation_type; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.accommodation_type IS 'class=sensitive';
+
+--
+-- Name: COLUMN accommodations.extra_time_bp; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.extra_time_bp IS 'class=sensitive';
+
+--
+-- Name: COLUMN accommodations.dek_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.dek_id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.details_enc; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.details_enc IS 'class=sensitive';
+
+--
+-- Name: COLUMN accommodations.source_ticket_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.source_ticket_id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.source_ticket_tenant_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.source_ticket_tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.approved_by; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.approved_by IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.valid_from; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.valid_from IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.valid_to; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.valid_to IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.created_at; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.created_at IS 'class=internal';
 
 --
 -- Name: ticket_messages; Type: TABLE; Schema: sensitive; Owner: app_migrator
@@ -51774,6 +52221,13 @@ ALTER TABLE ONLY privacy.status_history
     ADD CONSTRAINT status_history_pkey PRIMARY KEY (tenant_id, id);
 
 --
+-- Name: accommodation_types accommodation_types_pkey; Type: CONSTRAINT; Schema: ref; Owner: app_migrator
+--
+
+ALTER TABLE ONLY ref.accommodation_types
+    ADD CONSTRAINT accommodation_types_pkey PRIMARY KEY (code);
+
+--
 -- Name: countries countries_pkey; Type: CONSTRAINT; Schema: ref; Owner: app_migrator
 --
 
@@ -51800,6 +52254,27 @@ ALTER TABLE ONLY ref.languages
 
 ALTER TABLE ONLY schema_migrations.applied
     ADD CONSTRAINT applied_pkey PRIMARY KEY (version);
+
+--
+-- Name: accommodations accommodations_once_per_case; Type: CONSTRAINT; Schema: sensitive; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sensitive.accommodations
+    ADD CONSTRAINT accommodations_once_per_case UNIQUE (source_ticket_id, accommodation_type);
+
+--
+-- Name: accommodations accommodations_pkey; Type: CONSTRAINT; Schema: sensitive; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sensitive.accommodations
+    ADD CONSTRAINT accommodations_pkey PRIMARY KEY (id);
+
+--
+-- Name: accommodations accommodations_student_id_unique; Type: CONSTRAINT; Schema: sensitive; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sensitive.accommodations
+    ADD CONSTRAINT accommodations_student_id_unique UNIQUE (student_id, id);
 
 --
 -- Name: case_access case_access_pkey; Type: CONSTRAINT; Schema: sensitive; Owner: app_migrator
@@ -56170,6 +56645,12 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON privacy.retention_rules FO
 CREATE TRIGGER refdata_register_parent AFTER INSERT ON privacy.notice_versions FOR EACH ROW EXECUTE FUNCTION privacy.refdata_register_parent();
 
 --
+-- Name: accommodation_types refdata_immutable; Type: TRIGGER; Schema: ref; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON ref.accommodation_types FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('label', 'status:retire');
+
+--
 -- Name: countries refdata_immutable; Type: TRIGGER; Schema: ref; Owner: app_migrator
 --
 
@@ -56186,6 +56667,12 @@ CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON ref.currencies FOR E
 --
 
 CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON ref.languages FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('name');
+
+--
+-- Name: accommodation_types refdata_no_truncate; Type: TRIGGER; Schema: ref; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON ref.accommodation_types FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
 
 --
 -- Name: countries refdata_no_truncate; Type: TRIGGER; Schema: ref; Owner: app_migrator
@@ -56206,6 +56693,12 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON ref.currencies FOR EACH ST
 CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON ref.languages FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
 
 --
+-- Name: accommodations append_only_row; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON sensitive.accommodations FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: case_unverified_subjects append_only_row; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
 --
 
@@ -56216,6 +56709,12 @@ CREATE TRIGGER append_only_row BEFORE UPDATE ON sensitive.case_unverified_subjec
 --
 
 CREATE TRIGGER append_only_row BEFORE UPDATE ON sensitive.report_receipts FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: accommodations append_only_truncate; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON sensitive.accommodations FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
 -- Name: case_access append_only_truncate; Type: TRIGGER; Schema: sensitive; Owner: app_migrator
@@ -59475,6 +59974,12 @@ CREATE POLICY events_insert_self ON audit.events FOR INSERT TO app_api WITH CHEC
 CREATE POLICY events_insert_setup_link ON audit.events FOR INSERT TO fn_core_identity WITH CHECK (((category = 'admin'::text) AND (action = 'core.staff.setup_link_requested'::text)));
 
 --
+-- Name: events events_insert_sis_accommodations; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_sis_accommodations ON audit.events FOR INSERT TO fn_sis_accommodations WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (category = 'academic'::text) AND (action = ANY (ARRAY['sis.accommodation.recorded'::text, 'sis.accommodation.read'::text]))));
+
+--
 -- Name: events events_insert_sis_courses; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
@@ -59497,6 +60002,12 @@ CREATE POLICY events_insert_sis_links ON audit.events FOR INSERT TO fn_sis_links
 --
 
 CREATE POLICY events_insert_sis_links_closed ON audit.events FOR INSERT TO fn_sis_links WITH CHECK (((category = 'authorization'::text) AND (action = 'sis.student_link.closed'::text) AND (tenant_id = target_tenant_id)));
+
+--
+-- Name: events events_insert_sis_record; Type: POLICY; Schema: audit; Owner: app_migrator
+--
+
+CREATE POLICY events_insert_sis_record ON audit.events FOR INSERT TO fn_sis_record WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (category = 'academic'::text) AND (action = 'sis.academic_history.read'::text)));
 
 --
 -- Name: events events_insert_teach_out_recheck; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -62652,6 +63163,24 @@ CREATE POLICY t_update ON privacy.dsr_tasks FOR UPDATE TO app_api USING ((tenant
 CREATE POLICY t_update ON privacy.legal_holds FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: accommodations; Type: ROW SECURITY; Schema: sensitive; Owner: app_migrator
+--
+
+ALTER TABLE sensitive.accommodations ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: accommodations accommodations_insert; Type: POLICY; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE POLICY accommodations_insert ON sensitive.accommodations FOR INSERT TO fn_sis_accommodations WITH CHECK (((approved_by = ( SELECT app.person_id() AS person_id)) AND (student_id <> ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: accommodations accommodations_select; Type: POLICY; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE POLICY accommodations_select ON sensitive.accommodations FOR SELECT TO fn_sis_accommodations USING (true);
+
+--
 -- Name: case_access; Type: ROW SECURITY; Schema: sensitive; Owner: app_migrator
 --
 
@@ -63047,6 +63576,12 @@ CREATE POLICY academic_select ON sis.students FOR SELECT TO app_api USING ((stud
    FROM app.scope_students s)::uuid[])));
 
 --
+-- Name: students accommodations_select; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY accommodations_select ON sis.students FOR SELECT TO fn_sis_accommodations USING (true);
+
+--
 -- Name: course_enrollments; Type: ROW SECURITY; Schema: sis; Owner: app_migrator
 --
 
@@ -63419,6 +63954,30 @@ CREATE POLICY person_links_select ON sis.student_tenant_links FOR SELECT TO fn_c
 ALTER TABLE sis.program_enrollments ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: course_enrollments record_select; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY record_select ON sis.course_enrollments FOR SELECT TO fn_sis_record USING (true);
+
+--
+-- Name: external_credits record_select; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY record_select ON sis.external_credits FOR SELECT TO fn_sis_record USING (true);
+
+--
+-- Name: program_enrollments record_select; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY record_select ON sis.program_enrollments FOR SELECT TO fn_sis_record USING (true);
+
+--
+-- Name: students record_select; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY record_select ON sis.students FOR SELECT TO fn_sis_record USING (true);
+
+--
 -- Name: section_memberships; Type: ROW SECURITY; Schema: sis; Owner: app_migrator
 --
 
@@ -63504,6 +64063,7 @@ GRANT USAGE ON SCHEMA admissions TO fn_admissions_equivalence;
 GRANT USAGE ON SCHEMA admissions TO fn_services_helpdesk;
 GRANT USAGE ON SCHEMA admissions TO fn_admissions_lead_cap;
 GRANT USAGE ON SCHEMA admissions TO fn_sis_courses;
+GRANT USAGE ON SCHEMA admissions TO fn_sis_record;
 
 --
 -- Name: SCHEMA app; Type: ACL; Schema: -; Owner: app_migrator
@@ -63553,6 +64113,8 @@ GRANT USAGE ON SCHEMA app TO fn_admissions_lead_cap;
 GRANT USAGE ON SCHEMA app TO fn_sis_letters;
 GRANT USAGE ON SCHEMA app TO fn_sis_courses;
 GRANT USAGE ON SCHEMA app TO fn_franchise_exit;
+GRANT USAGE ON SCHEMA app TO fn_sis_record;
+GRANT USAGE ON SCHEMA app TO fn_sis_accommodations;
 
 --
 -- Name: SCHEMA audit; Type: ACL; Schema: -; Owner: app_migrator
@@ -63578,6 +64140,8 @@ GRANT USAGE ON SCHEMA audit TO fn_sis_links;
 GRANT USAGE ON SCHEMA audit TO fn_services_helpdesk;
 GRANT USAGE ON SCHEMA audit TO fn_franchise_renewal;
 GRANT USAGE ON SCHEMA audit TO fn_sis_courses;
+GRANT USAGE ON SCHEMA audit TO fn_sis_record;
+GRANT USAGE ON SCHEMA audit TO fn_sis_accommodations;
 
 --
 -- Name: SCHEMA compliance; Type: ACL; Schema: -; Owner: app_migrator
@@ -63623,6 +64187,8 @@ GRANT USAGE ON SCHEMA core TO fn_sis_letters;
 GRANT USAGE ON SCHEMA core TO fn_sis_courses;
 GRANT USAGE ON SCHEMA core TO fn_franchise_exit;
 GRANT USAGE ON SCHEMA core TO fn_sis_links;
+GRANT USAGE ON SCHEMA core TO fn_sis_record;
+GRANT USAGE ON SCHEMA core TO fn_sis_accommodations;
 
 --
 -- Name: SCHEMA curriculum; Type: ACL; Schema: -; Owner: app_migrator
@@ -63637,6 +64203,7 @@ GRANT USAGE ON SCHEMA curriculum TO fn_admissions_eligibility;
 GRANT USAGE ON SCHEMA curriculum TO fn_admissions_equivalence;
 GRANT USAGE ON SCHEMA curriculum TO fn_sis_letters;
 GRANT USAGE ON SCHEMA curriculum TO fn_sis_courses;
+GRANT USAGE ON SCHEMA curriculum TO fn_sis_record;
 
 --
 -- Name: SCHEMA finance; Type: ACL; Schema: -; Owner: app_migrator
@@ -63706,6 +64273,7 @@ GRANT USAGE ON SCHEMA ref TO app_worker;
 GRANT USAGE ON SCHEMA ref TO app_refdata_sync;
 GRANT USAGE ON SCHEMA ref TO fn_core_tenancy;
 GRANT USAGE ON SCHEMA ref TO fn_finance_ledger;
+GRANT USAGE ON SCHEMA ref TO fn_sis_accommodations;
 
 --
 -- Name: SCHEMA sensitive; Type: ACL; Schema: -; Owner: app_migrator
@@ -63713,6 +64281,7 @@ GRANT USAGE ON SCHEMA ref TO fn_finance_ledger;
 
 GRANT USAGE ON SCHEMA sensitive TO fn_services_safeguarding;
 GRANT USAGE ON SCHEMA sensitive TO fn_services_helpdesk;
+GRANT USAGE ON SCHEMA sensitive TO fn_sis_accommodations;
 
 --
 -- Name: SCHEMA services; Type: ACL; Schema: -; Owner: app_migrator
@@ -63723,6 +64292,7 @@ GRANT USAGE ON SCHEMA services TO app_worker;
 GRANT USAGE ON SCHEMA services TO fn_services_retention;
 GRANT USAGE ON SCHEMA services TO fn_services_safeguarding;
 GRANT USAGE ON SCHEMA services TO fn_services_helpdesk;
+GRANT USAGE ON SCHEMA services TO fn_sis_accommodations;
 
 --
 -- Name: SCHEMA sis; Type: ACL; Schema: -; Owner: app_migrator
@@ -63737,6 +64307,15 @@ GRANT USAGE ON SCHEMA sis TO fn_core_person_links;
 GRANT USAGE ON SCHEMA sis TO fn_sis_letters;
 GRANT USAGE ON SCHEMA sis TO fn_sis_courses;
 GRANT USAGE ON SCHEMA sis TO fn_franchise_exit;
+GRANT USAGE ON SCHEMA sis TO fn_sis_record;
+GRANT USAGE ON SCHEMA sis TO fn_sis_accommodations;
+
+--
+-- Name: FUNCTION admission_evidence(p_application_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_eligibility
+--
+
+REVOKE ALL ON FUNCTION admissions.admission_evidence(p_application_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.admission_evidence(p_application_id uuid) TO fn_sis_record;
 
 --
 -- Name: FUNCTION applicant_notice(p_notice_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
@@ -63803,6 +64382,8 @@ GRANT ALL ON FUNCTION app.uuidv7() TO fn_franchise_renewal;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_lead_cap;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_letters;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_courses;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_record;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_accommodations;
 
 --
 -- Name: TABLE applications; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -64563,6 +65144,8 @@ GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_franchise_renewal;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_letters;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_courses;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_franchise_exit;
+GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_record;
+GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_accommodations;
 
 --
 -- Name: FUNCTION outbox_insert_guard(); Type: ACL; Schema: app; Owner: app_migrator
@@ -64615,6 +65198,8 @@ GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_lead_cap;
 GRANT ALL ON FUNCTION app.person_id() TO fn_sis_letters;
 GRANT ALL ON FUNCTION app.person_id() TO fn_sis_courses;
 GRANT ALL ON FUNCTION app.person_id() TO fn_franchise_exit;
+GRANT ALL ON FUNCTION app.person_id() TO fn_sis_record;
+GRANT ALL ON FUNCTION app.person_id() TO fn_sis_accommodations;
 
 --
 -- Name: FUNCTION refuse_append_only_change(); Type: ACL; Schema: app; Owner: app_migrator
@@ -65360,6 +65945,14 @@ GRANT ALL ON FUNCTION core.caller_holds_offer_permission(p_tenant_id uuid, p_per
 
 REVOKE ALL ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_holds_record_permission(p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_holds_record_permission(p_permission_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_holds_record_permission(p_permission_code text) TO fn_sis_record;
+GRANT ALL ON FUNCTION core.caller_holds_record_permission(p_permission_code text) TO fn_sis_accommodations;
 
 --
 -- Name: FUNCTION caller_holds_refund_permission(p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -69132,6 +69725,13 @@ REVOKE ALL ON FUNCTION services.add_staff_message(p_tenant_id uuid, p_ticket_id 
 GRANT ALL ON FUNCTION services.add_staff_message(p_tenant_id uuid, p_ticket_id uuid, p_body_enc bytea, p_correlation_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION agreed_accessibility_case(p_ticket_id uuid); Type: ACL; Schema: services; Owner: fn_services_helpdesk
+--
+
+REVOKE ALL ON FUNCTION services.agreed_accessibility_case(p_ticket_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.agreed_accessibility_case(p_ticket_id uuid) TO fn_sis_accommodations;
+
+--
 -- Name: FUNCTION applicant_report_tenant(); Type: ACL; Schema: services; Owner: fn_services_safeguarding
 --
 
@@ -70174,6 +70774,13 @@ REVOKE ALL ON FUNCTION services.withdraw_my_ticket(p_ticket_id uuid, p_row_versi
 GRANT ALL ON FUNCTION services.withdraw_my_ticket(p_ticket_id uuid, p_row_version integer, p_correlation_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION academic_history(p_student_id uuid, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_record
+--
+
+REVOKE ALL ON FUNCTION sis.academic_history(p_student_id uuid, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.academic_history(p_student_id uuid, p_correlation_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION add_course_enrollment(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_waitlist_entry_id uuid, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_courses
 --
 
@@ -70297,6 +70904,7 @@ GRANT SELECT ON TABLE sis.program_enrollments TO app_api_hq;
 GRANT SELECT,INSERT ON TABLE sis.program_enrollments TO fn_sis_enrollment;
 GRANT SELECT ON TABLE sis.program_enrollments TO fn_sis_links;
 GRANT SELECT ON TABLE sis.program_enrollments TO fn_sis_courses;
+GRANT SELECT ON TABLE sis.program_enrollments TO fn_sis_record;
 
 --
 -- Name: COLUMN program_enrollments.id; Type: ACL; Schema: sis; Owner: app_migrator
@@ -70888,6 +71496,7 @@ REVOKE ALL ON FUNCTION sis.offer_waitlist_seats(p_offering_id uuid, p_correlatio
 GRANT SELECT ON TABLE sis.course_enrollments TO app_api;
 GRANT SELECT ON TABLE sis.course_enrollments TO app_api_hq;
 GRANT SELECT,INSERT ON TABLE sis.course_enrollments TO fn_sis_courses;
+GRANT SELECT ON TABLE sis.course_enrollments TO fn_sis_record;
 
 --
 -- Name: COLUMN course_enrollments.status; Type: ACL; Schema: sis; Owner: app_migrator
@@ -71008,6 +71617,13 @@ GRANT ALL ON FUNCTION sis.raise_enrollment_alert(p_application_id uuid) TO app_a
 GRANT ALL ON FUNCTION sis.raise_enrollment_alert(p_application_id uuid) TO app_worker;
 
 --
+-- Name: FUNCTION record_accommodation(p_ticket_id uuid, p_accommodation_type text, p_dek_id uuid, p_details_enc bytea, p_valid_to timestamp with time zone, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_accommodations
+--
+
+REVOKE ALL ON FUNCTION sis.record_accommodation(p_ticket_id uuid, p_accommodation_type text, p_dek_id uuid, p_details_enc bytea, p_valid_to timestamp with time zone, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.record_accommodation(p_ticket_id uuid, p_accommodation_type text, p_dek_id uuid, p_details_enc bytea, p_valid_to timestamp with time zone, p_correlation_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION record_external_credits(p_application_id uuid, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_courses
 --
 
@@ -71066,6 +71682,13 @@ GRANT ALL ON FUNCTION sis.revoke_enrolment_letter(p_letter_id uuid, p_row_versio
 --
 
 REVOKE ALL ON FUNCTION sis.settle_course_waitlist(p_student_id uuid, p_program_enrollment_id uuid, p_course_id uuid, p_offering_id uuid, p_course_enrollment_id uuid, p_correlation_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION student_accommodations(p_student_id uuid, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_accommodations
+--
+
+REVOKE ALL ON FUNCTION sis.student_accommodations(p_student_id uuid, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.student_accommodations(p_student_id uuid, p_correlation_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION student_registration(p_student_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_courses
@@ -72535,6 +73158,8 @@ GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.occurred_at; Type: ACL; Schema: audit; Owner: app_migrator
@@ -72558,6 +73183,8 @@ GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.schema_version; Type: ACL; Schema: audit; Owner: app_migrator
@@ -72581,6 +73208,8 @@ GRANT INSERT(schema_version) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(schema_version) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(schema_version) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.category; Type: ACL; Schema: audit; Owner: app_migrator
@@ -72604,6 +73233,8 @@ GRANT INSERT(category) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(category) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(category) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(category) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(category) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(category) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.action; Type: ACL; Schema: audit; Owner: app_migrator
@@ -72627,6 +73258,8 @@ GRANT INSERT(action) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(action) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(action) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(action) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(action) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(action) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.outcome; Type: ACL; Schema: audit; Owner: app_migrator
@@ -72650,6 +73283,8 @@ GRANT INSERT(outcome) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(outcome) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(outcome) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.reason_code; Type: ACL; Schema: audit; Owner: app_migrator
@@ -72673,6 +73308,8 @@ GRANT INSERT(reason_code) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(reason_code) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(reason_code) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.severity; Type: ACL; Schema: audit; Owner: app_migrator
@@ -72696,6 +73333,8 @@ GRANT INSERT(severity) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(severity) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(severity) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.actor_type; Type: ACL; Schema: audit; Owner: app_migrator
@@ -72719,6 +73358,8 @@ GRANT INSERT(actor_type) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(actor_type) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(actor_type) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.actor_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -72742,6 +73383,8 @@ GRANT INSERT(actor_id) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(actor_id) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(actor_id) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.actor_session_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -72765,6 +73408,8 @@ GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.auth_method; Type: ACL; Schema: audit; Owner: app_migrator
@@ -72788,6 +73433,8 @@ GRANT INSERT(auth_method) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(auth_method) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(auth_method) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.mfa_level; Type: ACL; Schema: audit; Owner: app_migrator
@@ -72811,6 +73458,8 @@ GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.role_grant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -72834,6 +73483,8 @@ GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.on_behalf_of_actor_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -72857,6 +73508,8 @@ GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.agent_config_version_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -72880,6 +73533,8 @@ GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.agent_run_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -72903,6 +73558,8 @@ GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.target_type; Type: ACL; Schema: audit; Owner: app_migrator
@@ -72926,6 +73583,8 @@ GRANT INSERT(target_type) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(target_type) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(target_type) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.target_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -72949,6 +73608,8 @@ GRANT INSERT(target_id) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(target_id) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(target_id) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.target_tenant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -72972,6 +73633,8 @@ GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.acting_scope_tenant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -72995,6 +73658,8 @@ GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.request_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -73018,6 +73683,8 @@ GRANT INSERT(request_id) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(request_id) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(request_id) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.correlation_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -73041,6 +73708,8 @@ GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.route; Type: ACL; Schema: audit; Owner: app_migrator
@@ -73064,6 +73733,8 @@ GRANT INSERT(route) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(route) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(route) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(route) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(route) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(route) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.context_key_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -73087,6 +73758,8 @@ GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.src_ip_enc; Type: ACL; Schema: audit; Owner: app_migrator
@@ -73110,6 +73783,8 @@ GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.user_agent_enc; Type: ACL; Schema: audit; Owner: app_migrator
@@ -73133,6 +73808,8 @@ GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.subject_person_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -73156,6 +73833,8 @@ GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.details_dek_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -73179,6 +73858,8 @@ GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN events.details; Type: ACL; Schema: audit; Owner: app_migrator
@@ -73202,6 +73883,8 @@ GRANT INSERT(details) ON TABLE audit.events TO fn_sis_links;
 GRANT INSERT(details) ON TABLE audit.events TO fn_services_helpdesk;
 GRANT INSERT(details) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(details) ON TABLE audit.events TO fn_sis_courses;
+GRANT INSERT(details) ON TABLE audit.events TO fn_sis_record;
+GRANT INSERT(details) ON TABLE audit.events TO fn_sis_accommodations;
 
 --
 -- Name: TABLE sealer_state; Type: ACL; Schema: audit; Owner: app_migrator
@@ -73893,6 +74576,7 @@ GRANT SELECT ON TABLE curriculum.courses TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.courses TO app_refdata_sync;
 GRANT SELECT ON TABLE curriculum.courses TO fn_admissions_equivalence;
 GRANT SELECT ON TABLE curriculum.courses TO fn_sis_courses;
+GRANT SELECT ON TABLE curriculum.courses TO fn_sis_record;
 
 --
 -- Name: TABLE credit_framework_versions; Type: ACL; Schema: curriculum; Owner: app_migrator
@@ -74019,6 +74703,7 @@ GRANT SELECT ON TABLE curriculum.program_versions TO app_api_hq;
 GRANT SELECT ON TABLE curriculum.program_versions TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.program_versions TO app_refdata_sync;
 GRANT SELECT ON TABLE curriculum.program_versions TO fn_sis_courses;
+GRANT SELECT ON TABLE curriculum.program_versions TO fn_sis_record;
 
 --
 -- Name: COLUMN program_versions.id; Type: ACL; Schema: curriculum; Owner: app_migrator
@@ -74052,6 +74737,7 @@ GRANT SELECT ON TABLE curriculum.programs TO app_api;
 GRANT SELECT ON TABLE curriculum.programs TO app_api_hq;
 GRANT SELECT ON TABLE curriculum.programs TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.programs TO app_refdata_sync;
+GRANT SELECT ON TABLE curriculum.programs TO fn_sis_record;
 
 --
 -- Name: COLUMN programs.id; Type: ACL; Schema: curriculum; Owner: app_migrator
@@ -77468,6 +78154,16 @@ GRANT INSERT(actor_type) ON TABLE privacy.status_history TO fn_privacy_requests;
 GRANT INSERT(actor_id) ON TABLE privacy.status_history TO fn_privacy_requests;
 
 --
+-- Name: TABLE accommodation_types; Type: ACL; Schema: ref; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE ref.accommodation_types TO app_api;
+GRANT SELECT ON TABLE ref.accommodation_types TO app_api_hq;
+GRANT SELECT ON TABLE ref.accommodation_types TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE ref.accommodation_types TO app_refdata_sync;
+GRANT SELECT ON TABLE ref.accommodation_types TO fn_sis_accommodations;
+
+--
 -- Name: TABLE countries; Type: ACL; Schema: ref; Owner: app_migrator
 --
 
@@ -77495,6 +78191,12 @@ GRANT SELECT ON TABLE ref.languages TO app_api;
 GRANT SELECT ON TABLE ref.languages TO app_api_hq;
 GRANT SELECT ON TABLE ref.languages TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE ref.languages TO app_refdata_sync;
+
+--
+-- Name: TABLE accommodations; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE sensitive.accommodations TO fn_sis_accommodations;
 
 --
 -- Name: TABLE ticket_messages; Type: ACL; Schema: sensitive; Owner: app_migrator
@@ -77798,6 +78500,7 @@ GRANT SELECT ON TABLE sis.academic_sessions TO app_api;
 GRANT SELECT ON TABLE sis.academic_sessions TO app_worker;
 GRANT SELECT ON TABLE sis.academic_sessions TO fn_sis_enrollment;
 GRANT SELECT ON TABLE sis.academic_sessions TO fn_sis_courses;
+GRANT SELECT ON TABLE sis.academic_sessions TO fn_sis_record;
 
 --
 -- Name: COLUMN academic_sessions.calendar_id; Type: ACL; Schema: sis; Owner: app_migrator
@@ -77905,6 +78608,7 @@ GRANT SELECT,INSERT ON TABLE sis.enrollment_overrides TO fn_sis_courses;
 GRANT SELECT ON TABLE sis.external_credits TO app_api;
 GRANT SELECT ON TABLE sis.external_credits TO app_api_hq;
 GRANT SELECT,INSERT ON TABLE sis.external_credits TO fn_sis_courses;
+GRANT SELECT ON TABLE sis.external_credits TO fn_sis_record;
 
 --
 -- Name: TABLE hold_types; Type: ACL; Schema: sis; Owner: app_migrator
@@ -78001,6 +78705,7 @@ GRANT INSERT(resource_id) ON TABLE sis.idempotency_keys TO app_api;
 
 GRANT SELECT ON TABLE sis.intakes TO app_api;
 GRANT SELECT ON TABLE sis.intakes TO fn_sis_enrollment;
+GRANT SELECT ON TABLE sis.intakes TO fn_sis_record;
 
 --
 -- Name: COLUMN intakes.program_version_id; Type: ACL; Schema: sis; Owner: app_migrator
@@ -78099,6 +78804,8 @@ GRANT INSERT ON TABLE sis.status_history TO fn_sis_courses;
 GRANT SELECT ON TABLE sis.students TO app_api_hq;
 GRANT SELECT,INSERT ON TABLE sis.students TO fn_sis_enrollment;
 GRANT SELECT ON TABLE sis.students TO fn_sis_courses;
+GRANT SELECT ON TABLE sis.students TO fn_sis_record;
+GRANT SELECT ON TABLE sis.students TO fn_sis_accommodations;
 
 --
 -- Name: COLUMN students.student_id; Type: ACL; Schema: sis; Owner: app_migrator
@@ -78131,7 +78838,7 @@ GRANT SELECT(student_number) ON TABLE sis.students TO fn_sis_letters;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_retention [admin], fn_sis_retention [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
@@ -78172,8 +78879,10 @@ GRANT SELECT(student_number) ON TABLE sis.students TO fn_sis_letters;
 -- fn_services_helpdesk NOLOGIN NOINHERIT
 -- fn_services_retention NOLOGIN NOINHERIT
 -- fn_services_safeguarding NOLOGIN NOINHERIT
+-- fn_sis_accommodations NOLOGIN NOINHERIT
 -- fn_sis_courses NOLOGIN NOINHERIT
 -- fn_sis_enrollment NOLOGIN NOINHERIT
 -- fn_sis_letters NOLOGIN NOINHERIT
 -- fn_sis_links NOLOGIN NOINHERIT
+-- fn_sis_record NOLOGIN NOINHERIT
 -- fn_sis_retention NOLOGIN NOINHERIT

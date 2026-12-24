@@ -70,7 +70,7 @@ const approvals = z.array(approvalSchema).min(1);
 const approvalRef = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, 'change id');
 
 // ---------------------------------------------------------------------------
-// ref.json: currencies, countries, languages (not sensitive)
+// ref.json: currencies, countries, languages, accommodation types (not sensitive)
 // ---------------------------------------------------------------------------
 
 /** apps/api/refdata/ref.json */
@@ -97,6 +97,22 @@ export const refFileSchema = z.strictObject({
       direction: z.enum(['ltr', 'rtl']),
     }),
   ),
+  /**
+   * Accommodation types (Milestone 1 task 67, Decisions 46): instructions
+   * for the people who apply them, never reasons. Optional: the production
+   * file holds none until the owner supplies the accommodations policy.
+   */
+  accommodationTypes: z
+    .array(
+      z.strictObject({
+        code: z.string().regex(/^[a-z][a-z0-9_]{0,39}$/, 'lower-case code'),
+        label: label(200),
+        /** Extra time in timed assessments, basis points of the set time; null for none. */
+        extraTimeBp: z.int().min(1).max(20000).nullable(),
+        status: z.enum(['active', 'retired']),
+      }),
+    )
+    .optional(),
 });
 
 // ---------------------------------------------------------------------------
