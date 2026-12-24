@@ -124,6 +124,9 @@ function registerRows(): Row[] {
 const TEST_FILE =
   /^(?:apps|packages|scripts)\/(?:(?!\.\.)[\w.@-]+\/)*[\w.-]+\.(?:spec|test)\.(?:ts|tsx|js)$/;
 
+/** A `describe`, `it` or `test` call: its modifiers (such as `.each`), quote and title. */
+const TEST_CALL = /\b(?:describe|it|test)((?:\.\w+)*)\(\s*(['"`])((?:(?!\2)[^\\]|\\.)*)\2/g;
+
 /** True when the source has a `describe`, `it` or `test` titled exactly `name`; a skipped or todo test does not count. */
 function hasTitle(source: string, name: string): boolean {
   // A commented-out test is not a test.
@@ -131,10 +134,14 @@ function hasTitle(source: string, name: string): boolean {
     .split('\n')
     .filter((line) => !/^\s*(?:\/\/|\/?\*)/.test(line))
     .join('\n');
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(
-    `\\b(?:describe|it|test)(?:\\.(?!skip|todo)\\w+)*\\(\\s*(['"\`])${escaped}\\1`,
-  ).test(live);
+  // One literal regex captures every call and its title; the titles are
+  // compared as plain strings, so no RegExp is built from register text.
+  for (const match of live.matchAll(TEST_CALL)) {
+    const modifiers = match[1] ?? '';
+    if (/\.(?:skip|todo)\b/.test(modifiers)) continue;
+    if (match[3] === name) return true;
+  }
+  return false;
 }
 
 /** What is wrong with one row under the status rules, or nothing. */
