@@ -67,10 +67,12 @@ describe('closure drill: exit and teach-out (M1-53)', () => {
     await Promise.all([world?.api.close(), world?.worker.close()]);
   });
 
-  it('moves every student to HQ, where the registrar reads their whole history', async () => {
+  it('moves every student to HQ, while HQ keeps their whole academic record', async () => {
     expect(await teachOutLinksToHq(world, drill)).toBe(drill.students.length);
     expect(await franchiseLinks(world, drill)).toBe(0);
     expect(await enrollmentsServedByHqAlone(world, drill)).toBe(drill.students.length);
+    // HQ keeps the academic record at every phase (FMS-09); the teach-out
+    // itself is proven by the links and the HQ-alone read above.
     for (const [index, student] of drill.students.entries()) {
       const history = await registrarHistory(world, student);
       expect(history).toMatchObject({ programs: ['active'], courses: drill.courses[index] });

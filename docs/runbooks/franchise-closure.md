@@ -9,7 +9,7 @@
 Each spec takes its own synthetic franchise toward closure. The franchise has a centre, a franchise admin, a centre manager, a finance officer, two students (one at the centre, one with a course enrollment) and, where the phase needs it, a franchise book with invoices, a payment and a checkout. At every phase the drill checks that:
 
 - each student reads their own academic history through the product's read (`sis.academic_history()`, the read behind `GET /v1/students/me/academic-history`): their student number, their active program enrollment and their course enrollments; and their sign-in still works;
-- before the teach-out HQ alone in scope does not reach the students; after it every student holds a teach-out link to HQ, no link to the franchise or its centre is left, HQ alone in scope reads their enrollments, and the HQ registrar reads their whole history;
+- before the teach-out HQ alone in scope does not reach the students; after it every student holds a teach-out link to HQ, no link to the franchise or its centre is left, and HQ alone in scope reads their enrollments; separately, the HQ registrar reads their whole academic record (HQ keeps it at every phase, FMS-09);
 - the franchise's people reach the franchise before the exit case, and lose all access and every session at it;
 - the refund obligation of the franchise book is in flight before the exit, the exit is refused until it is met, and the refund succeeds in full;
 - no payment is lost: an open checkout blocks the payment-account step until the provider closes it, and no new checkout opens after the exit.
