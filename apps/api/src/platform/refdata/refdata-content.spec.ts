@@ -115,6 +115,26 @@ describe('course content in curriculum.json (M2-14)', () => {
     ]);
   });
 
+  it('fails a language variant whose original is in another unit', async () => {
+    const { prod, fix } = await committed();
+    changed(fix, () => {
+      const units = contentVersion(fix)['units'] as Json[];
+      const second = structuredClone(units[0]!);
+      second['id'] = '019b2a01-0000-7000-8000-0000000007e1';
+      second['weekNo'] = 2;
+      second['position'] = 2;
+      second['activities'] = [];
+      const variant = structuredClone(assets(fix)[1]!);
+      variant['id'] = '019b2a01-0000-7000-8000-0000000007e2';
+      second['assets'] = [variant];
+      units.push(second);
+      assets(fix).splice(1, 1);
+    });
+    expect(problemsOf(prod, fix)).toEqual([
+      expect.stringContaining('is a variant of no other asset of its unit'),
+    ]);
+  });
+
   it('fails a learning asset under a restricted license and a restricted one under an open license', async () => {
     const { prod, fix } = await committed();
     changed(fix, () => {

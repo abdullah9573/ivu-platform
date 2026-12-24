@@ -50,7 +50,7 @@ export const contentAssetSchema = z.strictObject({
     .nullable(),
   hasCaptions: z.boolean(),
   hasTranscript: z.boolean(),
-  /** The asset of the same course version this one is a language variant of. */
+  /** The original asset of the same unit this one is a language variant of. */
   variantOf: id.nullable(),
 });
 

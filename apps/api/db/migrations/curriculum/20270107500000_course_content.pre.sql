@@ -164,13 +164,13 @@ CREATE TABLE curriculum.content_assets (
   -- A language variant of another asset of the same course version.
   variant_of uuid,
   created_at timestamptz NOT NULL DEFAULT now(),
-  -- A variant keeps its original's version and classification: a translated
-  -- exam item is still an exam item (AI-TEACH-08, D17).
-  CONSTRAINT content_assets_variant_target UNIQUE (course_version_id, id, classification),
+  -- A variant keeps its original's version, unit and classification: a
+  -- translated exam item is still an exam item (AI-TEACH-08, D17).
+  CONSTRAINT content_assets_variant_target UNIQUE (course_version_id, unit_id, id, classification),
   CONSTRAINT content_assets_unit_fk FOREIGN KEY (course_version_id, unit_id)
     REFERENCES curriculum.units (course_version_id, id),
-  CONSTRAINT content_assets_variant_fk FOREIGN KEY (course_version_id, variant_of, classification)
-    REFERENCES curriculum.content_assets (course_version_id, id, classification),
+  CONSTRAINT content_assets_variant_fk FOREIGN KEY (course_version_id, unit_id, variant_of, classification)
+    REFERENCES curriculum.content_assets (course_version_id, unit_id, id, classification),
   CONSTRAINT content_assets_variant_not_self CHECK (variant_of IS DISTINCT FROM id)
 );
 COMMENT ON TABLE curriculum.content_assets IS
@@ -192,7 +192,7 @@ COMMENT ON COLUMN curriculum.content_assets.created_at IS 'class=internal';
 CREATE INDEX content_assets_unit_idx ON curriculum.content_assets (course_version_id, unit_id);
 CREATE INDEX content_assets_license_idx ON curriculum.content_assets (license_id);
 CREATE INDEX content_assets_variant_idx
-  ON curriculum.content_assets (course_version_id, variant_of, classification);
+  ON curriculum.content_assets (course_version_id, unit_id, variant_of, classification);
 
 -- Immutable rows (data model 2.5), no TRUNCATE (task 1, N6); a license's
 -- expiry may change (a renewal).
@@ -270,7 +270,7 @@ CREATE CONSTRAINT TRIGGER outcome_traced AFTER INSERT ON curriculum.course_outco
 -- An asset fits its license and its original (LMS-COURSE-06, D17): a
 -- learning asset (which may be embedded for the tutor) needs an open
 -- license, a restricted asset a restricted one; a variant is in another
--- language than its original, which is not a variant itself. A license's
+-- language than its original, in the same unit, which is not a variant itself. A license's
 -- restriction and an asset never change, so the check at insert holds.
 -- Runs as the writer (the sync), which reads both tables.
 CREATE FUNCTION curriculum.check_content_asset() RETURNS trigger
@@ -290,11 +290,15 @@ BEGIN
     RAISE EXCEPTION 'refdata.asset_license_mismatch: a % asset cannot use a % license', NEW.classification, v_restriction
       USING ERRCODE = 'check_violation';
   END IF;
-  IF NEW.variant_of IS NOT NULL AND EXISTS (
+  -- Fails closed: the sync writes a unit's originals before its variants,
+  -- so the original is already there (rows of earlier statements and of
+  -- this one are visible here).
+  IF NEW.variant_of IS NOT NULL AND NOT EXISTS (
        SELECT 1
          FROM curriculum.content_assets o
         WHERE o.id = NEW.variant_of
-          AND (o.language = NEW.language OR o.variant_of IS NOT NULL)) THEN
+          AND o.language <> NEW.language
+          AND o.variant_of IS NULL) THEN
     RAISE EXCEPTION 'refdata.asset_variant_invalid: a variant is in another language than its original, which is no variant'
       USING ERRCODE = 'check_violation';
   END IF;

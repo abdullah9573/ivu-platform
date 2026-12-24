@@ -5,7 +5,7 @@ import type { ReferenceContext } from './reference-context.js';
 // AI-TEACH-08, D17): licenses are approved and named once; every asset names
 // a known license and language, and its classification matches the license
 // (learning under an open license, restricted under a restricted one); a
-// language variant names another original asset of the same course version,
+// language variant names another original asset of the same unit,
 // in another language, with the same classification; outcome codes,
 // positions, mappings and content ids are unique; an assessed outcome maps
 // to at least one outcome of an approved program version that lists the
@@ -157,15 +157,15 @@ function checkUnit(
   }
 }
 
-/** Language variants: another original asset of the version, other language, same classification. */
-function checkVariants(ctx: ReferenceContext, name: string, units: readonly Unit[]): void {
-  const assets = new Map(units.flatMap((unit) => unit.assets).map((asset) => [asset.id, asset]));
+/** Language variants: another original asset of the unit, other language, same classification. */
+function checkVariants(ctx: ReferenceContext, name: string, unit: Unit): void {
+  const assets = new Map(unit.assets.map((asset) => [asset.id, asset]));
   for (const asset of assets.values()) {
     if (asset.variantOf === null) continue;
     const original = assets.get(asset.variantOf);
     if (original === undefined || original.id === asset.id) {
       ctx.problem(
-        `curriculum.json: ${name} asset ${asset.id} is a variant of no other asset of the version`,
+        `curriculum.json: ${name} asset ${asset.id} is a variant of no other asset of its unit`,
       );
     } else if (original.language === asset.language || original.variantOf !== null) {
       ctx.problem(
@@ -202,8 +202,8 @@ export function checkContentReferences(ctx: ReferenceContext): void {
       for (const unit of units) {
         checkUnit(ctx, name, unit, known);
         ids.push(unit.id, ...unit.activities.map((a) => a.id), ...unit.assets.map((a) => a.id));
+        checkVariants(ctx, name, unit);
       }
-      checkVariants(ctx, name, units);
     }
   }
   ctx.unique('curriculum.json', 'content id', ids);

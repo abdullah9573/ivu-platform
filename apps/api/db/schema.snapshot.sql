@@ -17460,11 +17460,15 @@ BEGIN
     RAISE EXCEPTION 'refdata.asset_license_mismatch: a % asset cannot use a % license', NEW.classification, v_restriction
       USING ERRCODE = 'check_violation';
   END IF;
-  IF NEW.variant_of IS NOT NULL AND EXISTS (
+  -- Fails closed: the sync writes a unit's originals before its variants,
+  -- so the original is already there (rows of earlier statements and of
+  -- this one are visible here).
+  IF NEW.variant_of IS NOT NULL AND NOT EXISTS (
        SELECT 1
          FROM curriculum.content_assets o
         WHERE o.id = NEW.variant_of
-          AND (o.language = NEW.language OR o.variant_of IS NOT NULL)) THEN
+          AND o.language <> NEW.language
+          AND o.variant_of IS NULL) THEN
     RAISE EXCEPTION 'refdata.asset_variant_invalid: a variant is in another language than its original, which is no variant'
       USING ERRCODE = 'check_violation';
   END IF;
@@ -57616,7 +57620,7 @@ ALTER TABLE ONLY curriculum.content_assets
 --
 
 ALTER TABLE ONLY curriculum.content_assets
-    ADD CONSTRAINT content_assets_variant_target UNIQUE (course_version_id, id, classification);
+    ADD CONSTRAINT content_assets_variant_target UNIQUE (course_version_id, unit_id, id, classification);
 
 --
 -- Name: course_outcomes course_outcomes_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
@@ -60228,7 +60232,7 @@ CREATE INDEX content_assets_unit_idx ON curriculum.content_assets USING btree (c
 -- Name: content_assets_variant_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
 --
 
-CREATE INDEX content_assets_variant_idx ON curriculum.content_assets USING btree (course_version_id, variant_of, classification);
+CREATE INDEX content_assets_variant_idx ON curriculum.content_assets USING btree (course_version_id, unit_id, variant_of, classification);
 
 --
 -- Name: course_versions_credit_type_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
@@ -65133,7 +65137,7 @@ ALTER TABLE ONLY curriculum.content_assets
 --
 
 ALTER TABLE ONLY curriculum.content_assets
-    ADD CONSTRAINT content_assets_variant_fk FOREIGN KEY (course_version_id, variant_of, classification) REFERENCES curriculum.content_assets(course_version_id, id, classification);
+    ADD CONSTRAINT content_assets_variant_fk FOREIGN KEY (course_version_id, unit_id, variant_of, classification) REFERENCES curriculum.content_assets(course_version_id, unit_id, id, classification);
 
 --
 -- Name: course_outcomes course_outcomes_course_version_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator

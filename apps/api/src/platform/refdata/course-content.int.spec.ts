@@ -235,6 +235,24 @@ describe('course content model (M2-14, LMS-COURSE-01)', () => {
       });
       expect(failure).toContain(expected);
     }
+    const otherUnit = await attempt(owner, async () => {
+      await newUnit(owner);
+      await asset(owner, { id: original, classification: 'learning', license: OPEN_LICENSE });
+      await owner.query(
+        `INSERT INTO curriculum.units (id, course_version_id, week_no, position, title)
+         VALUES ('019b2a01-0000-7000-8000-0000000007f6', $1, 2, 2, 'Example unit two')`,
+        [NEW_VERSION],
+      );
+      await owner.query(
+        `INSERT INTO curriculum.content_assets
+           (id, course_version_id, unit_id, kind, classification, license_id, language, title,
+            has_captions, has_transcript, variant_of)
+         VALUES ($1, $2, '019b2a01-0000-7000-8000-0000000007f6', 'text', 'learning', $3, 'ar',
+                 'Example variant', false, false, $4)`,
+        [variant, NEW_VERSION, OPEN_LICENSE, original],
+      );
+    });
+    expect(otherUnit).toContain('content_assets_variant_fk');
     const nested = await attempt(owner, async () => {
       await newUnit(owner);
       await asset(owner, { id: original, classification: 'learning', license: OPEN_LICENSE });
