@@ -41,5 +41,9 @@ describe('course registration refusals (CMS-SIS-03)', () => {
     );
     expect(COURSE_ERROR_STATUS['services.ticket_not_found']).toBe(404);
     expect(duplicateCodeOf('accommodations_once_per_case')).toBe('sis.accommodation_exists');
+    expect(duplicateCodeOf('accommodations_original_once_per_case')).toBe(
+      'sis.accommodation_exists',
+    );
+    expect(duplicateCodeOf('accommodation_endings_pkey')).toBe('sis.accommodation_ended');
   });
 });

@@ -998,6 +998,8 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
       expect(prepared.request.status).toBe('awaiting_approval');
       expect(prepared.request.export?.sections).toEqual([
         { category: 'identity_profile', count: 1 },
+        // Accommodations of a person without any (task 67c).
+        { category: 'accommodations', count: 0 },
         { category: 'consents', count: 0 },
         { category: 'privacy_requests', count: 1 },
       ]);

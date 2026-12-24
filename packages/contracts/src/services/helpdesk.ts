@@ -147,7 +147,8 @@ export const OpenTicketRequestSchema = z
 export const MyTicketMessageSchema = z.strictObject({
   id: UUID,
   from: z.enum(['requester', 'staff']),
-  text: TICKET_TEXT,
+  /** Null once the ticket's key was destroyed under its retention rule (task 67c, D14). */
+  text: TICKET_TEXT.nullable(),
   createdAt: z.iso.datetime(),
 });
 
@@ -222,7 +223,8 @@ export const StaffTicketMessageSchema = z.strictObject({
   id: UUID,
   authorPersonId: UUID,
   authorRole: z.enum(['requester', 'staff']),
-  text: TICKET_TEXT,
+  /** Null once the ticket's key was destroyed under its retention rule (task 67c, D14). */
+  text: TICKET_TEXT.nullable(),
   createdAt: z.iso.datetime(),
 });
 

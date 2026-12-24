@@ -119,3 +119,9 @@ export type {
 // The offboarding export of an exited franchise (Milestone 1 task 52).
 export { offboardingExportEnrollments } from './students/application/offboarding-export.js';
 export type { OffboardingEnrollmentRow } from './students/application/offboarding-export.js';
+// Accommodation keys and exports for the privacy module (task 67c).
+export {
+  destroyAccommodationKeys,
+  exportAccommodations,
+} from './student-record/application/accommodation-privacy.js';
+export type { AccommodationErasure } from './student-record/application/accommodation-privacy.js';
