@@ -19,6 +19,7 @@ import {
 } from '../../shared/application/finance-access.js';
 import { RefundError } from '../domain/refund-error.js';
 import { refundProblem, refundRead, refundRefusalsMapped, refundWrite } from './refund-access.js';
+import { rejectRefundCreditNote, requestUnpaidRestCreditNote } from './refund-credit-notes.js';
 import { settleWithProvider } from './refund-provider.js';
 
 // Refunds with dual approval (Milestone 1 task 54; CMS-FIN-03, FINF-04,
@@ -50,10 +51,13 @@ import { settleWithProvider } from './refund-provider.js';
 // TODO(M1-29): take the withdrawal day from the student's withdrawal record
 // once course and program withdrawals exist; until then the finance officer
 // states it and the approver checks it.
-// TODO(M1-51): on the HQ book, HQ default tuition applies HQ's refund rules;
-// apply the rules of the student's franchise through the student-tenant
-// links of task 28 when the exit work settles refund obligations under each
-// franchise's rules (decision log 2026-12-24, task 54).
+// Whose rules (Milestone 2 task 6, settling task 54's TODO(M1-51)): a
+// franchise book its own; on the HQ book, the franchise whose local tuition
+// was billed, and HQ's own rules for HQ default tuition (the exit work of
+// task 51 settles each franchise's obligations under its own rules).
+// A withdrawal refund on a partly paid invoice also requests the credit
+// note of the unpaid rest (refund-credit-notes.ts), and a succeeded refund
+// tells the student (refund-notices.ts).
 
 interface RefundRow extends Record<string, unknown> {
   id: string;
@@ -74,13 +78,16 @@ interface RefundRow extends Record<string, unknown> {
   decided_by: string | null;
   refund_date: string | null;
   journal_entry_id: string | null;
+  credit_note_id: string | null;
 }
 
 const REFUND_COLUMNS = sql`f.id::text, f.tenant_id::text, f.payment_id::text,
   f.invoice_id::text, f.amount_minor::text, f.currency, f.reason_code, f.withdrawn_on::text,
   f.term_starts_on::text, f.term_ends_on::text, f.rule_version_id::text,
   f.entitlement_minor::text, f.allowance_minor::text, f.status, f.requested_by::text,
-  f.decided_by::text, f.refund_date::text, f.journal_entry_id::text`;
+  f.decided_by::text, f.refund_date::text, f.journal_entry_id::text,
+  (SELECT n.id::text FROM finance.credit_notes n
+    WHERE n.tenant_id = f.tenant_id AND n.refund_id = f.id) AS credit_note_id`;
 
 function toRefund(row: RefundRow): Refund {
   return {
@@ -102,6 +109,7 @@ function toRefund(row: RefundRow): Refund {
     decidedBy: row.decided_by,
     refundDate: row.refund_date,
     journalEntryId: row.journal_entry_id,
+    creditNoteId: row.credit_note_id,
   };
 }
 
@@ -262,6 +270,9 @@ export async function requestRefund(
         reasonCode: body.reasonCode,
         subjectPersonId: payer,
       });
+      if (body.reasonCode === 'withdrawal') {
+        await requestUnpaidRestCreditNote(tx, request, refundId, payer);
+      }
       return { id: refundId, value: undefined };
     },
   );
@@ -312,6 +323,9 @@ export async function decideRefund(
         targetId: refundId,
         subjectPersonId: row.payer_person_id,
       });
+      if (status === 'rejected') {
+        await rejectRefundCreditNote(tx, request, refundId, row.payer_person_id);
+      }
       return { id: refundId, value: undefined };
     },
   );

@@ -60,6 +60,12 @@ const RENEWAL_TEMPLATE_MIGRATION = fileURLToPath(
   ),
 );
 
+const REFUND_TEMPLATE_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20270101000300_refund_templates.pre.sql',
+    import.meta.url,
+  ),
+);
 const TRANSFER_TEMPLATE_MIGRATION = fileURLToPath(
   new URL(
     '../../../../../db/migrations/notifications/20261231750400_transfer_templates.pre.sql',
@@ -170,6 +176,13 @@ describe('email templates (data model 2.15, M1-7)', () => {
     for (const template of renewal) {
       expect(sql).toContain(`'\\x${templateContentHash(template).toString('hex')}'::bytea`);
     }
+  });
+
+  it('pins the refund text by its hash and names no amount or method (M2-6)', async () => {
+    const sql = await readFile(REFUND_TEMPLATE_MIGRATION, 'utf8');
+    const template = EMAIL_TEMPLATES[templateKey('finance.refund_succeeded', 1, 'en')]!;
+    expect(sql).toContain(`'\\x${templateContentHash(template).toString('hex')}'::bytea`);
+    expect(template.variables).toEqual([]);
   });
 
   it('pins the completed-transfer text by its hash and names no franchise or grade (M1-30)', async () => {

@@ -55,6 +55,7 @@ import {
   fakeStatementFile,
 } from './reconciliation/infrastructure/fake-statement-parser.js';
 import { decideRefundRule, proposeRefundRule } from './refunds/application/refund-rules.js';
+import { publishRefundNotices, readRefundNotice } from './refunds/application/refund-notices.js';
 import { decideRefund, requestRefund, sendRefund } from './refunds/application/refunds.js';
 import type { FinanceWriteRequest } from './shared/application/finance-access.js';
 
@@ -326,6 +327,7 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
     book: Book,
     items: readonly Item[],
     installments: readonly number[] = [],
+    paidShares: number = Math.max(installments.length, 1),
   ): Promise<Paid> {
     const student = randomUUID();
     const tenantId = book.tenantId;
@@ -392,7 +394,7 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
     const total = items.reduce((sum, item) => sum + BigInt(item.amountMinor), 0n);
     const shares = installments.length === 0 ? [10_000] : installments;
     const payments = [];
-    for (const share of shares) {
+    for (const share of shares.slice(0, paidShares)) {
       payments.push(
         await pay(
           book,
@@ -1025,7 +1027,9 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
       // Never in force on the day it is approved (task 54 domain review).
       const today = new Date().toISOString().slice(0, 10);
       const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
-      const body = { effectiveFrom: tomorrow, preTermRefundBp: 5000, proRataUntilBp: 5000 };
+      // Never below the pilot default (Decisions 36, Milestone 2 task 6): a
+      // franchise may only keep the pro-rata refund going longer.
+      const body = { effectiveFrom: tomorrow, preTermRefundBp: 10000, proRataUntilBp: 5000 };
 
       expect(
         await problemOf(proposeRefundRule(api.writer, hq(hqOfficer), book.tenantId, body)),
@@ -1038,6 +1042,31 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
           }),
         ),
       ).toEqual({ status: 422, code: 'finance.refund_rule_backdated' });
+      for (const low of [
+        { preTermRefundBp: 9999, proRataUntilBp: 5000 },
+        { preTermRefundBp: 10000, proRataUntilBp: 2499 },
+      ]) {
+        expect(
+          await problemOf(
+            proposeRefundRule(api.writer, hq(approverA), book.tenantId, { ...body, ...low }),
+          ),
+        ).toEqual({ status: 422, code: 'finance.refund_rule_below_floor' });
+      }
+      // The database refuses it too, whoever writes it.
+      expect(
+        await asApi(approverA, [HQ_TENANT_ID, book.tenantId], (tx) =>
+          tx.execute(
+            sql`INSERT INTO finance.refund_rule_versions
+                  (tenant_id, rules_tenant_id, effective_from, pre_term_refund_bp,
+                   pro_rata_until_bp)
+                VALUES (${HQ_TENANT_ID}::uuid, ${book.tenantId}::uuid, ${tomorrow}::date, 5000,
+                        5000)`,
+          ),
+        ).then(
+          () => 'inserted',
+          (error: Error) => ((error.cause ?? error) as { code?: string }).code,
+        ),
+      ).toBe('23514');
       const proposed = await proposeRefundRule(api.writer, hq(approverA), book.tenantId, body);
       expect(proposed.rule).toMatchObject({
         rulesTenantId: book.tenantId,
@@ -1082,22 +1111,23 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
         await auditCount(HQ_TENANT_ID, proposed.rule.id, 'finance.refund_rule_version.approved'),
       ).toBe(1);
 
-      // Invoices issued from its first day follow it: half before the term.
+      // Invoices issued from its first day follow it: pro rata up to half the
+      // term, so day 41 of 100 still refunds 59 of 100 (the default: none).
       const after = await refund(book, paid.payments[0]!.id, {
-        amountMinor: '50000',
+        amountMinor: '59000',
         reasonCode: 'withdrawal',
-        withdrawnOn: '2025-12-31',
+        withdrawnOn: '2026-02-10',
       });
       expect(after.refund).toMatchObject({
         ruleVersionId: proposed.rule.id,
-        entitlementMinor: '50000',
+        entitlementMinor: '59000',
       });
       expect(
         await problemOf(
           refund(book, paid.payments[0]!.id, {
             amountMinor: '1',
             reasonCode: 'withdrawal',
-            withdrawnOn: '2025-12-31',
+            withdrawnOn: '2026-02-10',
           }),
         ),
       ).toEqual({ status: 409, code: 'finance.refund_exceeds_rules' });
@@ -1110,6 +1140,179 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
         return result.rows[0]!.n;
       });
       expect(visible).toBe(1);
+    });
+  });
+
+  describe('refund follow-ups (Milestone 2 task 6, CMS-FIN-03, REG-06)', () => {
+    async function noteOf(book: Book, noteId: string) {
+      return asApi(book.officer, [book.tenantId], async (tx) => {
+        const note = await tx.execute<{ status: string; refund_id: string | null }>(
+          sql`SELECT n.status, n.refund_id::text FROM finance.credit_notes n
+               WHERE n.tenant_id = ${book.tenantId}::uuid AND n.id = ${noteId}::uuid`,
+        );
+        const lines = await tx.execute<{ invoice_line_no: number; amount_minor: string }>(
+          sql`SELECT c.invoice_line_no, c.amount_minor::text FROM finance.credit_note_lines c
+               WHERE c.tenant_id = ${book.tenantId}::uuid AND c.credit_note_id = ${noteId}::uuid
+               ORDER BY c.line_no`,
+        );
+        return { ...note.rows[0]!, lines: lines.rows };
+      });
+    }
+
+    async function openBalance(book: Book, invoiceId: string): Promise<string> {
+      return asApi(book.officer, [book.tenantId], async (tx) => {
+        const result = await tx.execute<{ minor: string }>(
+          sql`SELECT finance.invoice_open_minor(${book.tenantId}::uuid,
+                                                 ${invoiceId}::uuid)::text AS minor`,
+        );
+        return result.rows[0]!.minor;
+      });
+    }
+
+    async function outboxIds(tenantId: string): Promise<string[]> {
+      const relay = await connect('app_outbox_relay', DB);
+      try {
+        const result = await relay.query<{ aggregate_id: string }>(
+          `SELECT aggregate_id::text FROM core.outbox
+            WHERE tenant_id = $1 AND event_type = 'finance.refund_notice.succeeded'`,
+          [tenantId],
+        );
+        return result.rows.map((row) => row.aggregate_id);
+      } finally {
+        await relay.end();
+      }
+    }
+
+    function decideNote(book: Book, noteId: string, action: 'approve' | 'reject') {
+      return decideCreditNote(
+        api.writer,
+        writeRequest(book.approver, book.tenantId),
+        noteId,
+        action === 'approve' ? { action, issuedOn: DAY } : { action },
+        now,
+      );
+    }
+
+    it("requests the credit note of a partly paid withdrawal's unpaid rest, issued only after the refund", async () => {
+      const book = await newBook();
+      // 100,000 in two halves; only the first is paid. Day 25 of 100: the
+      // student owes 25,000 and no longer owes 75,000 (Decisions 36).
+      const paid = await paidInvoice(
+        book,
+        [{ kind: 'tuition', amountMinor: '100000', intakeId: intake100 }],
+        [5000, 5000],
+        1,
+      );
+      const requested = await refund(book, paid.payments[0]!.id, {
+        amountMinor: '25000',
+        reasonCode: 'withdrawal',
+        withdrawnOn: '2026-01-25',
+      });
+      expect(requested.refund).toMatchObject({
+        allowanceMinor: '25000',
+        entitlementMinor: '75000',
+      });
+      const noteId = requested.refund.creditNoteId;
+      expect(noteId).not.toBeNull();
+      // The unpaid 50,000 is all unearned: credited on the tuition line.
+      expect(await noteOf(book, noteId!)).toEqual({
+        status: 'requested',
+        refund_id: requested.refund.id,
+        lines: [{ invoice_line_no: 1, amount_minor: '50000' }],
+      });
+      expect(await auditCount(book.tenantId, noteId!, 'finance.credit_note.requested')).toBe(1);
+      // Never issued before its refund is approved (that would block the refund).
+      expect(await problemOf(decideNote(book, noteId!, 'approve'))).toEqual({
+        status: 409,
+        code: 'finance.credit_note_waits_for_refund',
+      });
+      const approved = await decide(book, requested.refund.id, 'approve');
+      expect(approved.refund).toMatchObject({ status: 'succeeded', creditNoteId: noteId });
+      const issued = await decideNote(book, noteId!, 'approve');
+      expect(issued.creditNote.status).toBe('issued');
+      // Nothing stays owed: 50,000 paid, 25,000 back, 50,000 credited of 100,000.
+      expect(await openBalance(book, paid.invoiceId)).toBe('0');
+    });
+
+    it('requests nothing for a fully paid invoice and rejects the note with its refund', async () => {
+      const book = await newBook();
+      const full = await paidInvoice(book, [
+        { kind: 'tuition', amountMinor: '100000', intakeId: intake100 },
+      ]);
+      const whole = await refund(book, full.payments[0]!.id, {
+        amountMinor: '75000',
+        reasonCode: 'withdrawal',
+        withdrawnOn: '2026-01-25',
+      });
+      expect(whole.refund.creditNoteId).toBeNull();
+      const part = await paidInvoice(
+        book,
+        [{ kind: 'tuition', amountMinor: '100000', intakeId: intake100 }],
+        [5000, 5000],
+        1,
+      );
+      const requested = await refund(book, part.payments[0]!.id, {
+        amountMinor: '50000',
+        reasonCode: 'withdrawal',
+        withdrawnOn: '2025-12-31',
+      });
+      const noteId = requested.refund.creditNoteId!;
+      await decide(book, requested.refund.id, 'reject');
+      expect((await noteOf(book, noteId)).status).toBe('rejected');
+      expect(await auditCount(book.tenantId, noteId, 'finance.credit_note.rejected')).toBe(1);
+    });
+
+    it('tells the student once when a refund succeeds (in-app and email notice)', async () => {
+      const book = await newBook();
+      const paid = await paidInvoice(book, [{ kind: 'tuition', amountMinor: '20000' }]);
+      const requested = await refund(book, paid.payments[0]!.id, {
+        amountMinor: '20000',
+        reasonCode: 'program_cancelled',
+      });
+      await decide(book, requested.refund.id, 'approve');
+      const worker = createTestClients('app_worker', DB);
+      try {
+        expect(await publishRefundNotices(worker.writer)).toBeGreaterThanOrEqual(1);
+        const notices = await outboxIds(book.tenantId);
+        expect(notices).toHaveLength(1);
+        const facts = await withTransactionContext(
+          worker.writer,
+          { tenantIds: [book.tenantId], personId: null, scopeAll: false },
+          (tx) => readRefundNotice(tx, notices[0]!),
+        );
+        const student = await asApi(book.officer, [book.tenantId], async (tx) => {
+          const result = await tx.execute<{ person: string }>(
+            sql`SELECT i.bill_to_person_id::text AS person FROM finance.invoices i
+                 WHERE i.tenant_id = ${book.tenantId}::uuid AND i.id = ${paid.invoiceId}::uuid`,
+          );
+          return result.rows[0]!.person;
+        });
+        expect(facts).toMatchObject({ tenantId: book.tenantId, personId: student });
+        // Another tenant's job never reads it (TEN-01); publishing twice adds nothing.
+        expect(
+          await withTransactionContext(
+            worker.writer,
+            { tenantIds: [HQ_TENANT_ID], personId: null, scopeAll: false },
+            (tx) => readRefundNotice(tx, notices[0]!),
+          ),
+        ).toBeUndefined();
+        await publishRefundNotices(worker.writer);
+        expect(await outboxIds(book.tenantId)).toHaveLength(1);
+      } finally {
+        await worker.close();
+      }
+    });
+
+    it("applies HQ's own rules to HQ default tuition on the HQ book (settles TODO(M1-51))", async () => {
+      const ruleOf = await asApi(runbookA, [HQ_TENANT_ID], async (tx) => {
+        const result = await tx.execute<{ rule: string | null }>(
+          sql`SELECT r.rule_version_id::text AS rule
+                FROM finance.refund_rule_in_force(${HQ_TENANT_ID}::uuid, ${DAY}::date) r`,
+        );
+        return result.rows[0]?.rule;
+      });
+      // No HQ rule version: the pilot default applies to HQ-direct tuition.
+      expect(ruleOf).toBeNull();
     });
   });
 
