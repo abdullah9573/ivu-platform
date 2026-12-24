@@ -1,0 +1,41 @@
+{
+  "name": "@ivu/cms",
+  "version": "0.0.0",
+  "private": true,
+  "description": "IVU public website CMS: Payload 3 on Next.js, its own database, HQ publishes only (Milestone 1 task 33).",
+  "type": "module",
+  "scripts": {
+    "build": "next build",
+    "dev": "node --env-file-if-exists=../../.env node_modules/next/dist/bin/next dev --port 3200",
+    "start": "next start --port 3200",
+    "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "lint": "eslint .",
+    "check-types": "tsc -p tsconfig.json --noEmit",
+    "payload": "node --env-file-if-exists=../../.env node_modules/payload/bin.js"
+  },
+  "dependencies": {
+    "@ivu/contracts": "workspace:*",
+    "@payloadcms/db-postgres": "3.97.0",
+    "@payloadcms/next": "3.97.0",
+    "@payloadcms/richtext-lexical": "3.97.0",
+    "graphql": "16.14.0",
+    "jose": "6.3.1",
+    "next": "16.5.2",
+    "payload": "3.97.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@ivu/tsconfig": "workspace:*",
+    "@types/node": "24.19.5",
+    "@types/pg": "8.23.1",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "eslint": "10.17.0",
+    "pg": "8.23.1",
+    "testcontainers": "12.2.3",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}
