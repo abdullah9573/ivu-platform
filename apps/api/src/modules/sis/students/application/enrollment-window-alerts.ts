@@ -11,7 +11,7 @@ import {
 
 // Telling HQ admissions before an intake's enrollment window closes on an
 // accepted applicant who is still held (Milestone 1 task 28c; owner
-// decision 2026-12-24 on duplicates; migration 20261231000300). The
+// decision 2026-12-24 on duplicates; migration 20261231700300). The
 // worker's enrollment sweep raises it for a held application
 // (sis.raise_enrollment_window_alert(): only the worker, only within the
 // alert days of the setting in force, once per application and HQ

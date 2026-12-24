@@ -17,7 +17,7 @@ import { hqContext, readFlagIn } from './duplicate-persons.js';
 
 // Releasing a `linked` duplicate-person flag takes two HQ admissions
 // officers (Milestone 1 task 28c; owner decision 2026-12-24; migration
-// 20261231000200): one requests the release (the first approval), a
+// 20261231700200): one requests the release (the first approval), a
 // second, different one completes it, both with a fresh step-up at the
 // route; the completion reopens the flag through task 25's definer in the
 // same transaction, which the flag trigger checks; once a link was

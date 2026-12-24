@@ -69,7 +69,7 @@ const REFUSALS: Readonly<
     code: 'admissions.duplicate_person_unavailable',
   },
   'admissions.version_conflict': { status: 409, code: 'admissions.version_conflict' },
-  // Two-officer release of a linked flag (task 28c, migration 20261231000200).
+  // Two-officer release of a linked flag (task 28c, migration 20261231700200).
   'admissions.link_release_not_found': { status: 404, code: 'not_found' },
   'admissions.link_release_exists': { status: 409, code: 'admissions.link_release_exists' },
   'admissions.link_release_not_open': { status: 409, code: 'admissions.link_release_not_open' },

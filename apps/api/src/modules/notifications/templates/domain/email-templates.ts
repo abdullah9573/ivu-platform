@@ -367,7 +367,7 @@ export const EMAIL_TEMPLATES: Readonly<Record<string, EmailTemplateContent>> = {
     variables: ['itemId'],
   },
   // A held accepted applicant's intake closes soon (Milestone 1 task 28c,
-  // owner decision 2026-12-24; migration 20261231000400): the application
+  // owner decision 2026-12-24; migration 20261231700400): the application
   // number and the days left only, never why it is held.
   [templateKey('sis.enrollment_window_closing_hq', 1, 'en')]: {
     code: 'sis.enrollment_window_closing_hq',
