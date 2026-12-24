@@ -29,6 +29,7 @@ import { ENROLLMENT_ON_HOLD_TRIGGERS } from './triggers/application/enrollment-o
 import { ENROLLMENT_WINDOW_CLOSING_TRIGGER } from './triggers/application/enrollment-window-closing.js';
 import { ADMISSIONS_NOTICE_TRIGGERS } from './triggers/application/admissions-notices.js';
 import { RENEWAL_NOTICE_TRIGGERS } from './triggers/application/renewal-notices.js';
+import { TRANSFER_COMPLETED_TRIGGER } from './triggers/application/transfer-completed.js';
 
 // The notifications module's jobs in the worker (Milestone 1 task 7;
 // module-jobs.ts): one tenant job queue `notifications` (tenant-fair, API-7),
@@ -78,6 +79,8 @@ export const NOTIFICATION_TRIGGERS: readonly NotificationTrigger[] = [
   // Milestone 1 task 50: franchise owners and HQ hear of each renewal
   // reminder, HQ of a lapse and of an overdue remediation item (FMS-10).
   ...(RENEWAL_NOTICE_TRIGGERS as readonly NotificationTrigger[]),
+  // Milestone 1 task 30: the student hears that their transfer is complete.
+  TRANSFER_COMPLETED_TRIGGER as NotificationTrigger,
 ];
 
 /** What the notification jobs need from the app shell. */

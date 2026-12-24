@@ -4,6 +4,9 @@ import {
   syncExternalCredits,
 } from './course-registration/application/course-registration.js';
 import { publishEnrollmentAlerts } from './students/application/enrollment-alerts.js';
+import { completeDueTransfers } from './transfers/application/transfer-completions.js';
+import { repairTransferLinks } from './transfers/application/transfer-links.js';
+import { publishTransferNotices } from './transfers/application/transfer-notices.js';
 import { publishEnrollmentWindowAlerts } from './students/application/enrollment-window-alerts.js';
 import {
   reconcileStudentPersonLinks,
@@ -30,9 +33,42 @@ import {
 // offers the freed seats to the next in line (sis.expire_waitlist_offers()).
 // `sis-external-credits` (every 15 minutes, task 29) copies approved
 // transfer credit a path missed into sis.external_credits.
+// `sis-transfer-notices` (every minute, task 30) publishes each completed
+// transfer's notice to the student as a core outbox event (D9).
+// `sis-transfer-completions` (every 5 minutes, task 30) runs the gate again
+// and completes approved transfers whose effective day has come; `sis-transfer-links` (every 15
+// minutes) closes a link of a franchise a transfer left once it serves no
+// program of the student.
 
 /** The tenant job queue of the sis module (no event jobs yet). */
 export const SIS_QUEUE = 'sis';
+
+/** The student transfer tasks (task 30): notices, due completions and the link repair. */
+function transferTasks(context: Parameters<ModuleJobSet['build']>[0]): ScheduledTask[] {
+  return [
+    {
+      name: 'sis-transfer-notices',
+      everyMs: 60 * 1000,
+      run: async () => {
+        await publishTransferNotices(context.db);
+      },
+    },
+    {
+      name: 'sis-transfer-completions',
+      everyMs: 5 * 60 * 1000,
+      run: async () => {
+        await completeDueTransfers(context.db);
+      },
+    },
+    {
+      name: 'sis-transfer-links',
+      everyMs: 15 * 60 * 1000,
+      run: async () => {
+        await repairTransferLinks(context.pool);
+      },
+    },
+  ];
+}
 
 /** The sis module's scheduled repairs. */
 export function sisJobSet(): ModuleJobSet {
@@ -59,6 +95,7 @@ export function sisJobSet(): ModuleJobSet {
             await publishEnrollmentWindowAlerts(context.db);
           },
         },
+        ...transferTasks(context),
         {
           name: 'sis-waitlist-expiry',
           everyMs: 5 * 60 * 1000,
