@@ -100,8 +100,11 @@ export function buildOpenApiDocument(
   const scanner = app.get(MetadataScanner);
   const reflector = app.get(Reflector);
   const paths: Record<string, Record<string, JsonSchema>> = {};
-  // A shared operationGroup must never let two routes publish one id.
-  const operationIds = new Set<string>();
+  // A shared operationGroup must never let a second controller class take
+  // another's ids. Ids by class name keep their old rule: two modules'
+  // controllers with the same class name (ApplicantApplicationsController)
+  // already shared them before operationGroup existed.
+  const operationOwners = new Map<string, string>();
 
   for (const wrapper of discovery.getControllers()) {
     const instance = wrapper.instance as object | undefined;
@@ -188,10 +191,11 @@ export function buildOpenApiDocument(
         responses[String(status)] = { $ref: '#/components/responses/Problem' };
       }
       const operationId = `${operationGroup(controller)}.${name}`;
-      if (operationIds.has(operationId)) {
+      const owner = operationOwners.get(operationId);
+      if (owner !== undefined && owner !== controller.name) {
         throw new OpenApiContractError(`${where} repeats operation id ${operationId}`);
       }
-      operationIds.add(operationId);
+      operationOwners.set(operationId, controller.name);
       const operation: JsonSchema = {
         operationId,
         summary: contract.summary,
