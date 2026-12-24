@@ -99,6 +99,10 @@ export const PERMISSION_REGISTRY = {
   'assessment.incident.record': role,
   'core.role_grant.manage': role,
   'franchise.dashboard.read': role,
+  // The exit case of an ended franchise (Milestone 1 task 51, FMS-10):
+  // franchise_director on the franchise (HQ, inherits down); the database
+  // checks a standard HQ grant and the franchise's status again.
+  'franchise.exit.approve': role,
   'finance.invoice.issue': role,
   'finance.refund.approve': role,
   'sis.record.manage': role,

@@ -12,6 +12,8 @@ export {
   tryEnrollAcceptedApplication,
 } from './students/application/enrollment.js';
 export { isStudent } from './students/application/student-records.js';
+// Students leave an ended franchise (Milestone 1 task 51).
+export { endFranchiseStudentLinks } from './students/application/franchise-exit.js';
 // Course registration (task 29): the franchise worker's enrolment count.
 // The approved transfer credit copy (task 56's hand-over), called by
 // admissions once an approval completes.

@@ -43,6 +43,7 @@ import {
 } from '../index.js';
 import { signedAgreementFor } from '../../../platform/db/testing/agreement-fixtures.js';
 import { lifecycleReadyFor } from '../../../platform/db/testing/onboarding-fixtures.js';
+import { moveExitStudents, openExitCase, removeExitAccess } from '../../franchise/index.js';
 
 // The franchise lifecycle rules (Milestone 1 task 15; FMS-07, FMS-08,
 // REG-06, FINF-07; milestone Decisions 9 and 12; migration 20261221150000),
@@ -156,6 +157,8 @@ describe('franchise lifecycle (task 15, FMS-08)', () => {
     for (const step of path) {
       // A franchise expires only once its agreement has lapsed (task 50).
       if (step === 'expired') await lapseAgreement(tenantId);
+      // A franchise exits only once its exit case is done (task 51).
+      if (step === 'exited') await completeExitCase(tenantId);
       const changeId = await setStatus(directorC, tenantId, step, 'setup_step');
       if (transitionRule(from, step)?.approval === 'two_person') await approve(directorB, changeId);
       from = step;
@@ -179,6 +182,29 @@ describe('franchise lifecycle (task 15, FMS-08)', () => {
       effectiveFrom: '2021-01-01',
       expiresOn: '2022-12-31',
     });
+  }
+
+  /**
+   * Works the franchise's exit case through the task 51 application
+   * functions (open, remove access, move students), so `-> exited` passes
+   * core.check_exit_preconditions() (migration 20261230500400).
+   */
+  async function completeExitCase(tenantId: string): Promise<void> {
+    const write = async (person: FakePerson) => {
+      const route = 'POST /test';
+      return {
+        caller: await callerOf(person),
+        tenantId,
+        idempotency: {
+          key: `test-${randomUUID()}`,
+          route,
+          requestHash: idempotencyRequestHash({ method: 'POST', route, body: {} }),
+        },
+      };
+    };
+    await openExitCase(api.writer, await write(directorC));
+    await removeExitAccess(api.writer, await write(directorC));
+    await moveExitStudents(api.writer, await write(directorC));
   }
 
   async function setStatus(
@@ -677,6 +703,11 @@ describe('franchise lifecycle (task 15, FMS-08)', () => {
       const reopen = await failureOf(setStatus(directorA, tenantId, 'active'));
       expect(reopen.message).toContain('core.tenant_transition_invalid');
 
+      // `-> exited` waits for the exit case (task 51).
+      expect((await failureOf(setStatus(directorB, tenantId, 'exited'))).message).toContain(
+        'franchise.exit_case_missing',
+      );
+      await completeExitCase(tenantId);
       const exit = await setStatus(directorB, tenantId, 'exited', 'exit_completed');
       expect((await failureOf(approve(directorB, exit))).message).toContain(
         'core.tenant_change_same_person',

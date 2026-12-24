@@ -9,6 +9,7 @@ import { ApplicantApplicationsController } from './applications/api/applicant-ap
 import { FRANCHISE_APPLICANT_CLIENT_IDS } from './applications/api/franchise-tokens.js';
 import { ReviewApplicationsController } from './applications/api/review-applications.controller.js';
 import { FranchiseDashboardController } from './dashboard/api/dashboard.controller.js';
+import { ExitCaseController } from './exit/api/exit.controller.js';
 import { FranchiseLifecycleController } from './onboarding/api/franchise-lifecycle.controller.js';
 import {
   DOMAIN_VERIFIER,
@@ -43,7 +44,8 @@ export interface FranchiseModuleOptions {
  * types and territory rights; since task 21, onboarding, staff checks, the
  * funded teach-out plan and the lifecycle routes; since task 50, renewal
  * reminders, remediation and the renewal decision; since task 34, the
- * franchise dashboard. It uses the API's database clients from
+ * franchise dashboard; since task 51, the exit case and the exit step. It
+ * uses the API's database clients from
  * DatabaseModule (global).
  */
 @Module({})
@@ -58,6 +60,7 @@ export class FranchiseModule {
         OnboardingController,
         StaffChecksController,
         FranchiseLifecycleController,
+        ExitCaseController,
         FranchiseDashboardController,
         RenewalController,
       ],

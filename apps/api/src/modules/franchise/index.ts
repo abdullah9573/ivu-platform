@@ -113,6 +113,7 @@ export {
   readLifecycleChange,
   rejectLifecycleChange,
   requestActivation,
+  requestExit,
   requestExpiry,
   requestReinstatement,
   requestTermination,
@@ -169,3 +170,12 @@ export {
   runRenewalReminders,
 } from './renewal/application/renewal-jobs.js';
 export type { RenewalNoticeFacts } from './renewal/application/renewal-jobs.js';
+// The exit of an ended franchise (task 51, FMS-10, ExitPlan).
+export {
+  exitBlockers,
+  moveExitStudents,
+  openExitCase,
+  readExitCase,
+  removeExitAccess,
+} from './exit/application/exit.js';
+export type { ExitOutcome } from './exit/application/exit.js';

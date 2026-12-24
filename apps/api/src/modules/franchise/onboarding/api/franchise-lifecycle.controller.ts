@@ -37,6 +37,7 @@ import {
   rejectLifecycleChange,
   requestActivation,
   requestReinstatement,
+  requestExit,
   requestExpiry,
   requestTermination,
   reviewSuspension,
@@ -578,6 +579,95 @@ export class FranchiseLifecycleController {
         onboardingWriteOf(principal, authorization, idempotency, params.tenantId),
         params.changeId,
         'expire',
+        body,
+      ),
+    );
+  }
+
+  // FMS-10 exit (Milestone 1 task 51): `terminated` or `expired` -> `exited`,
+  // only once the exit case is done; the same two-person code as
+  // termination (core.tenant_status_permission()).
+  @Post('exit')
+  @Idempotent()
+  @BodyLimit(SMALL_BODY_BYTES)
+  @RequireStepUp()
+  @RequirePermission('franchise.lifecycle.terminate', TENANT)
+  @Header('Cache-Control', 'no-store')
+  @ApiRoute({
+    summary:
+      'Request the exit once the exit case is done; a second HQ person approves; students keep everything',
+    status: 201,
+    response: FranchiseLifecycleChangeSchema,
+    errors: [403, 404, 409, 422, 503],
+  })
+  async exit(
+    @Param() params: FranchiseParamsDto,
+    @Body() body: LifecycleStepDto,
+    @CurrentPrincipal() principal: Principal | undefined,
+    @CurrentAuthorization() authorization: RequestAuthorization | undefined,
+    @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
+  ): Promise<IdempotentResponse<TenantStatusChange>> {
+    return respond(
+      await requestExit(
+        this.api.writer,
+        onboardingWriteOf(principal, authorization, idempotency, params.tenantId),
+        body,
+      ),
+    );
+  }
+
+  @Post('exit/:changeId/approve')
+  @Idempotent()
+  @RequireStepUp()
+  @RequirePermission('franchise.lifecycle.terminate', TENANT)
+  @Header('Cache-Control', 'no-store')
+  @ApiRoute({
+    summary: 'Approve the exit as the second HQ person',
+    status: 200,
+    response: FranchiseLifecycleChangeSchema,
+    errors: [403, 404, 409, 503],
+  })
+  async approveExit(
+    @Param() params: FranchiseChangeParamsDto,
+    @CurrentPrincipal() principal: Principal | undefined,
+    @CurrentAuthorization() authorization: RequestAuthorization | undefined,
+    @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
+  ): Promise<IdempotentResponse<TenantStatusChange>> {
+    return respond(
+      await approveLifecycleChange(
+        this.api.writer,
+        onboardingWriteOf(principal, authorization, idempotency, params.tenantId),
+        params.changeId,
+        'exit',
+      ),
+    );
+  }
+
+  @Post('exit/:changeId/reject')
+  @Idempotent()
+  @BodyLimit(SMALL_BODY_BYTES)
+  @RequireStepUp()
+  @RequirePermission('franchise.lifecycle.terminate', TENANT)
+  @Header('Cache-Control', 'no-store')
+  @ApiRoute({
+    summary: 'Reject a pending exit; the requester may withdraw it',
+    status: 200,
+    response: FranchiseLifecycleChangeSchema,
+    errors: [403, 404, 409, 422, 503],
+  })
+  async rejectExit(
+    @Param() params: FranchiseChangeParamsDto,
+    @Body() body: RejectLifecycleChangeDto,
+    @CurrentPrincipal() principal: Principal | undefined,
+    @CurrentAuthorization() authorization: RequestAuthorization | undefined,
+    @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
+  ): Promise<IdempotentResponse<TenantStatusChange>> {
+    return respond(
+      await rejectLifecycleChange(
+        this.api.writer,
+        onboardingWriteOf(principal, authorization, idempotency, params.tenantId),
+        params.changeId,
+        'exit',
         body,
       ),
     );

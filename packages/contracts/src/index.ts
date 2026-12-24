@@ -328,6 +328,19 @@ export {
   type TeachOutPlan,
   type TenantDomain,
 } from './franchise/onboarding.js';
+// The exit of an ended franchise (Milestone 1 task 51).
+export {
+  ExitBlockerSchema,
+  ExitCaseSchema,
+  ExitRefundObligationsSchema,
+  ExitRefundPaymentSchema,
+  ExitStepRequestSchema,
+  ExitStepResultSchema,
+  type ExitBlocker,
+  type ExitCase,
+  type ExitRefundObligations,
+  type ExitStepResult,
+} from './franchise/exit.js';
 // The franchise dashboard (Milestone 1 task 34).
 export {
   DashboardAttentionCodeSchema,

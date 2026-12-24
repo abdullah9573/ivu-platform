@@ -26,6 +26,7 @@ import {
   type OnboardingCaller,
   type OnboardingWrite,
 } from './onboarding-common.js';
+import { exitBlockers } from '../../exit/application/exit.js';
 import { agreementLapsed } from '../../renewal/application/renewal.js';
 import { assertEveryStaffTrained } from './onboarding.js';
 
@@ -44,7 +45,8 @@ import { assertEveryStaffTrained } from './onboarding.js';
 // transaction (D9); the enrollment gate checks it again on every sale.
 
 /** The lifecycle action a route names; a change of another kind answers 404. */
-export type LifecycleAction = 'activate' | 'reinstate' | 'terminate' | 'suspend' | 'expire';
+export type LifecycleAction =
+  'activate' | 'reinstate' | 'terminate' | 'suspend' | 'expire' | 'exit';
 
 const ACTION_TARGETS: Readonly<
   Record<LifecycleAction, { readonly to: TenantStatus; readonly from: readonly TenantStatus[] }>
@@ -55,6 +57,8 @@ const ACTION_TARGETS: Readonly<
   suspend: { to: 'suspended', from: ['active'] },
   // FMS-08 `expired` (Milestone 1 task 50): only once the agreement lapsed.
   expire: { to: 'expired', from: ['active', 'suspended'] },
+  // FMS-10 exit (Milestone 1 task 51): only once the exit case is done.
+  exit: { to: 'exited', from: ['terminated', 'expired'] },
 };
 
 async function step(
@@ -208,6 +212,26 @@ export async function requestExpiry(
   return step(db, write, ACTION_TARGETS.expire.from, 'expired', body);
 }
 
+/**
+ * Requests the exit (`terminated` or `expired` -> `exited`), which a second
+ * HQ person approves (Decision 9): refused while the exit case lists a
+ * blocker (task 51); the database checks the same again (20261230500400).
+ */
+export async function requestExit(
+  db: Database,
+  write: OnboardingWrite,
+  body: LifecycleStepRequest,
+): Promise<LifecycleOutcome> {
+  await assertExitComplete(db, write);
+  return step(db, write, ACTION_TARGETS.exit.from, 'exited', body);
+}
+
+/** Refuses with the first blocker of the exit case (task 51). */
+async function assertExitComplete(db: Database, write: OnboardingWrite): Promise<void> {
+  const blockers = await exitBlockers(db, hqContext(write.caller, write.tenantId), write.tenantId);
+  if (blockers.length > 0) throw new ConflictException({ code: blockers[0] });
+}
+
 /** Refuses unless the franchise's current agreement version has expired (task 50). */
 async function assertAgreementLapsed(db: Database, write: OnboardingWrite): Promise<void> {
   const lapsed = await agreementLapsed(db, hqContext(write.caller, write.tenantId), write.tenantId);
@@ -268,6 +292,7 @@ export async function approveLifecycleChange(
     await assertNoBlockers(db, write, 'reinstate', change.requestedBy, write.caller.personId);
   }
   if (action === 'expire') await assertAgreementLapsed(db, write);
+  if (action === 'exit') await assertExitComplete(db, write);
   if (action === 'activate') {
     await assertCountryApproved(db, write);
     await assertEveryStaffTrained(

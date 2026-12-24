@@ -118,6 +118,15 @@ const REFUSALS: Readonly<Record<string, 403 | 409 | 422>> = {
   'franchise.territory_conflict': 409,
   'franchise.territory_right_outside_term': 422,
   'franchise.service_not_permitted': 422,
+  // The exit of an ended franchise (task 51; 20261230500100 to 20261230500400).
+  'franchise.exit_case_start': 422,
+  'franchise.exit_case_fixed': 409,
+  'franchise.exit_case_missing': 409,
+  'franchise.exit_teach_out_not_active': 409,
+  'franchise.exit_access_not_removed': 409,
+  'franchise.exit_students_not_moved': 409,
+  'franchise.exit_refunds_open': 409,
+  'core.permission_denied': 403,
 };
 
 /** SQLSTATEs: check violation (the table checks), unique violation, foreign key violation. */

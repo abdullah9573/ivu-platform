@@ -54,6 +54,8 @@ export {
 } from './fees/application/fee-schedules.js';
 export type { FinanceWriteRequest } from './shared/application/finance-access.js';
 // The public catalog's prices (Milestone 1 task 22), for modules/admissions.
+// The refund obligations of an ended franchise's book (Milestone 1 task 51).
+export { readExitRefundObligations } from './refunds/application/exit-obligations.js';
 export { readCatalogFees } from './fees/application/catalog-fees.js';
 // A book's monthly totals for the franchise dashboard (Milestone 1 task 34).
 export { readBookStatement } from './invoices/application/book-statement.js';
