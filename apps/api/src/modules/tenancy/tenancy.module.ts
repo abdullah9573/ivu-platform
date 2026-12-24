@@ -4,6 +4,7 @@ import {
   UnconfiguredKeyStore,
   type PersonalDataKeyStore,
 } from '../../platform/index.js';
+import { LifecycleChangesController } from './lifecycle/api/lifecycle-changes.controller.js';
 import { OffboardingExportController } from './offboarding/api/offboarding-export.controller.js';
 import { OffboardingController } from './offboarding/api/offboarding.controller.js';
 import { TenantsController } from './tenants/api/tenants.controller.js';
@@ -37,7 +38,12 @@ export class TenancyModule {
   static forRoot(options: TenancyModuleOptions = {}): DynamicModule {
     return {
       module: TenancyModule,
-      controllers: [TenantsController, OffboardingController, OffboardingExportController],
+      controllers: [
+        TenantsController,
+        OffboardingController,
+        OffboardingExportController,
+        LifecycleChangesController,
+      ],
       providers: [
         {
           provide: PERSONAL_DATA_KEY_STORE,

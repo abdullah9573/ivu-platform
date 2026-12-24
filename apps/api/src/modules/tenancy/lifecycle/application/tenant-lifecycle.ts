@@ -22,6 +22,7 @@ import {
   type TransactionContext,
 } from '../../../../platform/index.js';
 import type { LifecycleActivity, LifecycleRefusalCode } from '../domain/tenant-lifecycle.js';
+import { CHANGE_COLUMNS, changeView, type ChangeRow } from './change-rows.js';
 
 // The franchise lifecycle's application functions (Milestone 1 task 15;
 // FMS-08; Decisions 9 and 12; data model 2.19.3). The rules are in the
@@ -120,29 +121,6 @@ function contextOf(caller: LifecycleCaller): TransactionContext {
   return { tenantIds: caller.tenantIds, personId: caller.personId, scopeAll: false };
 }
 
-interface ChangeRow extends Record<string, unknown> {
-  id: string;
-  tenant_id: string;
-  from_status: TenantStatusChange['fromStatus'];
-  to_status: TenantStatusChange['toStatus'];
-  approval: TenantStatusChange['approval'];
-  state: TenantStatusChange['state'];
-  reason_code: string;
-  requested_by: string;
-  requested_at_ms: number;
-  expires_at_ms: number | null;
-  decided_by: string | null;
-  decided_at_ms: number | null;
-  applied_at_ms: number | null;
-  review_state: TenantStatusChange['reviewState'];
-  reviewed_by: string | null;
-  reviewed_at_ms: number | null;
-}
-
-function isoOrNull(milliseconds: number | null): string | null {
-  return milliseconds === null ? null : new Date(milliseconds).toISOString();
-}
-
 /** One status change of a tenant under RLS in the transaction's scope, or undefined. */
 export async function readTenantStatusChange(
   tx: ContextTransaction,
@@ -150,45 +128,13 @@ export async function readTenantStatusChange(
   changeId: string,
 ): Promise<TenantStatusChange | undefined> {
   if (!UUID.test(tenantId) || !UUID.test(changeId)) return undefined;
-  // Times as epoch milliseconds, so the result does not depend on how the
-  // driver parses timestamptz.
   const result = await tx.execute<ChangeRow>(
-    // A pending request past its end reads as lapsed before anyone touches
-    // it again (review nit); the database marks it on the next change.
-    sql`SELECT c.id::text, c.tenant_id::text, c.from_status, c.to_status, c.approval,
-               CASE WHEN c.state = 'pending' AND c.expires_at <= pg_catalog.clock_timestamp()
-                    THEN 'expired' ELSE c.state END AS state,
-               c.reason_code, c.requested_by::text,
-               (extract(epoch FROM c.requested_at) * 1000)::float8 AS requested_at_ms,
-               (extract(epoch FROM c.expires_at) * 1000)::float8 AS expires_at_ms,
-               c.decided_by::text,
-               (extract(epoch FROM c.decided_at) * 1000)::float8 AS decided_at_ms,
-               (extract(epoch FROM c.applied_at) * 1000)::float8 AS applied_at_ms,
-               c.review_state, c.reviewed_by::text,
-               (extract(epoch FROM c.reviewed_at) * 1000)::float8 AS reviewed_at_ms
+    sql`SELECT ${CHANGE_COLUMNS}
           FROM core.tenant_status_changes c
          WHERE c.tenant_id = ${tenantId}::uuid AND c.id = ${changeId}::uuid`,
   );
   const row = result.rows[0];
-  if (row === undefined) return undefined;
-  return {
-    id: row.id,
-    tenantId: row.tenant_id,
-    fromStatus: row.from_status,
-    toStatus: row.to_status,
-    approval: row.approval,
-    state: row.state,
-    reasonCode: row.reason_code,
-    requestedBy: row.requested_by,
-    requestedAt: new Date(row.requested_at_ms).toISOString(),
-    expiresAt: isoOrNull(row.expires_at_ms),
-    decidedBy: row.decided_by,
-    decidedAt: isoOrNull(row.decided_at_ms),
-    appliedAt: isoOrNull(row.applied_at_ms),
-    reviewState: row.review_state,
-    reviewedBy: row.reviewed_by,
-    reviewedAt: isoOrNull(row.reviewed_at_ms),
-  };
+  return row === undefined ? undefined : changeView(row);
 }
 
 /**
