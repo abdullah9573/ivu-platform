@@ -243,6 +243,102 @@ export class DomainEventConsumer {
     return pauseMs;
   }
 
+  /**
+   * Queues the event's job for every subscription that wants it (a sent-again
+   * message queues only what it missed); counts what was added.
+   */
+  private async queueEvent(
+    event: OutboxEnvelope,
+    result: { enqueued: number; duplicates: number },
+    proof: { backendProven: boolean },
+  ): Promise<void> {
+    for (const subscription of this.subscriptions) {
+      if (!subscription.eventTypes.includes(event.eventType)) continue;
+      let sourceId: string;
+      try {
+        sourceId = subscription.sourceId(event);
+      } catch {
+        throw new SourceIdError('the subscription found no source id in the event');
+      }
+      // A message sent again queues only what it missed: the job id
+      // dedupes. Bounded, so a backend that drops mid-batch makes the
+      // call fail (and pause) instead of hang (R4-N2).
+      const added = await withTimeout(
+        (subscription.queue ?? this.queue).add(
+          subscription.jobName,
+          { tenantId: event.tenantId, sourceId },
+          { jobId: `${subscription.consumer}--${event.id}` },
+        ),
+        this.queueTimeoutMs,
+      );
+      proof.backendProven = true;
+      if (added.duplicate) result.duplicates += 1;
+      else result.enqueued += 1;
+    }
+  }
+
+  /** Sends a full tenant's event again later; a failed resend leaves the original to return. */
+  private async requeueFullTenant(
+    message: ReceivedMessage,
+    event: OutboxEnvelope,
+    result: { requeued: number },
+  ): Promise<void> {
+    const delay = tenantFullDelaySeconds(message.deferrals);
+    this.alert({
+      source: 'events',
+      code: 'tenant-queue-full',
+      subject: event.tenantId,
+      message: `the tenant has too many pending jobs; its event is sent again in ${delay} s`,
+    });
+    try {
+      await this.source.requeue(message, delay, message.deferrals + 1);
+      result.requeued += 1;
+    } catch (requeueError) {
+      // The original stays; its visibility timeout brings it back.
+      this.alert({
+        source: 'events',
+        code: 'event-requeue-failed',
+        subject: event.id,
+        message: `sending the event again failed (${requeueError instanceof Error ? requeueError.name : 'unknown error'}); it returns after its visibility timeout`,
+      });
+    }
+  }
+
+  /**
+   * Pauses polling after a backend failure and hides the rest of the batch
+   * for the pause (the failed message twice as long).
+   */
+  private async pauseAfterFailure(
+    error: unknown,
+    event: OutboxEnvelope,
+    message: ReceivedMessage,
+    remaining: readonly ReceivedMessage[],
+  ): Promise<void> {
+    const pauseMs = this.pause(
+      `queueing an event failed (${error instanceof Error ? error.name : 'unknown error'})`,
+      event.id,
+    );
+    // The rest of the batch stays hidden for the pause, so no extra
+    // receive is spent on it before the pause ends; the message that
+    // failed stays hidden twice as long, so the next probe takes another
+    // waiting message and receives rotate instead of piling on one (P5-1).
+    const seconds = Math.ceil(pauseMs / 1000);
+    const rest = remaining.map((item) => item.handle);
+    try {
+      await this.source.hide([message.handle], Math.min(43_200, seconds * 2));
+      if (rest.length > 0) await this.source.hide(rest, Math.min(43_200, seconds));
+    } catch (hideError) {
+      // The messages return after their normal visibility timeout, so a
+      // receive may be spent on them before the pause ends (R6-N3).
+      this.alert({
+        source: 'events',
+        code: 'event-hide-failed',
+        subject: event.id,
+        message: `hiding the unprocessed messages failed (${hideError instanceof Error ? hideError.name : 'unknown error'}); they return after their visibility timeout`,
+      });
+    }
+  }
+
   /** Receives one batch, queues its jobs and acknowledges what was queued. */
   async pollOnce(): Promise<ConsumeResult> {
     const result = { received: 0, enqueued: 0, duplicates: 0, rejected: 0, requeued: 0 };
@@ -263,7 +359,7 @@ export class DomainEventConsumer {
     const done: string[] = [];
     let paused = false;
     // Set when the backend answered a queueing call (R6-S1).
-    let backendProven = false;
+    const proof = { backendProven: false };
     for (const [index, message] of messages.entries()) {
       const event = parseEnvelope(message.body);
       if (event === null) {
@@ -277,53 +373,13 @@ export class DomainEventConsumer {
         continue;
       }
       try {
-        for (const subscription of this.subscriptions) {
-          if (!subscription.eventTypes.includes(event.eventType)) continue;
-          let sourceId: string;
-          try {
-            sourceId = subscription.sourceId(event);
-          } catch {
-            throw new SourceIdError('the subscription found no source id in the event');
-          }
-          // A message sent again queues only what it missed: the job id
-          // dedupes. Bounded, so a backend that drops mid-batch makes the
-          // call fail (and pause) instead of hang (R4-N2).
-          const added = await withTimeout(
-            (subscription.queue ?? this.queue).add(
-              subscription.jobName,
-              { tenantId: event.tenantId, sourceId },
-              { jobId: `${subscription.consumer}--${event.id}` },
-            ),
-            this.queueTimeoutMs,
-          );
-          backendProven = true;
-          if (added.duplicate) result.duplicates += 1;
-          else result.enqueued += 1;
-        }
+        await this.queueEvent(event, result, proof);
         done.push(message.handle);
       } catch (error) {
         if (error instanceof TenantQueueFullError) {
           // The backend answered (the reservation script ran): it is up.
-          backendProven = true;
-          const delay = tenantFullDelaySeconds(message.deferrals);
-          this.alert({
-            source: 'events',
-            code: 'tenant-queue-full',
-            subject: event.tenantId,
-            message: `the tenant has too many pending jobs; its event is sent again in ${delay} s`,
-          });
-          try {
-            await this.source.requeue(message, delay, message.deferrals + 1);
-            result.requeued += 1;
-          } catch (requeueError) {
-            // The original stays; its visibility timeout brings it back.
-            this.alert({
-              source: 'events',
-              code: 'event-requeue-failed',
-              subject: event.id,
-              message: `sending the event again failed (${requeueError instanceof Error ? requeueError.name : 'unknown error'}); it returns after its visibility timeout`,
-            });
-          }
+          proof.backendProven = true;
+          await this.requeueFullTenant(message, event, result);
           continue;
         }
         if (error instanceof TenantJobInputError || error instanceof SourceIdError) {
@@ -340,37 +396,15 @@ export class DomainEventConsumer {
         }
         // Anything else is taken as the backend failing (unreachable, out of
         // memory, read-only, refusing, too slow): stop and pause (R4-S1).
-        const pauseMs = this.pause(
-          `queueing an event failed (${error instanceof Error ? error.name : 'unknown error'})`,
-          event.id,
-        );
+        await this.pauseAfterFailure(error, event, message, messages.slice(index + 1));
         paused = true;
-        // The rest of the batch stays hidden for the pause, so no extra
-        // receive is spent on it before the pause ends; the message that
-        // failed stays hidden twice as long, so the next probe takes another
-        // waiting message and receives rotate instead of piling on one (P5-1).
-        const seconds = Math.ceil(pauseMs / 1000);
-        const rest = messages.slice(index + 1).map((item) => item.handle);
-        try {
-          await this.source.hide([message.handle], Math.min(43_200, seconds * 2));
-          if (rest.length > 0) await this.source.hide(rest, Math.min(43_200, seconds));
-        } catch (hideError) {
-          // The messages return after their normal visibility timeout, so a
-          // receive may be spent on them before the pause ends (R6-N3).
-          this.alert({
-            source: 'events',
-            code: 'event-hide-failed',
-            subject: event.id,
-            message: `hiding the unprocessed messages failed (${hideError instanceof Error ? hideError.name : 'unknown error'}); they return after their visibility timeout`,
-          });
-        }
         break;
       }
     }
     if (done.length > 0) await this.source.acknowledge(done);
     // Only a batch that proved the backend and ended without a failure
     // resets the pause (R4-SN2) and ends probing (P5-1, R6-S1).
-    if (!paused && backendProven) {
+    if (!paused && proof.backendProven) {
       this.nextPauseMs = PAUSE_AFTER_FAILURE_MS;
       this.probing = false;
     }

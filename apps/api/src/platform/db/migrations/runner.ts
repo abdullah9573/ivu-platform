@@ -194,6 +194,76 @@ async function applyOnce(
   await client.query(record);
 }
 
+/** Waits for the runner's advisory lock, at most `attempts` times one second apart. */
+async function acquireRunnerLock(
+  client: RunMigrationsOptions['client'],
+  attempts: number,
+  sleep: (ms: number) => Promise<void>,
+  logger: MigrationLogger,
+): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    const { rows: lock } = await client.query<{ locked: boolean }>(
+      `SELECT pg_try_advisory_lock(${RUNNER_LOCK_KEY}) AS locked`,
+    );
+    if (lock[0]?.locked === true) break;
+    if (attempt >= attempts) {
+      throw new MigrationRunError(
+        `another migration run holds the lock; gave up after ${attempt} attempts`,
+      );
+    }
+    logger.warn('another migration run holds the lock; waiting');
+    await sleep(1_000);
+  }
+}
+
+/** How a migration is applied and retried. */
+interface ApplySettings {
+  readonly lockTimeoutMs: number;
+  readonly statementTimeoutMs: number;
+  readonly maxAttempts: number;
+  readonly backoffBaseMs: number;
+  readonly sleep: (ms: number) => Promise<void>;
+  readonly logger: MigrationLogger;
+}
+
+/**
+ * Applies one migration; a transactional one whose lock is not granted in
+ * time is retried with exponential backoff, up to maxAttempts.
+ */
+async function applyWithRetry(
+  client: RunMigrationsOptions['client'],
+  migration: MigrationFile,
+  settings: ApplySettings,
+): Promise<void> {
+  const { lockTimeoutMs, statementTimeoutMs, maxAttempts, backoffBaseMs, sleep, logger } = settings;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await applyOnce(client, migration, { lockTimeoutMs, statementTimeoutMs });
+      logger.info(`applied ${migration.relativePath}`);
+      break;
+    } catch (error) {
+      if (
+        migration.transactional &&
+        errorCode(error) === LOCK_NOT_AVAILABLE &&
+        attempt < maxAttempts
+      ) {
+        const delay = backoffBaseMs * 2 ** (attempt - 1);
+        logger.warn(
+          `${migration.relativePath}: lock not granted within ${lockTimeoutMs} ms ` +
+            `(attempt ${attempt} of ${maxAttempts}); retrying in ${delay} ms`,
+        );
+        await sleep(delay);
+        continue;
+      }
+      throw new MigrationRunError(
+        `${migration.relativePath} failed${attempt > 1 ? ` after ${attempt} attempts` : ''}: ${errorMessage(error)}`,
+        migration.relativePath,
+        error,
+      );
+    }
+  }
+}
+
 export async function runMigrations(options: RunMigrationsOptions): Promise<RunMigrationsResult> {
   const {
     client,
@@ -212,19 +282,7 @@ export async function runMigrations(options: RunMigrationsOptions): Promise<RunM
     throw new MigrationRunError(`migrations run only as ${MIGRATOR_ROLE} (D17)`);
   }
 
-  for (let attempt = 1; ; attempt += 1) {
-    const { rows: lock } = await client.query<{ locked: boolean }>(
-      `SELECT pg_try_advisory_lock(${RUNNER_LOCK_KEY}) AS locked`,
-    );
-    if (lock[0]?.locked === true) break;
-    if (attempt >= runnerLockAttempts) {
-      throw new MigrationRunError(
-        `another migration run holds the lock; gave up after ${attempt} attempts`,
-      );
-    }
-    logger.warn('another migration run holds the lock; waiting');
-    await sleep(1_000);
-  }
+  await acquireRunnerLock(client, runnerLockAttempts, sleep, logger);
   try {
     await client.query(HISTORY_DDL);
     const { rows } = await client.query<{ version: string; checksum: string }>(
@@ -238,33 +296,9 @@ export async function runMigrations(options: RunMigrationsOptions): Promise<RunM
 
     const applied: string[] = [];
     for (const migration of plan) {
-      for (let attempt = 1; ; attempt += 1) {
-        try {
-          await applyOnce(client, migration, { lockTimeoutMs, statementTimeoutMs });
-          logger.info(`applied ${migration.relativePath}`);
-          applied.push(migration.relativePath);
-          break;
-        } catch (error) {
-          if (
-            migration.transactional &&
-            errorCode(error) === LOCK_NOT_AVAILABLE &&
-            attempt < maxAttempts
-          ) {
-            const delay = backoffBaseMs * 2 ** (attempt - 1);
-            logger.warn(
-              `${migration.relativePath}: lock not granted within ${lockTimeoutMs} ms ` +
-                `(attempt ${attempt} of ${maxAttempts}); retrying in ${delay} ms`,
-            );
-            await sleep(delay);
-            continue;
-          }
-          throw new MigrationRunError(
-            `${migration.relativePath} failed${attempt > 1 ? ` after ${attempt} attempts` : ''}: ${errorMessage(error)}`,
-            migration.relativePath,
-            error,
-          );
-        }
-      }
+      const settings = { lockTimeoutMs, statementTimeoutMs, maxAttempts, backoffBaseMs };
+      await applyWithRetry(client, migration, { ...settings, sleep, logger });
+      applied.push(migration.relativePath);
     }
     return { applied };
   } finally {

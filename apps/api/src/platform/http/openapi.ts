@@ -6,7 +6,7 @@ import { ProblemSchema } from '@ivu/contracts';
 import * as z from 'zod';
 import { RouteAudienceMetadata } from '../auth/auth.decorators.js';
 import { IdempotentMetadata } from '../idempotency/idempotency.interceptor.js';
-import { ApiRouteMetadata } from './api-contract.js';
+import { ApiRouteMetadata, type ApiRouteContract } from './api-contract.js';
 import { acceptsFormBody } from './body-limit.js';
 
 // The OpenAPI 3.1 document of the API (architecture: "Zod schemas ->
@@ -91,6 +91,142 @@ function operationGroup(controller: { readonly name: string }): string {
   return typeof group === 'string' ? group : controller.name.replace(/Controller$/, '');
 }
 
+/** What the inputs of one route are read from. */
+interface RouteSource {
+  readonly where: string;
+  readonly controller: object;
+  readonly prototype: object;
+  readonly name: string;
+  readonly config: unknown;
+  readonly idempotent: boolean;
+}
+
+/** The route's parameters and request body, from its whole-DTO arguments. */
+function routeInputs(route: RouteSource): {
+  parameters: JsonSchema[];
+  requestBody: JsonSchema | undefined;
+} {
+  const { where, controller, prototype, name, config } = route;
+  const argumentsMetadata = (Reflect.getMetadata(ROUTE_ARGS_METADATA, controller, name) ??
+    {}) as Record<string, RouteArgument>;
+  const parameterTypes = (Reflect.getMetadata('design:paramtypes', prototype, name) ??
+    []) as unknown[];
+  const parameters: JsonSchema[] = [];
+  let requestBody: JsonSchema | undefined;
+  for (const [key, argument] of Object.entries(argumentsMetadata)) {
+    const type = Number(key.split(':')[0]);
+    const isInput =
+      type === RouteParamtypes.BODY ||
+      type === RouteParamtypes.QUERY ||
+      type === RouteParamtypes.PARAM;
+    if (isInput && argument.data !== undefined) {
+      throw new OpenApiContractError(`${where} reads one field of an input; use a whole DTO`);
+    }
+    const declared = parameterTypes[argument.index];
+    if (type === RouteParamtypes.BODY) {
+      const schema = jsonSchema(dtoSchema(declared, `${where} body`), 'input');
+      const media = acceptsFormBody(config)
+        ? 'application/x-www-form-urlencoded'
+        : 'application/json';
+      requestBody = { required: true, content: { [media]: { schema } } };
+    } else if (type === RouteParamtypes.QUERY) {
+      const schema = jsonSchema(dtoSchema(declared, `${where} query`), 'input');
+      parameters.push(...objectParameters(schema, 'query'));
+    } else if (type === RouteParamtypes.PARAM) {
+      const schema = jsonSchema(dtoSchema(declared, `${where} path`), 'input');
+      parameters.push(...objectParameters(schema, 'path'));
+    }
+  }
+  if (route.idempotent) {
+    parameters.push({
+      name: 'Idempotency-Key',
+      in: 'header',
+      required: true,
+      schema: { type: 'string', pattern: '^[A-Za-z0-9_.:-]{8,128}$' },
+    });
+  }
+  return { parameters, requestBody };
+}
+
+/** The route's success response and its problem responses, sorted by status. */
+function routeResponses(
+  contract: ApiRouteContract,
+  isPublic: boolean,
+  hasBody: boolean,
+): Record<string, JsonSchema> {
+  const errors = [
+    ...STANDARD_ERRORS,
+    ...(isPublic ? [] : [401]),
+    ...(hasBody ? [413, 415] : []),
+    ...(contract.errors ?? []),
+  ];
+  const responses: Record<string, JsonSchema> = {
+    [String(contract.status)]:
+      contract.response === undefined
+        ? { description: 'Success' }
+        : {
+            description: 'Success',
+            content: {
+              'application/json': { schema: jsonSchema(contract.response, 'output') },
+            },
+          },
+  };
+  for (const status of [...new Set(errors)].sort((a, b) => a - b)) {
+    responses[String(status)] = { $ref: '#/components/responses/Problem' };
+  }
+  return responses;
+}
+
+/** The OpenAPI document around the sorted paths. */
+function documentFor(sortedPaths: Record<string, unknown>): JsonSchema {
+  return {
+    openapi: '3.1.0',
+    info: {
+      title: 'IVU API',
+      version: '1',
+      description:
+        'Generated from the route contracts (apps/api/src/platform/http/openapi.ts); do not edit by hand.',
+    },
+    paths: sortedPaths,
+    components: {
+      securitySchemes: {
+        bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
+      },
+      responses: {
+        Problem: {
+          description: 'An error (RFC 9457 problem details)',
+          content: { 'application/problem+json': { schema: jsonSchema(ProblemSchema, 'output') } },
+        },
+      },
+    },
+  };
+}
+
+/** The route's published path: under the global prefix unless its controller is excluded. */
+function publishedPath(options: OpenApiOptions, base: string, routePath: string): string {
+  const prefixed = !options.excludeFromPrefix.includes(base.replace(/^\/+|\/+$/g, ''));
+  return prefixed ? joinPath(options.prefix, base, routePath) : joinPath(base, routePath);
+}
+
+/**
+ * The route's operation id, refused when another controller class already
+ * owns it (a shared operationGroup never takes another class's ids).
+ */
+function claimOperationId(
+  owners: Map<string, string>,
+  controller: { readonly name: string },
+  name: string,
+): string {
+  const where = `${controller.name}.${name}`;
+  const operationId = `${operationGroup(controller)}.${name}`;
+  const owner = owners.get(operationId);
+  if (owner !== undefined && owner !== controller.name) {
+    throw new OpenApiContractError(`${where} repeats operation id ${operationId}`);
+  }
+  owners.set(operationId, controller.name);
+  return operationId;
+}
+
 /** Builds the OpenAPI document from every controller of the application. */
 export function buildOpenApiDocument(
   app: INestApplicationContext,
@@ -122,80 +258,23 @@ export function buildOpenApiDocument(
       if (contract === undefined) {
         throw new OpenApiContractError(`${where} has no @ApiRoute() contract`);
       }
-      const prefixed = !options.excludeFromPrefix.includes(base.replace(/^\/+|\/+$/g, ''));
-      const path = prefixed ? joinPath(options.prefix, base, routePath) : joinPath(base, routePath);
-      const audience = reflector.getAllAndOverride(RouteAudienceMetadata, [
-        handler,
-        controller,
-      ] as never);
+      const path = publishedPath(options, base, routePath);
+      const isPublic =
+        reflector.getAllAndOverride(RouteAudienceMetadata, [handler, controller] as never) ===
+        'public';
       const config = Reflect.getMetadata('__fastify_route_config__', handler) as unknown;
 
-      const argumentsMetadata = (Reflect.getMetadata(ROUTE_ARGS_METADATA, controller, name) ??
-        {}) as Record<string, RouteArgument>;
-      const parameterTypes = (Reflect.getMetadata('design:paramtypes', prototype, name) ??
-        []) as unknown[];
-      const parameters: JsonSchema[] = [];
-      let requestBody: JsonSchema | undefined;
-      for (const [key, argument] of Object.entries(argumentsMetadata)) {
-        const type = Number(key.split(':')[0]);
-        const isInput =
-          type === RouteParamtypes.BODY ||
-          type === RouteParamtypes.QUERY ||
-          type === RouteParamtypes.PARAM;
-        if (isInput && argument.data !== undefined) {
-          throw new OpenApiContractError(`${where} reads one field of an input; use a whole DTO`);
-        }
-        const declared = parameterTypes[argument.index];
-        if (type === RouteParamtypes.BODY) {
-          const schema = jsonSchema(dtoSchema(declared, `${where} body`), 'input');
-          const media = acceptsFormBody(config)
-            ? 'application/x-www-form-urlencoded'
-            : 'application/json';
-          requestBody = { required: true, content: { [media]: { schema } } };
-        } else if (type === RouteParamtypes.QUERY) {
-          const schema = jsonSchema(dtoSchema(declared, `${where} query`), 'input');
-          parameters.push(...objectParameters(schema, 'query'));
-        } else if (type === RouteParamtypes.PARAM) {
-          const schema = jsonSchema(dtoSchema(declared, `${where} path`), 'input');
-          parameters.push(...objectParameters(schema, 'path'));
-        }
-      }
-      if (reflector.get(IdempotentMetadata, handler as never) === true) {
-        parameters.push({
-          name: 'Idempotency-Key',
-          in: 'header',
-          required: true,
-          schema: { type: 'string', pattern: '^[A-Za-z0-9_.:-]{8,128}$' },
-        });
-      }
+      const { parameters, requestBody } = routeInputs({
+        where,
+        controller,
+        prototype,
+        name,
+        config,
+        idempotent: reflector.get(IdempotentMetadata, handler as never) === true,
+      });
 
-      const isPublic = audience === 'public';
-      const errors = [
-        ...STANDARD_ERRORS,
-        ...(isPublic ? [] : [401]),
-        ...(requestBody === undefined ? [] : [413, 415]),
-        ...(contract.errors ?? []),
-      ];
-      const responses: Record<string, JsonSchema> = {
-        [String(contract.status)]:
-          contract.response === undefined
-            ? { description: 'Success' }
-            : {
-                description: 'Success',
-                content: {
-                  'application/json': { schema: jsonSchema(contract.response, 'output') },
-                },
-              },
-      };
-      for (const status of [...new Set(errors)].sort((a, b) => a - b)) {
-        responses[String(status)] = { $ref: '#/components/responses/Problem' };
-      }
-      const operationId = `${operationGroup(controller)}.${name}`;
-      const owner = operationOwners.get(operationId);
-      if (owner !== undefined && owner !== controller.name) {
-        throw new OpenApiContractError(`${where} repeats operation id ${operationId}`);
-      }
-      operationOwners.set(operationId, controller.name);
+      const responses = routeResponses(contract, isPublic, requestBody !== undefined);
+      const operationId = claimOperationId(operationOwners, controller, name);
       const operation: JsonSchema = {
         operationId,
         summary: contract.summary,
@@ -214,25 +293,5 @@ export function buildOpenApiDocument(
       .sort()
       .map((path) => [path, paths[path]]),
   );
-  return {
-    openapi: '3.1.0',
-    info: {
-      title: 'IVU API',
-      version: '1',
-      description:
-        'Generated from the route contracts (apps/api/src/platform/http/openapi.ts); do not edit by hand.',
-    },
-    paths: sortedPaths,
-    components: {
-      securitySchemes: {
-        bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
-      },
-      responses: {
-        Problem: {
-          description: 'An error (RFC 9457 problem details)',
-          content: { 'application/problem+json': { schema: jsonSchema(ProblemSchema, 'output') } },
-        },
-      },
-    },
-  };
+  return documentFor(sortedPaths);
 }

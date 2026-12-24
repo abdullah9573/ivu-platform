@@ -33,9 +33,11 @@ import { LeadDailyCapController } from './leads/api/lead-daily-cap.controller.js
 import { LeadDisputesController } from './leads/api/lead-disputes.controller.js';
 import { LeadsController } from './leads/api/leads.controller.js';
 import {
-  ApplicantOffersController,
   HqAppealsController,
   HqConditionWaiversController,
+} from './offers/api/hq-offers.controller.js';
+import {
+  ApplicantOffersController,
   TenantOffersController,
 } from './offers/api/offers.controller.js';
 
