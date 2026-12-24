@@ -46,3 +46,12 @@ allowBuilds:
 # start-up test covers Payload with it. Remove once Payload moves on.
 overrides:
   'payload>pino': '9.13.0'
+  # Owner decision 2026-12-25 (#155): happy-dom below 21.0.4 has
+  # GHSA-834v-8h66-3h79 and GHSA-c8p4-j97h-3vg8. Payload 3.97's lexical
+  # 0.50 asks for ^20.9.0, and vitest's test DOM resolves to the same copy.
+  # Remove once Payload moves to lexical 0.54 or later.
+  happy-dom: '>=21.0.4'
+  # Owner decision 2026-12-25 (#155): dompurify below 3.5.0 has
+  # GHSA-hrxw-jjj6-2g2j; monaco-editor (through Payload's code field) pins
+  # 3.4.17. Remove once monaco-editor ships a fixed dompurify.
+  dompurify: '>=3.5.0'
