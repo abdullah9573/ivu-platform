@@ -1,0 +1,27 @@
+# The website CMS's database (Milestone 1 task 33; local development only).
+# A one-shot service creates, once and idempotently, the CMS's own database
+# `cms` on the local PostgreSQL with two logins, apart from the IVU
+# database and its roles:
+#   cms_migrator  owns the database and its tables; runs Payload's committed
+#                 migrations (`pnpm --filter @ivu/cms payload migrate` with
+#                 CMS_DATABASE_URL set to this login)
+#   cms_app       the CMS at run time: reads and writes rows only, never
+#                 changes the schema
+# The CMS app itself runs on the host (`pnpm --filter @ivu/cms dev`, port
+# 3200). Passwords come from the git-ignored .env.
+services:
+  cms-db-init:
+    image: ivu-local/postgres:18.7
+    entrypoint: ['bash', '/cms/init-cms-db.sh']
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set POSTGRES_SUPERUSER_PASSWORD in .env}
+      CMS_MIGRATOR_PASSWORD: ${CMS_MIGRATOR_PASSWORD:?set CMS_MIGRATOR_PASSWORD in .env}
+      CMS_APP_PASSWORD: ${CMS_APP_PASSWORD:?set CMS_APP_PASSWORD in .env}
+    volumes:
+      - ./init-cms-db.sh:/cms/init-cms-db.sh:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: 'no'

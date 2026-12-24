@@ -33,3 +33,16 @@ allowBuilds:
   # Refused (Milestone 0 task 10, decision log 2026-12-19): an optional native
   # speed-up of msgpackr, pulled in by bullmq; the JavaScript code is used.
   msgpackr-extract: false
+  # Refused (Milestone 1 task 33, decision log 2026-12-25): esbuild's install
+  # check, pulled in by Payload's database adapter (drizzle-kit); its
+  # platform binary comes as an optional dependency without a script.
+  esbuild: false
+
+# Owner decision 2026-12-25 (Milestone 1 task 33, supply chain, option A):
+# every Payload 3 release pins pino 9.14.0, which was published without the
+# provenance attestation earlier pino releases carry, so the trust policy
+# above refuses it. Payload gets pino 9.13.0 (same major, with provenance)
+# instead; the trust policy stays unchanged and gains no exclusion. A CMS
+# start-up test covers Payload with it. Remove once Payload moves on.
+overrides:
+  'payload>pino': '9.13.0'

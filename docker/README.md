@@ -32,6 +32,7 @@ Every port is published on `127.0.0.1` only. Inside the Compose network, service
 | `openfga-bootstrap` | `openfga/openfga:v1.23.1` | HTTP `127.0.0.1:8092` | Profile `openfga-bootstrap` only: the same datastore with access control **off**, started and stopped again by `pnpm dev:openfga-bootstrap`; never left running |
 | `aws-emulator` | `floci/floci:2.7.0-compat` | `http://localhost:4566` | Emulated S3, SNS and SQS (see "AWS emulator" below) |
 | `mailpit` | `axllent/mailpit:v1.35.1` | `http://localhost:8025` (web page and API), SMTP `127.0.0.1:1025` | Local mail sink: the worker's email notifications land here instead of Amazon SES (`EMAIL_PROVIDER=local-sink`, Milestone 1 task 7); refused in production |
+| `cms-db-init` | `ivu-local/postgres:18.7` | — | One-shot (Milestone 1 task 33): creates the website CMS's own database `cms` with the logins `cms_migrator` (schema) and `cms_app` (rows only), idempotently; the CMS app runs on the host (`pnpm --filter @ivu/cms dev`, port 3200) |
 
 All images are pinned by tag and `@sha256:` digest. To update one, change both in the service's `compose.yaml` (or `postgres/Dockerfile`) and run `pnpm dev:up`.
 
