@@ -125,7 +125,7 @@
       "summary": "Milestone 1 task 30: grants sis.transfer.accept (reserved by task 64) to franchise_admin only, on the franchise tenant: accept or decline an incoming student transfer and comment once on an outgoing one within the 10-working-day limit, never refuse it. HQ final approval stays with the registrar's sis.record.manage with step-up. No new roles, grantability, removability or conflicts. Needs owner approval on the pull request.",
       "preparedBy": "lead_agent",
       "approver": "owner",
-      "pullRequest": 126,
+      "pullRequest": 132,
       "dataSha256": "7383815ef5b982c5bdd2dde38a0592b645a065524d90feec3f16d9d7749ee28e"
     }
   ],
