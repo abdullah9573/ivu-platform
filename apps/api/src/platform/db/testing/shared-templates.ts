@@ -107,8 +107,11 @@ async function recordedRoles(shell: SuperuserShell, main: string): Promise<strin
     'postgres',
     `SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = '${checkedName(main)}'`,
   );
-  const match = new RegExp(`^${TEMPLATE_READY_COMMENT}; roles ([0-9a-f]{16})$`).exec(out.trim());
-  return match?.[1];
+  const prefix = `${TEMPLATE_READY_COMMENT}; roles `;
+  const comment = out.trim();
+  if (!comment.startsWith(prefix)) return undefined;
+  const fingerprint = comment.slice(prefix.length);
+  return /^[0-9a-f]{16}$/.test(fingerprint) ? fingerprint : undefined;
 }
 
 async function migrate(

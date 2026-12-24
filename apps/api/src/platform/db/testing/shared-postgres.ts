@@ -106,14 +106,18 @@ export function rewriteDatabaseNames(
   });
 }
 
+/** Any run database name (newRunDatabaseName), with an optional scratch suffix. */
+const RUN_DATABASE_NAMES = /\b(ivu_run_[0-9]+_[0-9a-f]{6})(?:__(scratch_[a-z0-9_]+))?\b/g;
+
 /**
  * Text with this run's database names turned back into the logical ones
  * (`<run>__scratch_x` into `scratch_x`, `<run>` into `ivu`).
  */
 export function restoreDatabaseNames(text: string, runDatabase: string): string {
   if (!text.includes(runDatabase)) return text;
-  const pattern = new RegExp(`\\b${checkedName(runDatabase)}(?:__(scratch_[a-z0-9_]+))?\\b`, 'g');
-  return text.replace(pattern, (_match, scratch: string | undefined) => scratch ?? 'ivu');
+  return text.replace(RUN_DATABASE_NAMES, (match, run: string, scratch: string | undefined) =>
+    run === runDatabase ? (scratch ?? 'ivu') : match,
+  );
 }
 
 /** The template a scratch database is copied from, as on the container path. */
