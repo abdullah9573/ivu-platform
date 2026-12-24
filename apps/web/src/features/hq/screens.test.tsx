@@ -35,7 +35,7 @@ function show(
 beforeEach(() => resetMockStore());
 
 describe('franchise applications (07-franchise-and-hq page 07, task 19)', () => {
-  it('FMS-02: offers a contract only once all four checks pass, and creates a tenant', async () => {
+  it('FMS-02: offers a contract only once all five checks pass', async () => {
     show('hq', '/hq/applications', '/hq/applications', <FranchiseApplicationsPage />);
     const panel = await screen.findByRole('region', { name: 'Chosen application' });
     expect(within(panel).getByRole('heading', { name: 'Example Learning Group' })).toBeVisible();
