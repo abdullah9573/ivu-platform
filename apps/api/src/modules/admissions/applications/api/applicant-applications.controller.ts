@@ -48,20 +48,14 @@ import {
   ADMISSIONS_APPLICANT_CLIENT_IDS,
   ADMISSIONS_KEY_STORE,
 } from '../../leads/api/admissions-tokens.js';
-import {
-  acceptPrivacyNotice,
-  attachDocument,
-  createApplication,
-  detachDocument,
-  listOwnApplications,
-  readOwnApplication,
-  readPrivacyNotice,
-  saveDraft,
-  submitApplication,
-  withdrawApplication,
-  type ApplicantCaller,
-  type ApplicantWrite,
-} from '../application/applications.js';
+import type { ApplicantCaller, ApplicantWrite } from '../application/application-access.js';
+import { attachDocument, detachDocument } from '../application/application-documents.js';
+import { createApplication } from '../application/create-application.js';
+import { listOwnApplications, readOwnApplication } from '../application/own-applications.js';
+import { acceptPrivacyNotice, readPrivacyNotice } from '../application/privacy-notice.js';
+import { saveDraft } from '../application/save-draft.js';
+import { submitApplication } from '../application/submit-application.js';
+import { withdrawApplication } from '../application/withdraw-application.js';
 
 // The applicant's routes (Milestone 1 task 24; SRS CMS-ADM-02; milestone
 // Decisions 13, 17 and 51). Each has the self rule `admissions.self.apply`
