@@ -42,17 +42,14 @@ import {
   type Principal,
   type RequestAuthorization,
 } from '../../../../platform/index.js';
+import { designateOfficers, readDesignation } from '../application/designations.js';
+import { grantCase, listEligibleOfficers, listLeadCases } from '../application/lead-cases.js';
 import {
   addCaseNote,
   closeCase,
-  designateOfficers,
-  grantCase,
-  listEligibleOfficers,
-  listLeadCases,
   listOfficerCases,
-  readDesignation,
   readOfficerCase,
-} from '../application/safeguarding.js';
+} from '../application/officer-cases.js';
 import { idempotencyOf, safeguardingCaller } from './safeguarding-caller.js';
 import { SERVICES_KEY_STORE } from './safeguarding-tokens.js';
 

@@ -16,6 +16,7 @@ import {
 } from './case-evidence/api/case-evidence.controller.js';
 import { FranchiseDashboardController } from './dashboard/api/dashboard.controller.js';
 import { ExitCaseController } from './exit/api/exit.controller.js';
+import { FranchiseEndingController } from './onboarding/api/franchise-ending.controller.js';
 import { FranchiseLifecycleController } from './onboarding/api/franchise-lifecycle.controller.js';
 import {
   DOMAIN_VERIFIER,
@@ -78,6 +79,7 @@ export class FranchiseModule {
         OnboardingController,
         StaffChecksController,
         FranchiseLifecycleController,
+        FranchiseEndingController,
         CaseEvidenceController,
         ExitCaseController,
         FranchiseDashboardController,

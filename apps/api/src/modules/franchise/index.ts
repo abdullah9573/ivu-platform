@@ -47,21 +47,27 @@ export type {
   ReviewWrite,
 } from './applications/application/review-applications.js';
 export {
-  approveAgreementVersion,
   createAgreementVersion,
-  grantTerritoryRight,
+  updateAgreementVersion,
+} from './agreements/application/agreement-drafts.js';
+export {
+  approveAgreementVersion,
+  recordSignedEvidence,
+  withdrawAgreementVersion,
+} from './agreements/application/agreement-signing.js';
+export {
   readAgreementVersion,
   readFranchiseAgreement,
-  recordSignedEvidence,
+} from './agreements/application/agreement-views.js';
+export {
+  grantTerritoryRight,
   removeTerritoryRight,
-  updateAgreementVersion,
-  withdrawAgreementVersion,
-} from './agreements/application/agreements.js';
+} from './agreements/application/territory-rights.js';
 export type {
   AgreementCaller,
   AgreementWrite,
   VersionOutcome,
-} from './agreements/application/agreements.js';
+} from './agreements/application/agreement-access.js';
 export { submitCentreRequest } from './agreements/application/centre-requests.js';
 export type { CentreRequestCaller } from './agreements/application/centre-requests.js';
 export {
@@ -89,18 +95,19 @@ export {
 } from './agreements/application/agreement-gate.js';
 export type { AgreementRefusalCode } from './agreements/application/agreement-gate.js';
 // Onboarding and activation (task 21; FMS-07, OPS-05, HEF-12).
+export { decideFundingCheck, submitFundingCheck } from './onboarding/application/funding-checks.js';
+export { recordOnboardingTask } from './onboarding/application/onboarding-checklist.js';
+export { readOnboarding } from './onboarding/application/onboarding-view.js';
 export {
-  addTenantDomain,
   approveTeachOutPlan,
   createTeachOutPlan,
-  decideFundingCheck,
-  readOnboarding,
-  recordOnboardingTask,
+} from './onboarding/application/teach-out-plans.js';
+export {
+  addTenantDomain,
   revokeTenantDomain,
-  submitFundingCheck,
   verifyTenantDomain,
-} from './onboarding/application/onboarding.js';
-export type { OnboardingOutcome } from './onboarding/application/onboarding.js';
+} from './onboarding/application/tenant-domains.js';
+export type { OnboardingOutcome } from './onboarding/application/onboarding-view.js';
 export type {
   OnboardingCaller,
   OnboardingWrite,
