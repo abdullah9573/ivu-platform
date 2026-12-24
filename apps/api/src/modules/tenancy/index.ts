@@ -59,23 +59,29 @@ export {
 } from './tenants/application/franchise-tenants.js';
 // Tenant offboarding of an exited franchise (Milestone 1 task 52, TEN-09).
 export {
-  checkOffboardingIdentities,
   createOffboardingExportLink,
-  deleteOffboardingLocalCopies,
-  disableOffboardingIntegrations,
   downloadOffboardingExport,
-  openOffboarding,
-  readOffboarding,
-  readOffboardingExportDetails,
-  releaseOffboardingExport,
-  requestOffboardingExport,
-  reviewOffboarding,
-  revokeOffboardingDomains,
-  submitOffboarding,
-} from './offboarding/application/offboarding.js';
+} from './offboarding/application/export-recipient.js';
+export type { RecipientCaller } from './offboarding/application/export-recipient.js';
+export { deleteOffboardingLocalCopies } from './offboarding/application/local-copies.js';
 export type {
   OffboardingCaller,
   OffboardingOutcome,
   OffboardingWrite,
-  RecipientCaller,
-} from './offboarding/application/offboarding.js';
+} from './offboarding/application/offboarding-access.js';
+export { readOffboarding } from './offboarding/application/offboarding-checklist.js';
+export {
+  readOffboardingExportDetails,
+  releaseOffboardingExport,
+  requestOffboardingExport,
+} from './offboarding/application/offboarding-export.js';
+export {
+  openOffboarding,
+  reviewOffboarding,
+  submitOffboarding,
+} from './offboarding/application/offboarding-lifecycle.js';
+export {
+  checkOffboardingIdentities,
+  disableOffboardingIntegrations,
+  revokeOffboardingDomains,
+} from './offboarding/application/offboarding-steps.js';

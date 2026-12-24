@@ -10,6 +10,7 @@ import { FRANCHISE_APPLICANT_CLIENT_IDS } from './applications/api/franchise-tok
 import { ReviewApplicationsController } from './applications/api/review-applications.controller.js';
 import { FranchiseDashboardController } from './dashboard/api/dashboard.controller.js';
 import { ExitCaseController } from './exit/api/exit.controller.js';
+import { FranchiseEndingController } from './onboarding/api/franchise-ending.controller.js';
 import { FranchiseLifecycleController } from './onboarding/api/franchise-lifecycle.controller.js';
 import {
   DOMAIN_VERIFIER,
@@ -60,6 +61,7 @@ export class FranchiseModule {
         OnboardingController,
         StaffChecksController,
         FranchiseLifecycleController,
+        FranchiseEndingController,
         ExitCaseController,
         FranchiseDashboardController,
         RenewalController,

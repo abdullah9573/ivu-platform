@@ -35,17 +35,15 @@ import {
   type Principal,
   type RequestAuthorization,
 } from '../../../../platform/index.js';
+import { decideFundingCheck, submitFundingCheck } from '../application/funding-checks.js';
+import { recordOnboardingTask } from '../application/onboarding-checklist.js';
+import { readOnboarding } from '../application/onboarding-view.js';
+import { approveTeachOutPlan, createTeachOutPlan } from '../application/teach-out-plans.js';
 import {
   addTenantDomain,
-  approveTeachOutPlan,
-  createTeachOutPlan,
-  decideFundingCheck,
-  readOnboarding,
-  recordOnboardingTask,
   revokeTenantDomain,
-  submitFundingCheck,
   verifyTenantDomain,
-} from '../application/onboarding.js';
+} from '../application/tenant-domains.js';
 import type { OnboardingCaller, OnboardingWrite } from '../application/onboarding-common.js';
 import { listStaffChecks, recordStaffCheck } from '../application/staff-checks.js';
 import type { DomainVerifier } from '../domain/domain-verifier.js';

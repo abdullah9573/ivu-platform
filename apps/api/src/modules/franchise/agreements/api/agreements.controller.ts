@@ -32,19 +32,15 @@ import {
   type Principal,
   type RequestAuthorization,
 } from '../../../../platform/index.js';
+import type { AgreementCaller, AgreementWrite } from '../application/agreement-access.js';
+import { createAgreementVersion, updateAgreementVersion } from '../application/agreement-drafts.js';
 import {
   approveAgreementVersion,
-  createAgreementVersion,
-  grantTerritoryRight,
-  readAgreementVersion,
-  readFranchiseAgreement,
   recordSignedEvidence,
-  removeTerritoryRight,
-  updateAgreementVersion,
   withdrawAgreementVersion,
-  type AgreementCaller,
-  type AgreementWrite,
-} from '../application/agreements.js';
+} from '../application/agreement-signing.js';
+import { readAgreementVersion, readFranchiseAgreement } from '../application/agreement-views.js';
+import { grantTerritoryRight, removeTerritoryRight } from '../application/territory-rights.js';
 import type { ESignatureProvider } from '../domain/e-signature.js';
 
 // A franchise's agreement (Milestone 1 task 20; FMS-02, FMS-03, FMS-06;
