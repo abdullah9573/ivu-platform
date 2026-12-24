@@ -332,7 +332,14 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
     const student = randomUUID();
     const tenantId = book.tenantId;
     // A book bills only its own students (task 28b).
-    await makeTestStudent(DB, { personId: student, tenantId: book.tenantId });
+    // The HQ book bills a student with an active program enrollment (task 28b).
+    await makeTestStudent(DB, {
+      personId: student,
+      tenantId: book.tenantId,
+      ...(book.tenantId === HQ_TENANT_ID
+        ? { intakeId: intake100, programVersionId: FIXTURE_PROGRAM_VERSION }
+        : {}),
+    });
     const schedule = await createFeeSchedule(api.writer, writeRequest(feeOfficer, tenantId), {
       code: `fees-${randomUUID().slice(0, 8)}`,
       name: 'Example certificate fees',
@@ -1221,7 +1228,7 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
         lines: [{ invoice_line_no: 1, amount_minor: '50000' }],
       });
       expect(await auditCount(book.tenantId, noteId!, 'finance.credit_note.requested')).toBe(1);
-      // Never issued before its refund is approved (that would block the refund).
+      // Never issued before its refund has succeeded (that would block the refund).
       expect(await problemOf(decideNote(book, noteId!, 'approve'))).toEqual({
         status: 409,
         code: 'finance.credit_note_waits_for_refund',
@@ -1260,6 +1267,124 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
       await decide(book, requested.refund.id, 'reject');
       expect((await noteOf(book, noteId)).status).toBe('rejected');
       expect(await auditCount(book.tenantId, noteId, 'finance.credit_note.rejected')).toBe(1);
+    });
+
+    async function studentOf(book: Book, invoiceId: string): Promise<string> {
+      return asApi(book.officer, [book.tenantId], async (tx) => {
+        const result = await tx.execute<{ person: string }>(
+          sql`SELECT i.bill_to_person_id::text AS person FROM finance.invoices i
+               WHERE i.tenant_id = ${book.tenantId}::uuid AND i.id = ${invoiceId}::uuid`,
+        );
+        return result.rows[0]!.person;
+      });
+    }
+
+    async function halfPaidWithdrawal(book: Book) {
+      const paid = await paidInvoice(
+        book,
+        [{ kind: 'tuition', amountMinor: '100000', intakeId: intake100 }],
+        [5000, 5000],
+        1,
+      );
+      const requested = await refund(book, paid.payments[0]!.id, {
+        amountMinor: '25000',
+        reasonCode: 'withdrawal',
+        withdrawnOn: '2026-01-25',
+      });
+      return { paid, refundId: requested.refund.id, noteId: requested.refund.creditNoteId! };
+    }
+
+    it('issues the note only after the refund succeeded, and a failed refund rejects it', async () => {
+      const book = await newBook();
+      const { refundId, noteId } = await halfPaidWithdrawal(book);
+      refundOutcome = 'pending';
+      try {
+        const sent = await decide(book, refundId, 'approve');
+        expect(sent.refund.status).toBe('sent');
+        // Approved but not final: still refused (a refund may yet fail).
+        expect(await problemOf(decideNote(book, noteId, 'approve'))).toEqual({
+          status: 409,
+          code: 'finance.credit_note_waits_for_refund',
+        });
+        refundOutcome = 'failed';
+        const failed = await sendRefund(
+          api.writer,
+          sending,
+          writeRequest(book.approver, book.tenantId),
+          refundId,
+          now,
+        );
+        expect(failed.refund.status).toBe('failed');
+      } finally {
+        refundOutcome = 'succeeded';
+      }
+      expect((await noteOf(book, noteId)).status).toBe('rejected');
+    });
+
+    it('refuses to issue the note once a later payment makes it more than is open', async () => {
+      const book = await newBook();
+      const { paid, refundId, noteId } = await halfPaidWithdrawal(book);
+      // The second half is paid after the request: nothing is unpaid any more.
+      const second = await pay(
+        book,
+        await studentOf(book, paid.invoiceId),
+        paid.invoiceId,
+        '50000',
+      );
+      await decide(book, refundId, 'approve');
+      // That payment is refundable now: the note waits for its refund.
+      expect(await problemOf(decideNote(book, noteId, 'approve'))).toEqual({
+        status: 409,
+        code: 'finance.credit_note_refund_open',
+      });
+      const rest = await refund(book, second.id, {
+        amountMinor: '50000',
+        reasonCode: 'withdrawal',
+        withdrawnOn: '2026-01-25',
+      });
+      // One open credit of the rest per invoice: none for the second refund.
+      expect(rest.refund.creditNoteId).toBeNull();
+      await decide(book, rest.refund.id, 'approve');
+      expect(await problemOf(decideNote(book, noteId, 'approve'))).toEqual({
+        status: 409,
+        code: 'finance.credit_note_exceeds_open',
+      });
+      expect((await noteOf(book, noteId)).status).toBe('requested');
+    });
+
+    it('waits with the note until every refundable payment is refunded (installments)', async () => {
+      const book = await newBook();
+      // 30/30/40, two payments made; day 25: refundable 60,000 - 25,000 = 35,000.
+      const paid = await paidInvoice(
+        book,
+        [{ kind: 'tuition', amountMinor: '100000', intakeId: intake100 }],
+        [3000, 3000, 4000],
+        2,
+      );
+      const first = await refund(book, paid.payments[0]!.id, {
+        amountMinor: '30000',
+        reasonCode: 'withdrawal',
+        withdrawnOn: '2026-01-25',
+      });
+      const noteId = first.refund.creditNoteId!;
+      expect((await noteOf(book, noteId)).lines).toEqual([
+        { invoice_line_no: 1, amount_minor: '40000' },
+      ]);
+      await decide(book, first.refund.id, 'approve');
+      // 5,000 of the second payment is still refundable: the note waits, so
+      // issuing it never blocks that refund (task 54: an issued note ends refunds).
+      expect(await problemOf(decideNote(book, noteId, 'approve'))).toEqual({
+        status: 409,
+        code: 'finance.credit_note_refund_open',
+      });
+      const second = await refund(book, paid.payments[1]!.id, {
+        amountMinor: '5000',
+        reasonCode: 'withdrawal',
+        withdrawnOn: '2026-01-25',
+      });
+      await decide(book, second.refund.id, 'approve');
+      expect((await decideNote(book, noteId, 'approve')).creditNote.status).toBe('issued');
+      expect(await openBalance(book, paid.invoiceId)).toBe('0');
     });
 
     it('tells the student once when a refund succeeds (in-app and email notice)', async () => {
@@ -1304,15 +1429,49 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
     });
 
     it("applies HQ's own rules to HQ default tuition on the HQ book (settles TODO(M1-51))", async () => {
-      const ruleOf = await asApi(runbookA, [HQ_TENANT_ID], async (tx) => {
-        const result = await tx.execute<{ rule: string | null }>(
-          sql`SELECT r.rule_version_id::text AS rule
-                FROM finance.refund_rule_in_force(${HQ_TENANT_ID}::uuid, ${DAY}::date) r`,
-        );
-        return result.rows[0]?.rule;
+      const hq: Book = {
+        tenantId: HQ_TENANT_ID,
+        accountId: '',
+        accountRef: `acct_example_${randomUUID().slice(0, 8)}`,
+        officer: await hqHolder('hq_finance_officer'),
+        approver: await hqHolder('hq_finance_approver'),
+        otherOfficer: await hqHolder('hq_finance_officer'),
+      };
+      await asApi(feeOfficer, [HQ_TENANT_ID], (tx) =>
+        openAccountingPeriod(tx, {
+          tenantId: HQ_TENANT_ID,
+          periodStart: '2099-01-01',
+          periodEnd: '2099-12-31',
+        }),
+      );
+      await asApi(feeOfficer, [HQ_TENANT_ID], (tx) =>
+        openProviderAccount(tx, {
+          tenantId: HQ_TENANT_ID,
+          provider: 'fake',
+          accountRef: hq.accountRef,
+          currency: XTS,
+          timeZone: 'UTC',
+          configSecretRef: 'ivu/payments/fake/example',
+        }),
+      );
+      const paid = await paidInvoice(hq, [
+        { kind: 'tuition', amountMinor: '100000', intakeId: intake100 },
+      ]);
+      const requested = await refund(hq, paid.payments[0]!.id, {
+        amountMinor: '75000',
+        reasonCode: 'withdrawal',
+        withdrawnOn: '2026-01-25',
       });
-      // No HQ rule version: the pilot default applies to HQ-direct tuition.
-      expect(ruleOf).toBeNull();
+      const rules = await asApi(hq.officer, [HQ_TENANT_ID], async (tx) => {
+        const result = await tx.execute<{ rules: string }>(
+          sql`SELECT f.rules_tenant_id::text AS rules FROM finance.refunds f
+               WHERE f.tenant_id = ${HQ_TENANT_ID}::uuid AND f.id = ${requested.refund.id}::uuid`,
+        );
+        return result.rows[0]!.rules;
+      });
+      // HQ default tuition on the HQ book: HQ's own rules (the pilot default here).
+      expect(rules).toBe(HQ_TENANT_ID);
+      expect(requested.refund).toMatchObject({ ruleVersionId: null, entitlementMinor: '75000' });
     });
   });
 

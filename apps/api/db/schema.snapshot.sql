@@ -20558,13 +20558,22 @@ CREATE FUNCTION finance.guard_refund_credit_note() RETURNS trigger
     AS $$
 DECLARE
   v_refund record;
+  v_gross bigint;
+  v_lines integer;
 BEGIN
+  -- The link is a term of the note: never set, changed or cleared later
+  -- (every role, the table owner included; D6, D16).
+  IF TG_OP = 'UPDATE' AND NEW.refund_id IS DISTINCT FROM OLD.refund_id THEN
+    RAISE EXCEPTION 'finance.document_immutable: a credit note keeps its refund'
+      USING ERRCODE = 'check_violation';
+  END IF;
   IF NEW.refund_id IS NULL THEN
     RETURN NEW;
   END IF;
-  SELECT r.invoice_id, r.reason_code, r.status INTO v_refund
+  SELECT r.invoice_id, r.reason_code, r.status, r.entitlement_minor INTO v_refund
     FROM finance.refunds r
-   WHERE r.tenant_id = NEW.tenant_id AND r.id = NEW.refund_id;
+   WHERE r.tenant_id = NEW.tenant_id AND r.id = NEW.refund_id
+   FOR SHARE;
   IF TG_OP = 'INSERT' THEN
     IF NOT FOUND OR v_refund.invoice_id IS DISTINCT FROM NEW.invoice_id
        OR v_refund.reason_code <> 'withdrawal' OR v_refund.status <> 'requested'
@@ -20572,10 +20581,36 @@ BEGIN
       RAISE EXCEPTION 'finance.credit_note_refund_invalid: only a requested withdrawal refund of the invoice has a credit note'
         USING ERRCODE = 'check_violation';
     END IF;
-  ELSIF NEW.status = 'issued' AND OLD.status = 'requested'
-        AND v_refund.status NOT IN ('approved', 'sent', 'succeeded') THEN
-    RAISE EXCEPTION 'finance.credit_note_waits_for_refund: the credit note is issued once its refund is approved'
-      USING ERRCODE = 'check_violation';
+  ELSIF NEW.status = 'issued' AND OLD.status = 'requested' THEN
+    IF v_refund.status IS DISTINCT FROM 'succeeded' THEN
+      RAISE EXCEPTION 'finance.credit_note_waits_for_refund: the credit note is issued once its refund has succeeded'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    PERFORM 1 FROM finance.invoices i
+     WHERE i.tenant_id = NEW.tenant_id AND i.id = NEW.invoice_id
+     FOR UPDATE;
+    -- An issued credit note ends refunds of the invoice (task 54), so the
+    -- note waits while another refund of it is in flight or money paid on
+    -- it is still refundable under the rules (domain review of task 6).
+    IF EXISTS (SELECT 1 FROM finance.refunds r
+                WHERE r.tenant_id = NEW.tenant_id AND r.invoice_id = NEW.invoice_id
+                  AND r.status IN ('requested', 'approved', 'sent'))
+       OR finance.refund_allowance_minor(NEW.tenant_id, NEW.invoice_id,
+                                         v_refund.entitlement_minor, NULL) > 0 THEN
+      RAISE EXCEPTION 'finance.credit_note_refund_open: refund what is still refundable before issuing the credit note'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    SELECT coalesce(sum(l.amount_minor), 0)
+           + coalesce((SELECT sum(t.tax_minor) FROM finance.credit_note_line_taxes t
+                        WHERE t.tenant_id = NEW.tenant_id AND t.credit_note_id = NEW.id), 0),
+           count(*)
+      INTO v_gross, v_lines
+      FROM finance.credit_note_lines l
+     WHERE l.tenant_id = NEW.tenant_id AND l.credit_note_id = NEW.id;
+    IF v_gross > finance.invoice_open_minor(NEW.tenant_id, NEW.invoice_id) + 2 * v_lines THEN
+      RAISE EXCEPTION 'finance.credit_note_exceeds_open: the invoice was paid since the credit note was requested'
+        USING ERRCODE = 'check_violation';
+    END IF;
   END IF;
   RETURN NEW;
 END
@@ -20587,7 +20622,7 @@ ALTER FUNCTION finance.guard_refund_credit_note() OWNER TO app_migrator;
 -- Name: FUNCTION guard_refund_credit_note(); Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON FUNCTION finance.guard_refund_credit_note() IS 'A withdrawal refund''s credit note: requested with the refund, issued only once it is approved (Milestone 2 task 6).';
+COMMENT ON FUNCTION finance.guard_refund_credit_note() IS 'A withdrawal refund''s credit note: requested with the refund, issued only once it succeeded and within the open balance (Milestone 2 task 6).';
 
 --
 -- Name: guard_refund_rule_version_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator

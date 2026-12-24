@@ -12,8 +12,9 @@ import {
 // would stay open on the invoice. So the refund request also requests a
 // credit note of that rest (finance.withdrawal_credit_lines(), net per
 // tuition line), linked to the refund. A second person issues it through
-// the usual credit note decision once the refund is approved (the database
-// refuses it earlier); a rejected refund rejects its note with it.
+// the usual credit note decision once the refund has succeeded and while it
+// is not more than is still open (the database refuses it otherwise); a
+// rejected or failed refund rejects its note with it.
 
 /**
  * Requests the credit note of a withdrawal refund's unpaid rest in the
@@ -61,14 +62,16 @@ export async function requestUnpaidRestCreditNote(
 }
 
 /**
- * Rejects the still requested credit note of a rejected refund, by the
- * same second person, in the refund decision's transaction.
+ * Rejects the still requested credit note of a rejected or failed refund,
+ * by the second person who decided or sent it, in that step's transaction;
+ * the audit reason says which.
  */
 export async function rejectRefundCreditNote(
   tx: ContextTransaction,
   request: FinanceWriteRequest,
   refundId: string,
   studentId: string,
+  reason: 'refund_rejected' | 'refund_failed',
 ): Promise<void> {
   const rejected = await tx.execute<{ id: string }>(
     sql`UPDATE finance.credit_notes n SET status = 'rejected'
@@ -82,7 +85,7 @@ export async function rejectRefundCreditNote(
     action: 'finance.credit_note.rejected',
     targetType: 'finance.credit_note',
     targetId: noteId,
-    reasonCode: 'refund_rejected',
+    reasonCode: reason,
     subjectPersonId: studentId,
   });
 }

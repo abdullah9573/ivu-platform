@@ -324,7 +324,7 @@ export async function decideRefund(
         subjectPersonId: row.payer_person_id,
       });
       if (status === 'rejected') {
-        await rejectRefundCreditNote(tx, request, refundId, row.payer_person_id);
+        await rejectRefundCreditNote(tx, request, refundId, row.payer_person_id, 'refund_rejected');
       }
       return { id: refundId, value: undefined };
     },
