@@ -41,7 +41,7 @@ export const BILLING_ERROR_STATUS = {
   'finance.credit_note_empty': 422,
   'finance.credit_note_transition': 409,
   'finance.credit_note_issued': 409,
-  // A withdrawal refund's credit note waits for the refund's approval
+  // A withdrawal refund's credit note waits until its refund has succeeded
   // (Milestone 2 task 6).
   'finance.credit_note_waits_for_refund': 409,
   // A payment came in after the unpaid-rest note was requested.
