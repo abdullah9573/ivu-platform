@@ -22,6 +22,8 @@ export {
 } from './leads/application/leads.js';
 export type { LeadCaller, LeadOutcome, LeadWrite } from './leads/application/leads.js';
 export { decideLeadDispute, listLeadDisputes } from './leads/application/lead-disputes.js';
+export { readLeadDailyCap, setLeadDailyCap } from './leads/application/lead-daily-cap.js';
+export type { LeadDailyCapOutcome } from './leads/application/lead-daily-cap.js';
 export type { DisputeOutcome } from './leads/application/lead-disputes.js';
 export {
   createCatalogEntry,

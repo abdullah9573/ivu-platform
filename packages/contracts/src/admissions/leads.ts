@@ -28,6 +28,14 @@ import { PageQuerySchema, pageSchema } from '../common/pagination.js';
 // - POST /v1/lead-disputes/{disputeId}/decision: which side keeps the
 //   person, or both.
 //
+// And for HQ on a franchise (`franchise.lifecycle.activate`, the HQ
+// franchise director; Milestone 1 task 23b):
+//
+// - GET  /v1/tenants/{tenantId}/lead-daily-cap: the franchise's daily lead
+//   limit in force (500 until HQ sets one);
+// - PUT  /v1/tenants/{tenantId}/lead-daily-cap: a new limit, naming the
+//   version read (0 for the default); audited with the old and new limit.
+//
 // Request schemas are strict: a field that would set the tenant, the
 // status, the counsellor, a time or who captured the consent is refused
 // with 400 (API-1). Every POST needs an Idempotency-Key.
@@ -256,6 +264,37 @@ export const DecideLeadDisputeRequestSchema = z.strictObject({
   decision: LeadDisputeDecisionSchema,
 });
 
+/**
+ * The daily lead limit of a tenant without an HQ setting (owner decision
+ * 2026-12-22, task 23); the database guard has the same default.
+ */
+export const DEFAULT_LEAD_DAILY_CAP = 500;
+/** The highest daily lead limit HQ may set (task 23b; the database checks it too). */
+export const MAX_LEAD_DAILY_CAP = 10_000;
+
+const DAILY_CAP = z.number().int().min(1).max(MAX_LEAD_DAILY_CAP);
+
+/** A tenant's daily lead limit in force (task 23b). */
+export const LeadDailyCapSchema = z.strictObject({
+  tenantId: UUID,
+  /** New leads allowed in any rolling 24 hours. */
+  dailyCap: DAILY_CAP,
+  /** True while HQ has never set a limit (the default applies). */
+  isDefault: z.boolean(),
+  /** The setting's version; 0 for the default. Name it when changing the limit. */
+  version: z.number().int().min(0),
+  /** The HQ person who set the limit in force; null for the default. */
+  setBy: UUID.nullable(),
+  setAt: z.iso.datetime().nullable(),
+});
+
+/** Body of PUT /v1/tenants/{tenantId}/lead-daily-cap. */
+export const SetLeadDailyCapRequestSchema = z.strictObject({
+  dailyCap: DAILY_CAP,
+  /** The version read (optimistic lock); a stale one answers 409. */
+  version: z.number().int().min(0).max(2_147_483_647),
+});
+
 /** Lead status. */
 export type LeadStatus = z.infer<typeof LeadStatusSchema>;
 /** A step on a lead, or the duplicate check. */
@@ -292,3 +331,7 @@ export type LeadDisputeStatus = z.infer<typeof LeadDisputeStatusSchema>;
 export type ListLeadDisputesQuery = z.infer<typeof ListLeadDisputesQuerySchema>;
 /** Body of POST /v1/lead-disputes/{disputeId}/decision. */
 export type DecideLeadDisputeRequest = z.infer<typeof DecideLeadDisputeRequestSchema>;
+/** A tenant's daily lead limit in force. */
+export type LeadDailyCap = z.infer<typeof LeadDailyCapSchema>;
+/** Body of PUT /v1/tenants/{tenantId}/lead-daily-cap. */
+export type SetLeadDailyCapRequest = z.infer<typeof SetLeadDailyCapRequestSchema>;

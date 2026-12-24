@@ -41,6 +41,8 @@ const REFUSALS: Readonly<
   },
   'admissions.contact_rate_limited': { status: 429, code: 'admissions.contact_rate_limited' },
   'admissions.lead_daily_cap': { status: 429, code: 'admissions.lead_daily_cap' },
+  // HQ's daily lead limit (task 23b): out of range is a bad value.
+  'admissions.lead_cap_invalid': { status: 422, code: 'admissions.lead_cap_invalid' },
   'privacy.notice_not_valid': { status: 422, code: 'admissions.consent_notice_invalid' },
   // A hold placed between the check and the shred (task 24): the generic
   // retry answer, never one that names the hold (SEC-08).
@@ -88,6 +90,35 @@ export function databaseRefusal(error: unknown): DatabaseRefusal | undefined {
         prefix: /^((?:admissions|privacy)\.[a-z_]+):/.exec(current.message)?.[1],
         constraint: typeof constraint === 'string' ? constraint : undefined,
       };
+    }
+    current = current.cause;
+  }
+  return undefined;
+}
+
+/** The count and the limit of a lead refused at the tenant's daily limit (task 23b). */
+export interface LeadDailyCapRefusal {
+  readonly leadCount: number;
+  readonly dailyCap: number;
+}
+
+const DAILY_CAP_MESSAGE =
+  /^admissions\.lead_daily_cap: (\d{1,9}) new leads in the last day reach the limit of (\d{1,5})$/;
+
+/**
+ * The count and limit of a daily-limit refusal (the lead guard's message,
+ * migration 20261229200300), for its audit event only: the message never
+ * reaches the client (API-8). Undefined for any other error.
+ */
+export function leadDailyCapRefusal(error: unknown): LeadDailyCapRefusal | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current instanceof Error; depth += 1) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) {
+      if (code !== '54000') return undefined;
+      const match = DAILY_CAP_MESSAGE.exec(current.message);
+      if (match === null) return undefined;
+      return { leadCount: Number(match[1]), dailyCap: Number(match[2]) };
     }
     current = current.cause;
   }

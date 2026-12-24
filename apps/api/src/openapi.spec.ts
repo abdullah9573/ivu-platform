@@ -290,6 +290,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/tenants/{tenantId}/invoices/{invoiceId}/cancel',
       '/v1/tenants/{tenantId}/invoices/{invoiceId}/credit-notes',
       '/v1/tenants/{tenantId}/invoices/{invoiceId}/issue',
+      // HQ's daily lead limit of a franchise (Milestone 1 task 23b).
+      '/v1/tenants/{tenantId}/lead-daily-cap',
       // Franchise leads and the duplicate check (Milestone 1 task 23).
       '/v1/tenants/{tenantId}/leads',
       '/v1/tenants/{tenantId}/leads/form',

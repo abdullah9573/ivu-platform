@@ -3188,6 +3188,7 @@ DECLARE
   v_dedupe boolean := CURRENT_USER = 'fn_admissions_dedupe';
   v_submit boolean := CURRENT_USER = 'fn_admissions_submit';
   v_count bigint;
+  v_cap integer;
 BEGIN
   -- A signed-in person, except the deferred shred of fn_admissions_submit,
   -- which the worker runs after a legal hold ends (task 24).
@@ -3206,16 +3207,28 @@ BEGIN
       RAISE EXCEPTION 'admissions.lead_status_invalid: a lead starts as new'
         USING ERRCODE = 'check_violation';
     END IF;
-    -- At most 500 new leads per tenant per day (owner decision 2026-12-22,
-    -- recommended solution), counted under the tenant's lead lock (advisory
-    -- key 11, keyed class 73868511).
-    -- TODO(M1-21): make the daily lead cap a per-franchise setting.
+    -- The tenant's daily lead limit (task 23b; owner decisions 2026-12-22
+    -- and 2026-12-23): HQ's latest setting for the tenant, else 500, read
+    -- after the tenant's lead lock (advisory key 11, keyed class 73868511)
+    -- so a parallel creation or limit change is seen; the new leads of the
+    -- last day (rolling) are counted under the same lock, so parallel
+    -- requests cannot pass the limit. The message carries the count and
+    -- the limit for the refusal's audit event; the API never shows it.
+    -- The limit is read as the inserting role (only app_api, in the
+    -- tenant's scope): a new lead writer needs a SELECT policy on
+    -- admissions.lead_daily_caps for the same tenant (apps/api/AGENTS.md).
     PERFORM pg_catalog.pg_advisory_xact_lock(73868511, pg_catalog.hashtext(NEW.tenant_id::text));
+    SELECT c.daily_cap INTO v_cap FROM admissions.lead_daily_caps c
+     WHERE c.tenant_id = NEW.tenant_id
+     ORDER BY c.version DESC
+     LIMIT 1;
+    v_cap := COALESCE(v_cap, 500);
     SELECT pg_catalog.count(*) INTO v_count FROM admissions.leads l
      WHERE l.tenant_id = NEW.tenant_id
        AND l.created_at > pg_catalog.clock_timestamp() - interval '1 day';
-    IF v_count >= 500 THEN
-      RAISE EXCEPTION 'admissions.lead_daily_cap: 500 new leads per tenant per day'
+    IF v_count >= v_cap THEN
+      RAISE EXCEPTION 'admissions.lead_daily_cap: % new leads in the last day reach the limit of %',
+        v_count, v_cap
         USING ERRCODE = 'program_limit_exceeded';
     END IF;
     NEW.created_by := v_me;
@@ -3372,7 +3385,7 @@ ALTER FUNCTION admissions.guard_lead_change() OWNER TO app_migrator;
 -- Name: FUNCTION guard_lead_change(); Type: COMMENT; Schema: admissions; Owner: app_migrator
 --
 
-COMMENT ON FUNCTION admissions.guard_lead_change() IS 'Lead guard: actors and times from the context, allowed steps only, first contact with evidence and a per-tenant limit (task 23); conversion and shredding of converted leads (task 24).';
+COMMENT ON FUNCTION admissions.guard_lead_change() IS 'Lead guard: actors and times from the context, the tenant''s daily lead limit, allowed steps only, first contact with evidence and a per-tenant limit (tasks 23, 23b); conversion and shredding of converted leads (task 24).';
 
 --
 -- Name: guard_offer_change(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
@@ -4932,6 +4945,62 @@ ALTER FUNCTION admissions.search_published_catalog_entries(p_country text, p_pro
 --
 
 COMMENT ON FUNCTION admissions.search_published_catalog_entries(p_country text, p_program_versions uuid[], p_modes text[], p_after uuid, p_limit integer) IS 'Public catalog: a keyset page of the entries published now, filtered before paging (CMS-ADM-01; task 22b).';
+
+--
+-- Name: set_lead_daily_cap(uuid, integer, integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_lead_cap
+--
+
+CREATE FUNCTION admissions.set_lead_daily_cap(p_tenant_id uuid, p_daily_cap integer, p_expected_version integer) RETURNS TABLE(old_cap integer, new_cap integer, new_version integer)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_version integer;
+  v_current integer;
+BEGIN
+  -- HQ only, checked again in the database (TEN-01): the tenant is in the
+  -- caller's verified scope and the caller holds HQ's franchise permission
+  -- on it; a franchise's own staff never pass.
+  IF v_me IS NULL OR NOT core.caller_may_set_lead_cap(p_tenant_id) THEN
+    RAISE EXCEPTION 'admissions.permission_denied: only HQ changes a daily lead limit'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF p_daily_cap IS NULL OR p_daily_cap < 1 OR p_daily_cap > 10000 THEN
+    RAISE EXCEPTION 'admissions.lead_cap_invalid: a daily lead limit is a whole number from 1 to 10000'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- The tenant's lead lock (advisory key 11): changes of one tenant run one
+  -- at a time, and a lead created after this commit reads the new limit.
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868511, pg_catalog.hashtext(p_tenant_id::text));
+  SELECT c.version, c.daily_cap INTO v_version, v_current FROM admissions.lead_daily_caps c
+   WHERE c.tenant_id = p_tenant_id
+   ORDER BY c.version DESC
+   LIMIT 1;
+  v_version := COALESCE(v_version, 0);
+  v_current := COALESCE(v_current, 500);
+  -- Optimistic lock (D8): the caller names the version they read (0 for
+  -- the default), so two HQ people never overwrite each other unseen.
+  IF p_expected_version IS DISTINCT FROM v_version THEN
+    RAISE EXCEPTION 'admissions.version_conflict: the daily lead limit changed since it was read'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  INSERT INTO admissions.lead_daily_caps (tenant_id, version, daily_cap, previous_cap, set_by)
+  VALUES (p_tenant_id, v_version + 1, p_daily_cap, v_current, v_me);
+  old_cap := v_current;
+  new_cap := p_daily_cap;
+  new_version := v_version + 1;
+  RETURN NEXT;
+END
+$$;
+
+ALTER FUNCTION admissions.set_lead_daily_cap(p_tenant_id uuid, p_daily_cap integer, p_expected_version integer) OWNER TO fn_admissions_lead_cap;
+
+--
+-- Name: FUNCTION set_lead_daily_cap(p_tenant_id uuid, p_daily_cap integer, p_expected_version integer); Type: COMMENT; Schema: admissions; Owner: fn_admissions_lead_cap
+--
+
+COMMENT ON FUNCTION admissions.set_lead_daily_cap(p_tenant_id uuid, p_daily_cap integer, p_expected_version integer) IS 'HQ sets a tenant''s daily lead limit (1 to 10000) at the version it read; returns the limit before and after and the new version (task 23b).';
 
 --
 -- Name: shred_converted_leads(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_submit
@@ -7929,6 +7998,23 @@ ALTER FUNCTION core.caller_holds_ticket_permission(p_tenant_id uuid, p_permissio
 --
 
 COMMENT ON FUNCTION core.caller_holds_ticket_permission(p_tenant_id uuid, p_permission_code text) IS 'The signed-in caller holds one of the three helpdesk permissions on a tenant (Milestone 1 task 55).';
+
+--
+-- Name: caller_may_set_lead_cap(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_may_set_lead_cap(p_tenant_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_tenant_id IS NOT NULL) AND (p_tenant_id <> app.hq_tenant_id()) AND (p_tenant_id = ANY (app.tenant_ids())) AND (app.person_id() IS NOT NULL) AND core.has_permission(app.person_id(), p_tenant_id, 'franchise.lifecycle.activate'::text));
+
+ALTER FUNCTION core.caller_may_set_lead_cap(p_tenant_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_may_set_lead_cap(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_may_set_lead_cap(p_tenant_id uuid) IS 'The signed-in caller may change the tenant''s daily lead limit: HQ''s franchise permission on a tenant in scope (Milestone 1 task 23b).';
 
 --
 -- Name: role_grantability; Type: TABLE; Schema: core; Owner: app_migrator
@@ -31437,6 +31523,75 @@ COMMENT ON COLUMN admissions.identity_confirmations.confirmed_by IS 'class=inter
 COMMENT ON COLUMN admissions.identity_confirmations.created_at IS 'class=internal';
 
 --
+-- Name: lead_daily_caps; Type: TABLE; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TABLE admissions.lead_daily_caps (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    version integer NOT NULL,
+    daily_cap integer NOT NULL,
+    previous_cap integer NOT NULL,
+    set_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT lead_daily_caps_previous_range CHECK (((previous_cap >= 1) AND (previous_cap <= 10000))),
+    CONSTRAINT lead_daily_caps_range CHECK (((daily_cap >= 1) AND (daily_cap <= 10000))),
+    CONSTRAINT lead_daily_caps_version_positive CHECK ((version >= 1))
+);
+
+ALTER TABLE ONLY admissions.lead_daily_caps FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE admissions.lead_daily_caps OWNER TO app_migrator;
+
+--
+-- Name: TABLE lead_daily_caps; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON TABLE admissions.lead_daily_caps IS 'Every daily lead limit HQ set for a tenant (task 23b); the latest version is in force, else 500; written only by set_lead_daily_cap().';
+
+--
+-- Name: COLUMN lead_daily_caps.tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_daily_caps.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN lead_daily_caps.id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_daily_caps.id IS 'class=internal';
+
+--
+-- Name: COLUMN lead_daily_caps.version; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_daily_caps.version IS 'class=internal';
+
+--
+-- Name: COLUMN lead_daily_caps.daily_cap; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_daily_caps.daily_cap IS 'class=internal';
+
+--
+-- Name: COLUMN lead_daily_caps.previous_cap; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_daily_caps.previous_cap IS 'class=internal';
+
+--
+-- Name: COLUMN lead_daily_caps.set_by; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_daily_caps.set_by IS 'class=internal';
+
+--
+-- Name: COLUMN lead_daily_caps.created_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.lead_daily_caps.created_at IS 'class=internal';
+
+--
 -- Name: lead_dispute_links; Type: TABLE; Schema: admissions; Owner: app_migrator
 --
 
@@ -44860,6 +45015,20 @@ ALTER TABLE ONLY admissions.identity_confirmations
     ADD CONSTRAINT identity_confirmations_pkey PRIMARY KEY (id);
 
 --
+-- Name: lead_daily_caps lead_daily_caps_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.lead_daily_caps
+    ADD CONSTRAINT lead_daily_caps_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: lead_daily_caps lead_daily_caps_version_unique; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.lead_daily_caps
+    ADD CONSTRAINT lead_daily_caps_version_unique UNIQUE (tenant_id, version);
+
+--
 -- Name: lead_dispute_links lead_dispute_links_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
 --
 
@@ -48357,6 +48526,12 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON admissions.eligibility
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON admissions.identity_confirmations FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: lead_daily_caps append_only_row; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON admissions.lead_daily_caps FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: lead_dispute_links append_only_row; Type: TRIGGER; Schema: admissions; Owner: app_migrator
 --
 
@@ -48415,6 +48590,12 @@ CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON admissions.eligibility_de
 --
 
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON admissions.identity_confirmations FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: lead_daily_caps append_only_truncate; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON admissions.lead_daily_caps FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
 -- Name: lead_dispute_links append_only_truncate; Type: TRIGGER; Schema: admissions; Owner: app_migrator
@@ -53015,6 +53196,12 @@ CREATE POLICY hq_select ON admissions.identity_confirmations FOR SELECT TO app_a
    FROM admissions.applications a))));
 
 --
+-- Name: lead_daily_caps hq_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON admissions.lead_daily_caps FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
 -- Name: lead_dispute_links hq_select; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
@@ -53106,6 +53293,24 @@ ALTER TABLE admissions.identity_confirmations ENABLE ROW LEVEL SECURITY;
 --
 
 CREATE POLICY identity_index_select ON admissions.applications FOR SELECT TO fn_core_identity USING ((status <> 'draft'::text));
+
+--
+-- Name: lead_daily_caps lead_cap_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY lead_cap_insert ON admissions.lead_daily_caps FOR INSERT TO fn_admissions_lead_cap WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (set_by = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: lead_daily_caps lead_cap_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY lead_cap_select ON admissions.lead_daily_caps FOR SELECT TO fn_admissions_lead_cap USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: lead_daily_caps; Type: ROW SECURITY; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE admissions.lead_daily_caps ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: lead_dispute_links; Type: ROW SECURITY; Schema: admissions; Owner: app_migrator
@@ -53500,6 +53705,12 @@ CREATE POLICY t_select ON admissions.duplicate_person_events FOR SELECT TO app_a
 --
 
 CREATE POLICY t_select ON admissions.duplicate_person_flags FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: lead_daily_caps t_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY t_select ON admissions.lead_daily_caps FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: lead_dispute_links t_select; Type: POLICY; Schema: admissions; Owner: app_migrator
@@ -57347,6 +57558,7 @@ GRANT USAGE ON SCHEMA admissions TO fn_services_safeguarding;
 GRANT USAGE ON SCHEMA admissions TO fn_sis_enrollment;
 GRANT USAGE ON SCHEMA admissions TO fn_admissions_equivalence;
 GRANT USAGE ON SCHEMA admissions TO fn_services_helpdesk;
+GRANT USAGE ON SCHEMA admissions TO fn_admissions_lead_cap;
 
 --
 -- Name: SCHEMA app; Type: ACL; Schema: -; Owner: app_migrator
@@ -57392,6 +57604,7 @@ GRANT USAGE ON SCHEMA app TO fn_core_self_profile;
 GRANT USAGE ON SCHEMA app TO fn_admissions_equivalence;
 GRANT USAGE ON SCHEMA app TO fn_services_helpdesk;
 GRANT USAGE ON SCHEMA app TO fn_franchise_renewal;
+GRANT USAGE ON SCHEMA app TO fn_admissions_lead_cap;
 
 --
 -- Name: SCHEMA audit; Type: ACL; Schema: -; Owner: app_migrator
@@ -57455,6 +57668,7 @@ GRANT USAGE ON SCHEMA core TO fn_sis_enrollment;
 GRANT USAGE ON SCHEMA core TO fn_admissions_equivalence;
 GRANT USAGE ON SCHEMA core TO fn_services_helpdesk;
 GRANT USAGE ON SCHEMA core TO fn_franchise_renewal;
+GRANT USAGE ON SCHEMA core TO fn_admissions_lead_cap;
 
 --
 -- Name: SCHEMA curriculum; Type: ACL; Schema: -; Owner: app_migrator
@@ -57617,6 +57831,7 @@ GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_links;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_equivalence;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_services_helpdesk;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_franchise_renewal;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_lead_cap;
 
 --
 -- Name: TABLE applications; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -58235,6 +58450,13 @@ REVOKE ALL ON FUNCTION admissions.search_published_catalog_entries(p_country tex
 GRANT ALL ON FUNCTION admissions.search_published_catalog_entries(p_country text, p_program_versions uuid[], p_modes text[], p_after uuid, p_limit integer) TO app_api;
 
 --
+-- Name: FUNCTION set_lead_daily_cap(p_tenant_id uuid, p_daily_cap integer, p_expected_version integer); Type: ACL; Schema: admissions; Owner: fn_admissions_lead_cap
+--
+
+REVOKE ALL ON FUNCTION admissions.set_lead_daily_cap(p_tenant_id uuid, p_daily_cap integer, p_expected_version integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.set_lead_daily_cap(p_tenant_id uuid, p_daily_cap integer, p_expected_version integer) TO app_api;
+
+--
 -- Name: FUNCTION shred_converted_leads(p_person_id uuid, p_request_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_submit
 --
 
@@ -58371,6 +58593,7 @@ GRANT ALL ON FUNCTION app.person_id() TO fn_core_self_profile;
 GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_equivalence;
 GRANT ALL ON FUNCTION app.person_id() TO fn_services_helpdesk;
 GRANT ALL ON FUNCTION app.person_id() TO fn_franchise_renewal;
+GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_lead_cap;
 
 --
 -- Name: FUNCTION refuse_append_only_change(); Type: ACL; Schema: app; Owner: app_migrator
@@ -58476,6 +58699,7 @@ GRANT ALL ON FUNCTION app.tenant_ids() TO fn_sis_links;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_equivalence;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_services_helpdesk;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_franchise_renewal;
+GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_lead_cap;
 
 --
 -- Name: FUNCTION add_truncate_guards(); Type: ACL; Schema: audit; Owner: app_migrator
@@ -59146,6 +59370,13 @@ REVOKE ALL ON FUNCTION core.holds_own_tenant_permission(p_person_id uuid, p_tena
 
 REVOKE ALL ON FUNCTION core.caller_holds_ticket_permission(p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.caller_holds_ticket_permission(p_tenant_id uuid, p_permission_code text) TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION caller_may_set_lead_cap(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_may_set_lead_cap(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_may_set_lead_cap(p_tenant_id uuid) TO fn_admissions_lead_cap;
 
 --
 -- Name: TABLE role_grantability; Type: ACL; Schema: core; Owner: app_migrator
@@ -64644,6 +64875,44 @@ GRANT INSERT(document_id) ON TABLE admissions.identity_confirmations TO fn_admis
 --
 
 GRANT INSERT(confirmed_by) ON TABLE admissions.identity_confirmations TO fn_admissions_eligibility;
+
+--
+-- Name: TABLE lead_daily_caps; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE admissions.lead_daily_caps TO app_api;
+GRANT SELECT ON TABLE admissions.lead_daily_caps TO app_api_hq;
+GRANT SELECT ON TABLE admissions.lead_daily_caps TO fn_admissions_lead_cap;
+
+--
+-- Name: COLUMN lead_daily_caps.tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE admissions.lead_daily_caps TO fn_admissions_lead_cap;
+
+--
+-- Name: COLUMN lead_daily_caps.version; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(version) ON TABLE admissions.lead_daily_caps TO fn_admissions_lead_cap;
+
+--
+-- Name: COLUMN lead_daily_caps.daily_cap; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(daily_cap) ON TABLE admissions.lead_daily_caps TO fn_admissions_lead_cap;
+
+--
+-- Name: COLUMN lead_daily_caps.previous_cap; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(previous_cap) ON TABLE admissions.lead_daily_caps TO fn_admissions_lead_cap;
+
+--
+-- Name: COLUMN lead_daily_caps.set_by; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(set_by) ON TABLE admissions.lead_daily_caps TO fn_admissions_lead_cap;
 
 --
 -- Name: TABLE lead_dispute_links; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -70742,7 +71011,7 @@ GRANT SELECT(student_number) ON TABLE sis.students TO app_api;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_retention [admin], fn_sis_retention [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_retention [admin], fn_sis_retention [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
@@ -70753,6 +71022,7 @@ GRANT SELECT(student_number) ON TABLE sis.students TO app_api;
 -- fn_admissions_eligibility NOLOGIN NOINHERIT
 -- fn_admissions_equivalence NOLOGIN NOINHERIT
 -- fn_admissions_history NOLOGIN NOINHERIT
+-- fn_admissions_lead_cap NOLOGIN NOINHERIT
 -- fn_admissions_listing NOLOGIN NOINHERIT
 -- fn_admissions_offers NOLOGIN NOINHERIT
 -- fn_admissions_retention NOLOGIN NOINHERIT

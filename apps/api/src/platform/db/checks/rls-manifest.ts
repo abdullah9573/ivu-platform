@@ -129,6 +129,11 @@ const ADMISSIONS_OFFERS_OWNER = 'fn_admissions_offers';
  */
 const ADMISSIONS_EQUIVALENCE_OWNER = 'fn_admissions_equivalence';
 /**
+ * Owner of admissions.set_lead_daily_cap(), the only writer of the
+ * per-tenant daily lead limits (Milestone 1 task 23b).
+ */
+const ADMISSIONS_LEAD_CAP_OWNER = 'fn_admissions_lead_cap';
+/**
  * Owner of the student record definers, the only writer of students,
  * program enrollments and the sis status history (Milestone 1 task 28).
  */
@@ -1968,6 +1973,28 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         'pii_shredded_at',
         'matching_disabled_at',
         'dek_destroyed_at',
+      ]),
+    },
+  },
+  // The per-tenant daily lead limits (Milestone 1 task 23b; append-only):
+  // the tenant's staff read them (the lead guard runs as the caller), HQ
+  // through its scope; only the lead-limit owner writes them.
+  {
+    table: 'admissions.lead_daily_caps',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [ADMISSIONS_LEAD_CAP_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      [ADMISSIONS_LEAD_CAP_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'version',
+        'daily_cap',
+        'previous_cap',
+        'set_by',
       ]),
     },
   },
@@ -3878,6 +3905,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     HELPDESK_OWNER,
     ADMISSIONS_OFFERS_OWNER,
     ADMISSIONS_EQUIVALENCE_OWNER,
+    ADMISSIONS_LEAD_CAP_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
     FRANCHISE_RENEWAL_OWNER,
@@ -3897,6 +3925,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     HELPDESK_OWNER,
     ADMISSIONS_OFFERS_OWNER,
     ADMISSIONS_EQUIVALENCE_OWNER,
+    ADMISSIONS_LEAD_CAP_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
     FRANCHISE_RENEWAL_OWNER,
@@ -3918,6 +3947,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     HELPDESK_OWNER,
     ADMISSIONS_OFFERS_OWNER,
     ADMISSIONS_EQUIVALENCE_OWNER,
+    ADMISSIONS_LEAD_CAP_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
     SELF_PROFILE_OWNER,
@@ -4571,6 +4601,10 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     ['app_api'],
   'admissions.decide_credit_transfer(uuid, boolean, text, uuid)': ['app_api'],
   'admissions.credit_transfer_document_file(uuid)': ['app_api'],
+  // The per-tenant daily lead limit (Milestone 1 task 23b): core answers the
+  // caller's HQ permission to the lead-limit owner only; the API sets it.
+  'core.caller_may_set_lead_cap(uuid)': [ADMISSIONS_LEAD_CAP_OWNER],
+  'admissions.set_lead_daily_cap(uuid, integer, integer)': ['app_api'],
   // The safeguarding route (Milestone 1 task 45): core answers the caller's
   // safeguarding permission and whether a person is a current officer to the
   // safeguarding owner only, and the officer's address to the email job; the

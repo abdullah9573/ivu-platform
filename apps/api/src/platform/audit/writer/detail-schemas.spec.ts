@@ -79,7 +79,7 @@ describe('plain audit details (D12, threat model AUD-5)', () => {
     expect(message).toBe('audit.details_key_not_registered');
   });
 
-  it('registers only the tenant-tree, policy-guard, franchise lifecycle, enrollment-gate, incident query and refused-webhook actions, each with its migration row', () => {
+  it('registers only the tenant-tree, policy-guard, franchise lifecycle, enrollment-gate, incident query, refused-webhook and lead-limit actions, each with its migration row', () => {
     expect(
       AUDIT_DETAIL_SCHEMAS.map((schema) => `${schema.action}@${schema.schemaVersion}`),
     ).toEqual([
@@ -94,6 +94,8 @@ describe('plain audit details (D12, threat model AUD-5)', () => {
       'compliance.enrollment.denied@1',
       'security.incident.affected_tenants_queried@1',
       'finance.webhook.refused@1',
+      'admissions.lead_daily_cap.changed@1',
+      'admissions.lead.create_refused@1',
     ]);
   });
 

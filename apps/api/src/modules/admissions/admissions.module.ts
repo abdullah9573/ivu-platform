@@ -27,6 +27,7 @@ import {
   ADMISSIONS_FILE_STORAGE,
   ADMISSIONS_KEY_STORE,
 } from './leads/api/admissions-tokens.js';
+import { LeadDailyCapController } from './leads/api/lead-daily-cap.controller.js';
 import { LeadDisputesController } from './leads/api/lead-disputes.controller.js';
 import { LeadsController } from './leads/api/leads.controller.js';
 import {
@@ -56,7 +57,7 @@ export interface AdmissionsModuleOptions {
 /**
  * The admissions module: franchise leads with their consent, the
  * duplicate-lead check and the HQ dispute queue (Milestone 1 task 23,
- * OPS-02), the tenants' catalog entries with the public program catalog
+ * OPS-02) with HQ's per-tenant daily lead limit (task 23b), the tenants' catalog entries with the public program catalog
  * (Milestone 1 task 22, CMS-ADM-01), and applications with their documents
  * (Milestone 1 task 24, CMS-ADM-02), and the HQ queue of duplicate
  * persons found at submission (Milestone 1 task 25), and eligibility decisions
@@ -72,6 +73,7 @@ export class AdmissionsModule {
       controllers: [
         LeadsController,
         LeadDisputesController,
+        LeadDailyCapController,
         CatalogEntriesController,
         PublicCatalogController,
         ApplicantApplicationsController,

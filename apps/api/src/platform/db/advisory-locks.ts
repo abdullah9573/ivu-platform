@@ -112,7 +112,10 @@ export const ADVISORY_LOCK_KEYS = {
    * admissions.guard_lead_change(): a keyed lock class, not a single lock.
    * The duplicate checks and contacted steps of one tenant run one at a
    * time, so their per-minute and daily limits count every earlier one (threat
-   * model PG-12; Milestone 1 task 23). Transaction-level.
+   * model PG-12; Milestone 1 task 23). A new lead and
+   * admissions.set_lead_daily_cap() take it too, so the tenant's daily lead
+   * limit is read and counted after every earlier creation and change
+   * (Milestone 1 task 23b). Transaction-level.
    */
   duplicateLeadChecks: 11,
   /**
