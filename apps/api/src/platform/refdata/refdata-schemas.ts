@@ -9,7 +9,7 @@ import * as z from 'zod';
 // Sensitive files (owner decision 2026-12-19: compliance, curriculum and
 // the role catalog) carry an `approvals` list; every change adds an entry
 // naming who must approve it and the SHA-256 of the data it covers. See
-// refdata-files.ts for the check.
+// refdata-parse.ts for the check.
 
 /** A lowercase canonical UUID, as PostgreSQL prints it (fixed ids, D23). */
 const id = z
@@ -42,7 +42,7 @@ const jsonObject = z.record(z.string(), z.json());
 /**
  * One approver record of a sensitive file (owner decision 2026-12-19). The
  * last record's `dataSha256` must equal the hash of the file's data, so a
- * change without a new record fails CI (refdata-files.ts).
+ * change without a new record fails CI (refdata-parse.ts).
  */
 export const approvalSchema = z.strictObject({
   /** Change id, referenced by the rows the change approved. */
@@ -464,7 +464,7 @@ export const FIXTURE_SIGNATORY_PREFIX = 'fixture_';
  * Sign-offs of one row: at most one per role. A signatory is a stable
  * handle, never a name (no personal data in the repository); the owner
  * keeps the register of who holds each handle (Q-29). Completeness and
- * distinct people are checked in refdata-files.ts and by the database
+ * distinct people are checked in policy-references.ts and by the database
  * (migration 20261222100000).
  */
 const signoffs = z
