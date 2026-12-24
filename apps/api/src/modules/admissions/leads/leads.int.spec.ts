@@ -29,6 +29,7 @@ import {
 import { publishedCatalogEntry } from '../../../platform/db/testing/catalog-fixtures.js';
 import { connect, createTestClients } from '../../../platform/db/testing/test-database.js';
 import { forgetCheckAlerts } from './application/check-alerts.js';
+import { createInquiry } from './application/create-inquiry.js';
 import { LocalKeyStore } from '../../../platform/key-store/testing/local-key-store.js';
 import {
   checkDuplicateLead,
@@ -1526,6 +1527,160 @@ describe('franchise leads (task 23, OPS-02)', () => {
         readers: [],
       });
       expect(violations).toEqual([]);
+    });
+  });
+
+  describe('public website inquiries (Milestone 1 task 33, OPS-02)', () => {
+    const PUBLIC_WEBSITE = '019b2a00-0000-7000-8000-000000000033';
+
+    function inquiry(email: string, catalogEntryId: string, change: Record<string, unknown> = {}) {
+      return {
+        givenName: 'Example',
+        familyName: 'Inquirer',
+        email,
+        catalogEntryId,
+        consentNoticeVersionId: LEAD_NOTICE,
+        ...change,
+      };
+    }
+
+    async function leadsWith(tenantId: string, email: string) {
+      return as(
+        directorB,
+        sql`SELECT l.id::text, l.status, l.created_by::text, l.campaign_source,
+                   l.assigned_membership_id::text
+              FROM admissions.leads l
+             WHERE l.tenant_id = ${tenantId}::uuid
+               AND l.email_hmac = ${(await keyStore.blindIndex('lead_email', email)).hmac}`,
+      );
+    }
+
+    it('creates one lead with its web consent in the entry\u2019s own tenant, as the public website', async () => {
+      const entry = await entryOf(franchiseA);
+      const email = fakeEmail('inquiry-new');
+      await expect(
+        createInquiry(
+          api.writer,
+          keyStore,
+          inquiry(email, entry, { campaignSource: 'spring_open_day' }),
+        ),
+      ).resolves.toBeUndefined();
+      const rows = await leadsWith(franchiseA, email);
+      expect(rows).toEqual([
+        expect.objectContaining({
+          status: 'new',
+          created_by: PUBLIC_WEBSITE,
+          campaign_source: 'spring_open_day',
+          assigned_membership_id: null,
+        }),
+      ]);
+      const leadId = rows[0]!.id as string;
+      const consent = await as(
+        directorB,
+        sql`SELECT c.purpose_code, c.method, c.action, c.captured_by::text
+              FROM privacy.consent_events c
+             WHERE c.tenant_id = ${franchiseA}::uuid AND c.subject_id = ${leadId}::uuid`,
+      );
+      expect(consent).toEqual([
+        {
+          purpose_code: 'recruitment_contact',
+          method: 'web',
+          action: 'given',
+          captured_by: PUBLIC_WEBSITE,
+        },
+      ]);
+      expect((await auditRows(franchiseA, leadId)).map((row) => row.action)).toContain(
+        'admissions.lead.created',
+      );
+      // Never in another franchise: the tenant is the entry's, never the caller's.
+      expect(await leadsWith(franchiseB, email)).toEqual([]);
+    });
+
+    it('answers a second inquiry for an open lead the same way and changes nothing', async () => {
+      const entry = await entryOf(franchiseA);
+      const email = fakeEmail('inquiry-duplicate');
+      await createInquiry(api.writer, keyStore, inquiry(email, entry));
+      await expect(
+        createInquiry(api.writer, keyStore, inquiry(email, entry)),
+      ).resolves.toBeUndefined();
+      expect(await leadsWith(franchiseA, email)).toHaveLength(1);
+    });
+
+    it('refuses an unknown entry, a franchise that may not recruit and a stale notice', async () => {
+      const email = fakeEmail('inquiry-refused');
+      expect(
+        await httpStatusOf(createInquiry(api.writer, keyStore, inquiry(email, randomUUID()))),
+      ).toEqual({
+        status: 404,
+        code: undefined,
+      });
+      expect(
+        await httpStatusOf(
+          createInquiry(api.writer, keyStore, inquiry(email, await entryOf(suspended))),
+        ),
+      ).toEqual({ status: 409, code: 'admissions.recruitment_closed' });
+      expect(
+        await httpStatusOf(
+          createInquiry(
+            api.writer,
+            keyStore,
+            inquiry(email, await entryOf(franchiseA), { consentNoticeVersionId: OTHER_NOTICE }),
+          ),
+        ),
+      ).toEqual({ status: 422, code: 'admissions.consent_notice_invalid' });
+    });
+
+    it('keeps the franchise\u2019s daily lead limit', async () => {
+      const tenant = await newFranchise('active');
+      const body = { dailyCap: 1, version: 0 };
+      await setLeadDailyCap(api.writer, {
+        caller: await callerOf(directorB),
+        tenantId: tenant,
+        idempotency: idempotency('PUT /v1/tenants/{tenantId}/lead-daily-cap', body),
+        body,
+      });
+      const entry = await entryOf(tenant);
+      await createInquiry(api.writer, keyStore, inquiry(fakeEmail('inquiry-cap-1'), entry));
+      expect(
+        await httpStatusOf(
+          createInquiry(api.writer, keyStore, inquiry(fakeEmail('inquiry-cap-2'), entry)),
+        ),
+      ).toEqual({ status: 429, code: 'admissions.inquiries_busy' });
+    });
+
+    it('still refuses an insert without a signed-in person by any other role (both guards)', async () => {
+      const entry = await entryOf(franchiseA);
+      const failure = (query: SQL) =>
+        withTransactionContext(
+          api.writer,
+          { tenantIds: [franchiseA], personId: null, scopeAll: false },
+          (tx) => tx.execute(query),
+        ).then(
+          () => 'inserted',
+          (error: Error) => (error.cause as Error | undefined)?.message ?? error.message,
+        );
+      const sealedName = Buffer.from(
+        (await keyStore.encrypt(`dek:${await keyStore.createDataKey()}`, Buffer.from('Example')))
+          .bytes,
+      );
+      expect(
+        await failure(
+          sql`INSERT INTO admissions.leads (tenant_id, catalog_entry_id, campaign_source, dek_id,
+                                            given_name_enc, family_name_enc, email_enc, email_hmac,
+                                            hmac_key_version)
+              VALUES (${franchiseA}::uuid, ${entry}::uuid, 'website', ${randomUUID()}::uuid,
+                      ${sealedName}, ${sealedName}, ${sealedName},
+                      ${(await keyStore.blindIndex('lead_email', fakeEmail('inquiry-raw'))).hmac}, 1)`,
+        ),
+      ).toContain('admissions.lead_needs_person');
+      expect(
+        await failure(
+          sql`INSERT INTO privacy.consent_events (tenant_id, subject_type, subject_id, purpose_code,
+                                                  notice_version_id, action, method)
+              VALUES (${franchiseA}::uuid, 'lead', ${randomUUID()}::uuid, 'recruitment_contact',
+                      ${LEAD_NOTICE}::uuid, 'given', 'web')`,
+        ),
+      ).toContain('privacy.consent_needs_person');
     });
   });
 });

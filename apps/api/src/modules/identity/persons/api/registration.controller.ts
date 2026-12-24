@@ -23,6 +23,7 @@ import {
   CurrentRegistrant,
   IDENTITY_STORE,
   KeyStoreError,
+  assertPublicPathOpen,
   PERSONAL_DATA_KEY_STORE,
   RegistrationRoute,
   SelfPermission,
@@ -87,7 +88,7 @@ export class RegistrationController {
     @Body() body: RegisterPersonDto,
     @CurrentRegistrant() registrant: Registrant | undefined,
   ): Promise<RegisteredPerson> {
-    if (!this.enabled) throw new ForbiddenException({ code: 'identity.registration_closed' });
+    assertPublicPathOpen(this.enabled, 'identity.registration_closed');
     if (registrant === undefined) throw new RegistrantMissingError('no registrant');
     try {
       const registered = await registerSelf(this.api.writer, this.keyStore, this.identities, {

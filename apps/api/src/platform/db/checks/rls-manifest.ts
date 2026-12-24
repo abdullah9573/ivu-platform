@@ -135,6 +135,8 @@ const ADMISSIONS_EQUIVALENCE_OWNER = 'fn_admissions_equivalence';
  * per-tenant daily lead limits (Milestone 1 task 23b).
  */
 const ADMISSIONS_LEAD_CAP_OWNER = 'fn_admissions_lead_cap';
+/** The NOLOGIN owner of the public website inquiry definer (Milestone 1 task 33). */
+const ADMISSIONS_INQUIRIES_OWNER = 'fn_admissions_inquiries';
 /**
  * Owner of the student record definers, the only writer of students,
  * program enrollments and the sis status history (Milestone 1 task 28).
@@ -1033,6 +1035,12 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
       ? { fn_franchise_agreements: ['SELECT'] as const }
       : {}),
     ...(table === 'privacy.retention_rules' ? { fn_privacy_retention: ['SELECT'] as const } : {}),
+    // The consent guard checks the notice as the inquiry definer (task 33).
+    ...(['privacy.purposes', 'privacy.notice_versions', 'privacy.notice_version_purposes'].includes(
+      table,
+    )
+      ? { [ADMISSIONS_INQUIRIES_OWNER]: ['SELECT'] as const }
+      : {}),
     ...(table === 'curriculum.eligibility_rule_versions'
       ? { [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'] as const }
       : {}),
@@ -2196,6 +2204,14 @@ const CATALOG_TABLES: readonly ManifestTable[] = [
       [ADMISSIONS_ELIGIBILITY_OWNER]: columns('SELECT', ['id', 'country_code', 'delivery_mode']),
       // And of the offer, acceptance and appeal steps (task 27).
       [ADMISSIONS_OFFERS_OWNER]: columns('SELECT', ['id', 'country_code', 'delivery_mode']),
+      // The public inquiry finds the published entry's tenant (task 33).
+      [ADMISSIONS_INQUIRIES_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'id',
+        'status',
+        'published_from',
+        'published_to',
+      ]),
     },
   },
   // The public catalog read model (task 22c, option A of PR #87): published
@@ -2434,6 +2450,25 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         'status',
         'converted_application_id',
       ]),
+      // The public inquiry adds a new lead and counts the day's leads (task 33).
+      [ADMISSIONS_INQUIRIES_OWNER]: {
+        ...columns('INSERT', [
+          'tenant_id',
+          'catalog_entry_id',
+          'campaign_source',
+          'dek_id',
+          'given_name_enc',
+          'family_name_enc',
+          'email_enc',
+          'email_hmac',
+          'phone_enc',
+          'phone_hmac',
+          'hmac_key_version',
+        ]),
+        tenant_id: ['INSERT', 'SELECT'],
+        id: ['SELECT'],
+        created_at: ['SELECT'],
+      },
       // Conversion at submission and shredding at erasure (task 24).
       [ADMISSIONS_SUBMIT_OWNER]: columns('UPDATE', [
         'status',
@@ -2466,6 +2501,8 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         'previous_cap',
         'set_by',
       ]),
+      // The lead guard reads the limit as the inquiry definer (task 33).
+      [ADMISSIONS_INQUIRIES_OWNER]: columns('SELECT', ['tenant_id', 'version', 'daily_cap']),
     },
   },
   {
@@ -3053,6 +3090,16 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
     },
     columnGrants: {
       app_api: columns('INSERT', [
+        'tenant_id',
+        'subject_type',
+        'subject_id',
+        'purpose_code',
+        'notice_version_id',
+        'action',
+        'method',
+      ]),
+      // The public inquiry records the lead's own web consent (task 33).
+      [ADMISSIONS_INQUIRIES_OWNER]: columns('INSERT', [
         'tenant_id',
         'subject_type',
         'subject_id',
@@ -4510,6 +4557,7 @@ const ALL_LOGIN_ROLES = [
  */
 export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'app.uuidv7()': [
+    ADMISSIONS_INQUIRIES_OWNER,
     ...ALL_LOGIN_ROLES,
     TENANCY_OWNER,
     ...IDENTITY_FUNCTION_OWNERS,
@@ -4565,6 +4613,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     LINK_RELEASE_OWNER,
   ],
   'app.person_id()': [
+    ADMISSIONS_INQUIRIES_OWNER,
     ...ALL_LOGIN_ROLES,
     TENANCY_OWNER,
     ...IDENTITY_FUNCTION_OWNERS,
@@ -5076,8 +5125,15 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // an EXECUTE check; the API calls the check and the decision; the worker
   // runs the purge.
   'admissions.guard_lead_change()': [],
+  // The public inquiry (Milestone 1 task 33): the second guard versions
+  // (trigger functions) and the inquiry definer.
+  'admissions.guard_lead_change_v2()': [],
+  'admissions.inquiry_entry_tenant(uuid)': ['app_api'],
+  'admissions.create_inquiry_lead(uuid, text, uuid, bytea, bytea, bytea, bytea, bytea, bytea, integer, uuid)':
+    ['app_api'],
   'admissions.record_lead_status()': [],
   'privacy.check_consent_event_insert()': [],
+  'privacy.check_consent_event_insert_v2()': [],
   'admissions.check_duplicate_lead(uuid, uuid)': ['app_api'],
   'admissions.decide_lead_dispute(uuid, text, uuid)': ['app_api'],
   'admissions.purge_expired_idempotency_keys(integer)': ['app_worker'],

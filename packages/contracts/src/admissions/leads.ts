@@ -121,6 +121,30 @@ export const CreateLeadRequestSchema = z.strictObject({
   consent: LeadConsentRequestSchema,
 });
 
+/**
+ * Body of POST /v1/inquiries, the public website's admissions inquiry
+ * (Milestone 1 task 33). Strict, with every field capped: anything else,
+ * a tenant included, is refused (400); the handling tenant is the catalog
+ * entry's own, read by the server. The consent is the person's own web
+ * consent to the notice the form shows; the purpose and method are the
+ * server's.
+ */
+export const CreateInquiryRequestSchema = z.strictObject({
+  givenName: LEAD_NAME,
+  familyName: LEAD_NAME,
+  email: z.email().max(320),
+  /** E.164, for example `+10000000000`. */
+  phone: z
+    .string()
+    .regex(/^\+[1-9][0-9]{6,14}$/)
+    .optional(),
+  catalogEntryId: UUID,
+  /** The page's campaign code, for lead attribution; `website` when none. */
+  campaignSource: CampaignSourceSchema.optional(),
+  /** The notice version the form showed; the person ticked consent to be contacted. */
+  consentNoticeVersionId: UUID,
+});
+
 /** How the counsellor first contacted the person (the first-contact evidence, PG-12). */
 export const ContactMethodSchema = z.enum(['phone', 'email', 'in_person', 'message']);
 
@@ -311,6 +335,7 @@ export type RecordContactRequest = z.infer<typeof RecordContactRequestSchema>;
 export type WithdrawLeadConsentRequest = z.infer<typeof WithdrawLeadConsentRequestSchema>;
 /** Body of POST /v1/tenants/{tenantId}/leads. */
 export type CreateLeadRequest = z.infer<typeof CreateLeadRequestSchema>;
+export type CreateInquiryRequest = z.infer<typeof CreateInquiryRequestSchema>;
 /** Query of GET /v1/tenants/{tenantId}/leads. */
 export type ListLeadsQuery = z.infer<typeof ListLeadsQuerySchema>;
 /** One lead. */
