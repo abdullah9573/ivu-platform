@@ -136,6 +136,32 @@
       "legalReview": "pending",
       "validFrom": "2026-12-22",
       "status": "published"
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000468",
+      "dataCategory": "accommodation",
+      "countryCode": null,
+      "versionNo": 1,
+      "legalBasis": "legal_obligation",
+      "keepForMonths": 72,
+      "triggerEvent": "closed",
+      "action": "shred",
+      "legalReview": "pending",
+      "validFrom": "2026-12-24",
+      "status": "published"
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000469",
+      "dataCategory": "helpdesk_ticket",
+      "countryCode": null,
+      "versionNo": 1,
+      "legalBasis": "legitimate_interest",
+      "keepForMonths": 72,
+      "triggerEvent": "closed",
+      "action": "shred",
+      "legalReview": "pending",
+      "validFrom": "2026-12-24",
+      "status": "published"
     }
   ]
 }
