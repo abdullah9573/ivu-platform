@@ -195,6 +195,10 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/me/tickets/{ticketId}',
       '/v1/me/tickets/{ticketId}/messages',
       '/v1/me/tickets/{ticketId}/withdrawal',
+      // The recipient of an offboarding export (Milestone 1 task 52).
+      '/v1/offboarding-exports/{exportId}',
+      '/v1/offboarding-exports/{exportId}/file',
+      '/v1/offboarding-exports/{exportId}/links',
       '/v1/payment-webhooks/{provider}',
       // The privacy officer's request queue (Milestone 1 task 46).
       '/v1/privacy-requests',
@@ -362,6 +366,16 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/tenants/{tenantId}/memberships/{membershipId}',
       '/v1/tenants/{tenantId}/memberships/{membershipId}/end',
       '/v1/tenants/{tenantId}/memberships/{membershipId}/setup-link',
+      // Tenant offboarding of an exited franchise (Milestone 1 task 52).
+      '/v1/tenants/{tenantId}/offboarding',
+      '/v1/tenants/{tenantId}/offboarding/domains',
+      '/v1/tenants/{tenantId}/offboarding/export',
+      '/v1/tenants/{tenantId}/offboarding/export/release',
+      '/v1/tenants/{tenantId}/offboarding/identities',
+      '/v1/tenants/{tenantId}/offboarding/integrations',
+      '/v1/tenants/{tenantId}/offboarding/local-copies',
+      '/v1/tenants/{tenantId}/offboarding/review',
+      '/v1/tenants/{tenantId}/offboarding/submit',
       // Onboarding and staff checks (Milestone 1 task 21).
       '/v1/tenants/{tenantId}/onboarding',
       '/v1/tenants/{tenantId}/onboarding/domains',

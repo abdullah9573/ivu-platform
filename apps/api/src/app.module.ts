@@ -177,7 +177,10 @@ export class AppModule {
           isStudent,
         }),
         // A creator sees the new tenant at once (task 14 review).
-        TenancyModule.forRoot({ forgetCallerContext: (principal) => contexts.forget(principal) }),
+        TenancyModule.forRoot({
+          forgetCallerContext: (principal) => contexts.forget(principal),
+          keyStore,
+        }),
         // Uploads and checked downloads (Milestone 1 task 6): presigning only;
         // the API reads file bytes only for a provider statement import (task
         // 32, at most 1 MiB of a checked file).

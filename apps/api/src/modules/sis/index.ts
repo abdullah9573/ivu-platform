@@ -112,3 +112,6 @@ export type {
   StructureCaller,
   StructureWriteRequest,
 } from './academic-structure/application/structure-access.js';
+// The offboarding export of an exited franchise (Milestone 1 task 52).
+export { offboardingExportEnrollments } from './students/application/offboarding-export.js';
+export type { OffboardingEnrollmentRow } from './students/application/offboarding-export.js';

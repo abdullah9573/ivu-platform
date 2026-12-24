@@ -74,6 +74,33 @@ export {
   type TenantStatusChange,
   type TenantStatusChangeRequest,
 } from './tenancy/lifecycle.js';
+// Tenant offboarding of an exited franchise (Milestone 1 task 52, TEN-09).
+export {
+  OffboardingEvidenceSchema,
+  OffboardingExportDetailsSchema,
+  OffboardingExportFileQuerySchema,
+  OffboardingExportFileSchema,
+  OffboardingExportLinkSchema,
+  OffboardingExportParamsSchema,
+  OffboardingParamsSchema,
+  OffboardingSchema,
+  OffboardingStepRequestSchema,
+  OffboardingStepResultSchema,
+  OffboardingStepSchema,
+  RequestOffboardingExportRequestSchema,
+  type Offboarding,
+  type OffboardingEvidence,
+  type OffboardingExportDetails,
+  type OffboardingExportFile,
+  type OffboardingExportFileQuery,
+  type OffboardingExportLink,
+  type OffboardingExportParams,
+  type OffboardingParams,
+  type OffboardingStep,
+  type OffboardingStepRequest,
+  type OffboardingStepResult,
+  type RequestOffboardingExportRequest,
+} from './tenancy/offboarding.js';
 export {
   CreateInvitationRequestSchema,
   CreateStaffRequestSchema,

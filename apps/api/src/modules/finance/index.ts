@@ -80,3 +80,11 @@ export type {
   ParsedStatementLine,
   StatementParser,
 } from './reconciliation/domain/statement-parser.js';
+// The offboarding of an exited franchise (Milestone 1 task 52): its payment
+// provider accounts are disabled and its invoices exported.
+export {
+  disableOffboardedAccounts,
+  offboardingExportInvoices,
+  offboardingOpenPayments,
+} from './payments/application/offboarding-integrations.js';
+export type { OffboardingInvoiceRow } from './payments/application/offboarding-integrations.js';
