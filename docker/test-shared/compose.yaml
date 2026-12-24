@@ -1,0 +1,181 @@
+# Shared local test services (owner decision 2026-12-24). Local only; CI
+# keeps fresh Testcontainers. One PostgreSQL, one Valkey and one OpenFGA that
+# every local integration run reuses (IVU_TEST_SHARED=1): each run copies its
+# own databases from templates, uses its own OpenFGA stores and clears the
+# test keys in Valkey. Start, stop and check it only with
+# `scripts/test-shared.sh up|down|status`, which writes the --env-file (ports
+# and throwaway test-only secrets) and copies the mounted files to its state
+# directory, so every worktree mounts the same paths.
+#
+# Data lives in memory (tmpfs): `down` or a Docker restart loses it all, and
+# the next `up` builds a fresh stack. Ports bind to 127.0.0.1 only. Images
+# are the ones the fresh-container path uses, pinned the same way (the image
+# pin tests compare this file too).
+name: ivu-test-shared
+
+x-openfga-datastore: &openfga-datastore
+  OPENFGA_DATASTORE_ENGINE: postgres
+  OPENFGA_DATASTORE_URI: postgres://postgres:5432/openfga?sslmode=disable
+  OPENFGA_DATASTORE_USERNAME: openfga
+  OPENFGA_DATASTORE_PASSWORD: ${OPENFGA_DB_PASSWORD:?run scripts/test-shared.sh up}
+
+# As the test server of apps/api/src/platform/authz/testing/openfga-container.ts
+# (ListObjects cap = TEST_LIST_OBJECTS_MAX_RESULTS); tokens from `oidc`.
+x-openfga-server: &openfga-server
+  OPENFGA_AUTHN_METHOD: oidc
+  OPENFGA_AUTHN_OIDC_ISSUER: http://oidc:8080
+  OPENFGA_AUTHN_OIDC_AUDIENCE: openfga
+  OPENFGA_PLAYGROUND_ENABLED: 'false'
+  OPENFGA_LIST_OBJECTS_MAX_RESULTS: '50'
+  OPENFGA_LIST_OBJECTS_DEADLINE: 2s
+  OPENFGA_LOG_LEVEL: warn
+
+x-openfga-health: &openfga-health
+  test: ['CMD', '/usr/local/bin/grpc_health_probe', '-addr=127.0.0.1:8081']
+  interval: 2s
+  timeout: 3s
+  retries: 60
+
+services:
+  postgres:
+    # The image the fresh-container path builds from docker/postgres.
+    image: ivu-test/postgres:18.7
+    build:
+      context: ../postgres
+    container_name: ivu-test-shared-postgres
+    user: postgres
+    # Durability settings off: the data is in memory and thrown away anyway.
+    command:
+      [
+        'postgres',
+        '-c',
+        'fsync=off',
+        '-c',
+        'synchronous_commit=off',
+        '-c',
+        'full_page_writes=off',
+        '-c',
+        'max_wal_size=256MB',
+      ]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?run scripts/test-shared.sh up}
+      POSTGRES_DB: postgres
+      POSTGRES_INITDB_ARGS: --auth-local=peer --auth-host=scram-sha-256
+      # `ivu` stays empty: runs connect to it as app_migrator only to hold
+      # their run lock and to set the login passwords when they build templates.
+      IVU_APP_DB: ivu
+      APP_MIGRATOR_PASSWORD: ${APP_MIGRATOR_PASSWORD:?run scripts/test-shared.sh up}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?run scripts/test-shared.sh up}
+      OPENFGA_DB_PASSWORD: ${OPENFGA_DB_PASSWORD:?run scripts/test-shared.sh up}
+    tmpfs:
+      - /var/lib/postgresql:rw,uid=999,gid=999,mode=0700,size=3g
+    volumes:
+      - ${IVU_TEST_SHARED_FILES:?run scripts/test-shared.sh up}/postgres-init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - '127.0.0.1:${IVU_TEST_PG_PORT:-57432}:5432'
+    mem_limit: 3500m
+    healthcheck:
+      # TCP on purpose: it stays red until the init scripts are done.
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U app_migrator -d ivu']
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    restart: 'no'
+
+  valkey:
+    image: valkey/valkey:9.1.5-trixie@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
+    container_name: ivu-test-shared-valkey
+    user: '999:999'
+    environment:
+      VALKEY_API_PASSWORD: ${VALKEY_API_PASSWORD:?run scripts/test-shared.sh up}
+      VALKEY_WORKER_PASSWORD: ${VALKEY_WORKER_PASSWORD:?run scripts/test-shared.sh up}
+      VALKEY_HEALTH_PASSWORD: ${VALKEY_HEALTH_PASSWORD:?run scripts/test-shared.sh up}
+    # The ACL users of docker/valkey/start.sh (threat model VK-1).
+    entrypoint: ['sh', '/usr/local/bin/ivu-valkey-start.sh']
+    command: []
+    tmpfs:
+      - /run/valkey:uid=999,gid=999,mode=0700
+      - /data:uid=999,gid=999,mode=0700,size=256m
+    volumes:
+      - ${IVU_TEST_SHARED_FILES:?run scripts/test-shared.sh up}/valkey-start.sh:/usr/local/bin/ivu-valkey-start.sh:ro
+    ports:
+      - '127.0.0.1:${IVU_TEST_VALKEY_PORT:-57379}:6379'
+    mem_limit: 512m
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'REDISCLI_AUTH="$$VALKEY_HEALTH_PASSWORD" valkey-cli --user health ping | grep -q PONG',
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: 'no'
+
+  oidc:
+    image: node:24.24.0-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6
+    container_name: ivu-test-shared-oidc
+    user: node
+    command: ['node', '/srv/oidc-issuer.mjs']
+    environment:
+      OIDC_ISSUER: http://oidc:8080
+      OIDC_CLIENT_SECRETS: ivu-openfga-api=${OIDC_SECRET_API:?run scripts/test-shared.sh up},ivu-openfga-sync=${OIDC_SECRET_SYNC:?},ivu-openfga-deploy=${OIDC_SECRET_DEPLOY:?},ivu-openfga-test-admin=${OIDC_SECRET_ADMIN:?}
+    volumes:
+      - ${IVU_TEST_SHARED_FILES:?run scripts/test-shared.sh up}/oidc-issuer.mjs:/srv/oidc-issuer.mjs:ro
+    ports:
+      - '127.0.0.1:${IVU_TEST_OIDC_PORT:-57090}:8080'
+    mem_limit: 128m
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:8080/jwks').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: 'no'
+
+  # One-shot: OpenFGA's own tables in the `openfga` database
+  # (`docker compose run --rm openfga-migrate`, from scripts/test-shared.sh).
+  openfga-migrate:
+    image: openfga/openfga:v1.23.1@sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54
+    profiles: ['setup']
+    command: migrate
+    environment:
+      <<: *openfga-datastore
+    restart: 'no'
+
+  # Access control off, for the one bootstrap of scripts/test-shared.sh up;
+  # removed again right after it (threat model FGA-1).
+  openfga-bootstrap:
+    image: openfga/openfga:v1.23.1@sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54
+    profiles: ['setup']
+    container_name: ivu-test-shared-openfga-bootstrap
+    command: run
+    environment:
+      <<: [*openfga-datastore, *openfga-server]
+    ports:
+      - '127.0.0.1:${IVU_TEST_OPENFGA_BOOTSTRAP_PORT:-57082}:8080'
+    healthcheck: *openfga-health
+    restart: 'no'
+
+  # The server every test uses: access control always on.
+  openfga:
+    image: openfga/openfga:v1.23.1@sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54
+    container_name: ivu-test-shared-openfga
+    command: run
+    environment:
+      <<: [*openfga-datastore, *openfga-server]
+      OPENFGA_EXPERIMENTALS: enable-access-control
+      OPENFGA_ACCESS_CONTROL_ENABLED: 'true'
+      OPENFGA_ACCESS_CONTROL_STORE_ID: ${OPENFGA_ACCESS_CONTROL_STORE_ID:-}
+      OPENFGA_ACCESS_CONTROL_MODEL_ID: ${OPENFGA_ACCESS_CONTROL_MODEL_ID:-}
+    ports:
+      - '127.0.0.1:${IVU_TEST_OPENFGA_PORT:-57080}:8080'
+    mem_limit: 512m
+    healthcheck: *openfga-health
+    restart: 'no'
