@@ -27,7 +27,10 @@ import {
   type PersonalDataKeyStore,
   type Principal,
 } from '../../../../platform/index.js';
-import { readOwnReportAsApplicant, reportConcernAsApplicant } from '../application/safeguarding.js';
+import {
+  readOwnReportAsApplicant,
+  reportConcernAsApplicant,
+} from '../application/applicant-reports.js';
 import { CreateSafeguardingReportDto } from './safeguarding-reports.controller.js';
 import { idempotencyOf } from './safeguarding-caller.js';
 import {

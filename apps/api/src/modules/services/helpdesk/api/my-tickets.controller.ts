@@ -50,15 +50,14 @@ import {
   SERVICES_APPLICANT_CLIENT_IDS,
   SERVICES_KEY_STORE,
 } from '../../safeguarding/api/safeguarding-tokens.js';
+import type { OpenTicketInput } from '../application/helpdesk-access.js';
 import {
   addMyTicketMessage,
   listMyTickets,
-  openApplicantTicket,
-  openStaffTicket,
   readMyTicket,
   withdrawMyTicket,
-  type OpenTicketInput,
-} from '../application/helpdesk.js';
+} from '../application/my-tickets.js';
+import { openApplicantTicket, openStaffTicket } from '../application/open-ticket.js';
 import {
   SMALL_BODY_BYTES,
   TEXT_BODY_LIMIT_BYTES,

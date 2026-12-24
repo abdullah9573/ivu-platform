@@ -28,7 +28,7 @@ import {
 } from './onboarding-common.js';
 import { exitBlockers } from '../../exit/application/exit.js';
 import { agreementLapsed } from '../../renewal/application/renewal.js';
-import { assertEveryStaffTrained } from './onboarding.js';
+import { assertEveryStaffTrained } from './onboarding-checklist.js';
 
 // The franchise lifecycle routes (Milestone 1 task 21; SRS FMS-07, FMS-08,
 // §27 `POST /v1/franchises/{id}/activate` and FranchiseActivated,
