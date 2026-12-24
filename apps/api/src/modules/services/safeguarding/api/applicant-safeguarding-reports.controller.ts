@@ -39,12 +39,15 @@ import {
   SERVICES_KEY_STORE,
 } from './safeguarding-tokens.js';
 
-// The applicant's safeguarding report routes (Milestone 1 task 45; owner
-// decision 2026-12-24: applicants can report; SRS OPS-09, REG-04). A self
-// rule, for a person signed in through the applicant client (Decisions 13).
-// The report goes to the handling franchise of the applicant's latest live
-// application, which the database reads; the path and body never name a
-// tenant. The applicant sees only the status of their own report.
+// The self safeguarding report routes of applicants (Milestone 1 task 45;
+// owner decision 2026-12-24) and students (Milestone 2 task 2; the catalog's
+// `student` role holds `safeguarding.report.create`); SRS OPS-09, REG-04. A
+// self rule, for a person signed in through the applicant client, which
+// students use too (Decisions 13). The database decides the tenant: a
+// student's current franchise, otherwise the handling franchise of the
+// applicant's latest live or recently closed application; the path and body
+// never name a tenant. The reporter sees only the status of their own
+// report, and the case goes only to the designated HQ officer.
 
 /** Path of the applicant's own report. */
 export class ApplicantReportParamsDto extends createZodDto(
@@ -85,7 +88,7 @@ export class ApplicantSafeguardingReportsController {
   @Header('Cache-Control', 'no-store')
   @ApiRoute({
     summary:
-      "Report a safeguarding concern as an applicant; it goes to the application's franchise and at once to the designated HQ officer",
+      "Report a safeguarding concern as a student or applicant; it goes to the student's franchise or the application's, and at once to the designated HQ officer",
     status: 201,
     response: SafeguardingReportReceiptSchema,
     errors: [403, 404, 409, 413, 422, 503],
@@ -113,7 +116,7 @@ export class ApplicantSafeguardingReportsController {
   @SelfPermission('safeguarding.self.report')
   @Header('Cache-Control', 'no-store')
   @ApiRoute({
-    summary: "The applicant's own safeguarding report: its status only",
+    summary: "The student's or applicant's own safeguarding report: its status only",
     status: 200,
     response: SafeguardingReportReceiptSchema,
     errors: [403, 404, 503],
