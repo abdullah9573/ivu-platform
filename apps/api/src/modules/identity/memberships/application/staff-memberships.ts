@@ -138,9 +138,9 @@ export interface InvitationOutcome {
 }
 
 /**
- * Invites someone to the tenant (core.invite_member). The one-time token is
- * returned only by the first run; a replay answers `token: null`, since
- * only the token's hash is stored (IDN-12).
+ * Invites someone to the tenant (core.invite_member_v2): the invitation is
+ * emailed to the invitee with its one-time code (Milestone 2 task 3), so the
+ * answer never holds a token (`token: null`, kept for the contract; IDN-12).
  */
 export async function createInvitation(
   db: Database,
@@ -159,7 +159,7 @@ export async function createInvitation(
         email: body.email,
         ...(body.title === undefined ? {} : { title: body.title }),
       });
-      return { id: created.invitationId, value: created.token };
+      return { id: created.invitationId, value: null };
     },
   );
   const invitation = await reread(db, request.caller, (tx) =>
@@ -167,7 +167,7 @@ export async function createInvitation(
   );
   return {
     outcome,
-    invitation: { ...invitation, token: outcome.replayed ? null : outcome.value },
+    invitation: { ...invitation, token: null },
   };
 }
 

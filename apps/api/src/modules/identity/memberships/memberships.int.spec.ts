@@ -34,6 +34,7 @@ import {
   inviteMember,
   revokeInvitation,
 } from '../index.js';
+import { emailed } from './testing/emailed-invitation.js';
 
 // Staff memberships need the person's consent and an authorized caller
 // (database design D3 "Protected write paths", D4; data model 2.19.3;
@@ -174,8 +175,12 @@ describe('staff memberships only with consent (D3, V-N1, TOP-3)', () => {
       const invitee = await registerFakePerson(api, keyStore, fakeEmail('invitee'));
       expect(await visibleByEmail(asAdminA(), invitee.email)).toEqual([]);
 
-      const invitation = await withTransactionContext(api.writer, asAdminA(), (tx) =>
-        inviteMember(tx, keyStore, { tenantId: franchiseA, kind: 'staff', email: invitee.email }),
+      const invitation = await emailed(
+        worker.writer,
+        franchiseA,
+        withTransactionContext(api.writer, asAdminA(), (tx) =>
+          inviteMember(tx, keyStore, { tenantId: franchiseA, kind: 'staff', email: invitee.email }),
+        ),
       );
       const membershipId = await withTransactionContext(
         api.writer,
@@ -193,12 +198,16 @@ describe('staff memberships only with consent (D3, V-N1, TOP-3)', () => {
 
     it('builds the token from the lower-case tenant id and stores only its hash (N8)', async () => {
       const invitee = await registerFakePerson(api, keyStore, fakeEmail('hash'));
-      const invitation = await withTransactionContext(api.writer, asAdminA(), (tx) =>
-        inviteMember(tx, keyStore, {
-          tenantId: franchiseA.toUpperCase(),
-          kind: 'staff',
-          email: invitee.email,
-        }),
+      const invitation = await emailed(
+        worker.writer,
+        franchiseA.toUpperCase(),
+        withTransactionContext(api.writer, asAdminA(), (tx) =>
+          inviteMember(tx, keyStore, {
+            tenantId: franchiseA.toUpperCase(),
+            kind: 'staff',
+            email: invitee.email,
+          }),
+        ),
       );
 
       const stored = await withTransactionContext(api.writer, asAdminA(), async (tx) => {
@@ -220,8 +229,12 @@ describe('staff memberships only with consent (D3, V-N1, TOP-3)', () => {
 
     it('refuses a used, altered or foreign-tenant token', async () => {
       const invitee = await registerFakePerson(api, keyStore, fakeEmail('reuse'));
-      const invitation = await withTransactionContext(api.writer, asAdminA(), (tx) =>
-        inviteMember(tx, keyStore, { tenantId: franchiseA, kind: 'staff', email: invitee.email }),
+      const invitation = await emailed(
+        worker.writer,
+        franchiseA,
+        withTransactionContext(api.writer, asAdminA(), (tx) =>
+          inviteMember(tx, keyStore, { tenantId: franchiseA, kind: 'staff', email: invitee.email }),
+        ),
       );
       const accept = (token: string) =>
         withTransactionContext(api.writer, selfContext(invitee.personId), (tx) =>
@@ -255,8 +268,12 @@ describe('staff memberships only with consent (D3, V-N1, TOP-3)', () => {
     it('cannot be accepted with an email an administrator typed in (S3)', async () => {
       // The staff person of franchise B was created by an administrator: their
       // email was never verified by the identity provider.
-      const invitation = await withTransactionContext(api.writer, asAdminA(), (tx) =>
-        inviteMember(tx, keyStore, { tenantId: franchiseA, kind: 'staff', email: staffB.email }),
+      const invitation = await emailed(
+        worker.writer,
+        franchiseA,
+        withTransactionContext(api.writer, asAdminA(), (tx) =>
+          inviteMember(tx, keyStore, { tenantId: franchiseA, kind: 'staff', email: staffB.email }),
+        ),
       );
       const membership = await withTransactionContext(
         api.writer,
@@ -270,12 +287,16 @@ describe('staff memberships only with consent (D3, V-N1, TOP-3)', () => {
 
     it("cannot be created for a tenant outside the inviter's scope", async () => {
       const failure = await failureOf(
-        withTransactionContext(api.writer, asAdminA(), (tx) =>
-          inviteMember(tx, keyStore, {
-            tenantId: franchiseB,
-            kind: 'staff',
-            email: fakeEmail('elsewhere'),
-          }),
+        emailed(
+          worker.writer,
+          franchiseB,
+          withTransactionContext(api.writer, asAdminA(), (tx) =>
+            inviteMember(tx, keyStore, {
+              tenantId: franchiseB,
+              kind: 'staff',
+              email: fakeEmail('elsewhere'),
+            }),
+          ),
         ),
       );
 
@@ -285,12 +306,20 @@ describe('staff memberships only with consent (D3, V-N1, TOP-3)', () => {
     it('invites an owner only with the permission on the HQ tenant', async () => {
       const email = fakeEmail('owner');
       const franchiseAdmin = await failureOf(
-        withTransactionContext(api.writer, asAdminA(), (tx) =>
-          inviteMember(tx, keyStore, { tenantId: franchiseA, kind: 'owner', email }),
+        emailed(
+          worker.writer,
+          franchiseA,
+          withTransactionContext(api.writer, asAdminA(), (tx) =>
+            inviteMember(tx, keyStore, { tenantId: franchiseA, kind: 'owner', email }),
+          ),
         ),
       );
-      const hqStaffAdmin = await withTransactionContext(api.writer, await operatorContext(), (tx) =>
-        inviteMember(tx, keyStore, { tenantId: franchiseA, kind: 'owner', email }),
+      const hqStaffAdmin = await emailed(
+        worker.writer,
+        franchiseA,
+        withTransactionContext(api.writer, await operatorContext(), (tx) =>
+          inviteMember(tx, keyStore, { tenantId: franchiseA, kind: 'owner', email }),
+        ),
       );
 
       expect(franchiseAdmin.message).toContain('core.permission_denied');
@@ -300,11 +329,27 @@ describe('staff memberships only with consent (D3, V-N1, TOP-3)', () => {
     it('can be revoked, and is revoked when the inviter leaves (N5)', async () => {
       const inviter = await adminOf(franchiseA);
       const asInviter = staffContext(inviter.personId, [franchiseA]);
-      const first = await withTransactionContext(api.writer, asInviter, (tx) =>
-        inviteMember(tx, keyStore, { tenantId: franchiseA, kind: 'staff', email: fakeEmail('a') }),
+      const first = await emailed(
+        worker.writer,
+        franchiseA,
+        withTransactionContext(api.writer, asInviter, (tx) =>
+          inviteMember(tx, keyStore, {
+            tenantId: franchiseA,
+            kind: 'staff',
+            email: fakeEmail('a'),
+          }),
+        ),
       );
-      const second = await withTransactionContext(api.writer, asInviter, (tx) =>
-        inviteMember(tx, keyStore, { tenantId: franchiseA, kind: 'staff', email: fakeEmail('b') }),
+      const second = await emailed(
+        worker.writer,
+        franchiseA,
+        withTransactionContext(api.writer, asInviter, (tx) =>
+          inviteMember(tx, keyStore, {
+            tenantId: franchiseA,
+            kind: 'staff',
+            email: fakeEmail('b'),
+          }),
+        ),
       );
 
       await withTransactionContext(api.writer, asAdminA(), (tx) =>
@@ -353,11 +398,12 @@ describe('staff memberships only with consent (D3, V-N1, TOP-3)', () => {
         approvedBy: seeded.runbookB.personId,
       });
       const invitee = await registerFakePerson(api, keyStore, fakeEmail('late'));
-      const invitation = await withTransactionContext(
-        api.writer,
-        staffContext(inviter.personId, [franchiseA]),
-        (tx) =>
+      const invitation = await emailed(
+        worker.writer,
+        franchiseA,
+        withTransactionContext(api.writer, staffContext(inviter.personId, [franchiseA]), (tx) =>
           inviteMember(tx, keyStore, { tenantId: franchiseA, kind: 'staff', email: invitee.email }),
+        ),
       );
       await withTransactionContext(api.writer, await operatorContext(), (tx) =>
         tx.execute(sql`SELECT * FROM core.revoke_role_grant(${franchiseA}::uuid, ${grantId}::uuid,
@@ -384,12 +430,16 @@ describe('staff memberships only with consent (D3, V-N1, TOP-3)', () => {
 
     it('cannot invite', async () => {
       const failure = await failureOf(
-        withTransactionContext(api.writer, asPlain(), (tx) =>
-          inviteMember(tx, keyStore, {
-            tenantId: franchiseA,
-            kind: 'staff',
-            email: fakeEmail('x'),
-          }),
+        emailed(
+          worker.writer,
+          franchiseA,
+          withTransactionContext(api.writer, asPlain(), (tx) =>
+            inviteMember(tx, keyStore, {
+              tenantId: franchiseA,
+              kind: 'staff',
+              email: fakeEmail('x'),
+            }),
+          ),
         ),
       );
 
@@ -417,8 +467,16 @@ describe('staff memberships only with consent (D3, V-N1, TOP-3)', () => {
     });
 
     it('cannot revoke an invitation', async () => {
-      const invitation = await withTransactionContext(api.writer, asAdminA(), (tx) =>
-        inviteMember(tx, keyStore, { tenantId: franchiseA, kind: 'staff', email: fakeEmail('r') }),
+      const invitation = await emailed(
+        worker.writer,
+        franchiseA,
+        withTransactionContext(api.writer, asAdminA(), (tx) =>
+          inviteMember(tx, keyStore, {
+            tenantId: franchiseA,
+            kind: 'staff',
+            email: fakeEmail('r'),
+          }),
+        ),
       );
       const failure = await failureOf(
         withTransactionContext(api.writer, asPlain(), (tx) =>
@@ -683,8 +741,12 @@ describe('staff memberships only with consent (D3, V-N1, TOP-3)', () => {
     });
 
     it("(3) accepting an invitation for someone else's email is refused and audited (N1)", async () => {
-      const invitation = await withTransactionContext(api.writer, asAdminA(), (tx) =>
-        inviteMember(tx, keyStore, { tenantId: franchiseA, kind: 'staff', email: staffB.email }),
+      const invitation = await emailed(
+        worker.writer,
+        franchiseA,
+        withTransactionContext(api.writer, asAdminA(), (tx) =>
+          inviteMember(tx, keyStore, { tenantId: franchiseA, kind: 'staff', email: staffB.email }),
+        ),
       );
       const membership = await withTransactionContext(
         api.writer,

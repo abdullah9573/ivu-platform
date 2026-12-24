@@ -820,12 +820,17 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
       [MEMBERSHIPS_OWNER]: ['SELECT', 'INSERT'],
     },
     columnGrants: {
+      // The invitation email (Milestone 2 task 3): a fresh token hash at send
+      // time, and the encrypted address cleared once the invitation ends.
       [MEMBERSHIPS_OWNER]: columns('UPDATE', [
         'status',
         'accepted_at',
         'accepted_person_id',
         'row_version',
         'updated_at',
+        'token_sha256',
+        'email_enc',
+        'email_dek_id',
       ]),
       [PERSON_LINKS_OWNER]: columns('SELECT', ['tenant_id', 'id', 'accepted_person_id']),
       // Erasure replaces the email blind index of every invitation of the
@@ -4674,6 +4679,16 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   ],
   'core.accept_invitation(text)': ['app_api'],
   'core.invite_member(uuid, text, text, bytea, integer, bytea)': ['app_api', 'app_api_hq'],
+  // The invitation email (Milestone 2 task 3): the API creates with the
+  // encrypted address; the worker reads, re-tokens and clears it.
+  'core.invite_member_v2(uuid, text, text, bytea, integer, bytea, bytea, uuid)': [
+    'app_api',
+    'app_api_hq',
+  ],
+  'core.invitation_email_facts(uuid)': ['app_worker'],
+  'core.issue_invitation_token(uuid, bytea)': ['app_worker'],
+  'core.invitation_emails_to_clear(uuid, uuid, integer)': ['app_worker'],
+  'core.clear_invitation_email(uuid, uuid)': ['app_worker'],
   'core.revoke_invitation(uuid, uuid)': ['app_api', 'app_api_hq'],
   'core.create_staff_person(uuid, text, text, bytea, integer, uuid, bytea, bytea, bytea, bytea, bytea, bytea, integer, timestamp with time zone)':
     ['app_api', 'app_api_hq'],

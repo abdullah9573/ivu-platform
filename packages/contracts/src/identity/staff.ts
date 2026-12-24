@@ -90,8 +90,12 @@ export const InvitationSchema = z.strictObject({
  * a POST (task 2), never in a URL.
  */
 export const CreatedInvitationSchema = InvitationSchema.extend({
-  // TODO(M1-7): send the invitation by email from the notification job and
-  // stop answering the token here (decision log 2026-12-20, Q3).
+  /**
+   * Always null since Milestone 2 task 3: the invitation is emailed to the
+   * invitee with its one-time code, made at send time, and the code is
+   * never answered here (IDN-12). Kept nullable so existing clients still
+   * parse the answer; a later contract version removes it.
+   */
   token: z
     .string()
     .regex(/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/)
