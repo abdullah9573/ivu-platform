@@ -56,6 +56,12 @@ export {
   verifyLetter,
 } from './letters/application/letter-verification.js';
 export type { SisLetterOptions, SisModuleOptions } from './sis.module.js';
+// The intake-closing alerts, for the notification triggers (task 28c).
+export {
+  ENROLLMENT_WINDOW_ALERT_EVENT,
+  readEnrollmentWindowAlert,
+} from './students/application/enrollment-window-alerts.js';
+export type { EnrollmentWindowAlertFacts } from './students/application/enrollment-window-alerts.js';
 // The enrollment-on-hold alerts, for the notification triggers (task 28).
 export {
   ENROLLMENT_ALERT_AUDIENCES,
