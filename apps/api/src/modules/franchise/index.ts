@@ -179,3 +179,5 @@ export {
   removeExitAccess,
 } from './exit/application/exit.js';
 export type { ExitOutcome } from './exit/application/exit.js';
+// The domains of an exited franchise are revoked at its offboarding (task 52).
+export { revokeOffboardedDomains } from './onboarding/application/offboarding-domains.js';

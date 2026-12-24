@@ -96,7 +96,13 @@ export const ADVISORY_LOCK_KEYS = {
    * erasure (core.erase_person_identity() through privacy.request_allows()),
    * destroying a person's key and the retention purges run one at a time, so
    * a hold placed meanwhile is either seen or waits. One key for all: holds
-   * and erasures are rare human actions and purges are short.
+   * and erasures are rare human actions and purges are short. The tenant
+   * offboarding (Milestone 1 task 52) takes it too: privacy.tenant_on_hold()
+   * (the checklist guard at the local-copies stamp),
+   * admissions.claim_offboarding_lead() and
+   * admissions.mark_offboarding_lead_shredded() (the step), and
+   * admissions.claim_offboarded_lead() and
+   * admissions.mark_offboarded_lead_shredded() (the worker after a hold).
    * Transaction-level.
    */
   privacyHolds: 24,

@@ -1125,6 +1125,75 @@ ALTER FUNCTION admissions.claim_lead_key_destruction(p_tenant_id uuid, p_lead_id
 COMMENT ON FUNCTION admissions.claim_lead_key_destruction(p_tenant_id uuid, p_lead_id uuid) IS 'Answers a shredded lead''s key for destruction while no legal hold covers it (task 24).';
 
 --
+-- Name: claim_offboarded_lead(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+CREATE FUNCTION admissions.claim_offboarded_lead(p_tenant_id uuid, p_lead_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_dek uuid;
+BEGIN
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  IF EXISTS (SELECT 1 FROM privacy.legal_holds h
+              WHERE h.released_at IS NULL AND h.scope_type = 'tenant'
+                AND h.scope_id = ANY (core.offboarding_set_of(p_tenant_id))) THEN
+    RETURN NULL;
+  END IF;
+  SELECT l.dek_id INTO v_dek FROM admissions.leads l
+   WHERE l.tenant_id = p_tenant_id AND l.id = p_lead_id
+     AND l.tenant_id = ANY (core.offboarded_pending_tenants())
+     AND l.status <> 'converted' AND l.pii_shredded_at IS NULL
+     FOR UPDATE;
+  RETURN v_dek;
+END
+$$;
+
+ALTER FUNCTION admissions.claim_offboarded_lead(p_tenant_id uuid, p_lead_id uuid) OWNER TO fn_tenant_offboarding;
+
+--
+-- Name: FUNCTION claim_offboarded_lead(p_tenant_id uuid, p_lead_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+COMMENT ON FUNCTION admissions.claim_offboarded_lead(p_tenant_id uuid, p_lead_id uuid) IS 'The data key of a pending offboarded lead while no legal hold covers its franchise, holding the holds lock, else NULL (task 52).';
+
+--
+-- Name: claim_offboarding_lead(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+CREATE FUNCTION admissions.claim_offboarding_lead(p_tenant_id uuid, p_lead_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_tenants uuid[] := core.offboarding_tenants(p_tenant_id);
+  v_dek uuid;
+BEGIN
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  IF EXISTS (SELECT 1 FROM privacy.legal_holds h
+              WHERE h.released_at IS NULL AND h.scope_type = 'tenant'
+                AND h.scope_id = ANY (v_tenants)) THEN
+    RAISE EXCEPTION 'privacy.tenant_on_hold: a legal hold covers this franchise'
+      USING ERRCODE = '55000';
+  END IF;
+  SELECT l.dek_id INTO v_dek FROM admissions.leads l
+   WHERE l.tenant_id = ANY (v_tenants) AND l.id = p_lead_id
+     AND l.status <> 'converted' AND l.pii_shredded_at IS NULL
+     FOR UPDATE;
+  RETURN v_dek;
+END
+$$;
+
+ALTER FUNCTION admissions.claim_offboarding_lead(p_tenant_id uuid, p_lead_id uuid) OWNER TO fn_tenant_offboarding;
+
+--
+-- Name: FUNCTION claim_offboarding_lead(p_tenant_id uuid, p_lead_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+COMMENT ON FUNCTION admissions.claim_offboarding_lead(p_tenant_id uuid, p_lead_id uuid) IS 'The data key of an unconverted, unshredded lead of an exited franchise while no legal hold covers it, holding the holds lock; for the offboarding caller only (task 52).';
+
+--
 -- Name: confirm_applicant_identity(uuid, text, text, text, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_eligibility
 --
 
@@ -3556,6 +3625,33 @@ DECLARE
   v_count bigint;
   v_cap integer;
 BEGIN
+  -- The offboarding of an exited franchise shreds the leads that never
+  -- became an application (task 52, TEN-09, D14), once their data keys are
+  -- destroyed: both blind indexes are cleared and the shred and the key's
+  -- destruction are recorded, nothing else changes. Only its definers
+  -- (owner fn_tenant_offboarding): the offboarding step, with its caller,
+  -- and the worker's deferred deletion after a legal hold, without one.
+  IF CURRENT_USER = 'fn_tenant_offboarding' THEN
+    IF TG_OP <> 'UPDATE' OR OLD.status = 'converted'
+       OR OLD.pii_shredded_at IS NOT NULL
+       OR NEW.email_hmac IS NOT NULL OR NEW.phone_hmac IS NOT NULL
+       OR (pg_catalog.to_jsonb(NEW) - ARRAY['email_hmac', 'phone_hmac', 'pii_shredded_at',
+                                            'matching_disabled_at', 'dek_destroyed_at',
+                                            'updated_at', 'row_version'])
+          IS DISTINCT FROM
+          (pg_catalog.to_jsonb(OLD) - ARRAY['email_hmac', 'phone_hmac', 'pii_shredded_at',
+                                            'matching_disabled_at', 'dek_destroyed_at',
+                                            'updated_at', 'row_version']) THEN
+      RAISE EXCEPTION 'admissions.lead_shred_invalid: the offboarding only shreds a lead that never became an application, once'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.pii_shredded_at := pg_catalog.now();
+    NEW.matching_disabled_at := COALESCE(OLD.matching_disabled_at, pg_catalog.now());
+    NEW.dek_destroyed_at := pg_catalog.now();
+    NEW.updated_at := pg_catalog.now();
+    NEW.row_version := OLD.row_version + 1;
+    RETURN NEW;
+  END IF;
   -- A signed-in person, except the deferred shred of fn_admissions_submit,
   -- which the worker runs after a legal hold ends (task 24).
   IF v_me IS NULL AND NOT v_submit THEN
@@ -3751,7 +3847,7 @@ ALTER FUNCTION admissions.guard_lead_change() OWNER TO app_migrator;
 -- Name: FUNCTION guard_lead_change(); Type: COMMENT; Schema: admissions; Owner: app_migrator
 --
 
-COMMENT ON FUNCTION admissions.guard_lead_change() IS 'Lead guard: actors and times from the context, the tenant''s daily lead limit, allowed steps only, first contact with evidence and a per-tenant limit (tasks 23, 23b); conversion and shredding of converted leads (task 24).';
+COMMENT ON FUNCTION admissions.guard_lead_change() IS 'Lead guard: actors and times from the context, the tenant''s daily lead limit, allowed steps only, first contact with evidence and a per-tenant limit (tasks 23, 23b); conversion and shredding of converted leads (task 24); the offboarding shred of unconverted leads (task 52).';
 
 --
 -- Name: guard_offer_change(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
@@ -4105,6 +4201,75 @@ ALTER FUNCTION admissions.mark_lead_key_destroyed(p_tenant_id uuid, p_lead_id uu
 COMMENT ON FUNCTION admissions.mark_lead_key_destroyed(p_tenant_id uuid, p_lead_id uuid) IS 'Marks a shredded lead''s key destroyed (task 24).';
 
 --
+-- Name: mark_offboarded_lead_shredded(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+CREATE FUNCTION admissions.mark_offboarded_lead_shredded(p_tenant_id uuid, p_lead_id uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  -- The claim's checks again (a direct call never marks a held lead).
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  IF EXISTS (SELECT 1 FROM privacy.legal_holds h
+              WHERE h.released_at IS NULL AND h.scope_type = 'tenant'
+                AND h.scope_id = ANY (core.offboarding_set_of(p_tenant_id))) THEN
+    RAISE EXCEPTION 'privacy.tenant_on_hold: a legal hold covers this franchise'
+      USING ERRCODE = '55000';
+  END IF;
+  UPDATE admissions.leads l
+     SET email_hmac = NULL, phone_hmac = NULL
+   WHERE l.tenant_id = p_tenant_id AND l.id = p_lead_id
+     AND l.tenant_id = ANY (core.offboarded_pending_tenants())
+     AND l.status <> 'converted' AND l.pii_shredded_at IS NULL;
+  RETURN FOUND;
+END
+$$;
+
+ALTER FUNCTION admissions.mark_offboarded_lead_shredded(p_tenant_id uuid, p_lead_id uuid) OWNER TO fn_tenant_offboarding;
+
+--
+-- Name: FUNCTION mark_offboarded_lead_shredded(p_tenant_id uuid, p_lead_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+COMMENT ON FUNCTION admissions.mark_offboarded_lead_shredded(p_tenant_id uuid, p_lead_id uuid) IS 'Records the shred of a pending offboarded lead whose key the worker destroyed (task 52).';
+
+--
+-- Name: mark_offboarding_lead_shredded(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+CREATE FUNCTION admissions.mark_offboarding_lead_shredded(p_tenant_id uuid, p_lead_id uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_tenants uuid[] := core.offboarding_tenants(p_tenant_id);
+BEGIN
+  -- The claim's checks again (a direct call never marks a held lead).
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  IF EXISTS (SELECT 1 FROM privacy.legal_holds h
+              WHERE h.released_at IS NULL AND h.scope_type = 'tenant'
+                AND h.scope_id = ANY (v_tenants)) THEN
+    RAISE EXCEPTION 'privacy.tenant_on_hold: a legal hold covers this franchise'
+      USING ERRCODE = '55000';
+  END IF;
+  UPDATE admissions.leads l
+     SET email_hmac = NULL, phone_hmac = NULL
+   WHERE l.tenant_id = ANY (v_tenants) AND l.id = p_lead_id
+     AND l.status <> 'converted' AND l.pii_shredded_at IS NULL;
+  RETURN FOUND;
+END
+$$;
+
+ALTER FUNCTION admissions.mark_offboarding_lead_shredded(p_tenant_id uuid, p_lead_id uuid) OWNER TO fn_tenant_offboarding;
+
+--
+-- Name: FUNCTION mark_offboarding_lead_shredded(p_tenant_id uuid, p_lead_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+COMMENT ON FUNCTION admissions.mark_offboarding_lead_shredded(p_tenant_id uuid, p_lead_id uuid) IS 'Records the shred of a lead whose key the offboarding step destroyed, in the claim''s transaction; for the offboarding caller only (task 52).';
+
+--
 -- Name: match_duplicate_person(uuid, uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
 --
 
@@ -4222,6 +4387,115 @@ ALTER FUNCTION admissions.matching_equivalence_mappings(p_source_institution tex
 --
 
 COMMENT ON FUNCTION admissions.matching_equivalence_mappings(p_source_institution text, p_source_course_code text, p_source_credit_type text, p_source_credits_x100 integer, p_target_course_version_id uuid) IS 'The approved equivalence mappings in force that fit a transfer (HEF-02; task 56).';
+
+--
+-- Name: offboarding_export_rows(uuid, boolean); Type: FUNCTION; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+CREATE FUNCTION admissions.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean) RETURNS TABLE(record_type text, record_id uuid, status text, code text, record_date date, end_date date, n bigint, person_id uuid)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_tenants uuid[] := core.offboarding_tenants(p_tenant_id);
+BEGIN
+  IF p_detailed THEN
+    IF NOT core.offboarding_export_lawful(p_tenant_id) THEN
+      RAISE EXCEPTION 'core.export_lawful_basis_required: per-record rows need an approved export with a recorded lawful basis'
+        USING ERRCODE = '42501';
+    END IF;
+    RETURN QUERY
+      (SELECT 'lead'::text, l.id, l.status, l.campaign_source,
+              (l.created_at AT TIME ZONE 'UTC')::date, NULL::date, 1::bigint, NULL::uuid
+         FROM admissions.leads l
+        WHERE l.tenant_id = ANY (v_tenants)
+        ORDER BY l.id
+        LIMIT 100001)
+      UNION ALL
+      (SELECT 'application'::text, a.id, a.status, NULL::text,
+              (a.submitted_at AT TIME ZONE 'UTC')::date, NULL::date, 1::bigint, a.person_id
+         FROM admissions.applications a
+        WHERE a.handling_tenant_id = ANY (v_tenants)
+        ORDER BY a.id
+        LIMIT 100001);
+  ELSE
+    RETURN QUERY
+      SELECT 'lead'::text, NULL::uuid, l.status, NULL::text, NULL::date, NULL::date,
+             count(*)::bigint, NULL::uuid
+        FROM admissions.leads l
+       WHERE l.tenant_id = ANY (v_tenants)
+       GROUP BY l.status
+      UNION ALL
+      SELECT 'application'::text, NULL::uuid, a.status, NULL::text, NULL::date, NULL::date,
+             count(*)::bigint, NULL::uuid
+        FROM admissions.applications a
+       WHERE a.handling_tenant_id = ANY (v_tenants)
+       GROUP BY a.status;
+  END IF;
+END
+$$;
+
+ALTER FUNCTION admissions.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean) OWNER TO fn_tenant_offboarding;
+
+--
+-- Name: FUNCTION offboarding_export_rows(p_tenant_id uuid, p_detailed boolean); Type: COMMENT; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+COMMENT ON FUNCTION admissions.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean) IS 'The leads and applications of an exited franchise for its offboarding export: counts per status, or per record under a recorded lawful basis (task 52).';
+
+--
+-- Name: offboarding_lead_counts(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+CREATE FUNCTION admissions.offboarding_lead_counts(p_tenant_id uuid) RETURNS TABLE(shredded bigint, unshredded bigint, converted bigint)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_tenants uuid[] := core.offboarding_tenants(p_tenant_id);
+BEGIN
+  RETURN QUERY
+    SELECT count(*) FILTER (WHERE l.status <> 'converted' AND l.pii_shredded_at IS NOT NULL),
+           count(*) FILTER (WHERE l.status <> 'converted' AND l.pii_shredded_at IS NULL),
+           count(*) FILTER (WHERE l.status = 'converted')
+      FROM admissions.leads l
+     WHERE l.tenant_id = ANY (v_tenants);
+END
+$$;
+
+ALTER FUNCTION admissions.offboarding_lead_counts(p_tenant_id uuid) OWNER TO fn_tenant_offboarding;
+
+--
+-- Name: FUNCTION offboarding_lead_counts(p_tenant_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+COMMENT ON FUNCTION admissions.offboarding_lead_counts(p_tenant_id uuid) IS 'How many leads of an exited franchise are shredded, not yet shredded and converted, for the offboarding caller only (task 52).';
+
+--
+-- Name: offboarding_leads(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+CREATE FUNCTION admissions.offboarding_leads(p_tenant_id uuid) RETURNS TABLE(lead_id uuid, dek_id uuid, converted boolean)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN QUERY
+    SELECT l.id, l.dek_id, l.status = 'converted'
+      FROM admissions.leads l
+     WHERE l.tenant_id = ANY (core.offboarding_tenants(p_tenant_id))
+       AND l.pii_shredded_at IS NULL
+     ORDER BY l.id;
+END
+$$;
+
+ALTER FUNCTION admissions.offboarding_leads(p_tenant_id uuid) OWNER TO fn_tenant_offboarding;
+
+--
+-- Name: FUNCTION offboarding_leads(p_tenant_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+COMMENT ON FUNCTION admissions.offboarding_leads(p_tenant_id uuid) IS 'The unshredded leads of an exited franchise and its centres with their data keys, for the offboarding caller only (task 52).';
 
 --
 -- Name: offer_application_id(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
@@ -4372,6 +4646,29 @@ ALTER FUNCTION admissions.pending_lead_key_destructions(p_after_shredded_at time
 --
 
 COMMENT ON FUNCTION admissions.pending_lead_key_destructions(p_after_shredded_at timestamp with time zone, p_after_id uuid, p_limit integer) IS 'Shredded leads whose data key is still to be destroyed, as keyset pages (task 24).';
+
+--
+-- Name: pending_offboarded_leads(integer); Type: FUNCTION; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+CREATE FUNCTION admissions.pending_offboarded_leads(p_limit integer) RETURNS TABLE(tenant_id uuid, lead_id uuid)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT l.tenant_id, l.id FROM admissions.leads l
+   WHERE l.tenant_id = ANY (core.offboarded_pending_tenants())
+     AND l.status <> 'converted' AND l.pii_shredded_at IS NULL
+   ORDER BY l.id
+   LIMIT LEAST(GREATEST(COALESCE(p_limit, 0), 0), 1000)
+$$;
+
+ALTER FUNCTION admissions.pending_offboarded_leads(p_limit integer) OWNER TO fn_tenant_offboarding;
+
+--
+-- Name: FUNCTION pending_offboarded_leads(p_limit integer); Type: COMMENT; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+COMMENT ON FUNCTION admissions.pending_offboarded_leads(p_limit integer) IS 'Unconverted leads of offboarded franchises still waiting for deletion, for the worker (task 52).';
 
 --
 -- Name: person_lead_keys_pending(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_submit
@@ -8676,6 +8973,57 @@ ALTER FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) OWNER TO fn_core
 COMMENT ON FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) IS 'The caller holds franchise.exit.approve on HQ (standard grant) and the franchise is terminated or expired (task 51).';
 
 --
+-- Name: offboarding_franchise_of(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.offboarding_franchise_of(p_tenant_id uuid) RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (SELECT f.id FROM ((core.tenants f JOIN core.tenant_closure c ON ((c.ancestor_id = f.id))) JOIN core.tenants t ON ((t.id = c.descendant_id))) WHERE ((c.descendant_id = offboarding_franchise_of.p_tenant_id) AND (f.type = 'franchise'::text) AND (f.status = 'exited'::text) AND ((t.id = f.id) OR (t.type = 'centre'::text))) LIMIT 1);
+
+ALTER FUNCTION core.offboarding_franchise_of(p_tenant_id uuid) OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION offboarding_franchise_of(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.offboarding_franchise_of(p_tenant_id uuid) IS 'The exited franchise a tenant is or belongs to as a centre, else NULL (task 52).';
+
+--
+-- Name: caller_may_offboard_tenant(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_may_offboard_tenant(p_tenant_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_tenant_id IS NOT NULL) AND (app.person_id() IS NOT NULL) AND (app.hq_tenant_id() = ANY ((SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (p_tenant_id = ANY ((SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (core.offboarding_franchise_of(p_tenant_id) IS NOT NULL) AND core.holds_standard_permission(app.person_id(), app.hq_tenant_id(), 'core.tenant.offboard'::text));
+
+ALTER FUNCTION core.caller_may_offboard_tenant(p_tenant_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_may_offboard_tenant(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_may_offboard_tenant(p_tenant_id uuid) IS 'Whether the caller may offboard the tenant: core.tenant.offboard on HQ (standard grant), the tenant in scope and part of an exited franchise (task 52).';
+
+--
+-- Name: caller_may_review_offboarding(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_may_review_offboarding() RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((app.person_id() IS NOT NULL) AND (app.hq_tenant_id() = ANY ((SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND core.holds_standard_permission(app.person_id(), app.hq_tenant_id(), 'core.offboarding.review'::text));
+
+ALTER FUNCTION core.caller_may_review_offboarding() OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_may_review_offboarding(); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_may_review_offboarding() IS 'Whether the caller holds core.offboarding.review on HQ through a standard grant (TEN-09; task 52).';
+
+--
 -- Name: caller_may_set_lead_cap(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -10365,6 +10713,34 @@ ALTER FUNCTION core.franchise_live_staff(p_tenant_id uuid) OWNER TO fn_core_memb
 COMMENT ON FUNCTION core.franchise_live_staff(p_tenant_id uuid) IS 'How many memberships of a franchise and its centres are not ended (the exit check, task 51).';
 
 --
+-- Name: freeze_export_recipient(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.freeze_export_recipient() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF ROW(NEW.recipient_person_id, NEW.lawful_basis, NEW.lawful_basis_ref)
+     IS DISTINCT FROM ROW(OLD.recipient_person_id, OLD.lawful_basis, OLD.lawful_basis_ref)
+     AND (OLD.status <> 'requested' OR OLD.recipient_person_id IS NOT NULL
+          OR OLD.lawful_basis IS NOT NULL) THEN
+    RAISE EXCEPTION 'core.export_recipient_fixed: the recipient and lawful basis are named once, before the approval'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.freeze_export_recipient() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION freeze_export_recipient(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.freeze_export_recipient() IS 'Row trigger: an export''s recipient and lawful basis are set once while requested, never changed after (task 52).';
+
+--
 -- Name: governing_franchise_id(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
 --
 
@@ -10502,6 +10878,294 @@ ALTER FUNCTION core.guard_privacy_erasure_candidate() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION core.guard_privacy_erasure_candidate() IS 'Erasure candidates change once, from open to their resolution (task 46).';
+
+--
+-- Name: guard_tenant_offboarding(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.guard_tenant_offboarding() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_export record;
+BEGIN
+  IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
+                       FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
+    RETURN COALESCE(NEW, OLD);
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'core.offboarding_fixed: a checklist is never deleted' USING ERRCODE = '23514';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF core.offboarding_franchise_of(NEW.tenant_id) IS DISTINCT FROM NEW.tenant_id
+       OR NOT core.caller_may_offboard_tenant(NEW.tenant_id) THEN
+      RAISE EXCEPTION 'core.permission_denied: the caller may not offboard this tenant'
+        USING ERRCODE = '42501';
+    END IF;
+    IF NEW.status <> 'open' OR NEW.opened_by IS DISTINCT FROM v_me OR NEW.row_version <> 1
+       OR NEW.identities_checked_by IS NOT NULL OR NEW.domains_revoked_by IS NOT NULL
+       OR NEW.integrations_disabled_by IS NOT NULL OR NEW.local_copies_deleted_by IS NOT NULL
+       OR NEW.export_id IS NOT NULL OR NEW.submitted_by IS NOT NULL
+       OR NEW.reviewed_by IS NOT NULL THEN
+      RAISE EXCEPTION 'core.offboarding_start: a checklist starts open, opened by the caller'
+        USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id OR NEW.id IS DISTINCT FROM OLD.id
+     OR NEW.opened_by IS DISTINCT FROM OLD.opened_by
+     OR NEW.opened_at IS DISTINCT FROM OLD.opened_at
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'core.offboarding_fixed: the checklist''s identity never changes'
+      USING ERRCODE = '23514';
+  END IF;
+  IF OLD.status = 'closed' THEN
+    RAISE EXCEPTION 'core.offboarding_closed: a closed checklist never changes'
+      USING ERRCODE = '55000';
+  END IF;
+  -- The review: the only way to close (TEN-09 "independently reviewed").
+  IF NEW.status = 'closed' THEN
+    IF OLD.status <> 'submitted' THEN
+      RAISE EXCEPTION 'core.offboarding_not_submitted: only a submitted checklist is reviewed'
+        USING ERRCODE = '55000';
+    END IF;
+    IF NOT core.caller_may_review_offboarding()
+       OR NOT (NEW.tenant_id = ANY ((SELECT app.tenant_ids())::uuid[])) THEN
+      RAISE EXCEPTION 'core.permission_denied: the caller may not review offboardings'
+        USING ERRCODE = '42501';
+    END IF;
+    SELECT f.requested_by_out AS requested_by, f.decided_by_out AS decided_by INTO v_export
+      FROM core.offboarding_export_facts(OLD.export_id) f;
+    IF NEW.reviewed_by IS DISTINCT FROM v_me OR NEW.reviewed_at IS NULL
+       OR v_me IN (OLD.opened_by, OLD.identities_checked_by, OLD.domains_revoked_by,
+                   OLD.integrations_disabled_by, OLD.local_copies_deleted_by, OLD.submitted_by)
+       OR v_me IS NOT DISTINCT FROM v_export.requested_by
+       OR v_me IS NOT DISTINCT FROM v_export.decided_by THEN
+      RAISE EXCEPTION 'core.offboarding_reviewer_not_independent: the reviewer ran no step and took no part in the export'
+        USING ERRCODE = '42501';
+    END IF;
+    IF ROW(NEW.identities_checked_by, NEW.identities_checked_at, NEW.domains_revoked_by,
+           NEW.domains_revoked_at, NEW.integrations_disabled_by, NEW.integrations_disabled_at,
+           NEW.local_copies_deleted_by, NEW.local_copies_deleted_at, NEW.export_id,
+           NEW.submitted_by, NEW.submitted_at)
+       IS DISTINCT FROM
+       ROW(OLD.identities_checked_by, OLD.identities_checked_at, OLD.domains_revoked_by,
+           OLD.domains_revoked_at, OLD.integrations_disabled_by, OLD.integrations_disabled_at,
+           OLD.local_copies_deleted_by, OLD.local_copies_deleted_at, OLD.export_id,
+           OLD.submitted_by, OLD.submitted_at) THEN
+      RAISE EXCEPTION 'core.offboarding_fixed: the review changes nothing else'
+        USING ERRCODE = '23514';
+    END IF;
+    NEW.reviewed_at := pg_catalog.now();
+    RETURN NEW;
+  END IF;
+  -- Every other change is the offboarding caller's, while the checklist is open.
+  IF NOT core.caller_may_offboard_tenant(NEW.tenant_id) THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not offboard this tenant'
+      USING ERRCODE = '42501';
+  END IF;
+  IF OLD.status <> 'open' OR NEW.reviewed_by IS NOT NULL THEN
+    RAISE EXCEPTION 'core.offboarding_submitted: a submitted checklist waits for its review'
+      USING ERRCODE = '55000';
+  END IF;
+  -- Each stamp is set once, by the caller, and only when its step is done.
+  IF NEW.identities_checked_by IS DISTINCT FROM OLD.identities_checked_by THEN
+    IF OLD.identities_checked_by IS NOT NULL OR NEW.identities_checked_by IS DISTINCT FROM v_me
+       OR core.offboarding_live_access(NEW.tenant_id) <> 0 THEN
+      RAISE EXCEPTION 'core.offboarding_access_left: live memberships, grants or invitations remain'
+        USING ERRCODE = '55000';
+    END IF;
+    NEW.identities_checked_at := pg_catalog.now();
+  ELSIF NEW.identities_checked_at IS DISTINCT FROM OLD.identities_checked_at THEN
+    RAISE EXCEPTION 'core.offboarding_fixed: a stamp changes once' USING ERRCODE = '23514';
+  END IF;
+  IF NEW.domains_revoked_by IS DISTINCT FROM OLD.domains_revoked_by THEN
+    IF OLD.domains_revoked_by IS NOT NULL OR NEW.domains_revoked_by IS DISTINCT FROM v_me
+       OR franchise.offboarding_live_domains(NEW.tenant_id) <> 0 THEN
+      RAISE EXCEPTION 'core.offboarding_domains_left: a domain is not revoked'
+        USING ERRCODE = '55000';
+    END IF;
+    NEW.domains_revoked_at := pg_catalog.now();
+  ELSIF NEW.domains_revoked_at IS DISTINCT FROM OLD.domains_revoked_at THEN
+    RAISE EXCEPTION 'core.offboarding_fixed: a stamp changes once' USING ERRCODE = '23514';
+  END IF;
+  IF NEW.integrations_disabled_by IS DISTINCT FROM OLD.integrations_disabled_by THEN
+    IF OLD.integrations_disabled_by IS NOT NULL
+       OR NEW.integrations_disabled_by IS DISTINCT FROM v_me
+       OR finance.offboarding_active_accounts(NEW.tenant_id) <> 0 THEN
+      RAISE EXCEPTION 'core.offboarding_integrations_left: a provider account is still active'
+        USING ERRCODE = '55000';
+    END IF;
+    -- A payment, checkout or refund still in progress at the provider
+    -- would land on a disabled account and be lost (money is exact).
+    IF finance.offboarding_open_payments(NEW.tenant_id) <> 0 THEN
+      RAISE EXCEPTION 'core.offboarding_payments_open: a payment, checkout or refund is still in progress'
+        USING ERRCODE = '55000';
+    END IF;
+    NEW.integrations_disabled_at := pg_catalog.now();
+  ELSIF NEW.integrations_disabled_at IS DISTINCT FROM OLD.integrations_disabled_at THEN
+    RAISE EXCEPTION 'core.offboarding_fixed: a stamp changes once' USING ERRCODE = '23514';
+  END IF;
+  IF NEW.local_copies_deleted_by IS DISTINCT FROM OLD.local_copies_deleted_by THEN
+    IF OLD.local_copies_deleted_by IS NOT NULL
+       OR NEW.local_copies_deleted_by IS DISTINCT FROM v_me
+       OR NOT EXISTS (SELECT 1 FROM core.tenant_offboarding_evidence e
+                       WHERE e.tenant_id = NEW.tenant_id AND e.offboarding_id = NEW.id
+                         AND e.step = 'local_copies') THEN
+      RAISE EXCEPTION 'core.offboarding_evidence_missing: record the deletion and retention evidence first'
+        USING ERRCODE = '55000';
+    END IF;
+    -- Unconverted leads left undeleted are allowed only under a legal hold
+    -- (the admissions worker deletes them after its release).
+    IF (SELECT c.unshredded FROM admissions.offboarding_lead_counts(NEW.tenant_id) c) <> 0
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(core.offboarding_tenants(NEW.tenant_id)) t (id)
+                        WHERE privacy.tenant_on_hold(t.id)) THEN
+      RAISE EXCEPTION 'core.offboarding_leads_left: leads that never became applications are not yet deleted'
+        USING ERRCODE = '55000';
+    END IF;
+    NEW.local_copies_deleted_at := pg_catalog.now();
+  ELSIF NEW.local_copies_deleted_at IS DISTINCT FROM OLD.local_copies_deleted_at THEN
+    RAISE EXCEPTION 'core.offboarding_fixed: a stamp changes once' USING ERRCODE = '23514';
+  END IF;
+  -- The export: set once, to an offboarding export of this franchise the
+  -- caller requested.
+  IF NEW.export_id IS DISTINCT FROM OLD.export_id THEN
+    IF OLD.export_id IS NOT NULL OR NOT EXISTS (
+         SELECT 1 FROM core.offboarding_export_facts(NEW.export_id) f
+          WHERE f.tenant_id_out = NEW.tenant_id AND f.requested_by_out = v_me) THEN
+      RAISE EXCEPTION 'core.offboarding_export_invalid: name an offboarding export of this franchise you requested'
+        USING ERRCODE = '22023';
+    END IF;
+  END IF;
+  -- Submitting: every step done, and the export (if any) released or ended.
+  IF NEW.status = 'submitted' THEN
+    IF NEW.submitted_by IS DISTINCT FROM v_me OR NEW.submitted_at IS NULL THEN
+      RAISE EXCEPTION 'core.offboarding_fixed: the caller submits' USING ERRCODE = '23514';
+    END IF;
+    NEW.submitted_at := pg_catalog.now();
+    IF NEW.identities_checked_by IS NULL OR NEW.domains_revoked_by IS NULL
+       OR NEW.integrations_disabled_by IS NULL OR NEW.local_copies_deleted_by IS NULL THEN
+      RAISE EXCEPTION 'core.offboarding_incomplete: every step must be done before the review'
+        USING ERRCODE = '55000';
+    END IF;
+    IF NEW.export_id IS NOT NULL AND EXISTS (
+         SELECT 1 FROM core.offboarding_export_facts(NEW.export_id) f WHERE f.open_out) THEN
+      RAISE EXCEPTION 'core.offboarding_export_open: release the export or let it end first'
+        USING ERRCODE = '55000';
+    END IF;
+  ELSIF NEW.submitted_by IS NOT NULL OR NEW.status <> 'open' THEN
+    RAISE EXCEPTION 'core.offboarding_fixed: submit with status submitted' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.guard_tenant_offboarding() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_tenant_offboarding(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.guard_tenant_offboarding() IS 'Row trigger: HQ opens and works the checklist step by step; an independent reviewer closes it (TEN-09; task 52).';
+
+--
+-- Name: guard_tenant_offboarding_evidence(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.guard_tenant_offboarding_evidence() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
+                       FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
+    RETURN COALESCE(NEW, OLD);
+  END IF;
+  IF TG_OP <> 'INSERT' THEN
+    RAISE EXCEPTION 'core.offboarding_evidence_fixed: evidence is append-only'
+      USING ERRCODE = '23514';
+  END IF;
+  IF NOT core.caller_may_offboard_tenant(NEW.tenant_id)
+     OR NEW.recorded_by IS DISTINCT FROM app.person_id() THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not offboard this tenant'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM core.tenant_offboardings o
+                  WHERE o.tenant_id = NEW.tenant_id AND o.id = NEW.offboarding_id
+                    AND o.status = 'open') THEN
+    RAISE EXCEPTION 'core.offboarding_submitted: evidence is recorded while the checklist is open'
+      USING ERRCODE = '55000';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.guard_tenant_offboarding_evidence() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_tenant_offboarding_evidence(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.guard_tenant_offboarding_evidence() IS 'Row trigger: evidence is appended by the offboarding caller while the checklist is open, never changed (task 52).';
+
+--
+-- Name: guard_tenant_offboarding_package(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.guard_tenant_offboarding_package() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
+                       FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
+    RETURN COALESCE(NEW, OLD);
+  END IF;
+  -- The purge (fn_core_identity's core.purge_offboarding_packages()) only
+  -- clears the bytes, once; nothing else ever changes a package.
+  IF TG_OP = 'UPDATE' AND CURRENT_USER = 'fn_core_identity' AND OLD.purged_at IS NULL
+     AND NEW.package IS NULL AND NEW.purged_at IS NOT NULL
+     AND ROW(NEW.tenant_id, NEW.id, NEW.data_export_id, NEW.package_sha256, NEW.row_count,
+             NEW.subject_count, NEW.created_by, NEW.created_at)
+         IS NOT DISTINCT FROM
+         ROW(OLD.tenant_id, OLD.id, OLD.data_export_id, OLD.package_sha256, OLD.row_count,
+             OLD.subject_count, OLD.created_by, OLD.created_at) THEN
+    NEW.purged_at := pg_catalog.now();
+    RETURN NEW;
+  END IF;
+  IF TG_OP <> 'INSERT' THEN
+    RAISE EXCEPTION 'core.offboarding_package_fixed: a package never changes'
+      USING ERRCODE = '23514';
+  END IF;
+  IF NOT core.caller_may_offboard_tenant(NEW.tenant_id)
+     OR NEW.created_by IS DISTINCT FROM app.person_id() THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not offboard this tenant'
+      USING ERRCODE = '42501';
+  END IF;
+  -- Only the approved export of this franchise that the caller requested,
+  -- still inside its production window, and on its open checklist.
+  IF NOT EXISTS (SELECT 1 FROM core.offboarding_export_facts(NEW.data_export_id) f
+                  WHERE f.tenant_id_out = NEW.tenant_id AND f.status_out = 'approved'
+                    AND f.open_out AND f.requested_by_out = NEW.created_by)
+     OR NOT EXISTS (SELECT 1 FROM core.tenant_offboardings o
+                     WHERE o.tenant_id = NEW.tenant_id AND o.export_id = NEW.data_export_id
+                       AND o.status = 'open') THEN
+    RAISE EXCEPTION 'core.export_not_approved: an export needs a second person''s approval first'
+      USING ERRCODE = '55000';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.guard_tenant_offboarding_package() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_tenant_offboarding_package(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.guard_tenant_offboarding_package() IS 'Row trigger: the requester stores the package of an approved offboarding export once (task 52).';
 
 --
 -- Name: holds_hq_privileged_role(uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -10791,6 +11455,49 @@ ALTER FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text,
 --
 
 COMMENT ON FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone, p_authenticated_at timestamp with time zone) IS 'Session denylist and per-account cut-off by last sign-in, auth_time (task 3 review B1, IDN-4).';
+
+--
+-- Name: issue_offboarding_export_link(uuid, bytea); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.issue_offboarding_export_link(p_export_id uuid, p_token_sha256 bytea) RETURNS timestamp with time zone
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_tenant uuid := core.offboarding_export_open_to_caller(p_export_id);
+  v_expires timestamptz;
+BEGIN
+  IF v_tenant IS NULL OR p_token_sha256 IS NULL OR octet_length(p_token_sha256) <> 32
+     OR NOT EXISTS (SELECT 1 FROM core.tenant_offboarding_packages p
+                     WHERE p.tenant_id = v_tenant AND p.data_export_id = p_export_id
+                       AND p.purged_at IS NULL) THEN
+    RETURN NULL;
+  END IF;
+  -- At most 10 links per export in 24 hours (as task 46's export links),
+  -- counted under the export row's lock so parallel requests cannot pass.
+  PERFORM 1 FROM core.data_exports d WHERE d.id = p_export_id FOR UPDATE;
+  IF (SELECT count(*) FROM core.tenant_offboarding_export_links l
+       WHERE l.tenant_id = v_tenant AND l.data_export_id = p_export_id
+         AND l.created_at > pg_catalog.now() - interval '24 hours') >= 10 THEN
+    RAISE EXCEPTION 'core.export_link_limit: at most 10 links per export in 24 hours'
+      USING ERRCODE = '55000';
+  END IF;
+  INSERT INTO core.tenant_offboarding_export_links (tenant_id, data_export_id, person_id,
+                                                    token_sha256)
+  VALUES (v_tenant, p_export_id, app.person_id(), p_token_sha256)
+  RETURNING expires_at INTO v_expires;
+  RETURN v_expires;
+END
+$$;
+
+ALTER FUNCTION core.issue_offboarding_export_link(p_export_id uuid, p_token_sha256 bytea) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION issue_offboarding_export_link(p_export_id uuid, p_token_sha256 bytea); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.issue_offboarding_export_link(p_export_id uuid, p_token_sha256 bytea) IS 'A five-minute, single-use link of an offboarding export for its recipient while it is open to them, else NULL (task 52).';
 
 --
 -- Name: keep_token_cutoff(); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -11366,6 +12073,524 @@ ALTER FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text) OWNER 
 COMMENT ON FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text) IS 'Offboarding (OPS-05, core.person.offboard): ends memberships, locks accounts, refuses tokens.';
 
 --
+-- Name: tenant_offboardings; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.tenant_offboardings (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    status text DEFAULT 'open'::text NOT NULL,
+    opened_by uuid NOT NULL,
+    opened_at timestamp with time zone DEFAULT now() NOT NULL,
+    identities_checked_by uuid,
+    identities_checked_at timestamp with time zone,
+    domains_revoked_by uuid,
+    domains_revoked_at timestamp with time zone,
+    integrations_disabled_by uuid,
+    integrations_disabled_at timestamp with time zone,
+    local_copies_deleted_by uuid,
+    local_copies_deleted_at timestamp with time zone,
+    export_id uuid,
+    submitted_by uuid,
+    submitted_at timestamp with time zone,
+    reviewed_by uuid,
+    reviewed_at timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT tenant_offboardings_domains CHECK (((domains_revoked_by IS NULL) = (domains_revoked_at IS NULL))),
+    CONSTRAINT tenant_offboardings_identities CHECK (((identities_checked_by IS NULL) = (identities_checked_at IS NULL))),
+    CONSTRAINT tenant_offboardings_integrations CHECK (((integrations_disabled_by IS NULL) = (integrations_disabled_at IS NULL))),
+    CONSTRAINT tenant_offboardings_local_copies CHECK (((local_copies_deleted_by IS NULL) = (local_copies_deleted_at IS NULL))),
+    CONSTRAINT tenant_offboardings_reviewed CHECK ((((reviewed_by IS NULL) = (reviewed_at IS NULL)) AND ((status = 'closed'::text) = (reviewed_by IS NOT NULL)) AND ((reviewed_by IS NULL) OR ((reviewed_by <> opened_by) AND (reviewed_by <> submitted_by))))),
+    CONSTRAINT tenant_offboardings_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT tenant_offboardings_status_known CHECK ((status = ANY (ARRAY['open'::text, 'submitted'::text, 'closed'::text]))),
+    CONSTRAINT tenant_offboardings_submitted CHECK ((((submitted_by IS NULL) = (submitted_at IS NULL)) AND ((status = 'open'::text) = (submitted_by IS NULL)) AND ((submitted_by IS NULL) OR ((identities_checked_by IS NOT NULL) AND (domains_revoked_by IS NOT NULL) AND (integrations_disabled_by IS NOT NULL) AND (local_copies_deleted_by IS NOT NULL)))))
+);
+
+ALTER TABLE ONLY core.tenant_offboardings FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.tenant_offboardings OWNER TO app_migrator;
+
+--
+-- Name: TABLE tenant_offboardings; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.tenant_offboardings IS 'The termination checklist of an exited franchise, closed only by an independent review (TEN-09; Milestone 1 task 52).';
+
+--
+-- Name: COLUMN tenant_offboardings.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboardings.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.id IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboardings.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.status IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboardings.opened_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.opened_by IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboardings.opened_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.opened_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboardings.identities_checked_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.identities_checked_by IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboardings.identities_checked_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.identities_checked_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboardings.domains_revoked_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.domains_revoked_by IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboardings.domains_revoked_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.domains_revoked_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboardings.integrations_disabled_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.integrations_disabled_by IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboardings.integrations_disabled_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.integrations_disabled_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboardings.local_copies_deleted_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.local_copies_deleted_by IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboardings.local_copies_deleted_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.local_copies_deleted_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboardings.export_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.export_id IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboardings.submitted_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.submitted_by IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboardings.submitted_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.submitted_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboardings.reviewed_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.reviewed_by IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboardings.reviewed_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.reviewed_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboardings.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboardings.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboardings.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboardings.updated_at IS 'class=internal';
+
+--
+-- Name: offboarded_pending_tenants(); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.offboarded_pending_tenants() RETURNS uuid[]
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (SELECT COALESCE(array_agg(t.tenant), ARRAY[]::uuid[]) AS "coalesce" FROM (core.tenant_offboardings o CROSS JOIN LATERAL unnest(core.exit_tenants(o.tenant_id)) t(tenant)) WHERE (o.local_copies_deleted_at IS NOT NULL));
+
+ALTER FUNCTION core.offboarded_pending_tenants() OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION offboarded_pending_tenants(); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.offboarded_pending_tenants() IS 'The exited franchises and centres whose local-copies step is done, for the deferred lead deletion (task 52).';
+
+--
+-- Name: offboarding_export_details(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.offboarding_export_details(p_export_id uuid) RETURNS TABLE(export_id_out uuid, tenant_id_out uuid, status_out text, requested_by_out uuid, recipient_person_id_out uuid, contains_personal_data_out boolean, lawful_basis_out text, lawful_basis_ref_out text, subject_count_out bigint, row_count_out bigint)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT d.id, d.tenant_id, d.status, d.requested_by, d.recipient_person_id,
+         d.contains_personal_data, d.lawful_basis, d.lawful_basis_ref, d.subject_count,
+         d.row_count
+    FROM core.data_exports d
+   WHERE d.id = p_export_id AND d.kind = 'tenant_offboarding' AND app.person_id() IS NOT NULL
+     AND app.hq_tenant_id() = ANY ((SELECT app.tenant_ids())::uuid[])
+     AND (d.requested_by = app.person_id()
+          OR core.holds_standard_permission(app.person_id(), app.hq_tenant_id(),
+                                            'core.data_export.approve'))
+$$;
+
+ALTER FUNCTION core.offboarding_export_details(p_export_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION offboarding_export_details(p_export_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.offboarding_export_details(p_export_id uuid) IS 'The recipient, lawful basis and size of an offboarding export, for its requester or a second approver (task 52).';
+
+--
+-- Name: offboarding_export_facts(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.offboarding_export_facts(p_export_id uuid) RETURNS TABLE(tenant_id_out uuid, status_out text, open_out boolean, requested_by_out uuid, decided_by_out uuid, contains_personal_data_out boolean)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT d.tenant_id, d.status,
+         d.status IN ('requested', 'approved') AND d.expires_at > pg_catalog.clock_timestamp(),
+         d.requested_by, d.decided_by, d.contains_personal_data
+    FROM core.data_exports d
+   WHERE d.id = p_export_id AND d.kind = 'tenant_offboarding'
+     AND (core.caller_may_offboard_tenant(d.tenant_id)
+          OR (core.caller_may_review_offboarding()
+              AND d.tenant_id = ANY ((SELECT app.tenant_ids())::uuid[])))
+$$;
+
+ALTER FUNCTION core.offboarding_export_facts(p_export_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION offboarding_export_facts(p_export_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.offboarding_export_facts(p_export_id uuid) IS 'Status and people of an offboarding export, for its offboarding caller or reviewer only (task 52).';
+
+--
+-- Name: data_exports; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.data_exports (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    tenant_id uuid NOT NULL,
+    kind text NOT NULL,
+    purpose_code text NOT NULL,
+    requested_by uuid NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    subject_count bigint NOT NULL,
+    tenant_count bigint NOT NULL,
+    row_count bigint NOT NULL,
+    contains_personal_data boolean NOT NULL,
+    is_bulk boolean GENERATED ALWAYS AS (((subject_count > 500) OR (tenant_count > 1))) STORED,
+    status text DEFAULT 'requested'::text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    decided_by uuid,
+    decided_at timestamp with time zone,
+    released_at timestamp with time zone,
+    released_subject_count bigint,
+    released_tenant_count bigint,
+    released_row_count bigint,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    recipient_person_id uuid,
+    lawful_basis text,
+    lawful_basis_ref text,
+    CONSTRAINT data_exports_decided CHECK ((((decided_by IS NULL) = (decided_at IS NULL)) AND ((status <> ALL (ARRAY['approved'::text, 'rejected'::text, 'ready'::text])) OR (decided_by IS NOT NULL)) AND ((status <> 'requested'::text) OR (decided_by IS NULL)))),
+    CONSTRAINT data_exports_kind_known CHECK ((kind = ANY (ARRAY['finance_report'::text, 'tenant_offboarding'::text]))),
+    CONSTRAINT data_exports_lawful_basis_known CHECK ((lawful_basis = ANY (ARRAY['data_processing_agreement'::text, 'exit_agreement'::text]))),
+    CONSTRAINT data_exports_lawful_basis_pair CHECK (((lawful_basis IS NULL) = (lawful_basis_ref IS NULL))),
+    CONSTRAINT data_exports_lawful_basis_ref_format CHECK ((lawful_basis_ref ~ '^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}$'::text)),
+    CONSTRAINT data_exports_offboarding_lawful_basis CHECK (((kind <> 'tenant_offboarding'::text) OR (NOT contains_personal_data) OR (status = ANY (ARRAY['requested'::text, 'rejected'::text, 'expired'::text])) OR (lawful_basis IS NOT NULL))),
+    CONSTRAINT data_exports_offboarding_recipient CHECK (((kind <> 'tenant_offboarding'::text) OR (status = ANY (ARRAY['requested'::text, 'rejected'::text, 'expired'::text])) OR (recipient_person_id IS NOT NULL))),
+    CONSTRAINT data_exports_purpose_format CHECK ((purpose_code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT data_exports_released CHECK ((((status = 'ready'::text) = (released_at IS NOT NULL)) AND ((released_at IS NULL) = (released_subject_count IS NULL)) AND ((released_at IS NULL) = (released_tenant_count IS NULL)) AND ((released_at IS NULL) = (released_row_count IS NULL)) AND ((released_at IS NULL) OR (((released_subject_count >= 0) AND (released_subject_count <= subject_count)) AND ((released_tenant_count >= 1) AND (released_tenant_count <= tenant_count)) AND ((released_row_count >= 0) AND (released_row_count <= row_count)))))),
+    CONSTRAINT data_exports_row_count_range CHECK (((row_count >= 0) AND (row_count <= 500000))),
+    CONSTRAINT data_exports_second_person CHECK (((decided_by IS NULL) OR (decided_by <> requested_by))),
+    CONSTRAINT data_exports_status_known CHECK ((status = ANY (ARRAY['requested'::text, 'approved'::text, 'rejected'::text, 'expired'::text, 'ready'::text]))),
+    CONSTRAINT data_exports_subject_count_range CHECK (((subject_count >= 0) AND (subject_count <= 50000))),
+    CONSTRAINT data_exports_tenant_count_range CHECK (((tenant_count >= 1) AND (tenant_count <= 500)))
+);
+
+ALTER TABLE core.data_exports OWNER TO app_migrator;
+
+--
+-- Name: TABLE data_exports; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.data_exports IS 'Restricted exports with a second approver (Milestone 1 task 57; TEN-05, CMS-FIN-06): written only by fn_core_identity functions.';
+
+--
+-- Name: COLUMN data_exports.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.id IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.kind; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.kind IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.purpose_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.purpose_code IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.requested_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.requested_by IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.requested_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.requested_at IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.subject_count; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.subject_count IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.tenant_count; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.tenant_count IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.row_count; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.row_count IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.contains_personal_data; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.contains_personal_data IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.is_bulk; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.is_bulk IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.status IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.expires_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.expires_at IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.decided_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.decided_by IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.decided_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.decided_at IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.released_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.released_at IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.released_subject_count; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.released_subject_count IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.released_tenant_count; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.released_tenant_count IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.released_row_count; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.released_row_count IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.recipient_person_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.recipient_person_id IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.lawful_basis; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.lawful_basis IS 'class=internal';
+
+--
+-- Name: COLUMN data_exports.lawful_basis_ref; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.data_exports.lawful_basis_ref IS 'class=internal';
+
+--
+-- Name: offboarding_export_lawful(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.offboarding_export_lawful(p_tenant_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (core.caller_may_offboard_tenant(p_tenant_id) AND (EXISTS (SELECT 1 FROM core.data_exports d WHERE ((d.tenant_id = offboarding_export_lawful.p_tenant_id) AND (d.kind = 'tenant_offboarding'::text) AND (d.status = 'approved'::text) AND (d.requested_by = app.person_id()) AND d.contains_personal_data AND (d.lawful_basis IS NOT NULL) AND (d.recipient_person_id IS NOT NULL) AND (d.expires_at > clock_timestamp())))));
+
+ALTER FUNCTION core.offboarding_export_lawful(p_tenant_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION offboarding_export_lawful(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.offboarding_export_lawful(p_tenant_id uuid) IS 'Whether the caller holds an approved offboarding export of the franchise with personal data under a lawful basis (task 52).';
+
+--
+-- Name: offboarding_export_open_to_caller(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.offboarding_export_open_to_caller(p_export_id uuid) RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (SELECT d.tenant_id FROM core.data_exports d WHERE ((d.id = offboarding_export_open_to_caller.p_export_id) AND (d.kind = 'tenant_offboarding'::text) AND (d.status = 'ready'::text) AND (app.person_id() IS NOT NULL) AND (d.recipient_person_id = app.person_id()) AND (d.released_at > (now() - '7 days'::interval))));
+
+ALTER FUNCTION core.offboarding_export_open_to_caller(p_export_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION offboarding_export_open_to_caller(p_export_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.offboarding_export_open_to_caller(p_export_id uuid) IS 'The tenant of a ready offboarding export whose recipient is the caller, within 7 days of its release, else NULL (task 52).';
+
+--
+-- Name: offboarding_live_access(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
+--
+
+CREATE FUNCTION core.offboarding_live_access(p_tenant_id uuid) RETURNS bigint
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_tenants uuid[];
+BEGIN
+  IF NOT core.caller_may_offboard_tenant(p_tenant_id) THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not offboard this tenant'
+      USING ERRCODE = '42501';
+  END IF;
+  v_tenants := core.exit_tenants(core.offboarding_franchise_of(p_tenant_id));
+  RETURN (SELECT count(*) FROM core.memberships m
+           WHERE m.tenant_id = ANY (v_tenants) AND m.status <> 'ended'
+             AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now()))
+       + (SELECT count(*) FROM core.role_grants g
+           WHERE g.tenant_id = ANY (v_tenants) AND g.status = 'approved'
+             AND (g.valid_to IS NULL OR g.valid_to > pg_catalog.now()))
+       + (SELECT count(*) FROM core.invitations i
+           WHERE i.tenant_id = ANY (v_tenants) AND i.status = 'pending');
+END
+$$;
+
+ALTER FUNCTION core.offboarding_live_access(p_tenant_id uuid) OWNER TO fn_core_memberships;
+
+--
+-- Name: FUNCTION offboarding_live_access(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_memberships
+--
+
+COMMENT ON FUNCTION core.offboarding_live_access(p_tenant_id uuid) IS 'How many live memberships, approved grants and pending invitations an exited franchise and its centres still have (task 52).';
+
+--
+-- Name: offboarding_recipient_ok(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
+--
+
+CREATE FUNCTION core.offboarding_recipient_ok(p_tenant_id uuid, p_person_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM core.memberships m WHERE ((m.person_id = offboarding_recipient_ok.p_person_id) AND (m.tenant_id = ANY (core.exit_tenants(offboarding_recipient_ok.p_tenant_id))) AND (m.kind = ANY (ARRAY['staff'::text, 'owner'::text])) AND (m.status = 'ended'::text) AND (m.ended_reason = 'franchise_exit'::text))));
+
+ALTER FUNCTION core.offboarding_recipient_ok(p_tenant_id uuid, p_person_id uuid) OWNER TO fn_core_memberships;
+
+--
+-- Name: FUNCTION offboarding_recipient_ok(p_tenant_id uuid, p_person_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_memberships
+--
+
+COMMENT ON FUNCTION core.offboarding_recipient_ok(p_tenant_id uuid, p_person_id uuid) IS 'Whether a person''s staff or owner membership of an exited franchise was ended by its exit: the recipients HQ may name (task 52).';
+
+--
 -- Name: offboarding_request(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -11421,6 +12646,51 @@ ALTER FUNCTION core.offboarding_request_identities(p_request_id uuid) OWNER TO f
 --
 
 COMMENT ON FUNCTION core.offboarding_request_identities(p_request_id uuid) IS 'Locked Keycloak identities of the person of a consumed offboarding request; refused after a rehire (R2-S1).';
+
+--
+-- Name: offboarding_set_of(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.offboarding_set_of(p_tenant_id uuid) RETURNS uuid[]
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN CASE WHEN (core.offboarding_franchise_of(p_tenant_id) IS NULL) THEN ARRAY[p_tenant_id] ELSE (core.exit_tenants(core.offboarding_franchise_of(p_tenant_id)) || p_tenant_id) END;
+
+ALTER FUNCTION core.offboarding_set_of(p_tenant_id uuid) OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION offboarding_set_of(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.offboarding_set_of(p_tenant_id uuid) IS 'The exited franchise and its centres that a tenant belongs to (task 52).';
+
+--
+-- Name: offboarding_tenants(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.offboarding_tenants(p_tenant_id uuid) RETURNS uuid[]
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_franchise uuid := core.offboarding_franchise_of(p_tenant_id);
+BEGIN
+  IF v_franchise IS NULL OR v_franchise <> p_tenant_id
+     OR NOT core.caller_may_offboard_tenant(p_tenant_id) THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not offboard this tenant'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN core.exit_tenants(p_tenant_id);
+END
+$$;
+
+ALTER FUNCTION core.offboarding_tenants(p_tenant_id uuid) OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION offboarding_tenants(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.offboarding_tenants(p_tenant_id uuid) IS 'The exited franchise and its centres, for the offboarding caller only (task 52).';
 
 --
 -- Name: offboarding_write_guard(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -12720,6 +13990,39 @@ ALTER FUNCTION core.purge_expired_session_revocations(p_limit integer) OWNER TO 
 COMMENT ON FUNCTION core.purge_expired_session_revocations(p_limit integer) IS 'Retention purge of the session denylist (IDN-4): deletes up to p_limit expired rows.';
 
 --
+-- Name: purge_offboarding_packages(integer); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.purge_offboarding_packages(p_limit integer) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_count integer;
+BEGIN
+  UPDATE core.tenant_offboarding_packages p
+     SET package = NULL, purged_at = pg_catalog.now()
+   WHERE (p.tenant_id, p.id) IN (
+           SELECT q.tenant_id, q.id FROM core.tenant_offboarding_packages q
+             JOIN core.data_exports d ON d.id = q.data_export_id
+            WHERE q.purged_at IS NULL
+              AND (d.status <> 'ready' OR d.released_at <= pg_catalog.now() - interval '7 days')
+            ORDER BY q.created_at
+            LIMIT LEAST(GREATEST(COALESCE(p_limit, 0), 0), 1000));
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count;
+END
+$$;
+
+ALTER FUNCTION core.purge_offboarding_packages(p_limit integer) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION purge_offboarding_packages(p_limit integer); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.purge_offboarding_packages(p_limit integer) IS 'Purges the bytes of offboarding export packages past the recipient''s 7 days; the hash and counts stay (task 52).';
+
+--
 -- Name: reconcile_applicant_links(integer); Type: FUNCTION; Schema: core; Owner: fn_core_person_links
 --
 
@@ -13120,6 +14423,56 @@ ALTER FUNCTION core.refuse_access_under_ended_franchise() OWNER TO fn_core_tenan
 --
 
 COMMENT ON FUNCTION core.refuse_access_under_ended_franchise() IS 'Row trigger: refuses a new membership, invitation or role grant under an ended franchise (task 51).';
+
+--
+-- Name: refuse_exited_checkout(); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.refuse_exited_checkout() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF core.offboarding_franchise_of(NEW.tenant_id) IS NOT NULL THEN
+    RAISE EXCEPTION 'core.tenant_ended: no new checkout under an exited franchise'
+      USING ERRCODE = '55000';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.refuse_exited_checkout() OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION refuse_exited_checkout(); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.refuse_exited_checkout() IS 'Row trigger: refuses a new checkout under an exited franchise (task 52).';
+
+--
+-- Name: refuse_offboarded_resource(); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.refuse_offboarded_resource() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF core.tenant_under_ended_franchise(NEW.tenant_id) THEN
+    RAISE EXCEPTION 'core.tenant_ended: no new domain or integration under an ended franchise'
+      USING ERRCODE = '55000';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.refuse_offboarded_resource() OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION refuse_offboarded_resource(); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.refuse_offboarded_resource() IS 'Row trigger: refuses a new or newly verified domain and a new provider account under an ended franchise (task 52).';
 
 --
 -- Name: refuse_person_unerase(); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -13851,6 +15204,53 @@ ALTER FUNCTION core.request_offboarding(p_person_id uuid, p_reason_code text) OW
 --
 
 COMMENT ON FUNCTION core.request_offboarding(p_person_id uuid, p_reason_code text) IS 'Writes an offboarding request for the calling administrator after the offboarding checks (OPS-05, R2-S3).';
+
+--
+-- Name: request_offboarding_export(uuid, text, uuid, boolean, text, text, bigint, bigint); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.request_offboarding_export(p_tenant_id uuid, p_purpose_code text, p_recipient_person_id uuid, p_contains_personal_data boolean, p_lawful_basis text, p_lawful_basis_ref text, p_subject_count bigint, p_row_count bigint) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_id uuid;
+BEGIN
+  IF core.offboarding_franchise_of(p_tenant_id) IS DISTINCT FROM p_tenant_id
+     OR NOT core.caller_may_offboard_tenant(p_tenant_id) THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not offboard this tenant'
+      USING ERRCODE = '42501';
+  END IF;
+  -- The recipient HQ verified: a person whose membership of this franchise
+  -- or its centres the exit ended (task 51), never the requester.
+  IF p_recipient_person_id IS NULL OR p_recipient_person_id = app.person_id()
+     OR NOT core.offboarding_recipient_ok(p_tenant_id, p_recipient_person_id) THEN
+    RAISE EXCEPTION 'core.export_recipient_invalid: the recipient must be a person of the franchise, not the requester'
+      USING ERRCODE = '22023';
+  END IF;
+  IF p_contains_personal_data IS NULL
+     OR (p_contains_personal_data AND (p_lawful_basis IS NULL OR p_lawful_basis_ref IS NULL))
+     OR ((p_lawful_basis IS NULL) <> (p_lawful_basis_ref IS NULL)) THEN
+    RAISE EXCEPTION 'core.export_lawful_basis_required: student personal data needs a recorded lawful basis'
+      USING ERRCODE = '22023';
+  END IF;
+  v_id := core.request_data_export(p_tenant_id, 'tenant_offboarding', p_purpose_code,
+                                   p_subject_count, 1, p_row_count, p_contains_personal_data);
+  UPDATE core.data_exports
+     SET recipient_person_id = p_recipient_person_id, lawful_basis = p_lawful_basis,
+         lawful_basis_ref = p_lawful_basis_ref
+   WHERE id = v_id;
+  RETURN v_id;
+END
+$$;
+
+ALTER FUNCTION core.request_offboarding_export(p_tenant_id uuid, p_purpose_code text, p_recipient_person_id uuid, p_contains_personal_data boolean, p_lawful_basis text, p_lawful_basis_ref text, p_subject_count bigint, p_row_count bigint) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION request_offboarding_export(p_tenant_id uuid, p_purpose_code text, p_recipient_person_id uuid, p_contains_personal_data boolean, p_lawful_basis text, p_lawful_basis_ref text, p_subject_count bigint, p_row_count bigint); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.request_offboarding_export(p_tenant_id uuid, p_purpose_code text, p_recipient_person_id uuid, p_contains_personal_data boolean, p_lawful_basis text, p_lawful_basis_ref text, p_subject_count bigint, p_row_count bigint) IS 'Asks for the export of an exited franchise''s own data (task 57 path) to a verified recipient, with the lawful basis of any student personal data (TEN-09; task 52).';
 
 --
 -- Name: request_privileged_removal(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -15095,6 +16495,46 @@ ALTER FUNCTION core.student_may_request_letter() OWNER TO fn_core_identity;
 --
 
 COMMENT ON FUNCTION core.student_may_request_letter() IS 'Whether the self-scope student role holds sis.letter.request in the catalog (Milestone 1 task 58).';
+
+--
+-- Name: take_offboarding_export(uuid, bytea); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.take_offboarding_export(p_export_id uuid, p_token_sha256 bytea) RETURNS TABLE(tenant_id_out uuid, package_out bytea, package_sha256_out bytea)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_tenant uuid := core.offboarding_export_open_to_caller(p_export_id);
+  v_link uuid;
+BEGIN
+  IF v_tenant IS NULL THEN
+    RETURN;
+  END IF;
+  SELECT l.id INTO v_link FROM core.tenant_offboarding_export_links l
+   WHERE l.tenant_id = v_tenant AND l.data_export_id = p_export_id
+     AND l.token_sha256 = p_token_sha256 AND l.person_id = app.person_id()
+     AND l.used_at IS NULL AND l.expires_at > pg_catalog.now()
+     FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
+  UPDATE core.tenant_offboarding_export_links SET used_at = pg_catalog.now()
+   WHERE tenant_id = v_tenant AND id = v_link;
+  RETURN QUERY SELECT p.tenant_id, p.package, p.package_sha256
+                 FROM core.tenant_offboarding_packages p
+                WHERE p.tenant_id = v_tenant AND p.data_export_id = p_export_id
+                  AND p.purged_at IS NULL;
+END
+$$;
+
+ALTER FUNCTION core.take_offboarding_export(p_export_id uuid, p_token_sha256 bytea) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION take_offboarding_export(p_export_id uuid, p_token_sha256 bytea); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.take_offboarding_export(p_export_id uuid, p_token_sha256 bytea) IS 'Uses the recipient''s single-use link and returns the offboarding export package, else nothing (task 52).';
 
 --
 -- Name: tenant_birth_status_guard(); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -16556,6 +17996,47 @@ ALTER FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_acc
 COMMENT ON FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date) IS 'The provider clearing account through a statement''s last day, each posting dated by what it belongs to (FINF-05).';
 
 --
+-- Name: disable_offboarded_accounts(uuid); Type: FUNCTION; Schema: finance; Owner: fn_tenant_offboarding
+--
+
+CREATE FUNCTION finance.disable_offboarded_accounts(p_tenant_id uuid) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_tenants uuid[] := core.offboarding_tenants(p_tenant_id);
+BEGIN
+  -- The accounts are locked first, then the open work is counted before
+  -- and after the disabling, so a checkout opened in between is seen.
+  PERFORM 1 FROM finance.provider_accounts a
+    WHERE a.tenant_id = ANY (v_tenants) AND a.status = 'active'
+      FOR UPDATE;
+  IF finance.offboarding_open_payments(p_tenant_id) <> 0 THEN
+    RAISE EXCEPTION 'core.offboarding_payments_open: a payment, checkout or refund is still in progress'
+      USING ERRCODE = '55000';
+  END IF;
+  UPDATE finance.provider_accounts a
+     SET status = 'disabled'
+   WHERE a.tenant_id = ANY (v_tenants) AND a.status = 'active';
+  IF finance.offboarding_open_payments(p_tenant_id) <> 0 THEN
+    RAISE EXCEPTION 'core.offboarding_payments_open: a payment, checkout or refund is still in progress'
+      USING ERRCODE = '55000';
+  END IF;
+  -- The evidence is the final state: every disabled account of these tenants.
+  RETURN (SELECT count(*) FROM finance.provider_accounts a
+           WHERE a.tenant_id = ANY (v_tenants) AND a.status = 'disabled');
+END
+$$;
+
+ALTER FUNCTION finance.disable_offboarded_accounts(p_tenant_id uuid) OWNER TO fn_tenant_offboarding;
+
+--
+-- Name: FUNCTION disable_offboarded_accounts(p_tenant_id uuid); Type: COMMENT; Schema: finance; Owner: fn_tenant_offboarding
+--
+
+COMMENT ON FUNCTION finance.disable_offboarded_accounts(p_tenant_id uuid) IS 'Disables every active payment provider account of an exited franchise and its centres (refused while a payment is in progress); returns how many are disabled, for the offboarding caller only (task 52).';
+
+--
 -- Name: divide_rounded(numeric, numeric, text); Type: FUNCTION; Schema: finance; Owner: app_migrator
 --
 
@@ -17456,6 +18937,40 @@ ALTER FUNCTION finance.guard_payment_insert() OWNER TO app_migrator;
 COMMENT ON FUNCTION finance.guard_payment_insert() IS 'BEFORE INSERT trigger: a webhook payment with its own posting and a just-allocated receipt number (D6, D13).';
 
 --
+-- Name: guard_provider_account_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_provider_account_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  -- Nested, so the core check runs only for that one change.
+  IF TG_OP = 'UPDATE' AND OLD.status = 'active' AND NEW.status = 'disabled'
+     AND ROW(NEW.tenant_id, NEW.id, NEW.provider, NEW.account_ref, NEW.currency, NEW.time_zone,
+             NEW.config_secret_ref, NEW.created_by, NEW.created_at)
+         IS NOT DISTINCT FROM
+         ROW(OLD.tenant_id, OLD.id, OLD.provider, OLD.account_ref, OLD.currency, OLD.time_zone,
+             OLD.config_secret_ref, OLD.created_by, OLD.created_at)
+     AND app.person_id() IS NOT NULL THEN
+    IF core.caller_may_offboard_tenant(NEW.tenant_id) THEN
+      RETURN NEW;
+    END IF;
+  END IF;
+  RAISE EXCEPTION 'table %.% is append-only: % is not allowed', TG_TABLE_SCHEMA, TG_TABLE_NAME, TG_OP
+    USING ERRCODE = 'insufficient_privilege';
+END
+$$;
+
+ALTER FUNCTION finance.guard_provider_account_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_provider_account_change(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_provider_account_change() IS 'Row trigger: a provider account never changes, except active -> disabled by the offboarding of an exited franchise (task 52).';
+
+--
 -- Name: guard_provider_event_insert(); Type: FUNCTION; Schema: finance; Owner: app_migrator
 --
 
@@ -17535,14 +19050,17 @@ CREATE FUNCTION finance.guard_provider_statement_insert() RETURNS trigger
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
+  -- A disabled account (an offboarded franchise, task 52) still takes the
+  -- provider's late statements, so its settled money is reconciled; it only
+  -- takes no new checkout and no webhook.
   NEW.imported_by := finance.document_actor();
   PERFORM finance.lock_reconciliation(NEW.provider_account_id);
   PERFORM 1
     FROM finance.provider_accounts a
    WHERE a.tenant_id = NEW.tenant_id AND a.id = NEW.provider_account_id
-     AND a.currency = NEW.currency AND a.status = 'active';
+     AND a.currency = NEW.currency AND a.status IN ('active', 'disabled');
   IF NOT FOUND THEN
-    RAISE EXCEPTION 'finance.statement_account_invalid: the provider account is not an active account of the book'
+    RAISE EXCEPTION 'finance.statement_account_invalid: the provider account is not an account of the book'
       USING ERRCODE = 'check_violation';
   END IF;
   IF NEW.status <> 'active' OR NEW.voided_at IS NOT NULL THEN
@@ -17598,7 +19116,7 @@ ALTER FUNCTION finance.guard_provider_statement_insert() OWNER TO app_migrator;
 -- Name: FUNCTION guard_provider_statement_insert(); Type: COMMENT; Schema: finance; Owner: app_migrator
 --
 
-COMMENT ON FUNCTION finance.guard_provider_statement_insert() IS 'BEFORE INSERT trigger: a statement of an active provider account, imported by the acting person, never overlapping another active one (FINF-05).';
+COMMENT ON FUNCTION finance.guard_provider_statement_insert() IS 'Row trigger: a statement of an active or disabled (offboarded) provider account of the book, in its currency, imported by the acting person (tasks 32, 52).';
 
 --
 -- Name: guard_reconciliation_adjustment_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
@@ -19623,6 +21141,100 @@ ALTER FUNCTION finance.number_is_allocated(p_tenant_id uuid, p_series_code text,
 --
 
 COMMENT ON FUNCTION finance.number_is_allocated(p_tenant_id uuid, p_series_code text, p_prefix text, p_number text, p_issued_on date) IS 'True when a document number is the value just allocated from its gap-free series for its year (D13).';
+
+--
+-- Name: offboarding_active_accounts(uuid); Type: FUNCTION; Schema: finance; Owner: fn_tenant_offboarding
+--
+
+CREATE FUNCTION finance.offboarding_active_accounts(p_tenant_id uuid) RETURNS bigint
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN (SELECT count(*) FROM finance.provider_accounts a
+           WHERE a.tenant_id = ANY (core.offboarding_tenants(p_tenant_id))
+             AND a.status = 'active');
+END
+$$;
+
+ALTER FUNCTION finance.offboarding_active_accounts(p_tenant_id uuid) OWNER TO fn_tenant_offboarding;
+
+--
+-- Name: FUNCTION offboarding_active_accounts(p_tenant_id uuid); Type: COMMENT; Schema: finance; Owner: fn_tenant_offboarding
+--
+
+COMMENT ON FUNCTION finance.offboarding_active_accounts(p_tenant_id uuid) IS 'How many payment provider accounts of an exited franchise and its centres are still active, for the offboarding caller only (task 52).';
+
+--
+-- Name: offboarding_export_rows(uuid, boolean); Type: FUNCTION; Schema: finance; Owner: fn_tenant_offboarding
+--
+
+CREATE FUNCTION finance.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean) RETURNS TABLE(record_type text, record_id uuid, status text, code text, record_date date, end_date date, n bigint, person_id uuid)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_tenants uuid[] := core.offboarding_tenants(p_tenant_id);
+BEGIN
+  IF p_detailed THEN
+    IF NOT core.offboarding_export_lawful(p_tenant_id) THEN
+      RAISE EXCEPTION 'core.export_lawful_basis_required: per-record rows need an approved export with a recorded lawful basis'
+        USING ERRCODE = '42501';
+    END IF;
+    RETURN QUERY
+      SELECT 'invoice'::text, i.id, i.status, i.invoice_number, i.issued_on, i.due_on, 1::bigint,
+             i.bill_to_person_id
+        FROM finance.invoices i
+       WHERE i.tenant_id = ANY (v_tenants)
+       ORDER BY i.id
+       LIMIT 100001;
+  ELSE
+    RETURN QUERY
+      SELECT 'invoice'::text, NULL::uuid, i.status, NULL::text, NULL::date, NULL::date,
+             count(*)::bigint, NULL::uuid
+        FROM finance.invoices i
+       WHERE i.tenant_id = ANY (v_tenants)
+       GROUP BY i.status
+       ORDER BY i.status;
+  END IF;
+END
+$$;
+
+ALTER FUNCTION finance.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean) OWNER TO fn_tenant_offboarding;
+
+--
+-- Name: FUNCTION offboarding_export_rows(p_tenant_id uuid, p_detailed boolean); Type: COMMENT; Schema: finance; Owner: fn_tenant_offboarding
+--
+
+COMMENT ON FUNCTION finance.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean) IS 'The invoices of an exited franchise''s book for its offboarding export: counts per status, or per invoice under a recorded lawful basis (task 52).';
+
+--
+-- Name: offboarding_open_payments(uuid); Type: FUNCTION; Schema: finance; Owner: fn_tenant_offboarding
+--
+
+CREATE FUNCTION finance.offboarding_open_payments(p_tenant_id uuid) RETURNS bigint
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_tenants uuid[] := core.offboarding_tenants(p_tenant_id);
+BEGIN
+  RETURN (SELECT count(*) FROM finance.payments p
+           WHERE p.tenant_id = ANY (v_tenants) AND p.status = 'pending')
+       + (SELECT count(*) FROM finance.checkout_sessions c
+           WHERE c.tenant_id = ANY (v_tenants) AND c.status IN ('creating', 'open'))
+       + (SELECT count(*) FROM finance.refunds r
+           WHERE r.tenant_id = ANY (v_tenants) AND r.status IN ('requested', 'approved', 'sent'));
+END
+$$;
+
+ALTER FUNCTION finance.offboarding_open_payments(p_tenant_id uuid) OWNER TO fn_tenant_offboarding;
+
+--
+-- Name: FUNCTION offboarding_open_payments(p_tenant_id uuid); Type: COMMENT; Schema: finance; Owner: fn_tenant_offboarding
+--
+
+COMMENT ON FUNCTION finance.offboarding_open_payments(p_tenant_id uuid) IS 'How many payments, checkouts and refunds of an exited franchise are still in progress, for the offboarding caller only (task 52).';
 
 --
 -- Name: open_accounting_period(uuid, date, date, uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
@@ -23635,6 +25247,26 @@ CREATE FUNCTION franchise.check_tenant_domain() RETURNS trigger
 DECLARE
   v_me uuid := app.person_id();
 BEGIN
+  -- The offboarding of an exited franchise revokes its domains (task 52):
+  -- only the status and the revoker change, from pending or verified.
+  -- Nested, so the core check runs only for such a revocation (PL/pgSQL
+  -- does not promise to stop at the first false operand).
+  IF TG_OP = 'UPDATE' AND NEW.status = 'revoked' AND OLD.status IN ('pending', 'verified')
+     AND app.person_id() IS NOT NULL THEN
+    IF core.caller_may_offboard_tenant(NEW.tenant_id) THEN
+      IF NEW.revoked_by IS DISTINCT FROM v_me OR NEW.revoked_at IS NULL
+         OR NEW.domain IS DISTINCT FROM OLD.domain
+         OR NEW.verification_token IS DISTINCT FROM OLD.verification_token
+         OR NEW.added_by IS DISTINCT FROM OLD.added_by
+         OR NEW.verified_by IS DISTINCT FROM OLD.verified_by
+         OR NEW.verified_at IS DISTINCT FROM OLD.verified_at
+         OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+        RAISE EXCEPTION 'franchise.domain_fixed: the offboarding only revokes the domain'
+          USING ERRCODE = '23514';
+      END IF;
+      RETURN NEW;
+    END IF;
+  END IF;
   IF NOT franchise.onboarding_writer(TG_RELID, NEW.tenant_id) THEN
     RETURN NEW;
   END IF;
@@ -23677,7 +25309,7 @@ ALTER FUNCTION franchise.check_tenant_domain() OWNER TO app_migrator;
 -- Name: FUNCTION check_tenant_domain(); Type: COMMENT; Schema: franchise; Owner: app_migrator
 --
 
-COMMENT ON FUNCTION franchise.check_tenant_domain() IS 'Row trigger before writes: HQ adds, verifies and revokes a franchise''s domains (FMS-07).';
+COMMENT ON FUNCTION franchise.check_tenant_domain() IS 'Row trigger before writes: HQ adds, verifies and revokes a franchise''s domains (FMS-07); the offboarding of an exited franchise revokes them (task 52).';
 
 --
 -- Name: check_territory_overlap(); Type: FUNCTION; Schema: franchise; Owner: fn_franchise_agreements
@@ -24354,6 +25986,29 @@ ALTER FUNCTION franchise.mark_renewal_notice_published(p_notice_id uuid) OWNER T
 --
 
 COMMENT ON FUNCTION franchise.mark_renewal_notice_published(p_notice_id uuid) IS 'Marks a renewal notice published to the core outbox (task 50).';
+
+--
+-- Name: offboarding_live_domains(uuid); Type: FUNCTION; Schema: franchise; Owner: fn_tenant_offboarding
+--
+
+CREATE FUNCTION franchise.offboarding_live_domains(p_tenant_id uuid) RETURNS bigint
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN (SELECT count(*) FROM franchise.tenant_domains d
+           WHERE d.tenant_id = ANY (core.offboarding_tenants(p_tenant_id))
+             AND d.status <> 'revoked');
+END
+$$;
+
+ALTER FUNCTION franchise.offboarding_live_domains(p_tenant_id uuid) OWNER TO fn_tenant_offboarding;
+
+--
+-- Name: FUNCTION offboarding_live_domains(p_tenant_id uuid); Type: COMMENT; Schema: franchise; Owner: fn_tenant_offboarding
+--
+
+COMMENT ON FUNCTION franchise.offboarding_live_domains(p_tenant_id uuid) IS 'How many domains of an exited franchise and its centres are not revoked, for the offboarding caller only (task 52).';
 
 --
 -- Name: onboarding_task_codes(); Type: FUNCTION; Schema: franchise; Owner: app_migrator
@@ -26390,6 +28045,36 @@ ALTER FUNCTION privacy.request_allows(p_purpose text, p_person_id uuid, p_reques
 --
 
 COMMENT ON FUNCTION privacy.request_allows(p_purpose text, p_person_id uuid, p_request_id uuid) IS 'Whether a privacy request allows core to erase (approved, no hold) or export (in progress) this person (task 46).';
+
+--
+-- Name: tenant_on_hold(uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
+--
+
+CREATE FUNCTION privacy.tenant_on_hold(p_tenant_id uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  -- Only the offboarding caller asks, and an unknown or out-of-scope tenant
+  -- is refused, never answered "not held" (fail closed on a deletion path).
+  IF p_tenant_id IS NULL OR NOT core.caller_may_offboard_tenant(p_tenant_id) THEN
+    RAISE EXCEPTION 'privacy.permission_denied: the caller may not ask about this tenant''s holds'
+      USING ERRCODE = '42501';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  RETURN EXISTS (SELECT 1 FROM privacy.legal_holds h
+                  WHERE h.tenant_id = app.hq_tenant_id() AND h.released_at IS NULL
+                    AND h.scope_type = 'tenant' AND h.scope_id = p_tenant_id);
+END
+$$;
+
+ALTER FUNCTION privacy.tenant_on_hold(p_tenant_id uuid) OWNER TO fn_privacy_requests;
+
+--
+-- Name: FUNCTION tenant_on_hold(p_tenant_id uuid); Type: COMMENT; Schema: privacy; Owner: fn_privacy_requests
+--
+
+COMMENT ON FUNCTION privacy.tenant_on_hold(p_tenant_id uuid) IS 'Whether a tenant is under an active legal hold (SEC-08; the offboarding deletion of task 52).';
 
 --
 -- Name: ticket_on_hold(uuid, uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
@@ -33639,6 +35324,49 @@ ALTER FUNCTION sis.my_enrolment_letters() OWNER TO fn_sis_letters;
 COMMENT ON FUNCTION sis.my_enrolment_letters() IS 'The calling student''s own enrolment letters, newest first (task 58).';
 
 --
+-- Name: offboarding_export_rows(uuid, boolean); Type: FUNCTION; Schema: sis; Owner: fn_tenant_offboarding
+--
+
+CREATE FUNCTION sis.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean) RETURNS TABLE(record_type text, record_id uuid, status text, code text, record_date date, end_date date, n bigint, person_id uuid)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_tenants uuid[] := core.offboarding_tenants(p_tenant_id);
+BEGIN
+  IF p_detailed THEN
+    IF NOT core.offboarding_export_lawful(p_tenant_id) THEN
+      RAISE EXCEPTION 'core.export_lawful_basis_required: per-record rows need an approved export with a recorded lawful basis'
+        USING ERRCODE = '42501';
+    END IF;
+    RETURN QUERY
+      SELECT 'program_enrollment'::text, e.id, e.status, s.student_number, e.started_on,
+             e.completed_on, 1::bigint, e.student_id
+        FROM sis.program_enrollments e
+        LEFT JOIN sis.students s ON s.student_id = e.student_id
+       WHERE e.enrolled_via_tenant_id = ANY (v_tenants)
+       ORDER BY e.id
+       LIMIT 100001;
+  ELSE
+    RETURN QUERY
+      SELECT 'program_enrollment'::text, NULL::uuid, e.status, NULL::text, NULL::date,
+             NULL::date, count(*)::bigint, NULL::uuid
+        FROM sis.program_enrollments e
+       WHERE e.enrolled_via_tenant_id = ANY (v_tenants)
+       GROUP BY e.status;
+  END IF;
+END
+$$;
+
+ALTER FUNCTION sis.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean) OWNER TO fn_tenant_offboarding;
+
+--
+-- Name: FUNCTION offboarding_export_rows(p_tenant_id uuid, p_detailed boolean); Type: COMMENT; Schema: sis; Owner: fn_tenant_offboarding
+--
+
+COMMENT ON FUNCTION sis.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean) IS 'The program enrollments an exited franchise delivered, for its offboarding export: counts per status, or per enrollment with the student number under a recorded lawful basis (task 52).';
+
+--
 -- Name: offer_waitlist_seats(uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
 --
 
@@ -38744,170 +40472,6 @@ COMMENT ON COLUMN core.break_glass_reviews.reviewed_at IS 'class=internal';
 COMMENT ON COLUMN core.break_glass_reviews.created_at IS 'class=internal';
 
 --
--- Name: data_exports; Type: TABLE; Schema: core; Owner: app_migrator
---
-
-CREATE TABLE core.data_exports (
-    id uuid DEFAULT app.uuidv7() NOT NULL,
-    tenant_id uuid NOT NULL,
-    kind text NOT NULL,
-    purpose_code text NOT NULL,
-    requested_by uuid NOT NULL,
-    requested_at timestamp with time zone DEFAULT now() NOT NULL,
-    subject_count bigint NOT NULL,
-    tenant_count bigint NOT NULL,
-    row_count bigint NOT NULL,
-    contains_personal_data boolean NOT NULL,
-    is_bulk boolean GENERATED ALWAYS AS (((subject_count > 500) OR (tenant_count > 1))) STORED,
-    status text DEFAULT 'requested'::text NOT NULL,
-    expires_at timestamp with time zone NOT NULL,
-    decided_by uuid,
-    decided_at timestamp with time zone,
-    released_at timestamp with time zone,
-    released_subject_count bigint,
-    released_tenant_count bigint,
-    released_row_count bigint,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT data_exports_decided CHECK ((((decided_by IS NULL) = (decided_at IS NULL)) AND ((status <> ALL (ARRAY['approved'::text, 'rejected'::text, 'ready'::text])) OR (decided_by IS NOT NULL)) AND ((status <> 'requested'::text) OR (decided_by IS NULL)))),
-    CONSTRAINT data_exports_kind_known CHECK ((kind = ANY (ARRAY['finance_report'::text, 'tenant_offboarding'::text]))),
-    CONSTRAINT data_exports_purpose_format CHECK ((purpose_code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
-    CONSTRAINT data_exports_released CHECK ((((status = 'ready'::text) = (released_at IS NOT NULL)) AND ((released_at IS NULL) = (released_subject_count IS NULL)) AND ((released_at IS NULL) = (released_tenant_count IS NULL)) AND ((released_at IS NULL) = (released_row_count IS NULL)) AND ((released_at IS NULL) OR (((released_subject_count >= 0) AND (released_subject_count <= subject_count)) AND ((released_tenant_count >= 1) AND (released_tenant_count <= tenant_count)) AND ((released_row_count >= 0) AND (released_row_count <= row_count)))))),
-    CONSTRAINT data_exports_row_count_range CHECK (((row_count >= 0) AND (row_count <= 500000))),
-    CONSTRAINT data_exports_second_person CHECK (((decided_by IS NULL) OR (decided_by <> requested_by))),
-    CONSTRAINT data_exports_status_known CHECK ((status = ANY (ARRAY['requested'::text, 'approved'::text, 'rejected'::text, 'expired'::text, 'ready'::text]))),
-    CONSTRAINT data_exports_subject_count_range CHECK (((subject_count >= 0) AND (subject_count <= 50000))),
-    CONSTRAINT data_exports_tenant_count_range CHECK (((tenant_count >= 1) AND (tenant_count <= 500)))
-);
-
-ALTER TABLE core.data_exports OWNER TO app_migrator;
-
---
--- Name: TABLE data_exports; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON TABLE core.data_exports IS 'Restricted exports with a second approver (Milestone 1 task 57; TEN-05, CMS-FIN-06): written only by fn_core_identity functions.';
-
---
--- Name: COLUMN data_exports.id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.data_exports.id IS 'class=internal';
-
---
--- Name: COLUMN data_exports.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.data_exports.tenant_id IS 'class=internal';
-
---
--- Name: COLUMN data_exports.kind; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.data_exports.kind IS 'class=internal';
-
---
--- Name: COLUMN data_exports.purpose_code; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.data_exports.purpose_code IS 'class=internal';
-
---
--- Name: COLUMN data_exports.requested_by; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.data_exports.requested_by IS 'class=internal';
-
---
--- Name: COLUMN data_exports.requested_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.data_exports.requested_at IS 'class=internal';
-
---
--- Name: COLUMN data_exports.subject_count; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.data_exports.subject_count IS 'class=internal';
-
---
--- Name: COLUMN data_exports.tenant_count; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.data_exports.tenant_count IS 'class=internal';
-
---
--- Name: COLUMN data_exports.row_count; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.data_exports.row_count IS 'class=internal';
-
---
--- Name: COLUMN data_exports.contains_personal_data; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.data_exports.contains_personal_data IS 'class=internal';
-
---
--- Name: COLUMN data_exports.is_bulk; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.data_exports.is_bulk IS 'class=internal';
-
---
--- Name: COLUMN data_exports.status; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.data_exports.status IS 'class=internal';
-
---
--- Name: COLUMN data_exports.expires_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.data_exports.expires_at IS 'class=internal';
-
---
--- Name: COLUMN data_exports.decided_by; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.data_exports.decided_by IS 'class=internal';
-
---
--- Name: COLUMN data_exports.decided_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.data_exports.decided_at IS 'class=internal';
-
---
--- Name: COLUMN data_exports.released_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.data_exports.released_at IS 'class=internal';
-
---
--- Name: COLUMN data_exports.released_subject_count; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.data_exports.released_subject_count IS 'class=internal';
-
---
--- Name: COLUMN data_exports.released_tenant_count; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.data_exports.released_tenant_count IS 'class=internal';
-
---
--- Name: COLUMN data_exports.released_row_count; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.data_exports.released_row_count IS 'class=internal';
-
---
--- Name: COLUMN data_exports.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.data_exports.created_at IS 'class=internal';
-
---
 -- Name: hq_access_alerts; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -39999,6 +41563,265 @@ COMMENT ON COLUMN core.status_history.correlation_id IS 'class=internal';
 --
 
 COMMENT ON COLUMN core.status_history.created_at IS 'class=internal';
+
+--
+-- Name: tenant_offboarding_evidence; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.tenant_offboarding_evidence (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    offboarding_id uuid NOT NULL,
+    step text NOT NULL,
+    category text NOT NULL,
+    disposition text NOT NULL,
+    item_count integer,
+    basis_code text,
+    recorded_by uuid NOT NULL,
+    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT tenant_offboarding_evidence_basis CHECK (((disposition <> 'retained'::text) OR (basis_code IS NOT NULL))),
+    CONSTRAINT tenant_offboarding_evidence_basis_format CHECK ((basis_code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT tenant_offboarding_evidence_category_format CHECK ((category ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT tenant_offboarding_evidence_count_range CHECK (((item_count >= 0) AND (item_count <= 100000000))),
+    CONSTRAINT tenant_offboarding_evidence_disposition_known CHECK ((disposition = ANY (ARRAY['verified'::text, 'revoked'::text, 'disabled'::text, 'deleted'::text, 'retained'::text, 'exported'::text]))),
+    CONSTRAINT tenant_offboarding_evidence_step_known CHECK ((step = ANY (ARRAY['identities'::text, 'domains'::text, 'integrations'::text, 'local_copies'::text, 'export'::text])))
+);
+
+ALTER TABLE ONLY core.tenant_offboarding_evidence FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.tenant_offboarding_evidence OWNER TO app_migrator;
+
+--
+-- Name: TABLE tenant_offboarding_evidence; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.tenant_offboarding_evidence IS 'Append-only deletion and retention evidence of a tenant offboarding: codes and counts only (TEN-09; task 52).';
+
+--
+-- Name: COLUMN tenant_offboarding_evidence.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_evidence.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_evidence.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_evidence.id IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_evidence.offboarding_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_evidence.offboarding_id IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_evidence.step; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_evidence.step IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_evidence.category; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_evidence.category IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_evidence.disposition; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_evidence.disposition IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_evidence.item_count; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_evidence.item_count IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_evidence.basis_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_evidence.basis_code IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_evidence.recorded_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_evidence.recorded_by IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_evidence.recorded_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_evidence.recorded_at IS 'class=internal';
+
+--
+-- Name: tenant_offboarding_export_links; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.tenant_offboarding_export_links (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    data_export_id uuid NOT NULL,
+    person_id uuid NOT NULL,
+    token_sha256 bytea NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '00:05:00'::interval) NOT NULL,
+    used_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT tenant_offboarding_export_links_sha_length CHECK ((octet_length(token_sha256) = 32))
+);
+
+ALTER TABLE ONLY core.tenant_offboarding_export_links FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.tenant_offboarding_export_links OWNER TO app_migrator;
+
+--
+-- Name: TABLE tenant_offboarding_export_links; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.tenant_offboarding_export_links IS 'Five-minute, single-use download links of an offboarding export for its recipient only (task 52).';
+
+--
+-- Name: COLUMN tenant_offboarding_export_links.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_export_links.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_export_links.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_export_links.id IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_export_links.data_export_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_export_links.data_export_id IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_export_links.person_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_export_links.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_export_links.token_sha256; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_export_links.token_sha256 IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_export_links.expires_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_export_links.expires_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_export_links.used_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_export_links.used_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_export_links.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_export_links.created_at IS 'class=internal';
+
+--
+-- Name: tenant_offboarding_packages; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.tenant_offboarding_packages (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    data_export_id uuid NOT NULL,
+    package bytea,
+    package_sha256 bytea NOT NULL,
+    row_count integer NOT NULL,
+    subject_count integer NOT NULL,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    purged_at timestamp with time zone,
+    CONSTRAINT tenant_offboarding_packages_purged CHECK (((package IS NULL) = (purged_at IS NOT NULL))),
+    CONSTRAINT tenant_offboarding_packages_rows_range CHECK (((row_count >= 0) AND (row_count <= 500000))),
+    CONSTRAINT tenant_offboarding_packages_sha_length CHECK ((octet_length(package_sha256) = 32)),
+    CONSTRAINT tenant_offboarding_packages_size CHECK (((octet_length(package) >= 1) AND (octet_length(package) <= 5242880))),
+    CONSTRAINT tenant_offboarding_packages_subjects_range CHECK (((subject_count >= 0) AND (subject_count <= 50000)))
+);
+
+ALTER TABLE ONLY core.tenant_offboarding_packages FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.tenant_offboarding_packages OWNER TO app_migrator;
+
+--
+-- Name: TABLE tenant_offboarding_packages; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.tenant_offboarding_packages IS 'The export package of an exited franchise''s own operational data, stored once at the release (TEN-09; task 52).';
+
+--
+-- Name: COLUMN tenant_offboarding_packages.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_packages.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_packages.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_packages.id IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_packages.data_export_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_packages.data_export_id IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_packages.package; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_packages.package IS 'class=confidential';
+
+--
+-- Name: COLUMN tenant_offboarding_packages.package_sha256; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_packages.package_sha256 IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_packages.row_count; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_packages.row_count IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_packages.subject_count; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_packages.subject_count IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_packages.created_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_packages.created_by IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_packages.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_packages.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenant_offboarding_packages.purged_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenant_offboarding_packages.purged_at IS 'class=internal';
 
 --
 -- Name: tenant_parents; Type: TABLE; Schema: core; Owner: app_migrator
@@ -50814,6 +52637,62 @@ ALTER TABLE ONLY core.tenant_closure
     ADD CONSTRAINT tenant_closure_pkey PRIMARY KEY (ancestor_id, descendant_id);
 
 --
+-- Name: tenant_offboarding_evidence tenant_offboarding_evidence_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.tenant_offboarding_evidence
+    ADD CONSTRAINT tenant_offboarding_evidence_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: tenant_offboarding_export_links tenant_offboarding_export_links_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.tenant_offboarding_export_links
+    ADD CONSTRAINT tenant_offboarding_export_links_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: tenant_offboarding_export_links tenant_offboarding_export_links_token_unique; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.tenant_offboarding_export_links
+    ADD CONSTRAINT tenant_offboarding_export_links_token_unique UNIQUE (tenant_id, token_sha256);
+
+--
+-- Name: tenant_offboarding_packages tenant_offboarding_packages_export_unique; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.tenant_offboarding_packages
+    ADD CONSTRAINT tenant_offboarding_packages_export_unique UNIQUE (tenant_id, data_export_id);
+
+--
+-- Name: tenant_offboarding_packages tenant_offboarding_packages_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.tenant_offboarding_packages
+    ADD CONSTRAINT tenant_offboarding_packages_pkey PRIMARY KEY (tenant_id, id);
+
+--
+-- Name: tenant_offboardings tenant_offboardings_export_unique; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.tenant_offboardings
+    ADD CONSTRAINT tenant_offboardings_export_unique UNIQUE (tenant_id, export_id);
+
+--
+-- Name: tenant_offboardings tenant_offboardings_one_per_tenant; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.tenant_offboardings
+    ADD CONSTRAINT tenant_offboardings_one_per_tenant UNIQUE (tenant_id);
+
+--
+-- Name: tenant_offboardings tenant_offboardings_pkey; Type: CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.tenant_offboardings
+    ADD CONSTRAINT tenant_offboardings_pkey PRIMARY KEY (tenant_id, id);
+
+--
 -- Name: tenant_parents tenant_parents_no_overlap; Type: CONSTRAINT; Schema: core; Owner: app_migrator
 --
 
@@ -53207,6 +55086,18 @@ CREATE INDEX role_removability_removable_idx ON core.role_removability USING btr
 CREATE INDEX status_history_entity_idx ON core.status_history USING btree (tenant_id, entity_type, entity_id, effective_at);
 
 --
+-- Name: tenant_offboarding_evidence_offboarding_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX tenant_offboarding_evidence_offboarding_idx ON core.tenant_offboarding_evidence USING btree (tenant_id, offboarding_id);
+
+--
+-- Name: tenant_offboarding_export_links_export_idx; Type: INDEX; Schema: core; Owner: app_migrator
+--
+
+CREATE INDEX tenant_offboarding_export_links_export_idx ON core.tenant_offboarding_export_links USING btree (tenant_id, data_export_id);
+
+--
 -- Name: tenant_parents_parent_idx; Type: INDEX; Schema: core; Owner: app_migrator
 --
 
@@ -54713,10 +56604,34 @@ CREATE TRIGGER erased_account_guard BEFORE INSERT OR UPDATE ON core.accounts FOR
 CREATE TRIGGER erased_membership_guard BEFORE INSERT OR UPDATE ON core.memberships FOR EACH ROW EXECUTE FUNCTION core.erased_membership_guard();
 
 --
+-- Name: data_exports freeze_recipient; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER freeze_recipient BEFORE UPDATE ON core.data_exports FOR EACH ROW EXECUTE FUNCTION core.freeze_export_recipient();
+
+--
 -- Name: privacy_erasure_candidates guard_change; Type: TRIGGER; Schema: core; Owner: app_migrator
 --
 
 CREATE TRIGGER guard_change BEFORE DELETE OR UPDATE ON core.privacy_erasure_candidates FOR EACH ROW EXECUTE FUNCTION core.guard_privacy_erasure_candidate();
+
+--
+-- Name: tenant_offboarding_evidence guard_change; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON core.tenant_offboarding_evidence FOR EACH ROW EXECUTE FUNCTION core.guard_tenant_offboarding_evidence();
+
+--
+-- Name: tenant_offboarding_packages guard_change; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON core.tenant_offboarding_packages FOR EACH ROW EXECUTE FUNCTION core.guard_tenant_offboarding_package();
+
+--
+-- Name: tenant_offboardings guard_change; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON core.tenant_offboardings FOR EACH ROW EXECUTE FUNCTION core.guard_tenant_offboarding();
 
 --
 -- Name: files keep_tenant_key; Type: TRIGGER; Schema: core; Owner: app_migrator
@@ -54747,6 +56662,24 @@ CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON core.role_grants FOR EACH ROW EX
 --
 
 CREATE TRIGGER keep_tenant_key BEFORE UPDATE ON core.tenant_status_changes FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: tenant_offboarding_evidence no_truncate; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON core.tenant_offboarding_evidence FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: tenant_offboarding_packages no_truncate; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON core.tenant_offboarding_packages FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: tenant_offboardings no_truncate; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON core.tenant_offboardings FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
 -- Name: accounts offboarding_write_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
@@ -54843,6 +56776,12 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON core.permissions FOR EACH 
 --
 
 CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON core.roles FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: tenant_offboardings refuse_tenant_key_change; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON core.tenant_offboardings FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
 
 --
 -- Name: invitations refuse_under_ended_franchise; Type: TRIGGER; Schema: core; Owner: app_migrator
@@ -55313,12 +57252,6 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.payments FOR E
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.provider_account_keys FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
--- Name: provider_accounts append_only_row; Type: TRIGGER; Schema: finance; Owner: app_migrator
---
-
-CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.provider_accounts FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
-
---
 -- Name: provider_events append_only_row; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
@@ -55419,6 +57352,12 @@ CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON finance.invoice
 --
 
 CREATE TRIGGER guard_change BEFORE DELETE OR UPDATE ON finance.ledger_accounts FOR EACH ROW EXECUTE FUNCTION finance.guard_ledger_account_change();
+
+--
+-- Name: provider_accounts guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE DELETE OR UPDATE ON finance.provider_accounts FOR EACH ROW EXECUTE FUNCTION finance.guard_provider_account_change();
 
 --
 -- Name: provider_statements guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
@@ -55961,6 +57900,18 @@ CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON finance.report_exports 
 CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON finance.statement_voids FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
 
 --
+-- Name: provider_accounts refuse_under_ended_franchise; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER refuse_under_ended_franchise BEFORE INSERT ON finance.provider_accounts FOR EACH ROW EXECUTE FUNCTION core.refuse_offboarded_resource();
+
+--
+-- Name: checkout_sessions refuse_under_exited_franchise; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER refuse_under_exited_franchise BEFORE INSERT ON finance.checkout_sessions FOR EACH ROW EXECUTE FUNCTION core.refuse_exited_checkout();
+
+--
 -- Name: agreement_approvals append_only_row; Type: TRIGGER; Schema: franchise; Owner: app_migrator
 --
 
@@ -56415,6 +58366,18 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON franchise.territory_closur
 --
 
 CREATE TRIGGER refdata_register_parent AFTER INSERT ON franchise.territories FOR EACH ROW EXECUTE FUNCTION franchise.refdata_register_parent();
+
+--
+-- Name: tenant_domains refuse_under_ended_franchise; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER refuse_under_ended_franchise BEFORE INSERT ON franchise.tenant_domains FOR EACH ROW EXECUTE FUNCTION core.refuse_offboarded_resource();
+
+--
+-- Name: tenant_domains refuse_verify_under_ended_franchise; Type: TRIGGER; Schema: franchise; Owner: app_migrator
+--
+
+CREATE TRIGGER refuse_verify_under_ended_franchise BEFORE UPDATE OF status ON franchise.tenant_domains FOR EACH ROW WHEN ((new.status = 'verified'::text)) EXECUTE FUNCTION core.refuse_offboarded_resource();
 
 --
 -- Name: agreement_versions reopen_withdrawn_renewal; Type: TRIGGER; Schema: franchise; Owner: app_migrator
@@ -57363,6 +59326,13 @@ ALTER TABLE ONLY core.data_exports
     ADD CONSTRAINT data_exports_decided_by_fkey FOREIGN KEY (decided_by) REFERENCES core.persons(id);
 
 --
+-- Name: data_exports data_exports_recipient_fk; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.data_exports
+    ADD CONSTRAINT data_exports_recipient_fk FOREIGN KEY (recipient_person_id) REFERENCES core.persons(id);
+
+--
 -- Name: data_exports data_exports_requested_by_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
 --
 
@@ -57641,6 +59611,13 @@ ALTER TABLE ONLY core.tenant_closure
 
 ALTER TABLE ONLY core.tenant_closure
     ADD CONSTRAINT tenant_closure_descendant_id_fkey FOREIGN KEY (descendant_id) REFERENCES core.tenants(id);
+
+--
+-- Name: tenant_offboarding_evidence tenant_offboarding_evidence_tenant_id_offboarding_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE ONLY core.tenant_offboarding_evidence
+    ADD CONSTRAINT tenant_offboarding_evidence_tenant_id_offboarding_id_fkey FOREIGN KEY (tenant_id, offboarding_id) REFERENCES core.tenant_offboardings(tenant_id, id);
 
 --
 -- Name: tenant_parents tenant_parents_parent_id_fkey; Type: FK CONSTRAINT; Schema: core; Owner: app_migrator
@@ -59362,6 +61339,24 @@ ALTER TABLE admissions.lead_disputes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE admissions.leads ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: applications offboarding_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY offboarding_select ON admissions.applications FOR SELECT TO fn_tenant_offboarding USING (true);
+
+--
+-- Name: leads offboarding_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY offboarding_select ON admissions.leads FOR SELECT TO fn_tenant_offboarding USING (true);
+
+--
+-- Name: leads offboarding_update; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY offboarding_update ON admissions.leads FOR UPDATE TO fn_tenant_offboarding USING (((status <> 'converted'::text) AND (pii_shredded_at IS NULL))) WITH CHECK ((pii_shredded_at IS NOT NULL));
+
+--
 -- Name: offer_conditions; Type: ROW SECURITY; Schema: admissions; Owner: app_migrator
 --
 
@@ -60310,6 +62305,12 @@ CREATE POLICY fn_insert ON core.memberships FOR INSERT TO fn_core_memberships WI
 CREATE POLICY fn_insert ON core.role_grants FOR INSERT TO fn_core_grants WITH CHECK (true);
 
 --
+-- Name: tenant_offboarding_export_links fn_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY fn_insert ON core.tenant_offboarding_export_links FOR INSERT TO fn_core_identity WITH CHECK ((person_id = ( SELECT app.person_id() AS person_id)));
+
+--
 -- Name: tenant_status_changes fn_insert; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
@@ -60332,6 +62333,24 @@ CREATE POLICY fn_select ON core.memberships FOR SELECT TO fn_core_memberships, f
 --
 
 CREATE POLICY fn_select ON core.role_grants FOR SELECT TO fn_core_memberships, fn_core_grants, fn_core_identity USING (true);
+
+--
+-- Name: tenant_offboarding_export_links fn_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY fn_select ON core.tenant_offboarding_export_links FOR SELECT TO fn_core_identity USING (true);
+
+--
+-- Name: tenant_offboarding_packages fn_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY fn_select ON core.tenant_offboarding_packages FOR SELECT TO fn_core_identity USING (true);
+
+--
+-- Name: tenant_offboardings fn_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY fn_select ON core.tenant_offboardings FOR SELECT TO fn_core_tenancy USING (true);
 
 --
 -- Name: tenant_status_changes fn_select; Type: POLICY; Schema: core; Owner: app_migrator
@@ -60358,10 +62377,34 @@ CREATE POLICY fn_update ON core.memberships FOR UPDATE TO fn_core_memberships US
 CREATE POLICY fn_update ON core.role_grants FOR UPDATE TO fn_core_grants USING (true) WITH CHECK (true);
 
 --
+-- Name: tenant_offboarding_export_links fn_update; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY fn_update ON core.tenant_offboarding_export_links FOR UPDATE TO fn_core_identity USING (((used_at IS NULL) AND (person_id = ( SELECT app.person_id() AS person_id)))) WITH CHECK ((used_at IS NOT NULL));
+
+--
+-- Name: tenant_offboarding_packages fn_update; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY fn_update ON core.tenant_offboarding_packages FOR UPDATE TO fn_core_identity USING ((purged_at IS NULL)) WITH CHECK ((purged_at IS NOT NULL));
+
+--
 -- Name: tenant_status_changes fn_update; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
 CREATE POLICY fn_update ON core.tenant_status_changes FOR UPDATE TO fn_core_tenancy USING (true) WITH CHECK (true);
+
+--
+-- Name: tenant_offboarding_evidence hq_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY hq_insert ON core.tenant_offboarding_evidence FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
+-- Name: tenant_offboardings hq_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY hq_insert ON core.tenant_offboardings FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
 
 --
 -- Name: invitations hq_select; Type: POLICY; Schema: core; Owner: app_migrator
@@ -60382,6 +62425,18 @@ CREATE POLICY hq_select ON core.memberships FOR SELECT TO app_api_hq USING (( SE
 CREATE POLICY hq_select ON core.role_grants FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
 
 --
+-- Name: tenant_offboarding_evidence hq_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON core.tenant_offboarding_evidence FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
+-- Name: tenant_offboardings hq_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON core.tenant_offboardings FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
 -- Name: tenant_status_changes hq_select; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
@@ -60392,6 +62447,12 @@ CREATE POLICY hq_select ON core.tenant_status_changes FOR SELECT TO app_api_hq U
 --
 
 CREATE POLICY hq_update ON core.memberships FOR UPDATE TO app_api_hq USING (( SELECT app.scope_all() AS scope_all)) WITH CHECK (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: tenant_offboardings hq_update; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY hq_update ON core.tenant_offboardings FOR UPDATE TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: idempotency_keys; Type: ROW SECURITY; Schema: core; Owner: app_migrator
@@ -60766,6 +62827,18 @@ ALTER TABLE core.privacy_erasure_candidates ENABLE ROW LEVEL SECURITY;
 ALTER TABLE core.privacy_erasures ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: tenant_offboarding_packages requester_insert; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY requester_insert ON core.tenant_offboarding_packages FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
+-- Name: tenant_offboarding_packages requester_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY requester_select ON core.tenant_offboarding_packages FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (created_by = ( SELECT app.person_id() AS person_id))));
+
+--
 -- Name: role_grants; Type: ROW SECURITY; Schema: core; Owner: app_migrator
 --
 
@@ -60833,6 +62906,30 @@ CREATE POLICY t_select ON core.tenant_status_changes FOR SELECT TO app_api USING
 --
 
 CREATE POLICY t_update ON core.memberships FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: tenant_offboarding_evidence; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.tenant_offboarding_evidence ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: tenant_offboarding_export_links; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.tenant_offboarding_export_links ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: tenant_offboarding_packages; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.tenant_offboarding_packages ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: tenant_offboardings; Type: ROW SECURITY; Schema: core; Owner: app_migrator
+--
+
+ALTER TABLE core.tenant_offboardings ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: tenant_status_changes; Type: ROW SECURITY; Schema: core; Owner: app_migrator
@@ -61499,6 +63596,42 @@ CREATE POLICY ledger_accounts_owner_select ON finance.ledger_accounts FOR SELECT
 --
 
 CREATE POLICY ledger_accounts_select ON finance.ledger_accounts FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: checkout_sessions offboarding_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY offboarding_select ON finance.checkout_sessions FOR SELECT TO fn_tenant_offboarding USING (true);
+
+--
+-- Name: invoices offboarding_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY offboarding_select ON finance.invoices FOR SELECT TO fn_tenant_offboarding USING (true);
+
+--
+-- Name: payments offboarding_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY offboarding_select ON finance.payments FOR SELECT TO fn_tenant_offboarding USING (true);
+
+--
+-- Name: provider_accounts offboarding_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY offboarding_select ON finance.provider_accounts FOR SELECT TO fn_tenant_offboarding USING (true);
+
+--
+-- Name: refunds offboarding_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY offboarding_select ON finance.refunds FOR SELECT TO fn_tenant_offboarding USING (true);
+
+--
+-- Name: provider_accounts offboarding_update; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY offboarding_update ON finance.provider_accounts FOR UPDATE TO fn_tenant_offboarding USING ((status = 'active'::text)) WITH CHECK ((status = 'disabled'::text));
 
 --
 -- Name: payment_allocations; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -62303,6 +64436,12 @@ CREATE POLICY idempotency_keys_select ON franchise.idempotency_keys FOR SELECT T
 CREATE POLICY idempotency_keys_select_self ON franchise.idempotency_keys FOR SELECT TO app_api USING (((tenant_id = app.hq_tenant_id()) AND (principal_id = ( SELECT app.person_id() AS person_id))));
 
 --
+-- Name: tenant_domains offboarding_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY offboarding_select ON franchise.tenant_domains FOR SELECT TO fn_tenant_offboarding USING (true);
+
+--
 -- Name: teach_out_rechecks onboarding_insert; Type: POLICY; Schema: franchise; Owner: app_migrator
 --
 
@@ -63005,6 +65144,12 @@ CREATE POLICY idempotency_keys_select_self ON privacy.idempotency_keys FOR SELEC
 --
 
 ALTER TABLE privacy.legal_holds ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: legal_holds offboarding_select; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY offboarding_select ON privacy.legal_holds FOR SELECT TO fn_tenant_offboarding USING (true);
 
 --
 -- Name: dsr_exports purge_select; Type: POLICY; Schema: privacy; Owner: app_migrator
@@ -63942,6 +66087,18 @@ CREATE POLICY links_hq_select ON sis.student_tenant_links FOR SELECT TO app_api_
 CREATE POLICY links_select ON sis.student_tenant_links FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) OR (student_id = ( SELECT app.person_id() AS person_id))));
 
 --
+-- Name: program_enrollments offboarding_select; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY offboarding_select ON sis.program_enrollments FOR SELECT TO fn_tenant_offboarding USING (true);
+
+--
+-- Name: students offboarding_select; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY offboarding_select ON sis.students FOR SELECT TO fn_tenant_offboarding USING (true);
+
+--
 -- Name: student_tenant_links person_links_select; Type: POLICY; Schema: sis; Owner: app_migrator
 --
 
@@ -64064,6 +66221,7 @@ GRANT USAGE ON SCHEMA admissions TO fn_services_helpdesk;
 GRANT USAGE ON SCHEMA admissions TO fn_admissions_lead_cap;
 GRANT USAGE ON SCHEMA admissions TO fn_sis_courses;
 GRANT USAGE ON SCHEMA admissions TO fn_sis_record;
+GRANT USAGE ON SCHEMA admissions TO fn_tenant_offboarding;
 
 --
 -- Name: SCHEMA app; Type: ACL; Schema: -; Owner: app_migrator
@@ -64115,6 +66273,7 @@ GRANT USAGE ON SCHEMA app TO fn_sis_courses;
 GRANT USAGE ON SCHEMA app TO fn_franchise_exit;
 GRANT USAGE ON SCHEMA app TO fn_sis_record;
 GRANT USAGE ON SCHEMA app TO fn_sis_accommodations;
+GRANT USAGE ON SCHEMA app TO fn_tenant_offboarding;
 
 --
 -- Name: SCHEMA audit; Type: ACL; Schema: -; Owner: app_migrator
@@ -64189,6 +66348,8 @@ GRANT USAGE ON SCHEMA core TO fn_franchise_exit;
 GRANT USAGE ON SCHEMA core TO fn_sis_links;
 GRANT USAGE ON SCHEMA core TO fn_sis_record;
 GRANT USAGE ON SCHEMA core TO fn_sis_accommodations;
+GRANT USAGE ON SCHEMA core TO fn_tenant_offboarding;
+GRANT USAGE ON SCHEMA core TO fn_privacy_requests;
 
 --
 -- Name: SCHEMA curriculum; Type: ACL; Schema: -; Owner: app_migrator
@@ -64219,6 +66380,7 @@ GRANT USAGE ON SCHEMA finance TO fn_finance_catalog;
 GRANT USAGE ON SCHEMA finance TO fn_finance_webhooks;
 GRANT USAGE ON SCHEMA finance TO fn_finance_payments;
 GRANT USAGE ON SCHEMA finance TO fn_franchise_exit;
+GRANT USAGE ON SCHEMA finance TO fn_tenant_offboarding;
 
 --
 -- Name: SCHEMA franchise; Type: ACL; Schema: -; Owner: app_migrator
@@ -64237,6 +66399,7 @@ GRANT USAGE ON SCHEMA franchise TO fn_franchise_onboarding;
 GRANT USAGE ON SCHEMA franchise TO fn_franchise_renewal;
 GRANT USAGE ON SCHEMA franchise TO fn_franchise_exit;
 GRANT USAGE ON SCHEMA franchise TO fn_sis_links;
+GRANT USAGE ON SCHEMA franchise TO fn_tenant_offboarding;
 
 --
 -- Name: SCHEMA notifications; Type: ACL; Schema: -; Owner: app_migrator
@@ -64262,6 +66425,7 @@ GRANT USAGE ON SCHEMA privacy TO fn_admissions_submit;
 GRANT USAGE ON SCHEMA privacy TO fn_admissions_dedupe;
 GRANT USAGE ON SCHEMA privacy TO fn_services_safeguarding;
 GRANT USAGE ON SCHEMA privacy TO fn_services_helpdesk;
+GRANT USAGE ON SCHEMA privacy TO fn_tenant_offboarding;
 
 --
 -- Name: SCHEMA ref; Type: ACL; Schema: -; Owner: app_migrator
@@ -64309,6 +66473,7 @@ GRANT USAGE ON SCHEMA sis TO fn_sis_courses;
 GRANT USAGE ON SCHEMA sis TO fn_franchise_exit;
 GRANT USAGE ON SCHEMA sis TO fn_sis_record;
 GRANT USAGE ON SCHEMA sis TO fn_sis_accommodations;
+GRANT USAGE ON SCHEMA sis TO fn_tenant_offboarding;
 
 --
 -- Name: FUNCTION admission_evidence(p_application_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_eligibility
@@ -64406,6 +66571,7 @@ GRANT SELECT(id) ON TABLE admissions.applications TO fn_privacy_requests;
 GRANT SELECT(id) ON TABLE admissions.applications TO fn_core_identity;
 GRANT SELECT(id) ON TABLE admissions.applications TO fn_services_safeguarding;
 GRANT SELECT(id) ON TABLE admissions.applications TO fn_services_helpdesk;
+GRANT SELECT(id) ON TABLE admissions.applications TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN applications.person_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -64416,6 +66582,7 @@ GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_privacy_requests;
 GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_core_identity;
 GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_services_safeguarding;
 GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_services_helpdesk;
+GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN applications.catalog_entry_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -64432,6 +66599,7 @@ GRANT UPDATE(handling_tenant_id) ON TABLE admissions.applications TO fn_admissio
 GRANT SELECT(handling_tenant_id) ON TABLE admissions.applications TO fn_privacy_requests;
 GRANT SELECT(handling_tenant_id) ON TABLE admissions.applications TO fn_services_safeguarding;
 GRANT SELECT(handling_tenant_id) ON TABLE admissions.applications TO fn_services_helpdesk;
+GRANT SELECT(handling_tenant_id) ON TABLE admissions.applications TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN applications.lead_tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -64480,6 +66648,7 @@ GRANT SELECT(status) ON TABLE admissions.applications TO fn_core_identity;
 GRANT UPDATE(status) ON TABLE admissions.applications TO fn_admissions_offers;
 GRANT SELECT(status) ON TABLE admissions.applications TO fn_services_safeguarding;
 GRANT SELECT(status) ON TABLE admissions.applications TO fn_services_helpdesk;
+GRANT SELECT(status) ON TABLE admissions.applications TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN applications.submitted_at; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -64488,6 +66657,7 @@ GRANT SELECT(status) ON TABLE admissions.applications TO fn_services_helpdesk;
 GRANT UPDATE(submitted_at) ON TABLE admissions.applications TO fn_admissions_submit;
 GRANT SELECT(submitted_at) ON TABLE admissions.applications TO fn_services_safeguarding;
 GRANT SELECT(submitted_at) ON TABLE admissions.applications TO fn_services_helpdesk;
+GRANT SELECT(submitted_at) ON TABLE admissions.applications TO fn_tenant_offboarding;
 
 --
 -- Name: FUNCTION assert_counsellor(p_app admissions.applications); Type: ACL; Schema: admissions; Owner: fn_admissions_eligibility
@@ -64544,6 +66714,20 @@ GRANT ALL ON FUNCTION admissions.check_duplicate_lead(p_lead_id uuid, p_correlat
 
 REVOKE ALL ON FUNCTION admissions.claim_lead_key_destruction(p_tenant_id uuid, p_lead_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION admissions.claim_lead_key_destruction(p_tenant_id uuid, p_lead_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION claim_offboarded_lead(p_tenant_id uuid, p_lead_id uuid); Type: ACL; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+REVOKE ALL ON FUNCTION admissions.claim_offboarded_lead(p_tenant_id uuid, p_lead_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.claim_offboarded_lead(p_tenant_id uuid, p_lead_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION claim_offboarding_lead(p_tenant_id uuid, p_lead_id uuid); Type: ACL; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+REVOKE ALL ON FUNCTION admissions.claim_offboarding_lead(p_tenant_id uuid, p_lead_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.claim_offboarding_lead(p_tenant_id uuid, p_lead_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION confirm_applicant_identity(p_application_id uuid, p_method text, p_result text, p_reason_code text, p_document_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_eligibility
@@ -64854,6 +67038,20 @@ REVOKE ALL ON FUNCTION admissions.mark_lead_key_destroyed(p_tenant_id uuid, p_le
 GRANT ALL ON FUNCTION admissions.mark_lead_key_destroyed(p_tenant_id uuid, p_lead_id uuid) TO app_worker;
 
 --
+-- Name: FUNCTION mark_offboarded_lead_shredded(p_tenant_id uuid, p_lead_id uuid); Type: ACL; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+REVOKE ALL ON FUNCTION admissions.mark_offboarded_lead_shredded(p_tenant_id uuid, p_lead_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.mark_offboarded_lead_shredded(p_tenant_id uuid, p_lead_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION mark_offboarding_lead_shredded(p_tenant_id uuid, p_lead_id uuid); Type: ACL; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+REVOKE ALL ON FUNCTION admissions.mark_offboarding_lead_shredded(p_tenant_id uuid, p_lead_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.mark_offboarding_lead_shredded(p_tenant_id uuid, p_lead_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION match_duplicate_person(p_person_id uuid, p_application_id uuid, p_correlation_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_dedupe
 --
 
@@ -64865,6 +67063,27 @@ REVOKE ALL ON FUNCTION admissions.match_duplicate_person(p_person_id uuid, p_app
 
 REVOKE ALL ON FUNCTION admissions.matching_equivalence_mappings(p_source_institution text, p_source_course_code text, p_source_credit_type text, p_source_credits_x100 integer, p_target_course_version_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION admissions.matching_equivalence_mappings(p_source_institution text, p_source_course_code text, p_source_credit_type text, p_source_credits_x100 integer, p_target_course_version_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION offboarding_export_rows(p_tenant_id uuid, p_detailed boolean); Type: ACL; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+REVOKE ALL ON FUNCTION admissions.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean) TO app_api;
+
+--
+-- Name: FUNCTION offboarding_lead_counts(p_tenant_id uuid); Type: ACL; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+REVOKE ALL ON FUNCTION admissions.offboarding_lead_counts(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.offboarding_lead_counts(p_tenant_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION offboarding_leads(p_tenant_id uuid); Type: ACL; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+REVOKE ALL ON FUNCTION admissions.offboarding_leads(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.offboarding_leads(p_tenant_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION offer_application_id(p_offer_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
@@ -64899,6 +67118,13 @@ GRANT ALL ON FUNCTION admissions.pending_applicant_notices(p_limit integer) TO a
 
 REVOKE ALL ON FUNCTION admissions.pending_lead_key_destructions(p_after_shredded_at timestamp with time zone, p_after_id uuid, p_limit integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION admissions.pending_lead_key_destructions(p_after_shredded_at timestamp with time zone, p_after_id uuid, p_limit integer) TO app_worker;
+
+--
+-- Name: FUNCTION pending_offboarded_leads(p_limit integer); Type: ACL; Schema: admissions; Owner: fn_tenant_offboarding
+--
+
+REVOKE ALL ON FUNCTION admissions.pending_offboarded_leads(p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.pending_offboarded_leads(p_limit integer) TO app_worker;
 
 --
 -- Name: FUNCTION person_lead_keys_pending(p_person_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_submit
@@ -65146,6 +67372,7 @@ GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_courses;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_franchise_exit;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_record;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_accommodations;
+GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_tenant_offboarding;
 
 --
 -- Name: FUNCTION outbox_insert_guard(); Type: ACL; Schema: app; Owner: app_migrator
@@ -65200,6 +67427,7 @@ GRANT ALL ON FUNCTION app.person_id() TO fn_sis_courses;
 GRANT ALL ON FUNCTION app.person_id() TO fn_franchise_exit;
 GRANT ALL ON FUNCTION app.person_id() TO fn_sis_record;
 GRANT ALL ON FUNCTION app.person_id() TO fn_sis_accommodations;
+GRANT ALL ON FUNCTION app.person_id() TO fn_tenant_offboarding;
 
 --
 -- Name: FUNCTION refuse_append_only_change(); Type: ACL; Schema: app; Owner: app_migrator
@@ -65309,6 +67537,7 @@ GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_lead_cap;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_sis_letters;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_sis_courses;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_franchise_exit;
+GRANT ALL ON FUNCTION app.tenant_ids() TO fn_tenant_offboarding;
 
 --
 -- Name: FUNCTION add_truncate_guards(); Type: ACL; Schema: audit; Owner: app_migrator
@@ -66066,6 +68295,33 @@ GRANT ALL ON FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) TO fn_fra
 GRANT ALL ON FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION offboarding_franchise_of(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.offboarding_franchise_of(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.offboarding_franchise_of(p_tenant_id uuid) TO fn_core_identity;
+GRANT ALL ON FUNCTION core.offboarding_franchise_of(p_tenant_id uuid) TO fn_core_memberships;
+GRANT ALL ON FUNCTION core.offboarding_franchise_of(p_tenant_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION caller_may_offboard_tenant(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_may_offboard_tenant(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_may_offboard_tenant(p_tenant_id uuid) TO fn_core_tenancy;
+GRANT ALL ON FUNCTION core.caller_may_offboard_tenant(p_tenant_id uuid) TO fn_core_memberships;
+GRANT ALL ON FUNCTION core.caller_may_offboard_tenant(p_tenant_id uuid) TO fn_tenant_offboarding;
+GRANT ALL ON FUNCTION core.caller_may_offboard_tenant(p_tenant_id uuid) TO fn_privacy_requests;
+GRANT ALL ON FUNCTION core.caller_may_offboard_tenant(p_tenant_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION caller_may_review_offboarding(); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_may_review_offboarding() FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_may_review_offboarding() TO app_api;
+
+--
 -- Name: FUNCTION caller_may_set_lead_cap(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -66345,6 +68601,12 @@ REVOKE ALL ON FUNCTION core.franchise_live_staff(p_tenant_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.franchise_live_staff(p_tenant_id uuid) TO fn_franchise_exit;
 
 --
+-- Name: FUNCTION freeze_export_recipient(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.freeze_export_recipient() FROM PUBLIC;
+
+--
 -- Name: FUNCTION governing_franchise_id(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
 --
 
@@ -66372,6 +68634,24 @@ GRANT ALL ON FUNCTION core.grant_needs_enrolment(p_tenant_id uuid, p_grant_id uu
 --
 
 REVOKE ALL ON FUNCTION core.guard_privacy_erasure_candidate() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_tenant_offboarding(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.guard_tenant_offboarding() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_tenant_offboarding_evidence(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.guard_tenant_offboarding_evidence() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_tenant_offboarding_package(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.guard_tenant_offboarding_package() FROM PUBLIC;
 
 --
 -- Name: FUNCTION holds_hq_privileged_role(p_person_id uuid); Type: ACL; Schema: core; Owner: app_migrator
@@ -66446,6 +68726,13 @@ GRANT ALL ON FUNCTION core.is_session_revoked(p_idp_issuer text, p_idp_subject t
 REVOKE ALL ON FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone, p_authenticated_at timestamp with time zone) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone, p_authenticated_at timestamp with time zone) TO app_api;
 GRANT ALL ON FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone, p_authenticated_at timestamp with time zone) TO app_api_hq;
+
+--
+-- Name: FUNCTION issue_offboarding_export_link(p_export_id uuid, p_token_sha256 bytea); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.issue_offboarding_export_link(p_export_id uuid, p_token_sha256 bytea) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.issue_offboarding_export_link(p_export_id uuid, p_token_sha256 bytea) TO app_api;
 
 --
 -- Name: FUNCTION keep_token_cutoff(); Type: ACL; Schema: core; Owner: app_migrator
@@ -66666,6 +68953,242 @@ REVOKE ALL ON FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text
 GRANT ALL ON FUNCTION core.offboard_person(p_person_id uuid, p_reason_code text) TO app_worker;
 
 --
+-- Name: TABLE tenant_offboardings; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.tenant_offboardings TO app_api;
+
+--
+-- Name: COLUMN tenant_offboardings.tenant_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE core.tenant_offboardings TO app_api;
+GRANT SELECT(tenant_id) ON TABLE core.tenant_offboardings TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenant_offboardings.status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE core.tenant_offboardings TO app_api;
+
+--
+-- Name: COLUMN tenant_offboardings.opened_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(opened_by) ON TABLE core.tenant_offboardings TO app_api;
+
+--
+-- Name: COLUMN tenant_offboardings.identities_checked_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(identities_checked_by) ON TABLE core.tenant_offboardings TO app_api;
+
+--
+-- Name: COLUMN tenant_offboardings.identities_checked_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(identities_checked_at) ON TABLE core.tenant_offboardings TO app_api;
+
+--
+-- Name: COLUMN tenant_offboardings.domains_revoked_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(domains_revoked_by) ON TABLE core.tenant_offboardings TO app_api;
+
+--
+-- Name: COLUMN tenant_offboardings.domains_revoked_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(domains_revoked_at) ON TABLE core.tenant_offboardings TO app_api;
+
+--
+-- Name: COLUMN tenant_offboardings.integrations_disabled_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(integrations_disabled_by) ON TABLE core.tenant_offboardings TO app_api;
+
+--
+-- Name: COLUMN tenant_offboardings.integrations_disabled_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(integrations_disabled_at) ON TABLE core.tenant_offboardings TO app_api;
+
+--
+-- Name: COLUMN tenant_offboardings.local_copies_deleted_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(local_copies_deleted_by) ON TABLE core.tenant_offboardings TO app_api;
+
+--
+-- Name: COLUMN tenant_offboardings.local_copies_deleted_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(local_copies_deleted_at) ON TABLE core.tenant_offboardings TO app_api;
+GRANT SELECT(local_copies_deleted_at) ON TABLE core.tenant_offboardings TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenant_offboardings.export_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(export_id) ON TABLE core.tenant_offboardings TO app_api;
+
+--
+-- Name: COLUMN tenant_offboardings.submitted_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(submitted_by) ON TABLE core.tenant_offboardings TO app_api;
+
+--
+-- Name: COLUMN tenant_offboardings.submitted_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(submitted_at) ON TABLE core.tenant_offboardings TO app_api;
+
+--
+-- Name: COLUMN tenant_offboardings.reviewed_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(reviewed_by) ON TABLE core.tenant_offboardings TO app_api;
+
+--
+-- Name: COLUMN tenant_offboardings.reviewed_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(reviewed_at) ON TABLE core.tenant_offboardings TO app_api;
+
+--
+-- Name: COLUMN tenant_offboardings.row_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(row_version) ON TABLE core.tenant_offboardings TO app_api;
+
+--
+-- Name: COLUMN tenant_offboardings.updated_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE core.tenant_offboardings TO app_api;
+
+--
+-- Name: FUNCTION offboarded_pending_tenants(); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.offboarded_pending_tenants() FROM PUBLIC;
+GRANT ALL ON FUNCTION core.offboarded_pending_tenants() TO fn_tenant_offboarding;
+
+--
+-- Name: FUNCTION offboarding_export_details(p_export_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.offboarding_export_details(p_export_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.offboarding_export_details(p_export_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION offboarding_export_facts(p_export_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.offboarding_export_facts(p_export_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.offboarding_export_facts(p_export_id uuid) TO app_api;
+
+--
+-- Name: TABLE data_exports; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE core.data_exports TO fn_core_identity;
+
+--
+-- Name: COLUMN data_exports.status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE core.data_exports TO fn_core_identity;
+
+--
+-- Name: COLUMN data_exports.expires_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(expires_at) ON TABLE core.data_exports TO fn_core_identity;
+
+--
+-- Name: COLUMN data_exports.decided_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(decided_by) ON TABLE core.data_exports TO fn_core_identity;
+
+--
+-- Name: COLUMN data_exports.decided_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(decided_at) ON TABLE core.data_exports TO fn_core_identity;
+
+--
+-- Name: COLUMN data_exports.released_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(released_at) ON TABLE core.data_exports TO fn_core_identity;
+
+--
+-- Name: COLUMN data_exports.released_subject_count; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(released_subject_count) ON TABLE core.data_exports TO fn_core_identity;
+
+--
+-- Name: COLUMN data_exports.released_tenant_count; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(released_tenant_count) ON TABLE core.data_exports TO fn_core_identity;
+
+--
+-- Name: COLUMN data_exports.released_row_count; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(released_row_count) ON TABLE core.data_exports TO fn_core_identity;
+
+--
+-- Name: COLUMN data_exports.recipient_person_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(recipient_person_id) ON TABLE core.data_exports TO fn_core_identity;
+
+--
+-- Name: COLUMN data_exports.lawful_basis; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(lawful_basis) ON TABLE core.data_exports TO fn_core_identity;
+
+--
+-- Name: COLUMN data_exports.lawful_basis_ref; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(lawful_basis_ref) ON TABLE core.data_exports TO fn_core_identity;
+
+--
+-- Name: FUNCTION offboarding_export_lawful(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.offboarding_export_lawful(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.offboarding_export_lawful(p_tenant_id uuid) TO fn_tenant_offboarding;
+
+--
+-- Name: FUNCTION offboarding_export_open_to_caller(p_export_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.offboarding_export_open_to_caller(p_export_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION offboarding_live_access(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_memberships
+--
+
+REVOKE ALL ON FUNCTION core.offboarding_live_access(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.offboarding_live_access(p_tenant_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION offboarding_recipient_ok(p_tenant_id uuid, p_person_id uuid); Type: ACL; Schema: core; Owner: fn_core_memberships
+--
+
+REVOKE ALL ON FUNCTION core.offboarding_recipient_ok(p_tenant_id uuid, p_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.offboarding_recipient_ok(p_tenant_id uuid, p_person_id uuid) TO fn_core_identity;
+
+--
 -- Name: FUNCTION offboarding_request(p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -66678,6 +69201,21 @@ GRANT ALL ON FUNCTION core.offboarding_request(p_request_id uuid) TO app_worker;
 
 REVOKE ALL ON FUNCTION core.offboarding_request_identities(p_request_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.offboarding_request_identities(p_request_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION offboarding_set_of(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.offboarding_set_of(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.offboarding_set_of(p_tenant_id uuid) TO fn_tenant_offboarding;
+
+--
+-- Name: FUNCTION offboarding_tenants(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.offboarding_tenants(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.offboarding_tenants(p_tenant_id uuid) TO fn_tenant_offboarding;
+GRANT ALL ON FUNCTION core.offboarding_tenants(p_tenant_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION offboarding_write_guard(); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -67057,6 +69595,13 @@ REVOKE ALL ON FUNCTION core.purge_expired_session_revocations(p_limit integer) F
 GRANT ALL ON FUNCTION core.purge_expired_session_revocations(p_limit integer) TO app_worker;
 
 --
+-- Name: FUNCTION purge_offboarding_packages(p_limit integer); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.purge_offboarding_packages(p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.purge_offboarding_packages(p_limit integer) TO app_worker;
+
+--
 -- Name: FUNCTION reconcile_applicant_links(p_limit integer); Type: ACL; Schema: core; Owner: fn_core_person_links
 --
 
@@ -67117,6 +69662,18 @@ GRANT ALL ON FUNCTION core.record_staff_provisioning_refused(p_tenant_id uuid, p
 --
 
 REVOKE ALL ON FUNCTION core.refuse_access_under_ended_franchise() FROM PUBLIC;
+
+--
+-- Name: FUNCTION refuse_exited_checkout(); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.refuse_exited_checkout() FROM PUBLIC;
+
+--
+-- Name: FUNCTION refuse_offboarded_resource(); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.refuse_offboarded_resource() FROM PUBLIC;
 
 --
 -- Name: FUNCTION refuse_person_unerase(); Type: ACL; Schema: core; Owner: app_migrator
@@ -67207,6 +69764,13 @@ GRANT ALL ON FUNCTION core.request_data_export(p_tenant_id uuid, p_kind text, p_
 REVOKE ALL ON FUNCTION core.request_offboarding(p_person_id uuid, p_reason_code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.request_offboarding(p_person_id uuid, p_reason_code text) TO app_api;
 GRANT ALL ON FUNCTION core.request_offboarding(p_person_id uuid, p_reason_code text) TO app_api_hq;
+
+--
+-- Name: FUNCTION request_offboarding_export(p_tenant_id uuid, p_purpose_code text, p_recipient_person_id uuid, p_contains_personal_data boolean, p_lawful_basis text, p_lawful_basis_ref text, p_subject_count bigint, p_row_count bigint); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.request_offboarding_export(p_tenant_id uuid, p_purpose_code text, p_recipient_person_id uuid, p_contains_personal_data boolean, p_lawful_basis text, p_lawful_basis_ref text, p_subject_count bigint, p_row_count bigint) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.request_offboarding_export(p_tenant_id uuid, p_purpose_code text, p_recipient_person_id uuid, p_contains_personal_data boolean, p_lawful_basis text, p_lawful_basis_ref text, p_subject_count bigint, p_row_count bigint) TO app_api;
 
 --
 -- Name: FUNCTION request_privileged_removal(p_person_id uuid, p_reason_code text); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -67337,6 +69901,13 @@ GRANT ALL ON FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_members
 
 REVOKE ALL ON FUNCTION core.student_may_request_letter() FROM PUBLIC;
 GRANT ALL ON FUNCTION core.student_may_request_letter() TO fn_sis_letters;
+
+--
+-- Name: FUNCTION take_offboarding_export(p_export_id uuid, p_token_sha256 bytea); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.take_offboarding_export(p_export_id uuid, p_token_sha256 bytea) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.take_offboarding_export(p_export_id uuid, p_token_sha256 bytea) TO app_api;
 
 --
 -- Name: FUNCTION tenant_birth_status_guard(); Type: ACL; Schema: core; Owner: app_migrator
@@ -67655,18 +70226,27 @@ GRANT SELECT ON TABLE finance.invoices TO fn_finance_payments;
 --
 
 GRANT INSERT(tenant_id) ON TABLE finance.invoices TO app_api;
+GRANT SELECT(tenant_id) ON TABLE finance.invoices TO fn_tenant_offboarding;
+
+--
+-- Name: COLUMN invoices.id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE finance.invoices TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN invoices.invoice_number; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 GRANT UPDATE(invoice_number) ON TABLE finance.invoices TO app_api;
+GRANT SELECT(invoice_number) ON TABLE finance.invoices TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN invoices.bill_to_person_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 GRANT INSERT(bill_to_person_id) ON TABLE finance.invoices TO app_api;
+GRANT SELECT(bill_to_person_id) ON TABLE finance.invoices TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN invoices.fee_tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -67697,12 +70277,14 @@ GRANT INSERT(installment_plan_id) ON TABLE finance.invoices TO app_api;
 --
 
 GRANT INSERT(due_on),UPDATE(due_on) ON TABLE finance.invoices TO app_api;
+GRANT SELECT(due_on) ON TABLE finance.invoices TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN invoices.status; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 GRANT UPDATE(status) ON TABLE finance.invoices TO app_api;
+GRANT SELECT(status) ON TABLE finance.invoices TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN invoices.tax_rounding_scope; Type: ACL; Schema: finance; Owner: app_migrator
@@ -67721,6 +70303,7 @@ GRANT UPDATE(tax_rounding_mode) ON TABLE finance.invoices TO app_api;
 --
 
 GRANT UPDATE(issued_on) ON TABLE finance.invoices TO app_api;
+GRANT SELECT(issued_on) ON TABLE finance.invoices TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN invoices.journal_entry_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -67747,6 +70330,13 @@ REVOKE ALL ON FUNCTION finance.check_journal_entry_insert() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date) FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date) TO app_api;
+
+--
+-- Name: FUNCTION disable_offboarded_accounts(p_tenant_id uuid); Type: ACL; Schema: finance; Owner: fn_tenant_offboarding
+--
+
+REVOKE ALL ON FUNCTION finance.disable_offboarded_accounts(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.disable_offboarded_accounts(p_tenant_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION divide_rounded(p_numerator numeric, p_denominator numeric, p_mode text); Type: ACL; Schema: finance; Owner: app_migrator
@@ -67857,6 +70447,12 @@ REVOKE ALL ON FUNCTION finance.guard_payment_allocation_insert() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION finance.guard_payment_insert() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_provider_account_change(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_provider_account_change() FROM PUBLIC;
 
 --
 -- Name: FUNCTION guard_provider_event_insert(); Type: ACL; Schema: finance; Owner: app_migrator
@@ -68359,6 +70955,27 @@ REVOKE ALL ON FUNCTION finance.number_is_allocated(p_tenant_id uuid, p_series_co
 GRANT ALL ON FUNCTION finance.number_is_allocated(p_tenant_id uuid, p_series_code text, p_prefix text, p_number text, p_issued_on date) TO app_api;
 
 --
+-- Name: FUNCTION offboarding_active_accounts(p_tenant_id uuid); Type: ACL; Schema: finance; Owner: fn_tenant_offboarding
+--
+
+REVOKE ALL ON FUNCTION finance.offboarding_active_accounts(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.offboarding_active_accounts(p_tenant_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION offboarding_export_rows(p_tenant_id uuid, p_detailed boolean); Type: ACL; Schema: finance; Owner: fn_tenant_offboarding
+--
+
+REVOKE ALL ON FUNCTION finance.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean) TO app_api;
+
+--
+-- Name: FUNCTION offboarding_open_payments(p_tenant_id uuid); Type: ACL; Schema: finance; Owner: fn_tenant_offboarding
+--
+
+REVOKE ALL ON FUNCTION finance.offboarding_open_payments(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.offboarding_open_payments(p_tenant_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION open_accounting_period(p_tenant_id uuid, p_period_start date, p_period_end date, p_correlation_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
 --
 
@@ -68698,6 +71315,7 @@ GRANT SELECT ON TABLE finance.payments TO fn_finance_payments;
 --
 
 GRANT INSERT(tenant_id) ON TABLE finance.payments TO app_api;
+GRANT SELECT(tenant_id) ON TABLE finance.payments TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN payments.provider_account_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -68746,6 +71364,7 @@ GRANT INSERT(currency) ON TABLE finance.payments TO app_api;
 --
 
 GRANT INSERT(status) ON TABLE finance.payments TO app_api;
+GRANT SELECT(status) ON TABLE finance.payments TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN payments.receipt_number; Type: ACL; Schema: finance; Owner: app_migrator
@@ -68783,6 +71402,7 @@ GRANT SELECT ON TABLE finance.refunds TO app_api;
 
 GRANT INSERT(tenant_id) ON TABLE finance.refunds TO app_api;
 GRANT SELECT(tenant_id) ON TABLE finance.refunds TO fn_franchise_exit;
+GRANT SELECT(tenant_id) ON TABLE finance.refunds TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN refunds.payment_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -68832,6 +71452,7 @@ GRANT INSERT(term_ends_on) ON TABLE finance.refunds TO app_api;
 
 GRANT UPDATE(status) ON TABLE finance.refunds TO app_api;
 GRANT SELECT(status) ON TABLE finance.refunds TO fn_franchise_exit;
+GRANT SELECT(status) ON TABLE finance.refunds TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN refunds.provider_refund_ref; Type: ACL; Schema: finance; Owner: app_migrator
@@ -69378,6 +71999,13 @@ REVOKE ALL ON FUNCTION franchise.mark_renewal_notice_published(p_notice_id uuid)
 GRANT ALL ON FUNCTION franchise.mark_renewal_notice_published(p_notice_id uuid) TO app_worker;
 
 --
+-- Name: FUNCTION offboarding_live_domains(p_tenant_id uuid); Type: ACL; Schema: franchise; Owner: fn_tenant_offboarding
+--
+
+REVOKE ALL ON FUNCTION franchise.offboarding_live_domains(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION franchise.offboarding_live_domains(p_tenant_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION onboarding_task_codes(); Type: ACL; Schema: franchise; Owner: app_migrator
 --
 
@@ -69695,6 +72323,13 @@ REVOKE ALL ON FUNCTION privacy.refuse_late_child_row() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION privacy.request_allows(p_purpose text, p_person_id uuid, p_request_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION privacy.request_allows(p_purpose text, p_person_id uuid, p_request_id uuid) TO fn_core_identity;
+
+--
+-- Name: FUNCTION tenant_on_hold(p_tenant_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
+--
+
+REVOKE ALL ON FUNCTION privacy.tenant_on_hold(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION privacy.tenant_on_hold(p_tenant_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION ticket_on_hold(p_tenant_id uuid, p_person_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
@@ -70912,6 +73547,7 @@ GRANT SELECT ON TABLE sis.program_enrollments TO fn_sis_record;
 
 GRANT SELECT(id) ON TABLE sis.program_enrollments TO app_api;
 GRANT SELECT(id) ON TABLE sis.program_enrollments TO fn_sis_letters;
+GRANT SELECT(id) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN program_enrollments.student_id; Type: ACL; Schema: sis; Owner: app_migrator
@@ -70919,6 +73555,7 @@ GRANT SELECT(id) ON TABLE sis.program_enrollments TO fn_sis_letters;
 
 GRANT SELECT(student_id) ON TABLE sis.program_enrollments TO app_api;
 GRANT SELECT(student_id) ON TABLE sis.program_enrollments TO fn_sis_letters;
+GRANT SELECT(student_id) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN program_enrollments.program_version_id; Type: ACL; Schema: sis; Owner: app_migrator
@@ -70938,6 +73575,7 @@ GRANT SELECT(intake_id) ON TABLE sis.program_enrollments TO app_api;
 --
 
 GRANT SELECT(enrolled_via_tenant_id) ON TABLE sis.program_enrollments TO app_api;
+GRANT SELECT(enrolled_via_tenant_id) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN program_enrollments.application_id; Type: ACL; Schema: sis; Owner: app_migrator
@@ -70958,6 +73596,7 @@ GRANT SELECT(program_authorization_id) ON TABLE sis.program_enrollments TO fn_si
 
 GRANT SELECT(status) ON TABLE sis.program_enrollments TO app_api;
 GRANT SELECT(status) ON TABLE sis.program_enrollments TO fn_sis_letters;
+GRANT SELECT(status) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN program_enrollments.started_on; Type: ACL; Schema: sis; Owner: app_migrator
@@ -70965,12 +73604,14 @@ GRANT SELECT(status) ON TABLE sis.program_enrollments TO fn_sis_letters;
 
 GRANT SELECT(started_on) ON TABLE sis.program_enrollments TO app_api;
 GRANT SELECT(started_on) ON TABLE sis.program_enrollments TO fn_sis_letters;
+GRANT SELECT(started_on) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN program_enrollments.completed_on; Type: ACL; Schema: sis; Owner: app_migrator
 --
 
 GRANT SELECT(completed_on) ON TABLE sis.program_enrollments TO app_api;
+GRANT SELECT(completed_on) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN program_enrollments.row_version; Type: ACL; Schema: sis; Owner: app_migrator
@@ -71482,6 +74123,13 @@ GRANT ALL ON FUNCTION sis.mark_enrollment_alert_published(p_alert_id uuid) TO ap
 
 REVOKE ALL ON FUNCTION sis.my_enrolment_letters() FROM PUBLIC;
 GRANT ALL ON FUNCTION sis.my_enrolment_letters() TO app_api;
+
+--
+-- Name: FUNCTION offboarding_export_rows(p_tenant_id uuid, p_detailed boolean); Type: ACL; Schema: sis; Owner: fn_tenant_offboarding
+--
+
+REVOKE ALL ON FUNCTION sis.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean) TO app_api;
 
 --
 -- Name: FUNCTION offer_waitlist_seats(p_offering_id uuid, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_courses
@@ -72802,12 +75450,14 @@ GRANT SELECT ON TABLE admissions.leads TO fn_admissions_submit;
 
 GRANT INSERT(tenant_id) ON TABLE admissions.leads TO app_api;
 GRANT SELECT(tenant_id) ON TABLE admissions.leads TO fn_privacy_requests;
+GRANT SELECT(tenant_id) ON TABLE admissions.leads TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN leads.id; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT SELECT(id) ON TABLE admissions.leads TO fn_privacy_requests;
+GRANT SELECT(id) ON TABLE admissions.leads TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN leads.catalog_entry_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72820,6 +75470,7 @@ GRANT INSERT(catalog_entry_id) ON TABLE admissions.leads TO app_api;
 --
 
 GRANT INSERT(campaign_source) ON TABLE admissions.leads TO app_api;
+GRANT SELECT(campaign_source) ON TABLE admissions.leads TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN leads.assigned_membership_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72835,12 +75486,14 @@ GRANT UPDATE(status) ON TABLE admissions.leads TO app_api;
 GRANT UPDATE(status) ON TABLE admissions.leads TO fn_admissions_dedupe;
 GRANT UPDATE(status) ON TABLE admissions.leads TO fn_admissions_submit;
 GRANT SELECT(status) ON TABLE admissions.leads TO fn_privacy_requests;
+GRANT SELECT(status) ON TABLE admissions.leads TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN leads.dek_id; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(dek_id) ON TABLE admissions.leads TO app_api;
+GRANT SELECT(dek_id) ON TABLE admissions.leads TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN leads.given_name_enc; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72866,6 +75519,7 @@ GRANT INSERT(email_enc) ON TABLE admissions.leads TO app_api;
 
 GRANT INSERT(email_hmac),UPDATE(email_hmac) ON TABLE admissions.leads TO app_api;
 GRANT UPDATE(email_hmac) ON TABLE admissions.leads TO fn_admissions_submit;
+GRANT UPDATE(email_hmac) ON TABLE admissions.leads TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN leads.phone_enc; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72879,6 +75533,7 @@ GRANT INSERT(phone_enc) ON TABLE admissions.leads TO app_api;
 
 GRANT INSERT(phone_hmac),UPDATE(phone_hmac) ON TABLE admissions.leads TO app_api;
 GRANT UPDATE(phone_hmac) ON TABLE admissions.leads TO fn_admissions_submit;
+GRANT UPDATE(phone_hmac) ON TABLE admissions.leads TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN leads.hmac_key_version; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72911,6 +75566,13 @@ GRANT SELECT(converted_application_id) ON TABLE admissions.leads TO fn_privacy_r
 
 GRANT UPDATE(pii_shredded_at) ON TABLE admissions.leads TO fn_admissions_submit;
 GRANT UPDATE(pii_shredded_at) ON TABLE admissions.leads TO app_api;
+GRANT SELECT(pii_shredded_at) ON TABLE admissions.leads TO fn_tenant_offboarding;
+
+--
+-- Name: COLUMN leads.created_at; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT(created_at) ON TABLE admissions.leads TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN leads.matching_disabled_at; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -74060,60 +76722,6 @@ GRANT UPDATE(reviewed_by) ON TABLE core.break_glass_reviews TO fn_core_identity;
 GRANT UPDATE(reviewed_at) ON TABLE core.break_glass_reviews TO fn_core_identity;
 
 --
--- Name: TABLE data_exports; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT,INSERT ON TABLE core.data_exports TO fn_core_identity;
-
---
--- Name: COLUMN data_exports.status; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(status) ON TABLE core.data_exports TO fn_core_identity;
-
---
--- Name: COLUMN data_exports.expires_at; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(expires_at) ON TABLE core.data_exports TO fn_core_identity;
-
---
--- Name: COLUMN data_exports.decided_by; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(decided_by) ON TABLE core.data_exports TO fn_core_identity;
-
---
--- Name: COLUMN data_exports.decided_at; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(decided_at) ON TABLE core.data_exports TO fn_core_identity;
-
---
--- Name: COLUMN data_exports.released_at; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(released_at) ON TABLE core.data_exports TO fn_core_identity;
-
---
--- Name: COLUMN data_exports.released_subject_count; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(released_subject_count) ON TABLE core.data_exports TO fn_core_identity;
-
---
--- Name: COLUMN data_exports.released_tenant_count; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(released_tenant_count) ON TABLE core.data_exports TO fn_core_identity;
-
---
--- Name: COLUMN data_exports.released_row_count; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(released_row_count) ON TABLE core.data_exports TO fn_core_identity;
-
---
 -- Name: TABLE hq_access_alerts; Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -74543,6 +77151,139 @@ GRANT INSERT(actor_id) ON TABLE core.status_history TO fn_core_tenancy;
 GRANT INSERT(correlation_id) ON TABLE core.status_history TO fn_core_tenancy;
 
 --
+-- Name: TABLE tenant_offboarding_evidence; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.tenant_offboarding_evidence TO app_api;
+
+--
+-- Name: COLUMN tenant_offboarding_evidence.tenant_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE core.tenant_offboarding_evidence TO app_api;
+
+--
+-- Name: COLUMN tenant_offboarding_evidence.offboarding_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(offboarding_id) ON TABLE core.tenant_offboarding_evidence TO app_api;
+
+--
+-- Name: COLUMN tenant_offboarding_evidence.step; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(step) ON TABLE core.tenant_offboarding_evidence TO app_api;
+
+--
+-- Name: COLUMN tenant_offboarding_evidence.category; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(category) ON TABLE core.tenant_offboarding_evidence TO app_api;
+
+--
+-- Name: COLUMN tenant_offboarding_evidence.disposition; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(disposition) ON TABLE core.tenant_offboarding_evidence TO app_api;
+
+--
+-- Name: COLUMN tenant_offboarding_evidence.item_count; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(item_count) ON TABLE core.tenant_offboarding_evidence TO app_api;
+
+--
+-- Name: COLUMN tenant_offboarding_evidence.basis_code; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(basis_code) ON TABLE core.tenant_offboarding_evidence TO app_api;
+
+--
+-- Name: COLUMN tenant_offboarding_evidence.recorded_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(recorded_by) ON TABLE core.tenant_offboarding_evidence TO app_api;
+
+--
+-- Name: TABLE tenant_offboarding_export_links; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE core.tenant_offboarding_export_links TO fn_core_identity;
+
+--
+-- Name: COLUMN tenant_offboarding_export_links.used_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(used_at) ON TABLE core.tenant_offboarding_export_links TO fn_core_identity;
+
+--
+-- Name: TABLE tenant_offboarding_packages; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.tenant_offboarding_packages TO fn_core_identity;
+
+--
+-- Name: COLUMN tenant_offboarding_packages.tenant_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(tenant_id),INSERT(tenant_id) ON TABLE core.tenant_offboarding_packages TO app_api;
+
+--
+-- Name: COLUMN tenant_offboarding_packages.id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE core.tenant_offboarding_packages TO app_api;
+
+--
+-- Name: COLUMN tenant_offboarding_packages.data_export_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(data_export_id),INSERT(data_export_id) ON TABLE core.tenant_offboarding_packages TO app_api;
+
+--
+-- Name: COLUMN tenant_offboarding_packages.package; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(package) ON TABLE core.tenant_offboarding_packages TO app_api;
+GRANT UPDATE(package) ON TABLE core.tenant_offboarding_packages TO fn_core_identity;
+
+--
+-- Name: COLUMN tenant_offboarding_packages.package_sha256; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(package_sha256),INSERT(package_sha256) ON TABLE core.tenant_offboarding_packages TO app_api;
+
+--
+-- Name: COLUMN tenant_offboarding_packages.row_count; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(row_count),INSERT(row_count) ON TABLE core.tenant_offboarding_packages TO app_api;
+
+--
+-- Name: COLUMN tenant_offboarding_packages.subject_count; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(subject_count),INSERT(subject_count) ON TABLE core.tenant_offboarding_packages TO app_api;
+
+--
+-- Name: COLUMN tenant_offboarding_packages.created_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(created_by),INSERT(created_by) ON TABLE core.tenant_offboarding_packages TO app_api;
+
+--
+-- Name: COLUMN tenant_offboarding_packages.created_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(created_at) ON TABLE core.tenant_offboarding_packages TO app_api;
+
+--
+-- Name: COLUMN tenant_offboarding_packages.purged_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(purged_at) ON TABLE core.tenant_offboarding_packages TO fn_core_identity;
+
+--
 -- Name: TABLE tenant_parents; Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -74942,6 +77683,7 @@ GRANT SELECT ON TABLE finance.checkout_sessions TO fn_finance_payments;
 --
 
 GRANT INSERT(tenant_id) ON TABLE finance.checkout_sessions TO fn_finance_payments;
+GRANT SELECT(tenant_id) ON TABLE finance.checkout_sessions TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN checkout_sessions.invoice_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -74985,6 +77727,7 @@ GRANT INSERT(disclosure_id) ON TABLE finance.checkout_sessions TO fn_finance_pay
 
 GRANT UPDATE(status) ON TABLE finance.checkout_sessions TO app_api;
 GRANT UPDATE(status) ON TABLE finance.checkout_sessions TO fn_finance_payments;
+GRANT SELECT(status) ON TABLE finance.checkout_sessions TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN checkout_sessions.provider_session_ref; Type: ACL; Schema: finance; Owner: app_migrator
@@ -75360,6 +78103,7 @@ GRANT SELECT ON TABLE finance.provider_accounts TO fn_finance_payments;
 --
 
 GRANT INSERT(tenant_id) ON TABLE finance.provider_accounts TO fn_finance_webhooks;
+GRANT SELECT(tenant_id) ON TABLE finance.provider_accounts TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN provider_accounts.provider; Type: ACL; Schema: finance; Owner: app_migrator
@@ -75384,6 +78128,12 @@ GRANT INSERT(currency) ON TABLE finance.provider_accounts TO fn_finance_webhooks
 --
 
 GRANT INSERT(time_zone) ON TABLE finance.provider_accounts TO fn_finance_webhooks;
+
+--
+-- Name: COLUMN provider_accounts.status; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT(status),UPDATE(status) ON TABLE finance.provider_accounts TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN provider_accounts.config_secret_ref; Type: ACL; Schema: finance; Owner: app_migrator
@@ -77190,6 +79940,7 @@ GRANT SELECT ON TABLE franchise.tenant_domains TO fn_franchise_onboarding;
 --
 
 GRANT INSERT(tenant_id) ON TABLE franchise.tenant_domains TO app_api;
+GRANT SELECT(tenant_id) ON TABLE franchise.tenant_domains TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN tenant_domains.domain; Type: ACL; Schema: franchise; Owner: app_migrator
@@ -77208,6 +79959,7 @@ GRANT INSERT(verification_token) ON TABLE franchise.tenant_domains TO app_api;
 --
 
 GRANT UPDATE(status) ON TABLE franchise.tenant_domains TO app_api;
+GRANT SELECT(status) ON TABLE franchise.tenant_domains TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN tenant_domains.added_by; Type: ACL; Schema: franchise; Owner: app_migrator
@@ -78010,18 +80762,21 @@ GRANT SELECT ON TABLE privacy.legal_holds TO fn_privacy_retention;
 --
 
 GRANT INSERT(tenant_id) ON TABLE privacy.legal_holds TO app_api;
+GRANT SELECT(tenant_id) ON TABLE privacy.legal_holds TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN legal_holds.scope_type; Type: ACL; Schema: privacy; Owner: app_migrator
 --
 
 GRANT INSERT(scope_type) ON TABLE privacy.legal_holds TO app_api;
+GRANT SELECT(scope_type) ON TABLE privacy.legal_holds TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN legal_holds.scope_id; Type: ACL; Schema: privacy; Owner: app_migrator
 --
 
 GRANT INSERT(scope_id) ON TABLE privacy.legal_holds TO app_api;
+GRANT SELECT(scope_id) ON TABLE privacy.legal_holds TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN legal_holds.reason_code; Type: ACL; Schema: privacy; Owner: app_migrator
@@ -78052,6 +80807,12 @@ GRANT UPDATE(release_reason_code) ON TABLE privacy.legal_holds TO app_api;
 --
 
 GRANT UPDATE(released_by) ON TABLE privacy.legal_holds TO app_api;
+
+--
+-- Name: COLUMN legal_holds.released_at; Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+GRANT SELECT(released_at) ON TABLE privacy.legal_holds TO fn_tenant_offboarding;
 
 --
 -- Name: TABLE notice_version_purposes; Type: ACL; Schema: privacy; Owner: app_migrator
@@ -78813,6 +81574,7 @@ GRANT SELECT ON TABLE sis.students TO fn_sis_accommodations;
 
 GRANT SELECT(student_id) ON TABLE sis.students TO app_api;
 GRANT SELECT(student_id) ON TABLE sis.students TO fn_sis_letters;
+GRANT SELECT(student_id) ON TABLE sis.students TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN students.student_number; Type: ACL; Schema: sis; Owner: app_migrator
@@ -78820,6 +81582,7 @@ GRANT SELECT(student_id) ON TABLE sis.students TO fn_sis_letters;
 
 GRANT SELECT(student_number) ON TABLE sis.students TO app_api;
 GRANT SELECT(student_number) ON TABLE sis.students TO fn_sis_letters;
+GRANT SELECT(student_number) ON TABLE sis.students TO fn_tenant_offboarding;
 
 --
 -- PostgreSQL database dump complete
@@ -78838,7 +81601,7 @@ GRANT SELECT(student_number) ON TABLE sis.students TO fn_sis_letters;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set], fn_tenant_offboarding [admin], fn_tenant_offboarding [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
@@ -78886,3 +81649,4 @@ GRANT SELECT(student_number) ON TABLE sis.students TO fn_sis_letters;
 -- fn_sis_links NOLOGIN NOINHERIT
 -- fn_sis_record NOLOGIN NOINHERIT
 -- fn_sis_retention NOLOGIN NOINHERIT
+-- fn_tenant_offboarding NOLOGIN NOINHERIT
