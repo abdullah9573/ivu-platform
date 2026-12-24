@@ -31,7 +31,7 @@ import {
 // HQ's remediation steps on a franchise's open renewal case (Milestone 1
 // task 50; FMS-10): record an item, submit evidence for it and accept or
 // reopen the evidence, as another person than its submitter (four eyes, in
-// the database, migrations 20261228900200 and 20261231600100).
+// the database, migrations 20261228900200 and 20261231800100).
 
 /**
  * Who an item is assigned to, from its owner: `hq` for current HQ staff

@@ -1,4 +1,4 @@
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import {
   withTransactionContext,
   type Database,
@@ -25,27 +25,12 @@ export interface BookStatementTotal {
   readonly refundedMinor: string;
 }
 
-/**
- * The totals of `tenantId`'s own book for the civil dates from `from` up to
- * (not including) `to`, one entry per currency with any amount, ordered by
- * currency. `context` is the caller's scope; another tenant's book is never
- * read.
- */
-export async function readBookStatement(
-  db: Database,
-  context: TransactionContext,
+/** The statement query; split out only for the function size rule (SIZE-1). */
+function bookStatementQuery(
   tenantId: string,
   period: { readonly from: string; readonly to: string },
-): Promise<BookStatementTotal[]> {
-  return withTransactionContext(db, context, async (tx) => {
-    const result = await tx.execute<{
-      currency: string;
-      invoiced_minor: string;
-      credited_minor: string;
-      collected_minor: string;
-      refunded_minor: string;
-    }>(
-      sql`WITH invoiced AS (
+): SQL {
+  return sql`WITH invoiced AS (
             SELECT i.currency,
                    (SELECT coalesce(sum(l.amount_minor), 0) FROM finance.invoice_lines l
                      WHERE l.tenant_id = i.tenant_id AND l.invoice_id = i.id)
@@ -90,8 +75,29 @@ export async function readBookStatement(
             FROM amounts
            GROUP BY currency
            ORDER BY currency
-           LIMIT 20`,
-    );
+           LIMIT 20`;
+}
+
+/**
+ * The totals of `tenantId`'s own book for the civil dates from `from` up to
+ * (not including) `to`, one entry per currency with any amount, ordered by
+ * currency. `context` is the caller's scope; another tenant's book is never
+ * read.
+ */
+export async function readBookStatement(
+  db: Database,
+  context: TransactionContext,
+  tenantId: string,
+  period: { readonly from: string; readonly to: string },
+): Promise<BookStatementTotal[]> {
+  return withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{
+      currency: string;
+      invoiced_minor: string;
+      credited_minor: string;
+      collected_minor: string;
+      refunded_minor: string;
+    }>(bookStatementQuery(tenantId, period));
     return result.rows.map((row) => ({
       currency: row.currency,
       invoicedMinor: row.invoiced_minor,

@@ -6,7 +6,7 @@
 -- waitlist row of the acting person's own record: the second wall, after
 -- sis.refuse_own_record(), against a registrar changing their own
 -- registration (no self-approval; security review of task 29). Those
--- policies stay. The self steps of 20261231600300 to 20261231600500 write
+-- policies stay. The self steps of 20261231800300 to 20261231800500 write
 -- the acting student's own rows, so four NEW permissive policies admit a
 -- row only when
 --   * it is the acting person's own (student_id = app.person_id()), and

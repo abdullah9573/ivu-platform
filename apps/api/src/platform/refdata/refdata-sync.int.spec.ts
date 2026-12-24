@@ -165,10 +165,12 @@ describe('reference-data sync (task 1, D2, D23)', () => {
       '019b2a00-0000-7000-8000-000000000118': ['description', 'inherits_down'],
       '019b2a00-0000-7000-8000-000000000119': ['description', 'inherits_down'],
     };
-    // Reserved codes confirmed by their milestone (Decisions 22 and 25): the
-    // description loses its "Reserved by task 64" prefix (approval
-    // m1-owner-role-additions, owner decision 2026-12-24).
     const approvedPermissionUpdates: Readonly<Record<string, readonly string[]>> = {
+      // Approval m1-30-transfer-accept (PR #132): the reserved code's
+      // description once task 30 grants it.
+      'sis.transfer.accept': ['description'],
+      // Reserved codes confirmed by their milestone (Decisions 22 and 25):
+      // approval m1-owner-role-additions (owner decision 2026-12-24).
       'franchise.agreement.read': ['description'],
       'sis.enrolment.change_own': ['description'],
     };

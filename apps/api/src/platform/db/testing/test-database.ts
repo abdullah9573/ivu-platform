@@ -102,6 +102,11 @@ export const SCRATCH_DATABASES = [
   'scratch_drill_offboarding',
   'scratch_drill_payments',
   'scratch_enrolment_letters',
+  'scratch_transfers',
+  'scratch_transfer_rules',
+  'scratch_cms_pilot_admissions',
+  'scratch_cms_pilot_records',
+  'scratch_cms_pilot_finance',
 ] as const;
 export type ScratchDatabase = (typeof SCRATCH_DATABASES)[number];
 

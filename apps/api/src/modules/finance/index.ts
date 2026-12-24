@@ -71,6 +71,13 @@ export type {
   VerifiedWebhookEvent,
 } from './payments/domain/payment-provider.js';
 export { openProviderAccount } from './payments/application/provider-accounts.js';
+// The fake provider's own side (local development and tests only: the fake
+// provider is refused outside them, config.ts): a signed webhook as the fake
+// sends it and a statement file in the fake's format, so a local run or an
+// end-to-end test can play the provider (Milestone 1 task 68).
+export { signedFakeWebhook } from './payments/infrastructure/fake-payment-provider.js';
+export type { FakeWebhookEvent } from './payments/infrastructure/fake-payment-provider.js';
+export { fakeStatementFile } from './reconciliation/infrastructure/fake-statement-parser.js';
 export type { OpenProviderAccountInput } from './payments/application/provider-accounts.js';
 // Provider statement reconciliation (Milestone 1 task 32).
 export { createStatementParser } from './reconciliation/infrastructure/statement-parser-factory.js';

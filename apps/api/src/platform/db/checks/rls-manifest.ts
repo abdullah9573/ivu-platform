@@ -103,6 +103,8 @@ const LEDGER_OWNER = 'fn_finance_ledger';
  * writer of duplicate checks and disputes (Milestone 1 task 23).
  */
 const DEDUPE_OWNER = 'fn_admissions_dedupe';
+/** Owner of the two-officer link release definers (Milestone 1 task 28c). */
+const LINK_RELEASE_OWNER = 'fn_admissions_release';
 /** Owner of the admissions idempotency purge (Milestone 1 task 23). */
 const ADMISSIONS_RETENTION_OWNER = 'fn_admissions_retention';
 /**
@@ -146,6 +148,11 @@ const SIS_LINKS_OWNER = 'fn_sis_links';
  * external credits and holds (Milestone 1 task 29).
  */
 const SIS_COURSES_OWNER = 'fn_sis_courses';
+/**
+ * Owner of the student transfer definers, the only writer of transfers, their
+ * timeline and notices (Milestone 1 task 30).
+ */
+const SIS_TRANSFERS_OWNER = 'fn_sis_transfers';
 /** Owner of the academic history read (Milestone 1 task 67). */
 const SIS_RECORD_OWNER = 'fn_sis_record';
 /**
@@ -266,9 +273,13 @@ const auditWriterColumnGrants = Object.fromEntries(
     'fn_sis_links',
     // The course registration steps audit themselves (task 29).
     SIS_COURSES_OWNER,
+    // The transfer steps audit themselves (task 30).
+    SIS_TRANSFERS_OWNER,
     // The student record reads and accommodations audit themselves (task 67).
     SIS_RECORD_OWNER,
     SIS_ACCOMMODATIONS_OWNER,
+    // The link release steps audit themselves (task 28c).
+    LINK_RELEASE_OWNER,
   ].map((role) => [
     role,
     Object.fromEntries(AUDIT_EVENT_WRITER_COLUMNS.map((column) => [column, ['INSERT'] as const])),
@@ -929,6 +940,16 @@ const REFERENCE_COLUMN_GRANTS: Readonly<
       'awarding_body',
       'qualification_level',
       'delivery_mode',
+    ]),
+    // The transfer approval checks the gate's authorization and reads the
+    // gate's facts (task 30).
+    [SIS_TRANSFERS_OWNER]: columns('SELECT', [
+      'id',
+      'program_version_id',
+      'country_code',
+      'delivery_mode',
+      'valid_from',
+      'valid_to',
     ]),
   },
   'curriculum.programs': { [SIS_LETTERS_OWNER]: columns('SELECT', ['id', 'code', 'name']) },
@@ -1757,6 +1778,8 @@ const SIS_TABLES: readonly ManifestTable[] = [
     grants: { ...SIS_STRUCTURE_READERS, [SIS_COURSES_OWNER]: ['SELECT'] },
     columnGrants: {
       app_api: { ...columns('INSERT', ['session_id', 'kind']), at: ['INSERT', 'UPDATE'] },
+      // The intake-closing alert reads the add deadline (task 28c).
+      [SIS_ENROLLMENT_OWNER]: columns('SELECT', ['session_id', 'kind', 'at']),
     },
   },
   {
@@ -1821,6 +1844,7 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
       app_api_hq: ['SELECT'],
       [SIS_ENROLLMENT_OWNER]: ['SELECT', 'INSERT'],
       [SIS_COURSES_OWNER]: ['SELECT'],
+      [SIS_TRANSFERS_OWNER]: ['SELECT'],
       [SIS_RECORD_OWNER]: ['SELECT'],
       [SIS_ACCOMMODATIONS_OWNER]: ['SELECT'],
     },
@@ -1843,6 +1867,7 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
       ...STUDENT_READERS,
       [SIS_LINKS_OWNER]: ['SELECT', 'INSERT'],
       [PERSON_LINKS_OWNER]: ['SELECT'],
+      [SIS_TRANSFERS_OWNER]: ['SELECT'],
     },
     // A link is only ever closed.
     columnGrants: { [SIS_LINKS_OWNER]: { valid_to: ['UPDATE'] } },
@@ -1856,6 +1881,7 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
       [SIS_ENROLLMENT_OWNER]: ['SELECT', 'INSERT'],
       [SIS_LINKS_OWNER]: ['SELECT'],
       [SIS_COURSES_OWNER]: ['SELECT'],
+      [SIS_TRANSFERS_OWNER]: ['SELECT'],
       [SIS_RECORD_OWNER]: ['SELECT'],
     },
     // Column grants to app_api: the table-level grant is HQ's only (task 25
@@ -1985,10 +2011,87 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
     scopeColumns: [],
     grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [SIS_COURSES_OWNER]: ['SELECT'] },
   },
+  // Student transfers (Milestone 1 task 30; OPS-06): the student and HQ
+  // read transfers and their timeline; a franchise reads only through a
+  // definer; fn_sis_transfers writes; fn_sis_links reads completed ones.
+  {
+    table: 'sis.transfer_settings',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [SIS_TRANSFERS_OWNER]: ['SELECT'] },
+  },
+  {
+    table: 'sis.transfers',
+    kind: 'S',
+    scopeColumns: ['student_id'],
+    // No app_api grant: the student and franchises read through definers
+    // that leave out the staff ids and the other franchise (security review).
+    grants: {
+      app_api_hq: ['SELECT'],
+      [SIS_TRANSFERS_OWNER]: ['SELECT', 'INSERT'],
+      [SIS_LINKS_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      [SIS_TRANSFERS_OWNER]: columns('UPDATE', [
+        'status',
+        'sender_comment_code',
+        'sender_commented_by',
+        'sender_commented_at',
+        'accepted_by',
+        'accepted_at',
+        'receiving_authorization_id',
+        'approved_by',
+        'approved_at',
+        'effective_at',
+        'completed_at',
+        'completion_checked_at',
+        'decided_by',
+        'decided_at',
+        'decision_reason_code',
+      ]),
+      // The offboarding export reads completed transfers (task 52 with 30).
+      [OFFBOARDING_OWNER]: columns('SELECT', [
+        'id',
+        'program_enrollment_id',
+        'from_tenant_id',
+        'to_tenant_id',
+        'status',
+        'completed_at',
+      ]),
+    },
+  },
+  {
+    table: 'sis.transfer_events',
+    kind: 'S',
+    scopeColumns: ['student_id'],
+    grants: { app_api_hq: ['SELECT'], [SIS_TRANSFERS_OWNER]: ['SELECT', 'INSERT'] },
+  },
+  {
+    table: 'sis.transfer_notices',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [SIS_TRANSFERS_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: { [SIS_TRANSFERS_OWNER]: { published_at: ['UPDATE'] } },
+  },
   // Staff told that an accepted applicant is not enrolled yet (owner
   // decision 2026-12-24): only the definers' owner reads and writes it.
   {
     table: 'sis.enrollment_alerts',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [SIS_ENROLLMENT_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: { [SIS_ENROLLMENT_OWNER]: { published_at: ['UPDATE'] } },
+  },
+  // HQ admissions told before a held applicant's intake closes (Milestone 1
+  // task 28c): the versioned alert days, and the alerts (owner only).
+  {
+    table: 'sis.enrollment_window_settings',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [SIS_ENROLLMENT_OWNER]: ['SELECT'] },
+  },
+  {
+    table: 'sis.enrollment_window_alerts',
     kind: 'T',
     scopeColumns: ['tenant_id'],
     grants: { [SIS_ENROLLMENT_OWNER]: ['SELECT', 'INSERT'] },
@@ -2538,6 +2641,15 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
     scopeColumns: ['tenant_id'],
     grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [DEDUPE_OWNER]: ['SELECT'] },
     columnGrants: {
+      // The link release reads the flag it releases (task 28c).
+      [LINK_RELEASE_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'id',
+        'status',
+        'row_version',
+        'person_id',
+        'other_person_id',
+      ]),
       // Whether a person is under duplicate review, before a student record
       // is created (admissions.enrollment_facts(), Milestone 1 task 28).
       [ADMISSIONS_OFFERS_OWNER]: columns('SELECT', [
@@ -2567,6 +2679,26 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
     scopeColumns: [],
     grants: { [DEDUPE_OWNER]: ['SELECT'] },
     columnGrants: { [DEDUPE_OWNER]: columns('UPDATE', ['last_application_id', 'updated_at']) },
+  },
+  // Two-officer releases of linked flags (Milestone 1 task 28c): HQ reads
+  // them with the flags; only fn_admissions_release writes them.
+  {
+    table: 'admissions.duplicate_link_releases',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [LINK_RELEASE_OWNER]: ['SELECT', 'INSERT'],
+    },
+    columnGrants: {
+      [LINK_RELEASE_OWNER]: columns('UPDATE', [
+        'status',
+        'completed_by',
+        'completed_at',
+        'withdrawn_at',
+      ]),
+    },
   },
   {
     table: 'admissions.duplicate_person_events',
@@ -4375,8 +4507,10 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     SIS_COURSES_OWNER,
     FRANCHISE_RENEWAL_OWNER,
     SIS_LETTERS_OWNER,
+    SIS_TRANSFERS_OWNER,
     SIS_RECORD_OWNER,
     SIS_ACCOMMODATIONS_OWNER,
+    LINK_RELEASE_OWNER,
   ],
   'app.tenant_ids()': [
     ...ALL_LOGIN_ROLES,
@@ -4400,7 +4534,9 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     FRANCHISE_RENEWAL_OWNER,
     FRANCHISE_EXIT_OWNER,
     SIS_LETTERS_OWNER,
+    SIS_TRANSFERS_OWNER,
     OFFBOARDING_OWNER,
+    LINK_RELEASE_OWNER,
   ],
   'app.person_id()': [
     ...ALL_LOGIN_ROLES,
@@ -4427,9 +4563,11 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     FRANCHISE_RENEWAL_OWNER,
     FRANCHISE_EXIT_OWNER,
     SIS_LETTERS_OWNER,
+    SIS_TRANSFERS_OWNER,
     OFFBOARDING_OWNER,
     SIS_RECORD_OWNER,
     SIS_ACCOMMODATIONS_OWNER,
+    LINK_RELEASE_OWNER,
   ],
   'app.scope_all()': [
     ...ALL_LOGIN_ROLES,
@@ -4461,9 +4599,11 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     FRANCHISE_RENEWAL_OWNER,
     FRANCHISE_EXIT_OWNER,
     SIS_LETTERS_OWNER,
+    SIS_TRANSFERS_OWNER,
     OFFBOARDING_OWNER,
     SIS_RECORD_OWNER,
     SIS_ACCOMMODATIONS_OWNER,
+    LINK_RELEASE_OWNER,
   ],
   // The acting service principal (task 13): every login role, as policies need it.
   'app.service_principal_id()': [...ALL_LOGIN_ROLES, LEDGER_OWNER],
@@ -5018,6 +5158,17 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.flag_duplicate_persons(uuid, uuid)': ['app_api'],
   'admissions.flag_open_duplicate_persons(integer)': ['app_worker'],
   'admissions.decide_duplicate_person(uuid, text, integer, uuid)': ['app_api'],
+  // Two-officer release of a linked flag (Milestone 1 task 28c).
+  'core.caller_holds_link_release_permission()': [LINK_RELEASE_OWNER],
+  'admissions.guard_link_release_change()': [],
+  'admissions.require_release_caller()': [],
+  'admissions.link_release_flag(uuid)': [],
+  'admissions.link_release_audit(text, uuid, uuid)': [],
+  'admissions.link_was_released(uuid)': [],
+  'admissions.request_link_release(uuid, integer, uuid)': ['app_api'],
+  'admissions.complete_link_release(uuid, uuid)': ['app_api'],
+  'admissions.withdraw_link_release(uuid, uuid)': ['app_api'],
+  'admissions.require_link_release()': [],
   'privacy.person_on_hold(uuid)': [DEDUPE_OWNER, IDENTITY_OWNER],
   // The worker clears the fingerprints of withdrawn, unheld applicants.
   'core.unindex_withdrawn_applicants(integer)': ['app_worker'],
@@ -5261,6 +5412,13 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'sis.pending_enrollment_alerts(integer)': ['app_worker'],
   'sis.mark_enrollment_alert_published(uuid)': ['app_worker'],
   'sis.enrollment_alert(uuid)': ['app_worker'],
+  // The intake-closing alerts (Milestone 1 task 28c).
+  'sis.enrollment_window_closes_at(uuid)': [],
+  'sis.enrollment_still_held(uuid)': [],
+  'sis.raise_enrollment_window_alert(uuid)': ['app_worker'],
+  'sis.pending_enrollment_window_alerts(integer)': ['app_worker'],
+  'sis.mark_enrollment_window_alert_published(uuid)': ['app_worker'],
+  'sis.enrollment_window_alert(uuid)': ['app_worker'],
   // The franchise exit (Milestone 1 task 51): core ends the franchise's
   // access through definers of the owners that write those rows; sis closes
   // the student links; the exit definers read the counts they check.
@@ -5285,6 +5443,38 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'sis.open_student_link(uuid, uuid, text, text, uuid, uuid)': [],
   'sis.close_student_link(uuid, text, uuid)': [],
   'sis.end_franchise_student_links(uuid, uuid, uuid, uuid)': ['app_api'],
+  // Student transfers (Milestone 1 task 30): the steps and reads for
+  // app_api, the notices for the worker, the link move for its caller only;
+  // the helpers, the guard and the delivering-tenant trigger run inside.
+  'core.caller_holds_transfer_permission(uuid, text)': [SIS_TRANSFERS_OWNER],
+  'sis.guard_transfer_change()': [],
+  'sis.transfer_comment_deadline(timestamp with time zone)': [],
+  'sis.serving_tenant(uuid)': [],
+  'sis.transfer_step(sis.transfers, text, text, uuid)': [],
+  'sis.locked_transfer(uuid)': [],
+  'sis.request_transfer(uuid, uuid, uuid)': ['app_api'],
+  'sis.answer_transfer(uuid, boolean, text, uuid)': ['app_api'],
+  'sis.comment_on_transfer(uuid, text, uuid)': ['app_api'],
+  'sis.move_transfer_links(uuid, uuid)': [SIS_TRANSFERS_OWNER],
+  'sis.tenant_serves_student(uuid, uuid)': [],
+  'sis.repair_transfer_links(integer)': ['app_worker'],
+  'sis.transfer_completion_refusal(sis.transfers, uuid)': [],
+  'sis.complete_transfer(uuid, uuid)': [],
+  'sis.approve_transfer(sis.transfers, uuid, timestamp with time zone, uuid)': [],
+  'sis.transfer_source(uuid, uuid, uuid)': [],
+  'sis.decide_transfer(uuid, boolean, uuid, timestamp with time zone, text, uuid)': ['app_api'],
+  'sis.due_transfers(timestamp with time zone, uuid, integer)': ['app_worker'],
+  'sis.complete_due_transfer(uuid, uuid)': ['app_worker'],
+  'sis.note_transfer_refusal(uuid)': ['app_worker'],
+  'sis.current_serving_enrollment_count(uuid)': ['app_worker'],
+  'sis.student_transfers(uuid, uuid)': ['app_api'],
+  'sis.tenant_transfers(uuid, uuid, integer)': ['app_api'],
+  'sis.transfer_gate_facts(uuid)': ['app_api'],
+  'sis.transferred_away_from_caller(uuid)': ['app_api'],
+  'sis.set_transfer_delivering_tenant()': [],
+  'sis.pending_transfer_notices(integer)': ['app_worker'],
+  'sis.mark_transfer_notice_published(uuid)': ['app_worker'],
+  'sis.transfer_notice(uuid)': ['app_worker'],
   'sis.franchise_open_links(uuid)': [FRANCHISE_EXIT_OWNER],
   'franchise.exit_step_ready(uuid, text)': ['app_api'],
   'franchise.exit_case_plan(uuid)': [SIS_LINKS_OWNER],
@@ -5340,6 +5530,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.offboarding_lead_counts(uuid)': ['app_api'],
   'admissions.offboarding_export_rows(uuid, boolean)': ['app_api'],
   'sis.offboarding_export_rows(uuid, boolean)': ['app_api'],
+  // Task 30: the export by the serving tenant (the caller switched to it).
+  'sis.offboarding_export_rows_v2(uuid, boolean)': ['app_api'],
   // Course registration (Milestone 1 task 29): the registrar's definers for
   // app_api, the waitlist expiry and the enrolment count for the worker;
   // the helpers and the guards run only inside them (owner or trigger).

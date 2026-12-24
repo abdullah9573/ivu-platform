@@ -501,15 +501,17 @@ export async function expireWaitlistOffers(pool: Pick<pg.Pool, 'query'>): Promis
 }
 
 /**
- * A franchise's active program enrollments, for the teach-out funding
- * re-check (task 21: a rise above 20% opens a re-check). A count only.
+ * A franchise's active program enrollments, by the tenant that serves them
+ * now (task 30: transfers in count, transfers out do not), for the
+ * teach-out funding re-check (task 21: a rise above 20% opens a re-check).
+ * A count only.
  */
 export async function countCurrentEnrollments(
   pool: Pick<pg.Pool, 'query'>,
   tenantId: string,
 ): Promise<number> {
   const result = await pool.query<{ enrolled: number }>(
-    'SELECT sis.current_enrollment_count($1::uuid) AS enrolled',
+    'SELECT sis.current_serving_enrollment_count($1::uuid) AS enrolled',
     [tenantId],
   );
   return result.rows[0]?.enrolled ?? 0;

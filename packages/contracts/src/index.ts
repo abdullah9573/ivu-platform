@@ -566,6 +566,8 @@ export {
 } from './admissions/applications.js';
 export {
   DecideDuplicatePersonRequestSchema,
+  DuplicateLinkReleaseParamsSchema,
+  DuplicateLinkReleaseSchema,
   DuplicatePersonEventSchema,
   DuplicatePersonFlagDetailSchema,
   DuplicatePersonFlagPageSchema,
@@ -574,6 +576,7 @@ export {
   DuplicatePersonStatusSchema,
   ListDuplicatePersonsQuerySchema,
   type DecideDuplicatePersonRequest,
+  type DuplicateLinkRelease,
   type DuplicatePersonEvent,
   type DuplicatePersonFlag,
   type DuplicatePersonFlagDetail,
@@ -1170,6 +1173,37 @@ export {
   type RequestLetterRequest,
   type RevokeLetterRequest,
 } from './sis/letters.js';
+// Student transfers between franchises (Milestone 1 task 30).
+export {
+  ApproveTransferRequestSchema,
+  CommentOnTransferRequestSchema,
+  DeclineTransferRequestSchema,
+  RejectTransferRequestSchema,
+  RequestTransferRequestSchema,
+  StudentTransferListSchema,
+  StudentTransfersParamsSchema,
+  TenantTransferListSchema,
+  TenantTransferParamsSchema,
+  TenantTransferSchema,
+  TenantTransfersParamsSchema,
+  TransferCommentCodeSchema,
+  TransferDeclineReasonSchema,
+  TransferDirectionSchema,
+  TransferParamsSchema,
+  TransferRejectReasonSchema,
+  TransferSchema,
+  TransferStatusSchema,
+  type ApproveTransferRequest,
+  type RequestTransferRequest,
+  type StudentTransferList,
+  type TenantTransfer,
+  type TenantTransferList,
+  type Transfer,
+  type TransferCommentCode,
+  type TransferDeclineReason,
+  type TransferRejectReason,
+  type TransferStatus,
+} from './sis/transfers.js';
 // Program catalog: staff catalog entries and the public catalog (Milestone 1 task 22).
 export {
   CatalogDeliveryModeSchema,

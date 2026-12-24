@@ -88,6 +88,10 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/duplicate-persons/{flagId}/link',
       '/v1/duplicate-persons/{flagId}/link-approval',
       '/v1/duplicate-persons/{flagId}/link-rejection',
+      // Two-officer release of a linked flag (Milestone 1 task 28c).
+      '/v1/duplicate-persons/{flagId}/link-releases',
+      '/v1/duplicate-persons/{flagId}/link-releases/{releaseId}/completion',
+      '/v1/duplicate-persons/{flagId}/link-releases/{releaseId}/withdrawal',
       '/v1/duplicate-persons/{flagId}/reopen',
       // The HQ queue of eligibility exception requests (Milestone 1 task 26).
       '/v1/eligibility-exceptions',
@@ -272,6 +276,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/students/me/invoices/{invoiceId}/checkout-sessions',
       // Course registration (Milestone 1 task 29).
       '/v1/students/me/registration',
+      // Student transfers (Milestone 1 task 30).
+      '/v1/students/me/transfers',
       '/v1/students/me/waitlist-entries',
       '/v1/students/me/waitlist-entries/{waitlistEntryId}/withdrawal',
       // The student record for the HQ registrar (Milestone 1 task 67).
@@ -285,6 +291,7 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/students/{studentId}/holds',
       '/v1/students/{studentId}/holds/{holdId}/release',
       '/v1/students/{studentId}/registration',
+      '/v1/students/{studentId}/transfers',
       '/v1/students/{studentId}/waitlist-entries',
       '/v1/students/{studentId}/waitlist-entries/{waitlistEntryId}/withdrawal',
       '/v1/tenants',
@@ -447,6 +454,15 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/tenants/{tenantId}/support-tickets/{ticketId}/referral',
       // Franchise staff open a helpdesk ticket (Milestone 1 task 55).
       '/v1/tenants/{tenantId}/tickets',
+      // A franchise's student transfers (Milestone 1 task 30).
+      '/v1/tenants/{tenantId}/transfers',
+      '/v1/tenants/{tenantId}/transfers/{transferId}/acceptance',
+      '/v1/tenants/{tenantId}/transfers/{transferId}/comment',
+      '/v1/tenants/{tenantId}/transfers/{transferId}/decline',
+      // HQ's student transfer routes (Milestone 1 task 30).
+      '/v1/transfers',
+      '/v1/transfers/{transferId}/approval',
+      '/v1/transfers/{transferId}/rejection',
     ]);
     await app.close();
   });

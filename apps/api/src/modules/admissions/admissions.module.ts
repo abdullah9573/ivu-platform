@@ -13,6 +13,7 @@ import { CatalogEntriesController } from './catalog/api/catalog-entries.controll
 import { PublicCatalogController } from './catalog/api/public-catalog.controller.js';
 import type { ObjectStorage } from '../files/index.js';
 import { DuplicatePersonsController } from './duplicate-persons/api/duplicate-persons.controller.js';
+import { LinkReleasesController } from './duplicate-persons/api/link-releases.controller.js';
 import {
   HqEligibilityController,
   TenantEligibilityController,
@@ -88,6 +89,7 @@ export class AdmissionsModule {
         TenantApplicationsController,
         ApplicationReassignmentController,
         DuplicatePersonsController,
+        LinkReleasesController,
         TenantEligibilityController,
         HqEligibilityController,
         TenantOffersController,
