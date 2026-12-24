@@ -1,7 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { withTransactionContext, type Database } from '../../../../platform/index.js';
 import { insertCentreRequest } from '../infrastructure/agreement-store.js';
-import { agreementProblem } from './agreements.js';
+import { agreementProblem } from './agreement-access.js';
 
 // A franchise's request for a centre (Milestone 1 task 20; FMS-02: "an
 // online-only franchise cannot schedule a physical centre without
