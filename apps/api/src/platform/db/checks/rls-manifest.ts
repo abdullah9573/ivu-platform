@@ -214,6 +214,7 @@ const FRANCHISE_ONBOARDING_OWNER = 'fn_franchise_onboarding';
 const FRANCHISE_RENEWAL_OWNER = 'fn_franchise_renewal';
 /** The NOLOGIN owner of the franchise exit definers (Milestone 1 task 51). */
 const FRANCHISE_EXIT_OWNER = 'fn_franchise_exit';
+const OFFBOARDING_OWNER = 'fn_tenant_offboarding';
 
 /**
  * The separate sensitive role of the services module (Milestone 1 task 45,
@@ -620,8 +621,91 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
         'released_subject_count',
         'released_tenant_count',
         'released_row_count',
+        // The offboarding export's recipient and lawful basis (task 52).
+        'recipient_person_id',
+        'lawful_basis',
+        'lawful_basis_ref',
       ]),
     },
+  },
+  // The termination checklist of an exited franchise, its evidence, its
+  // export package and the recipient's links (Milestone 1 task 52, TEN-09):
+  // HQ writes the checklist, evidence and package under the guard triggers;
+  // fn_core_identity serves the recipient's link and download.
+  {
+    table: 'core.tenant_offboardings',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', ['tenant_id', 'opened_by']),
+        ...columns('UPDATE', [
+          'status',
+          'identities_checked_by',
+          'identities_checked_at',
+          'domains_revoked_by',
+          'domains_revoked_at',
+          'integrations_disabled_by',
+          'integrations_disabled_at',
+          'local_copies_deleted_by',
+          'local_copies_deleted_at',
+          'export_id',
+          'submitted_by',
+          'submitted_at',
+          'reviewed_by',
+          'reviewed_at',
+          'row_version',
+          'updated_at',
+        ]),
+      },
+    },
+  },
+  {
+    table: 'core.tenant_offboarding_evidence',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'] },
+    columnGrants: {
+      app_api: columns('INSERT', [
+        'tenant_id',
+        'offboarding_id',
+        'step',
+        'category',
+        'disposition',
+        'item_count',
+        'basis_code',
+        'recorded_by',
+      ]),
+    },
+  },
+  {
+    table: 'core.tenant_offboarding_packages',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [IDENTITY_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        tenant_id: ['SELECT', 'INSERT'],
+        id: ['SELECT'],
+        data_export_id: ['SELECT', 'INSERT'],
+        package: ['INSERT'],
+        package_sha256: ['SELECT', 'INSERT'],
+        row_count: ['SELECT', 'INSERT'],
+        subject_count: ['SELECT', 'INSERT'],
+        created_by: ['SELECT', 'INSERT'],
+        created_at: ['SELECT'],
+      },
+      // The purge clears the bytes after the recipient's 7 days.
+      [IDENTITY_OWNER]: columns('UPDATE', ['package', 'purged_at']),
+    },
+  },
+  {
+    table: 'core.tenant_offboarding_export_links',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [IDENTITY_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: { [IDENTITY_OWNER]: columns('UPDATE', ['used_at']) },
   },
   {
     table: 'core.hq_access_alerts',
@@ -1362,6 +1446,8 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
     scopeColumns: ['tenant_id'],
     grants: { app_api: ['SELECT'], [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'] },
     columnGrants: {
+      // The offboarding of an exited franchise (task 52).
+      [OFFBOARDING_OWNER]: columns('SELECT', ['tenant_id', 'status']),
       app_api: {
         ...columns('INSERT', ['tenant_id', 'domain', 'verification_token', 'added_by']),
         ...columns('UPDATE', [
@@ -1712,6 +1798,8 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
     // learns the person studied elsewhere (task 25). The letter definers
     // read the number a letter states (task 58).
     columnGrants: {
+      // The offboarding of an exited franchise (task 52).
+      [OFFBOARDING_OWNER]: columns('SELECT', ['student_id', 'student_number']),
       app_api: columns('SELECT', ['student_id', 'student_number']),
       [SIS_LETTERS_OWNER]: columns('SELECT', ['student_id', 'student_number']),
     },
@@ -1742,6 +1830,15 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
     // Column grants to app_api: the table-level grant is HQ's only (task 25
     // privacy review).
     columnGrants: {
+      // The offboarding of an exited franchise (task 52).
+      [OFFBOARDING_OWNER]: columns('SELECT', [
+        'id',
+        'student_id',
+        'enrolled_via_tenant_id',
+        'status',
+        'started_on',
+        'completed_on',
+      ]),
       app_api: columns('SELECT', [
         'id',
         'student_id',
@@ -2124,6 +2221,18 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       [ADMISSIONS_SUBMIT_OWNER]: ['SELECT'],
     },
     columnGrants: {
+      // The offboarding of an exited franchise (task 52).
+      [OFFBOARDING_OWNER]: {
+        tenant_id: ['SELECT'],
+        id: ['SELECT'],
+        dek_id: ['SELECT'],
+        status: ['SELECT'],
+        campaign_source: ['SELECT'],
+        created_at: ['SELECT'],
+        pii_shredded_at: ['SELECT'],
+        email_hmac: ['UPDATE'],
+        phone_hmac: ['UPDATE'],
+      },
       app_api: {
         ...columns('INSERT', [
           'tenant_id',
@@ -2321,6 +2430,13 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       [ADMISSIONS_EQUIVALENCE_OWNER]: ['SELECT'],
     },
     columnGrants: {
+      // The offboarding of an exited franchise (task 52).
+      [OFFBOARDING_OWNER]: columns('SELECT', [
+        'id',
+        'handling_tenant_id',
+        'status',
+        'submitted_at',
+      ]),
       // The offer, waitlist and appeal steps change the status (task 27).
       [ADMISSIONS_OFFERS_OWNER]: columns('UPDATE', ['status']),
       app_api: {
@@ -2895,26 +3011,37 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     scopeColumns: ['tenant_id'],
     // The payer's checkout definers read the open balance (task 31).
     grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
-    columnGrants: apiInserts(
-      [
+    columnGrants: {
+      ...apiInserts(
+        [
+          'tenant_id',
+          'bill_to_person_id',
+          'fee_tenant_id',
+          'fee_schedule_version_id',
+          'currency',
+          'installment_plan_id',
+          'due_on',
+        ],
+        [
+          'status',
+          'invoice_number',
+          'due_on',
+          'tax_rounding_scope',
+          'tax_rounding_mode',
+          'issued_on',
+          'journal_entry_id',
+        ],
+      ),
+      // The offboarding export of an exited franchise (task 52).
+      [OFFBOARDING_OWNER]: columns('SELECT', [
         'tenant_id',
-        'bill_to_person_id',
-        'fee_tenant_id',
-        'fee_schedule_version_id',
-        'currency',
-        'installment_plan_id',
-        'due_on',
-      ],
-      [
-        'status',
+        'id',
         'invoice_number',
-        'due_on',
-        'tax_rounding_scope',
-        'tax_rounding_mode',
+        'status',
         'issued_on',
-        'journal_entry_id',
-      ],
-    ),
+        'due_on',
+      ]),
+    },
   },
   {
     table: 'finance.invoice_bill_to',
@@ -3048,6 +3175,8 @@ const PAYMENT_TABLES: readonly ManifestTable[] = [
       [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
     },
     columnGrants: {
+      // The offboarding of an exited franchise (task 52).
+      [OFFBOARDING_OWNER]: { tenant_id: ['SELECT'], status: ['SELECT', 'UPDATE'] },
       [FINANCE_WEBHOOKS_OWNER]: columns('INSERT', [
         'tenant_id',
         'provider',
@@ -3071,6 +3200,8 @@ const PAYMENT_TABLES: readonly ManifestTable[] = [
     scopeColumns: ['tenant_id', 'payer_person_id'],
     grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
     columnGrants: {
+      // The offboarding refuses to disable accounts while one is open (task 52).
+      [OFFBOARDING_OWNER]: columns('SELECT', ['tenant_id', 'status']),
       app_api: columns('UPDATE', ['status']),
       [FINANCE_PAYMENTS_OWNER]: {
         ...columns('INSERT', [
@@ -3108,21 +3239,25 @@ const PAYMENT_TABLES: readonly ManifestTable[] = [
     kind: 'T',
     scopeColumns: ['tenant_id', 'payer_person_id'],
     grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
-    columnGrants: apiInserts([
-      'tenant_id',
-      'provider_account_id',
-      'provider_event_row_id',
-      'checkout_session_id',
-      'provider_payment_ref',
-      'payer_person_id',
-      'amount_minor',
-      'currency',
-      'status',
-      'receipt_number',
-      'journal_entry_id',
-      'captured_at',
-      'payment_date',
-    ]),
+    columnGrants: {
+      ...apiInserts([
+        'tenant_id',
+        'provider_account_id',
+        'provider_event_row_id',
+        'checkout_session_id',
+        'provider_payment_ref',
+        'payer_person_id',
+        'amount_minor',
+        'currency',
+        'status',
+        'receipt_number',
+        'journal_entry_id',
+        'captured_at',
+        'payment_date',
+      ]),
+      // The offboarding refuses to disable accounts while one is pending (task 52).
+      [OFFBOARDING_OWNER]: columns('SELECT', ['tenant_id', 'status']),
+    },
   },
   {
     table: 'finance.payment_allocations',
@@ -3736,6 +3871,8 @@ const REFUND_TABLES: readonly ManifestTable[] = [
       // The exit blockers read whether a refund of the book is in flight
       // (Milestone 1 task 51).
       [FRANCHISE_EXIT_OWNER]: columns('SELECT', ['tenant_id', 'status']),
+      // The offboarding refuses to disable accounts while one is in flight (task 52).
+      [OFFBOARDING_OWNER]: columns('SELECT', ['tenant_id', 'status']),
     },
   },
   {
@@ -4204,6 +4341,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     FRANCHISE_RENEWAL_OWNER,
     FRANCHISE_EXIT_OWNER,
     SIS_LETTERS_OWNER,
+    OFFBOARDING_OWNER,
   ],
   'app.person_id()': [
     ...ALL_LOGIN_ROLES,
@@ -4230,6 +4368,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     FRANCHISE_RENEWAL_OWNER,
     FRANCHISE_EXIT_OWNER,
     SIS_LETTERS_OWNER,
+    OFFBOARDING_OWNER,
   ],
   'app.scope_all()': [
     ...ALL_LOGIN_ROLES,
@@ -4261,6 +4400,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     FRANCHISE_RENEWAL_OWNER,
     FRANCHISE_EXIT_OWNER,
     SIS_LETTERS_OWNER,
+    OFFBOARDING_OWNER,
   ],
   // The acting service principal (task 13): every login role, as policies need it.
   'app.service_principal_id()': [...ALL_LOGIN_ROLES, LEDGER_OWNER],
@@ -5082,6 +5222,49 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'franchise.exit_case_plan(uuid)': [SIS_LINKS_OWNER],
   'franchise.exit_blockers(uuid)': ['app_api', TENANCY_OWNER],
   'franchise.check_exit_case()': [],
+  // Tenant offboarding (Milestone 1 task 52, TEN-09): core decides who may
+  // offboard and review, and serves the recipient's link and download; each
+  // module's definer (owner fn_tenant_offboarding) revokes, disables or
+  // reads for the offboarding caller only.
+  'core.offboarding_franchise_of(uuid)': [IDENTITY_OWNER, MEMBERSHIPS_OWNER, 'app_api'],
+  'core.caller_may_offboard_tenant(uuid)': [
+    TENANCY_OWNER,
+    MEMBERSHIPS_OWNER,
+    OFFBOARDING_OWNER,
+    PRIVACY_REQUESTS_OWNER,
+    'app_api',
+  ],
+  'core.caller_may_review_offboarding()': ['app_api'],
+  'core.offboarding_tenants(uuid)': [OFFBOARDING_OWNER, 'app_api'],
+  'core.offboarding_live_access(uuid)': ['app_api'],
+  'core.request_offboarding_export(uuid, text, uuid, boolean, text, text, bigint, bigint)': [
+    'app_api',
+  ],
+  'core.offboarding_export_open_to_caller(uuid)': [],
+  'core.offboarding_export_facts(uuid)': ['app_api'],
+  'core.issue_offboarding_export_link(uuid, bytea)': ['app_api'],
+  'core.take_offboarding_export(uuid, bytea)': ['app_api'],
+  'core.guard_tenant_offboarding()': [],
+  'core.guard_tenant_offboarding_evidence()': [],
+  'core.guard_tenant_offboarding_package()': [],
+  'core.offboarding_recipient_ok(uuid, uuid)': [IDENTITY_OWNER],
+  'core.offboarding_export_lawful(uuid)': [OFFBOARDING_OWNER],
+  'core.offboarding_export_details(uuid)': ['app_api'],
+  'core.freeze_export_recipient()': [],
+  'core.refuse_offboarded_resource()': [],
+  'core.purge_offboarding_packages(integer)': ['app_worker'],
+  'franchise.offboarding_live_domains(uuid)': ['app_api'],
+  'finance.guard_provider_account_change()': [],
+  'finance.disable_offboarded_accounts(uuid)': ['app_api'],
+  'finance.offboarding_active_accounts(uuid)': ['app_api'],
+  'finance.offboarding_open_payments(uuid)': ['app_api'],
+  'finance.offboarding_export_rows(uuid, boolean)': ['app_api'],
+  'privacy.tenant_on_hold(uuid)': ['app_api'],
+  'admissions.offboarding_leads(uuid)': ['app_api'],
+  'admissions.shred_offboarded_leads(uuid, uuid[])': ['app_api'],
+  'admissions.offboarding_lead_counts(uuid)': ['app_api'],
+  'admissions.offboarding_export_rows(uuid, boolean)': ['app_api'],
+  'sis.offboarding_export_rows(uuid, boolean)': ['app_api'],
   // Course registration (Milestone 1 task 29): the registrar's definers for
   // app_api, the waitlist expiry and the enrolment count for the worker;
   // the helpers and the guards run only inside them (owner or trigger).

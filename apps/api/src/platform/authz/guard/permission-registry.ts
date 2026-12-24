@@ -39,6 +39,11 @@ export const PERMISSION_REGISTRY = {
   // person accepts an invitation sent to their own verified email; the
   // database checks the token, the email and the inviter.
   'core.self.accept_invitation': { self: true, requiresGlobalScope: false },
+  // The recipient of an offboarding export (Milestone 1 task 52, TEN-09):
+  // any signed-in person may ask, and the database answers only the
+  // export's own recipient while it is ready and within 7 days of its
+  // release, so the access ends with the export; no role grant is made.
+  'core.self.download_export': { self: true, requiresGlobalScope: false },
   // A person's own uploads of a self purpose (Milestone 1 task 19,
   // /v1/me/files): the rows name the caller as uploader and owner, and the
   // database's self policies admit nothing else. Applicant client only.
@@ -220,6 +225,12 @@ export const PERMISSION_REGISTRY = {
   // through core.data_exports (task 57).
   'finance.report.read': role,
   'finance.report.export': role,
+  // Tenant offboarding of an exited franchise (Milestone 1 task 52, TEN-09;
+  // codes of task 65): hq_network_admin works the checklist on the
+  // franchise in the path; security_auditor reviews it independently; the
+  // database checks both again (standard grants on HQ).
+  'core.tenant.offboard': role,
+  'core.offboarding.review': role,
   // The HQ duplicate-person queue (Milestone 1 task 25): admissions_officer,
   // role-catalog data since Milestone 1 task 1 (no catalog change), checked
   // on the HQ object; the database checks it again with the two-person rule.

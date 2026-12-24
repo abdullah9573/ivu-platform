@@ -57,3 +57,25 @@ export {
   createFranchiseTenant,
   isKnownTimezone,
 } from './tenants/application/franchise-tenants.js';
+// Tenant offboarding of an exited franchise (Milestone 1 task 52, TEN-09).
+export {
+  checkOffboardingIdentities,
+  createOffboardingExportLink,
+  deleteOffboardingLocalCopies,
+  disableOffboardingIntegrations,
+  downloadOffboardingExport,
+  openOffboarding,
+  readOffboarding,
+  readOffboardingExportDetails,
+  releaseOffboardingExport,
+  requestOffboardingExport,
+  reviewOffboarding,
+  revokeOffboardingDomains,
+  submitOffboarding,
+} from './offboarding/application/offboarding.js';
+export type {
+  OffboardingCaller,
+  OffboardingOutcome,
+  OffboardingWrite,
+  RecipientCaller,
+} from './offboarding/application/offboarding.js';
