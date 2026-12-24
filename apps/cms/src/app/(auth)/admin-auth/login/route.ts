@@ -5,3 +5,6 @@ import { startSignIn, toResponse } from '../../../../auth/sign-in';
 export async function GET(): Promise<Response> {
   return toResponse(await startSignIn(readCmsSettings()));
 }
+
+/** Never built once and cached: each sign-in has its own state (security review). */
+export const dynamic = 'force-dynamic';

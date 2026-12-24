@@ -5,3 +5,6 @@ import { signOut, toResponse } from '../../../../auth/sign-in';
 export function GET(): Response {
   return toResponse(signOut(readCmsSettings()));
 }
+
+/** Never built once and cached: each sign-in has its own state (security review). */
+export const dynamic = 'force-dynamic';

@@ -10,3 +10,6 @@ export async function GET(request: Request): Promise<Response> {
   );
   return toResponse(result);
 }
+
+/** Never built once and cached: each sign-in has its own state (security review). */
+export const dynamic = 'force-dynamic';

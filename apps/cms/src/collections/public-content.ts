@@ -31,14 +31,19 @@ export const News: CollectionConfig = contentCollection(
   [slugField, summary, { name: 'publishedOn', type: 'date', required: true }, body],
 );
 
-/** Policies (privacy, refunds, academic integrity), each with its own version history. */
+/**
+ * Policies (privacy, refunds, academic integrity): every version is kept
+ * (0 = no pruning), so the text that applied when a student enrolled can
+ * always be shown (AGENTS.md: history that matters is kept).
+ */
 export const Policies: CollectionConfig = contentCollection(
   'policies',
   { singular: 'Policy', plural: 'Policies' },
   [slugField, { name: 'effectiveFrom', type: 'date', required: true }, body],
+  0,
 );
 
-/** Approved franchise opportunities (FMS-04), linking to the task 19 application form. */
+/** Approved franchise opportunities (FMS-04); the public site links each to the one task 19 application form. */
 export const FranchiseOpportunities: CollectionConfig = contentCollection(
   'franchise-opportunities',
   { singular: 'Franchise opportunity', plural: 'Franchise opportunities' },

@@ -1,18 +1,24 @@
 import type { CollectionConfig, Field } from 'payload';
-import { refuseUnauthorizedPublication } from '../access/publish-guard';
+import { recordAndGuardChange, refuseUnauthorizedWrites } from '../access/publish-guard';
 import { editors, publishedOrEditors, publishers } from '../access/roles';
 
 // The shape every public content collection shares (Milestone 1 task 33;
-// SRS CMS-AWARD-04): drafts and versions (editors save drafts, publishers
-// publish, a rollback restores an earlier version), anonymous reads of
+// SRS CMS-AWARD-04): drafts and versions (editors only save drafts,
+// publishers publish, unpublish and roll back by restoring a version), anonymous reads of
 // published documents only, and no version history for anyone but editors
 // and publishers. Text only in the pilot: uploads wait for storage on AWS
 // (TODO(M1-10): media uploads with the cloud storage, coordinator decision
 // 2026-12-25). English only at launch; text fields are marked localized so
 // locales can be enabled later without a model change.
 
-/** How many versions a document keeps (older ones are pruned). */
+/** How many versions a document keeps (older ones are pruned); 0 keeps all. */
 export const MAX_VERSIONS_PER_DOCUMENT = 50;
+
+/** Who saved a version and who published it: person ids, set by the server. */
+const provenanceFields: Field[] = [
+  { name: 'lastChangedBy', type: 'text', admin: { readOnly: true, position: 'sidebar' } },
+  { name: 'publishedBy', type: 'text', admin: { readOnly: true, position: 'sidebar' } },
+];
 
 /** A slug for a public address: lower-case words joined by hyphens. */
 export const slugField: Field = {
@@ -42,6 +48,7 @@ export function contentCollection(
   slug: string,
   labels: { readonly singular: string; readonly plural: string },
   fields: readonly Field[],
+  keepVersions: number = MAX_VERSIONS_PER_DOCUMENT,
 ): CollectionConfig {
   return {
     slug,
@@ -54,8 +61,11 @@ export function contentCollection(
       update: editors,
       delete: publishers,
     },
-    versions: { drafts: true, maxPerDoc: MAX_VERSIONS_PER_DOCUMENT },
-    hooks: { beforeChange: [refuseUnauthorizedPublication] },
-    fields: [titleField, ...fields],
+    versions: { drafts: true, maxPerDoc: keepVersions },
+    hooks: {
+      beforeOperation: [refuseUnauthorizedWrites],
+      beforeChange: [recordAndGuardChange],
+    },
+    fields: [titleField, ...fields, ...provenanceFields],
   };
 }

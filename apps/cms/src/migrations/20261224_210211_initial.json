@@ -200,6 +200,18 @@
           "primaryKey": false,
           "notNull": false
         },
+        "last_changed_by": {
+          "name": "last_changed_by",
+          "type": "varchar",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "published_by": {
+          "name": "published_by",
+          "type": "varchar",
+          "primaryKey": false,
+          "notNull": false
+        },
         "updated_at": {
           "name": "updated_at",
           "type": "timestamp(3) with time zone",
@@ -329,6 +341,18 @@
         "version_body": {
           "name": "version_body",
           "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "version_last_changed_by": {
+          "name": "version_last_changed_by",
+          "type": "varchar",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "version_published_by": {
+          "name": "version_published_by",
+          "type": "varchar",
           "primaryKey": false,
           "notNull": false
         },
@@ -552,6 +576,18 @@
           "primaryKey": false,
           "notNull": false
         },
+        "last_changed_by": {
+          "name": "last_changed_by",
+          "type": "varchar",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "published_by": {
+          "name": "published_by",
+          "type": "varchar",
+          "primaryKey": false,
+          "notNull": false
+        },
         "updated_at": {
           "name": "updated_at",
           "type": "timestamp(3) with time zone",
@@ -687,6 +723,18 @@
         "version_body": {
           "name": "version_body",
           "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "version_last_changed_by": {
+          "name": "version_last_changed_by",
+          "type": "varchar",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "version_published_by": {
+          "name": "version_published_by",
+          "type": "varchar",
           "primaryKey": false,
           "notNull": false
         },
@@ -904,6 +952,18 @@
           "primaryKey": false,
           "notNull": false
         },
+        "last_changed_by": {
+          "name": "last_changed_by",
+          "type": "varchar",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "published_by": {
+          "name": "published_by",
+          "type": "varchar",
+          "primaryKey": false,
+          "notNull": false
+        },
         "updated_at": {
           "name": "updated_at",
           "type": "timestamp(3) with time zone",
@@ -1033,6 +1093,18 @@
         "version_body": {
           "name": "version_body",
           "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "version_last_changed_by": {
+          "name": "version_last_changed_by",
+          "type": "varchar",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "version_published_by": {
+          "name": "version_published_by",
+          "type": "varchar",
           "primaryKey": false,
           "notNull": false
         },
@@ -1256,6 +1328,18 @@
           "primaryKey": false,
           "notNull": false
         },
+        "last_changed_by": {
+          "name": "last_changed_by",
+          "type": "varchar",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "published_by": {
+          "name": "published_by",
+          "type": "varchar",
+          "primaryKey": false,
+          "notNull": false
+        },
         "updated_at": {
           "name": "updated_at",
           "type": "timestamp(3) with time zone",
@@ -1391,6 +1475,18 @@
         "version_body": {
           "name": "version_body",
           "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "version_last_changed_by": {
+          "name": "version_last_changed_by",
+          "type": "varchar",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "version_published_by": {
+          "name": "version_published_by",
+          "type": "varchar",
           "primaryKey": false,
           "notNull": false
         },
@@ -1603,6 +1699,18 @@
           "primaryKey": false,
           "notNull": false
         },
+        "last_changed_by": {
+          "name": "last_changed_by",
+          "type": "varchar",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "published_by": {
+          "name": "published_by",
+          "type": "varchar",
+          "primaryKey": false,
+          "notNull": false
+        },
         "updated_at": {
           "name": "updated_at",
           "type": "timestamp(3) with time zone",
@@ -1712,6 +1820,18 @@
         "version_body": {
           "name": "version_body",
           "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "version_last_changed_by": {
+          "name": "version_last_changed_by",
+          "type": "varchar",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "version_published_by": {
+          "name": "version_published_by",
+          "type": "varchar",
           "primaryKey": false,
           "notNull": false
         },
@@ -1909,6 +2029,18 @@
           "primaryKey": false,
           "notNull": false
         },
+        "last_changed_by": {
+          "name": "last_changed_by",
+          "type": "varchar",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "published_by": {
+          "name": "published_by",
+          "type": "varchar",
+          "primaryKey": false,
+          "notNull": false
+        },
         "updated_at": {
           "name": "updated_at",
           "type": "timestamp(3) with time zone",
@@ -2018,6 +2150,18 @@
         "version_body": {
           "name": "version_body",
           "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "version_last_changed_by": {
+          "name": "version_last_changed_by",
+          "type": "varchar",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "version_published_by": {
+          "name": "version_published_by",
+          "type": "varchar",
           "primaryKey": false,
           "notNull": false
         },
@@ -2989,6 +3133,6 @@
     "tables": {},
     "columns": {}
   },
-  "id": "0c1f0e67-bfb2-4252-831e-f6cc59e2c9b5",
+  "id": "3663c3c1-98f6-4bc2-9a73-5ff6efeae374",
   "prevId": "00000000-0000-0000-0000-000000000000"
 }

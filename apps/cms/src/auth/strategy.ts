@@ -1,6 +1,7 @@
 import type { AuthStrategy, Payload } from 'payload';
 import { canEdit } from '../access/roles';
-import { SESSION_COOKIE, cookieValue, readSession } from './session';
+import { sameOriginRequest } from './request-origin';
+import { SESSION_COOKIE, cookieName, cookieValue, readSession } from './session';
 
 // Payload's only sign-in (Milestone 1 task 33): the CMS session cookie set
 // after a Keycloak sign-in (auth/keycloak.ts, the /admin-auth routes).
@@ -42,14 +43,21 @@ async function upsertUser(
   })) as unknown as Record<string, unknown>;
 }
 
-/** The Keycloak session strategy, for `sessionSecret` (CMS_SESSION_SECRET). */
-export function keycloakSessionStrategy(sessionSecret: string): AuthStrategy {
+/** The Keycloak session strategy, with the CMS's session key and address. */
+export function keycloakSessionStrategy(settings: {
+  readonly sessionSecret: string;
+  readonly serverUrl: string;
+}): AuthStrategy {
+  const name = cookieName(SESSION_COOKIE, settings.serverUrl);
   return {
     name: 'keycloak-session',
-    authenticate: async ({ headers, payload }) => {
+    authenticate: async ({ headers, payload, req }) => {
+      // The cookie counts only on the CMS's own requests (CSRF).
+      const origins = Array.isArray(payload.config.csrf) ? payload.config.csrf : [];
+      if (!sameOriginRequest(headers, req?.method, origins)) return { user: null };
       const session = await readSession(
-        cookieValue(headers.get('cookie'), SESSION_COOKIE),
-        sessionSecret,
+        cookieValue(headers.get('cookie'), name),
+        settings.sessionSecret,
       );
       if (session === null || !canEdit({ id: 0, permissions: session.permissions })) {
         return { user: null };

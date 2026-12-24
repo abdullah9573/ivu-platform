@@ -8,8 +8,17 @@ import { SignJWT, jwtVerify } from 'jose';
 // Keycloak, grants ended) loses the admin within the session's life. No
 // Keycloak or IVU token is kept.
 
-/** The session cookie's name (host-only, HttpOnly, Secure outside local). */
+/** The session cookie's base name (host-only, HttpOnly, SameSite=Strict). */
 export const SESSION_COOKIE = 'ivu_cms_session';
+
+/**
+ * A cookie's name for the CMS's address: with the `__Host-` prefix on
+ * HTTPS (Secure, Path=/, no Domain: the browser refuses it otherwise, so no
+ * sibling host can plant or read it), plain on local HTTP.
+ */
+export function cookieName(base: string, serverUrl: string): string {
+  return serverUrl.startsWith('https:') ? `__Host-${base}` : base;
+}
 
 /** How long a session lasts, in seconds. */
 export const SESSION_TTL_SECONDS = 600;

@@ -32,7 +32,7 @@ export default buildConfig({
     // Typed, so the type check covers the generated map.
     importMap: { importMapFile: path.resolve(here, 'app/(payload)/admin/importMap.ts') },
   },
-  collections: [usersCollection(settings.sessionSecret), ...PUBLIC_CONTENT],
+  collections: [usersCollection(settings), ...PUBLIC_CONTENT],
   editor: lexicalEditor(),
   db: postgresAdapter({
     pool: { connectionString: settings.databaseUrl },

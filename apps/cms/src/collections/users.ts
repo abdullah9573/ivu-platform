@@ -10,14 +10,17 @@ import { USERS, keycloakSessionStrategy } from '../auth/strategy';
 // deletes them through the CMS, and a person sees only their own row. No
 // personal data beyond the person id.
 
-/** The users collection, signing in with the CMS session (`sessionSecret`). */
-export function usersCollection(sessionSecret: string): CollectionConfig {
+/** The users collection, signing in with the CMS session. */
+export function usersCollection(settings: {
+  readonly sessionSecret: string;
+  readonly serverUrl: string;
+}): CollectionConfig {
   return {
     slug: USERS,
     admin: { useAsTitle: 'personId', hidden: true },
     auth: {
       disableLocalStrategy: true,
-      strategies: [keycloakSessionStrategy(sessionSecret)],
+      strategies: [keycloakSessionStrategy(settings)],
     },
     access: {
       admin: mayUseAdmin,

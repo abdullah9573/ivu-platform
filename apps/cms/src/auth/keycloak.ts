@@ -14,6 +14,9 @@ import type { CmsSettings } from '../config/cms-env';
 // for the CMS roles, standard grants, ended memberships); the CMS keeps
 // only the codes it got.
 
+/** How long a call to Keycloak or the IVU API may take during sign-in. */
+const CALL_TIMEOUT_MS = 5_000;
+
 /** The CMS codes the CMS takes from GET /v1/me. */
 const CMS_CODES = new Set([CMS_EDIT, CMS_PUBLISH]);
 
@@ -58,6 +61,7 @@ export async function exchangeCode(
 ): Promise<string> {
   const response = await fetchFn(`${settings.keycloakIssuer}/protocol/openid-connect/token`, {
     method: 'POST',
+    signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       grant_type: 'authorization_code',
@@ -79,7 +83,13 @@ function keysOf(settings: CmsSettings): JWTVerifyGetKey {
   if (realmKeys?.issuer !== settings.keycloakIssuer) {
     realmKeys = {
       issuer: settings.keycloakIssuer,
-      keys: createRemoteJWKSet(new URL(`${settings.keycloakIssuer}/protocol/openid-connect/certs`)),
+      keys: createRemoteJWKSet(
+        new URL(`${settings.keycloakIssuer}/protocol/openid-connect/certs`),
+        {
+          timeoutDuration: CALL_TIMEOUT_MS,
+          cooldownDuration: 30_000,
+        },
+      ),
     };
   }
   return realmKeys.keys;
@@ -89,9 +99,9 @@ function keysOf(settings: CmsSettings): JWTVerifyGetKey {
 export async function verifyAccessToken(
   settings: CmsSettings,
   token: string,
-  keys: JWTVerifyGetKey = keysOf(settings),
+  keys: JWTVerifyGetKey | undefined = undefined,
 ): Promise<string> {
-  const { payload, protectedHeader } = await jwtVerify(token, keys, {
+  const { payload, protectedHeader } = await jwtVerify(token, keys ?? keysOf(settings), {
     issuer: settings.keycloakIssuer,
     algorithms: ['RS256', 'ES256', 'PS256'],
     requiredClaims: ['exp', 'iat', 'sub', 'azp'],
@@ -109,6 +119,7 @@ export async function cmsPermissionsOf(
   fetchFn: typeof fetch = fetch,
 ): Promise<string[]> {
   const response = await fetchFn(`${settings.apiBaseUrl}/v1/me`, {
+    signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
     headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
   });
   if (!response.ok) throw new Error('cms.sign_in_refused');
