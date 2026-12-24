@@ -5478,6 +5478,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // Accommodation lifecycle and privacy (Milestone 1 task 67c): privacy's
   // answers for their owners only; the changes, read and erasure steps for
   // app_api; the retention sweeps for app_worker.
+  'core.caller_holds_privacy_request_permission()': [PRIVACY_REQUESTS_OWNER],
   'privacy.erasure_allows_sis(uuid, uuid)': [SIS_ACCOMMODATIONS_OWNER],
   'privacy.export_allows_sis(uuid, uuid)': [SIS_ACCOMMODATIONS_OWNER],
   'privacy.retention_on_hold(uuid, uuid[])': [SIS_ACCOMMODATIONS_OWNER],
@@ -5488,6 +5489,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'sis.replace_accommodation(uuid, uuid, uuid, text, uuid, bytea, timestamp with time zone, uuid)':
     ['app_api'],
   'sis.student_accommodations_v2(uuid, uuid)': ['app_api'],
+  'sis.accommodation_hold_tenants(uuid, uuid)': [],
   'sis.erasure_accommodation_keys(uuid, uuid)': ['app_api'],
   'sis.destroy_accommodation_key(uuid, uuid, uuid)': ['app_api'],
   'sis.export_accommodations(uuid, uuid)': ['app_api'],

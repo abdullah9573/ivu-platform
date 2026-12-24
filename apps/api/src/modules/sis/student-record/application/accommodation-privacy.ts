@@ -68,7 +68,7 @@ async function destroyOne(
  * row recorded just before the erasure was approved commits before the
  * listing's holds lock; no row is recorded after, the insert guard of
  * migration 20261231900300). Safe to repeat; throws
- * `sis.accommodation_keys_pending` when a key is still undestroyed, so the
+ * `privacy.erasure_incomplete` when a key is still undestroyed, so the
  * erasure's key step stays pending. Returns how many it destroyed.
  */
 export async function destroyAccommodationKeys(
@@ -86,7 +86,7 @@ export async function destroyAccommodationKeys(
     }
   }
   if ((await pendingKeys(db, context, erasure)).length === 0) return destroyed;
-  throw new ConflictException({ code: 'sis.accommodation_keys_pending' });
+  throw new ConflictException({ code: 'privacy.erasure_incomplete' });
 }
 
 /**

@@ -628,6 +628,7 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
   describe('ending, correcting and erasing an accommodation (M1-67c, SEC-08, D14)', () => {
     let requester: FakePerson;
     let ticketId: string;
+    let privacyOfficer: FakePerson;
 
     async function record(type: string, details?: string): Promise<string> {
       const body =
@@ -663,7 +664,11 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
       });
     }
 
-    async function privacyRequest(kind: 'erase' | 'access', status: string): Promise<string> {
+    async function privacyRequest(
+      kind: 'erase' | 'access',
+      status: string,
+      subjectId: string = requester.personId,
+    ): Promise<string> {
       const id = randomUUID();
       await asMigrator(async (client) => {
         await client.query('ALTER TABLE privacy.dsr_requests NO FORCE ROW LEVEL SECURITY');
@@ -674,7 +679,7 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
            VALUES ($1, $2, $3, $3, $4, 'self_service', now() + interval '30 days', $5,
                    CASE WHEN $5 = 'approved' THEN $6::uuid END,
                    CASE WHEN $5 = 'approved' THEN now() END)`,
-          [HQ_TENANT_ID, id, requester.personId, kind, status, registrar.personId],
+          [HQ_TENANT_ID, id, subjectId, kind, status, registrar.personId],
         );
         await client.query('ALTER TABLE privacy.dsr_requests ENABLE TRIGGER USER');
         await client.query('ALTER TABLE privacy.dsr_requests FORCE ROW LEVEL SECURITY');
@@ -685,6 +690,7 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
     const END = 'POST /v1/students/:studentId/accommodations/:accommodationId/end';
 
     beforeAll(async () => {
+      privacyOfficer = await hqHolder('privacy_officer', 'privacy-officer');
       requester = await registerFakePerson(api, keyStore, fakeEmail('student-lifecycle'));
       await newStudent(requester.personId, franchise);
       ticketId = await agreedCase(requester);
@@ -828,22 +834,45 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
       expect((await read()).find((row) => row.id === id)?.endedAt).toBeNull();
     });
 
-    it('exports them for an access request in progress only, decrypted for the officer', async () => {
-      const officer = await staffOf(registrar);
-      const refused = await exportAccommodations(
-        api.writer,
-        keyStore,
-        officer.context,
-        registrar.personId,
-        { personId: requester.personId, requestId: randomUUID() },
-      ).catch((error: Error) => (error.cause as Error | undefined)?.message ?? error.message);
-      expect(String(refused)).toContain('sis.permission_denied');
+    it('exports them for a privacy officer with an access request in progress only', async () => {
+      const officer = await staffOf(privacyOfficer);
+      const failure = (call: Promise<unknown>) =>
+        call.then(
+          () => 'allowed',
+          (error: Error) => (error.cause as Error | undefined)?.message ?? error.message,
+        );
+      // No request in progress: refused.
+      expect(
+        String(
+          await failure(
+            exportAccommodations(api.writer, keyStore, officer.context, privacyOfficer.personId, {
+              personId: requester.personId,
+              requestId: randomUUID(),
+            }),
+          ),
+        ),
+      ).toContain('privacy.permission_denied');
       const requestId = await privacyRequest('access', 'in_progress');
+      // Not a privacy officer (the registrar): refused in the database (D3).
+      const registrarReader = await staffOf(registrar);
+      expect(
+        String(
+          await failure(
+            exportAccommodations(
+              api.writer,
+              keyStore,
+              registrarReader.context,
+              registrar.personId,
+              { personId: requester.personId, requestId },
+            ),
+          ),
+        ),
+      ).toContain('privacy.permission_denied');
       const exported = await exportAccommodations(
         api.writer,
         keyStore,
         officer.context,
-        registrar.personId,
+        privacyOfficer.personId,
         { personId: requester.personId, requestId },
       );
       expect(exported.map((row) => row.id).sort()).toEqual(
@@ -857,14 +886,37 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
     });
 
     it('destroys every row key under an approved erasure only, and the details read as gone', async () => {
-      const officer = await staffOf(registrar);
-      const refused = await destroyAccommodationKeys(api.writer, keyStore, officer.context, {
-        personId: requester.personId,
-        requestId: randomUUID(),
-      }).catch((error: Error) => (error.cause as Error | undefined)?.message ?? error.message);
-      expect(String(refused)).toContain('sis.permission_denied');
+      const officer = await staffOf(privacyOfficer);
+      const failure = (call: Promise<unknown>) =>
+        call.then(
+          () => 'allowed',
+          (error: Error) => (error.cause as Error | undefined)?.message ?? error.message,
+        );
+      expect(
+        String(
+          await failure(
+            destroyAccommodationKeys(api.writer, keyStore, officer.context, {
+              personId: requester.personId,
+              requestId: randomUUID(),
+            }),
+          ),
+        ),
+      ).toContain('privacy.permission_denied');
       const approved = await privacyRequest('erase', 'approved');
       const erasure = { personId: requester.personId, requestId: approved };
+      // Not a privacy officer (the registrar): nothing is destroyed.
+      expect(
+        String(
+          await failure(
+            destroyAccommodationKeys(
+              api.writer,
+              keyStore,
+              (await staffOf(registrar)).context,
+              erasure,
+            ),
+          ),
+        ),
+      ).toContain('privacy.permission_denied');
       const destroyed = await destroyAccommodationKeys(
         api.writer,
         keyStore,
@@ -999,6 +1051,19 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
       expect(keptByTenant).toEqual([
         expect.objectContaining({ details: 'Example (fake).', detailsErased: false }),
       ]);
+      // An approved erasure keeps it too while the tenant hold lasts (the
+      // erasure's key step stays pending; security review of task 67c).
+      const erasureId = await privacyRequest('erase', 'approved', tenantHeld.personId);
+      const held67 = await destroyAccommodationKeys(
+        api.writer,
+        keyStore,
+        (await staffOf(privacyOfficer)).context,
+        { personId: tenantHeld.personId, requestId: erasureId },
+      ).then(
+        () => 'destroyed',
+        (error: Error) => (error.cause as Error | undefined)?.message ?? error.message,
+      );
+      expect(String(held67)).toContain('privacy.legal_hold_active');
       expect(await auditOf(ids[student.personId]!)).toContainEqual({
         action: 'sis.accommodation.key_destroyed',
         reason: 'retention',

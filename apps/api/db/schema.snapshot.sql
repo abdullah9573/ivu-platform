@@ -9101,6 +9101,23 @@ ALTER FUNCTION core.caller_holds_offer_permission(p_tenant_id uuid, p_permission
 COMMENT ON FUNCTION core.caller_holds_offer_permission(p_tenant_id uuid, p_permission_code text) IS 'The signed-in caller holds one of the two offer and appeal permissions on the tenant (Milestone 1 task 27).';
 
 --
+-- Name: caller_holds_privacy_request_permission(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_holds_privacy_request_permission() RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((app.person_id() IS NOT NULL) AND core.holds_hq_permission(app.person_id(), 'privacy.dsr.manage'::text));
+
+ALTER FUNCTION core.caller_holds_privacy_request_permission() OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_holds_privacy_request_permission(); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_holds_privacy_request_permission() IS 'The signed-in caller holds privacy.dsr.manage on the HQ tenant (Milestone 1 task 67c).';
+
+--
 -- Name: holds_standard_permission(uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: app_migrator
 --
 
@@ -27617,6 +27634,12 @@ CREATE FUNCTION privacy.erasure_allows_sis(p_person_id uuid, p_request_id uuid) 
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
+  -- Only a privacy officer, never about themself (as core's record export;
+  -- security review of task 67c).
+  IF NOT core.caller_holds_privacy_request_permission()
+     OR app.person_id() IS NOT DISTINCT FROM p_person_id THEN
+    RETURN false;
+  END IF;
   RETURN privacy.request_allows('erase', p_person_id, p_request_id);
 END
 $$;
@@ -27662,6 +27685,12 @@ CREATE FUNCTION privacy.export_allows_sis(p_person_id uuid, p_request_id uuid) R
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
+  -- Only a privacy officer, never about themself (as core's record export;
+  -- security review of task 67c).
+  IF NOT core.caller_holds_privacy_request_permission()
+     OR app.person_id() IS NOT DISTINCT FROM p_person_id THEN
+    RETURN false;
+  END IF;
   RETURN privacy.request_allows('export', p_person_id, p_request_id);
 END
 $$;
@@ -33581,6 +33610,134 @@ ALTER FUNCTION sis.accommodation_for_change(p_accommodation_id uuid, p_student_i
 COMMENT ON FUNCTION sis.accommodation_for_change(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid) IS 'The accommodation the specialist holding its case or the HQ registrar may change, or a fixed refusal (task 67c).';
 
 --
+-- Name: program_enrollments; Type: TABLE; Schema: sis; Owner: app_migrator
+--
+
+CREATE TABLE sis.program_enrollments (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    student_id uuid NOT NULL,
+    program_version_id uuid NOT NULL,
+    intake_id uuid NOT NULL,
+    enrolled_via_tenant_id uuid NOT NULL,
+    application_id uuid NOT NULL,
+    program_authorization_id uuid NOT NULL,
+    status text DEFAULT 'active'::text NOT NULL,
+    started_on date NOT NULL,
+    completed_on date,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT program_enrollments_completed_after_start CHECK (((completed_on IS NULL) OR (completed_on >= started_on))),
+    CONSTRAINT program_enrollments_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT program_enrollments_status_known CHECK ((status = ANY (ARRAY['active'::text, 'completed'::text, 'withdrawn'::text, 'transferred_out'::text, 'dismissed'::text])))
+);
+
+ALTER TABLE ONLY sis.program_enrollments FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE sis.program_enrollments OWNER TO app_migrator;
+
+--
+-- Name: TABLE program_enrollments; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON TABLE sis.program_enrollments IS 'A student''s study of one program version from one accepted application; the version and the recruiting tenant never change (CMS-SIS-02, D4; task 28).';
+
+--
+-- Name: COLUMN program_enrollments.id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.program_enrollments.id IS 'class=internal';
+
+--
+-- Name: COLUMN program_enrollments.student_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.program_enrollments.student_id IS 'class=internal';
+
+--
+-- Name: COLUMN program_enrollments.program_version_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.program_enrollments.program_version_id IS 'class=internal';
+
+--
+-- Name: COLUMN program_enrollments.intake_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.program_enrollments.intake_id IS 'class=internal';
+
+--
+-- Name: COLUMN program_enrollments.enrolled_via_tenant_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.program_enrollments.enrolled_via_tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN program_enrollments.application_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.program_enrollments.application_id IS 'class=internal';
+
+--
+-- Name: COLUMN program_enrollments.program_authorization_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.program_enrollments.program_authorization_id IS 'class=internal';
+
+--
+-- Name: COLUMN program_enrollments.status; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.program_enrollments.status IS 'class=internal';
+
+--
+-- Name: COLUMN program_enrollments.started_on; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.program_enrollments.started_on IS 'class=internal';
+
+--
+-- Name: COLUMN program_enrollments.completed_on; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.program_enrollments.completed_on IS 'class=internal';
+
+--
+-- Name: COLUMN program_enrollments.row_version; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.program_enrollments.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN program_enrollments.created_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.program_enrollments.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN program_enrollments.updated_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.program_enrollments.updated_at IS 'class=internal';
+
+--
+-- Name: accommodation_hold_tenants(uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_accommodations
+--
+
+CREATE FUNCTION sis.accommodation_hold_tenants(p_student_id uuid, p_case_tenant_id uuid) RETURNS uuid[]
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (SELECT array_agg(DISTINCT tenants.t) AS array_agg FROM (SELECT accommodation_hold_tenants.p_case_tenant_id AS t UNION SELECT p.enrolled_via_tenant_id FROM sis.program_enrollments p WHERE (p.student_id = accommodation_hold_tenants.p_student_id)) tenants);
+
+ALTER FUNCTION sis.accommodation_hold_tenants(p_student_id uuid, p_case_tenant_id uuid) OWNER TO fn_sis_accommodations;
+
+--
+-- Name: FUNCTION accommodation_hold_tenants(p_student_id uuid, p_case_tenant_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_accommodations
+--
+
+COMMENT ON FUNCTION sis.accommodation_hold_tenants(p_student_id uuid, p_case_tenant_id uuid) IS 'The case tenant and enrollment tenants whose holds keep an accommodation (task 67c; SEC-08).';
+
+--
 -- Name: add_course_enrollment(uuid, uuid, uuid, uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
 --
 
@@ -34342,117 +34499,6 @@ ALTER FUNCTION sis.course_session_date(p_session_id uuid, p_kind text) OWNER TO 
 COMMENT ON FUNCTION sis.course_session_date(p_session_id uuid, p_kind text) IS 'One key date of a session, or NULL (task 29); for fn_sis_courses only.';
 
 --
--- Name: program_enrollments; Type: TABLE; Schema: sis; Owner: app_migrator
---
-
-CREATE TABLE sis.program_enrollments (
-    id uuid DEFAULT app.uuidv7() NOT NULL,
-    student_id uuid NOT NULL,
-    program_version_id uuid NOT NULL,
-    intake_id uuid NOT NULL,
-    enrolled_via_tenant_id uuid NOT NULL,
-    application_id uuid NOT NULL,
-    program_authorization_id uuid NOT NULL,
-    status text DEFAULT 'active'::text NOT NULL,
-    started_on date NOT NULL,
-    completed_on date,
-    row_version integer DEFAULT 1 NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT program_enrollments_completed_after_start CHECK (((completed_on IS NULL) OR (completed_on >= started_on))),
-    CONSTRAINT program_enrollments_row_version_positive CHECK ((row_version > 0)),
-    CONSTRAINT program_enrollments_status_known CHECK ((status = ANY (ARRAY['active'::text, 'completed'::text, 'withdrawn'::text, 'transferred_out'::text, 'dismissed'::text])))
-);
-
-ALTER TABLE ONLY sis.program_enrollments FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE sis.program_enrollments OWNER TO app_migrator;
-
---
--- Name: TABLE program_enrollments; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON TABLE sis.program_enrollments IS 'A student''s study of one program version from one accepted application; the version and the recruiting tenant never change (CMS-SIS-02, D4; task 28).';
-
---
--- Name: COLUMN program_enrollments.id; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.program_enrollments.id IS 'class=internal';
-
---
--- Name: COLUMN program_enrollments.student_id; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.program_enrollments.student_id IS 'class=internal';
-
---
--- Name: COLUMN program_enrollments.program_version_id; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.program_enrollments.program_version_id IS 'class=internal';
-
---
--- Name: COLUMN program_enrollments.intake_id; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.program_enrollments.intake_id IS 'class=internal';
-
---
--- Name: COLUMN program_enrollments.enrolled_via_tenant_id; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.program_enrollments.enrolled_via_tenant_id IS 'class=internal';
-
---
--- Name: COLUMN program_enrollments.application_id; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.program_enrollments.application_id IS 'class=internal';
-
---
--- Name: COLUMN program_enrollments.program_authorization_id; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.program_enrollments.program_authorization_id IS 'class=internal';
-
---
--- Name: COLUMN program_enrollments.status; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.program_enrollments.status IS 'class=internal';
-
---
--- Name: COLUMN program_enrollments.started_on; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.program_enrollments.started_on IS 'class=internal';
-
---
--- Name: COLUMN program_enrollments.completed_on; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.program_enrollments.completed_on IS 'class=internal';
-
---
--- Name: COLUMN program_enrollments.row_version; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.program_enrollments.row_version IS 'class=internal';
-
---
--- Name: COLUMN program_enrollments.created_at; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.program_enrollments.created_at IS 'class=internal';
-
---
--- Name: COLUMN program_enrollments.updated_at; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.program_enrollments.updated_at IS 'class=internal';
-
---
 -- Name: current_enrollment_count(uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
 --
 
@@ -34666,15 +34712,25 @@ CREATE FUNCTION sis.destroy_accommodation_key(p_accommodation_id uuid, p_person_
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 DECLARE
-  v_dek uuid;
+  v_row record;
 BEGIN
   IF NOT privacy.erasure_allows_sis(p_person_id, p_request_id) THEN
-    RAISE EXCEPTION 'sis.permission_denied: no approved erasure allows this' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'privacy.permission_denied: no approved erasure allows this'
+      USING ERRCODE = '42501';
   END IF;
-  SELECT a.dek_id INTO v_dek FROM sensitive.accommodations a
+  SELECT a.dek_id, a.source_ticket_tenant_id INTO v_row FROM sensitive.accommodations a
    WHERE a.id = p_accommodation_id AND a.student_id = p_person_id;
   IF NOT FOUND THEN
-    RAISE EXCEPTION 'sis.accommodation_not_found: no such accommodation' USING ERRCODE = 'P0002';
+    RAISE EXCEPTION 'privacy.request_not_found: no such accommodation' USING ERRCODE = 'P0002';
+  END IF;
+  -- A hold of the case's tenant or an enrollment tenant keeps the row, as
+  -- under retention (the person's own hold is checked above; security
+  -- review of task 67c); the erasure's key step stays pending.
+  IF privacy.retention_on_hold(p_person_id,
+                               sis.accommodation_hold_tenants(p_person_id,
+                                                              v_row.source_ticket_tenant_id)) THEN
+    RAISE EXCEPTION 'privacy.legal_hold_active: a legal hold keeps this accommodation'
+      USING ERRCODE = 'check_violation';
   END IF;
   INSERT INTO sensitive.accommodation_key_destructions (accommodation_id, student_id, reason,
                                                         request_id)
@@ -34689,7 +34745,7 @@ BEGIN
   VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'academic', 'sis.accommodation.key_destroyed',
           'success', 'erasure', 'medium', 'person', app.person_id(), 'sis.accommodation',
           p_accommodation_id, app.hq_tenant_id());
-  RETURN v_dek;
+  RETURN v_row.dek_id;
 END
 $$;
 
@@ -34712,7 +34768,6 @@ CREATE FUNCTION sis.destroy_accommodation_key_for_retention(p_accommodation_id u
 DECLARE
   v_cutoff timestamptz := privacy.retention_cutoff('accommodation');
   v_row record;
-  v_tenants uuid[];
 BEGIN
   SELECT a.student_id, a.dek_id, a.source_ticket_tenant_id INTO v_row
     FROM sensitive.accommodations a
@@ -34721,14 +34776,11 @@ BEGIN
   IF NOT FOUND THEN
     RETURN NULL;
   END IF;
-  -- The case's tenant and every tenant the student enrolled through.
-  SELECT pg_catalog.array_agg(DISTINCT t) INTO v_tenants
-    FROM (SELECT v_row.source_ticket_tenant_id AS t
-          UNION SELECT p.enrolled_via_tenant_id FROM sis.program_enrollments p
-                 WHERE p.student_id = v_row.student_id) tenants;
-  -- A legal hold covers the student or one of those tenants now: nothing
-  -- is destroyed; the row waits for the release.
-  IF privacy.retention_on_hold(v_row.student_id, v_tenants) THEN
+  -- A legal hold covers the student, the case's tenant or an enrollment
+  -- tenant now: nothing is destroyed; the row waits for the release.
+  IF privacy.retention_on_hold(v_row.student_id,
+                               sis.accommodation_hold_tenants(v_row.student_id,
+                                                              v_row.source_ticket_tenant_id)) THEN
     RETURN NULL;
   END IF;
   INSERT INTO sensitive.accommodation_key_destructions (accommodation_id, student_id, reason)
@@ -35526,7 +35578,8 @@ CREATE FUNCTION sis.erasure_accommodation_keys(p_person_id uuid, p_request_id uu
     AS $$
 BEGIN
   IF NOT privacy.erasure_allows_sis(p_person_id, p_request_id) THEN
-    RAISE EXCEPTION 'sis.permission_denied: no approved erasure allows this' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'privacy.permission_denied: no approved erasure allows this'
+      USING ERRCODE = '42501';
   END IF;
   RETURN QUERY
     SELECT a.id FROM sensitive.accommodations a
@@ -35627,7 +35680,7 @@ CREATE FUNCTION sis.export_accommodations(p_person_id uuid, p_request_id uuid) R
 #variable_conflict use_column
 BEGIN
   IF NOT privacy.export_allows_sis(p_person_id, p_request_id) THEN
-    RAISE EXCEPTION 'sis.permission_denied: no data-access request in progress allows this'
+    RAISE EXCEPTION 'privacy.permission_denied: no data-access request in progress allows this'
       USING ERRCODE = '42501';
   END IF;
   INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
@@ -70241,6 +70294,13 @@ REVOKE ALL ON FUNCTION core.caller_holds_offer_permission(p_tenant_id uuid, p_pe
 GRANT ALL ON FUNCTION core.caller_holds_offer_permission(p_tenant_id uuid, p_permission_code text) TO fn_admissions_offers;
 
 --
+-- Name: FUNCTION caller_holds_privacy_request_permission(); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_holds_privacy_request_permission() FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_holds_privacy_request_permission() TO fn_privacy_requests;
+
+--
 -- Name: FUNCTION holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -75584,6 +75644,114 @@ GRANT SELECT,INSERT ON TABLE sensitive.accommodations TO fn_sis_accommodations;
 REVOKE ALL ON FUNCTION sis.accommodation_for_change(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid) FROM PUBLIC;
 
 --
+-- Name: TABLE program_enrollments; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE sis.program_enrollments TO app_api_hq;
+GRANT SELECT,INSERT ON TABLE sis.program_enrollments TO fn_sis_enrollment;
+GRANT SELECT ON TABLE sis.program_enrollments TO fn_sis_links;
+GRANT SELECT ON TABLE sis.program_enrollments TO fn_sis_courses;
+GRANT SELECT ON TABLE sis.program_enrollments TO fn_sis_record;
+
+--
+-- Name: COLUMN program_enrollments.id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE sis.program_enrollments TO app_api;
+GRANT SELECT(id) ON TABLE sis.program_enrollments TO fn_sis_letters;
+GRANT SELECT(id) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
+
+--
+-- Name: COLUMN program_enrollments.student_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(student_id) ON TABLE sis.program_enrollments TO app_api;
+GRANT SELECT(student_id) ON TABLE sis.program_enrollments TO fn_sis_letters;
+GRANT SELECT(student_id) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
+GRANT SELECT(student_id) ON TABLE sis.program_enrollments TO fn_sis_accommodations;
+
+--
+-- Name: COLUMN program_enrollments.program_version_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(program_version_id) ON TABLE sis.program_enrollments TO app_api;
+GRANT SELECT(program_version_id) ON TABLE sis.program_enrollments TO fn_sis_letters;
+
+--
+-- Name: COLUMN program_enrollments.intake_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(intake_id) ON TABLE sis.program_enrollments TO app_api;
+
+--
+-- Name: COLUMN program_enrollments.enrolled_via_tenant_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(enrolled_via_tenant_id) ON TABLE sis.program_enrollments TO app_api;
+GRANT SELECT(enrolled_via_tenant_id) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
+GRANT SELECT(enrolled_via_tenant_id) ON TABLE sis.program_enrollments TO fn_sis_accommodations;
+
+--
+-- Name: COLUMN program_enrollments.application_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(application_id) ON TABLE sis.program_enrollments TO app_api;
+
+--
+-- Name: COLUMN program_enrollments.program_authorization_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(program_authorization_id) ON TABLE sis.program_enrollments TO app_api;
+GRANT SELECT(program_authorization_id) ON TABLE sis.program_enrollments TO fn_sis_letters;
+
+--
+-- Name: COLUMN program_enrollments.status; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(status) ON TABLE sis.program_enrollments TO app_api;
+GRANT SELECT(status) ON TABLE sis.program_enrollments TO fn_sis_letters;
+GRANT SELECT(status) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
+
+--
+-- Name: COLUMN program_enrollments.started_on; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(started_on) ON TABLE sis.program_enrollments TO app_api;
+GRANT SELECT(started_on) ON TABLE sis.program_enrollments TO fn_sis_letters;
+GRANT SELECT(started_on) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
+
+--
+-- Name: COLUMN program_enrollments.completed_on; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(completed_on) ON TABLE sis.program_enrollments TO app_api;
+GRANT SELECT(completed_on) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
+
+--
+-- Name: COLUMN program_enrollments.row_version; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(row_version) ON TABLE sis.program_enrollments TO app_api;
+
+--
+-- Name: COLUMN program_enrollments.created_at; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(created_at) ON TABLE sis.program_enrollments TO app_api;
+
+--
+-- Name: COLUMN program_enrollments.updated_at; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(updated_at) ON TABLE sis.program_enrollments TO app_api;
+
+--
+-- Name: FUNCTION accommodation_hold_tenants(p_student_id uuid, p_case_tenant_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_accommodations
+--
+
+REVOKE ALL ON FUNCTION sis.accommodation_hold_tenants(p_student_id uuid, p_case_tenant_id uuid) FROM PUBLIC;
+
+--
 -- Name: FUNCTION add_course_enrollment(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_waitlist_entry_id uuid, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_courses
 --
 
@@ -75701,108 +75869,6 @@ GRANT SELECT(at) ON TABLE sis.session_dates TO fn_sis_enrollment;
 --
 
 REVOKE ALL ON FUNCTION sis.course_session_date(p_session_id uuid, p_kind text) FROM PUBLIC;
-
---
--- Name: TABLE program_enrollments; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE sis.program_enrollments TO app_api_hq;
-GRANT SELECT,INSERT ON TABLE sis.program_enrollments TO fn_sis_enrollment;
-GRANT SELECT ON TABLE sis.program_enrollments TO fn_sis_links;
-GRANT SELECT ON TABLE sis.program_enrollments TO fn_sis_courses;
-GRANT SELECT ON TABLE sis.program_enrollments TO fn_sis_record;
-
---
--- Name: COLUMN program_enrollments.id; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT SELECT(id) ON TABLE sis.program_enrollments TO app_api;
-GRANT SELECT(id) ON TABLE sis.program_enrollments TO fn_sis_letters;
-GRANT SELECT(id) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
-
---
--- Name: COLUMN program_enrollments.student_id; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT SELECT(student_id) ON TABLE sis.program_enrollments TO app_api;
-GRANT SELECT(student_id) ON TABLE sis.program_enrollments TO fn_sis_letters;
-GRANT SELECT(student_id) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
-GRANT SELECT(student_id) ON TABLE sis.program_enrollments TO fn_sis_accommodations;
-
---
--- Name: COLUMN program_enrollments.program_version_id; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT SELECT(program_version_id) ON TABLE sis.program_enrollments TO app_api;
-GRANT SELECT(program_version_id) ON TABLE sis.program_enrollments TO fn_sis_letters;
-
---
--- Name: COLUMN program_enrollments.intake_id; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT SELECT(intake_id) ON TABLE sis.program_enrollments TO app_api;
-
---
--- Name: COLUMN program_enrollments.enrolled_via_tenant_id; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT SELECT(enrolled_via_tenant_id) ON TABLE sis.program_enrollments TO app_api;
-GRANT SELECT(enrolled_via_tenant_id) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
-GRANT SELECT(enrolled_via_tenant_id) ON TABLE sis.program_enrollments TO fn_sis_accommodations;
-
---
--- Name: COLUMN program_enrollments.application_id; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT SELECT(application_id) ON TABLE sis.program_enrollments TO app_api;
-
---
--- Name: COLUMN program_enrollments.program_authorization_id; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT SELECT(program_authorization_id) ON TABLE sis.program_enrollments TO app_api;
-GRANT SELECT(program_authorization_id) ON TABLE sis.program_enrollments TO fn_sis_letters;
-
---
--- Name: COLUMN program_enrollments.status; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT SELECT(status) ON TABLE sis.program_enrollments TO app_api;
-GRANT SELECT(status) ON TABLE sis.program_enrollments TO fn_sis_letters;
-GRANT SELECT(status) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
-
---
--- Name: COLUMN program_enrollments.started_on; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT SELECT(started_on) ON TABLE sis.program_enrollments TO app_api;
-GRANT SELECT(started_on) ON TABLE sis.program_enrollments TO fn_sis_letters;
-GRANT SELECT(started_on) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
-
---
--- Name: COLUMN program_enrollments.completed_on; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT SELECT(completed_on) ON TABLE sis.program_enrollments TO app_api;
-GRANT SELECT(completed_on) ON TABLE sis.program_enrollments TO fn_tenant_offboarding;
-
---
--- Name: COLUMN program_enrollments.row_version; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT SELECT(row_version) ON TABLE sis.program_enrollments TO app_api;
-
---
--- Name: COLUMN program_enrollments.created_at; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT SELECT(created_at) ON TABLE sis.program_enrollments TO app_api;
-
---
--- Name: COLUMN program_enrollments.updated_at; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT SELECT(updated_at) ON TABLE sis.program_enrollments TO app_api;
 
 --
 -- Name: FUNCTION current_enrollment_count(p_tenant_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_courses

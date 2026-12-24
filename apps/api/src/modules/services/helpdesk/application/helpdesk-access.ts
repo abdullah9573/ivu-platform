@@ -106,7 +106,8 @@ export function seatTenant(seat: StaffSeat): string | null {
 /**
  * A ticket text decrypted for `personId` (decryption is metered per person);
  * null once the ticket's key was destroyed under its retention rule (task
- * 67c, D14). A key store that is not configured still fails (503).
+ * 67c, D14): the key store then no longer knows the key. Every other key
+ * store error still fails (503), so a fault never looks like an erasure.
  */
 export async function decryptText(
   keyStore: PersonalDataKeyStore,
@@ -119,7 +120,7 @@ export async function decryptText(
       await keyStore.decrypt({ kind: 'person', id: personId }, storedCiphertext(dekId, bytes))
     ).toString('utf8');
   } catch (error) {
-    if (error instanceof KeyStoreError && error.message !== 'keystore.not_configured') return null;
+    if (error instanceof KeyStoreError && error.message === 'keystore.key_unknown') return null;
     throw error;
   }
 }

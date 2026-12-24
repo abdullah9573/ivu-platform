@@ -10,6 +10,9 @@
 --   without a hold allows sis to destroy the person's accommodation keys;
 -- - privacy.export_allows_sis(person, request): a data-access request in
 --   progress allows sis to list the person's accommodations for the export;
+--   both only for a privacy officer (`privacy.dsr.manage`, checked by
+--   core.caller_holds_privacy_request_permission(), 20261231900000) who is
+--   not the person;
 -- - privacy.retention_on_hold(person, tenants): whether an active legal
 --   hold covers the person (or a tenant handling their applications) or any
 --   of the tenants, under the privacy holds lock (advisory key 24), so a
@@ -36,6 +39,12 @@ CREATE FUNCTION privacy.erasure_allows_sis(p_person_id uuid, p_request_id uuid)
   SET search_path = pg_catalog, pg_temp
 AS $fn$
 BEGIN
+  -- Only a privacy officer, never about themself (as core's record export;
+  -- security review of task 67c).
+  IF NOT core.caller_holds_privacy_request_permission()
+     OR app.person_id() IS NOT DISTINCT FROM p_person_id THEN
+    RETURN false;
+  END IF;
   RETURN privacy.request_allows('erase', p_person_id, p_request_id);
 END
 $fn$;
@@ -50,6 +59,12 @@ CREATE FUNCTION privacy.export_allows_sis(p_person_id uuid, p_request_id uuid)
   SET search_path = pg_catalog, pg_temp
 AS $fn$
 BEGIN
+  -- Only a privacy officer, never about themself (as core's record export;
+  -- security review of task 67c).
+  IF NOT core.caller_holds_privacy_request_permission()
+     OR app.person_id() IS NOT DISTINCT FROM p_person_id THEN
+    RETURN false;
+  END IF;
   RETURN privacy.request_allows('export', p_person_id, p_request_id);
 END
 $fn$;

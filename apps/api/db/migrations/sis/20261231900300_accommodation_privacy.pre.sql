@@ -13,7 +13,10 @@
 --   sis.erasure_accommodation_keys() lists the person's rows not yet
 --   destroyed, sis.destroy_accommodation_key() takes one; both ask privacy
 --   (privacy.erasure_allows_sis(), which takes the privacy holds lock,
---   advisory key 24) whether the approved erasure without a hold allows it.
+--   advisory key 24) whether a privacy officer's approved erasure without a
+--   hold allows it, and a row a tenant hold keeps (as under retention) is
+--   refused. Refusals use privacy's fixed codes, as only the privacy module
+--   calls these steps.
 -- - Retention (app_worker): rows that stopped applying (ended, or past
 --   valid_to) before the cutoff of the published default rule
 --   `accommodation` (privacy.retention_cutoff()) and not under a legal hold
@@ -31,6 +34,21 @@
 --
 -- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO, AUDIT_SCHEMA -- reason: definers owned by the NOLOGIN fn_sis_accommodations (D3), executable only by app_api or app_worker as FUNCTION_GRANTS lists; their audit events use the owner's insert policies on audit.events (20261230700600, 20261231900200); the owner reads the student's enrollment tenants (one column grant and a select policy on sis.program_enrollments, as the RLS manifest lists)
 
+-- The tenants whose legal holds keep an accommodation: its case's tenant
+-- and every tenant the student enrolled through.
+CREATE FUNCTION sis.accommodation_hold_tenants(p_student_id uuid, p_case_tenant_id uuid)
+  RETURNS uuid[]
+  LANGUAGE sql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+  RETURN (SELECT pg_catalog.array_agg(DISTINCT t)
+            FROM (SELECT p_case_tenant_id AS t
+                  UNION SELECT p.enrolled_via_tenant_id FROM sis.program_enrollments p
+                         WHERE p.student_id = p_student_id) tenants);
+COMMENT ON FUNCTION sis.accommodation_hold_tenants(uuid, uuid) IS
+  'The case tenant and enrollment tenants whose holds keep an accommodation (task 67c; SEC-08).';
+
 CREATE FUNCTION sis.erasure_accommodation_keys(p_person_id uuid, p_request_id uuid)
   RETURNS TABLE (accommodation_id uuid)
   LANGUAGE plpgsql
@@ -40,7 +58,8 @@ CREATE FUNCTION sis.erasure_accommodation_keys(p_person_id uuid, p_request_id uu
 AS $fn$
 BEGIN
   IF NOT privacy.erasure_allows_sis(p_person_id, p_request_id) THEN
-    RAISE EXCEPTION 'sis.permission_denied: no approved erasure allows this' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'privacy.permission_denied: no approved erasure allows this'
+      USING ERRCODE = '42501';
   END IF;
   RETURN QUERY
     SELECT a.id FROM sensitive.accommodations a
@@ -62,15 +81,25 @@ CREATE FUNCTION sis.destroy_accommodation_key(p_accommodation_id uuid, p_person_
   SET search_path = pg_catalog, pg_temp
 AS $fn$
 DECLARE
-  v_dek uuid;
+  v_row record;
 BEGIN
   IF NOT privacy.erasure_allows_sis(p_person_id, p_request_id) THEN
-    RAISE EXCEPTION 'sis.permission_denied: no approved erasure allows this' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'privacy.permission_denied: no approved erasure allows this'
+      USING ERRCODE = '42501';
   END IF;
-  SELECT a.dek_id INTO v_dek FROM sensitive.accommodations a
+  SELECT a.dek_id, a.source_ticket_tenant_id INTO v_row FROM sensitive.accommodations a
    WHERE a.id = p_accommodation_id AND a.student_id = p_person_id;
   IF NOT FOUND THEN
-    RAISE EXCEPTION 'sis.accommodation_not_found: no such accommodation' USING ERRCODE = 'P0002';
+    RAISE EXCEPTION 'privacy.request_not_found: no such accommodation' USING ERRCODE = 'P0002';
+  END IF;
+  -- A hold of the case's tenant or an enrollment tenant keeps the row, as
+  -- under retention (the person's own hold is checked above; security
+  -- review of task 67c); the erasure's key step stays pending.
+  IF privacy.retention_on_hold(p_person_id,
+                               sis.accommodation_hold_tenants(p_person_id,
+                                                              v_row.source_ticket_tenant_id)) THEN
+    RAISE EXCEPTION 'privacy.legal_hold_active: a legal hold keeps this accommodation'
+      USING ERRCODE = 'check_violation';
   END IF;
   INSERT INTO sensitive.accommodation_key_destructions (accommodation_id, student_id, reason,
                                                         request_id)
@@ -85,7 +114,7 @@ BEGIN
   VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'academic', 'sis.accommodation.key_destroyed',
           'success', 'erasure', 'medium', 'person', app.person_id(), 'sis.accommodation',
           p_accommodation_id, app.hq_tenant_id());
-  RETURN v_dek;
+  RETURN v_row.dek_id;
 END
 $fn$;
 COMMENT ON FUNCTION sis.destroy_accommodation_key(uuid, uuid, uuid) IS
@@ -128,7 +157,6 @@ AS $fn$
 DECLARE
   v_cutoff timestamptz := privacy.retention_cutoff('accommodation');
   v_row record;
-  v_tenants uuid[];
 BEGIN
   SELECT a.student_id, a.dek_id, a.source_ticket_tenant_id INTO v_row
     FROM sensitive.accommodations a
@@ -137,14 +165,11 @@ BEGIN
   IF NOT FOUND THEN
     RETURN NULL;
   END IF;
-  -- The case's tenant and every tenant the student enrolled through.
-  SELECT pg_catalog.array_agg(DISTINCT t) INTO v_tenants
-    FROM (SELECT v_row.source_ticket_tenant_id AS t
-          UNION SELECT p.enrolled_via_tenant_id FROM sis.program_enrollments p
-                 WHERE p.student_id = v_row.student_id) tenants;
-  -- A legal hold covers the student or one of those tenants now: nothing
-  -- is destroyed; the row waits for the release.
-  IF privacy.retention_on_hold(v_row.student_id, v_tenants) THEN
+  -- A legal hold covers the student, the case's tenant or an enrollment
+  -- tenant now: nothing is destroyed; the row waits for the release.
+  IF privacy.retention_on_hold(v_row.student_id,
+                               sis.accommodation_hold_tenants(v_row.student_id,
+                                                              v_row.source_ticket_tenant_id)) THEN
     RETURN NULL;
   END IF;
   INSERT INTO sensitive.accommodation_key_destructions (accommodation_id, student_id, reason)
@@ -204,7 +229,7 @@ AS $fn$
 #variable_conflict use_column
 BEGIN
   IF NOT privacy.export_allows_sis(p_person_id, p_request_id) THEN
-    RAISE EXCEPTION 'sis.permission_denied: no data-access request in progress allows this'
+    RAISE EXCEPTION 'privacy.permission_denied: no data-access request in progress allows this'
       USING ERRCODE = '42501';
   END IF;
   INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
@@ -230,6 +255,7 @@ COMMENT ON FUNCTION sis.export_accommodations(uuid, uuid) IS
   'The person''s accommodations for a data-access request in progress; the read is audited (task 67c; SEC-08).';
 
 -- Privileges first: the ACL moves with the ownership.
+REVOKE ALL ON FUNCTION sis.accommodation_hold_tenants(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION sis.erasure_accommodation_keys(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION sis.destroy_accommodation_key(uuid, uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION sis.retention_accommodation_keys(uuid, integer) FROM PUBLIC;
@@ -249,6 +275,7 @@ GRANT EXECUTE ON FUNCTION sis.retention_accommodation_keys(uuid, integer),
 -- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
 -- only for the hand-over and revoked right after.
 GRANT CREATE ON SCHEMA sis TO fn_sis_accommodations;
+ALTER FUNCTION sis.accommodation_hold_tenants(uuid, uuid) OWNER TO fn_sis_accommodations;
 ALTER FUNCTION sis.erasure_accommodation_keys(uuid, uuid) OWNER TO fn_sis_accommodations;
 ALTER FUNCTION sis.destroy_accommodation_key(uuid, uuid, uuid) OWNER TO fn_sis_accommodations;
 ALTER FUNCTION sis.retention_accommodation_keys(uuid, integer) OWNER TO fn_sis_accommodations;
