@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { NotFoundException } from '@nestjs/common';
 import type { FilePurpose, SubmitFundingCheckRequest, TenantStatus } from '@ivu/contracts';
 import { sql } from 'drizzle-orm';
 import type pg from 'pg';
@@ -42,11 +43,13 @@ import {
   publishRenewalNotices,
   readFranchiseRenewal,
   readOnboarding,
+  readOwnRenewal,
   readRenewalNotice,
   renewalMilestoneDue,
   requestExpiry,
   runRenewalReminders,
   submitFundingCheck,
+  submitOwnRemediationEvidence,
   submitRemediationEvidence,
   type OnboardingCaller,
 } from './modules/franchise/index.js';
@@ -201,12 +204,13 @@ describe('franchise renewal reminders and remediation (M1-50)', () => {
    */
   async function liveFranchise(
     expiresOn: string,
+    parentId: string = HQ_TENANT_ID,
   ): Promise<{ tenantId: string; versionId: string; owner: FakePerson }> {
     tenantCounter += 1;
     const tenantId = await createNetworkTenant(
       DB,
       'franchise',
-      HQ_TENANT_ID,
+      parentId,
       `Example Renewal Franchise ${tenantCounter}`,
     );
     await lifecycleReadyFor(DB, tenantId);
@@ -1067,6 +1071,174 @@ describe('franchise renewal reminders and remediation (M1-50)', () => {
       expect((await failureOf(sign(tenantId, draftId))).message).toContain(
         'franchise.agreement_ended',
       );
+    });
+  });
+
+  describe("the franchise's own side (FMS-10, owner decision 2026-12-24)", () => {
+    /** A franchise admin of the tenant (the role holds the two franchise codes). */
+    async function franchiseAdmin(tenantId: string): Promise<FakePerson> {
+      const { person, membershipId } = await membership(tenantId, 'staff');
+      await bootstrapGrant(DB, {
+        tenantId,
+        membershipId,
+        roleCode: 'franchise_admin',
+        requestedBy: runbookA.personId,
+        approvedBy: runbookB.personId,
+      });
+      return person;
+    }
+
+    async function submitOwn(
+      admin: FakePerson,
+      tenantId: string,
+      itemId: string,
+      rowVersion: number,
+    ) {
+      const evidence = {
+        fileId: await checkedFile(tenantId, 'franchise.remediation_evidence', admin),
+        rowVersion,
+      };
+      return submitOwnRemediationEvidence(
+        api.writer,
+        await write(
+          admin,
+          tenantId,
+          'POST /v1/franchises/:tenantId/renewal/own/remediation-items/:itemId/evidence',
+          evidence,
+        ),
+        itemId,
+        evidence,
+      );
+    }
+
+    it('lets the franchise admin read its case and submit evidence only for franchise items; HQ accepts', async () => {
+      const { tenantId } = await liveFranchise(addDays(today(), 220));
+      await openCase(tenantId);
+      const admin = await franchiseAdmin(tenantId);
+      const { person: localStaff } = await membership(tenantId, 'staff');
+      // A franchise staff owner makes the item the franchise's; an HQ owner HQ's.
+      const local = await addItem(tenantId, localStaff);
+      const hqItem = await addItem(tenantId, directorB);
+      expect([local.assignedTo, hqItem.assignedTo]).toEqual(['franchise', 'hq']);
+
+      const own = await readOwnRenewal(api.reader, await callerOf(admin), tenantId);
+      expect(own.case!.items.map((item) => item.id).sort()).toEqual([local.id, hqItem.id].sort());
+
+      const submitted = await submitOwn(admin, tenantId, local.id, local.rowVersion);
+      const after = submitted.renewal.case!.items.find((item) => item.id === local.id)!;
+      expect(after).toMatchObject({ status: 'evidence_submitted' });
+      expect(after.evidence[0]!.submittedBy).toBe(admin.personId);
+      // An HQ item is not the franchise's to evidence: its row lock sees none.
+      await expect(submitOwn(admin, tenantId, hqItem.id, hqItem.rowVersion)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+      // HQ still decides, as another person than the submitter.
+      const decision = { outcome: 'accepted' as const, rowVersion: after.rowVersion };
+      const route = 'POST /v1/franchises/:tenantId/renewal/remediation-items/:itemId/decision';
+      const closed = await decideRemediationItem(
+        api.writer,
+        await write(directorB, tenantId, route, decision),
+        local.id,
+        decision,
+      );
+      expect(closed.renewal.case!.items.find((item) => item.id === local.id)!.status).toBe(
+        'closed',
+      );
+      // The franchise admin never reaches HQ's routes (no HQ in its scope).
+      await expect(
+        decideRemediationItem(
+          api.writer,
+          await write(admin, tenantId, route, decision),
+          hqItem.id,
+          decision,
+        ),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('refuses in the database what the franchise may not do', async () => {
+      const { tenantId } = await liveFranchise(addDays(today(), 230));
+      await openCase(tenantId);
+      const admin = await franchiseAdmin(tenantId);
+      const hqItem = await addItem(tenantId, directorB);
+      const context = staffContext(admin.personId, (await callerOf(admin)).tenantIds);
+      // No direct move of an HQ item, no evidence on it, no case change.
+      const moved = await withTransactionContext(api.writer, context, (tx) =>
+        tx.execute<{ id: string }>(
+          sql`UPDATE franchise.remediation_items SET status = 'evidence_submitted'
+               WHERE tenant_id = ${tenantId}::uuid AND id = ${hqItem.id}::uuid
+               RETURNING id::text`,
+        ),
+      );
+      expect(moved.rows).toEqual([]);
+      const fileId = await checkedFile(tenantId, 'franchise.remediation_evidence', admin);
+      expect(
+        await failureOf(
+          withTransactionContext(api.writer, context, (tx) =>
+            tx.execute(
+              sql`INSERT INTO franchise.remediation_evidence (tenant_id, item_id, file_id, submitted_by)
+                  VALUES (${tenantId}::uuid, ${hqItem.id}::uuid, ${fileId}::uuid,
+                          ${admin.personId}::uuid)`,
+            ),
+          ),
+        ),
+      ).toMatchObject({ code: '42501' });
+      expect(
+        await failureOf(
+          withTransactionContext(api.writer, context, (tx) =>
+            tx.execute(
+              sql`UPDATE franchise.renewal_cases SET status = 'not_renewed'
+                   WHERE tenant_id = ${tenantId}::uuid`,
+            ),
+          ),
+        ),
+      ).toMatchObject({ code: '42501' });
+    });
+
+    it("keeps another franchise's admin and the franchise's other staff out", async () => {
+      const { tenantId } = await liveFranchise(addDays(today(), 240));
+      await openCase(tenantId);
+      await addItem(tenantId, directorB);
+      const other = await liveFranchise(addDays(today(), 241));
+      const otherAdmin = await franchiseAdmin(other.tenantId);
+      await expect(
+        readOwnRenewal(api.reader, await callerOf(otherAdmin), tenantId),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      // A counsellor of the franchise (in scope, without the read code) sees no row of the case.
+      const { person: localStaff, membershipId } = await membership(tenantId, 'staff');
+      await bootstrapGrant(DB, {
+        tenantId,
+        membershipId,
+        roleCode: 'counsellor',
+        requestedBy: runbookA.personId,
+        approvedBy: runbookB.personId,
+      });
+      const own = await readOwnRenewal(api.reader, await callerOf(localStaff), tenantId);
+      expect(own.case).toBeNull();
+    });
+
+    it("keeps a master franchise's admin out of a child franchise's case (own franchise only)", async () => {
+      tenantCounter += 1;
+      const master = await createNetworkTenant(
+        DB,
+        'master_franchise',
+        HQ_TENANT_ID,
+        `Example Master Franchise ${tenantCounter}`,
+      );
+      const child = await liveFranchise(addDays(today(), 250), master);
+      await openCase(child.tenantId);
+      const { person: childStaff } = await membership(child.tenantId, 'staff');
+      const item = await addItem(child.tenantId, childStaff);
+      expect(item.assignedTo).toBe('franchise');
+      const masterAdmin = await franchiseAdmin(master);
+      const caller = await callerOf(masterAdmin);
+      // The admin role inherits down, so the child is in scope, yet the
+      // franchise codes need staff of that very tenant: nothing is read.
+      expect(caller.tenantIds).toContain(child.tenantId);
+      const view = await readOwnRenewal(api.reader, caller, child.tenantId);
+      expect(view.case).toBeNull();
+      await expect(
+        submitOwn(masterAdmin, child.tenantId, item.id, item.rowVersion),
+      ).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 

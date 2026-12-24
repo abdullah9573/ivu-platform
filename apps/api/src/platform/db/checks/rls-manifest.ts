@@ -1637,6 +1637,7 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
           'owner_person_id',
           'due_on',
           'created_by',
+          'assigned_to',
         ]),
         ...columns('UPDATE', [
           'status',
@@ -4820,6 +4821,11 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'franchise.renewal_notice(uuid)': ['app_worker'],
   'franchise.agreement_lapsed(uuid)': ['app_api', TENANCY_OWNER],
   'core.caller_holds_renewal_permission(uuid)': ['app_api'],
+  // The franchise's side of remediation (owner decision 2026-12-24): core's
+  // check of the two franchise codes and the invoker helper of the
+  // triggers, for app_api (policies and triggers run as the caller).
+  'core.caller_holds_remediation_permission(uuid, text)': ['app_api'],
+  'franchise.remediation_franchise_writer(oid, uuid)': ['app_api'],
   'core.renewal_notice_recipients(uuid, text, uuid)': [FRANCHISE_RENEWAL_OWNER],
   'core.franchise_lifecycle_status(uuid)': [FRANCHISE_RENEWAL_OWNER],
   'core.check_expiry_preconditions()': [],
@@ -5366,6 +5372,16 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'sis.student_registration(uuid)': ['app_api'],
   'sis.continuing_study_facts(uuid)': ['app_api'],
   'sis.current_enrollment_count(uuid)': ['app_worker'],
+  // A student's own course changes (task 29b, owner decision 2026-12-24):
+  // core's catalog check for the course owner, the owner's self check, and
+  // the self steps for app_api.
+  'core.student_may_change_own_enrolment()': [SIS_COURSES_OWNER],
+  'sis.require_own_change()': [],
+  'sis.refuse_self_change_flood()': [],
+  'sis.add_own_course_enrollment(uuid, uuid, uuid, uuid, uuid)': ['app_api'],
+  'sis.end_own_course_enrollment(uuid, text, uuid)': ['app_api'],
+  'sis.join_own_course_waitlist(uuid, uuid, uuid, uuid)': ['app_api'],
+  'sis.withdraw_own_waitlist_entry(uuid, uuid)': ['app_api'],
   // Approved transfer credit on the record (task 56's hand-over).
   'admissions.approved_transfer_credits(uuid, uuid, integer)': [SIS_COURSES_OWNER],
   'sis.copy_external_credits(uuid, uuid, integer, uuid)': [],

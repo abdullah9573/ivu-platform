@@ -49,6 +49,9 @@ export const COURSE_ERROR_STATUS = {
   'sis.waitlist_transition_invalid': 409,
   'sis.hold_immutable': 409,
   'sis.membership_immutable': 409,
+  // A student's own course changes (task 29b): at most 20 adds and
+  // waitlist places a day (security review: no unbounded add/drop cycles).
+  'sis.self_change_limit': 429,
   // The continuing-study gate (compliance, task 29): no current program
   // enrollment of the student.
   'compliance.not_continuing_student': 409,

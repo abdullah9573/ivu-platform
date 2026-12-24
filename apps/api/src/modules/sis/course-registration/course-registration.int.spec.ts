@@ -45,6 +45,12 @@ import {
   withdrawWaitlistEntry,
   type RegistrarWrite,
 } from './application/course-registration.js';
+import {
+  addOwnCourseEnrollment,
+  endOwnCourseEnrollment,
+  joinOwnWaitlist,
+  leaveOwnWaitlist,
+} from './application/own-course-registration.js';
 
 // Course registration against the migrated database (Milestone 1 task 29
 // "Done when"; CMS-SIS-03, OPS-06, FINF-07, FMS-08, REG-06; migrations
@@ -1179,6 +1185,244 @@ describe('course registration (M1-29, CMS-SIS-03)', () => {
         courseCode: 'EX102',
         requisitesOverrideId: null,
       });
+    });
+  });
+
+  describe("a student's own course changes (task 29b, owner decision 2026-12-24)", () => {
+    const OWN_ADD = 'POST /v1/students/me/course-enrollments';
+    const OWN_DROP = 'POST /v1/students/me/course-enrollments/:courseEnrollmentId/drop';
+
+    /** A signed-in person who is a student with an active program enrollment. */
+    async function signedInStudent(): Promise<Student> {
+      const person = await registerFakePerson(api, keyStore, fakeEmail('own-courses'));
+      return newStudent(franchiseA, person.personId);
+    }
+
+    function ownAdd(student: Student, offering: string, key = idem(OWN_ADD)) {
+      const body = { programEnrollmentId: student.programEnrollmentId, courseOfferingId: offering };
+      return addOwnCourseEnrollment(
+        api.writer,
+        { personId: student.studentId, idempotency: key },
+        body,
+      );
+    }
+
+    it('adds a course once per key and drops it before the deadline, no attempt counted', async () => {
+      const student = await signedInStudent();
+      const key = idem(OWN_ADD, {
+        programEnrollmentId: student.programEnrollmentId,
+        courseOfferingId: offerings.ex101s1!,
+      });
+      const added = await ownAdd(student, offerings.ex101s1!, key);
+      expect(added.outcome.replayed).toBe(false);
+      const row = added.value.courseEnrollments[0]!;
+      expect(row).toMatchObject({ status: 'enrolled', attemptNo: 1 });
+      const replay = await ownAdd(student, offerings.ex101s1!, key);
+      expect(replay.outcome.replayed).toBe(true);
+      expect(replay.value.courseEnrollments).toHaveLength(1);
+      // The same rules as the registrar's: no second active enrollment.
+      expect(await problemOf(ownAdd(student, offerings.ex101s1!))).toEqual({
+        status: 409,
+        code: 'sis.course_enrollment_duplicate',
+      });
+      const dropped = await endOwnCourseEnrollment(
+        api.writer,
+        { personId: student.studentId, idempotency: idem(OWN_DROP) },
+        row.id,
+        'drop',
+      );
+      expect(dropped.value.courseEnrollments[0]).toMatchObject({ id: row.id, status: 'dropped' });
+    });
+
+    it('never uses an override: an unmet prerequisite stays refused for the student', async () => {
+      const student = await signedInStudent();
+      expect(await problemOf(ownAdd(student, offerings.ex102s1!))).toEqual({
+        status: 422,
+        code: 'sis.requisites_not_met',
+      });
+      const body = {
+        programEnrollmentId: student.programEnrollmentId,
+        courseOfferingId: offerings.ex102s1!,
+        kind: 'requisites' as const,
+        reasonCode: 'prior_learning_evidenced' as const,
+      };
+      await approveEnrollmentOverride(
+        api.writer,
+        await writeOf(registrar, OVERRIDE, body),
+        student.studentId,
+        body,
+      );
+      // The registrar's override is for the registrar's add, never the student's.
+      expect(await problemOf(ownAdd(student, offerings.ex102s1!))).toEqual({
+        status: 422,
+        code: 'sis.requisites_not_met',
+      });
+      await expect(add(student, offerings.ex102s1!)).resolves.toBeDefined();
+    });
+
+    it("refuses another student's enrollments and a drop after the deadline", async () => {
+      const student = await signedInStudent();
+      const other = await signedInStudent();
+      const otherRow = (await ownAdd(other, offerings.ex101s1!)).value.courseEnrollments[0]!;
+      // Another student's program enrollment: the gate refuses (audited).
+      const body = {
+        programEnrollmentId: other.programEnrollmentId,
+        courseOfferingId: offerings.ex101s1!,
+      };
+      expect(
+        await problemOf(
+          addOwnCourseEnrollment(
+            api.writer,
+            { personId: student.studentId, idempotency: idem(OWN_ADD) },
+            body,
+          ),
+        ),
+      ).toEqual({ status: 409, code: 'compliance.not_continuing_student' });
+      // The definer itself answers not found (no enumeration).
+      const self = { tenantIds: [], personId: student.studentId, scopeAll: false };
+      const denied = await withTransactionContext(api.writer, self, (tx) =>
+        tx.execute(
+          sql`SELECT sis.add_own_course_enrollment(${other.programEnrollmentId}::uuid,
+                                                   ${offerings.ex101s1!}::uuid, NULL, NULL, NULL)`,
+        ),
+      ).catch((error: Error) => (error.cause as Error | undefined)?.message ?? error.message);
+      expect(String(denied)).toContain('sis.program_enrollment_not_found');
+      expect(
+        await problemOf(
+          endOwnCourseEnrollment(
+            api.writer,
+            { personId: student.studentId, idempotency: idem(OWN_DROP) },
+            otherRow.id,
+            'drop',
+          ),
+        ),
+      ).toMatchObject({ status: 404 });
+      // After the drop deadline the attempt counts: withdrawing is the registrar's.
+      const own = (await ownAdd(student, offerings.ex101s1!)).value.courseEnrollments[0]!;
+      await setDate(sessions.s1, 'drop_deadline', daysFromNow(-1));
+      try {
+        expect(
+          await problemOf(
+            endOwnCourseEnrollment(
+              api.writer,
+              { personId: student.studentId, idempotency: idem(OWN_DROP) },
+              own.id,
+              'drop',
+            ),
+          ),
+        ).toEqual({ status: 409, code: 'sis.drop_deadline_passed' });
+      } finally {
+        await setDate(sessions.s1, 'drop_deadline', daysFromNow(20));
+      }
+    });
+
+    it('withdraws between the deadlines and joins and leaves the queue of a full offering', async () => {
+      const OWN_WITHDRAW = 'POST /v1/students/me/course-enrollments/:courseEnrollmentId/withdrawal';
+      const OWN_JOIN = 'POST /v1/students/me/waitlist-entries';
+      const OWN_LEAVE = 'POST /v1/students/me/waitlist-entries/:waitlistEntryId/withdrawal';
+      const student = await signedInStudent();
+      const row = (await ownAdd(student, offerings.ex101s1!)).value.courseEnrollments[0]!;
+      const withdraw = () =>
+        endOwnCourseEnrollment(
+          api.writer,
+          { personId: student.studentId, idempotency: idem(OWN_WITHDRAW) },
+          row.id,
+          'withdraw',
+        );
+      // Before the drop deadline a withdrawal is refused (drop instead).
+      expect(await problemOf(withdraw())).toEqual({
+        status: 409,
+        code: 'sis.withdrawal_before_drop_deadline',
+      });
+      await setDate(sessions.s1, 'drop_deadline', daysFromNow(-1));
+      try {
+        const withdrawn = await withdraw();
+        expect(withdrawn.value.courseEnrollments[0]).toMatchObject({
+          id: row.id,
+          status: 'withdrawn',
+        });
+      } finally {
+        await setDate(sessions.s1, 'drop_deadline', daysFromNow(20));
+      }
+      // The queue: only a full offering has one (a one-seat offering in a
+      // fresh session of the same calendar, its add window open).
+      const full = await asMigrator(async (client) => {
+        const { rows: session } = await client.query<{ id: string }>(
+          `INSERT INTO sis.academic_sessions (calendar_id, session_type, code, name, starts_on,
+                                              ends_on, timezone, created_by, updated_by)
+           SELECT s.calendar_id, 'term', 'T29B-Q', 'Example term (task 29b queue)', $2, $3,
+                  'UTC', $4, $4
+             FROM sis.academic_sessions s WHERE s.id = $1
+           RETURNING id::text`,
+          [sessions.s2, dateFromNow(140), dateFromNow(240), registrar.personId],
+        );
+        const { rows } = await client.query<{ id: string }>(
+          `INSERT INTO sis.course_offerings (course_version_id, session_id, delivery_mode,
+                                             capacity, created_by, updated_by)
+           VALUES ($1, $2, 'async', 1, $3, $3) RETURNING id::text`,
+          [EX101_V1, session[0]!.id, registrar.personId],
+        );
+        return { sessionId: session[0]!.id, offeringId: rows[0]!.id };
+      });
+      await setDate(full.sessionId, 'registration_open', daysFromNow(-10));
+      await setDate(full.sessionId, 'add_deadline', daysFromNow(130));
+      await setDate(full.sessionId, 'drop_deadline', daysFromNow(135));
+      const first = await signedInStudent();
+      const second = await signedInStudent();
+      await ownAdd(first, full.offeringId);
+      const join = (who: Student) =>
+        joinOwnWaitlist(
+          api.writer,
+          { personId: who.studentId, idempotency: idem(OWN_JOIN) },
+          { programEnrollmentId: who.programEnrollmentId, courseOfferingId: full.offeringId },
+        );
+      const joined = await join(second);
+      const place = joined.value.waitlistEntries[0]!;
+      expect(place).toMatchObject({ status: 'waiting' });
+      // Nobody else leaves the student's place.
+      expect(
+        await problemOf(
+          leaveOwnWaitlist(
+            api.writer,
+            { personId: first.studentId, idempotency: idem(OWN_LEAVE) },
+            place.id,
+          ),
+        ),
+      ).toMatchObject({ status: 404 });
+      const left = await leaveOwnWaitlist(
+        api.writer,
+        { personId: second.studentId, idempotency: idem(OWN_LEAVE) },
+        place.id,
+      );
+      expect(left.value.waitlistEntries[0]).toMatchObject({ id: place.id, status: 'withdrawn' });
+    });
+
+    it('follows the catalog: without the student role holding the code, the definer refuses', async () => {
+      const student = await signedInStudent();
+      const setCode = (statement: string) =>
+        asMigrator(async (client) => {
+          await client.query('ALTER TABLE core.role_permissions NO FORCE ROW LEVEL SECURITY');
+          await client.query('ALTER TABLE core.role_permissions DISABLE TRIGGER USER');
+          await client.query(statement);
+          await client.query('ALTER TABLE core.role_permissions ENABLE TRIGGER USER');
+          await client.query('ALTER TABLE core.role_permissions FORCE ROW LEVEL SECURITY');
+        });
+      await setCode(
+        `DELETE FROM core.role_permissions p USING core.roles r
+          WHERE p.role_id = r.id AND r.code = 'student'
+            AND p.permission_code = 'sis.enrolment.change_own'`,
+      );
+      try {
+        expect(await problemOf(ownAdd(student, offerings.ex101s1!))).toEqual({
+          status: 403,
+          code: 'sis.permission_denied',
+        });
+      } finally {
+        await setCode(
+          `INSERT INTO core.role_permissions (role_id, permission_code)
+           SELECT r.id, 'sis.enrolment.change_own' FROM core.roles r WHERE r.code = 'student'`,
+        );
+      }
     });
   });
 });

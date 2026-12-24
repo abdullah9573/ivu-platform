@@ -119,6 +119,14 @@
       "approver": "owner",
       "pullRequest": 106,
       "dataSha256": "cc3a13320700259e0dea623b63cf51af53e1ed5b9c6bd3a167eb0892a6d06d5b"
+    },
+    {
+      "id": "m1-owner-role-additions",
+      "summary": "Owner decision 2026-12-24 (three role additions): franchise_director gets franchise.dashboard.read (read-only, audited); franchise_admin gets franchise.agreement.read confirmed for its own renewal case, new franchise.remediation_evidence.submit and core.file.upload (to upload that evidence; the purpose rule limits uploads); student gets sis.enrolment.change_own confirmed (task 29b self-service course changes). No new roles, grants, removals or conflicts. Owner approves on the pull request.",
+      "preparedBy": "lead_agent",
+      "approver": "owner",
+      "pullRequest": 134,
+      "dataSha256": "cd1d279d2b1e5ddb85e23bb80c855f2a93fe8ff353952813538fe7c48266754c"
     }
   ],
   "permissions": [
@@ -433,6 +441,11 @@
       "isSensitive": false
     },
     {
+      "code": "franchise.remediation_evidence.submit",
+      "description": "Upload and submit evidence for one's own franchise's remediation items that HQ assigned to the franchise; HQ still accepts it, as another person (task 50, FMS-10; owner decision 2026-12-24).",
+      "isSensitive": false
+    },
+    {
       "code": "franchise.exit.approve",
       "description": "Approve a franchise exit or termination case; two people are needed (task 51, FMS-10, REG-06).",
       "isSensitive": false
@@ -639,7 +652,7 @@
     },
     {
       "code": "franchise.agreement.read",
-      "description": "Reserved by task 64 (Phase 1): Read one's own franchise agreement versions, territory rights and signed evidence; the route is not built yet (FMS-06, task 20).",
+      "description": "Read one's own franchise's renewal case, its remediation items and evidence, and the current agreement version it renews (task 50, FMS-10; owner decision 2026-12-24).",
       "isSensitive": false
     },
     {
@@ -674,7 +687,7 @@
     },
     {
       "code": "sis.enrolment.change_own",
-      "description": "Reserved by task 64 (Phase 1): Add, drop or withdraw one's own course enrolments within the deadlines (CMS-SIS-02); task 29 grants it.",
+      "description": "Add, drop and withdraw from one's own courses and join and leave waitlists within the deadlines, under the registrar's requisites, seats, waitlist and continuing-study gate, never with an override (task 29b, CMS-SIS-03; owner decision 2026-12-24).",
       "isSensitive": false
     },
     {
@@ -705,7 +718,8 @@
         "sis.record.read_own",
         "safeguarding.report.create",
         "services.ticket.create",
-        "sis.letter.request"
+        "sis.letter.request",
+        "sis.enrolment.change_own"
       ],
       "grants": [],
       "removes": []
@@ -837,7 +851,9 @@
         "franchise.audit.read",
         "franchise.centre_request.read",
         "franchise.agreement.read",
-        "services.ticket.read"
+        "services.ticket.read",
+        "franchise.remediation_evidence.submit",
+        "core.file.upload"
       ],
       "grants": [
         "counsellor",
@@ -1206,7 +1222,8 @@
         "franchise.exit.approve",
         "quality.report.read",
         "franchise.network.read",
-        "compliance.authorization.read"
+        "compliance.authorization.read",
+        "franchise.dashboard.read"
       ],
       "grants": [],
       "removes": []

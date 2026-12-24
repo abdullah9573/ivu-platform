@@ -78,6 +78,7 @@ export function courseProblem(error: unknown): unknown {
     if (status === 403) return new ForbiddenException({ code });
     if (status === 404) return new NotFoundException();
     if (status === 409) return new ConflictException({ code });
+    if (status === 429) return new HttpException({ code }, 429);
     return new UnprocessableEntityException({ code });
   }
   const { state, constraint } = sqlStateOf(error);
@@ -122,7 +123,8 @@ function normalised(document: RegistrationDocument): StudentRegistration {
   });
 }
 
-async function registrationIn(
+/** A student's registration in the open transaction (the definer checks who may read it). */
+export async function registrationIn(
   tx: ContextTransaction,
   studentId: string,
 ): Promise<StudentRegistration | undefined> {

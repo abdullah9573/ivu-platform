@@ -7,6 +7,7 @@ import {
 import type { ObjectStorage, ObjectWriter } from '../files/index.js';
 import { AcademicStructureController } from './academic-structure/api/academic-structure.controller.js';
 import { CourseRegistrationController } from './course-registration/api/course-registration.controller.js';
+import { OwnCourseRegistrationController } from './course-registration/api/own-course-registration.controller.js';
 import {
   LETTER_FILE_STORAGE,
   LETTER_VERIFICATION_LIMITER,
@@ -75,6 +76,7 @@ export class SisModule {
         AcademicStructureController,
         StudentsController,
         CourseRegistrationController,
+        OwnCourseRegistrationController,
         ...(keyStore === undefined ? [] : [StudentRecordController]),
         ...(letters === undefined
           ? []

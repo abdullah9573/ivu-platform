@@ -59,6 +59,13 @@ export const RemediationCategorySchema = z.enum([
 /** Where a remediation item stands. */
 export const RemediationStatusSchema = z.enum(['open', 'evidence_submitted', 'closed']);
 
+/**
+ * Who must put an item right: `franchise` when HQ recorded a current
+ * franchise staff member as its owner (the franchise admin then submits its
+ * evidence), `hq` otherwise (owner decision 2026-12-24). Set by the API.
+ */
+export const RemediationAssigneeSchema = z.enum(['hq', 'franchise']);
+
 /** One evidence file submitted for an item. */
 export const RemediationEvidenceSchema = z.strictObject({
   id: UUID,
@@ -73,6 +80,7 @@ export const RemediationItemSchema = z.strictObject({
   category: RemediationCategorySchema,
   description: z.string(),
   ownerPersonId: UUID,
+  assignedTo: RemediationAssigneeSchema,
   dueOn: CIVIL_DATE,
   status: RemediationStatusSchema,
   /** Past its due date and not closed. */
@@ -183,6 +191,7 @@ export type RenewalCaseStatus = z.infer<typeof RenewalCaseStatusSchema>;
 export type NonRenewalReason = z.infer<typeof NonRenewalReasonSchema>;
 export type RemediationCategory = z.infer<typeof RemediationCategorySchema>;
 export type RemediationStatus = z.infer<typeof RemediationStatusSchema>;
+export type RemediationAssignee = z.infer<typeof RemediationAssigneeSchema>;
 export type RemediationEvidence = z.infer<typeof RemediationEvidenceSchema>;
 export type RemediationItem = z.infer<typeof RemediationItemSchema>;
 export type RenewalCase = z.infer<typeof RenewalCaseSchema>;

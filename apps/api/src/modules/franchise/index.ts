@@ -147,16 +147,19 @@ export {
 export { readFranchiseDashboard } from './dashboard/application/dashboard.js';
 export type { DashboardCaller } from './dashboard/application/dashboard.js';
 // Renewal reminders, remediation and the renewal decision (task 50, FMS-10).
+export { agreementLapsed, decideRenewal, openRenewalCase } from './renewal/application/renewal.js';
 export {
-  agreementLapsed,
   createRemediationItem,
   decideRemediationItem,
-  decideRenewal,
-  openRenewalCase,
-  readFranchiseRenewal,
   submitRemediationEvidence,
-} from './renewal/application/renewal.js';
-export type { RenewalOutcome } from './renewal/application/renewal.js';
+} from './renewal/application/remediation.js';
+export { readFranchiseRenewal } from './renewal/application/renewal-reads.js';
+export type { RenewalOutcome } from './renewal/application/renewal-steps.js';
+// The franchise's own side (owner decision 2026-12-24).
+export {
+  readOwnRenewal,
+  submitOwnRemediationEvidence,
+} from './renewal/application/franchise-remediation.js';
 export {
   addDays,
   remediationOverdue,

@@ -165,8 +165,20 @@ describe('reference-data sync (task 1, D2, D23)', () => {
       '019b2a00-0000-7000-8000-000000000118': ['description', 'inherits_down'],
       '019b2a00-0000-7000-8000-000000000119': ['description', 'inherits_down'],
     };
+    // Reserved codes confirmed by their milestone (Decisions 22 and 25): the
+    // description loses its "Reserved by task 64" prefix (approval
+    // m1-owner-role-additions, owner decision 2026-12-24).
+    const approvedPermissionUpdates: Readonly<Record<string, readonly string[]>> = {
+      'franchise.agreement.read': ['description'],
+      'sis.enrolment.change_own': ['description'],
+    };
     const approved = (change: (typeof plan.changes)[number]): boolean => {
-      const allowed = change.table === 'core.roles' ? approvedUpdates[change.key] : undefined;
+      const allowed =
+        change.table === 'core.roles'
+          ? approvedUpdates[change.key]
+          : change.table === 'core.permissions'
+            ? approvedPermissionUpdates[change.key]
+            : undefined;
       return (
         change.kind === 'update' &&
         allowed !== undefined &&
