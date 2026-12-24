@@ -2,7 +2,7 @@
 -- REG-06; owner decision 2026-12-19; Q-20; Decisions 18; database design
 -- D3, D4, D8, D12; decision log 2026-12-24, task 30). This file holds the
 -- helpers, the request, answer and comment steps and the definers' grants;
--- 20261231600310 the approval and completion; 20261231600320 the reads,
+-- 20261231750310 the approval and completion; 20261231750320 the reads,
 -- policies and notices.
 --
 -- Every step is a definer owned by fn_sis_transfers that checks the caller's
@@ -16,7 +16,7 @@
 --   sis.comment_on_transfer() the sending franchise's admin (the same code on
 --                            the sending tenant) adds one comment code before
 --                            the deadline; it cannot refuse;
---   sis.decide_transfer()    (20261231600310) a second HQ registrar
+--   sis.decide_transfer()    (20261231750310) a second HQ registrar
 --                            approves, effective now or on a later day, or
 --                            rejects; the transfer completes when it takes
 --                            effect: the links move (fn_sis_links) and a

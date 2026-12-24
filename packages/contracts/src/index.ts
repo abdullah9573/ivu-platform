@@ -564,6 +564,8 @@ export {
 } from './admissions/applications.js';
 export {
   DecideDuplicatePersonRequestSchema,
+  DuplicateLinkReleaseParamsSchema,
+  DuplicateLinkReleaseSchema,
   DuplicatePersonEventSchema,
   DuplicatePersonFlagDetailSchema,
   DuplicatePersonFlagPageSchema,
@@ -572,6 +574,7 @@ export {
   DuplicatePersonStatusSchema,
   ListDuplicatePersonsQuerySchema,
   type DecideDuplicatePersonRequest,
+  type DuplicateLinkRelease,
   type DuplicatePersonEvent,
   type DuplicatePersonFlag,
   type DuplicatePersonFlagDetail,

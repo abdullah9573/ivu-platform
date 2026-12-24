@@ -26,7 +26,7 @@ import {
 
 // Student transfers against the migrated database (Milestone 1 task 30
 // "Done when"; OPS-06, FMS-08, REG-06; owner decision 2026-12-19; Q-20;
-// migrations 20261231600000 to 20261231600400): the transfer keeps
+// migrations 20261231750000 to 20261231750400): the transfer keeps
 // completed courses without a duplicate enrollment; the old franchise
 // loses academic access when its link closes; the sending franchise cannot
 // block the transfer; a franchise never learns the other franchise; the

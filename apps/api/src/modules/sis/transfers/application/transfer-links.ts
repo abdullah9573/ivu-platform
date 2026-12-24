@@ -1,7 +1,7 @@
 import type pg from 'pg';
 
 // The repair of the transfer link move (Milestone 1 task 30; security
-// review; migration 20261231600320): sis.repair_transfer_links() closes a
+// review; migration 20261231750320): sis.repair_transfer_links() closes a
 // `delivering` or `successor` link of a tenant a completed transfer left
 // once that tenant serves no program of the student, for example after a
 // race the student lock missed. The worker runs it.

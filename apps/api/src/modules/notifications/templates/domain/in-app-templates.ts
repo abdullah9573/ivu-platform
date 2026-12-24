@@ -125,6 +125,8 @@ export const IN_APP_AUDIENCES: Readonly<Record<string, { readonly role: string }
   // the reader is still a counsellor (franchise) or an admissions officer (HQ).
   'sis.enrollment_on_hold_franchise': { role: 'counsellor' },
   'sis.enrollment_on_hold_hq': { role: 'admissions_officer' },
+  // Milestone 1 task 28c: a held applicant's intake closes soon.
+  'sis.enrollment_window_closing_hq': { role: 'admissions_officer' },
 };
 
 /** Every in-app template version in code, keyed by templateKey(). */
@@ -340,6 +342,7 @@ export const IN_APP_TEMPLATES: Readonly<Record<string, InAppTemplateContent>> = 
     text: 'A remediation item of a franchise renewal (item {{itemId}}) is past its due date.',
     variables: { itemId: 'id' },
   },
+<<<<<<< HEAD
   // Milestone 1 task 30: a student's transfer is complete (OPS-06).
   [templateKey('sis.transfer_completed', 1, 'en')]: {
     code: 'sis.transfer_completed',
@@ -350,5 +353,17 @@ export const IN_APP_TEMPLATES: Readonly<Record<string, InAppTemplateContent>> = 
       'Your transfer to another IVU study centre is complete. Your completed courses, grades ' +
       'and access stay as they were.',
     variables: {},
+=======
+  // Milestone 1 task 28c: a held accepted applicant's intake closes soon.
+  [templateKey('sis.enrollment_window_closing_hq', 1, 'en')]: {
+    code: 'sis.enrollment_window_closing_hq',
+    versionNo: 1,
+    locale: 'en',
+    title: 'An accepted applicant may miss their intake',
+    text:
+      'An accepted applicant is not enrolled yet and the intake closes in {{daysLeft}} days. ' +
+      'Open the admissions queue to see what is needed.',
+    variables: { daysLeft: 'count' },
+>>>>>>> origin/main
   },
 };

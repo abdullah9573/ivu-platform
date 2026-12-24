@@ -22,7 +22,7 @@ import {
 import { TRANSFER_ERROR_STATUS, transferErrorOf } from '../domain/transfer-rules.js';
 
 // Shared pieces of the student transfer use cases (Milestone 1 task 30;
-// OPS-06; migrations 20261231600000 to 20261231600400): the write request,
+// OPS-06; migrations 20261231750000 to 20261231750400): the write request,
 // fixed refusal codes (never a database message, PG-8), the transfer read
 // through its definer and the replay check of a key (D13).
 

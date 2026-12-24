@@ -29,6 +29,7 @@ const flag = {
   events: [
     { fromStatus: null, toStatus: 'open', actorType: 'system', actorId: null, createdAt: NOW },
   ],
+  linkRelease: null,
 };
 
 describe('duplicate-person contracts (M1-25)', () => {
@@ -47,6 +48,20 @@ describe('duplicate-person contracts (M1-25)', () => {
     for (const extra of [{ givenName: 'Alex' }, { birthDate: '1990-04-01' }, { hmac: 'x' }]) {
       expect(DuplicatePersonFlagDetailSchema.safeParse({ ...flag, ...extra }).success).toBe(false);
     }
+  });
+
+  it('shows an open link release with its requester only (M1-28c)', () => {
+    const release = { id: OTHER, action: 'reopen', requestedBy: ID, requestedAt: NOW };
+    expect(
+      DuplicatePersonFlagDetailSchema.safeParse({ ...flag, status: 'linked', linkRelease: release })
+        .success,
+    ).toBe(true);
+    expect(
+      DuplicatePersonFlagDetailSchema.safeParse({
+        ...flag,
+        linkRelease: { ...release, completedBy: ID },
+      }).success,
+    ).toBe(false);
   });
 
   it('filters the queue by a known status only', () => {

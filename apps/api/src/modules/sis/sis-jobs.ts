@@ -7,6 +7,7 @@ import { publishEnrollmentAlerts } from './students/application/enrollment-alert
 import { completeDueTransfers } from './transfers/application/transfer-completions.js';
 import { repairTransferLinks } from './transfers/application/transfer-links.js';
 import { publishTransferNotices } from './transfers/application/transfer-notices.js';
+import { publishEnrollmentWindowAlerts } from './students/application/enrollment-window-alerts.js';
 import {
   reconcileStudentPersonLinks,
   runEnrollmentSweep,
@@ -23,7 +24,8 @@ import {
 // the gate is audited each run (HEF-01); the intake's end bounds the runs.
 // `sis-enrollment-alerts` (every minute) publishes each raised
 // enrollment-on-hold alert as a core outbox event (D9), so the notification
-// triggers tell the staff (owner decision 2026-12-24).
+// triggers tell the staff (owner decision 2026-12-24); since task 28c also
+// each intake-closing alert of a held applicant to HQ admissions.
 // `sis-student-person-links` (every 15 minutes) brings the student person
 // links in line with the student links (core.reconcile_student_links()).
 // `sis-waitlist-expiry` (every 5 minutes, task 29) expires waitlist offers
@@ -90,6 +92,7 @@ export function sisJobSet(): ModuleJobSet {
           everyMs: 60 * 1000,
           run: async () => {
             await publishEnrollmentAlerts(context.db);
+            await publishEnrollmentWindowAlerts(context.db);
           },
         },
         ...transferTasks(context),

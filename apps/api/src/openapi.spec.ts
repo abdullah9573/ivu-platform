@@ -88,6 +88,10 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/duplicate-persons/{flagId}/link',
       '/v1/duplicate-persons/{flagId}/link-approval',
       '/v1/duplicate-persons/{flagId}/link-rejection',
+      // Two-officer release of a linked flag (Milestone 1 task 28c).
+      '/v1/duplicate-persons/{flagId}/link-releases',
+      '/v1/duplicate-persons/{flagId}/link-releases/{releaseId}/completion',
+      '/v1/duplicate-persons/{flagId}/link-releases/{releaseId}/withdrawal',
       '/v1/duplicate-persons/{flagId}/reopen',
       // The HQ queue of eligibility exception requests (Milestone 1 task 26).
       '/v1/eligibility-exceptions',
