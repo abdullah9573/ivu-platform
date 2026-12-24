@@ -237,7 +237,11 @@ export const ADVISORY_LOCK_KEYS = {
    * enrollment's commit, never beside it. Transaction-level; the order is
    * key 33 of the application, then key 29 of the person
    * (admissions.enrollment_facts(): no duplicate-person flag lands beside
-   * the enrollment), then key 37.
+   * the enrollment), then key 37. Student transfers (task 30) take it in
+   * sis.request_transfer(), sis.move_transfer_links(),
+   * sis.complete_due_transfer() and sis.repair_transfer_links() (after the
+   * transfer's row lock where they hold one), so a link move never races
+   * an enrollment.
    */
   studentRecords: 37,
 } as const;

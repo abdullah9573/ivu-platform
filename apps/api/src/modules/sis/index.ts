@@ -56,6 +56,16 @@ export {
   verifyLetter,
 } from './letters/application/letter-verification.js';
 export type { SisLetterOptions, SisModuleOptions } from './sis.module.js';
+// The completed-transfer notices, for the notification triggers (task 30).
+export { TRANSFER_NOTICE_EVENT } from './transfers/application/transfer-notices.js';
+export { readTransferNotice } from './transfers/application/transfer-notice.js';
+export type { TransferNoticeFacts } from './transfers/application/transfer-notice.js';
+// The intake-closing alerts, for the notification triggers (task 28c).
+export {
+  ENROLLMENT_WINDOW_ALERT_EVENT,
+  readEnrollmentWindowAlert,
+} from './students/application/enrollment-window-alerts.js';
+export type { EnrollmentWindowAlertFacts } from './students/application/enrollment-window-alerts.js';
 // The enrollment-on-hold alerts, for the notification triggers (task 28).
 export {
   ENROLLMENT_ALERT_AUDIENCES,
@@ -109,3 +119,9 @@ export type {
 // The offboarding export of an exited franchise (Milestone 1 task 52).
 export { offboardingExportEnrollments } from './students/application/offboarding-export.js';
 export type { OffboardingEnrollmentRow } from './students/application/offboarding-export.js';
+// Accommodation keys and exports for the privacy module (task 67c).
+export {
+  destroyAccommodationKeys,
+  exportAccommodations,
+} from './student-record/application/accommodation-privacy.js';
+export type { AccommodationErasure } from './student-record/application/accommodation-privacy.js';

@@ -189,6 +189,8 @@ export const FRANCHISE_LEVEL_CODES = {
     'franchise.audit.read',
     'franchise.centre_request.read',
     'services.ticket.read',
+    // Granted to franchise_admin by task 30 (owner approval on PR #132).
+    'sis.transfer.accept',
   ],
   pending: [],
 } as const;

@@ -4,10 +4,8 @@ import {
   UnconfiguredKeyStore,
   type PersonalDataKeyStore,
 } from '../../platform/index.js';
-import {
-  OffboardingController,
-  OffboardingExportController,
-} from './offboarding/api/offboarding.controller.js';
+import { OffboardingExportController } from './offboarding/api/offboarding-export.controller.js';
+import { OffboardingController } from './offboarding/api/offboarding.controller.js';
 import { TenantsController } from './tenants/api/tenants.controller.js';
 import {
   FORGET_CALLER_CONTEXT,

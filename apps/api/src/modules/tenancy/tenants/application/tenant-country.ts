@@ -37,6 +37,27 @@ export async function readTenantStatus(
   return result.rows[0]?.status ?? null;
 }
 
+/**
+ * Who asked for the tenant's pending two-person change to `toStatus`, or
+ * null when none is pending or visible (at most one change is pending per
+ * tenant). Milestone
+ * 1 task 6b: the requester of an activation never reads its evidence as a
+ * reviewer. Reads only `core`: call it in a transaction that touches no
+ * other module (D9).
+ */
+export async function readPendingChangeRequester(
+  tx: ContextTransaction,
+  tenantId: string,
+  toStatus: string,
+): Promise<string | null> {
+  const result = await tx.execute<{ requested_by: string }>(
+    sql`SELECT c.requested_by::text AS requested_by FROM core.tenant_status_changes c
+         WHERE c.tenant_id = ${tenantId}::uuid AND c.state = 'pending'
+           AND c.to_status = ${toStatus}`,
+  );
+  return result.rows[0]?.requested_by ?? null;
+}
+
 /** What the franchise dashboard shows about its tenant (Milestone 1 task 34). */
 export interface TenantProfile {
   readonly name: string;

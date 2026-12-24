@@ -1,32 +1,25 @@
 import { randomBytes } from 'node:crypto';
-import pg from 'pg';
 import type { TestProject } from 'vitest/node';
 import { loadMigrations } from '../migrations/migration-files.js';
 import { MIGRATIONS_DIR } from '../migrations/paths.js';
 import { runMigrations } from '../migrations/runner.js';
 import { LOGIN_ROLES } from '../roles.js';
-import {
-  APP_DATABASE,
-  execAsSuperuser,
-  psqlAsSuperuser,
-  startPostgres,
-} from './postgres-container.js';
+import { APP_DATABASE, psqlAsSuperuser, startPostgres } from './postgres-container.js';
 import { MANAGED_SCHEMAS } from '../schemas.js';
 import { startValkey } from '../../jobs/testing/valkey-container.js';
 import { startSharedOpenFga } from '../../authz/testing/openfga-container.js';
-import { loadRefdata } from '../../refdata/refdata-files.js';
-import { applyRefdata } from '../../refdata/refdata-sync.js';
 import {
   FIXTURE_DATABASES,
   PRE_REFDATA_DATABASES,
   SCRATCH_DATABASES,
   type DatabaseTestInfo,
 } from './test-database.js';
-import {
-  connectClient,
-  retryConnectionOpening,
-  TEST_CONNECTION_TIMEOUT_MS,
-} from './connection-retry.js';
+import { connectClient } from './connection-retry.js';
+import { applyCommittedRefdata, takeSchemaSnapshot } from './schema-snapshot.js';
+import { isSharedTestMode } from './shared-state.js';
+import { setupShared } from './shared-global-setup.js';
+
+export { normalizeSchemaDump } from './schema-snapshot.js';
 
 // Vitest global setup for the integration tests (vitest.integration.config.ts).
 // Starts one PostgreSQL container, applies every migration to the fresh `ivu`
@@ -39,55 +32,14 @@ import {
 // container for the BullMQ tests, and OpenFGA under access control with a
 // fake client-credentials issuer (Milestone 1 task 5) for the authorization
 // tests; OpenFGA keeps its tables in this PostgreSQL's `openfga` database.
+//
+// With IVU_TEST_SHARED=1 (local runs only, owner decision 2026-12-24) it
+// starts no container: shared-global-setup.ts uses the shared local server
+// (docker/test-shared) instead. CI never sets it.
 
-/** Normalizes `pg_dump --schema-only` output so it is stable between runs. */
-export function normalizeSchemaDump(dump: string): string {
-  // Drop the entries of pg_partman's own objects (grants from
-  // docker/postgres/init, not from our migrations); `--exclude-schema` does
-  // not drop the ACL entries of extension members.
-  // Also drop pg_partman's child partitions (`<table>_pYYYYMMDD`): which
-  // months exist depends on the day the tests run. The audit tests check that
-  // they exist, are guarded and hold no grants (D10).
-  const entries = dump
-    .split(/(?=^--\n-- Name: )/m)
-    .filter((entry) => !/^--\n-- Name: [^\n]*; Schema: partman;/.test(entry))
-    .filter((entry) => !/^--\n-- Name: [^\n;]*\b[a-z0-9_]+_p\d{8}(?!\d)/.test(entry));
-  return `${entries
-    .join('')
-    .split('\n')
-    // pg_dump 18 adds \restrict lines with a random key on every run.
-    .filter((line) => !/^\\(?:un)?restrict\b/.test(line))
-    .filter((line) => !/^-- Dumped (?:from|by) /.test(line))
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()}\n`;
-}
-
-const ROLES_SUMMARY_SQL = `
-SELECT r.rolname || ' ' || concat_ws(' ',
-         CASE WHEN r.rolcanlogin THEN 'LOGIN' ELSE 'NOLOGIN' END,
-         CASE WHEN r.rolsuper THEN 'SUPERUSER' END,
-         CASE WHEN r.rolcreaterole THEN 'CREATEROLE' END,
-         CASE WHEN r.rolcreatedb THEN 'CREATEDB' END,
-         CASE WHEN r.rolreplication THEN 'REPLICATION' END,
-         CASE WHEN r.rolbypassrls THEN 'BYPASSRLS' END,
-         CASE WHEN NOT r.rolinherit THEN 'NOINHERIT' END)
-       || coalesce(' SET ' || array_to_string(
-            (SELECT array_agg(s ORDER BY s) FROM unnest(d.setconfig) s), ', '), '')
-       || coalesce(' MEMBER OF ' || (
-            SELECT string_agg(g.rolname || ' [' || concat_ws(',',
-                     CASE WHEN m.admin_option THEN 'admin' END,
-                     CASE WHEN m.inherit_option THEN 'inherit' END,
-                     CASE WHEN m.set_option THEN 'set' END) || ']', ', '
-                     ORDER BY g.rolname, m.admin_option DESC, m.inherit_option, m.set_option)
-              FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
-             WHERE m.member = r.oid), '')
-  FROM pg_roles r
-  LEFT JOIN pg_db_role_setting d ON d.setrole = r.oid AND d.setdatabase = 0
- WHERE r.rolname ~ '^(app|fn)_'
- ORDER BY r.rolname`;
-
+/** Vitest global setup: the shared local server, or fresh containers (the default). */
 export default async function setup(project: TestProject): Promise<() => Promise<void>> {
+  if (isSharedTestMode()) return setupShared(project);
   const postgres = await startPostgres();
   // Valkey for the BullMQ tests (task 10), started once for the whole run.
   const valkey = await startValkey();
@@ -123,21 +75,12 @@ export default async function setup(project: TestProject): Promise<() => Promise
   }
   // The committed reference data, as a deploy applies it after migrations,
   // with the fake test rows of refdata/fixtures/ (test only, fix round 1 D2).
-  const refdataPool = new pg.Pool({
+  await applyCommittedRefdata({
     host: postgres.host,
     port: postgres.port,
     database: APP_DATABASE,
-    user: 'app_refdata_sync',
-    password: loginPassword,
-    max: 2,
-    connectionTimeoutMillis: TEST_CONNECTION_TIMEOUT_MS,
+    loginPassword,
   });
-  retryConnectionOpening(refdataPool);
-  try {
-    await applyRefdata(refdataPool, await loadRefdata({ fixtures: { nodeEnv: 'test' } }));
-  } finally {
-    await refdataPool.end();
-  }
 
   // Superuser-only fixtures for the built-in role membership check: names
   // outside app_* / fn_*, so only the test that asks for them sees them.
@@ -150,28 +93,7 @@ export default async function setup(project: TestProject): Promise<() => Promise
      GRANT fixture_builtin_holder TO fixture_builtin_login;`,
   );
 
-  const dump = await execAsSuperuser(postgres.container, [
-    'pg_dump',
-    '--schema-only',
-    '--no-tablespaces',
-    // pg_partman's own objects and grants come from docker/postgres/init, not
-    // from our migrations; the CREATE EXTENSION line stays in the dump.
-    '--exclude-schema=partman',
-    '-U',
-    'postgres',
-    '-d',
-    APP_DATABASE,
-  ]);
-  const roles = await psqlAsSuperuser(postgres.container, APP_DATABASE, ROLES_SUMMARY_SQL);
-  const schemaSnapshot =
-    normalizeSchemaDump(dump) +
-    '\n--\n-- Cluster roles (not part of pg_dump), app_* and fn_* only\n--\n\n' +
-    roles
-      .trim()
-      .split('\n')
-      .map((line) => `-- ${line}`)
-      .join('\n') +
-    '\n';
+  const schemaSnapshot = await takeSchemaSnapshot(postgres.container, APP_DATABASE);
 
   // Copies need the source database without other connections: done here,
   // before any test file connects to it.

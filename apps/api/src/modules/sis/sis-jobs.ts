@@ -1,9 +1,19 @@
-import type { ModuleJobSet, ScheduledTask } from '../../platform/index.js';
+import {
+  runRowKeySweep,
+  type ModuleJobSet,
+  type PersonalDataKeyStore,
+  type ScheduledTask,
+} from '../../platform/index.js';
 import {
   expireWaitlistOffers,
   syncExternalCredits,
 } from './course-registration/application/course-registration.js';
+import { ACCOMMODATION_KEY_SWEEP } from './student-record/application/accommodation-privacy.js';
 import { publishEnrollmentAlerts } from './students/application/enrollment-alerts.js';
+import { completeDueTransfers } from './transfers/application/transfer-completions.js';
+import { repairTransferLinks } from './transfers/application/transfer-links.js';
+import { publishTransferNotices } from './transfers/application/transfer-notices.js';
+import { publishEnrollmentWindowAlerts } from './students/application/enrollment-window-alerts.js';
 import {
   reconcileStudentPersonLinks,
   runEnrollmentSweep,
@@ -20,7 +30,8 @@ import {
 // the gate is audited each run (HEF-01); the intake's end bounds the runs.
 // `sis-enrollment-alerts` (every minute) publishes each raised
 // enrollment-on-hold alert as a core outbox event (D9), so the notification
-// triggers tell the staff (owner decision 2026-12-24).
+// triggers tell the staff (owner decision 2026-12-24); since task 28c also
+// each intake-closing alert of a held applicant to HQ admissions.
 // `sis-student-person-links` (every 15 minutes) brings the student person
 // links in line with the student links (core.reconcile_student_links()).
 // `sis-waitlist-expiry` (every 5 minutes, task 29) expires waitlist offers
@@ -28,12 +39,48 @@ import {
 // offers the freed seats to the next in line (sis.expire_waitlist_offers()).
 // `sis-external-credits` (every 15 minutes, task 29) copies approved
 // transfer credit a path missed into sis.external_credits.
+// `sis-transfer-notices` (every minute, task 30) publishes each completed
+// transfer's notice to the student as a core outbox event (D9).
+// `sis-transfer-completions` (every 5 minutes, task 30) runs the gate again
+// and completes approved transfers whose effective day has come; `sis-transfer-links` (every 15
+// minutes) closes a link of a franchise a transfer left once it serves no
+// program of the student.
+// `sis-accommodation-key-retention` (daily, task 67c; only with a key store)
+// destroys the own key of each accommodation past the retention rule
+// `accommodation` that no legal hold keeps (runRowKeySweep()).
 
 /** The tenant job queue of the sis module (no event jobs yet). */
 export const SIS_QUEUE = 'sis';
 
-/** The sis module's scheduled repairs. */
-export function sisJobSet(): ModuleJobSet {
+/** The student transfer tasks (task 30): notices, due completions and the link repair. */
+function transferTasks(context: Parameters<ModuleJobSet['build']>[0]): ScheduledTask[] {
+  return [
+    {
+      name: 'sis-transfer-notices',
+      everyMs: 60 * 1000,
+      run: async () => {
+        await publishTransferNotices(context.db);
+      },
+    },
+    {
+      name: 'sis-transfer-completions',
+      everyMs: 5 * 60 * 1000,
+      run: async () => {
+        await completeDueTransfers(context.db);
+      },
+    },
+    {
+      name: 'sis-transfer-links',
+      everyMs: 15 * 60 * 1000,
+      run: async () => {
+        await repairTransferLinks(context.pool);
+      },
+    },
+  ];
+}
+
+/** The sis module's scheduled repairs (the key retention only with a key store). */
+export function sisJobSet(keyStore?: Pick<PersonalDataKeyStore, 'destroyDataKey'>): ModuleJobSet {
   return {
     queueName: SIS_QUEUE,
     build: (context) => {
@@ -54,8 +101,10 @@ export function sisJobSet(): ModuleJobSet {
           everyMs: 60 * 1000,
           run: async () => {
             await publishEnrollmentAlerts(context.db);
+            await publishEnrollmentWindowAlerts(context.db);
           },
         },
+        ...transferTasks(context),
         {
           name: 'sis-waitlist-expiry',
           everyMs: 5 * 60 * 1000,
@@ -78,6 +127,15 @@ export function sisJobSet(): ModuleJobSet {
           },
         },
       ];
+      if (keyStore !== undefined) {
+        scheduledTasks.push({
+          name: 'sis-accommodation-key-retention',
+          everyMs: 24 * 60 * 60 * 1000,
+          run: async () => {
+            await runRowKeySweep(context.pool, keyStore, ACCOMMODATION_KEY_SWEEP, context.alert);
+          },
+        });
+      }
       return { handlers: [], subscriptions: () => [], scheduledTasks };
     },
   };

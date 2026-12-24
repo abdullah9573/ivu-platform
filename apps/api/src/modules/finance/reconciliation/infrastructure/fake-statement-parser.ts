@@ -87,6 +87,41 @@ function cells(line: string, expected: number): string[] {
   return parts;
 }
 
+/** Parses the statement's line rows (after the four header rows), in file order. */
+function parseLines(
+  rows: readonly string[],
+  periodStart: string,
+  periodEnd: string,
+): ParsedStatementLine[] {
+  const lines: ParsedStatementLine[] = [];
+  const seen = new Set<string>();
+  for (const [index, row] of rows.entries()) {
+    const [lineNo, kind, providerRef, amount, booked] = cells(row, 5) as [
+      string,
+      string,
+      string,
+      string,
+      string,
+    ];
+    // Lines are numbered 1, 2, 3, ... in file order.
+    if (!LINE_NO.test(lineNo) || Number(lineNo) !== index + 1) throw malformed();
+    if (!KINDS.has(kind) || !REF.test(providerRef) || !AMOUNT.test(amount)) throw malformed();
+    const bookedOn = civilDate(booked);
+    if (bookedOn < periodStart || bookedOn > periodEnd) throw malformed();
+    const key = `${kind}/${providerRef}`;
+    if (seen.has(key)) throw new ReconciliationError('finance.statement_duplicate_line');
+    seen.add(key);
+    lines.push({
+      lineNo: index + 1,
+      kind: kind as StatementLineKind,
+      providerRef,
+      amountMinor: BigInt(amount),
+      bookedOn,
+    });
+  }
+  return lines;
+}
+
 /** The fake provider's statement parser. */
 export class FakeStatementParser implements StatementParser {
   readonly provider = 'fake';
@@ -132,32 +167,7 @@ export class FakeStatementParser implements StatementParser {
     const periodEnd = civilDate(end);
     if (periodStart > periodEnd) throw malformed();
 
-    const lines: ParsedStatementLine[] = [];
-    const seen = new Set<string>();
-    for (const [index, row] of rows.slice(4).entries()) {
-      const [lineNo, kind, providerRef, amount, booked] = cells(row, 5) as [
-        string,
-        string,
-        string,
-        string,
-        string,
-      ];
-      // Lines are numbered 1, 2, 3, ... in file order.
-      if (!LINE_NO.test(lineNo) || Number(lineNo) !== index + 1) throw malformed();
-      if (!KINDS.has(kind) || !REF.test(providerRef) || !AMOUNT.test(amount)) throw malformed();
-      const bookedOn = civilDate(booked);
-      if (bookedOn < periodStart || bookedOn > periodEnd) throw malformed();
-      const key = `${kind}/${providerRef}`;
-      if (seen.has(key)) throw new ReconciliationError('finance.statement_duplicate_line');
-      seen.add(key);
-      lines.push({
-        lineNo: index + 1,
-        kind: kind as StatementLineKind,
-        providerRef,
-        amountMinor: BigInt(amount),
-        bookedOn,
-      });
-    }
+    const lines = parseLines(rows.slice(4), periodStart, periodEnd);
     return {
       format: this.format,
       statementRef,

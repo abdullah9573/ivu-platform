@@ -81,6 +81,16 @@ function objectParameters(schema: JsonSchema, location: 'query' | 'path'): JsonS
   }));
 }
 
+/**
+ * The operation id prefix of a controller: its class name without
+ * `Controller`, or its static `operationGroup` when it has one, so routes
+ * moved into a second controller keep their published operation ids.
+ */
+function operationGroup(controller: { readonly name: string }): string {
+  const group = (controller as { operationGroup?: unknown }).operationGroup;
+  return typeof group === 'string' ? group : controller.name.replace(/Controller$/, '');
+}
+
 /** Builds the OpenAPI document from every controller of the application. */
 export function buildOpenApiDocument(
   app: INestApplicationContext,
@@ -90,6 +100,11 @@ export function buildOpenApiDocument(
   const scanner = app.get(MetadataScanner);
   const reflector = app.get(Reflector);
   const paths: Record<string, Record<string, JsonSchema>> = {};
+  // A shared operationGroup must never let a second controller class take
+  // another's ids. Ids by class name keep their old rule: two modules'
+  // controllers with the same class name (ApplicantApplicationsController)
+  // already shared them before operationGroup existed.
+  const operationOwners = new Map<string, string>();
 
   for (const wrapper of discovery.getControllers()) {
     const instance = wrapper.instance as object | undefined;
@@ -175,8 +190,14 @@ export function buildOpenApiDocument(
       for (const status of [...new Set(errors)].sort((a, b) => a - b)) {
         responses[String(status)] = { $ref: '#/components/responses/Problem' };
       }
+      const operationId = `${operationGroup(controller)}.${name}`;
+      const owner = operationOwners.get(operationId);
+      if (owner !== undefined && owner !== controller.name) {
+        throw new OpenApiContractError(`${where} repeats operation id ${operationId}`);
+      }
+      operationOwners.set(operationId, controller.name);
       const operation: JsonSchema = {
-        operationId: `${controller.name.replace(/Controller$/, '')}.${name}`,
+        operationId,
         summary: contract.summary,
         security: isPublic ? [] : [{ bearerAuth: [] }],
         ...(parameters.length > 0 ? { parameters } : {}),

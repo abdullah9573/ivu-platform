@@ -49,6 +49,9 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/academic-sessions/{sessionId}/dates/{kind}',
       // An accommodation from an agreed accessibility case (Milestone 1 task 67).
       '/v1/accessibility-cases/{ticketId}/accommodations',
+      // Ending and correcting one (Milestone 1 task 67c).
+      '/v1/accessibility-cases/{ticketId}/accommodations/{accommodationId}/end',
+      '/v1/accessibility-cases/{ticketId}/accommodations/{accommodationId}/replace',
       // Eligibility for the HQ admissions officer (Milestone 1 task 26).
       '/v1/applications/{applicationId}/documents/{documentId}/download',
       '/v1/applications/{applicationId}/eligibility',
@@ -88,6 +91,10 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/duplicate-persons/{flagId}/link',
       '/v1/duplicate-persons/{flagId}/link-approval',
       '/v1/duplicate-persons/{flagId}/link-rejection',
+      // Two-officer release of a linked flag (Milestone 1 task 28c).
+      '/v1/duplicate-persons/{flagId}/link-releases',
+      '/v1/duplicate-persons/{flagId}/link-releases/{releaseId}/completion',
+      '/v1/duplicate-persons/{flagId}/link-releases/{releaseId}/withdrawal',
       '/v1/duplicate-persons/{flagId}/reopen',
       // The HQ queue of eligibility exception requests (Milestone 1 task 26).
       '/v1/eligibility-exceptions',
@@ -104,6 +111,7 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/franchise-applications/{applicationId}/approve',
       '/v1/franchise-applications/{applicationId}/checks/{checkType}',
       '/v1/franchise-applications/{applicationId}/due-diligence',
+      '/v1/franchise-applications/{applicationId}/evidence-files/{fileId}/download',
       '/v1/franchise-applications/{applicationId}/reject',
       // The franchise lifecycle and onboarding (Milestone 1 task 21).
       '/v1/franchises/{tenantId}/activate',
@@ -264,9 +272,13 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/students/me/invoices/{invoiceId}/checkout-sessions',
       // Course registration (Milestone 1 task 29).
       '/v1/students/me/registration',
+      // Student transfers (Milestone 1 task 30).
+      '/v1/students/me/transfers',
       // The student record for the HQ registrar (Milestone 1 task 67).
       '/v1/students/{studentId}/academic-history',
       '/v1/students/{studentId}/accommodations',
+      '/v1/students/{studentId}/accommodations/{accommodationId}/end',
+      '/v1/students/{studentId}/accommodations/{accommodationId}/replace',
       '/v1/students/{studentId}/course-enrollments',
       '/v1/students/{studentId}/course-enrollments/{courseEnrollmentId}/deferral',
       '/v1/students/{studentId}/course-enrollments/{courseEnrollmentId}/drop',
@@ -275,6 +287,7 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/students/{studentId}/holds',
       '/v1/students/{studentId}/holds/{holdId}/release',
       '/v1/students/{studentId}/registration',
+      '/v1/students/{studentId}/transfers',
       '/v1/students/{studentId}/waitlist-entries',
       '/v1/students/{studentId}/waitlist-entries/{waitlistEntryId}/withdrawal',
       '/v1/tenants',
@@ -330,6 +343,7 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/tenants/{tenantId}/franchise-agreement/versions',
       '/v1/tenants/{tenantId}/franchise-agreement/versions/{versionId}',
       '/v1/tenants/{tenantId}/franchise-agreement/versions/{versionId}/approve',
+      '/v1/tenants/{tenantId}/franchise-agreement/versions/{versionId}/evidence-files/{fileId}/download',
       '/v1/tenants/{tenantId}/franchise-agreement/versions/{versionId}/signed-evidence',
       '/v1/tenants/{tenantId}/franchise-agreement/versions/{versionId}/territory-rights',
       '/v1/tenants/{tenantId}/franchise-agreement/versions/{versionId}/territory-rights/{rightId}',
@@ -378,12 +392,15 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/tenants/{tenantId}/onboarding/domains',
       '/v1/tenants/{tenantId}/onboarding/domains/{domainId}/revoke',
       '/v1/tenants/{tenantId}/onboarding/domains/{domainId}/verify',
+      '/v1/tenants/{tenantId}/onboarding/evidence-files/{fileId}/download',
       '/v1/tenants/{tenantId}/onboarding/funding-review',
       '/v1/tenants/{tenantId}/onboarding/tasks/{code}',
       '/v1/tenants/{tenantId}/onboarding/teach-out-plans',
       '/v1/tenants/{tenantId}/onboarding/teach-out-plans/{planId}/approve',
+      '/v1/tenants/{tenantId}/onboarding/teach-out-plans/{planId}/evidence-files/{fileId}/download',
       '/v1/tenants/{tenantId}/onboarding/teach-out-plans/{planId}/funding-checks',
       '/v1/tenants/{tenantId}/onboarding/teach-out-plans/{planId}/funding-checks/{checkId}/decide',
+      '/v1/tenants/{tenantId}/onboarding/teach-out-plans/{planId}/funding-checks/{checkId}/evidence-files/{fileId}/download',
       // Refunds (Milestone 1 task 54).
       '/v1/tenants/{tenantId}/payments/{paymentId}/refunds',
       '/v1/tenants/{tenantId}/persons/{personId}/offboarding',
@@ -433,6 +450,15 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/tenants/{tenantId}/support-tickets/{ticketId}/referral',
       // Franchise staff open a helpdesk ticket (Milestone 1 task 55).
       '/v1/tenants/{tenantId}/tickets',
+      // A franchise's student transfers (Milestone 1 task 30).
+      '/v1/tenants/{tenantId}/transfers',
+      '/v1/tenants/{tenantId}/transfers/{transferId}/acceptance',
+      '/v1/tenants/{tenantId}/transfers/{transferId}/comment',
+      '/v1/tenants/{tenantId}/transfers/{transferId}/decline',
+      // HQ's student transfer routes (Milestone 1 task 30).
+      '/v1/transfers',
+      '/v1/transfers/{transferId}/approval',
+      '/v1/transfers/{transferId}/rejection',
     ]);
     await app.close();
   });

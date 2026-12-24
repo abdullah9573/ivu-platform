@@ -73,6 +73,19 @@ Give both tokens a short expiry (for example 30 days) and renew them on purpose.
 
 **One-time setup:** `workflow_dispatch` works only once the workflow is on the mirror's default branch. After this workflow is merged here, the owner pushes this repository's `main` to the mirror's `main` once (a fast-forward, no force). From then on each sync keeps the mirror's `main` equal to this one.
 
+## Local tests (owner decision 2026-12-24)
+
+GitHub CI stays the final gate: it runs the full suite, with fresh Testcontainers, before merge. Locally (agents and developers) run only what a change touches, so parallel worktrees do not overload the machine:
+
+- **Always:** `pnpm format:check`, `pnpm lint`, `pnpm check-types`.
+- **Unit:** `pnpm test:changed`: the `test` task of each package changed since `origin/main` (and its dependents), with Vitest `--changed origin/main` and at most 4 workers.
+- **Integration:** `pnpm test:integration:changed` (specs affected by the changes since `origin/main`; a change under `apps/api/db/`, `apps/api/refdata/` or `docker/postgres/` adds the migration, database-check, RLS and reference-data specs; when nothing is affected it says so and runs nothing) or `pnpm test:integration:changed apps/api/src/<path>.int.spec.ts ...` (named specs). It runs `scripts/test-integration-local.sh`, which:
+  - waits for the machine-wide lock of `scripts/heavy-test.sh` (`~/.cache/heavy-test.lock`, shared by all projects; a dead owner's lock is taken over), so only one heavy test run is active at a time, under macOS background priority (`taskpolicy -b`, else `nice -n 15`);
+  - starts the shared services if needed (`scripts/test-shared.sh up`; also `down` and `status`; `up` and `down` take the same lock): one PostgreSQL (data in memory), one Valkey, one OpenFGA and a fake token issuer from `docker/test-shared/compose.yaml`, on 127.0.0.1 ports 57432, 57379, 57080 and 57090. They stay up for the next run; a change to their files gives a fresh stack at the next `up`;
+  - runs Vitest with `IVU_TEST_SHARED=1` and at most 4 workers (files still run one at a time). No container is started for the services: the run builds templates once per migration set and day (`ivu_template_<hash>`), copies its own `ivu_run_<pid>_<rand>` database and each scratch database it uses, uses its own OpenFGA stores, and drops or deletes them all at the end. The next run removes what a crashed run left (databases, test roles, Valkey keys, OpenFGA stores, labelled spec containers). Ryuk stays off, as in CI (review S5).
+- **Never** run `pnpm test`, `pnpm test:integration` or the full suite locally; CI does that. Without `IVU_TEST_SHARED` the integration tests behave exactly as in CI.
+- Roles are cluster-wide and outlive the run databases. A run stops when the roles changed since its templates were built (a run died mid-test), and a template build stops when the roles differ from `db/schema.snapshot.sql` (another branch's migrations). Then rebuild the server from scratch: `scripts/test-shared.sh down`, then `up`. A branch that changes roles and has not updated its snapshot yet sets `IVU_TEST_SHARED_ACCEPT_ROLES=1` for the run that updates it (`-u`).
+
 ## Reproduce locally
 
 From the repository root, with Node.js 24 or newer and pnpm 12.23.0:

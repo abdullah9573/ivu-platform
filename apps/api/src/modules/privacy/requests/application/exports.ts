@@ -32,6 +32,7 @@ import {
   requestRow,
   toPrivacyRequest,
 } from '../infrastructure/request-store.js';
+import { accommodationSection } from './accommodation-section.js';
 import { readAfter, readSelfRequest, type PrivacyWrite, type RequestOutcome } from './requests.js';
 
 // The access export (Milestone 1 task 46; SRS SEC-08, TEN-05; GDPR Art. 15).
@@ -220,6 +221,10 @@ export async function prepareExport(
     throw privacyProblem(error);
   }
   const identity = await identitySection(keyStore, caller.personId, subject, person);
+  const accommodations = await accommodationSection(db, keyStore, caller, {
+    personId: subject,
+    requestId,
+  });
   const generatedAt = (request.now ?? (() => new Date()))();
   const keyId = personKeyId(person.dek_id);
 
@@ -242,7 +247,12 @@ export async function prepareExport(
       const built = buildExportPackage({
         subjectPersonId: subject,
         generatedAt,
-        sections: [identity, await consentSection(tx, subject), await requestsSection(tx, subject)],
+        sections: [
+          identity,
+          accommodations,
+          await consentSection(tx, subject),
+          await requestsSection(tx, subject),
+        ],
       });
       const bytes = Buffer.from(JSON.stringify(built.package), 'utf8');
       if (bytes.length > MAX_EXPORT_BYTES) {

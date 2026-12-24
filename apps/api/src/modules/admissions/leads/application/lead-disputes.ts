@@ -18,7 +18,7 @@ import {
   type TransactionContext,
 } from '../../../../platform/index.js';
 import { leadProblem } from './lead-errors.js';
-import type { LeadCaller, LeadWrite } from './leads.js';
+import type { LeadCaller, LeadWrite } from './lead-access.js';
 
 // The HQ queue of lead disputes (Milestone 1 task 23; SRS OPS-02 "route
 // disputed leads to HQ"; data model 2.6 `lead_disputes`). The rows sit on

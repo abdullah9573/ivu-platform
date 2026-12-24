@@ -28,12 +28,12 @@ import {
   type RequestAuthorization,
 } from '../../../../platform/index.js';
 import type { ObjectStorage } from '../../storage/domain/object-storage.js';
+import type { FileCaller } from '../application/file-access.js';
 import {
   completeUpload,
   createUpload,
   issueDownload,
   readFileRecord,
-  type FileCaller,
 } from '../application/file-uploads.js';
 import { FILE_OBJECT_STORAGE } from './files-tokens.js';
 
