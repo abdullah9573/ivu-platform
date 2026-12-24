@@ -91,7 +91,6 @@ export {
   confirmApplicantIdentity,
   decideEligibilityException,
   evaluateEligibility,
-  issueStaffDocumentDownload,
   listEligibilityExceptions,
   readHqEligibility,
   readOfferBlockers,
@@ -100,15 +99,17 @@ export {
   requestEligibilityException,
 } from './eligibility/application/eligibility.js';
 export type {
-  EligibilityCaller,
   EligibilityOutcomeView,
   HqEligibilityWrite,
   TenantEligibilityWrite,
 } from './eligibility/application/eligibility.js';
+export type { EligibilityCaller } from './eligibility/application/eligibility-common.js';
+// Staff document downloads (tasks 26 and 56), off until task 12's nosniff policy.
+export { issueCreditTransferDocumentDownload } from './equivalence/application/credit-transfer-documents.js';
+export { issueStaffDocumentDownload } from './eligibility/application/staff-documents.js';
 export {
   createCreditTransferRequest,
   decideCreditTransfer,
-  issueCreditTransferDocumentDownload,
   listCreditTransferQueue,
   listTenantCreditTransfers,
   readApprovedTransferCredits,
