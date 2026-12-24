@@ -16,7 +16,7 @@ import {
   PolicyGuard,
   type AuthContextLoader,
 } from './guard/policy.guard.js';
-import type { AuthorizationChecker } from './openfga/openfga-clients.js';
+import type { AuthorizationChecker } from './openfga/openfga-types.js';
 
 /** What the policy guard is built from. */
 export interface AuthzModuleOptions {

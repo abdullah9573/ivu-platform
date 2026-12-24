@@ -47,12 +47,14 @@ import {
   confirmApplicantIdentity,
   decideEligibilityException,
   evaluateEligibility,
-  listEligibilityExceptions,
-  readHqEligibility,
-  readTenantEligibility,
   recordEligibilityCheck,
   requestEligibilityException,
 } from '../application/eligibility.js';
+import {
+  listEligibilityExceptions,
+  readHqEligibility,
+  readTenantEligibility,
+} from '../application/eligibility-views.js';
 import { issueStaffDocumentDownload } from '../application/staff-documents.js';
 
 // Eligibility routes (Milestone 1 task 26; SRS CMS-ADM-02, CMS-ADM-03,

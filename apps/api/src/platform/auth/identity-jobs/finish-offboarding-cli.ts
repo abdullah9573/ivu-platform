@@ -27,6 +27,24 @@ import { OffboardingJob } from './offboarding-job.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** The worker's database clients of the command: two connections (R2-N4). */
+function workerDatabase(config: ReturnType<typeof parseWorkerConfig>) {
+  return createDatabaseClients({
+    role: 'app_worker',
+    writer: {
+      host: config.DATABASE_HOST,
+      port: config.DATABASE_PORT,
+      database: config.DATABASE_NAME,
+      user: 'app_worker',
+      password: config.DATABASE_WORKER_PASSWORD,
+      ssl: workerDatabaseTls(config) ? { rejectUnauthorized: true } : false,
+      // One connection for the person's lock, one for the work (R2-N4).
+      max: 2,
+      connectionTimeoutMillis: config.DATABASE_CONNECTION_TIMEOUT_MS,
+    },
+  });
+}
+
 async function main(): Promise<void> {
   const requestId = process.argv[2] ?? '';
   if (!UUID.test(requestId)) {
@@ -49,20 +67,7 @@ async function main(): Promise<void> {
   } catch (error) {
     return exitOnConfigError(error);
   }
-  const database = createDatabaseClients({
-    role: 'app_worker',
-    writer: {
-      host: config.DATABASE_HOST,
-      port: config.DATABASE_PORT,
-      database: config.DATABASE_NAME,
-      user: 'app_worker',
-      password: config.DATABASE_WORKER_PASSWORD,
-      ssl: workerDatabaseTls(config) ? { rejectUnauthorized: true } : false,
-      // One connection for the person's lock, one for the work (R2-N4).
-      max: 2,
-      connectionTimeoutMillis: config.DATABASE_CONNECTION_TIMEOUT_MS,
-    },
-  });
+  const database = workerDatabase(config);
   try {
     const store = new IdentityJobStore(database.writer);
     const job = new OffboardingJob(
