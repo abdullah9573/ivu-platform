@@ -36148,6 +36148,67 @@ ALTER FUNCTION sis.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean)
 COMMENT ON FUNCTION sis.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean) IS 'The program enrollments an exited franchise delivered, for its offboarding export: counts per status, or per enrollment with the student number under a recorded lawful basis (task 52).';
 
 --
+-- Name: offboarding_export_rows_v2(uuid, boolean); Type: FUNCTION; Schema: sis; Owner: fn_tenant_offboarding
+--
+
+CREATE FUNCTION sis.offboarding_export_rows_v2(p_tenant_id uuid, p_detailed boolean) RETURNS TABLE(record_type text, record_id uuid, status text, code text, record_date date, end_date date, n bigint, person_id uuid)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_tenants uuid[] := core.offboarding_tenants(p_tenant_id);
+BEGIN
+  IF p_detailed AND NOT core.offboarding_export_lawful(p_tenant_id) THEN
+    RAISE EXCEPTION 'core.export_lawful_basis_required: per-record rows need an approved export with a recorded lawful basis'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+    WITH facts AS (
+      SELECT e.id, e.student_id, e.started_on,
+             -- Served by the franchise now: the current row.
+             CASE WHEN COALESCE(latest.to_tenant_id, e.enrolled_via_tenant_id) = ANY (v_tenants)
+                  THEN e.status ELSE 'transferred_out' END AS status,
+             CASE WHEN COALESCE(latest.to_tenant_id, e.enrolled_via_tenant_id) = ANY (v_tenants)
+                  THEN e.completed_on ELSE away.left_on END AS end_date
+        FROM sis.program_enrollments e
+        LEFT JOIN LATERAL (
+          SELECT t.to_tenant_id FROM sis.transfers t
+           WHERE t.program_enrollment_id = e.id AND t.status = 'completed'
+           ORDER BY t.completed_at DESC, t.id DESC LIMIT 1) latest ON true
+        -- The last day the franchise served it, when it moved away.
+        LEFT JOIN LATERAL (
+          SELECT (t.completed_at AT TIME ZONE 'UTC')::date AS left_on FROM sis.transfers t
+           WHERE t.program_enrollment_id = e.id AND t.status = 'completed'
+             AND t.from_tenant_id = ANY (v_tenants)
+           ORDER BY t.completed_at DESC, t.id DESC LIMIT 1) away ON true
+       WHERE COALESCE(latest.to_tenant_id, e.enrolled_via_tenant_id) = ANY (v_tenants)
+          OR away.left_on IS NOT NULL
+    )
+    SELECT 'program_enrollment'::text, f.id, f.status, s.student_number, f.started_on,
+           f.end_date, 1::bigint, f.student_id
+      FROM facts f
+      LEFT JOIN sis.students s ON s.student_id = f.student_id
+     WHERE p_detailed
+    UNION ALL
+    SELECT 'program_enrollment'::text, NULL::uuid, f.status, NULL::text, NULL::date, NULL::date,
+           count(*)::bigint, NULL::uuid
+      FROM facts f
+     WHERE NOT p_detailed
+     GROUP BY f.status
+     ORDER BY 2, 3
+     LIMIT 100001;
+END
+$$;
+
+ALTER FUNCTION sis.offboarding_export_rows_v2(p_tenant_id uuid, p_detailed boolean) OWNER TO fn_tenant_offboarding;
+
+--
+-- Name: FUNCTION offboarding_export_rows_v2(p_tenant_id uuid, p_detailed boolean); Type: COMMENT; Schema: sis; Owner: fn_tenant_offboarding
+--
+
+COMMENT ON FUNCTION sis.offboarding_export_rows_v2(p_tenant_id uuid, p_detailed boolean) IS 'The program enrollments an exited franchise serves, or that moved away from it (frozen at the transfer), for its offboarding export (tasks 52 and 30).';
+
+--
 -- Name: offer_waitlist_seats(uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
 --
 
@@ -67736,6 +67797,12 @@ CREATE POLICY offboarding_select ON sis.program_enrollments FOR SELECT TO fn_ten
 CREATE POLICY offboarding_select ON sis.students FOR SELECT TO fn_tenant_offboarding USING (true);
 
 --
+-- Name: transfers offboarding_select; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY offboarding_select ON sis.transfers FOR SELECT TO fn_tenant_offboarding USING ((status = 'completed'::text));
+
+--
 -- Name: student_tenant_links person_links_select; Type: POLICY; Schema: sis; Owner: app_migrator
 --
 
@@ -75198,10 +75265,35 @@ GRANT SELECT,INSERT ON TABLE sis.transfers TO fn_sis_transfers;
 GRANT SELECT ON TABLE sis.transfers TO fn_sis_links;
 
 --
+-- Name: COLUMN transfers.id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE sis.transfers TO fn_tenant_offboarding;
+
+--
+-- Name: COLUMN transfers.program_enrollment_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(program_enrollment_id) ON TABLE sis.transfers TO fn_tenant_offboarding;
+
+--
+-- Name: COLUMN transfers.from_tenant_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(from_tenant_id) ON TABLE sis.transfers TO fn_tenant_offboarding;
+
+--
+-- Name: COLUMN transfers.to_tenant_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT(to_tenant_id) ON TABLE sis.transfers TO fn_tenant_offboarding;
+
+--
 -- Name: COLUMN transfers.status; Type: ACL; Schema: sis; Owner: app_migrator
 --
 
 GRANT UPDATE(status) ON TABLE sis.transfers TO fn_sis_transfers;
+GRANT SELECT(status) ON TABLE sis.transfers TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN transfers.sender_comment_code; Type: ACL; Schema: sis; Owner: app_migrator
@@ -75262,6 +75354,7 @@ GRANT UPDATE(effective_at) ON TABLE sis.transfers TO fn_sis_transfers;
 --
 
 GRANT UPDATE(completed_at) ON TABLE sis.transfers TO fn_sis_transfers;
+GRANT SELECT(completed_at) ON TABLE sis.transfers TO fn_tenant_offboarding;
 
 --
 -- Name: COLUMN transfers.completion_checked_at; Type: ACL; Schema: sis; Owner: app_migrator
@@ -76070,6 +76163,13 @@ GRANT ALL ON FUNCTION sis.note_transfer_refusal(p_transfer_id uuid) TO app_worke
 
 REVOKE ALL ON FUNCTION sis.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean) FROM PUBLIC;
 GRANT ALL ON FUNCTION sis.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean) TO app_api;
+
+--
+-- Name: FUNCTION offboarding_export_rows_v2(p_tenant_id uuid, p_detailed boolean); Type: ACL; Schema: sis; Owner: fn_tenant_offboarding
+--
+
+REVOKE ALL ON FUNCTION sis.offboarding_export_rows_v2(p_tenant_id uuid, p_detailed boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.offboarding_export_rows_v2(p_tenant_id uuid, p_detailed boolean) TO app_api;
 
 --
 -- Name: FUNCTION offer_waitlist_seats(p_offering_id uuid, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_courses

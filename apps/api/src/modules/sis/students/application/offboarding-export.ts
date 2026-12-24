@@ -9,8 +9,9 @@ import {
 // offboarding export (Milestone 1 task 52; SRS TEN-09; migration
 // 20261230800600). Since task 30 (migration 20261230900500) by the tenant
 // serving each enrollment now: one that moved away keeps a row frozen at
-// the transfer, never the receiving franchise's data. HQ keeps the authoritative record; this is a read in a
-// sis transaction of its own (D9), checked again by the definer.
+// the transfer, never the receiving franchise's data. HQ keeps the
+// authoritative record; this is a read in a sis transaction of its own
+// (D9), checked again by the definer.
 
 /** One enrollment row of the export: a count, or one enrollment. */
 export interface OffboardingEnrollmentRow {
@@ -27,8 +28,8 @@ export interface OffboardingEnrollmentRow {
 }
 
 /**
- * The enrollments made through the franchise or its centres: counts per
- * status, or (`detailed`, only under an approved export with a recorded
+ * The enrollments the franchise or its centres serve now, and those that
+ * moved away from them (frozen at the transfer): counts per status, or (`detailed`, only under an approved export with a recorded
  * lawful basis) one row each with the student number.
  */
 export async function offboardingExportEnrollments(

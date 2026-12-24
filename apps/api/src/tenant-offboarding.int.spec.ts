@@ -672,8 +672,9 @@ describe('tenant offboarding (M1-52, TEN-09)', () => {
       lawfulBasis: 'exit_agreement',
       lawfulBasisRef: 'EXIT-2027-001',
       // Every person-linked record counts until the release (three leads
-      // and one enrollment), so the caps and the bulk rule apply.
-      subjectCount: 4,
+      // and two enrollments, one frozen after its transfer away, task 30),
+      // so the caps and the bulk rule apply.
+      subjectCount: 5,
     });
     expect(
       await problemOf(readOffboardingExportDetails(api.writer, await callerOf(f.admin), exportId)),
