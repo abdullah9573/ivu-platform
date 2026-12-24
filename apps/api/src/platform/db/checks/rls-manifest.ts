@@ -2467,6 +2467,7 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         ]),
         tenant_id: ['INSERT', 'SELECT'],
         id: ['SELECT'],
+        created_by: ['SELECT'],
         created_at: ['SELECT'],
       },
       // Conversion at submission and shredding at erasure (task 24).
@@ -4587,6 +4588,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     LINK_RELEASE_OWNER,
   ],
   'app.tenant_ids()': [
+    ADMISSIONS_INQUIRIES_OWNER,
     ...ALL_LOGIN_ROLES,
     TENANCY_OWNER,
     ...IDENTITY_FUNCTION_OWNERS,

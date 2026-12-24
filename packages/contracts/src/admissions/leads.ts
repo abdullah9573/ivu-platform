@@ -335,6 +335,7 @@ export type RecordContactRequest = z.infer<typeof RecordContactRequestSchema>;
 export type WithdrawLeadConsentRequest = z.infer<typeof WithdrawLeadConsentRequestSchema>;
 /** Body of POST /v1/tenants/{tenantId}/leads. */
 export type CreateLeadRequest = z.infer<typeof CreateLeadRequestSchema>;
+/** Body of POST /v1/inquiries (Milestone 1 task 33). */
 export type CreateInquiryRequest = z.infer<typeof CreateInquiryRequestSchema>;
 /** Query of GET /v1/tenants/{tenantId}/leads. */
 export type ListLeadsQuery = z.infer<typeof ListLeadsQuerySchema>;

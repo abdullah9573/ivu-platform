@@ -67,6 +67,6 @@ GRANT INSERT (tenant_id, subject_type, subject_id, purpose_code, notice_version_
               method)
   ON privacy.consent_events TO fn_admissions_inquiries;
 CREATE POLICY inquiries_insert ON privacy.consent_events FOR INSERT TO fn_admissions_inquiries
-  WITH CHECK (subject_type = 'lead');
+  WITH CHECK (subject_type = 'lead' AND tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]));
 GRANT SELECT ON privacy.notice_versions, privacy.notice_version_purposes, privacy.purposes
   TO fn_admissions_inquiries;

@@ -1311,6 +1311,8 @@ CREATE FUNCTION admissions.create_inquiry_lead(p_catalog_entry_id uuid, p_campai
 DECLARE
   v_tenant uuid;
   v_lead uuid;
+  v_cap integer;
+  v_count bigint;
 BEGIN
   SELECT e.tenant_id INTO v_tenant
     FROM admissions.catalog_entries e
@@ -1320,6 +1322,23 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'admissions.catalog_entry_unknown: no published catalog entry'
       USING ERRCODE = 'P0002';
+  END IF;
+  -- Website inquiries may fill at most half of the franchise's daily lead
+  -- limit (security review): an anonymous flood never takes the room its
+  -- counsellors need. Under the tenant's lead lock, as the guard's count.
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868511, pg_catalog.hashtext(v_tenant::text));
+  SELECT c.daily_cap INTO v_cap FROM admissions.lead_daily_caps c
+   WHERE c.tenant_id = v_tenant
+   ORDER BY c.version DESC
+   LIMIT 1;
+  v_cap := COALESCE(v_cap, 500);
+  SELECT pg_catalog.count(*) INTO v_count FROM admissions.leads l
+   WHERE l.tenant_id = v_tenant
+     AND l.created_by = '019b2a00-0000-7000-8000-000000000033'::uuid
+     AND l.created_at > pg_catalog.clock_timestamp() - interval '1 day';
+  IF v_count >= GREATEST(v_cap / 2, 1) THEN
+    RAISE EXCEPTION 'admissions.inquiry_daily_cap: website inquiries reach half of the daily lead limit'
+      USING ERRCODE = 'program_limit_exceeded';
   END IF;
   BEGIN
     INSERT INTO admissions.leads (tenant_id, catalog_entry_id, campaign_source, dek_id,
@@ -4007,7 +4026,8 @@ BEGIN
     RETURN NEW;
   END IF;
   -- A signed-in person, except the deferred shred of fn_admissions_submit,
-  -- which the worker runs after a legal hold ends (task 24).
+  -- which the worker runs after a legal hold ends (task 24), and the public
+  -- inquiry definer's new lead (task 33).
   IF v_me IS NULL AND NOT v_submit AND NOT (v_inquiry AND TG_OP = 'INSERT') THEN
     RAISE EXCEPTION 'admissions.lead_needs_person: leads are changed by a signed-in person'
       USING ERRCODE = 'insufficient_privilege';
@@ -4030,8 +4050,9 @@ BEGIN
     -- last day (rolling) are counted under the same lock, so parallel
     -- requests cannot pass the limit. The message carries the count and
     -- the limit for the refusal's audit event; the API never shows it.
-    -- The limit is read as the inserting role (only app_api, in the
-    -- tenant's scope): a new lead writer needs a SELECT policy on
+    -- The limit is read as the inserting role (app_api in the tenant's
+    -- scope, and the public inquiry definer's owner through its own policy,
+    -- task 33): a new lead writer needs a SELECT policy on
     -- admissions.lead_daily_caps for the same tenant (apps/api/AGENTS.md).
     PERFORM pg_catalog.pg_advisory_xact_lock(73868511, pg_catalog.hashtext(NEW.tenant_id::text));
     SELECT c.daily_cap INTO v_cap FROM admissions.lead_daily_caps c
@@ -65888,7 +65909,7 @@ CREATE POLICY identity_index_select ON admissions.applications FOR SELECT TO fn_
 -- Name: leads inquiries_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
-CREATE POLICY inquiries_insert ON admissions.leads FOR INSERT TO fn_admissions_inquiries WITH CHECK (((status = 'new'::text) AND (assigned_membership_id IS NULL)));
+CREATE POLICY inquiries_insert ON admissions.leads FOR INSERT TO fn_admissions_inquiries WITH CHECK (((status = 'new'::text) AND (assigned_membership_id IS NULL) AND (tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
 
 --
 -- Name: catalog_entries inquiries_select; Type: POLICY; Schema: admissions; Owner: app_migrator
@@ -69803,7 +69824,7 @@ CREATE POLICY idempotency_keys_select_self ON privacy.idempotency_keys FOR SELEC
 -- Name: consent_events inquiries_insert; Type: POLICY; Schema: privacy; Owner: app_migrator
 --
 
-CREATE POLICY inquiries_insert ON privacy.consent_events FOR INSERT TO fn_admissions_inquiries WITH CHECK ((subject_type = 'lead'::text));
+CREATE POLICY inquiries_insert ON privacy.consent_events FOR INSERT TO fn_admissions_inquiries WITH CHECK (((subject_type = 'lead'::text) AND (tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
 
 --
 -- Name: legal_holds; Type: ROW SECURITY; Schema: privacy; Owner: app_migrator
@@ -72637,6 +72658,7 @@ GRANT ALL ON FUNCTION app.tenant_ids() TO fn_franchise_exit;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_tenant_offboarding;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_release;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_sis_transfers;
+GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_inquiries;
 
 --
 -- Name: FUNCTION add_truncate_guards(); Type: ACL; Schema: audit; Owner: app_migrator
@@ -81377,6 +81399,12 @@ GRANT SELECT(converted_application_id) ON TABLE admissions.leads TO fn_privacy_r
 GRANT UPDATE(pii_shredded_at) ON TABLE admissions.leads TO fn_admissions_submit;
 GRANT UPDATE(pii_shredded_at) ON TABLE admissions.leads TO app_api;
 GRANT SELECT(pii_shredded_at) ON TABLE admissions.leads TO fn_tenant_offboarding;
+
+--
+-- Name: COLUMN leads.created_by; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT(created_by) ON TABLE admissions.leads TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN leads.created_at; Type: ACL; Schema: admissions; Owner: app_migrator

@@ -1630,9 +1630,9 @@ describe('franchise leads (task 23, OPS-02)', () => {
       ).toEqual({ status: 422, code: 'admissions.consent_notice_invalid' });
     });
 
-    it('keeps the franchise\u2019s daily lead limit', async () => {
+    it('lets inquiries fill only half of the daily lead limit, keeping room for counsellors', async () => {
       const tenant = await newFranchise('active');
-      const body = { dailyCap: 1, version: 0 };
+      const body = { dailyCap: 2, version: 0 };
       await setLeadDailyCap(api.writer, {
         caller: await callerOf(directorB),
         tenantId: tenant,
@@ -1646,6 +1646,44 @@ describe('franchise leads (task 23, OPS-02)', () => {
           createInquiry(api.writer, keyStore, inquiry(fakeEmail('inquiry-cap-2'), entry)),
         ),
       ).toEqual({ status: 429, code: 'admissions.inquiries_busy' });
+      // The refusal is audited (codes only), so a flood is seen.
+      expect(
+        (await auditRows(tenant, tenant))
+          .filter((row) => row.action === 'admissions.inquiry.refused')
+          .map((row) => row.reason_code),
+      ).toEqual(['inquiry_daily_cap']);
+      // The franchise's own counsellors keep the other half.
+      const own = await counsellor(tenant, 'counsellor-cap');
+      await expect(addLead(own, tenant, fakeEmail('inquiry-cap-staff'))).resolves.toBeDefined();
+    });
+
+    it('refuses an inquiry once counsellors have filled the franchise\u2019s limit, and audits it', async () => {
+      const tenant = await newFranchise('active');
+      const body = { dailyCap: 2, version: 0 };
+      await setLeadDailyCap(api.writer, {
+        caller: await callerOf(directorB),
+        tenantId: tenant,
+        idempotency: idempotency('PUT /v1/tenants/{tenantId}/lead-daily-cap', body),
+        body,
+      });
+      const own = await counsellor(tenant, 'counsellor-full');
+      await addLead(own, tenant, fakeEmail('inquiry-full-1'));
+      await addLead(own, tenant, fakeEmail('inquiry-full-2'));
+      expect(
+        await httpStatusOf(
+          createInquiry(
+            api.writer,
+            keyStore,
+            inquiry(fakeEmail('inquiry-full-3'), await entryOf(tenant)),
+          ),
+        ),
+      ).toEqual({ status: 429, code: 'admissions.inquiries_busy' });
+      const refused = (await auditRows(tenant, tenant)).filter(
+        (row) => row.action === 'admissions.inquiry.refused',
+      );
+      expect(refused.map((row) => row.reason_code)).toEqual(['lead_daily_cap']);
+      // Codes only: no name, address or count.
+      expect(refused.every((row) => row.details === null)).toBe(true);
     });
 
     it('still refuses an insert without a signed-in person by any other role (both guards)', async () => {

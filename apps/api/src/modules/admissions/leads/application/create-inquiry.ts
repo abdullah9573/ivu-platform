@@ -3,6 +3,7 @@ import {
   HttpException,
   HttpStatus,
   NotFoundException,
+  ServiceUnavailableException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import type { CreateInquiryRequest } from '@ivu/contracts';
@@ -13,16 +14,16 @@ import {
   readTenantCountry,
 } from '../../../tenancy/index.js';
 import {
+  KeyStoreError,
   getCorrelationId,
-  normalizeEmail,
-  normalizePhone,
-  personKeyId,
   withTransactionContext,
   writeAuditEvent,
   type Database,
   type PersonalDataKeyStore,
   type TransactionContext,
 } from '../../../../platform/index.js';
+import { encryptLead } from './create-lead.js';
+import { databaseRefusal, leadProblem } from './lead-errors.js';
 import { currentLeadNotice } from './lead-rows.js';
 
 // The public website's admissions inquiry (Milestone 1 task 33; SRS OPS-02,
@@ -36,7 +37,7 @@ import { currentLeadNotice } from './lead-rows.js';
 // 2. The franchise may recruit (core, its own transaction, D9) and the
 //    consent notice is the one the lead form shows for its country.
 // 3. The contact data is sealed under a new lead key with lead blind
-//    indexes (D14), then admissions.create_inquiry_lead() (owner
+//    indexes (D14, encryptLead() as a counsellor's lead), then admissions.create_inquiry_lead() (owner
 //    fn_admissions_inquiries) inserts the lead and its consent; the daily
 //    lead limit and one-open-lead-per-email apply as to every lead.
 // Retries are safe without an idempotency key: a repeat with the same
@@ -88,50 +89,41 @@ async function checkGateAndNotice(
   }
 }
 
-interface SealedContact {
-  readonly dekId: string;
-  readonly givenName: Buffer;
-  readonly familyName: Buffer;
-  readonly email: Buffer;
-  readonly emailHmac: Buffer;
-  readonly phone: Buffer | null;
-  readonly phoneHmac: Buffer | null;
-  readonly keyVersion: number;
+/** An inquiry refused at a daily limit, audited with codes only so a flood is seen. */
+async function auditLimitRefusal(db: Database, tenantId: string, reason: string): Promise<void> {
+  const correlationId = getCorrelationId();
+  await withTransactionContext(db, publicContext(tenantId), (tx) =>
+    writeAuditEvent(tx, {
+      tenantId,
+      occurredAt: new Date(),
+      category: 'api_activity',
+      action: 'admissions.inquiry.refused',
+      outcome: 'denied',
+      severity: 'medium',
+      reasonCode: reason,
+      actor: { type: 'system', id: null },
+      target: { type: 'core.tenant', id: tenantId, tenantId },
+      route: '/v1/inquiries',
+      ...(correlationId === undefined ? {} : { correlationId }),
+    }),
+  );
 }
 
-async function seal(
-  keyStore: PersonalDataKeyStore,
-  body: CreateInquiryRequest,
-): Promise<SealedContact> {
-  const email = normalizeEmail(body.email);
-  const phone = body.phone === undefined ? undefined : normalizePhone(body.phone);
-  const dekId = await keyStore.createDataKey();
-  const keyId = personKeyId(dekId);
-  const sealed = async (value: string): Promise<Buffer> =>
-    Buffer.from((await keyStore.encrypt(keyId, Buffer.from(value, 'utf8'))).bytes);
-  // Lead purposes, never a person's: a lead never matches a person (D14).
-  const emailIndex = await keyStore.blindIndex('lead_email', email);
-  const phoneIndex =
-    phone === undefined ? undefined : await keyStore.blindIndex('lead_phone', phone);
-  return {
-    dekId,
-    givenName: await sealed(body.givenName.normalize('NFC').trim()),
-    familyName: await sealed(body.familyName.normalize('NFC').trim()),
-    email: await sealed(email),
-    emailHmac: emailIndex.hmac,
-    phone: phone === undefined ? null : await sealed(phone),
-    phoneHmac: phoneIndex?.hmac ?? null,
-    keyVersion: emailIndex.keyVersion,
-  };
-}
-
-function isDailyCap(error: unknown): boolean {
-  let current: unknown = error;
-  for (let depth = 0; depth < 4 && current instanceof Error; depth += 1) {
-    if (/^admissions\.lead_daily_cap:/.test(current.message)) return true;
-    current = current.cause;
+/**
+ * Maps a refusal of the inquiry step to a fixed problem (never the database
+ * message): the lead errors of a counsellor's lead (a withdrawn notice, a
+ * retry), plus the inquiry's own: a daily limit (429, audited) and an entry
+ * withdrawn since it was read (404).
+ */
+async function inquiryProblem(db: Database, tenantId: string, error: unknown): Promise<unknown> {
+  if (error instanceof KeyStoreError) return new ServiceUnavailableException();
+  const code = databaseRefusal(error)?.prefix;
+  if (code === 'admissions.lead_daily_cap' || code === 'admissions.inquiry_daily_cap') {
+    await auditLimitRefusal(db, tenantId, code.slice('admissions.'.length));
+    return new HttpException({ code: 'admissions.inquiries_busy' }, HttpStatus.TOO_MANY_REQUESTS);
   }
-  return false;
+  if (code === 'admissions.catalog_entry_unknown') return new NotFoundException();
+  return leadProblem(error);
 }
 
 /** Records one public inquiry; resolves the same way for a new lead and a duplicate. */
@@ -142,8 +134,8 @@ export async function createInquiry(
 ): Promise<void> {
   const tenantId = await entryTenant(db, body.catalogEntryId);
   await checkGateAndNotice(db, tenantId, body.consentNoticeVersionId);
-  const contact = await seal(keyStore, body);
   try {
+    const contact = await encryptLead(keyStore, body);
     await withTransactionContext(db, publicContext(tenantId), async (tx) => {
       const result = await tx.execute<{ lead_id: string | null }>(
         sql`SELECT c.lead_id::text AS lead_id
@@ -151,7 +143,7 @@ export async function createInquiry(
                      ${body.catalogEntryId}::uuid, ${body.campaignSource ?? WEBSITE_CAMPAIGN},
                      ${contact.dekId}::uuid, ${contact.givenName}, ${contact.familyName},
                      ${contact.email}, ${contact.emailHmac}, ${contact.phone},
-                     ${contact.phoneHmac}, ${contact.keyVersion},
+                     ${contact.phoneHmac}, ${contact.hmacKeyVersion},
                      ${body.consentNoticeVersionId}::uuid) c`,
       );
       const leadId = result.rows[0]?.lead_id ?? null;
@@ -174,10 +166,6 @@ export async function createInquiry(
       });
     });
   } catch (error) {
-    // The franchise's daily lead limit (task 23b): tried again later.
-    if (isDailyCap(error)) {
-      throw new HttpException({ code: 'admissions.inquiries_busy' }, HttpStatus.TOO_MANY_REQUESTS);
-    }
-    throw error;
+    throw await inquiryProblem(db, tenantId, error);
   }
 }
