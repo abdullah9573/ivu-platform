@@ -21,6 +21,28 @@ import { financeContext, type FinanceWriteRequest } from './finance-access.js';
 // audited on the book's stream in a transaction of its own (SEC-07: ids and
 // codes only).
 
+/**
+ * True when this exact write already succeeded under its key: a retry
+ * replays its stored answer (SRS §19, "Retries are safe"), so it is not
+ * checked again, nor reported as a refusal (task 28b domain review). Only an
+ * identical request (same route and body hash) counts, so a key reused for
+ * another body is checked whatever happens to the stored row (task 28b
+ * security review).
+ */
+export async function isStoredReplay(db: Database, request: FinanceWriteRequest): Promise<boolean> {
+  const stored = await withTransactionContext(db, financeContext(request.caller), (tx) =>
+    tx.execute<{ one: number }>(
+      sql`SELECT 1 AS one FROM finance.idempotency_keys k
+           WHERE k.tenant_id = ${request.tenantId}::uuid
+             AND k.principal_id = ${request.caller.personId}::uuid
+             AND k.key = ${request.idempotency.key}
+             AND k.route = ${request.idempotency.route}
+             AND k.request_hash = ${request.idempotency.requestHash}`,
+    ),
+  );
+  return stored.rows.length > 0;
+}
+
 /** What the refused write was. */
 export type BilledStudentAction =
   'finance.invoice.draft' | 'finance.invoice.issue' | 'finance.student_award.request';
@@ -37,23 +59,7 @@ export async function requireBillableStudent(
   action: BilledStudentAction,
 ): Promise<void> {
   const context = financeContext(request.caller);
-  // A retry of a write that already succeeded under this key replays its
-  // stored answer (SRS §19, "Retries are safe"): it is not checked again,
-  // nor reported as a refusal (task 28b domain review). Only an identical
-  // request (same route and body hash) skips the check, so a key reused
-  // for another body is checked whatever happens to the stored row
-  // (task 28b security review).
-  const stored = await withTransactionContext(db, context, (tx) =>
-    tx.execute<{ one: number }>(
-      sql`SELECT 1 AS one FROM finance.idempotency_keys k
-           WHERE k.tenant_id = ${request.tenantId}::uuid
-             AND k.principal_id = ${request.caller.personId}::uuid
-             AND k.key = ${request.idempotency.key}
-             AND k.route = ${request.idempotency.route}
-             AND k.request_hash = ${request.idempotency.requestHash}`,
-    ),
-  );
-  if (stored.rows.length > 0) return;
+  if (await isStoredReplay(db, request)) return;
   if (await isBillableStudent(db, context, personId, request.tenantId)) return;
   const correlationId = getCorrelationId();
   await withTransactionContext(db, context, (tx) =>

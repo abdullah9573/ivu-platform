@@ -14,6 +14,7 @@ export interface InvoiceRow extends Record<string, unknown> {
   invoice_number: string | null;
   status: Invoice['status'];
   bill_to_person_id: string;
+  deposit_condition_id: string | null;
   fee_tenant_id: string;
   fee_schedule_version_id: string;
   currency: string;
@@ -32,7 +33,7 @@ export interface InvoiceRow extends Record<string, unknown> {
 
 /** The select list of an invoice row (alias `i`), see InvoiceRow. */
 export const INVOICE_COLUMNS = sql`i.id::text, i.tenant_id::text, i.invoice_number, i.status,
-  i.bill_to_person_id::text, i.fee_tenant_id::text, i.fee_schedule_version_id::text, i.currency,
+  i.bill_to_person_id::text, i.deposit_condition_id::text, i.fee_tenant_id::text, i.fee_schedule_version_id::text, i.currency,
   i.installment_plan_id::text, i.due_on::text, i.issued_on::text,
   (extract(epoch FROM i.issued_at) * 1000)::float8 AS issued_at_ms,
   i.tax_rounding_scope, i.tax_rounding_mode, i.journal_entry_id::text,
@@ -57,6 +58,7 @@ export function toSummary(row: InvoiceRow): InvoiceSummary {
     invoiceNumber: row.invoice_number,
     status: row.status,
     studentPersonId: row.bill_to_person_id,
+    depositConditionId: row.deposit_condition_id,
     feeTenantId: row.fee_tenant_id,
     feeScheduleVersionId: row.fee_schedule_version_id,
     currency: row.currency,

@@ -104,14 +104,18 @@ export async function insertDraftHeader(
   const currency = version.rows[0]?.currency;
   if (currency === undefined) throw notFound();
   // The student stays a loose person reference (D9); sis answered above
-  // that the book may bill them (task 28b).
+  // that the book may bill them (task 28b), or admissions that it may bill
+  // the applicant's deposit (Milestone 2 task 5).
   const inserted = await tx.execute<{ id: string }>(
     sql`INSERT INTO finance.invoices (tenant_id, bill_to_person_id, fee_tenant_id,
                                       fee_schedule_version_id, currency,
-                                      installment_plan_id, due_on)
+                                      installment_plan_id, due_on, bill_to_kind,
+                                      deposit_condition_id)
         VALUES (${request.tenantId}::uuid, ${body.studentPersonId}::uuid,
                 ${body.feeTenantId}::uuid, ${body.feeScheduleVersionId}::uuid, ${currency},
-                ${body.installmentPlanId ?? null}::uuid, ${body.dueOn ?? null}::date)
+                ${body.installmentPlanId ?? null}::uuid, ${body.dueOn ?? null}::date,
+                ${body.depositConditionId === undefined ? 'student' : 'applicant'},
+                ${body.depositConditionId ?? null}::uuid)
         RETURNING id::text`,
   );
   const invoiceId = inserted.rows[0]!.id;

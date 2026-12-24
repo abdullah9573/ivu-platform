@@ -57,6 +57,14 @@ export type { FinanceWriteRequest } from './shared/application/finance-access.js
 // The refund obligations of an ended franchise's book (Milestone 1 task 51).
 export { readExitRefundObligations } from './refunds/application/exit-obligations.js';
 export { readCatalogFees } from './fees/application/catalog-fees.js';
+// An intake's deposit and the paid deposits (Milestone 2 task 5), for
+// modules/admissions.
+export {
+  PAID_DEPOSIT_BATCH,
+  readIntakeDeposit,
+  readPaidDepositConditions,
+} from './fees/application/intake-deposit.js';
+export type { IntakeDeposit } from './fees/application/intake-deposit.js';
 // A book's monthly totals for the franchise dashboard (Milestone 1 task 34).
 export { readBookStatement } from './invoices/application/book-statement.js';
 export type { BookStatementTotal } from './invoices/application/book-statement.js';

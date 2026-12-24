@@ -706,6 +706,7 @@ export {
   ListDecisionAppealsQuerySchema,
   OfferApplicantActionSchema,
   OfferConditionCodeSchema,
+  CounsellorConditionCodeSchema,
   OfferConditionSchema,
   OfferSchema,
   OfferStaffActionSchema,

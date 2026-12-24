@@ -1,0 +1,277 @@
+-- The deposit offer condition (Milestone 2 task 5; follow-up of Milestone 1
+-- tasks 18, 27 and 31; Decisions 55, Q-8; SRS CMS-ADM-04, CMS-FIN-01,
+-- CMS-FIN-02; database design D3, D9).
+--
+-- An intake asks for a deposit when HQ's approved fee schedule in force
+-- holds a `deposit` fee item for it (finance, migration 20270108000000):
+-- off by default, switched on per intake through the two-person fee
+-- approval. An offer for such an intake then carries the condition
+-- `deposit`, which is met only when its deposit invoice is paid through
+-- hosted checkout (the payment posted from the verified webhook): the
+-- admissions worker asks finance and marks it met with the method
+-- `payment` (admissions.meet_deposit_condition()). Nobody else can: the
+-- counsellor's finding takes no deposit, and a client never reaches the
+-- worker's definer. HQ may still waive it through the two-person waiver of
+-- task 27b. Met once: a met condition is never decided again, so a
+-- replayed webhook or a second job run changes nothing.
+--
+-- admissions.issue_offer() is owned by the NOINHERIT fn_admissions_offers
+-- and cannot be replaced, so admissions.issue_offer_v2() sits beside it
+-- with the deposit flag (the API asks finance for it, D9); the old one can
+-- still never add a deposit condition (its code list has none).
+--
+-- migration-safety: allow AUDIT_SCHEMA -- reason: the text gate reads the functions' `SELECT ... INTO` as unqualified DML in a file whose functions set search_path; every table is schema-qualified and nothing touches the audit schema
+-- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: definers owned by the NOLOGIN fn_admissions_offers (D3), executable only by app_api, app_api_hq or app_worker as FUNCTION_GRANTS lists
+
+-- ---------------------------------------------------------------------------
+-- The condition code and the `payment` method
+-- ---------------------------------------------------------------------------
+
+ALTER TABLE admissions.offer_conditions
+  DROP CONSTRAINT offer_conditions_code_known,
+  ADD CONSTRAINT offer_conditions_code_known_v2 CHECK (code = ANY (ARRAY[
+    'final_transcript', 'english_test_result', 'qualification_completion',
+    'original_documents', 'deposit'])),
+  DROP CONSTRAINT offer_conditions_method_known_v2,
+  ADD CONSTRAINT offer_conditions_method_known_v3 CHECK (method = ANY (ARRAY[
+    'document', 'video_call', 'post', 'waiver', 'payment'])),
+  -- A payment, not a person, meets a deposit: no decider then.
+  DROP CONSTRAINT offer_conditions_decided_set,
+  ADD CONSTRAINT offer_conditions_decided_set_v2 CHECK (
+    ((status = 'pending') = (decided_at IS NULL))
+    AND ((status = 'pending') = (method IS NULL))
+    AND ((status = 'pending' OR method IS NOT DISTINCT FROM 'payment') = (decided_by IS NULL))),
+  ADD CONSTRAINT offer_conditions_payment_deposit CHECK (
+    (method IS NOT DISTINCT FROM 'payment') <= (code = 'deposit' AND status = 'met'));
+
+-- A deposit is met only by its payment (the worker's definer) or by an
+-- approved HQ waiver (task 27b's guard checks the waiver), never by a
+-- counsellor's finding, and never failed: an offer whose deposit is not
+-- paid ends by expiry or withdrawal. The `payment` method only for a
+-- deposit and only from admissions.meet_deposit_condition() (owner
+-- fn_admissions_offers; the counsellor's definer of the same owner takes no
+-- `payment` method).
+CREATE FUNCTION admissions.guard_deposit_condition() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
+                         FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.status IS DISTINCT FROM OLD.status AND NEW.code = 'deposit'
+     AND NOT (NEW.status = 'met' AND NEW.method IN ('payment', 'waiver')) THEN
+    RAISE EXCEPTION 'admissions.deposit_condition_locked: a deposit is met only by its payment or an approved waiver'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NEW.method IS NOT DISTINCT FROM 'payment' AND OLD.method IS DISTINCT FROM 'payment'
+     AND (NEW.code <> 'deposit' OR CURRENT_USER <> 'fn_admissions_offers') THEN
+    RAISE EXCEPTION 'admissions.deposit_condition_locked: only a deposit is met by payment'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+COMMENT ON FUNCTION admissions.guard_deposit_condition() IS
+  'Offer condition guard: a deposit is met only by its payment or an approved waiver (Milestone 2 task 5).';
+CREATE TRIGGER guard_deposit BEFORE UPDATE ON admissions.offer_conditions
+  FOR EACH ROW EXECUTE FUNCTION admissions.guard_deposit_condition();
+
+-- The definers' update policy checks that the signed-in person decides; a
+-- deposit met by its payment has no person, so it gets its own, as narrow
+-- as the trigger: a pending deposit, met by payment, with no decider.
+CREATE POLICY offers_update_deposit ON admissions.offer_conditions FOR UPDATE
+  TO fn_admissions_offers
+  USING (status = 'pending' AND code = 'deposit')
+  WITH CHECK (code = 'deposit' AND status = 'met' AND method = 'payment' AND decided_by IS NULL);
+
+-- ---------------------------------------------------------------------------
+-- Issuing an offer with the deposit flag (app_api, the counsellor)
+-- ---------------------------------------------------------------------------
+
+-- As admissions.issue_offer() (task 27), plus the condition `deposit` when
+-- p_deposit is true: the API sets it from finance.intake_deposit() for the
+-- application's intake (D9: asked in its own transaction). A deposit makes
+-- the offer conditional. The counsellor's own codes never include it.
+CREATE FUNCTION admissions.issue_offer_v2(p_application_id uuid, p_conditions text[],
+                                          p_response_days integer,
+                                          p_program_authorization_id uuid, p_deposit boolean)
+  RETURNS uuid
+  LANGUAGE plpgsql
+  VOLATILE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_app admissions.applications%ROWTYPE;
+  v_conditions text[] := COALESCE(p_conditions, ARRAY[]::text[]);
+  v_id uuid;
+BEGIN
+  v_app := admissions.offers_application(p_application_id);
+  PERFORM admissions.assert_offer_counsellor(v_app);
+  IF v_app.status NOT IN ('submitted', 'under_review', 'waitlisted', 'offer_made') THEN
+    RAISE EXCEPTION 'admissions.application_not_open: an offer needs an open application'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF admissions.has_live_offer(v_app.id) THEN
+    RAISE EXCEPTION 'admissions.offer_live: the application has a live offer'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF pg_catalog.cardinality(admissions.offer_blockers(v_app.id)) > 0 THEN
+    RAISE EXCEPTION 'admissions.offer_blocked: eligibility or identity is not settled'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_program_authorization_id IS NULL THEN
+    RAISE EXCEPTION 'admissions.gate_required: an offer keeps the gate''s authorization'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_deposit IS NULL OR p_response_days IS NULL OR p_response_days NOT BETWEEN 7 AND 60
+     OR pg_catalog.cardinality(v_conditions) > 4
+     OR EXISTS (SELECT 1 FROM pg_catalog.unnest(v_conditions) c(code)
+                 WHERE c.code IS NULL
+                    OR c.code NOT IN ('final_transcript', 'english_test_result',
+                                      'qualification_completion', 'original_documents'))
+     OR (SELECT pg_catalog.count(DISTINCT c.code) FROM pg_catalog.unnest(v_conditions) c(code))
+        <> pg_catalog.cardinality(v_conditions) THEN
+    RAISE EXCEPTION 'admissions.offer_invalid: response window or conditions'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF (SELECT pg_catalog.count(*) FROM admissions.offers o WHERE o.application_id = v_app.id) >= 5 THEN
+    RAISE EXCEPTION 'admissions.offer_limit: too many offers for this application'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_deposit THEN
+    v_conditions := v_conditions || 'deposit'::text;
+  END IF;
+  INSERT INTO admissions.offers (application_id, kind, response_days, expires_at, issued_by,
+                                 issued_for_tenant_id, program_authorization_id)
+  VALUES (v_app.id,
+          CASE WHEN pg_catalog.cardinality(v_conditions) > 0 THEN 'conditional'
+               ELSE 'unconditional' END,
+          p_response_days, pg_catalog.now() + pg_catalog.make_interval(days => p_response_days),
+          app.person_id(), v_app.handling_tenant_id, p_program_authorization_id)
+  RETURNING id INTO v_id;
+  INSERT INTO admissions.offer_conditions (offer_id, code)
+  SELECT v_id, c.code FROM pg_catalog.unnest(v_conditions) c(code);
+  IF v_app.status <> 'offer_made' THEN
+    UPDATE admissions.applications a SET status = 'offer_made' WHERE a.id = v_app.id;
+  END IF;
+  PERFORM admissions.queue_applicant_notice(v_app, 'offer_issued', v_id);
+  RETURN v_id;
+END
+$fn$;
+COMMENT ON FUNCTION admissions.issue_offer_v2(uuid, text[], integer, uuid, boolean) IS
+  'The counsellor issues an offer, with the deposit condition when the intake asks for one (CMS-ADM-04; Milestone 2 task 5).';
+
+-- ---------------------------------------------------------------------------
+-- What finance needs to bill the deposit (app_api, app_api_hq)
+-- ---------------------------------------------------------------------------
+
+-- A deposit condition that may be billed: pending, on an accepted offer.
+-- Answers the applicant and the intake only, so finance can check the
+-- bill-to person and the deposit fee item; no row otherwise.
+CREATE FUNCTION admissions.deposit_billing_facts(p_condition_id uuid)
+  RETURNS TABLE (person_id uuid, intake_id uuid)
+  LANGUAGE sql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+  SELECT a.person_id, a.intake_id
+    FROM admissions.offer_conditions c
+    JOIN admissions.offers o ON o.id = c.offer_id
+    JOIN admissions.applications a ON a.id = o.application_id
+   WHERE c.id = p_condition_id AND c.code = 'deposit' AND c.status = 'pending'
+     AND o.status = 'accepted'
+$fn$;
+COMMENT ON FUNCTION admissions.deposit_billing_facts(uuid) IS
+  'The applicant and intake of a pending deposit condition of an accepted offer, for the deposit invoice (Milestone 2 task 5).';
+
+-- ---------------------------------------------------------------------------
+-- The worker: pending deposits, and meeting one once it is paid (app_worker)
+-- ---------------------------------------------------------------------------
+
+-- Pending deposit conditions of accepted offers in id order after p_after
+-- (NULL: from the start), at most p_limit (1 to 500): condition ids only,
+-- keyset pages so unpaid ones never hide the rest.
+CREATE FUNCTION admissions.pending_deposit_conditions(p_after uuid, p_limit integer)
+  RETURNS TABLE (condition_id uuid)
+  LANGUAGE sql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+  SELECT c.id
+    FROM admissions.offer_conditions c
+    JOIN admissions.offers o ON o.id = c.offer_id
+   WHERE c.code = 'deposit' AND c.status = 'pending' AND o.status = 'accepted'
+     AND (p_after IS NULL OR c.id > p_after)
+   ORDER BY c.id
+   LIMIT LEAST(GREATEST(COALESCE(p_limit, 0), 1), 500)
+$fn$;
+COMMENT ON FUNCTION admissions.pending_deposit_conditions(uuid, integer) IS
+  'Pending deposit conditions of accepted offers, for the deposit job (Milestone 2 task 5).';
+
+-- Marks a pending deposit condition of an accepted offer met by payment, after
+-- the worker found its deposit invoice paid in finance. Returns the
+-- application's id when this call met it (for the audit event); NULL when it
+-- was not pending any more (met before, by payment or waiver, or its offer
+-- ended): a second run is a no-op. The applicant is told.
+CREATE FUNCTION admissions.meet_deposit_condition(p_condition_id uuid)
+  RETURNS uuid
+  LANGUAGE plpgsql
+  VOLATILE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_app admissions.applications%ROWTYPE;
+BEGIN
+  SELECT a.* INTO v_app
+    FROM admissions.offer_conditions c
+    JOIN admissions.offers o ON o.id = c.offer_id
+    JOIN admissions.applications a ON a.id = o.application_id
+   WHERE c.id = p_condition_id AND c.code = 'deposit' AND c.status = 'pending'
+     AND o.status = 'accepted'
+     FOR UPDATE OF c;
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+  UPDATE admissions.offer_conditions c
+     SET status = 'met', method = 'payment', decided_at = pg_catalog.now()
+   WHERE c.id = p_condition_id AND c.status = 'pending';
+  PERFORM admissions.queue_applicant_notice(v_app, 'condition_decided', p_condition_id);
+  RETURN v_app.id;
+END
+$fn$;
+COMMENT ON FUNCTION admissions.meet_deposit_condition(uuid) IS
+  'The worker marks a pending deposit condition met once its invoice is paid through hosted checkout (Milestone 2 task 5).';
+
+-- ---------------------------------------------------------------------------
+-- Grants (they must match apps/api/src/platform/db/checks/rls-manifest.ts)
+-- ---------------------------------------------------------------------------
+
+REVOKE ALL ON FUNCTION
+  admissions.guard_deposit_condition(),
+  admissions.issue_offer_v2(uuid, text[], integer, uuid, boolean),
+  admissions.deposit_billing_facts(uuid),
+  admissions.pending_deposit_conditions(uuid, integer),
+  admissions.meet_deposit_condition(uuid)
+  FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION admissions.issue_offer_v2(uuid, text[], integer, uuid, boolean)
+  TO app_api;
+GRANT EXECUTE ON FUNCTION admissions.deposit_billing_facts(uuid) TO app_api, app_api_hq;
+GRANT EXECUTE ON FUNCTION admissions.pending_deposit_conditions(uuid, integer),
+  admissions.meet_deposit_condition(uuid)
+  TO app_worker;
+
+-- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
+-- only for the hand-over and revoked right after.
+GRANT CREATE ON SCHEMA admissions TO fn_admissions_offers;
+ALTER FUNCTION admissions.issue_offer_v2(uuid, text[], integer, uuid, boolean)
+  OWNER TO fn_admissions_offers;
+ALTER FUNCTION admissions.deposit_billing_facts(uuid) OWNER TO fn_admissions_offers;
+ALTER FUNCTION admissions.pending_deposit_conditions(uuid, integer) OWNER TO fn_admissions_offers;
+ALTER FUNCTION admissions.meet_deposit_condition(uuid) OWNER TO fn_admissions_offers;
+REVOKE CREATE ON SCHEMA admissions FROM fn_admissions_offers;

@@ -67,6 +67,12 @@ export const FeeKindSchema = z.enum([
   'initial',
   'renewal',
   'per_student',
+  /**
+   * An intake's deposit (Milestone 2 task 5, Q-8): an HQ default item that
+   * names its intake; when HQ's approved version in force holds one, the
+   * intake's offers carry the `deposit` condition.
+   */
+  'deposit',
 ]);
 
 /** Path of the routes of a book. */
@@ -243,7 +249,14 @@ export const StudentAwardSchema = z.strictObject({
 /** Body of POST .../invoices: a draft priced from an approved fee version. */
 export const DraftInvoiceRequestSchema = z
   .strictObject({
+    /** The student billed, or for a deposit invoice the applicant. */
     studentPersonId: UUID,
+    /**
+     * A deposit invoice (Milestone 2 task 5): the pending deposit condition
+     * of the applicant's accepted offer. HQ book only, one line: the
+     * intake's deposit item.
+     */
+    depositConditionId: UUID.optional(),
     feeTenantId: UUID,
     feeScheduleVersionId: UUID,
     /** A plan of the same version, or a due date. */
@@ -306,6 +319,8 @@ export const InvoiceSchema = z.strictObject({
   invoiceNumber: z.string().nullable(),
   status: z.enum(['draft', 'issued', 'cancelled']),
   studentPersonId: UUID,
+  /** Set on a deposit invoice: the offer condition it pays (Milestone 2 task 5). */
+  depositConditionId: UUID.nullable(),
   feeTenantId: UUID,
   feeScheduleVersionId: UUID,
   currency: CurrencyCodeSchema,
