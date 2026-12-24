@@ -97,7 +97,7 @@ async function reportPrecheck(
   return mapped(() =>
     withTransactionContext(db, context, async (tx) => {
       const result = await tx.execute<{ verdict: string }>(
-        sql`SELECT services.safeguarding_report_precheck_v2(
+        sql`SELECT services.safeguarding_report_precheck_v3(
                      ${tenantId}::uuid, ${index}::bytea, ${input.subjectPersonId ?? null}::uuid,
                      ${input.priority}, ${correlation()}::uuid) AS verdict`,
       );
@@ -168,7 +168,7 @@ async function storeReport(
   }>(
     sql`SELECT ticket_id_out::text AS ticket_id_out, assigned_out, first_over_limit_out,
                unassigned_alert_out
-          FROM services.report_safeguarding_concern_v2(
+          FROM services.report_safeguarding_concern_v3(
                  ${tenantId}::uuid, ${input.priority},
                  ${report.routedSubject}::uuid, ${index.hmac}::bytea,
                  ${index.keyVersion}::integer, ${Buffer.from(envelopes.reporter)}::bytea,
