@@ -42977,6 +42977,203 @@ COMMENT ON COLUMN admissions.public_catalog_listings.published_to IS 'class=publ
 COMMENT ON COLUMN admissions.public_catalog_listings.synced_at IS 'class=internal';
 
 --
+-- Name: section_memberships; Type: TABLE; Schema: sis; Owner: app_migrator
+--
+
+CREATE TABLE sis.section_memberships (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    student_id uuid NOT NULL,
+    course_enrollment_id uuid NOT NULL,
+    section_id uuid NOT NULL,
+    valid_from timestamp with time zone DEFAULT now() NOT NULL,
+    valid_to timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT section_memberships_valid_range CHECK (((valid_to IS NULL) OR (valid_to >= valid_from)))
+);
+
+ALTER TABLE ONLY sis.section_memberships FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE sis.section_memberships OWNER TO app_migrator;
+
+--
+-- Name: TABLE section_memberships; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON TABLE sis.section_memberships IS 'The section of a course enrollment over time; a section change is not a new attempt (task 29).';
+
+--
+-- Name: COLUMN section_memberships.id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_memberships.id IS 'class=internal';
+
+--
+-- Name: COLUMN section_memberships.student_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_memberships.student_id IS 'class=internal';
+
+--
+-- Name: COLUMN section_memberships.course_enrollment_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_memberships.course_enrollment_id IS 'class=internal';
+
+--
+-- Name: COLUMN section_memberships.section_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_memberships.section_id IS 'class=internal';
+
+--
+-- Name: COLUMN section_memberships.valid_from; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_memberships.valid_from IS 'class=internal';
+
+--
+-- Name: COLUMN section_memberships.valid_to; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_memberships.valid_to IS 'class=internal';
+
+--
+-- Name: COLUMN section_memberships.created_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_memberships.created_at IS 'class=internal';
+
+--
+-- Name: section_staff; Type: TABLE; Schema: sis; Owner: app_migrator
+--
+
+CREATE TABLE sis.section_staff (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    section_id uuid NOT NULL,
+    person_id uuid NOT NULL,
+    roster_role text NOT NULL,
+    is_primary boolean DEFAULT false NOT NULL,
+    is_instructor_of_record boolean DEFAULT false NOT NULL,
+    valid_from timestamp with time zone DEFAULT now() NOT NULL,
+    valid_to timestamp with time zone,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    row_version bigint DEFAULT 1 NOT NULL,
+    CONSTRAINT section_staff_roster_role_known CHECK ((roster_role = ANY (ARRAY['teacher'::text, 'marker'::text, 'moderator'::text, 'proctor'::text, 'administrator'::text]))),
+    CONSTRAINT section_staff_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT section_staff_valid_range CHECK (((valid_to IS NULL) OR (valid_to >= valid_from)))
+);
+
+ALTER TABLE sis.section_staff OWNER TO app_migrator;
+
+--
+-- Name: TABLE section_staff; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON TABLE sis.section_staff IS 'Roster roles of a section over time; person ids only, read by app.scope_sections (task M2-13).';
+
+--
+-- Name: COLUMN section_staff.id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.id IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.section_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.section_id IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.person_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.roster_role; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.roster_role IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.is_primary; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.is_primary IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.is_instructor_of_record; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.is_instructor_of_record IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.valid_from; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.valid_from IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.valid_to; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.valid_to IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.created_by; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.created_by IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.created_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.updated_by; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.updated_by IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.updated_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.updated_at IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.row_version; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.row_version IS 'class=internal';
+
+--
+-- Name: scope_sections; Type: VIEW; Schema: app; Owner: app_migrator
+--
+
+CREATE VIEW app.scope_sections WITH (security_invoker='true') AS
+ SELECT m.section_id
+   FROM sis.section_memberships m
+  WHERE ((m.student_id = ( SELECT app.person_id() AS person_id)) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())))
+UNION ALL
+ SELECT s.section_id
+   FROM sis.section_staff s
+  WHERE ((s.person_id = ( SELECT app.person_id() AS person_id)) AND (s.valid_from <= now()) AND ((s.valid_to IS NULL) OR (s.valid_to > now())));
+
+ALTER VIEW app.scope_sections OWNER TO app_migrator;
+
+--
+-- Name: VIEW scope_sections; Type: COMMENT; Schema: app; Owner: app_migrator
+--
+
+COMMENT ON VIEW app.scope_sections IS 'The sections the caller studies in or staffs now (data model 2.19.1, task M2-13).';
+
+--
 -- Name: scope_students; Type: VIEW; Schema: app; Owner: app_migrator
 --
 
@@ -55330,73 +55527,6 @@ COMMENT ON COLUMN sis.idempotency_keys.created_at IS 'class=internal';
 COMMENT ON COLUMN sis.idempotency_keys.expires_at IS 'class=internal';
 
 --
--- Name: section_memberships; Type: TABLE; Schema: sis; Owner: app_migrator
---
-
-CREATE TABLE sis.section_memberships (
-    id uuid DEFAULT app.uuidv7() NOT NULL,
-    student_id uuid NOT NULL,
-    course_enrollment_id uuid NOT NULL,
-    section_id uuid NOT NULL,
-    valid_from timestamp with time zone DEFAULT now() NOT NULL,
-    valid_to timestamp with time zone,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT section_memberships_valid_range CHECK (((valid_to IS NULL) OR (valid_to >= valid_from)))
-);
-
-ALTER TABLE ONLY sis.section_memberships FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE sis.section_memberships OWNER TO app_migrator;
-
---
--- Name: TABLE section_memberships; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON TABLE sis.section_memberships IS 'The section of a course enrollment over time; a section change is not a new attempt (task 29).';
-
---
--- Name: COLUMN section_memberships.id; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.section_memberships.id IS 'class=internal';
-
---
--- Name: COLUMN section_memberships.student_id; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.section_memberships.student_id IS 'class=internal';
-
---
--- Name: COLUMN section_memberships.course_enrollment_id; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.section_memberships.course_enrollment_id IS 'class=internal';
-
---
--- Name: COLUMN section_memberships.section_id; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.section_memberships.section_id IS 'class=internal';
-
---
--- Name: COLUMN section_memberships.valid_from; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.section_memberships.valid_from IS 'class=internal';
-
---
--- Name: COLUMN section_memberships.valid_to; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.section_memberships.valid_to IS 'class=internal';
-
---
--- Name: COLUMN section_memberships.created_at; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.section_memberships.created_at IS 'class=internal';
-
---
 -- Name: sections; Type: TABLE; Schema: sis; Owner: app_migrator
 --
 
@@ -58405,6 +58535,20 @@ ALTER TABLE ONLY sis.section_memberships
     ADD CONSTRAINT section_memberships_student_id_unique UNIQUE (student_id, id);
 
 --
+-- Name: section_staff section_staff_no_overlap; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.section_staff
+    ADD CONSTRAINT section_staff_no_overlap EXCLUDE USING gist (section_id WITH =, person_id WITH =, roster_role WITH =, tstzrange(valid_from, valid_to) WITH &&);
+
+--
+-- Name: section_staff section_staff_pkey; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.section_staff
+    ADD CONSTRAINT section_staff_pkey PRIMARY KEY (id);
+
+--
 -- Name: sections sections_code_unique; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
 --
 
@@ -59986,10 +60130,22 @@ CREATE INDEX program_enrollments_intake_idx ON sis.program_enrollments USING btr
 CREATE INDEX program_enrollments_via_idx ON sis.program_enrollments USING btree (enrolled_via_tenant_id, student_id);
 
 --
+-- Name: section_memberships_scope_idx; Type: INDEX; Schema: sis; Owner: app_migrator
+--
+
+CREATE INDEX section_memberships_scope_idx ON sis.section_memberships USING btree (student_id, section_id) INCLUDE (valid_from, valid_to);
+
+--
 -- Name: section_memberships_section_idx; Type: INDEX; Schema: sis; Owner: app_migrator
 --
 
 CREATE INDEX section_memberships_section_idx ON sis.section_memberships USING btree (section_id) WHERE (valid_to IS NULL);
+
+--
+-- Name: section_staff_person_idx; Type: INDEX; Schema: sis; Owner: app_migrator
+--
+
+CREATE INDEX section_staff_person_idx ON sis.section_staff USING btree (person_id, section_id) INCLUDE (valid_from, valid_to);
 
 --
 -- Name: student_tenant_links_scope_idx; Type: INDEX; Schema: sis; Owner: app_migrator
@@ -63226,6 +63382,12 @@ CREATE TRIGGER guard_structure_write BEFORE INSERT OR UPDATE ON sis.course_offer
 CREATE TRIGGER guard_structure_write BEFORE INSERT OR UPDATE ON sis.intakes FOR EACH ROW EXECUTE FUNCTION sis.guard_structure_write();
 
 --
+-- Name: section_staff guard_structure_write; Type: TRIGGER; Schema: sis; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_structure_write BEFORE INSERT OR UPDATE ON sis.section_staff FOR EACH ROW EXECUTE FUNCTION sis.guard_structure_write();
+
+--
 -- Name: sections guard_structure_write; Type: TRIGGER; Schema: sis; Owner: app_migrator
 --
 
@@ -64908,6 +65070,13 @@ ALTER TABLE ONLY sis.section_memberships
 
 ALTER TABLE ONLY sis.section_memberships
     ADD CONSTRAINT section_memberships_section_id_fkey FOREIGN KEY (section_id) REFERENCES sis.sections(id);
+
+--
+-- Name: section_staff section_staff_section_id_fkey; Type: FK CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.section_staff
+    ADD CONSTRAINT section_staff_section_id_fkey FOREIGN KEY (section_id) REFERENCES sis.sections(id);
 
 --
 -- Name: sections sections_course_offering_id_fkey; Type: FK CONSTRAINT; Schema: sis; Owner: app_migrator
@@ -81131,6 +81300,32 @@ GRANT UPDATE(published_to) ON TABLE admissions.public_catalog_listings TO fn_adm
 GRANT UPDATE(synced_at) ON TABLE admissions.public_catalog_listings TO fn_admissions_listing;
 
 --
+-- Name: TABLE section_memberships; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE sis.section_memberships TO app_api;
+GRANT SELECT ON TABLE sis.section_memberships TO app_api_hq;
+GRANT SELECT,INSERT ON TABLE sis.section_memberships TO fn_sis_courses;
+
+--
+-- Name: COLUMN section_memberships.valid_to; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(valid_to) ON TABLE sis.section_memberships TO fn_sis_courses;
+
+--
+-- Name: TABLE section_staff; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE sis.section_staff TO app_api;
+
+--
+-- Name: TABLE scope_sections; Type: ACL; Schema: app; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE app.scope_sections TO app_api;
+
+--
 -- Name: TABLE scope_students; Type: ACL; Schema: app; Owner: app_migrator
 --
 
@@ -86847,20 +87042,6 @@ GRANT INSERT(resource_type) ON TABLE sis.idempotency_keys TO app_api;
 --
 
 GRANT INSERT(resource_id) ON TABLE sis.idempotency_keys TO app_api;
-
---
--- Name: TABLE section_memberships; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE sis.section_memberships TO app_api;
-GRANT SELECT ON TABLE sis.section_memberships TO app_api_hq;
-GRANT SELECT,INSERT ON TABLE sis.section_memberships TO fn_sis_courses;
-
---
--- Name: COLUMN section_memberships.valid_to; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT UPDATE(valid_to) ON TABLE sis.section_memberships TO fn_sis_courses;
 
 --
 -- Name: TABLE sections; Type: ACL; Schema: sis; Owner: app_migrator

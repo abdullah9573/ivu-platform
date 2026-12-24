@@ -72,15 +72,17 @@ function errorCode(error: unknown): string | undefined {
   return undefined;
 }
 
-type ProbeOutcome =
+/** What a probe ended with. */
+export type ProbeOutcome =
   { kind: 'refused' } | { kind: 'ok'; value: unknown } | { kind: 'error'; code: string };
 
 /** A probe context: a tenant scope, or self scope when `personId` is set. */
-function probeContext(tenantIds: readonly string[], personId: string | null = null) {
+export function probeContext(tenantIds: readonly string[], personId: string | null = null) {
   return { tenantIds, personId, scopeAll: false } satisfies TransactionContext;
 }
 
-async function probe(
+/** Runs `work` in a transaction that is always rolled back; a 42501 refusal is `refused`. */
+export async function probe(
   clients: DatabaseClients,
   context: TransactionContext,
   work: (tx: ContextTransaction) => Promise<unknown>,
@@ -98,7 +100,8 @@ async function probe(
   }
 }
 
-function rowCount(value: unknown): number {
+/** The rows a write probe touched. */
+export function rowCount(value: unknown): number {
   return (value as { rowCount?: number | null }).rowCount ?? 0;
 }
 
@@ -111,7 +114,7 @@ function rowCount(value: unknown): number {
  * statement, so it changed nothing and is not a finding here (foreign keys
  * and append-only triggers refuse such writes on purpose).
  */
-async function blindWriteViolations(
+export async function blindWriteViolations(
   clients: DatabaseClients,
   context: TransactionContext,
   table: SQL,
