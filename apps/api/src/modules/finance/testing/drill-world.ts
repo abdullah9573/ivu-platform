@@ -24,10 +24,13 @@ import {
 } from '../../../platform/db/testing/identity-fixtures.js';
 import { lifecycleReadyFor } from '../../../platform/db/testing/onboarding-fixtures.js';
 import { makeTestStudent } from '../../../platform/db/testing/student-fixtures.js';
+import { APP_DATABASE } from '../../../platform/db/testing/postgres-container.js';
 import {
+  connect,
   createTestClients,
   type TestDatabase,
 } from '../../../platform/db/testing/test-database.js';
+import { MIGRATOR_ROLE } from '../../../platform/db/roles.js';
 import { LocalKeyStore } from '../../../platform/key-store/testing/local-key-store.js';
 import { createCalendar, createIntake, createSession } from '../../sis/index.js';
 import { transitionRule } from '../../tenancy/index.js';
@@ -131,6 +134,7 @@ async function drillIntake(api: DatabaseClients): Promise<string> {
 
 /** Builds a drill world in `db`: clients, the operator, the HQ people and an intake. */
 export async function drillWorld(db: TestDatabase): Promise<DrillWorld> {
+  if (db === APP_DATABASE) throw new Error('the drill runs only in a scratch database');
   await seedTestCountry(db);
   const api = createTestClients('app_api', db);
   const worker = createTestClients('app_worker', db);
@@ -250,6 +254,8 @@ export interface DrillFranchise {
   readonly staff: readonly FakePerson[];
   readonly officer: FakePerson;
   readonly students: readonly FakePerson[];
+  /** How many course enrollments each student has (the learning the drill follows). */
+  readonly courses: readonly number[];
 }
 
 /** An active franchise with a centre, an admin, a centre manager, a finance officer and two students. */
@@ -270,5 +276,56 @@ export async function liveFranchise(world: DrillWorld): Promise<DrillFranchise> 
     await enrolStudent(world, franchise, 'drill-student-a'),
     await enrolStudent(world, centre, 'drill-student-b'),
   ];
-  return { franchise, centre, staff, officer, students };
+  await enrolInCourse(world, students[0]!, franchise);
+  return { franchise, centre, staff, officer, students, courses: [1, 0] };
+}
+
+/** A fixture course of the catalog (refdata/fixtures) and its version. */
+const EX101 = '019b2a01-0000-7000-8000-000000000301';
+const EX101_V1 = '019b2a01-0000-7000-8000-000000000302';
+const COURSE_TABLES = ['sis.course_offerings', 'sis.course_enrollments', 'sis.program_enrollments'];
+
+/**
+ * Gives the student a course enrollment in the drill's term through their
+ * program enrollment, as the table owner (the registration path has its own
+ * suite, task 29): the learning the drill follows through the closure.
+ */
+export async function enrolInCourse(
+  world: DrillWorld,
+  student: FakePerson,
+  tenantId: string,
+): Promise<void> {
+  const client = await connect(MIGRATOR_ROLE, world.db);
+  try {
+    await client.query('BEGIN');
+    for (const table of COURSE_TABLES) {
+      await client.query(`ALTER TABLE ${table} NO FORCE ROW LEVEL SECURITY`);
+    }
+    const offering = await client.query<{ id: string }>(
+      `INSERT INTO sis.course_offerings (course_version_id, session_id, delivery_mode,
+         created_by, updated_by)
+       SELECT $1, i.session_id, 'async', $2, $2 FROM sis.intakes i WHERE i.id = $3
+       RETURNING id::text`,
+      [EX101_V1, student.personId, world.intakeId],
+    );
+    await client.query(
+      `INSERT INTO sis.course_enrollments (student_id, program_enrollment_id, course_offering_id,
+         course_id, course_version_id, session_id, delivering_tenant_id, attempt_no,
+         repeat_code, created_by)
+       SELECT $1, e.id, o.id, $2, o.course_version_id, o.session_id, $3, 1, 'first', $1
+         FROM sis.course_offerings o, sis.program_enrollments e
+        WHERE o.id = $4 AND e.student_id = $1`,
+      [student.personId, EX101, tenantId, offering.rows[0]!.id],
+    );
+    await client.query('SET CONSTRAINTS ALL IMMEDIATE');
+    for (const table of COURSE_TABLES) {
+      await client.query(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`);
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    await client.end();
+  }
 }

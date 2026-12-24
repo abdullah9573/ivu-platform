@@ -8,10 +8,13 @@ import {
   type DrillWorld,
 } from './testing/drill-world.js';
 import {
-  enrollmentsServedByHq,
+  enrollmentsServedByHqAlone,
   expectStaffAccessEnded,
+  expectStaffAccessHeld,
   expectStudentsKeepAccess,
+  franchiseLinks,
   problemOf,
+  registrarHistory,
   teachOutLinksToHq,
 } from './testing/drill-checks.js';
 import {
@@ -29,12 +32,12 @@ import { decideRefund, requestRefund } from './refunds/application/refunds.js';
 // Closure drill, phase 2 (Milestone 1 task 53; SRS REG-06, HEF-12, FMS-10
 // "exit simulation preserves grades, learning access, records and refund
 // obligations"): after the termination, the exit case moves every student
-// to HQ and ends every franchise person's access; the exit waits until the
-// refund obligation of the franchise book is met (task 54, franchise
-// closed: everything paid back), then two people complete it. Every
-// student keeps their record, study and sign-in throughout, and HQ serves
-// them from the teach-out on. Everything is fake. scratch_drill_exit is
-// used only by this file.
+// to HQ (teach-out links; the franchise links close) and ends every
+// franchise person's access and sessions; the exit waits until the refund
+// obligation of the franchise book is met (task 54, franchise closed:
+// everything paid back), then two people complete it. The setup runs the
+// exit case and checks the state before it, so the tests run in any order.
+// Everything is fake. scratch_drill_exit is used only by this file.
 
 describe('closure drill: exit and teach-out (M1-53)', () => {
   let world: DrillWorld;
@@ -46,43 +49,50 @@ describe('closure drill: exit and teach-out (M1-53)', () => {
     drill = await liveFranchise(world);
     const book = await openBook(world, drill.franchise);
     const student = drill.students[0]!;
-    const payment = await payInvoice(
-      world,
-      book,
-      student,
-      await issuedInvoice(world, book, student),
-    );
+    const invoice = await issuedInvoice(world, book, student);
+    const payment = await payInvoice(world, book, student, invoice);
     await terminateFranchise(world, drill);
-    const refund = await requestRefund(
-      world.api.writer,
-      await writeOf(world, drill.officer, drill.franchise),
-      payment,
-      { amountMinor: FEE_MINOR, reasonCode: 'franchise_closed' },
-    );
-    refundId = refund.refund.id;
+    const write = await writeOf(world, drill.officer, drill.franchise);
+    const body = { amountMinor: FEE_MINOR, reasonCode: 'franchise_closed' } as const;
+    refundId = (await requestRefund(world.api.writer, write, payment, body)).refund.id;
+    // The state before the exit case.
+    await expectStaffAccessHeld(world, drill);
+    expect(await teachOutLinksToHq(world, drill)).toBe(0);
+    expect(await franchiseLinks(world, drill)).toBe(drill.students.length);
+    expect(await enrollmentsServedByHqAlone(world, drill)).toBe(0);
+    await runExitCase(world, drill);
   }, 240_000);
 
   afterAll(async () => {
     await Promise.all([world?.api.close(), world?.worker.close()]);
   });
 
-  it('moves every student to HQ and ends the access of every franchise person', async () => {
-    expect(await teachOutLinksToHq(world, drill)).toBe(0);
-    await runExitCase(world, drill);
+  it('moves every student to HQ, where the registrar reads their whole history', async () => {
     expect(await teachOutLinksToHq(world, drill)).toBe(drill.students.length);
-    await expectStaffAccessEnded(world, drill);
-    expect(await enrollmentsServedByHq(world, drill)).toBe(drill.students.length);
+    expect(await franchiseLinks(world, drill)).toBe(0);
+    expect(await enrollmentsServedByHqAlone(world, drill)).toBe(drill.students.length);
+    for (const [index, student] of drill.students.entries()) {
+      const history = await registrarHistory(world, student);
+      expect(history).toMatchObject({ programs: ['active'], courses: drill.courses[index] });
+    }
     await expectStudentsKeepAccess(world, drill);
   });
 
-  it('waits for the refund obligation, which HQ finance meets', async () => {
-    const write = await writeOf(world, world.people.directorA, drill.franchise);
-    expect(await problemOf(requestExit(world.api.writer, write, { reasonCode: 'exit' }))).toEqual({
-      status: 409,
-      code: 'franchise.exit_refunds_open',
-    });
+  it('ends the access and sessions of every franchise person', async () => {
+    await expectStaffAccessEnded(world, drill);
+  });
+
+  it('exits by two people only once HQ finance has met the refund obligation', async () => {
     const approver = world.people.hqFinanceApprover;
-    await decideRefund(
+    const caller = await callerOf(world, approver);
+    const context = { tenantIds: caller.tenantIds, personId: approver.personId, scopeAll: false };
+    const before = await readExitRefundObligations(world.api.writer, context, drill.franchise);
+    expect(before.refundsInFlight).toBe(1);
+    const exitWrite = await writeOf(world, world.people.directorA, drill.franchise);
+    expect(
+      await problemOf(requestExit(world.api.writer, exitWrite, { reasonCode: 'exit' })),
+    ).toEqual({ status: 409, code: 'franchise.exit_refunds_open' });
+    const decision = await decideRefund(
       world.api.writer,
       drillProvider,
       await writeOf(world, approver, drill.franchise),
@@ -90,18 +100,11 @@ describe('closure drill: exit and teach-out (M1-53)', () => {
       'approve',
       drillNow,
     );
-    const caller = await callerOf(world, approver);
-    const obligations = await readExitRefundObligations(
-      world.api.writer,
-      { tenantIds: caller.tenantIds, personId: approver.personId, scopeAll: false },
-      drill.franchise,
-    );
-    expect(obligations).toMatchObject({ refundsInFlight: 0, payments: [] });
-  });
-
-  it('exits by two people while every student keeps access under HQ', async () => {
+    expect(decision.refund).toMatchObject({ status: 'succeeded', amountMinor: FEE_MINOR });
+    const after = await readExitRefundObligations(world.api.writer, context, drill.franchise);
+    expect(after).toMatchObject({ refundsInFlight: 0, payments: [] });
     await exitFranchise(world, drill);
     await expectStudentsKeepAccess(world, drill);
-    expect(await enrollmentsServedByHq(world, drill)).toBe(drill.students.length);
+    expect(await enrollmentsServedByHqAlone(world, drill)).toBe(drill.students.length);
   });
 });

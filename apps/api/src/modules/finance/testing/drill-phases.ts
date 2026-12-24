@@ -51,13 +51,16 @@ export async function runExitCase(world: DrillWorld, drill: DrillFranchise): Pro
   await moveExitStudents(world.api.writer, await writeOf(world, directorA, drill.franchise));
 }
 
-/** The two-person exit, which the database allows only once the exit case is done. */
+/** The two-person exit (one person alone is refused), allowed only once the exit case is done. */
 export async function exitFranchise(world: DrillWorld, drill: DrillFranchise): Promise<void> {
   const { directorA, directorB } = world.people;
   const exit = await requestExit(
     world.api.writer,
     await writeOf(world, directorA, drill.franchise),
     { reasonCode: 'exit' },
+  );
+  expect((await failureOf(approveChange(world, directorA, exit.change.id))).message).toContain(
+    'core.tenant_change_same_person',
   );
   await approveChange(world, directorB, exit.change.id);
   expect(await statusOf(world, drill.franchise)).toBe('exited');
