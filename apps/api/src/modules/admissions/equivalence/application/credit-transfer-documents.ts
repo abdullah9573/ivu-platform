@@ -4,7 +4,12 @@ import { sql } from 'drizzle-orm';
 import { HQ_TENANT_ID, withTransactionContext, type Database } from '../../../../platform/index.js';
 import type { ObjectStorage } from '../../../files/index.js';
 import { presignStaffDocument } from '../../eligibility/application/staff-documents.js';
-import { auditEquivalence, hqContext, mapped, type EquivalenceCaller } from './equivalence.js';
+import {
+  auditEquivalence,
+  hqContext,
+  mapped,
+  type EquivalenceCaller,
+} from './equivalence-common.js';
 
 // The approver's evidence download (Milestone 1 task 56; CMS-ADM-02;
 // Decisions 51), split out of equivalence.ts under the size rule (owner

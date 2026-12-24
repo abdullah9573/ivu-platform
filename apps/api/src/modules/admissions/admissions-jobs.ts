@@ -327,6 +327,30 @@ export async function deleteOffboardedLeadsAfterHold(
   return { deleted, failed };
 }
 
+/** The duplicate-person sweeps: each step on its own, so one failing never stops the other. */
+async function runDuplicatePersonSweeps(
+  context: Parameters<ModuleJobSet['build']>[0],
+): Promise<void> {
+  let failed = false;
+  for (const sweep of [
+    () => unindexWithdrawnApplicants(context.pool),
+    () => flagOpenDuplicatePersons(context.pool, context.alert),
+  ]) {
+    try {
+      await sweep();
+    } catch {
+      failed = true;
+    }
+  }
+  if (failed) {
+    context.alert({
+      source: 'admissions',
+      code: 'duplicate-person-sweep-failed',
+      message: 'a duplicate-person sweep step failed; retried on the next run',
+    });
+  }
+}
+
 /**
  * The admissions module's job set for WorkerModule.forRoot(): the link
  * repair and, with the process's key store, the deferred lead shred.
@@ -367,27 +391,7 @@ export function admissionsJobSet(keyStore?: PersonalDataKeyStore): ModuleJobSet 
         {
           name: 'admissions-duplicate-persons',
           everyMs: 15 * 60 * 1000,
-          run: async () => {
-            // Each step on its own: one failing never stops the other.
-            let failed = false;
-            for (const sweep of [
-              () => unindexWithdrawnApplicants(context.pool),
-              () => flagOpenDuplicatePersons(context.pool, context.alert),
-            ]) {
-              try {
-                await sweep();
-              } catch {
-                failed = true;
-              }
-            }
-            if (failed) {
-              context.alert({
-                source: 'admissions',
-                code: 'duplicate-person-sweep-failed',
-                message: 'a duplicate-person sweep step failed; retried on the next run',
-              });
-            }
-          },
+          run: () => runDuplicatePersonSweeps(context),
         },
       ];
       if (keyStore !== undefined) {

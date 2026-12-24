@@ -8,12 +8,8 @@ import {
   type StartedOpenFga,
 } from '../testing/openfga-container.js';
 import { tuplesForEdges } from '../tuples/tuples.js';
-import {
-  OpenFgaChecker,
-  OpenFgaTupleStore,
-  isAccessControlRefusal,
-  type OpenFgaSettings,
-} from './openfga-clients.js';
+import { OpenFgaChecker, OpenFgaTupleStore, isAccessControlRefusal } from './openfga-clients.js';
+import { type OpenFgaSettings } from './openfga-types.js';
 
 // OpenFGA per-method limits against a real server (Milestone 1 task 5;
 // threat model FGA-1): OpenFGA's access control with Keycloak
