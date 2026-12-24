@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { decodeJwt } from 'jose';
 import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainers';
+import { specContainerLabels } from '../db/testing/shared-state.js';
 import { KeycloakIdentityAdmin } from './keycloak-identity-admin.js';
 import { ENROLMENT_LINK_LIFESPAN_SECONDS } from './identity-jobs/mfa-enrolment-job.js';
 
@@ -209,6 +210,8 @@ describe.skipIf(!LIVE)('Keycloak admin adapter against a live Keycloak (opt-in)'
       .withExposedPorts(8080)
       .withWaitStrategy(Wait.forHttp('/realms/ivu', 8080).forStatusCode(200))
       .withStartupTimeout(240_000)
+      // Shared local runs: removed by the next run after a crash (Ryuk is off).
+      .withLabels(specContainerLabels())
       .start();
     base = `http://${container.getHost()}:${container.getMappedPort(8080)}`;
     // Requests reach the container through the Docker port mapping, which

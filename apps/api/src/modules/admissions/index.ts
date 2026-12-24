@@ -10,17 +10,13 @@
 // through this file (ADR-009).
 export { AdmissionsModule } from './admissions.module.js';
 export type { AdmissionsModuleOptions } from './admissions.module.js';
-export {
-  LEAD_CONTACT_PURPOSE,
-  checkDuplicateLead,
-  createLead,
-  leadForm,
-  listLeads,
-  readLead,
-  stepLead,
-  withdrawLeadConsent,
-} from './leads/application/leads.js';
-export type { LeadCaller, LeadOutcome, LeadWrite } from './leads/application/leads.js';
+export { checkDuplicateLead } from './leads/application/check-duplicate-lead.js';
+export { createLead } from './leads/application/create-lead.js';
+export { LEAD_CONTACT_PURPOSE } from './leads/application/lead-access.js';
+export type { LeadCaller, LeadOutcome, LeadWrite } from './leads/application/lead-access.js';
+export { leadForm, listLeads, readLead } from './leads/application/lead-reads.js';
+export { stepLead } from './leads/application/step-lead.js';
+export { withdrawLeadConsent } from './leads/application/withdraw-lead-consent.js';
 export { decideLeadDispute, listLeadDisputes } from './leads/application/lead-disputes.js';
 export { readLeadDailyCap, setLeadDailyCap } from './leads/application/lead-daily-cap.js';
 export type { LeadDailyCapOutcome } from './leads/application/lead-daily-cap.js';
@@ -87,6 +83,12 @@ export {
   listDuplicatePersons,
   readDuplicatePerson,
 } from './duplicate-persons/application/duplicate-persons.js';
+// Two-officer release of a linked flag (Milestone 1 task 28c).
+export {
+  completeLinkRelease,
+  requestLinkRelease,
+  withdrawLinkRelease,
+} from './duplicate-persons/application/link-releases.js';
 export type {
   DuplicatePersonAction,
   DuplicatePersonOutcome,
@@ -95,7 +97,6 @@ export {
   confirmApplicantIdentity,
   decideEligibilityException,
   evaluateEligibility,
-  issueStaffDocumentDownload,
   listEligibilityExceptions,
   readHqEligibility,
   readOfferBlockers,
@@ -104,15 +105,17 @@ export {
   requestEligibilityException,
 } from './eligibility/application/eligibility.js';
 export type {
-  EligibilityCaller,
   EligibilityOutcomeView,
   HqEligibilityWrite,
   TenantEligibilityWrite,
 } from './eligibility/application/eligibility.js';
+export type { EligibilityCaller } from './eligibility/application/eligibility-common.js';
+// Staff document downloads (tasks 26 and 56), off until task 12's nosniff policy.
+export { issueCreditTransferDocumentDownload } from './equivalence/application/credit-transfer-documents.js';
+export { issueStaffDocumentDownload } from './eligibility/application/staff-documents.js';
 export {
   createCreditTransferRequest,
   decideCreditTransfer,
-  issueCreditTransferDocumentDownload,
   listCreditTransferQueue,
   listTenantCreditTransfers,
   readApprovedTransferCredits,

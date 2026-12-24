@@ -137,6 +137,17 @@ export interface MatchResult {
   readonly items: readonly MatchItem[];
 }
 
+/** The input of one run's matching (matchStatement). */
+type MatchInput = Parameters<typeof matchStatement>[0];
+
+/** What the matching collects while it walks the lines, then the payments. */
+interface MatchState {
+  readonly matches: LineMatch[];
+  readonly refundMatches: RefundMatch[];
+  readonly items: MatchItem[];
+  readonly matchedPayments: Set<string>;
+}
+
 /** Matches a statement's lines to the account's payments (see above). */
 export function matchStatement(input: {
   /** The account's approved opening cutoff, `YYYY-MM-DD`. */
@@ -150,118 +161,141 @@ export function matchStatement(input: {
 }): MatchResult {
   const byRef = new Map(input.payments.map((payment) => [payment.providerRef, payment]));
   const refundsByRef = new Map((input.refunds ?? []).map((refund) => [refund.providerRef, refund]));
-  const matches: LineMatch[] = [];
-  const refundMatches: RefundMatch[] = [];
-  const items: MatchItem[] = [];
-  const matchedPayments = new Set<string>();
+  const state: MatchState = {
+    matches: [],
+    refundMatches: [],
+    items: [],
+    matchedPayments: new Set<string>(),
+  };
 
   for (const line of input.lines) {
     switch (line.kind) {
       case 'fee':
       case 'payout':
-        if (line.earlierListing !== undefined && line.earlierListing !== null) {
-          // Never posted twice: the queue decides (task 32 security review).
-          // Equal to the posted listing: no new money; changed: the change
-          // takes from provider clearing.
-          items.push({
-            kind: 'line_already_reconciled',
-            lineNo: line.lineNo,
-            paymentId: null,
-            differenceMinor: -relistingDifference(line, line.earlierListing),
-          });
-        } else {
-          matches.push({ lineNo: line.lineNo, matchedType: line.kind, paymentId: null });
-        }
+        matchFeeOrPayout(line, line.kind, state);
         break;
-      case 'refund': {
-        const refund = refundsByRef.get(line.providerRef);
-        if (
-          refund !== undefined &&
-          refund.refundDate !== null &&
-          !refund.reconciledElsewhere &&
-          refund.amountMinor === line.amountMinor &&
-          refund.currency === line.currency &&
-          refund.refundDate === line.bookedOn
-        ) {
-          refundMatches.push({ lineNo: line.lineNo, refundId: refund.id });
-        } else {
-          // Settled through the queue (an adjustment), never taking a
-          // refund out of clearing twice (task 54 reviews): a line naming a
-          // sent or succeeded refund of ours differs only by the refund's
-          // amount less the line's (zero for a date difference, an equal
-          // relisting or an equal pending refund; the refund's own posting
-          // takes its amount out); a line without one takes its whole
-          // amount. The database refuses to post the run once a refund's
-          // state no longer gives the stored difference.
-          let difference = -line.amountMinor;
-          if (refund !== undefined && refund.currency === line.currency) {
-            difference = refund.amountMinor - line.amountMinor;
-          }
-          items.push({
-            kind: 'line_unsupported',
-            lineNo: line.lineNo,
-            paymentId: null,
-            differenceMinor: difference,
-          });
-        }
+      case 'refund':
+        matchRefundLine(line, refundsByRef.get(line.providerRef), state);
         break;
-      }
       case 'dispute':
-        items.push({
+        state.items.push({
           kind: 'line_unsupported',
           lineNo: line.lineNo,
           paymentId: null,
           differenceMinor: -line.amountMinor,
         });
         break;
-      case 'charge': {
-        const payment = byRef.get(line.providerRef);
-        if (payment === undefined) {
-          items.push({
-            kind: 'charge_not_found',
-            lineNo: line.lineNo,
-            paymentId: null,
-            differenceMinor: line.amountMinor,
-          });
-        } else if (payment.reconciledElsewhere) {
-          items.push({
-            kind: 'charge_already_reconciled',
-            lineNo: line.lineNo,
-            paymentId: payment.id,
-            // Listed before: compared with that listing. Only held as
-            // missing before: the provider shows the money now.
-            differenceMinor:
-              payment.earlierListing !== undefined && payment.earlierListing !== null
-                ? relistingDifference(line, payment.earlierListing)
-                : line.amountMinor,
-          });
-        } else if (
-          payment.amountMinor !== line.amountMinor ||
-          payment.currency !== line.currency ||
-          payment.paymentDate !== line.bookedOn
-        ) {
-          // Counted as seen: the mismatch item stands for the payment too.
-          matchedPayments.add(payment.id);
-          items.push({
-            kind: 'charge_mismatch',
-            lineNo: line.lineNo,
-            paymentId: payment.id,
-            differenceMinor:
-              payment.currency === line.currency ? line.amountMinor - payment.amountMinor : 0n,
-          });
-        } else {
-          matchedPayments.add(payment.id);
-          matches.push({ lineNo: line.lineNo, matchedType: 'payment', paymentId: payment.id });
-        }
+      case 'charge':
+        matchChargeLine(line, byRef.get(line.providerRef), state);
         break;
-      }
     }
   }
 
+  queueUnmatchedPayments(input, state);
+  return { matches: state.matches, refundMatches: state.refundMatches, items: state.items };
+}
+
+function matchFeeOrPayout(line: MatchLine, kind: 'fee' | 'payout', state: MatchState): void {
+  if (line.earlierListing !== undefined && line.earlierListing !== null) {
+    // Never posted twice: the queue decides (task 32 security review).
+    // Equal to the posted listing: no new money; changed: the change
+    // takes from provider clearing.
+    state.items.push({
+      kind: 'line_already_reconciled',
+      lineNo: line.lineNo,
+      paymentId: null,
+      differenceMinor: -relistingDifference(line, line.earlierListing),
+    });
+  } else {
+    state.matches.push({ lineNo: line.lineNo, matchedType: kind, paymentId: null });
+  }
+}
+
+function matchRefundLine(
+  line: MatchLine,
+  refund: MatchRefund | undefined,
+  state: MatchState,
+): void {
+  if (
+    refund !== undefined &&
+    refund.refundDate !== null &&
+    !refund.reconciledElsewhere &&
+    refund.amountMinor === line.amountMinor &&
+    refund.currency === line.currency &&
+    refund.refundDate === line.bookedOn
+  ) {
+    state.refundMatches.push({ lineNo: line.lineNo, refundId: refund.id });
+    return;
+  }
+  // Settled through the queue (an adjustment), never taking a
+  // refund out of clearing twice (task 54 reviews): a line naming a
+  // sent or succeeded refund of ours differs only by the refund's
+  // amount less the line's (zero for a date difference, an equal
+  // relisting or an equal pending refund; the refund's own posting
+  // takes its amount out); a line without one takes its whole
+  // amount. The database refuses to post the run once a refund's
+  // state no longer gives the stored difference.
+  let difference = -line.amountMinor;
+  if (refund !== undefined && refund.currency === line.currency) {
+    difference = refund.amountMinor - line.amountMinor;
+  }
+  state.items.push({
+    kind: 'line_unsupported',
+    lineNo: line.lineNo,
+    paymentId: null,
+    differenceMinor: difference,
+  });
+}
+
+function matchChargeLine(
+  line: MatchLine,
+  payment: MatchPayment | undefined,
+  state: MatchState,
+): void {
+  if (payment === undefined) {
+    state.items.push({
+      kind: 'charge_not_found',
+      lineNo: line.lineNo,
+      paymentId: null,
+      differenceMinor: line.amountMinor,
+    });
+  } else if (payment.reconciledElsewhere) {
+    state.items.push({
+      kind: 'charge_already_reconciled',
+      lineNo: line.lineNo,
+      paymentId: payment.id,
+      // Listed before: compared with that listing. Only held as
+      // missing before: the provider shows the money now.
+      differenceMinor:
+        payment.earlierListing !== undefined && payment.earlierListing !== null
+          ? relistingDifference(line, payment.earlierListing)
+          : line.amountMinor,
+    });
+  } else if (
+    payment.amountMinor !== line.amountMinor ||
+    payment.currency !== line.currency ||
+    payment.paymentDate !== line.bookedOn
+  ) {
+    // Counted as seen: the mismatch item stands for the payment too.
+    state.matchedPayments.add(payment.id);
+    state.items.push({
+      kind: 'charge_mismatch',
+      lineNo: line.lineNo,
+      paymentId: payment.id,
+      differenceMinor:
+        payment.currency === line.currency ? line.amountMinor - payment.amountMinor : 0n,
+    });
+  } else {
+    state.matchedPayments.add(payment.id);
+    state.matches.push({ lineNo: line.lineNo, matchedType: 'payment', paymentId: payment.id });
+  }
+}
+
+function queueUnmatchedPayments(input: MatchInput, state: MatchState): void {
   for (const payment of input.payments) {
-    if (payment.reconciledElsewhere || matchedPayments.has(payment.id)) continue;
+    if (payment.reconciledElsewhere || state.matchedPayments.has(payment.id)) continue;
     if (payment.paymentDate >= input.periodStart && payment.paymentDate <= input.periodEnd) {
-      items.push({
+      state.items.push({
         kind: 'payment_not_on_statement',
         lineNo: null,
         paymentId: payment.id,
@@ -272,7 +306,7 @@ export function matchStatement(input: {
       // settle through the ledger. Otherwise dated before this statement and
       // never reconciled (a webhook that arrived after its statement's run):
       // queued here, never lost.
-      items.push({
+      state.items.push({
         kind:
           input.openingCutoff !== undefined &&
           input.openingCutoff !== null &&
@@ -285,5 +319,4 @@ export function matchStatement(input: {
       });
     }
   }
-  return { matches, refundMatches, items };
 }

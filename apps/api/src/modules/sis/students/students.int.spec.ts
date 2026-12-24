@@ -51,6 +51,10 @@ import { readOwnEmergencyContact, setOwnEmergencyContact } from '../../identity/
 import { notificationJobSet, type EmailMessage } from '../../notifications/index.js';
 import { publishEnrollmentAlerts } from './application/enrollment-alerts.js';
 import {
+  publishEnrollmentWindowAlerts,
+  readEnrollmentWindowAlert,
+} from './application/enrollment-window-alerts.js';
+import {
   enrollAcceptedApplication,
   reconcileStudentPersonLinks,
   runEnrollmentSweep,
@@ -105,6 +109,11 @@ const COMPLETE: FormAnswers = {
 };
 
 let birthDays = 0;
+
+/** A civil date `days` from today (UTC). */
+function dateFromToday(days: number): string {
+  return new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
 /** The complete answers in a market, with a birth date no other applicant of this file has. */
 function uniqueAnswers(countryOfResidence: string): FormAnswers {
   birthDays += 1;
@@ -1332,6 +1341,132 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
           [app.id],
         ),
       ).toEqual([{ audience: 'hq', recipient: officer.personId }]);
+      // Task 28c: once the intake closes within the alert days (14), HQ
+      // admissions hears again, once, with the days left and no reason.
+      const window = await ownerRows<{ session_id: string; starts_on: string; ends_on: string }>(
+        ['admissions.applications'],
+        `SELECT s.id::text AS session_id, s.starts_on::text, s.ends_on::text
+           FROM admissions.applications a JOIN sis.intakes i ON i.id = a.intake_id
+           JOIN sis.academic_sessions s ON s.id = i.session_id WHERE a.id = $1`,
+        [app.id],
+      );
+      const moveSession = (startsOn: string, endsOn: string) =>
+        ownerRows(
+          [],
+          `UPDATE sis.academic_sessions SET starts_on = $2::date, ends_on = $3::date
+            WHERE id = $1 RETURNING id`,
+          [window[0]!.session_id, startsOn, endsOn],
+        );
+      const workerCaller = {
+        context: { tenantIds: [HQ_TENANT_ID], personId: null, scopeAll: false },
+        actor: { type: 'system' as const, id: null },
+      };
+      const windowRows = () =>
+        ownerRows<{ recipient: string; closes: string }>(
+          ['sis.enrollment_window_alerts'],
+          `SELECT recipient_person_id::text AS recipient, window_closes_at::text AS closes
+             FROM sis.enrollment_window_alerts WHERE application_id = $1`,
+          [app.id],
+        );
+      try {
+        // Outside the 14 days, or already closed: nobody is told.
+        await moveSession(dateFromToday(-30), dateFromToday(30));
+        await enrollAcceptedApplication(worker.writer, workerCaller, app.id, facts);
+        await moveSession(dateFromToday(-30), dateFromToday(-2));
+        await enrollAcceptedApplication(worker.writer, workerCaller, app.id, facts);
+        expect(await windowRows()).toEqual([]);
+        // Within the window (no add deadline set: the session's end), an API
+        // caller writes nothing; the worker raises one alert per HQ officer,
+        // never the franchise or a person linked to the applicant.
+        await moveSession(dateFromToday(-30), dateFromToday(10));
+        await enrollAcceptedApplication(
+          api.writer,
+          { context: selfOf(app.applicant), actor: { type: 'person', id: app.applicant.personId } },
+          app.id,
+          facts,
+        );
+        expect(await windowRows()).toEqual([]);
+        for (let run = 0; run < 2; run += 1) {
+          await enrollAcceptedApplication(worker.writer, workerCaller, app.id, facts);
+        }
+        const rows = await windowRows();
+        expect(rows.map((row) => row.recipient)).toEqual([officer.personId]);
+        expect(await publishEnrollmentWindowAlerts(worker.writer)).toBeGreaterThanOrEqual(1);
+        const [alert] = await ownerRows<{ id: string }>(
+          ['sis.enrollment_window_alerts'],
+          `SELECT id::text FROM sis.enrollment_window_alerts WHERE application_id = $1`,
+          [app.id],
+        );
+        const read = await withTransactionContext(worker.writer, workerCaller.context, (tx) =>
+          readEnrollmentWindowAlert(tx, alert!.id),
+        );
+        expect(read?.recipientCurrent).toBe(true);
+        expect(read?.daysLeft).toBeGreaterThanOrEqual(10);
+        expect(read?.daysLeft).toBeLessThanOrEqual(12);
+        // The window moved: the pre-send re-check no longer sends it.
+        await moveSession(dateFromToday(-30), dateFromToday(20));
+        const moved = await withTransactionContext(worker.writer, workerCaller.context, (tx) =>
+          readEnrollmentWindowAlert(tx, alert!.id),
+        );
+        expect(moved?.recipientCurrent).toBe(false);
+        // The add deadline closes the window when set (default (b)); a new
+        // window alerts again, once.
+        await moveSession(dateFromToday(-30), dateFromToday(30));
+        const deadline = await ownerRows<{ at: string }>(
+          [],
+          `INSERT INTO sis.session_dates (session_id, kind, at, created_by, updated_by)
+           VALUES ($1, 'add_deadline', now() + interval '5 days', $2, $2)
+           ON CONFLICT (session_id, kind) DO UPDATE SET at = EXCLUDED.at
+           RETURNING at::text`,
+          [window[0]!.session_id, officer.personId],
+        );
+        await enrollAcceptedApplication(worker.writer, workerCaller, app.id, facts);
+        expect((await windowRows()).map((row) => row.closes)).toContain(deadline[0]!.at);
+        // An officer linked to the applicant since the raise is not told.
+        const linkId = randomUUID();
+        await asTableOwner(['admissions.duplicate_person_flags'], async (client) => {
+          await client.query('ALTER TABLE admissions.duplicate_person_flags DISABLE TRIGGER USER');
+          await client.query(
+            `INSERT INTO admissions.duplicate_person_flags (tenant_id, id, person_id,
+               other_person_id, application_id, status, proposed_by, proposed_at, decided_by,
+               decided_at)
+             VALUES ($1, $2, $3, $4, $5, 'linked', $6, now(), $7, now())`,
+            [
+              HQ_TENANT_ID,
+              linkId,
+              app.applicant.personId,
+              officer.personId,
+              app.id,
+              directorB.personId,
+              directorC.personId,
+            ],
+          );
+          await client.query('ALTER TABLE admissions.duplicate_person_flags ENABLE TRIGGER USER');
+        });
+        const [latest] = await ownerRows<{ id: string }>(
+          ['sis.enrollment_window_alerts'],
+          `SELECT id::text FROM sis.enrollment_window_alerts
+            WHERE application_id = $1 ORDER BY created_at DESC LIMIT 1`,
+          [app.id],
+        );
+        const linkedRead = await withTransactionContext(worker.writer, workerCaller.context, (tx) =>
+          readEnrollmentWindowAlert(tx, latest!.id),
+        );
+        expect(linkedRead?.recipientCurrent).toBe(false);
+        await asTableOwner(['admissions.duplicate_person_flags'], async (client) => {
+          await client.query('ALTER TABLE admissions.duplicate_person_flags DISABLE TRIGGER USER');
+          await client.query('DELETE FROM admissions.duplicate_person_flags WHERE id = $1', [
+            linkId,
+          ]);
+          await client.query('ALTER TABLE admissions.duplicate_person_flags ENABLE TRIGGER USER');
+          await client.query(
+            `DELETE FROM sis.session_dates WHERE session_id = $1 AND kind = 'add_deadline'`,
+            [window[0]!.session_id],
+          );
+        });
+      } finally {
+        await moveSession(window[0]!.starts_on, window[0]!.ends_on);
+      }
       // The history the franchise reads has the neutral reason only, and it
       // reads neither when the student first enrolled nor the record's time.
       const franchiseView = await as(

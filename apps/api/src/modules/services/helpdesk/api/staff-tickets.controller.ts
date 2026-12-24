@@ -42,16 +42,18 @@ import {
   SERVICES_ALERT_SINK,
   SERVICES_KEY_STORE,
 } from '../../safeguarding/api/safeguarding-tokens.js';
+import type { StaffSeat } from '../application/helpdesk-access.js';
 import {
-  addStaffMessage,
   assignTicket,
   closeTicket,
   handOverCase,
+  referTicket,
+} from '../application/staff-steps.js';
+import {
+  addStaffMessage,
   listStaffTickets,
   readStaffTicket,
-  referTicket,
-  type StaffSeat,
-} from '../application/helpdesk.js';
+} from '../application/staff-tickets.js';
 import {
   SMALL_BODY_BYTES,
   TEXT_BODY_LIMIT_BYTES,

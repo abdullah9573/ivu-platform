@@ -366,4 +366,35 @@ export const EMAIL_TEMPLATES: Readonly<Record<string, EmailTemplateContent>> = {
       'This message was sent by IVU. Replies to this address are not read.\n',
     variables: ['itemId'],
   },
+  // A student's transfer between franchises is complete (Milestone 1 task
+  // 30, OPS-06; migration 20261231750400): no franchise, course or grade.
+  [templateKey('sis.transfer_completed', 1, 'en')]: {
+    code: 'sis.transfer_completed',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'IVU: your transfer is complete',
+    text:
+      'Hello,\n\n' +
+      'Your transfer to another IVU study centre is complete. Your completed courses, grades ' +
+      'and access stay as they were.\n\n' +
+      'Sign in to the IVU student portal to see your record and your new study centre.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: [],
+  },
+  // A held accepted applicant's intake closes soon (Milestone 1 task 28c,
+  // owner decision 2026-12-24; migration 20261231700400): the application
+  // number and the days left only, never why it is held.
+  [templateKey('sis.enrollment_window_closing_hq', 1, 'en')]: {
+    code: 'sis.enrollment_window_closing_hq',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'IVU: an accepted applicant may miss their intake',
+    text:
+      'Hello,\n\n' +
+      'The applicant of application {{applicationNumber}} accepted their offer but is not ' +
+      'enrolled yet, and the intake closes in {{daysLeft}} days.\n\n' +
+      'Sign in to the IVU staff portal to see what is needed before the intake closes.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['applicationNumber', 'daysLeft'],
+  },
 };

@@ -85,6 +85,8 @@ describe('notification job set (M1-7)', () => {
       // Milestone 1 task 28: one per enrollment-alert audience.
       'notifications.sis-enrollment-on-hold-franchise': 'notifications-email-failed',
       'notifications.sis-enrollment-on-hold-hq': 'notifications-email-failed',
+      // Milestone 1 task 28c.
+      'notifications.sis-enrollment-window-closing-hq': 'notifications-email-failed',
       // Milestone 1 task 50: one per renewal notice kind.
       ...Object.fromEntries(
         RENEWAL_NOTICE_KINDS.map((kind) => [
@@ -92,6 +94,8 @@ describe('notification job set (M1-7)', () => {
           'notifications-email-failed',
         ]),
       ),
+      // Milestone 1 task 30: the completed-transfer notice.
+      'notifications.sis-transfer-completed': 'notifications-email-failed',
     });
     expect(jobs.scheduledTasks?.map((task) => [task.name, task.cron])).toEqual([
       ['notifications-delivery-key-purge', '0 30 2 * * *'],

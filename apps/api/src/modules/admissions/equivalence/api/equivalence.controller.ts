@@ -36,15 +36,18 @@ import {
 } from '../../../../platform/index.js';
 import type { ObjectStorage } from '../../../files/index.js';
 import { idempotencyOf, leadCaller } from '../../leads/api/leads.controller.js';
-import { ADMISSIONS_FILE_STORAGE } from '../../leads/api/admissions-tokens.js';
+import {
+  ADMISSIONS_FILE_STORAGE,
+  ADMISSIONS_STAFF_DOWNLOADS,
+} from '../../leads/api/admissions-tokens.js';
 import {
   createCreditTransferRequest,
   decideCreditTransfer,
-  issueCreditTransferDocumentDownload,
   listCreditTransferQueue,
   listTenantCreditTransfers,
   readCreditTransferCase,
 } from '../application/equivalence.js';
+import { issueCreditTransferDocumentDownload } from '../application/credit-transfer-documents.js';
 
 // Equivalence and transfer-credit routes (Milestone 1 task 56; SRS
 // CMS-ADM-06, HEF-02). The counsellor of the handling tenant
@@ -136,6 +139,7 @@ export class HqCreditTransfersController {
   constructor(
     @Inject(API_DATABASE) private readonly api: DatabaseClients,
     @Inject(ADMISSIONS_FILE_STORAGE) private readonly storage: ObjectStorage,
+    @Inject(ADMISSIONS_STAFF_DOWNLOADS) private readonly downloads: boolean,
   ) {}
 
   @Get()
@@ -227,6 +231,7 @@ export class HqCreditTransfersController {
       caller: leadCaller(principal, authorization),
       requestId: params.requestId,
       route: '/v1/credit-transfer-requests/:requestId/document/download',
+      enabled: this.downloads,
     });
   }
 }

@@ -1,5 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
 import type {
+  DuplicateLinkRelease,
   DuplicatePersonEvent,
   DuplicatePersonFlag,
   DuplicatePersonFlagDetail,
@@ -20,7 +21,7 @@ import {
   type TransactionContext,
 } from '../../../../platform/index.js';
 import { leadProblem } from '../../leads/application/lead-errors.js';
-import type { LeadCaller } from '../../leads/application/leads.js';
+import type { LeadCaller } from '../../leads/application/lead-access.js';
 
 // Duplicate-person detection and the HQ review queue (Milestone 1 task 25;
 // SRS "global student identity"; database design D3, D9, D14, D23;
@@ -59,7 +60,7 @@ export async function flagDuplicatePersons(
 }
 
 /** The transaction context of an HQ queue route: the HQ tenant only. */
-function hqContext(caller: LeadCaller): TransactionContext {
+export function hqContext(caller: LeadCaller): TransactionContext {
   if (!caller.tenantIds.includes(HQ_TENANT_ID)) throw new NotFoundException();
   return { tenantIds: [HQ_TENANT_ID], personId: caller.personId, scopeAll: false };
 }
@@ -133,7 +134,34 @@ function notAboutCaller(callerId: string) {
   return sql`f.person_id <> ${callerId}::uuid AND f.other_person_id <> ${callerId}::uuid`;
 }
 
-async function readFlagIn(
+/** The open release request of a flag, if any (task 28c). */
+async function openReleaseIn(
+  tx: ContextTransaction,
+  flagId: string,
+): Promise<DuplicateLinkRelease | null> {
+  const result = await tx.execute<{
+    id: string;
+    action: 'reopen' | 'keep_separate';
+    requested_by: string;
+    requested_at: string;
+  }>(
+    sql`SELECT r.id::text, r.action, r.requested_by::text, r.requested_at
+          FROM admissions.duplicate_link_releases r
+         WHERE r.tenant_id = ${HQ_TENANT_ID}::uuid AND r.flag_id = ${flagId}::uuid
+           AND r.status = 'requested'`,
+  );
+  const row = result.rows[0];
+  if (row === undefined) return null;
+  return {
+    id: row.id,
+    action: row.action,
+    requestedBy: row.requested_by,
+    requestedAt: new Date(row.requested_at).toISOString(),
+  };
+}
+
+/** One flag with its timeline and open release, as the caller may see it (404 otherwise). */
+export async function readFlagIn(
   tx: ContextTransaction,
   callerId: string,
   flagId: string,
@@ -152,7 +180,11 @@ async function readFlagIn(
          ORDER BY e.created_at, e.id
          LIMIT 1000`,
   );
-  return { ...toFlag(row), events: events.rows.map(toEvent) };
+  return {
+    ...toFlag(row),
+    events: events.rows.map(toEvent),
+    linkRelease: await openReleaseIn(tx, flagId),
+  };
 }
 
 /** The HQ queue, newest first, in keyset pages (D19). */
