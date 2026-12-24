@@ -8,7 +8,9 @@ import type * as hq from '@/features/hq/model';
 import type { Api, Viewer } from '@/lib/api';
 import { ApiError, FRIENDLY } from '@/lib/errors';
 import * as data from './hq-data';
-import { resetHqFranchiseStore } from './hq-franchise-server';
+import { resetHqAgreementsStore } from './hq-agreements-server';
+import { resetHqApplicationsStore } from './hq-applications-server';
+import { resetHqLifecycleStore } from './hq-lifecycle-server';
 import { resetHqServicesStore } from './hq-services-server';
 
 const delay = <T>(v: T, ms = 100) => new Promise<T>((r) => setTimeout(() => r(v), ms));
@@ -58,7 +60,9 @@ export const resetHqMockStore = () => {
     reconciliation: data.reconciliation,
   });
   replies = new Map();
-  resetHqFranchiseStore();
+  resetHqApplicationsStore();
+  resetHqAgreementsStore();
+  resetHqLifecycleStore();
   resetHqServicesStore();
 };
 

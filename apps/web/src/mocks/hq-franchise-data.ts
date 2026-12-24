@@ -8,7 +8,6 @@ import type {
   FranchiseAgreement,
   FranchiseApplicationReview,
 } from '@ivu/contracts';
-import type * as hq from '@/features/hq/model';
 
 /** Invented franchise applications for HQ due diligence and approval (task 19). */
 export const franchiseApplications: FranchiseApplicationReview[] = [
@@ -276,38 +275,5 @@ export const agreementVersions: AgreementVersion[] = [
     rowVersion: 1,
     createdAt: '2026-08-01T09:00:00Z',
     updatedAt: '2026-08-15T12:00:00Z',
-  },
-];
-
-/** Invented franchise renewal cases (task 50 / 62). */
-export const renewalCases: hq.RenewalCase[] = [
-  {
-    id: 'ren-1',
-    tenantId: 't-franchise',
-    franchiseName: 'Example Centre Dubai',
-    expiresOn: '2027-06-30',
-    status: 'reminder_sent',
-    remediationNote: null,
-    updatedAt: '2026-12-15T09:00:00Z',
-  },
-];
-
-/** Invented franchise exit and offboarding cases (tasks 51-53 / 62). */
-export const exitCases: hq.ExitCase[] = [
-  {
-    id: 'ex-1',
-    tenantId: 't-franchise-old',
-    franchiseName: 'Example Former Partner',
-    reason: 'Mutual non-renewal at end of initial term',
-    status: 'pending_approval',
-    requestedBy: 'p-hq-other',
-    approvedBy: null,
-    checklist: [
-      { id: 'chk-1', title: 'Student teach-out transfers confirmed', done: true },
-      { id: 'chk-2', title: 'Final royalty settlement reconciled', done: false },
-      { id: 'chk-3', title: 'Staff access and brand assets revoked', done: false },
-    ],
-    independentReviewBy: null,
-    drillRecordedAt: null,
   },
 ];

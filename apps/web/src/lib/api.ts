@@ -1,8 +1,11 @@
 import {
   PublicCatalogQuerySchema,
+  type ActivationReadiness,
   type AgreementVersion,
   type ApproveAgreementVersionRequest,
   type ApproveFranchiseApplicationRequest,
+  type BreakGlassReview,
+  type BreakGlassReviewPage,
   type CatalogDeliveryMode,
   type CatalogProgramLevel,
   type CreateAgreementVersionRequest,
@@ -10,27 +13,58 @@ import {
   type CreateInvitationRequest,
   type CreatedInvitation,
   type CreateLeadRequest,
+  type CreateSafeguardingReportRequest,
+  type DecideCreditTransferRequest,
+  type CreditTransferPage,
+  type CreditTransferSummary,
+  type DataExport,
+  type DataExportPage,
   type DueDiligenceCheckType,
+  type ExitCase,
   type FranchiseAgreement,
   type FranchiseApplication,
   type FranchiseApplicationPage,
   type FranchiseApplicationReview,
+  type FranchiseRenewal,
   type GrantTerritoryRightRequest,
   type InAppNotificationPage,
   type Lead,
   type LeadCommand,
   type LeadForm,
   type LeadPage,
+  type LegalHold,
+  type LegalHoldPage,
+  type LetterQueuePage,
+  type RejectLetterRequest,
+  type RevokeLetterRequest,
   type MarkAllReadRequest,
   type Membership as StaffMembership,
   type NotificationPreferences,
+  type Offboarding,
+  type Onboarding,
+  type OwnLetter,
+  type OwnLetterList,
+  type PlaceLegalHoldRequest,
+  type PrivacyRequest,
+  type PrivacyRequestPage,
   type PublicCatalogEntryDetail,
   type PublicCatalogFilters,
   type PublicCatalogPage,
+  type RecordBreakGlassReviewRequest,
   type RecordContactRequest,
   type RecordDueDiligenceCheckRequest,
   type RecordSignedEvidenceRequest,
+  type RegistrarLetter,
   type RejectFranchiseApplicationRequest,
+  type RenewalDecisionRequest,
+  type RequestLegalHoldReleaseRequest,
+  type RequestLetterRequest,
+  type SafeguardingCaseDetail,
+  type SafeguardingCasePage,
+  type SafeguardingCaseSummary,
+  type SafeguardingOutcome,
+  type SafeguardingReportReceipt,
+  type TeachOutPlan,
   type UnreadCount,
   type UpdateFranchiseApplicationRequest,
   type UpdateNotificationPreferencesRequest,
@@ -706,140 +740,203 @@ export const liveApi = {
       key,
       body,
     ),
-  /** Asks a franchise applicant for more information (task 42). */
-  requestFranchiseInfo: (_viewer: Viewer, id: string, note: string, key: string) =>
-    post<FranchiseApplicationReview>(
-      `/franchise-applications/${recordId(id)}/request-info`,
-      key,
-      { note },
+  // Onboarding, teach-out plan and two-person lifecycle (task 21).
+  franchiseOnboarding: (_viewer: Viewer, tenantId: string) =>
+    http<Onboarding>(tenantPath(tenantId, '/onboarding')),
+  activationReadiness: (_viewer: Viewer, tenantId: string) =>
+    http<ActivationReadiness>(tenantPath(tenantId, '/activation-readiness')).catch(
+      () => undefined,
     ),
-  /** Adds a territory node under an existing parent node (task 42). */
-  createTerritory: (
-    viewer: Viewer,
-    body: { name: string; kind: string; parentName: string; note?: string },
-    key: string,
-  ) => post<pd.TerritoryNode[]>(inTenant(viewer, '/territories'), key, body),
-  /** Onboarding checklist, teach-out plan and lifecycle state of a franchise (task 21 / 42). */
-  franchiseLifecycle: (_viewer: Viewer, tenantId: string) =>
-    http<hq.FranchiseLifecycle>(tenantPath(tenantId, '/franchise-lifecycle')),
-  /** Records or updates the franchise teach-out plan and funded flag (task 21 / 42). */
-  updateTeachOutPlan: (
+  createTeachOutPlan: (_viewer: Viewer, tenantId: string, body: { fileId: string }, key: string) =>
+    post<TeachOutPlan>(tenantPath(tenantId, '/onboarding/teach-out-plans'), key, body),
+  approveTeachOutPlan: (
     _viewer: Viewer,
     tenantId: string,
-    body: { fileId: string; funded: boolean },
+    planId: string,
+    body: { rowVersion: number },
     key: string,
-  ) => post<hq.FranchiseLifecycle>(tenantPath(tenantId, '/franchise-lifecycle/teach-out'), key, body),
-  /** Approves the franchise teach-out plan (task 21 / 42, two-person step-up). */
-  approveTeachOutPlan: (_viewer: Viewer, tenantId: string, key: string) =>
-    post<hq.FranchiseLifecycle>(
-      tenantPath(tenantId, '/franchise-lifecycle/teach-out/approve'),
+  ) =>
+    post<TeachOutPlan>(
+      tenantPath(tenantId, `/onboarding/teach-out-plans/${recordId(planId)}/approve`),
       key,
+      body,
     ),
-  /** Runs a lifecycle transition on a franchise tenant (task 21 / 42, step-up). */
-  franchiseLifecycleAction: (
+  /** Requests a lifecycle change; a second HQ person approves or rejects it (task 21). */
+  requestLifecycleChange: (
     _viewer: Viewer,
     tenantId: string,
     action: 'activate' | 'suspend' | 'reinstate' | 'terminate',
     reasonCode: string,
     key: string,
   ) =>
-    post<hq.FranchiseLifecycle>(
-      tenantPath(tenantId, `/franchise-lifecycle/${route(action)}`),
+    post<{ changeId: string; status: 'pending' | 'approved' | 'rejected'; requestedBy: string }>(
+      `/franchises/${seg(tenantId)}/${route(action)}`,
       key,
       { reasonCode },
     ),
-
-  // Privacy, safeguarding and security access review (tasks 47, 57 / 63).
-  dsrQueue: (viewer: Viewer) => http<hq.DsrRequest[]>(inTenant(viewer, '/privacy/dsr')),
-  decideDsr: (viewer: Viewer, id: string, decision: 'approve' | 'reject', key: string) =>
-    post<hq.DsrRequest>(inTenant(viewer, `/privacy/dsr/${recordId(id)}/${route(decision)}`), key),
-  legalHolds: (viewer: Viewer) => http<hq.LegalHold[]>(inTenant(viewer, '/privacy/legal-holds')),
-  createLegalHold: (viewer: Viewer, body: { subjectRef: string; reason: string }, key: string) =>
-    post<hq.LegalHold>(inTenant(viewer, '/privacy/legal-holds'), key, body),
-  releaseLegalHold: (viewer: Viewer, id: string, key: string) =>
-    post<hq.LegalHold>(inTenant(viewer, `/privacy/legal-holds/${recordId(id)}/release`), key),
-  accessReviews: (viewer: Viewer) =>
-    http<hq.AccessReviewItem[]>(inTenant(viewer, '/security/access-reviews')),
-  decideAccessReview: (
-    viewer: Viewer,
-    id: string,
+  decideLifecycleChange: (
+    _viewer: Viewer,
+    tenantId: string,
+    action: 'activate' | 'suspend' | 'reinstate' | 'terminate',
+    changeId: string,
     decision: 'approve' | 'reject',
     key: string,
   ) =>
-    post<hq.AccessReviewItem>(
-      inTenant(viewer, `/security/access-reviews/${recordId(id)}/${route(decision)}`),
+    post<{ changeId: string; status: 'pending' | 'approved' | 'rejected'; requestedBy: string }>(
+      action === 'suspend'
+        ? `/franchises/${seg(tenantId)}/suspend/${recordId(changeId)}/review`
+        : `/franchises/${seg(tenantId)}/${route(action)}/${recordId(changeId)}/${route(decision)}`,
       key,
+      { reasonCode: decision === 'approve' ? 'approved' : 'rejected' },
     ),
-  safeguardingQueue: (viewer: Viewer) =>
-    http<hq.SafeguardingCase[]>(inTenant(viewer, '/safeguarding/cases')),
-  reportSafeguarding: (
-    viewer: Viewer,
-    body: { centreName: string; summary: string; severity: 'high' | 'medium' },
+
+  // Privacy requests and two-step legal holds (task 46).
+  privacyRequests: (_viewer: Viewer) => { void _viewer; return http<PrivacyRequestPage>('/privacy-requests'); },
+  privacyRequestStep: (
+    _viewer: Viewer,
+    requestId: string,
+    step:
+      | 'intake-approval'
+      | 'verify-identity'
+      | 'export'
+      | 'approve-export'
+      | 'erasure-plan'
+      | 'approve-erasure'
+      | 'reject',
+    body: Record<string, unknown>,
     key: string,
-  ) => post<hq.SafeguardingCase>(inTenant(viewer, '/safeguarding/cases'), key, body),
-  updateSafeguardingCase: (
-    viewer: Viewer,
-    id: string,
-    body: { action: 'assign' | 'resolve'; assignedTo?: string },
+  ) => post<PrivacyRequest>(`/privacy-requests/${recordId(requestId)}/${step}`, key, body),
+  legalHolds: (_viewer: Viewer) => { void _viewer; return http<LegalHoldPage>('/legal-holds'); },
+  placeLegalHold: (_viewer: Viewer, body: PlaceLegalHoldRequest, key: string) =>
+    post<LegalHold>('/legal-holds', key, body),
+  requestLegalHoldRelease: (
+    _viewer: Viewer,
+    holdId: string,
+    body: RequestLegalHoldReleaseRequest,
+    key: string,
+  ) => post<LegalHold>(`/legal-holds/${recordId(holdId)}/release-request`, key, body),
+  releaseLegalHold: (_viewer: Viewer, holdId: string, key: string) =>
+    post<LegalHold>(`/legal-holds/${recordId(holdId)}/release`, key),
+
+  // HQ break-glass reviews and data-export approvals (task 57).
+  breakGlassReviews: (_viewer: Viewer) => { void _viewer; return http<BreakGlassReviewPage>('/break-glass-reviews'); },
+  recordBreakGlassReview: (
+    _viewer: Viewer,
+    reviewId: string,
+    body: RecordBreakGlassReviewRequest,
     key: string,
   ) =>
-    post<hq.SafeguardingCase>(
-      inTenant(viewer, `/safeguarding/cases/${recordId(id)}`),
+    post<BreakGlassReview>(`/break-glass-reviews/${recordId(reviewId)}/record`, key, body),
+  dataExports: (_viewer: Viewer) => { void _viewer; return http<DataExportPage>('/data-exports'); },
+  decideDataExport: (
+    _viewer: Viewer,
+    exportId: string,
+    decision: 'approve' | 'reject',
+    key: string,
+  ) => post<DataExport>(`/data-exports/${recordId(exportId)}/${route(decision)}`, key),
+
+  // Safeguarding reports, officer cases and assignment queue (task 45).
+  safeguardingCases: (_viewer: Viewer) => { void _viewer; return http<SafeguardingCasePage>('/safeguarding-cases'); },
+  safeguardingCaseDetail: (_viewer: Viewer, caseId: string) =>
+    http<SafeguardingCaseDetail>(`/safeguarding-cases/${recordId(caseId)}`),
+  closeSafeguardingCase: (
+    _viewer: Viewer,
+    caseId: string,
+    body: { outcome: SafeguardingOutcome; rowVersion: number },
+    key: string,
+  ) => post<SafeguardingCaseDetail>(`/safeguarding-cases/${recordId(caseId)}/closure`, key, body),
+  safeguardingAssignments: (_viewer: Viewer) => {
+    void _viewer;
+    return http<{ items: SafeguardingCaseSummary[]; nextCursor: string | null }>(
+      '/safeguarding-case-assignments',
+    );
+  },
+  assignSafeguardingCase: (
+    _viewer: Viewer,
+    caseId: string,
+    officerPersonId: string,
+    key: string,
+  ) =>
+    post<SafeguardingCaseSummary>(
+      `/safeguarding-case-assignments/${recordId(caseId)}/grants`,
+      key,
+      { officerPersonId },
+    ),
+  createSafeguardingReport: (
+    _viewer: Viewer,
+    tenantId: string,
+    body: CreateSafeguardingReportRequest,
+    key: string,
+  ) =>
+    post<SafeguardingReportReceipt>(tenantPath(tenantId, '/safeguarding-reports'), key, body),
+
+  // Franchise renewal, exit and offboarding (tasks 50, 51 and 52).
+  franchiseRenewal: (_viewer: Viewer, tenantId: string) =>
+    http<FranchiseRenewal>(`/franchises/${seg(tenantId)}/renewal`),
+  decideFranchiseRenewal: (
+    _viewer: Viewer,
+    tenantId: string,
+    body: RenewalDecisionRequest,
+    key: string,
+  ) => post<FranchiseRenewal>(`/franchises/${seg(tenantId)}/renewal/decision`, key, body),
+  franchiseExitCase: (_viewer: Viewer, tenantId: string) =>
+    http<ExitCase>(`/franchises/${seg(tenantId)}/exit-case`),
+  runExitStep: (
+    _viewer: Viewer,
+    tenantId: string,
+    step: 'remove-access' | 'move-students',
+    key: string,
+  ) => post<ExitCase>(`/franchises/${seg(tenantId)}/exit-case/${step}`, key),
+  tenantOffboarding: (_viewer: Viewer, tenantId: string) =>
+    http<Offboarding>(tenantPath(tenantId, '/offboarding')),
+  runOffboardingStep: (
+    _viewer: Viewer,
+    tenantId: string,
+    step: 'identities' | 'domains' | 'integrations' | 'local-copies' | 'export' | 'submit' | 'review',
+    key: string,
+  ) => post<Offboarding>(tenantPath(tenantId, `/offboarding/${step}`), key),
+
+  // Credit transfer / equivalence (task 56) and enrolment letters (task 58).
+  creditTransferQueue: (_viewer: Viewer) => { void _viewer; return http<CreditTransferPage>('/credit-transfer-requests'); },
+  decideCreditTransfer: (
+    _viewer: Viewer,
+    requestId: string,
+    body: DecideCreditTransferRequest,
+    key: string,
+  ) =>
+    post<CreditTransferSummary>(
+      `/credit-transfer-requests/${recordId(requestId)}/decision`,
       key,
       body,
     ),
-
-  // Franchise renewal, exit and offboarding (task 62).
-  renewalCases: (viewer: Viewer) =>
-    http<hq.RenewalCase[]>(inTenant(viewer, '/franchises/renewals')),
-  saveRemediation: (viewer: Viewer, id: string, note: string, key: string) =>
-    post<hq.RenewalCase>(
-      inTenant(viewer, `/franchises/renewals/${recordId(id)}/remediation`),
-      key,
-      { note },
-    ),
-  exitCases: (viewer: Viewer) => http<hq.ExitCase[]>(inTenant(viewer, '/franchises/exits')),
-  requestExitCase: (viewer: Viewer, body: { tenantId: string; reason: string }, key: string) =>
-    post<hq.ExitCase>(inTenant(viewer, '/franchises/exits'), key, body),
-  approveExitCase: (viewer: Viewer, id: string, key: string) =>
-    post<hq.ExitCase>(inTenant(viewer, `/franchises/exits/${recordId(id)}/approve`), key),
-  toggleOffboardingCheck: (viewer: Viewer, exitId: string, checkId: string, key: string) =>
-    post<hq.ExitCase>(
-      inTenant(
-        viewer,
-        `/franchises/exits/${recordId(exitId)}/checklist/${recordId(checkId)}/toggle`,
-      ),
-      key,
-    ),
-  reviewOffboarding: (viewer: Viewer, exitId: string, key: string) =>
-    post<hq.ExitCase>(inTenant(viewer, `/franchises/exits/${recordId(exitId)}/review`), key),
-  recordExitDrill: (viewer: Viewer, exitId: string, key: string) =>
-    post<hq.ExitCase>(inTenant(viewer, `/franchises/exits/${recordId(exitId)}/drill`), key),
-
-  // Equivalence, enrolment letters and in-app notifications (tasks 56, 58, 59 / 63).
-  equivalenceQueue: (viewer: Viewer) =>
-    http<hq.EquivalenceCase[]>(inTenant(viewer, '/admissions/equivalence')),
-  decideEquivalence: (
-    viewer: Viewer,
-    id: string,
-    decision: 'approve' | 'refuse',
+  enrolmentLetters: (_viewer: Viewer) => { void _viewer; return http<LetterQueuePage>('/enrolment-letters'); },
+  approveEnrolmentLetter: (_viewer: Viewer, letterId: string, rowVersion: number, key: string) =>
+    post<RegistrarLetter>(`/enrolment-letters/${recordId(letterId)}/approve`, key, { rowVersion }),
+  rejectEnrolmentLetter: (
+    _viewer: Viewer,
+    letterId: string,
+    rowVersion: number,
+    reason: RejectLetterRequest['reason'],
     key: string,
   ) =>
-    post<hq.EquivalenceCase>(
-      inTenant(viewer, `/admissions/equivalence/${recordId(id)}/${route(decision)}`),
-      key,
-    ),
-  letterRequests: (viewer: Viewer) => http<hq.LetterRequest[]>(inTenant(viewer, '/sis/letters')),
-  requestLetter: (
-    viewer: Viewer,
-    body: { studentNumber: string; kind: hq.LetterRequest['kind'] },
+    post<RegistrarLetter>(`/enrolment-letters/${recordId(letterId)}/reject`, key, {
+      rowVersion,
+      reason,
+    }),
+  revokeEnrolmentLetter: (
+    _viewer: Viewer,
+    letterId: string,
+    rowVersion: number,
+    reason: RevokeLetterRequest['reason'],
     key: string,
-  ) => post<hq.LetterRequest>(inTenant(viewer, '/sis/letters'), key, body),
-  decideLetter: (viewer: Viewer, id: string, decision: 'approve' | 'reject', key: string) =>
-    post<hq.LetterRequest>(
-      inTenant(viewer, `/sis/letters/${recordId(id)}/${route(decision)}`),
-      key,
-    ),
+  ) =>
+    post<RegistrarLetter>(`/enrolment-letters/${recordId(letterId)}/revoke`, key, {
+      rowVersion,
+      reason,
+    }),
+  ownEnrolmentLetters: () => http<OwnLetterList>('/students/me/enrolment-letters'),
+  requestOwnEnrolmentLetter: (body: RequestLetterRequest, key: string) =>
+    post<OwnLetter>('/students/me/enrolment-letters', key, body),
   inAppNotifications: (cursor?: string) =>
     http<InAppNotificationPage>(`/me/notifications${cursor ? `?cursor=${seg(cursor)}` : ''}`),
   unreadNotificationCount: () => http<UnreadCount>('/me/notifications/unread-count'),

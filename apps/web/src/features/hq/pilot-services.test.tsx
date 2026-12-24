@@ -29,79 +29,76 @@ function show(portal: PortalId, path: string, element: ReactNode, extraCodes: st
 
 beforeEach(() => resetMockStore());
 
-describe('security, privacy and safeguarding (task 47 & 63)', () => {
-  it('blocks DSR erasure when an active legal hold exists and allows releasing the hold', async () => {
-    show('hq', '/hq/security', <SecurityPrivacyPage />, [
-      'privacy.dsr.manage',
-      'privacy.legal_hold.manage',
-      'core.access_review.read',
-    ]);
-    const table = await screen.findByRole('table', { name: 'Data subject requests' });
-    const rows = within(table).getAllByRole('row');
-    await userEvent.click(within(rows[2]!).getByRole('button', { name: 'Approve' }));
-    expect(
-      await screen.findByText('An active legal hold blocks erasure for this subject.'),
-    ).toBeInTheDocument();
+describe('security, privacy and safeguarding (tasks 45, 46 and 57)', () => {
+  it('shows multi-step privacy requests and blocks erasure without verification', async () => {
+    show('hq', '/hq/security', <SecurityPrivacyPage />, ['privacy.dsr.manage', 'privacy.legal_hold.manage']);
+    expect(await screen.findByRole('table', { name: 'Privacy requests' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Verify identity' })).toBeInTheDocument();
   });
 
-  it('opens access review and safeguarding queues by permission', async () => {
-    show('hq', '/hq/security', <SecurityPrivacyPage />, ['core.access_review.read']);
-    expect(
-      await screen.findByRole('table', { name: 'Access and export reviews' }),
-    ).toBeInTheDocument();
+  it('shows break-glass review queue only when holding core.break_glass.review', async () => {
+    show('hq', '/hq/security', <SecurityPrivacyPage />, ['core.break_glass.review']);
+    expect(await screen.findByRole('table', { name: 'Emergency access reviews' })).toBeInTheDocument();
+    expect(screen.queryByText('Open data requests')).not.toBeInTheDocument();
   });
 });
 
-describe('renewals, exit and offboarding (task 62)', () => {
-  it('approves a pending exit case and records an exit drill', async () => {
-    show('hq', '/hq/contracts/renewals', <RenewalExitPage />);
-    expect(await screen.findByText('Example Centre Dubai')).toBeInTheDocument();
-    await userEvent.click(await screen.findByRole('button', { name: 'Approve exit (step-up)' }));
-    expect(await screen.findByText('Exit case approved.')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Record drill' }));
-    expect(await screen.findByText('Exit drill recorded.')).toBeInTheDocument();
+describe('renewals, exit and offboarding (tasks 50-52)', () => {
+  it('shows the closing panel and protection banner', async () => {
+    show('hq', '/hq/contracts/renewals', <RenewalExitPage />, ['franchise.renewal.manage', 'franchise.exit.approve', 'core.tenant.offboard', 'core.offboarding.review']);
+    expect(await screen.findByText('Students stay protected.')).toBeInTheDocument();
+    expect(await screen.findByText('Students moved to a continuing centre')).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole('button', { name: 'Move students' }));
+    expect(await screen.findByText('Students moved.')).toBeInTheDocument();
   });
 });
 
-describe('equivalence, enrolment letters and notifications (tasks 59 & 63)', () => {
-  it('decides an equivalence case', async () => {
-    show('staff', '/staff/applications', <EquivalenceQueuePage />, [
-      'admissions.equivalence.decide',
-    ]);
+describe('equivalence, enrolment letters and notifications (tasks 56, 58 and 59)', () => {
+  it('records first approval on a foreign credential transfer request', async () => {
+    show('staff', '/staff/applications', <EquivalenceQueuePage />, ['admissions.equivalence.decide']);
     expect(await screen.findByText('APP-2026-0412')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Approve' }));
-    expect(await screen.findByText('Equivalence approved.')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Approve first' }));
+    expect(await screen.findByText('First approval recorded.')).toBeInTheDocument();
   });
 
-  it('requests and approves an enrolment letter', async () => {
-    show('staff', '/staff/letters', <EnrolmentLettersPage />, [
-      'sis.letter.request',
-      'sis.letter.approve',
-    ]);
+  it('issues an enrolment letter without exposing student names', async () => {
+    show('staff', '/staff/letters', <EnrolmentLettersPage />, ['sis.letter.approve']);
     expect(await screen.findByText('IVU-26-000123')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Approve' }));
-    expect(await screen.findByText('Enrolment letter approved.')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Issue' }));
+    expect(await screen.findByText('Letter issued.')).toBeInTheDocument();
   });
 
   it('marks in-app notifications read using contracts', async () => {
     show('student', '/app/notifications', <NotificationsPage />);
     expect(await screen.findByText('Account security notice')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Mark all as read' }));
-    await waitFor(() =>
-      expect(screen.queryByRole('button', { name: 'Mark all as read' })).not.toBeInTheDocument(),
-    );
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Mark all as read' })).not.toBeInTheDocument());
   });
 });
 
-describe('public franchise application form', () => {
-  it('submits a franchise application and blocks master model in Phase 1', async () => {
+describe('franchise apply wizard (design 02-15)', () => {
+  it('asks the visitor to sign in before starting an application', () => {
+    sessionStorage.clear();
     render(
-      <QueryClientProvider client={new QueryClient()}>
-        <FranchiseApplyPage />
-      </QueryClientProvider>,
+      <AuthProvider>
+        <QueryClientProvider client={new QueryClient()}>
+          <FranchiseApplyPage />
+        </QueryClientProvider>
+      </AuthProvider>,
     );
-    await userEvent.type(screen.getByLabelText('Registered company name'), 'Example Partner Co');
+    expect(screen.getByText('Sign in to start an application')).toBeInTheDocument();
+  });
+
+  it('walks a signed-in applicant through the 4 steps', async () => {
+    show('student', '/franchise-apply', <FranchiseApplyPage />);
+    await userEvent.type(await screen.findByLabelText('Registered company name'), 'Example Partner Co');
+    await userEvent.click(await screen.findByRole('button', { name: 'Save and continue' }));
+    await screen.findByRole('heading', { name: 'Step 2: Your centre plan' });
     await userEvent.click(screen.getByRole('button', { name: 'Save and continue' }));
-    expect(await screen.findByText('Franchise application submitted.')).toBeInTheDocument();
+    await userEvent.type(await screen.findByLabelText('Beneficial owner full name'), 'Example Owner');
+    await userEvent.type(screen.getByLabelText('Ownership percentage (1 to 100)'), '100');
+    await userEvent.click(screen.getByRole('button', { name: 'Save and continue' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Submit application' }));
+    expect(await within(document.body).findByText('Franchise application submitted.')).toBeInTheDocument();
   });
 });

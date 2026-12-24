@@ -3,11 +3,6 @@
  * checks, the next status), so screens never decide them. Never part of a production build:
  * `scripts/check-no-mocks.mjs` fails the build if its text reaches the build output.
  */
-import type {
-  FranchiseApplication,
-  InAppNotification,
-  NotificationPreferences,
-} from '@ivu/contracts';
 import type { Api, Viewer } from '@/lib/api';
 import { ApiError, FRIENDLY } from '@/lib/errors';
 import { applicantMock } from './applicant';
@@ -18,8 +13,11 @@ import * as md from './more-data';
 import * as pd from './portal-data';
 import * as sm from './summaries';
 import { hqMockApi, resetHqMockStore } from './hq-server';
-import { hqFranchiseMockApi } from './hq-franchise-server';
+import { hqAgreementsMockApi } from './hq-agreements-server';
+import { hqApplicationsMockApi } from './hq-applications-server';
+import { hqLifecycleMockApi } from './hq-lifecycle-server';
 import { hqServicesMockApi } from './hq-services-server';
+import { inAppMockApi, resetInAppMockStore } from './in-app-server';
 import { resetScreensMockStore, screensMockApi } from './screens-server';
 import { resetStudentStore, studentMockApi } from './student-server';
 
@@ -164,92 +162,13 @@ const OPTIONS: Record<string, () => string[]> = {
 
 let moderation: fx.ModItem[] = structuredClone(fx.modItems);
 let rows: Record<string, pd.Row[]> = structuredClone(pd.resources);
-/** Tests call this so one test's changes do not leak into the next. */
-let territoryTree = structuredClone(pd.territories);
-let territoryDone = new Map<string, boolean>();
-let inAppNotices: InAppNotification[] = [
-  {
-    id: '00000000-0000-4000-8000-00000000n001',
-    tenantId: 't-hq',
-    templateCode: 'identity.role_granted',
-    topic: 'account_security',
-    mandatory: true,
-    title: 'Account security notice',
-    text: 'Your portal access is active.',
-    subjectType: 'identity.membership',
-    subjectId: '00000000-0000-4000-8000-00000000m001',
-    createdAt: '2026-12-20T09:00:00Z',
-    readAt: null,
-    emailStatus: 'sent',
-  },
-  {
-    id: '00000000-0000-4000-8000-00000000n002',
-    tenantId: 't-hq',
-    templateCode: 'finance.invoice_issued',
-    topic: 'fees_and_payments',
-    mandatory: false,
-    title: 'Invoice issued',
-    text: 'A new invoice is ready in Fees and payments.',
-    subjectType: 'finance.invoice',
-    subjectId: '00000000-0000-4000-8000-00000000i001',
-    createdAt: '2026-12-19T14:00:00Z',
-    readAt: '2026-12-19T16:00:00Z',
-    emailStatus: 'sent',
-  },
-];
-let noticePrefs: NotificationPreferences = {
-  topics: [
-    { topic: 'account_security', mandatory: true, channels: { email: true, in_app: true } },
-    { topic: 'classes_and_exams', mandatory: false, channels: { email: true, in_app: true } },
-    { topic: 'fees_and_payments', mandatory: false, channels: { email: true, in_app: true } },
-  ],
-};
-let myFranchiseApps: FranchiseApplication[] = [];
 
+/** Tests call this so one test's changes do not leak into the next. */
 export const resetMockStore = () => {
   moderation = structuredClone(fx.modItems);
   rows = structuredClone(pd.resources);
-  territoryTree = structuredClone(pd.territories);
-  territoryDone = new Map();
-  inAppNotices = [
-    {
-      id: '00000000-0000-4000-8000-00000000n001',
-      tenantId: 't-hq',
-      templateCode: 'identity.role_granted',
-      topic: 'account_security',
-      mandatory: true,
-      title: 'Account security notice',
-      text: 'Your portal access is active.',
-      subjectType: 'identity.membership',
-      subjectId: '00000000-0000-4000-8000-00000000m001',
-      createdAt: '2026-12-20T09:00:00Z',
-      readAt: null,
-      emailStatus: 'sent',
-    },
-    {
-      id: '00000000-0000-4000-8000-00000000n002',
-      tenantId: 't-hq',
-      templateCode: 'finance.invoice_issued',
-      topic: 'fees_and_payments',
-      mandatory: false,
-      title: 'Invoice issued',
-      text: 'A new invoice is ready in Fees and payments.',
-      subjectType: 'finance.invoice',
-      subjectId: '00000000-0000-4000-8000-00000000i001',
-      createdAt: '2026-12-19T14:00:00Z',
-      readAt: '2026-12-19T16:00:00Z',
-      emailStatus: 'sent',
-    },
-  ];
-  noticePrefs = {
-    topics: [
-      { topic: 'account_security', mandatory: true, channels: { email: true, in_app: true } },
-      { topic: 'classes_and_exams', mandatory: false, channels: { email: true, in_app: true } },
-      { topic: 'fees_and_payments', mandatory: false, channels: { email: true, in_app: true } },
-    ],
-  };
-  myFranchiseApps = [];
   resetHqMockStore();
+  resetInAppMockStore();
   resetScreensMockStore();
   resetStudentStore();
   resetFranchiseStore();
@@ -480,111 +399,13 @@ export const mockApi: Api = {
     if (!found) throw new ApiError(404, 'We could not find this record.');
     return structuredClone(found);
   },
-  territories: () => copy(territoryTree),
-  createTerritory: (viewer, body, key) => {
-    if (!viewer.permissions.includes('franchise.territory.read')) throw forbidden();
-    if (territoryDone.has(key)) return copy(territoryTree);
-    const name = body.name.trim();
-    const kind = body.kind.trim();
-    if (!name || !kind) throw new ApiError(422, 'Enter the territory name and kind.');
-    const insert = (nodes: pd.TerritoryNode[]): boolean => {
-      for (const n of nodes) {
-        if (n.name === body.parentName) {
-          n.children = [
-            ...(n.children ?? []),
-            { name, kind, status: 'Onboarding', note: body.note?.trim() || undefined },
-          ];
-          return true;
-        }
-        if (n.children && insert(n.children)) return true;
-      }
-      return false;
-    };
-    if (!insert(territoryTree)) throw new ApiError(404, 'Parent territory not found.');
-    territoryDone.set(key, true);
-    return copy(territoryTree);
-  },
+  territories: () => copy(pd.territories),
   ...hqMockApi,
-  ...hqFranchiseMockApi,
+  ...hqApplicationsMockApi,
+  ...hqAgreementsMockApi,
+  ...hqLifecycleMockApi,
   ...hqServicesMockApi,
+  ...inAppMockApi,
   ...screensMockApi,
   ...franchiseMockApi,
-  inAppNotifications: async () => copy({ items: inAppNotices, nextCursor: null }),
-  unreadNotificationCount: async () =>
-    copy({ unreadCount: inAppNotices.filter((n) => n.readAt === null).length }),
-  markNotificationRead: async (id) => {
-    const n = inAppNotices.find((x) => x.id === id);
-    if (n && !n.readAt) n.readAt = new Date().toISOString();
-    return copy({ unreadCount: inAppNotices.filter((x) => x.readAt === null).length });
-  },
-  markAllNotificationsRead: async (body) => {
-    const ts = new Date().toISOString();
-    let mark = false;
-    for (const n of inAppNotices) {
-      if (n.id === body.upToId) mark = true;
-      if (mark && !n.readAt) n.readAt = ts;
-    }
-    return copy({ unreadCount: inAppNotices.filter((x) => x.readAt === null).length });
-  },
-  notificationPreferences: async () => copy(noticePrefs),
-  updateNotificationPreferences: async (body) => {
-    for (const c of body.changes) {
-      const t = noticePrefs.topics.find((x) => x.topic === c.topic);
-      if (!t) throw new ApiError(422, 'Unknown notification topic.');
-      if (t.mandatory && !c.enabled)
-        throw new ApiError(422, 'Mandatory security notices cannot be switched off.');
-      t.channels[c.channel] = c.enabled;
-    }
-    return copy(noticePrefs);
-  },
-  myFranchiseApplications: async () => copy(myFranchiseApps),
-  createFranchiseApplication: async (body) => {
-    if (body.franchiseModel === 'master')
-      throw new ApiError(422, 'Country master partner applications open in a later phase.');
-    const now = new Date().toISOString();
-    const created: FranchiseApplication = {
-      id: `00000000-0000-4000-8000-${String(950 + myFranchiseApps.length + 1).padStart(12, '0')}`,
-      status: 'draft',
-      franchiseModel: body.franchiseModel,
-      legalEntityName: body.legalEntityName,
-      registrationNumber: body.registrationNumber ?? null,
-      countryCode: body.countryCode,
-      city: body.city ?? null,
-      owners: [],
-      documents: [],
-      submittedAt: null,
-      decidedAt: null,
-      createdAt: now,
-      updatedAt: now,
-    };
-    myFranchiseApps.unshift(created);
-    return copy(created);
-  },
-  updateFranchiseApplication: async (id, body) => {
-    const app = myFranchiseApps.find((a) => a.id === id);
-    if (!app) throw new ApiError(404, 'Application not found.');
-    if (body.legalEntityName !== undefined) app.legalEntityName = body.legalEntityName;
-    if (body.registrationNumber !== undefined) app.registrationNumber = body.registrationNumber;
-    if (body.countryCode !== undefined) app.countryCode = body.countryCode;
-    if (body.city !== undefined) app.city = body.city;
-    if (body.franchiseModel !== undefined) app.franchiseModel = body.franchiseModel;
-    if (body.owners !== undefined) {
-      app.owners = body.owners.map((o, i) => ({
-        id: `00000000-0000-4000-8000-${String(800 + i).padStart(12, '0')}`,
-        fullName: o.fullName,
-        ownershipBasisPoints: o.ownershipBasisPoints,
-        isApplicant: o.isApplicant ?? false,
-      }));
-    }
-    app.updatedAt = new Date().toISOString();
-    return copy(app);
-  },
-  submitFranchiseApplication: async (id) => {
-    const app = myFranchiseApps.find((a) => a.id === id);
-    if (!app) throw new ApiError(404, 'Application not found.');
-    app.status = 'submitted';
-    app.submittedAt = new Date().toISOString();
-    app.updatedAt = app.submittedAt;
-    return copy(app);
-  },
 };

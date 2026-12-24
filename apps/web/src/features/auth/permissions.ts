@@ -263,12 +263,6 @@ export const PERMISSIONS = {
     'franchise.application.decide',
     // Territories and contracts: the agreement routes of task 20 check this code (task 64).
     'franchise.agreement.approve',
-    'franchise.renewal.manage',
-    'franchise.exit.approve',
-    'core.tenant.offboard',
-    'core.offboarding.review',
-    'safeguarding.case.handle',
-    'safeguarding.case.assign',
     'finance.settlement.approve',
     'compliance.authorization.read',
     'franchise.audit.close',
