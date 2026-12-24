@@ -37,7 +37,7 @@ import {
   createSelfUpload,
   readSelfFileRecord,
   type SelfFileCaller,
-} from '../application/file-uploads.js';
+} from '../application/self-file-uploads.js';
 import {
   FILE_APPLICANT_CLIENT_IDS,
   FILE_OBJECT_STORAGE,
