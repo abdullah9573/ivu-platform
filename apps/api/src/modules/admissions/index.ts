@@ -33,6 +33,8 @@ export type { CatalogEntryOutcome, Clock } from './catalog/application/catalog-e
 export {
   PUBLIC_CATALOG_GUARD,
   PublicCatalogGuard,
+} from './catalog/application/public-catalog-guard.js';
+export {
   listPublicCatalog,
   readPublicCatalogEntry,
   readPublicCatalogFilters,
@@ -97,13 +99,15 @@ export {
   confirmApplicantIdentity,
   decideEligibilityException,
   evaluateEligibility,
+  recordEligibilityCheck,
+  requestEligibilityException,
+} from './eligibility/application/eligibility.js';
+export {
   listEligibilityExceptions,
   readHqEligibility,
   readOfferBlockers,
   readTenantEligibility,
-  recordEligibilityCheck,
-  requestEligibilityException,
-} from './eligibility/application/eligibility.js';
+} from './eligibility/application/eligibility-views.js';
 export type {
   EligibilityOutcomeView,
   HqEligibilityWrite,
@@ -116,17 +120,19 @@ export { issueStaffDocumentDownload } from './eligibility/application/staff-docu
 export {
   createCreditTransferRequest,
   decideCreditTransfer,
+} from './equivalence/application/equivalence.js';
+export {
   listCreditTransferQueue,
   listTenantCreditTransfers,
   readApprovedTransferCredits,
   readCreditTransferCase,
-} from './equivalence/application/equivalence.js';
+} from './equivalence/application/equivalence-views.js';
+export type { ApprovedTransferCredit } from './equivalence/application/equivalence-views.js';
 export type {
-  ApprovedTransferCredit,
   EquivalenceCaller,
   HqEquivalenceWrite,
   TenantEquivalenceWrite,
-} from './equivalence/application/equivalence.js';
+} from './equivalence/application/equivalence-common.js';
 export { fileAppeal, respondToOffer } from './offers/application/applicant-decisions.js';
 export { decideAppeal, listDecisionAppeals } from './offers/application/appeals.js';
 export {

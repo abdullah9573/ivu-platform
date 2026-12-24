@@ -1,10 +1,6 @@
 import { readFileSync } from 'node:fs';
-import {
-  OpenFgaChecker,
-  OpenFgaTupleStore,
-  UnreviewedModelError,
-  type OpenFgaSettings,
-} from '../openfga/openfga-clients.js';
+import { OpenFgaChecker, OpenFgaTupleStore } from '../openfga/openfga-clients.js';
+import { UnreviewedModelError, type OpenFgaSettings } from '../openfga/openfga-types.js';
 import {
   OPENFGA_IMAGE,
   TEST_LIST_OBJECTS_MAX_RESULTS,

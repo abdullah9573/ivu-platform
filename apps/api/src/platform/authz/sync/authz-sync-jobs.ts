@@ -72,10 +72,8 @@ interface RoleRow extends TenantSourceRow {
   readonly roleId: string;
 }
 
-/** The job handlers of the sync, for a TenantJobWorker on the app_worker database. */
-export function authzSyncHandlers(
-  sync: AuthzTupleSync,
-): readonly TenantJobHandler<TenantSourceRow>[] {
+/** The membership and grant handlers: both re-sync the person. */
+function personHandlers(sync: AuthzTupleSync): TenantJobHandler<PersonRow>[] {
   const membership: TenantJobHandler<PersonRow> = {
     jobName: AUTHZ_SYNC_JOBS.membership,
     async load(tx: ContextTransaction, sourceId: string) {
@@ -106,6 +104,13 @@ export function authzSyncHandlers(
       await sync.syncPerson(row.personId, tx);
     },
   };
+  return [membership, grant];
+}
+
+/** The tenant-tree and role handlers, which run on the HQ tenant. */
+function hqHandlers(
+  sync: AuthzTupleSync,
+): [TenantJobHandler<TenantRow>, TenantJobHandler<RoleRow>] {
   // The tree is HQ-owned (its events and audit stream are on the HQ tenant)
   // and kind G: the "source row" is the tenant's current parent edge, read
   // through the sync's definer function; a tenant without one is refused.
@@ -141,5 +146,15 @@ export function authzSyncHandlers(
       await sync.syncRole(row.roleId);
     },
   };
-  return [membership, grant, tenant, role] as readonly TenantJobHandler<TenantSourceRow>[];
+  return [tenant, role];
+}
+
+/** The job handlers of the sync, for a TenantJobWorker on the app_worker database. */
+export function authzSyncHandlers(
+  sync: AuthzTupleSync,
+): readonly TenantJobHandler<TenantSourceRow>[] {
+  return [
+    ...personHandlers(sync),
+    ...hqHandlers(sync),
+  ] as readonly TenantJobHandler<TenantSourceRow>[];
 }
