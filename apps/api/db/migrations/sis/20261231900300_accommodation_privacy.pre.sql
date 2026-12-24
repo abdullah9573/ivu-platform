@@ -20,8 +20,9 @@
 -- - Retention (app_worker): rows that stopped applying (ended, or past
 --   valid_to) before the cutoff of the published default rule
 --   `accommodation` (privacy.retention_cutoff()) and not under a legal hold
---   of the student, the case's tenant or a tenant the student enrolled
---   through (privacy.retention_on_hold(), under the same lock).
+--   of the student, the case's tenant, a tenant the student enrolled
+--   through or any tenant the student was ever linked to
+--   (privacy.retention_on_hold(), under the same lock).
 -- - New rows (sis.guard_accommodation_insert(), a trigger): under the same
 --   lock, no accommodation is recorded or corrected once an erasure of the
 --   student is approved or completed (privacy.erasure_started()), so the
@@ -50,7 +51,7 @@ CREATE FUNCTION sis.accommodation_hold_tenants(p_student_id uuid, p_case_tenant_
                   UNION SELECT l.tenant_id FROM sis.student_tenant_links l
                          WHERE l.student_id = p_student_id) tenants);
 COMMENT ON FUNCTION sis.accommodation_hold_tenants(uuid, uuid) IS
-  'The case tenant and enrollment tenants whose holds keep an accommodation (task 67c; SEC-08).';
+  'The case tenant, enrollment tenants and every linked tenant whose holds keep an accommodation (task 67c; SEC-08).';
 
 CREATE FUNCTION sis.erasure_accommodation_keys(p_person_id uuid, p_request_id uuid)
   RETURNS TABLE (accommodation_id uuid)
@@ -95,7 +96,8 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'privacy.request_not_found: no such accommodation' USING ERRCODE = 'P0002';
   END IF;
-  -- A hold of the case's tenant or an enrollment tenant keeps the row, as
+  -- A hold of the case's tenant, an enrollment tenant or any tenant the
+  -- student was ever linked to keeps the row, as
   -- under retention (the person's own hold is checked above; security
   -- review of task 67c); the erasure's key step stays pending.
   IF privacy.retention_on_hold(p_person_id,
@@ -168,8 +170,9 @@ BEGIN
   IF NOT FOUND THEN
     RETURN NULL;
   END IF;
-  -- A legal hold covers the student, the case's tenant or an enrollment
-  -- tenant now: nothing is destroyed; the row waits for the release.
+  -- A legal hold covers the student, the case's tenant, an enrollment
+  -- tenant or a linked tenant now: nothing is destroyed; the row waits for
+  -- the release.
   IF privacy.retention_on_hold(v_row.student_id,
                                sis.accommodation_hold_tenants(v_row.student_id,
                                                               v_row.source_ticket_tenant_id)) THEN

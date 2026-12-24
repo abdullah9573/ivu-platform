@@ -9101,23 +9101,6 @@ ALTER FUNCTION core.caller_holds_offer_permission(p_tenant_id uuid, p_permission
 COMMENT ON FUNCTION core.caller_holds_offer_permission(p_tenant_id uuid, p_permission_code text) IS 'The signed-in caller holds one of the two offer and appeal permissions on the tenant (Milestone 1 task 27).';
 
 --
--- Name: caller_holds_privacy_request_permission(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
---
-
-CREATE FUNCTION core.caller_holds_privacy_request_permission() RETURNS boolean
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN ((app.person_id() IS NOT NULL) AND core.holds_hq_permission(app.person_id(), 'privacy.dsr.manage'::text));
-
-ALTER FUNCTION core.caller_holds_privacy_request_permission() OWNER TO fn_core_identity;
-
---
--- Name: FUNCTION caller_holds_privacy_request_permission(); Type: COMMENT; Schema: core; Owner: fn_core_identity
---
-
-COMMENT ON FUNCTION core.caller_holds_privacy_request_permission() IS 'The signed-in caller holds privacy.dsr.manage on the HQ tenant (Milestone 1 task 67c).';
-
---
 -- Name: holds_standard_permission(uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: app_migrator
 --
 
@@ -9133,6 +9116,23 @@ ALTER FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid
 --
 
 COMMENT ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) IS 'core.has_permission() without break-glass grants (Milestone 1 task 57, TEN-05).';
+
+--
+-- Name: caller_holds_privacy_request_permission(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_holds_privacy_request_permission() RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((app.person_id() IS NOT NULL) AND core.holds_standard_permission(app.person_id(), app.hq_tenant_id(), 'privacy.dsr.manage'::text));
+
+ALTER FUNCTION core.caller_holds_privacy_request_permission() OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_holds_privacy_request_permission(); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_holds_privacy_request_permission() IS 'The signed-in caller holds a standard grant of privacy.dsr.manage on the HQ tenant (Milestone 1 task 67c).';
 
 --
 -- Name: caller_holds_record_permission(text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -33842,7 +33842,7 @@ ALTER FUNCTION sis.accommodation_hold_tenants(p_student_id uuid, p_case_tenant_i
 -- Name: FUNCTION accommodation_hold_tenants(p_student_id uuid, p_case_tenant_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_accommodations
 --
 
-COMMENT ON FUNCTION sis.accommodation_hold_tenants(p_student_id uuid, p_case_tenant_id uuid) IS 'The case tenant and enrollment tenants whose holds keep an accommodation (task 67c; SEC-08).';
+COMMENT ON FUNCTION sis.accommodation_hold_tenants(p_student_id uuid, p_case_tenant_id uuid) IS 'The case tenant, enrollment tenants and every linked tenant whose holds keep an accommodation (task 67c; SEC-08).';
 
 --
 -- Name: add_course_enrollment(uuid, uuid, uuid, uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
@@ -35374,7 +35374,8 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'privacy.request_not_found: no such accommodation' USING ERRCODE = 'P0002';
   END IF;
-  -- A hold of the case's tenant or an enrollment tenant keeps the row, as
+  -- A hold of the case's tenant, an enrollment tenant or any tenant the
+  -- student was ever linked to keeps the row, as
   -- under retention (the person's own hold is checked above; security
   -- review of task 67c); the erasure's key step stays pending.
   IF privacy.retention_on_hold(p_person_id,
@@ -35427,8 +35428,9 @@ BEGIN
   IF NOT FOUND THEN
     RETURN NULL;
   END IF;
-  -- A legal hold covers the student, the case's tenant or an enrollment
-  -- tenant now: nothing is destroyed; the row waits for the release.
+  -- A legal hold covers the student, the case's tenant, an enrollment
+  -- tenant or a linked tenant now: nothing is destroyed; the row waits for
+  -- the release.
   IF privacy.retention_on_hold(v_row.student_id,
                                sis.accommodation_hold_tenants(v_row.student_id,
                                                               v_row.source_ticket_tenant_id)) THEN
@@ -72113,18 +72115,18 @@ REVOKE ALL ON FUNCTION core.caller_holds_offer_permission(p_tenant_id uuid, p_pe
 GRANT ALL ON FUNCTION core.caller_holds_offer_permission(p_tenant_id uuid, p_permission_code text) TO fn_admissions_offers;
 
 --
--- Name: FUNCTION caller_holds_privacy_request_permission(); Type: ACL; Schema: core; Owner: fn_core_identity
---
-
-REVOKE ALL ON FUNCTION core.caller_holds_privacy_request_permission() FROM PUBLIC;
-GRANT ALL ON FUNCTION core.caller_holds_privacy_request_permission() TO fn_privacy_requests;
-
---
 -- Name: FUNCTION holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: app_migrator
 --
 
 REVOKE ALL ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_holds_privacy_request_permission(); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_holds_privacy_request_permission() FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_holds_privacy_request_permission() TO fn_privacy_requests;
 
 --
 -- Name: FUNCTION caller_holds_record_permission(p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity

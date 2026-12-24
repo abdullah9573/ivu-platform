@@ -45,8 +45,10 @@ export async function decryptOrNull(
     );
     return plain.toString('utf8');
   } catch (error) {
-    // A key store that is not configured still fails (503), never "none".
-    if (error instanceof KeyStoreError && error.message !== 'keystore.not_configured') return null;
+    // Only a key the store no longer knows (destroyed, D14) reads as gone;
+    // every other key-store fault fails, so an export is never silently
+    // incomplete (SEC-08; review of task 67c).
+    if (error instanceof KeyStoreError && error.message === 'keystore.key_unknown') return null;
     throw error;
   }
 }
