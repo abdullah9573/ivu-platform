@@ -42424,7 +42424,7 @@ CREATE TABLE sis.section_staff (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_by uuid NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    row_version integer DEFAULT 1 NOT NULL,
+    row_version bigint DEFAULT 1 NOT NULL,
     CONSTRAINT section_staff_roster_role_known CHECK ((roster_role = ANY (ARRAY['teacher'::text, 'marker'::text, 'moderator'::text, 'proctor'::text, 'administrator'::text]))),
     CONSTRAINT section_staff_row_version_positive CHECK ((row_version > 0)),
     CONSTRAINT section_staff_valid_range CHECK (((valid_to IS NULL) OR (valid_to >= valid_from)))

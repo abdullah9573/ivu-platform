@@ -34,7 +34,7 @@ CREATE TABLE sis.section_staff (
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   updated_by uuid NOT NULL,
   updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
-  row_version integer NOT NULL DEFAULT 1
+  row_version bigint NOT NULL DEFAULT 1
     CONSTRAINT section_staff_row_version_positive CHECK (row_version > 0),
   CONSTRAINT section_staff_valid_range CHECK (valid_to IS NULL OR valid_to >= valid_from),
   -- One current assignment of a role per person and section (btree_gist).
