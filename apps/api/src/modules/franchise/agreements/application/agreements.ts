@@ -111,6 +111,12 @@ const REFUSALS: Readonly<Record<string, 403 | 409 | 422>> = {
   'franchise.agreement_incomplete': 409,
   'franchise.version_conflict': 409,
   'franchise.territory_conflict': 409,
+  // Signing after go-live (Milestone 1 task 50, migration 20261228900200):
+  // a term extension needs the renewal decision and a funded teach-out.
+  'franchise.renewal_decision_missing': 409,
+  'franchise.teach_out_unfunded': 409,
+  'franchise.renewal_terms_fixed': 409,
+  'franchise.renewal_version_invalid': 422,
   'franchise.agreement_application_invalid': 422,
   'franchise.agreement_too_many_parts': 422,
   'franchise.service_not_permitted': 422,

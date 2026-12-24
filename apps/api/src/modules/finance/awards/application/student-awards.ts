@@ -11,10 +11,12 @@ import {
   financeWrite,
   isoOrNull,
   notFound,
+  refusalsMapped,
   resourceIdOf,
   type FinanceCaller,
   type FinanceWriteRequest,
 } from '../../shared/application/finance-access.js';
+import { requireBillableStudent } from '../../shared/application/billed-student.js';
 
 // Student awards: scholarships, waivers and discounts (Milestone 1 task 18;
 // CMS-FIN-01; database design D16). One person requests an award on an
@@ -109,6 +111,11 @@ export async function requestStudentAward(
   request: FinanceWriteRequest,
   body: RequestStudentAwardRequest,
 ): Promise<StudentAwardOutcome> {
+  // The book awards only its own students (task 28b), asked of sis before
+  // anything is written.
+  await refusalsMapped(() =>
+    requireBillableStudent(db, request, body.studentPersonId, 'finance.student_award.request'),
+  );
   const outcome = await financeWrite(
     db,
     request,
@@ -121,8 +128,8 @@ export async function requestStudentAward(
       );
       const currency = version.rows[0]?.currency;
       if (currency === undefined) throw notFound();
-      // TODO(M1-28b): check the student against sis.student_tenant_links of
-      // the book, as for invoices (loose reference until then, D9).
+      // The student stays a loose person reference (D9); sis answered above
+      // that the book may award them (task 28b).
       const inserted = await tx.execute<{ id: string }>(
         sql`INSERT INTO finance.student_awards
               (tenant_id, student_person_id, fee_tenant_id, fee_schedule_version_id, kind,

@@ -45,6 +45,7 @@ import {
   decideAppeal,
   decideApplication,
   decideCreditTransfer,
+  decideEligibilityException,
   evaluateEligibility,
   fileAppeal,
   issueCreditTransferDocumentDownload,
@@ -175,6 +176,7 @@ const REQUEST =
 const CREATE = 'POST /v1/tenants/:tenantId/applications/:applicationId/credit-transfer-requests';
 const DECIDE = 'POST /v1/credit-transfer-requests/:requestId/decision';
 const DOWNLOAD = '/v1/credit-transfer-requests/:requestId/document/download';
+const EXCEPTION_DECIDE = 'POST /v1/applications/:applicationId/eligibility/exception-decision';
 const DECIDE_APP = 'POST /v1/tenants/:tenantId/applications/:applicationId/decisions';
 const APPEAL = 'POST /v1/me/applications/:applicationId/appeals';
 const DECIDE_APPEAL = 'POST /v1/decision-appeals/:appealId/decision';
@@ -192,6 +194,8 @@ describe('equivalence and transfer credit (M1-56, CMS-ADM-06, HEF-02)', () => {
   let approverB: FakePerson;
   /** An HQ person who is both an admissions officer and an equivalence approver. */
   let dualRole: FakePerson;
+  /** A second HQ person with both roles. */
+  let dualRoleB: FakePerson;
   let franchiseA: string;
   let franchiseB: string;
   let counsellorA: FakePerson;
@@ -562,6 +566,7 @@ describe('equivalence and transfer credit (M1-56, CMS-ADM-06, HEF-02)', () => {
     approverA = await hqHolder('equivalence_approver');
     approverB = await hqHolder('equivalence_approver');
     dualRole = await hqHolder('admissions_officer', 'equivalence_approver');
+    dualRoleB = await hqHolder('admissions_officer', 'equivalence_approver');
 
     const authorizationXp = randomUUID();
     const sync = await connect('app_refdata_sync', DB);
@@ -989,7 +994,7 @@ describe('equivalence and transfer credit (M1-56, CMS-ADM-06, HEF-02)', () => {
       // Another spelling of the same course is the same course.
       const second = await transfer(app, {
         targetCourseVersionId: EX102,
-        sourceInstitution: '  example   foreign college ',
+        sourceInstitution: 'example FOREIGN college',
         sourceCourseCode: 'XC.300',
         sourceCreditsX100: 750,
         sourceCreditType: 'ects',
@@ -1019,7 +1024,12 @@ describe('equivalence and transfer credit (M1-56, CMS-ADM-06, HEF-02)', () => {
           sourceCreditType: 'ects',
         }),
       ).rejects.toMatchObject({
-        cause: { constraint: 'credit_transfer_requests_institution_shape' },
+        // Both the shape and the canonical check refuse it; either answers.
+        cause: {
+          constraint: expect.stringMatching(
+            /^credit_transfer_requests_institution_(?:shape|canonical)$/,
+          ),
+        },
       });
       // Even a first approval holds the credits.
       expect(
@@ -1079,6 +1089,156 @@ describe('equivalence and transfer credit (M1-56, CMS-ADM-06, HEF-02)', () => {
       expect(again.list.items.map((item) => item.id)).toEqual(
         first.list.items.map((item) => item.id),
       );
+    });
+  });
+
+  describe('one spelling per source course (push review of PR #109)', () => {
+    it('keys a no-break space and a decomposed accent as the same course, and stores neither', async () => {
+      const keys = await withTransactionContext(
+        api.reader,
+        staffContext(counsellorA.personId, [franchiseA]),
+        (tx) =>
+          tx.execute<{ nbsp: boolean; nfd: boolean }>(
+            sql`SELECT admissions.source_course_key(${'\u00a0Example Foreign College'}, 'XC-300')
+                         = admissions.source_course_key('Example Foreign College', 'XC-300') AS nbsp,
+                       admissions.source_course_key(${'Example Cafe\u0301 College'}, 'XC-300')
+                         = admissions.source_course_key(${'Example Caf\u00e9 College'}, 'XC-300') AS nfd`,
+          ),
+      );
+      expect(keys.rows[0]).toEqual({ nbsp: true, nfd: true });
+      const app = await submitted('canonical-spelling');
+      for (const sourceInstitution of [
+        '\u00a0Example Foreign College',
+        'Example Cafe\u0301 College',
+        'Example\u2003Foreign College',
+        'Example Foreign Colle\u034fge',
+        'Example Foreign College\ufe0f',
+      ]) {
+        await expect(
+          transfer(app, {
+            sourceInstitution,
+            sourceCourseCode: 'XC-300',
+            sourceCreditsX100: 750,
+            sourceCreditType: 'ects',
+          }),
+        ).rejects.toMatchObject({
+          cause: { constraint: 'credit_transfer_requests_institution_canonical' },
+        });
+      }
+      // The canonical NFC spelling is taken.
+      const taken = await transfer(app, {
+        sourceInstitution: 'Example Caf\u00e9 College',
+        sourceCourseCode: 'XC-300',
+        sourceCreditsX100: 750,
+        sourceCreditType: 'ects',
+      });
+      expect(taken.sourceInstitution).toBe('Example Caf\u00e9 College');
+    });
+  });
+
+  describe('the exception stays independent (CMS-ADM-03, Decisions 50)', () => {
+    it('refuses an exception decision by anyone who took part in the application’s equivalence', async () => {
+      const { app, requestId } = await foreign('exception-independence');
+      // One HQ person who is also an admissions officer refuses the credential.
+      await decide(dualRole, requestId, { decision: 'refuse', reasonCode: 'not_equivalent' });
+      await evaluate(app.id);
+      const request = { reasonCode: 'alternative_evidence' as const };
+      await requestEligibilityException(
+        api.writer,
+        {
+          caller: await callerOf(counsellorA),
+          tenantId: franchiseA,
+          idempotency: idem(REQUEST, request),
+        },
+        app.id,
+        request,
+      );
+      const exceptionDecision = (
+        who: FakePerson,
+        body:
+          | { decision: 'approve'; reasonCode: 'alternative_evidence' }
+          | { decision: 'refuse'; reasonCode: 'insufficient_evidence' },
+      ) =>
+        callerOf(who).then((caller) =>
+          decideEligibilityException(
+            api.writer,
+            { caller, idempotency: idem(EXCEPTION_DECIDE, body) },
+            app.id,
+            body,
+          ),
+        );
+      for (const body of [
+        { decision: 'approve' as const, reasonCode: 'alternative_evidence' as const },
+        { decision: 'refuse' as const, reasonCode: 'insufficient_evidence' as const },
+      ]) {
+        expect(await problemOf(exceptionDecision(dualRole, body))).toEqual({
+          status: 403,
+          code: 'admissions.exception_independence_required',
+        });
+      }
+      // An officer with no part takes the first approval.
+      const first = await exceptionDecision(officer, {
+        decision: 'approve',
+        reasonCode: 'alternative_evidence',
+      });
+      expect(first.eligibility.outcome).toBe('exception_first_approval');
+      // Nor may they complete it.
+      expect(
+        await problemOf(
+          exceptionDecision(dualRole, { decision: 'approve', reasonCode: 'alternative_evidence' }),
+        ),
+      ).toEqual({ status: 403, code: 'admissions.exception_independence_required' });
+    });
+
+    it('counts a part in any credit-transfer request of the application, and keeps the other order too', async () => {
+      const { app, requestId } = await foreign('exception-any-request');
+      await decide(approverA, requestId, { decision: 'refuse', reasonCode: 'not_equivalent' });
+      await evaluate(app.id);
+      const request = { reasonCode: 'alternative_evidence' as const };
+      await requestEligibilityException(
+        api.writer,
+        {
+          caller: await callerOf(counsellorA),
+          tenantId: franchiseA,
+          idempotency: idem(REQUEST, request),
+        },
+        app.id,
+        request,
+      );
+      const approve = { decision: 'approve' as const, reasonCode: 'alternative_evidence' as const };
+      // The other order: an exception approver never decides the equivalence.
+      await decideEligibilityException(
+        api.writer,
+        { caller: await callerOf(dualRole), idempotency: idem(EXCEPTION_DECIDE, approve) },
+        app.id,
+        approve,
+      );
+      const transferRequest = await transfer(app);
+      expect(
+        await problemOf(
+          decide(dualRole, transferRequest.id, {
+            decision: 'approve',
+            reasonCode: 'mapping_applies',
+            mappingId: MAPPING_IN_FORCE,
+          }),
+        ),
+      ).toEqual({ status: 403, code: 'admissions.exception_independence_required' });
+      // A decider of an unrelated transfer-credit request never completes the exception.
+      await decide(dualRoleB, transferRequest.id, {
+        decision: 'approve',
+        reasonCode: 'mapping_applies',
+        mappingId: MAPPING_IN_FORCE,
+      });
+      expect(
+        await problemOf(
+          decideEligibilityException(
+            api.writer,
+            { caller: await callerOf(dualRoleB), idempotency: idem(EXCEPTION_DECIDE, approve) },
+            app.id,
+            approve,
+          ),
+        ),
+      ).toEqual({ status: 403, code: 'admissions.exception_independence_required' });
     });
   });
 

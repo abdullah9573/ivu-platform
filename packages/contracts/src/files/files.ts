@@ -27,6 +27,11 @@ export const FilePurposeSchema = z.enum([
   'franchise.teach_out_funding',
   'admissions.identity_document',
   'finance.provider_statement',
+  // Evidence that a renewal remediation item was put right (FMS-10, task 50).
+  'franchise.remediation_evidence',
+  // An enrolment letter the server generates on approval (Milestone 1 task
+  // 58, CMS-SIS-06); never uploaded through a route.
+  'sis.enrolment_letter',
 ]);
 
 /**

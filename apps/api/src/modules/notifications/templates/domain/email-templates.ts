@@ -320,4 +320,50 @@ export const EMAIL_TEMPLATES: Readonly<Record<string, EmailTemplateContent>> = {
       'This message was sent by IVU. Replies to this address are not read.\n',
     variables: ['applicationNumber'],
   },
+  // Franchise renewal messages (Milestone 1 task 50, FMS-10; migration
+  // 20261228900400): the agreement version or remediation item id and a day
+  // count only, never the remediation text, the people or the money.
+  [templateKey('franchise.renewal_reminder', 1, 'en')]: {
+    code: 'franchise.renewal_reminder',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'IVU franchise agreement: renewal due',
+    text:
+      'Hello,\n\n' +
+      'You receive this because you are an owner of an IVU franchise or an IVU HQ renewal ' +
+      'manager.\n\n' +
+      'A franchise agreement (version {{versionId}}) expires in {{daysLeft}} days. A renewal ' +
+      'needs any open remediation put right and a fresh check of the teach-out funding. IVU HQ ' +
+      'follows the renewal in the staff portal and contacts the franchise owners about it.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['versionId', 'daysLeft'],
+  },
+  [templateKey('franchise.agreement_lapsed', 1, 'en')]: {
+    code: 'franchise.agreement_lapsed',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'IVU franchise agreement expired without renewal',
+    text:
+      'Hello,\n\n' +
+      'You receive this because you are an IVU HQ renewal manager.\n\n' +
+      'A franchise agreement (version {{versionId}}) has expired without a renewal. New ' +
+      'recruitment and enrolment under it are refused; every student keeps their access and ' +
+      'records. Sign in to the IVU staff portal to record the franchise expiry with a second ' +
+      'HQ person, or its exit.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['versionId'],
+  },
+  [templateKey('franchise.remediation_overdue', 1, 'en')]: {
+    code: 'franchise.remediation_overdue',
+    versionNo: 1,
+    locale: 'en',
+    subject: 'IVU franchise renewal: a remediation item is overdue',
+    text:
+      'Hello,\n\n' +
+      'You receive this because you are an IVU HQ renewal manager or the owner of the item.\n\n' +
+      'A remediation item of a franchise renewal (item {{itemId}}) is past its due date. Sign ' +
+      'in to the IVU staff portal to follow it up. This message holds no details of the item.\n\n' +
+      'This message was sent by IVU. Replies to this address are not read.\n',
+    variables: ['itemId'],
+  },
 };

@@ -2,7 +2,12 @@ import { Module, type DynamicModule } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import type { DestinationStream } from 'pino';
 import { AdmissionsModule } from './modules/admissions/index.js';
-import { FilesModule, S3ObjectStorage, type ObjectStorage } from './modules/files/index.js';
+import {
+  FilesModule,
+  S3ObjectStorage,
+  type ObjectStorage,
+  type ObjectWriter,
+} from './modules/files/index.js';
 import {
   createAccountingExport,
   createPaymentProvider,
@@ -54,8 +59,11 @@ export interface AppModuleOptions {
   readonly keyStore?: PersonalDataKeyStore;
   /** Where log lines go; tests capture them (for example: no token in a log). */
   readonly logDestination?: DestinationStream;
-  /** Where file objects live; defaults to S3 (or the emulator) from the config (task 6). */
-  readonly fileStorage?: ObjectStorage;
+  /**
+   * Where file objects live; defaults to S3 (or the emulator) from the config
+   * (task 6). The server writes its generated letters there too (task 58).
+   */
+  readonly fileStorage?: ObjectStorage & ObjectWriter;
   /** Where operational alerts of request work go (create-then-check, task 23); defaults to logs. */
   readonly alert?: AlertSink;
   /** The clock that checks invoice and credit-note dates; tests inject one (task 18). */
@@ -169,7 +177,10 @@ export class AppModule {
           isStudent,
         }),
         // A creator sees the new tenant at once (task 14 review).
-        TenancyModule.forRoot({ forgetCallerContext: (principal) => contexts.forget(principal) }),
+        TenancyModule.forRoot({
+          forgetCallerContext: (principal) => contexts.forget(principal),
+          keyStore,
+        }),
         // Uploads and checked downloads (Milestone 1 task 6): presigning only;
         // the API reads file bytes only for a provider statement import (task
         // 32, at most 1 MiB of a checked file).
@@ -206,8 +217,11 @@ export class AppModule {
           keyStore,
           // Only applicants use their own application routes (Decisions 13; task 24).
           applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
-          // Staff downloads of application documents (task 26).
+          // Staff downloads of application documents (task 26), off outside
+          // development and test until task 12's nosniff header policy
+          // (owner approval on PR #113, TODO(M1-12)).
           fileStorage,
+          staffDownloads: config.NODE_ENV === 'development' || config.NODE_ENV === 'test',
           ...(options.alert === undefined ? {} : { alert: options.alert }),
         }),
         // Franchise applications and due diligence (Milestone 1 task 19).
@@ -228,7 +242,12 @@ export class AppModule {
         SecurityModule.forRoot({ auditReader }),
         // Academic structure (Milestone 1 task 22); the catalog routes live in
         // AdmissionsModule above.
-        SisModule.forRoot(),
+        SisModule.forRoot({
+          // Enrolment letters (Milestone 1 task 58): the registrar's approval
+          // decrypts the student's name, writes the generated letter to the
+          // files storage; the public check counts in Valkey.
+          letters: { keyStore, fileStorage, counters: cache },
+        }),
         // Data-subject requests, legal holds and retention (Milestone 1 task
         // 46), with the same key store (exports decrypt, erasure destroys).
         PrivacyModule.forRoot({ keyStore }),

@@ -14,6 +14,8 @@ import {
   FRANCHISE_FILE_STORAGE,
   FRANCHISE_REVIEWER_DOWNLOADS,
 } from './case-evidence/api/case-evidence.controller.js';
+import { FranchiseDashboardController } from './dashboard/api/dashboard.controller.js';
+import { ExitCaseController } from './exit/api/exit.controller.js';
 import { FranchiseLifecycleController } from './onboarding/api/franchise-lifecycle.controller.js';
 import {
   DOMAIN_VERIFIER,
@@ -22,6 +24,7 @@ import {
 } from './onboarding/api/onboarding.controller.js';
 import type { DomainVerifier } from './onboarding/domain/domain-verifier.js';
 import { DnsDomainVerifier } from './onboarding/infrastructure/dns-domain-verifier.js';
+import { RenewalController } from './renewal/api/renewal.controller.js';
 
 /** Options of the franchise module. */
 export interface FranchiseModuleOptions {
@@ -57,7 +60,10 @@ export interface FranchiseModuleOptions {
  * applications and due diligence; since task 20, agreements, franchise
  * types and territory rights; since task 21, onboarding, staff checks, the
  * funded teach-out plan and the lifecycle routes; since task 6b, HQ
- * approvers' downloads of a case's evidence. It uses the API's database clients from
+ * approvers' downloads of a case's evidence; since task 50, renewal
+ * reminders, remediation and the renewal decision; since task 34, the
+ * franchise dashboard; since task 51, the exit case and the exit step. It
+ * uses the API's database clients from
  * DatabaseModule (global).
  */
 @Module({})
@@ -73,6 +79,9 @@ export class FranchiseModule {
         StaffChecksController,
         FranchiseLifecycleController,
         CaseEvidenceController,
+        ExitCaseController,
+        FranchiseDashboardController,
+        RenewalController,
       ],
       providers: [
         { provide: PERSONAL_DATA_KEY_STORE, useValue: options.keyStore },

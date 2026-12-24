@@ -26,6 +26,8 @@ export const BILLING_ERROR_STATUS = {
   'finance.fee_version_transition': 409,
   'finance.award_transition': 409,
   'finance.award_not_applicable': 422,
+  // Task 28b: one code whatever the reason (TEN-01: never says which).
+  'finance.billed_person_not_student': 422,
   'finance.invoice_transition': 409,
   'finance.invoice_issued': 409,
   'finance.invoice_empty': 422,

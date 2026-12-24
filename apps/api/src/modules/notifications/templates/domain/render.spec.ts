@@ -53,6 +53,13 @@ const ADMISSIONS_TEMPLATE_MIGRATION = fileURLToPath(
   ),
 );
 
+const RENEWAL_TEMPLATE_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261228900400_renewal_templates.pre.sql',
+    import.meta.url,
+  ),
+);
+
 const FIXTURE: EmailTemplateContent = {
   code: 'fixture.notice',
   versionNo: 1,
@@ -137,6 +144,19 @@ describe('email templates (data model 2.15, M1-7)', () => {
     expect(sql).toContain(`'\\x${templateContentHash(alert).toString('hex')}'::bytea`);
     // "New case, sign in" with the case id: no names or content (task 45).
     expect(alert.variables).toEqual(['caseId']);
+  });
+
+  it('pins the franchise renewal texts by their hashes and names ids and a day count only (M1-50)', async () => {
+    const sql = await readFile(RENEWAL_TEMPLATE_MIGRATION, 'utf8');
+    const renewal = Object.values(EMAIL_TEMPLATES).filter((t) => t.code.startsWith('franchise.'));
+    expect(renewal.map((t) => [t.code, t.variables])).toEqual([
+      ['franchise.renewal_reminder', ['versionId', 'daysLeft']],
+      ['franchise.agreement_lapsed', ['versionId']],
+      ['franchise.remediation_overdue', ['itemId']],
+    ]);
+    for (const template of renewal) {
+      expect(sql).toContain(`'\\x${templateContentHash(template).toString('hex')}'::bytea`);
+    }
   });
 
   it('changes the hash when the text changes, so a new text needs a new version', () => {

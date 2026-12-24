@@ -32,7 +32,12 @@ import { asOwnerRole } from '../../../platform/db/testing/identity-fixtures.js';
 import { lifecycleReadyFor } from '../../../platform/db/testing/onboarding-fixtures.js';
 import { connect, createTestClients } from '../../../platform/db/testing/test-database.js';
 import { LocalKeyStore } from '../../../platform/key-store/testing/local-key-store.js';
-import { createIntake, createCalendar, createSession } from '../../sis/index.js';
+import {
+  createIntake,
+  createCalendar,
+  createSession,
+  enrollAcceptedApplication,
+} from '../../sis/index.js';
 import { notificationJobSet, type EmailMessage } from '../../notifications/index.js';
 import { transitionRule } from '../../tenancy/index.js';
 import {
@@ -42,11 +47,13 @@ import {
   createApplication,
   decideAppeal,
   decideApplication,
+  decideConditionWaiver,
   decideOfferCondition,
   evaluateEligibility,
   expireOffers,
   fileAppeal,
   issueOffer,
+  listConditionWaivers,
   listDecisionAppeals,
   publishApplicantNotices,
   readApplicantNotice,
@@ -55,6 +62,7 @@ import {
   readTenantEligibility,
   readTenantOffers,
   recordEligibilityCheck,
+  requestConditionWaiver,
   requestEligibilityException,
   decideEligibilityException,
   respondToOffer,
@@ -749,7 +757,11 @@ describe('offers, waitlist and appeals (M1-27, CMS-ADM-04)', () => {
       expect(new Date(offer.expiresAt).getTime() - new Date(offer.issuedAt).getTime()).toBe(
         21 * 24 * 60 * 60 * 1000,
       );
-      expect(issued.view.allowedActions).toEqual(['withdraw_offer', 'decide_condition']);
+      expect(issued.view.allowedActions).toEqual([
+        'withdraw_offer',
+        'decide_condition',
+        'request_condition_waiver',
+      ]);
       // A second live offer is refused.
       expect(await problemOf(issue(app))).toEqual({ status: 409, code: 'admissions.offer_live' });
       expect(await offerTimeline(offer.id)).toEqual(['issued:person']);
@@ -1649,6 +1661,519 @@ describe('offers, waitlist and appeals (M1-27, CMS-ADM-04)', () => {
         return rows[0]!.n;
       });
       expect(notices).toBe(1);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Condition waivers (task 27b; Decisions 55; owner decision 2026-12-24)
+  // -------------------------------------------------------------------------
+
+  describe('offer condition waivers (M1-27b, two different HQ officers)', () => {
+    const WAIVER_REQUEST =
+      'POST /v1/tenants/:tenantId/applications/:applicationId/offers/:offerId/conditions/:conditionId/waiver-requests';
+    const WAIVER_DECIDE = 'POST /v1/condition-waivers/:waiverId/decision';
+
+    async function requestWaiver(
+      app: Submitted,
+      offerId: string,
+      conditionId: string,
+      who: FakePerson = counsellorA,
+      tenantId = franchiseA,
+    ) {
+      const body = { reasonCode: 'equivalent_evidence_held' as const };
+      return requestConditionWaiver(
+        api.writer,
+        await counsellorWrite(who, WAIVER_REQUEST, body, tenantId),
+        app.id,
+        offerId,
+        conditionId,
+        body,
+      );
+    }
+
+    async function decideWaiver(
+      who: FakePerson,
+      waiverId: string,
+      decision: 'approve' | 'refuse',
+      key?: IdempotencyRequest,
+    ) {
+      const body =
+        decision === 'approve'
+          ? { decision, reasonCode: 'equivalent_evidence_accepted' as const }
+          : { decision, reasonCode: 'insufficient_evidence' as const };
+      return decideConditionWaiver(
+        api.writer,
+        { caller: await callerOf(who), idempotency: key ?? idem(WAIVER_DECIDE, body) },
+        waiverId,
+        body,
+      );
+    }
+
+    /** An accepted conditional offer with one pending condition. */
+    async function acceptedConditional(label: string) {
+      const app = await offerable(label);
+      const issued = await issue(app, { responseDays: 14, conditions: ['final_transcript'] });
+      const offer = issued.view.offers[0]!;
+      await respond(app, offer.id, 'accept');
+      return { app, offer, conditionId: offer.conditions[0]!.id };
+    }
+
+    async function waiverSteps(conditionId: string): Promise<string[]> {
+      return asTableOwner(['admissions.condition_waiver_decisions'], async (client) => {
+        const { rows } = await client.query<{ step: string }>(
+          `SELECT step FROM admissions.condition_waiver_decisions WHERE condition_id = $1
+            ORDER BY sequence_no`,
+          [conditionId],
+        );
+        return rows.map((row) => row.step);
+      });
+    }
+
+    it('stays pending after one approval and is completed by a second, different officer', async () => {
+      const { app, offer, conditionId } = await acceptedConditional('waiver-two-officers');
+      const requested = await requestWaiver(app, offer.id, conditionId);
+      const waiver = requested.view.conditionWaivers[0]!;
+      expect(waiver).toMatchObject({
+        offerId: offer.id,
+        conditionId,
+        conditionCode: 'final_transcript',
+        status: 'requested',
+        requestReasonCode: 'equivalent_evidence_held',
+        requestedBy: counsellorA.personId,
+        firstApprovedBy: null,
+        decidedBy: null,
+      });
+      // One waiver per condition; the counsellor never decides one.
+      expect(requested.view.allowedActions).not.toContain('request_condition_waiver');
+      expect(requested.view.allowedActions).not.toContain('decide_condition_waiver');
+      expect(await problemOf(requestWaiver(app, offer.id, conditionId))).toEqual({
+        status: 409,
+        code: 'admissions.waiver_exists',
+      });
+
+      // The HQ queue lists it.
+      const queue = await listConditionWaivers(api.reader, await callerOf(officer), {
+        limit: 100,
+      });
+      expect(queue.items.map((item) => item.waiverId)).toContain(waiver.id);
+
+      const first = await decideWaiver(officer, waiver.id, 'approve');
+      expect(first.view.conditionWaivers[0]).toMatchObject({
+        status: 'first_approved',
+        firstApprovedBy: officer.personId,
+        firstApprovalReasonCode: 'equivalent_evidence_accepted',
+        decidedBy: null,
+      });
+      // One approval: still pending, no student-making change.
+      expect(first.view.offers[0]!.conditions[0]).toMatchObject({ status: 'pending' });
+      expect(first.view.allowedActions).not.toContain('decide_condition_waiver');
+      // The same person cannot give both approvals, nor refuse after approving.
+      expect(await problemOf(decideWaiver(officer, waiver.id, 'approve'))).toEqual({
+        status: 403,
+        code: 'admissions.waiver_second_approver_required',
+      });
+      expect(await problemOf(decideWaiver(officer, waiver.id, 'refuse'))).toEqual({
+        status: 403,
+        code: 'admissions.waiver_second_approver_required',
+      });
+
+      const key = idem(WAIVER_DECIDE, {
+        decision: 'approve',
+        reasonCode: 'equivalent_evidence_accepted',
+      });
+      const approved = await decideWaiver(officerB, waiver.id, 'approve', key);
+      expect(approved.view.conditionWaivers[0]).toMatchObject({
+        status: 'approved',
+        firstApprovedBy: officer.personId,
+        decidedBy: officerB.personId,
+        outcomeReasonCode: 'equivalent_evidence_accepted',
+        programAuthorizationId: authorizationXp,
+      });
+      expect(approved.view.offers[0]!.conditions[0]).toMatchObject({
+        status: 'waived',
+        method: 'waiver',
+        documentId: null,
+        decidedBy: officerB.personId,
+      });
+      // A retried approval with the same key answers the first result; with
+      // another key it is refused; no second waiver step either way.
+      const replayed = await decideWaiver(officerB, waiver.id, 'approve', key);
+      expect(replayed.outcome.replayed).toBe(true);
+      expect(await problemOf(decideWaiver(officerC, waiver.id, 'approve'))).toEqual({
+        status: 409,
+        code: 'admissions.waiver_decided',
+      });
+      expect(await waiverSteps(conditionId)).toEqual(['requested', 'first_approval', 'approved']);
+      // Decided waivers leave the queue.
+      const after = await listConditionWaivers(api.reader, await callerOf(officer), {
+        limit: 100,
+      });
+      expect(after.items.map((item) => item.waiverId)).not.toContain(waiver.id);
+
+      // The applicant reads the waived condition, never the waiver itself.
+      const own = await readOwnOffers(api.reader, { personId: app.applicant.personId }, app.id);
+      expect(own.offers[0]!.conditions[0]).toMatchObject({ status: 'waived', method: 'waiver' });
+      expect(own).not.toHaveProperty('conditionWaivers');
+      expect(
+        await as(
+          app.applicant,
+          sql`SELECT count(*)::int AS n FROM admissions.condition_waiver_decisions`,
+        ),
+      ).toEqual([{ n: 0 }]);
+      // The applicant hears about the decided condition once.
+      expect((await noticeKinds(app.id)).filter((kind) => kind === 'condition_decided')).toEqual([
+        'condition_decided',
+      ]);
+
+      // One audit event per step, codes only.
+      expect(await auditCount(franchiseA, waiver.id, 'admissions.condition_waiver.requested')).toBe(
+        1,
+      );
+      expect(
+        await auditCount(HQ_TENANT_ID, waiver.id, 'admissions.condition_waiver.first_approved'),
+      ).toBe(1);
+      expect(
+        await auditCount(HQ_TENANT_ID, waiver.id, 'admissions.condition_waiver.approved'),
+      ).toBe(1);
+      const { rows } = await sealer.writerPool.query<{
+        reason_code: string;
+        details: unknown;
+        target_type: string;
+      }>(
+        `SELECT reason_code, details, target_type FROM audit.events
+          WHERE target_id = $1 AND action LIKE 'admissions.condition_waiver.%'`,
+        [waiver.id],
+      );
+      expect(rows.map((row) => row.reason_code).sort()).toEqual([
+        'equivalent_evidence_accepted',
+        'equivalent_evidence_accepted',
+        'equivalent_evidence_held',
+      ]);
+      // The waiver is the target: it names the offer and the condition.
+      expect(
+        rows.every(
+          (row) => row.details === null && row.target_type === 'admissions.condition_waiver',
+        ),
+      ).toBe(true);
+    });
+
+    it('a waived last condition creates the student like a met one (task 28)', async () => {
+      const { app, offer, conditionId } = await acceptedConditional('waiver-enrol');
+      const enrollments = async () =>
+        asTableOwner(['sis.program_enrollments'], async (client) => {
+          const { rows } = await client.query<{ n: number }>(
+            `SELECT count(*)::int AS n FROM sis.program_enrollments WHERE application_id = $1`,
+            [app.id],
+          );
+          return rows[0]!.n;
+        });
+      const waiverId = (await requestWaiver(app, offer.id, conditionId)).view.conditionWaivers[0]!
+        .id;
+      // One approval: the condition still waits, no enrollment.
+      await decideWaiver(officer, waiverId, 'approve');
+      expect(await enrollments()).toBe(0);
+      // The suite's fake applicants share one identity, so the duplicate-person
+      // match (task 25) flags them; an HQ officer keeps them separate (the
+      // flag's guard is lifted for the fixture write, as in the student suite).
+      await asTableOwner(
+        ['admissions.duplicate_person_flags', 'admissions.duplicate_person_events'],
+        async (client) => {
+          await client.query('ALTER TABLE admissions.duplicate_person_flags DISABLE TRIGGER USER');
+          await client.query(
+            `UPDATE admissions.duplicate_person_flags
+                SET status = 'kept_separate', decided_by = $2, decided_at = now()
+              WHERE $1 IN (person_id, other_person_id) AND status <> 'kept_separate'`,
+            [app.applicant.personId, officerC.personId],
+          );
+          await client.query('ALTER TABLE admissions.duplicate_person_flags ENABLE TRIGGER USER');
+        },
+      );
+      // The second approval enrolls at once (the API's step, not the sweep).
+      await decideWaiver(officerB, waiverId, 'approve');
+      expect(await enrollments()).toBe(1);
+      // The sweep's step finds that enrollment again and creates nothing.
+      const again = await enrollAcceptedApplication(
+        worker.writer,
+        {
+          context: { tenantIds: [HQ_TENANT_ID], personId: null, scopeAll: false },
+          actor: { type: 'system', id: null },
+        },
+        app.id,
+        {
+          tenantId: franchiseA,
+          programVersionId: PROGRAM_VERSION,
+          countryCode: 'XP',
+          deliveryMode: 'online',
+        },
+      );
+      expect(again).toMatchObject({ kind: 'enrolled', created: false, studentCreated: false });
+    });
+
+    it('refuses the requester, the counsellor, the applicant and another franchise; a refusal is final', async () => {
+      const { app, offer, conditionId } = await acceptedConditional('waiver-refusals');
+      // Another franchise's counsellor cannot even see the condition.
+      expect(
+        (await problemOf(requestWaiver(app, offer.id, conditionId, counsellorB, franchiseB)))
+          .status,
+      ).toBe(404);
+      // The role catalog keeps counsellors and HQ admissions officers apart
+      // (a role conflict), so a requester who is also an HQ officer cannot be
+      // set up through grants: the request is written as the table owner, as
+      // if the officer had made it, to test the database's own wall.
+      const waiverId = randomUUID();
+      await asTableOwner(['admissions.condition_waiver_decisions'], (client) =>
+        client.query(
+          `INSERT INTO admissions.condition_waiver_decisions (id, condition_id, application_id,
+             sequence_no, step, reason_code, decided_by, acting_tenant_id)
+           VALUES ($1, $2, $3, 1, 'requested', 'issued_in_error', $4, $5)`,
+          [waiverId, conditionId, app.id, officer.personId, franchiseA],
+        ),
+      );
+      expect(await problemOf(decideWaiver(officer, waiverId, 'approve'))).toEqual({
+        status: 403,
+        code: 'admissions.waiver_self_decision',
+      });
+      // The counsellor, another franchise and the applicant are not HQ: not found.
+      expect((await problemOf(decideWaiver(counsellorA, waiverId, 'approve'))).status).toBe(404);
+      expect((await problemOf(decideWaiver(counsellorB, waiverId, 'approve'))).status).toBe(404);
+      expect((await problemOf(decideWaiver(app.applicant, waiverId, 'approve'))).status).toBe(404);
+      // In the database too, whatever the route: the counsellor holds no HQ code.
+      const viaDatabase = await failureOf(
+        as(
+          counsellorA,
+          sql`SELECT admissions.decide_condition_waiver(${waiverId}::uuid, true,
+                 'equivalent_evidence_accepted', ${authorizationXp}::uuid)`,
+        ),
+      );
+      expect(viaDatabase.message).toContain('admissions.waiver_not_found');
+      // No path writes the waiver method or a waiver step directly.
+      const method = await failureOf(
+        as(
+          counsellorA,
+          sql`SELECT admissions.decide_offer_condition(${conditionId}::uuid, 'met', 'waiver', NULL)`,
+        ),
+      );
+      expect(method.message).toContain('admissions.condition_invalid');
+      const insert = await failureOf(
+        as(
+          officer,
+          sql`INSERT INTO admissions.condition_waiver_decisions (condition_id, application_id,
+                sequence_no, step, reason_code, decided_by, acting_tenant_id)
+              VALUES (${conditionId}::uuid, ${app.id}::uuid, 2, 'first_approval',
+                      'condition_not_required', ${officer.personId}::uuid, ${HQ_TENANT_ID}::uuid)`,
+        ),
+      );
+      expect(insert.message).toContain('permission denied');
+      expect(await waiverSteps(conditionId)).toEqual(['requested']);
+
+      // A refusal ends the waiver: the condition stays pending for the counsellor.
+      const refused = await decideWaiver(officerB, waiverId, 'refuse');
+      expect(refused.view.conditionWaivers[0]).toMatchObject({
+        status: 'refused',
+        decidedBy: officerB.personId,
+        outcomeReasonCode: 'insufficient_evidence',
+      });
+      expect(refused.view.offers[0]!.conditions[0]!.status).toBe('pending');
+      expect(await problemOf(decideWaiver(officerC, waiverId, 'approve'))).toEqual({
+        status: 409,
+        code: 'admissions.waiver_decided',
+      });
+      expect(await problemOf(requestWaiver(app, offer.id, conditionId))).toEqual({
+        status: 409,
+        code: 'admissions.waiver_exists',
+      });
+      expect(await auditCount(HQ_TENANT_ID, waiverId, 'admissions.condition_waiver.refused')).toBe(
+        1,
+      );
+    });
+
+    it('lapses when the condition is decided otherwise; an ended offer takes no waiver', async () => {
+      const { app, offer, conditionId } = await acceptedConditional('waiver-lapsed');
+      const waiverId = (await requestWaiver(app, offer.id, conditionId)).view.conditionWaivers[0]!
+        .id;
+      const met = { status: 'met' as const, method: 'post' as const, documentId: null };
+      const decided = await decideOfferCondition(
+        api.writer,
+        await counsellorWrite(counsellorA, CONDITION, met),
+        app.id,
+        offer.id,
+        conditionId,
+        met,
+      );
+      expect(decided.view.conditionWaivers[0]!.status).toBe('lapsed');
+      expect(await problemOf(decideWaiver(officer, waiverId, 'approve'))).toEqual({
+        status: 409,
+        code: 'admissions.waiver_not_open',
+      });
+
+      // A withdrawn offer's condition cannot be waived.
+      const other = await offerable('waiver-withdrawn');
+      const issued = await issue(other, { responseDays: 14, conditions: ['final_transcript'] });
+      const otherOffer = issued.view.offers[0]!;
+      const withdraw = { reasonCode: 'issued_in_error' as const };
+      await withdrawOffer(
+        api.writer,
+        await counsellorWrite(counsellorA, WITHDRAW, withdraw),
+        other.id,
+        otherOffer.id,
+        withdraw,
+      );
+      expect(
+        await problemOf(requestWaiver(other, otherOffer.id, otherOffer.conditions[0]!.id)),
+      ).toEqual({ status: 409, code: 'admissions.waiver_not_open' });
+    });
+
+    it('an officer who took a waiver step never decides the application appeal (Decisions 50)', async () => {
+      const { app, offer, conditionId } = await acceptedConditional('waiver-appeal');
+      const waiverId = (await requestWaiver(app, offer.id, conditionId)).view.conditionWaivers[0]!
+        .id;
+      await decideWaiver(officer, waiverId, 'approve');
+      await decideWaiver(officerB, waiverId, 'refuse');
+      const failed = { status: 'failed' as const, method: 'post' as const, documentId: null };
+      await decideOfferCondition(
+        api.writer,
+        await counsellorWrite(counsellorA, CONDITION, failed),
+        app.id,
+        offer.id,
+        conditionId,
+        failed,
+      );
+      const withdraw = { reasonCode: 'conditions_cannot_be_met' as const };
+      await withdrawOffer(
+        api.writer,
+        await counsellorWrite(counsellorA, WITHDRAW, withdraw),
+        app.id,
+        offer.id,
+        withdraw,
+      );
+      const grounds = { groundsCode: 'decision_error' as const };
+      const filed = await fileAppeal(
+        api.writer,
+        { caller: { personId: app.applicant.personId }, idempotency: idem(APPEAL, grounds) },
+        app.id,
+        grounds.groundsCode,
+      );
+      const appealId = filed.view.appeals[0]!.id;
+      const dismiss = { decision: 'dismiss' as const, reasonCode: 'decision_stands' as const };
+      const decide = async (who: FakePerson) =>
+        decideAppeal(
+          api.writer,
+          { caller: await callerOf(who), idempotency: idem(DECIDE_APPEAL, dismiss) },
+          appealId,
+          dismiss,
+        );
+      // The first approver and the refuser of the waiver: the view offers
+      // them nothing and the database refuses them.
+      for (const who of [officer, officerB]) {
+        const view = await readHqOffers(api.reader, await callerOf(who), app.id);
+        expect(view.allowedActions).not.toContain('decide_appeal');
+        expect(await problemOf(decide(who))).toEqual({
+          status: 403,
+          code: 'admissions.appeal_independence_required',
+        });
+      }
+      // In the database too, whatever the route.
+      const direct = await failureOf(
+        as(
+          officerB,
+          sql`SELECT admissions.decide_appeal(${appealId}::uuid, false, 'decision_stands', NULL)`,
+        ),
+      );
+      expect(direct.message).toContain('admissions.appeal_independence_required');
+      // An officer with no part in the record decides it.
+      const decided = await decide(officerC);
+      expect(decided.view.appeals[0]!.status).toBe('dismissed');
+    });
+
+    it('the counsellor cannot fail a condition while HQ decides its waiver', async () => {
+      const { app, offer, conditionId } = await acceptedConditional('waiver-open-failed');
+      const waiverId = (await requestWaiver(app, offer.id, conditionId)).view.conditionWaivers[0]!
+        .id;
+      await decideWaiver(officer, waiverId, 'approve');
+      const failed = { status: 'failed' as const, method: 'post' as const, documentId: null };
+      expect(
+        await problemOf(
+          decideOfferCondition(
+            api.writer,
+            await counsellorWrite(counsellorA, CONDITION, failed),
+            app.id,
+            offer.id,
+            conditionId,
+            failed,
+          ),
+        ),
+      ).toEqual({ status: 409, code: 'admissions.waiver_open' });
+      // Once HQ refuses, the counsellor decides the condition again.
+      await decideWaiver(officerB, waiverId, 'refuse');
+      const decided = await decideOfferCondition(
+        api.writer,
+        await counsellorWrite(counsellorA, CONDITION, failed),
+        app.id,
+        offer.id,
+        conditionId,
+        failed,
+      );
+      expect(decided.view.offers[0]!.conditions[0]!.status).toBe('failed');
+    });
+
+    it('an issued offer past its window takes no waiver step, before the expiry job too', async () => {
+      const app = await offerable('waiver-expired');
+      const issued = await issue(app, {
+        responseDays: 14,
+        conditions: ['final_transcript', 'english_test_result'],
+      });
+      const offer = issued.view.offers[0]!;
+      const [first, second] = offer.conditions;
+      const waiverId = (await requestWaiver(app, offer.id, first!.id)).view.conditionWaivers[0]!.id;
+      await asTableOwner(['admissions.offers'], (client) =>
+        client.query(
+          `UPDATE admissions.offers SET issued_at = now() - interval '15 days',
+                  expires_at = now() - interval '1 day' WHERE id = $1`,
+          [offer.id],
+        ),
+      );
+      expect(await problemOf(requestWaiver(app, offer.id, second!.id))).toEqual({
+        status: 409,
+        code: 'admissions.offer_expired',
+      });
+      expect(await problemOf(decideWaiver(officerB, waiverId, 'approve'))).toEqual({
+        status: 409,
+        code: 'admissions.offer_expired',
+      });
+      // The views agree: nothing to request or decide, the waiver lapsed.
+      const view = await readTenantOffers(
+        api.reader,
+        await callerOf(counsellorA),
+        franchiseA,
+        app.id,
+      );
+      expect(view.allowedActions).not.toContain('request_condition_waiver');
+      expect(view.conditionWaivers[0]!.status).toBe('lapsed');
+      const hq = await readHqOffers(api.reader, await callerOf(officerB), app.id);
+      expect(hq.allowedActions).not.toContain('decide_condition_waiver');
+      const queue = await listConditionWaivers(api.reader, await callerOf(officerB), {
+        limit: 100,
+      });
+      expect(queue.items.map((item) => item.waiverId)).not.toContain(waiverId);
+    });
+
+    it('another franchise reads none of the waiver rows', async () => {
+      const { app, offer, conditionId } = await acceptedConditional('waiver-walls');
+      await requestWaiver(app, offer.id, conditionId);
+      expect(
+        await as(
+          counsellorB,
+          sql`SELECT count(*)::int AS n FROM admissions.condition_waiver_decisions
+               WHERE application_id = ${app.id}::uuid`,
+        ),
+      ).toEqual([{ n: 0 }]);
+      expect(
+        await as(
+          counsellorA,
+          sql`SELECT count(*)::int AS n FROM admissions.condition_waiver_decisions
+               WHERE application_id = ${app.id}::uuid`,
+        ),
+      ).toEqual([{ n: 1 }]);
     });
   });
 

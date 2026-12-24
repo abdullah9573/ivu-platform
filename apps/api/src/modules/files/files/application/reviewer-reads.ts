@@ -4,6 +4,7 @@ import {
   getCorrelationId,
   withTransactionContext,
   writeAuditEvent,
+  type ContextTransaction,
   type Database,
   type TransactionContext,
 } from '../../../../platform/index.js';
@@ -55,7 +56,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 /**
  * The kinds of case whose evidence a reviewer may read; the audit details
  * schema of `core.file.reviewer_download_issued` lists the same codes
- * (migration 20261226500000).
+ * (migration 20261231500000).
  */
 export const REVIEW_CASE_TYPES = [
   'franchise.application',
@@ -77,51 +78,87 @@ export interface ReviewCase {
 /** The audit action of a reviewer download (data access, SEC-07). */
 export const REVIEWER_DOWNLOAD_ACTION = 'core.file.reviewer_download_issued';
 
-/**
- * A presigned GET of one evidence file for an approver of the case it
- * belongs to. Call it only after the owning module has checked the case
- * (see the file comment); `reviewCase` names that case for the audit.
- * 503 `files.reviewer_reads_unavailable` unless `enabled`; 404 unless the purpose has reviewers, the caller holds one of their
- * permissions on `tenantId`, and the file is of `purpose` in `tenantId`
- * and not the caller's own upload; 409 `files.not_available` for a file
- * that is not `available` (pending, scan error, rejected or infected).
- */
-export async function issueReviewerDownload(
-  db: Database,
-  storage: ObjectStorage,
-  input: {
-    readonly caller: FileCaller;
-    readonly tenantId: string;
-    readonly fileId: string;
-    readonly purpose: FilePurpose;
-    readonly reviewCase: ReviewCase;
-    readonly route: string;
-    /**
-     * Whether this process may serve reviewer downloads: only where the
-     * nosniff header policy is in place (TODO(M1-12)); development and test
-     * until then. Fails closed.
-     */
-    readonly enabled: boolean;
-    /** The clock of the grant check; defaults to the system clock. */
-    readonly now?: () => Date;
-  },
-): Promise<FileDownload> {
-  const { caller, tenantId, fileId, purpose, reviewCase } = input;
+/** What a reviewer download names. */
+export interface ReviewerDownload {
+  readonly caller: FileCaller;
+  readonly tenantId: string;
+  readonly fileId: string;
+  readonly purpose: FilePurpose;
+  readonly reviewCase: ReviewCase;
+  readonly route: string;
+  /**
+   * Whether this process may serve reviewer downloads: only where the
+   * nosniff header policy is in place (TODO(M1-12)); development and test
+   * until then. Fails closed.
+   */
+  readonly enabled: boolean;
+  /** The clock of the grant check; defaults to the system clock. */
+  readonly now?: () => Date;
+}
+
+/** The purpose's reviewing codes, or 503/404 before anything is read. */
+function reviewersOf(input: ReviewerDownload): readonly string[] {
   if (input.enabled !== true) {
     throw new ServiceUnavailableException({ code: 'files.reviewer_reads_unavailable' });
   }
-  const definition = filePurpose(purpose);
+  const definition = filePurpose(input.purpose);
   const reviewers = definition.reviewPermissions ?? [];
   if (
-    !UUID_PATTERN.test(tenantId) ||
-    !UUID_PATTERN.test(fileId) ||
-    !UUID_PATTERN.test(reviewCase.id) ||
-    !caller.tenantIds.includes(tenantId) ||
+    !UUID_PATTERN.test(input.tenantId) ||
+    !UUID_PATTERN.test(input.fileId) ||
+    !UUID_PATTERN.test(input.reviewCase.id) ||
+    !input.caller.tenantIds.includes(input.tenantId) ||
     reviewers.length === 0 ||
     definition.classification === 'sensitive'
   ) {
     throw new NotFoundException();
   }
+  return reviewers;
+}
+
+/** The read is on record before anyone can use the link (SEC-07): ids and codes only (D12). */
+function auditReviewerRead(tx: ContextTransaction, input: ReviewerDownload): Promise<void> {
+  const correlationId = getCorrelationId();
+  return writeAuditEvent(tx, {
+    tenantId: input.tenantId,
+    occurredAt: new Date(),
+    category: 'data_access',
+    action: REVIEWER_DOWNLOAD_ACTION,
+    outcome: 'success',
+    severity: 'info',
+    actor: { type: 'person', id: input.caller.personId },
+    target: { type: 'core.file', id: input.fileId, tenantId: input.tenantId },
+    route: input.route.replace(/^[A-Z]+ /, ''),
+    details: {
+      kind: 'plain',
+      schemaVersion: 1,
+      values: {
+        purpose: input.purpose,
+        case_type: input.reviewCase.type,
+        case_id: input.reviewCase.id,
+      },
+    },
+    ...(correlationId === undefined ? {} : { correlationId }),
+  });
+}
+
+/**
+ * A presigned GET of one evidence file for an approver of the case it
+ * belongs to. Call it only after the owning module has checked the case
+ * (see the file comment); `reviewCase` names that case for the audit.
+ * 503 `files.reviewer_reads_unavailable` unless `enabled`; 404 unless the
+ * purpose has reviewers, the caller holds one of their permissions on
+ * `tenantId`, and the file is of `purpose` in `tenantId` and not the
+ * caller's own upload; 409 `files.not_available` for a file that is not
+ * `available` (pending, scan error, rejected or infected).
+ */
+export async function issueReviewerDownload(
+  db: Database,
+  storage: ObjectStorage,
+  input: ReviewerDownload,
+): Promise<FileDownload> {
+  const { caller, tenantId, fileId, purpose } = input;
+  const reviewers = reviewersOf(input);
   const now = input.now ?? (() => new Date());
   // The file's tenant only, as the file routes read it (TEN-01).
   const context: TransactionContext = {
@@ -144,26 +181,7 @@ export async function issueReviewerDownload(
     if (found.status !== 'available' || found.scanStatus !== 'clean' || found.versionId === null) {
       throw new ConflictException({ code: 'files.not_available' });
     }
-    const correlationId = getCorrelationId();
-    // The read is on record before anyone can use the link (SEC-07): ids
-    // and codes only, never the file's content or key (D12).
-    await writeAuditEvent(tx, {
-      tenantId,
-      occurredAt: new Date(),
-      category: 'data_access',
-      action: REVIEWER_DOWNLOAD_ACTION,
-      outcome: 'success',
-      severity: 'info',
-      actor: { type: 'person', id: caller.personId },
-      target: { type: 'core.file', id: fileId, tenantId },
-      route: input.route.replace(/^[A-Z]+ /, ''),
-      details: {
-        kind: 'plain',
-        schemaVersion: 1,
-        values: { purpose, case_type: reviewCase.type, case_id: reviewCase.id },
-      },
-      ...(correlationId === undefined ? {} : { correlationId }),
-    });
+    await auditReviewerRead(tx, input);
     return found;
   });
   const get = await storage.presignDownload({

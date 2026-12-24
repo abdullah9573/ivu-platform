@@ -6,10 +6,12 @@
 // Task 18 added finance.idempotency_keys with its purge (the finance write
 // routes). Task 31 (payments) still emits no finance event with a consumer:
 // the payment is posted in the webhook's own transaction and the portal
-// reads it back. TODO(M1-28b): add finance.outbox with its relay and
-// partition maintenance with the first finance event that has a consumer
-// (the deposit condition of the student record, Q-8; decision log
-// 2026-12-22, task 31).
+// reads it back. Task 28b asks sis whether a book may bill a person, in
+// its own transaction, and needs no event either. TODO(M1-18): add
+// finance.outbox with its relay and partition maintenance with the first
+// finance event that has a consumer: the deposit offer condition (Q-8),
+// the follow-up of tasks 18, 31 and 27 (milestone "Follow-ups to merged
+// tasks"; decision log 2026-12-22 and 2026-12-26).
 export { ACCOUNTING_EXPORT, FinanceModule } from './finance.module.js';
 export type { FinanceModuleOptions } from './finance.module.js';
 export { createAccountingExport } from './accounting-export/infrastructure/accounting-export-factory.js';
@@ -52,7 +54,12 @@ export {
 } from './fees/application/fee-schedules.js';
 export type { FinanceWriteRequest } from './shared/application/finance-access.js';
 // The public catalog's prices (Milestone 1 task 22), for modules/admissions.
+// The refund obligations of an ended franchise's book (Milestone 1 task 51).
+export { readExitRefundObligations } from './refunds/application/exit-obligations.js';
 export { readCatalogFees } from './fees/application/catalog-fees.js';
+// A book's monthly totals for the franchise dashboard (Milestone 1 task 34).
+export { readBookStatement } from './invoices/application/book-statement.js';
+export type { BookStatementTotal } from './invoices/application/book-statement.js';
 export type { CatalogFeeQuery } from './fees/application/catalog-fees.js';
 // Hosted checkout and signed payment webhooks (Milestone 1 task 31).
 export { createPaymentProvider } from './payments/infrastructure/payment-provider-factory.js';
@@ -73,3 +80,11 @@ export type {
   ParsedStatementLine,
   StatementParser,
 } from './reconciliation/domain/statement-parser.js';
+// The offboarding of an exited franchise (Milestone 1 task 52): its payment
+// provider accounts are disabled and its invoices exported.
+export {
+  disableOffboardedAccounts,
+  offboardingExportInvoices,
+  offboardingOpenPayments,
+} from './payments/application/offboarding-integrations.js';
+export type { OffboardingInvoiceRow } from './payments/application/offboarding-integrations.js';

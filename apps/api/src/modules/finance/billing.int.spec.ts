@@ -17,6 +17,10 @@ import {
   seedTestCountry,
 } from '../../platform/db/testing/identity-fixtures.js';
 import { connect, createTestClients } from '../../platform/db/testing/test-database.js';
+import { MIGRATOR_ROLE } from '../../platform/db/roles.js';
+import { FIXTURE_PROGRAM_VERSION } from '../../platform/db/testing/catalog-fixtures.js';
+import { makeTestStudent } from '../../platform/db/testing/student-fixtures.js';
+import { createCalendar, createIntake, createSession } from '../sis/index.js';
 import { LocalKeyStore } from '../../platform/key-store/testing/local-key-store.js';
 import { decideStudentAward, requestStudentAward } from './awards/application/student-awards.js';
 import {
@@ -24,6 +28,10 @@ import {
   createFeeVersion,
   stepFeeVersion,
 } from './fees/application/fee-schedules.js';
+import {
+  readBookStatement,
+  type BookStatementTotal,
+} from './invoices/application/book-statement.js';
 import { decideCreditNote, requestCreditNote } from './invoices/application/credit-notes.js';
 import {
   cancelInvoice,
@@ -55,11 +63,15 @@ const now = (): Date => CLOCK;
 describe('fees, awards, invoices and credit notes (M1-18)', () => {
   const keyStore = new LocalKeyStore({ nodeEnv: 'test' });
   let api: DatabaseClients;
+  /** Reads audit events (task 28b refusals). */
+  let sealer: DatabaseClients;
   let bookA: string;
   let bookB: string;
   // Two people of book A (requester and approver) and a student.
   const officer = randomUUID();
   const approver = randomUUID();
+  /** Another student of book A (task 28b: only students are billed). */
+  const otherStudent = randomUUID();
   const student = randomUUID();
 
   function context(personId: string | null, tenantIds: readonly string[]): TransactionContext {
@@ -181,6 +193,7 @@ describe('fees, awards, invoices and credit notes (M1-18)', () => {
   beforeAll(async () => {
     await seedTestCountry(DB);
     api = createTestClients('app_api', DB);
+    sealer = createTestClients('app_audit_sealer', DB);
     bookA = await createNetworkTenant(DB, 'franchise', HQ_TENANT_ID, 'Example Franchise A');
     bookB = await createNetworkTenant(DB, 'franchise', HQ_TENANT_ID, 'Example Franchise B');
     for (const tenantId of [bookA, bookB, HQ_TENANT_ID]) {
@@ -188,10 +201,227 @@ describe('fees, awards, invoices and credit notes (M1-18)', () => {
         openAccountingPeriod(tx, { tenantId, periodStart: '2027-01-01', periodEnd: '2027-12-31' }),
       );
     }
+    // A book bills only its own students (task 28b): the people these tests
+    // bill are students of book A (enrolled through it, for the HQ book)
+    // and of book B.
+    const registrar = { personId: randomUUID(), tenantIds: [HQ_TENANT_ID] };
+    const structure = () => {
+      const key = `test-${randomUUID()}`;
+      return {
+        caller: registrar,
+        idempotency: {
+          key,
+          route: 'POST /v1/test',
+          requestHash: idempotencyRequestHash({ method: 'POST', route: '/test', body: key }),
+        },
+      };
+    };
+    const calendar = await createCalendar(api.writer, structure(), {
+      code: 'CAL-BILLING',
+      name: 'Example calendar',
+    });
+    const session = await createSession(api.writer, structure(), calendar.value.id, {
+      sessionType: 'term',
+      code: 'T2027-BILLING',
+      name: 'Example term 2027',
+      startsOn: '2027-01-01',
+      endsOn: '2027-06-30',
+      timezone: 'UTC',
+    });
+    const intake = await createIntake(api.writer, structure(), {
+      programVersionId: FIXTURE_PROGRAM_VERSION,
+      sessionId: session.value.id,
+      applicationDeadline: '2026-12-01T00:00:00Z',
+    });
+    for (const personId of [student, officer, approver, otherStudent]) {
+      await makeTestStudent(DB, { personId, tenantId: bookA, intakeId: intake.value.id });
+    }
+    await makeTestStudent(DB, { personId: student, tenantId: bookB });
   });
 
   afterAll(async () => {
-    await api.close();
+    await Promise.all([api.close(), sealer?.close()]);
+  });
+
+  describe('a book bills only its own students (task 28b, Q-8, TEN-01)', () => {
+    /** Invoices and awards of a person in the book, and the book's refusals of them. */
+    async function written(tenantId: string, personId: string) {
+      return asApi(officer, [tenantId], async (tx) => {
+        const result = await tx.execute<{ invoices: number; awards: number }>(
+          sql`SELECT (SELECT count(*) FROM finance.invoices i
+                       WHERE i.tenant_id = ${tenantId}::uuid
+                         AND i.bill_to_person_id = ${personId}::uuid)::integer AS invoices,
+                     (SELECT count(*) FROM finance.student_awards a
+                       WHERE a.tenant_id = ${tenantId}::uuid
+                         AND a.student_person_id = ${personId}::uuid)::integer AS awards`,
+        );
+        return result.rows[0]!;
+      });
+    }
+
+    /** The link closes (a transfer), as fn_sis_links would close it. */
+    async function closeLink(personId: string, tenantId: string): Promise<void> {
+      const client = await connect(MIGRATOR_ROLE, DB);
+      try {
+        await client.query('BEGIN');
+        await client.query('ALTER TABLE sis.student_tenant_links NO FORCE ROW LEVEL SECURITY');
+        await client.query(
+          `UPDATE sis.student_tenant_links SET valid_to = now()
+            WHERE student_id = $1 AND tenant_id = $2 AND valid_to IS NULL`,
+          [personId, tenantId],
+        );
+        await client.query('ALTER TABLE sis.student_tenant_links FORCE ROW LEVEL SECURITY');
+        await client.query('COMMIT');
+      } finally {
+        await client.end();
+      }
+    }
+
+    async function refusals(tenantId: string, action: string): Promise<number> {
+      const { rows } = await sealer.writerPool.query(
+        `SELECT 1 FROM audit.events WHERE tenant_id = $1 AND action = $2 AND outcome = 'failure'
+            AND reason_code = 'billed_person_not_student'`,
+        [tenantId, action],
+      );
+      return rows.length;
+    }
+
+    it('refuses an invoice or an award for a person without a student record, writing nothing', async () => {
+      const { version } = await approvedVersion(bookA);
+      const stranger = randomUUID();
+      const draftsRefused = await refusals(bookA, 'finance.invoice.draft.refused');
+      const awardsRefused = await refusals(bookA, 'finance.student_award.request.refused');
+      await expect(
+        draftInvoice(api.writer, keyStore, writeRequest(officer, bookA), {
+          ...draftBody(bookA, version),
+          studentPersonId: stranger,
+        }),
+      ).rejects.toMatchObject({ response: { code: 'finance.billed_person_not_student' } });
+      await expect(
+        requestStudentAward(api.writer, writeRequest(officer, bookA), {
+          studentPersonId: stranger,
+          feeTenantId: bookA,
+          feeScheduleVersionId: version.id,
+          kind: 'scholarship',
+          appliesToKind: 'tuition',
+          percentBp: 1_000,
+          reasonCode: 'merit',
+        }),
+      ).rejects.toMatchObject({ response: { code: 'finance.billed_person_not_student' } });
+      expect(await written(bookA, stranger)).toEqual({ invoices: 0, awards: 0 });
+      // Each refusal is audited on the book's stream.
+      expect(await refusals(bookA, 'finance.invoice.draft.refused')).toBe(draftsRefused + 1);
+      expect(await refusals(bookA, 'finance.student_award.request.refused')).toBe(
+        awardsRefused + 1,
+      );
+    });
+
+    it('refuses franchise A an invoice for a student linked only to franchise B, as for a stranger', async () => {
+      const onlyB = randomUUID();
+      await makeTestStudent(DB, { personId: onlyB, tenantId: bookB });
+      const { version } = await approvedVersion(bookA);
+      await expect(
+        draftInvoice(api.writer, keyStore, writeRequest(officer, bookA), {
+          ...draftBody(bookA, version),
+          studentPersonId: onlyB,
+        }),
+      ).rejects.toMatchObject({ response: { code: 'finance.billed_person_not_student' } });
+      expect(await written(bookA, onlyB)).toEqual({ invoices: 0, awards: 0 });
+      // Franchise B bills its own student.
+      const { version: versionB } = await approvedVersion(bookB);
+      const own = await draftInvoice(api.writer, keyStore, writeRequest(officer, bookB), {
+        ...draftBody(bookB, versionB),
+        studentPersonId: onlyB,
+      });
+      expect(own.invoice.status).toBe('draft');
+    });
+
+    it('bills a successor or teach-out student of the book', async () => {
+      const { version } = await approvedVersion(bookA);
+      for (const reason of ['successor', 'teach_out'] as const) {
+        const takenOver = randomUUID();
+        await makeTestStudent(DB, { personId: takenOver, tenantId: bookA, reason });
+        const draft = await draftInvoice(api.writer, keyStore, writeRequest(officer, bookA), {
+          ...draftBody(bookA, version),
+          studentPersonId: takenOver,
+        });
+        expect(draft.invoice.status).toBe('draft');
+      }
+    });
+
+    it('replays a draft that succeeded even after the student left the book', async () => {
+      const leaving = randomUUID();
+      await makeTestStudent(DB, { personId: leaving, tenantId: bookA });
+      const { version } = await approvedVersion(bookA);
+      const request = writeRequest(officer, bookA);
+      const body = { ...draftBody(bookA, version), studentPersonId: leaving };
+      const first = await draftInvoice(api.writer, keyStore, request, body);
+      await closeLink(leaving, bookA);
+      const refused = await refusals(bookA, 'finance.invoice.draft.refused');
+      const replay = await draftInvoice(api.writer, keyStore, request, body);
+      expect(replay.outcome.replayed).toBe(true);
+      expect(replay.invoice.id).toBe(first.invoice.id);
+      expect(await refusals(bookA, 'finance.invoice.draft.refused')).toBe(refused);
+    });
+
+    it('refuses a student whose only link to the book is an exam or support centre', async () => {
+      const centreOnly = randomUUID();
+      await makeTestStudent(DB, { personId: centreOnly, tenantId: bookA, reason: 'exam_centre' });
+      const { version } = await approvedVersion(bookA);
+      await expect(
+        draftInvoice(api.writer, keyStore, writeRequest(officer, bookA), {
+          ...draftBody(bookA, version),
+          studentPersonId: centreOnly,
+        }),
+      ).rejects.toMatchObject({ response: { code: 'finance.billed_person_not_student' } });
+    });
+
+    it('accepts an HQ-book invoice for an enrolled student and refuses one without an active enrollment', async () => {
+      const { version } = await approvedVersion(bookA);
+      const scope = [HQ_TENANT_ID, bookA, bookB];
+      const enrolled = await draftInvoice(
+        api.writer,
+        keyStore,
+        writeRequest(officer, HQ_TENANT_ID, scope),
+        draftBody(bookA, version),
+      );
+      expect(enrolled.invoice).toMatchObject({ tenantId: HQ_TENANT_ID, status: 'draft' });
+      // Linked to franchise B but never enrolled: not the HQ book's student.
+      const linkedOnly = randomUUID();
+      await makeTestStudent(DB, { personId: linkedOnly, tenantId: bookB });
+      const before = await refusals(HQ_TENANT_ID, 'finance.invoice.draft.refused');
+      await expect(
+        draftInvoice(api.writer, keyStore, writeRequest(officer, HQ_TENANT_ID, scope), {
+          ...draftBody(bookA, version),
+          studentPersonId: linkedOnly,
+        }),
+      ).rejects.toMatchObject({ response: { code: 'finance.billed_person_not_student' } });
+      expect(await refusals(HQ_TENANT_ID, 'finance.invoice.draft.refused')).toBe(before + 1);
+    });
+
+    it('refuses to issue a draft once the student is no longer linked to the book', async () => {
+      const leaving = randomUUID();
+      await makeTestStudent(DB, { personId: leaving, tenantId: bookA });
+      const { version } = await approvedVersion(bookA);
+      const draft = await draftInvoice(api.writer, keyStore, writeRequest(officer, bookA), {
+        ...draftBody(bookA, version),
+        studentPersonId: leaving,
+      });
+      await closeLink(leaving, bookA);
+      const issueRefusals = await refusals(bookA, 'finance.invoice.issue.refused');
+      await expect(
+        issueInvoice(api.writer, writeRequest(officer, bookA), draft.invoice.id, '2027-01-10', now),
+      ).rejects.toMatchObject({ response: { code: 'finance.billed_person_not_student' } });
+      expect(await refusals(bookA, 'finance.invoice.issue.refused')).toBe(issueRefusals + 1);
+      const status = await asApi(officer, [bookA], async (tx) => {
+        const result = await tx.execute<{ status: string }>(
+          sql`SELECT i.status FROM finance.invoices i
+               WHERE i.tenant_id = ${bookA}::uuid AND i.id = ${draft.invoice.id}::uuid`,
+        );
+        return result.rows[0]!.status;
+      });
+      expect(status).toBe('draft');
+    });
   });
 
   describe('fee schedule versions (CMS-FIN-01, D8, D16)', () => {
@@ -329,7 +559,7 @@ describe('fees, awards, invoices and credit notes (M1-18)', () => {
       await expect(
         draftInvoice(api.writer, keyStore, writeRequest(officer, bookA), {
           ...body,
-          studentPersonId: randomUUID(),
+          studentPersonId: otherStudent,
           lines: [{ ...body.lines[0]!, studentAwardId: award.award.id }],
         }),
       ).rejects.toMatchObject({ response: { code: 'finance.award_not_applicable' } });
@@ -835,6 +1065,43 @@ describe('fees, awards, invoices and credit notes (M1-18)', () => {
       );
       expect(after.creditedMinor).toBe('44000');
       expect(after.totalMinor).toBe(invoice.totalMinor);
+    });
+
+    it('totals the month of a book exactly for the franchise dashboard, never another book (M1-34, OPS-01)', async () => {
+      const january = { from: '2027-01-01', to: '2027-02-01' };
+      const totalsOf = async (scope: string): Promise<BookStatementTotal | undefined> =>
+        (await readBookStatement(api.reader, context(officer, [scope]), bookA, january)).find(
+          (total) => total.currency === XTS,
+        );
+      const before = await totalsOf(bookA);
+      const invoice = await issuedInvoice();
+      const requested = await requestCreditNote(
+        api.writer,
+        writeRequest(officer, bookA),
+        invoice.id,
+        { reasonCode: 'withdrawal', lines: [{ invoiceLineNo: 1, amountMinor: '40000' }] },
+      );
+      await decideCreditNote(
+        api.writer,
+        writeRequest(approver, bookA),
+        requested.creditNote.id,
+        { action: 'approve', issuedOn: '2027-01-10' },
+        now,
+      );
+      const after = await totalsOf(bookA);
+      // Lines plus taxes: 100000 + 10 % tax + 5000; the credit 40000 + 4000.
+      expect(BigInt(after!.invoicedMinor) - BigInt(before?.invoicedMinor ?? '0')).toBe(115_000n);
+      expect(BigInt(after!.creditedMinor) - BigInt(before?.creditedMinor ?? '0')).toBe(44_000n);
+      expect(invoice.totalMinor).toBe('115000');
+      // Outside the month, nothing; another franchise's scope never reads
+      // book A, even when it names book A (TEN-01).
+      expect(
+        await readBookStatement(api.reader, context(officer, [bookA]), bookA, {
+          from: '2027-02-01',
+          to: '2027-03-01',
+        }),
+      ).toEqual([]);
+      expect(await totalsOf(bookB)).toBeUndefined();
     });
 
     it('refuses a credit dated before its invoice, and one decided by the billed student', async () => {

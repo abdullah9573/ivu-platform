@@ -35,11 +35,11 @@ import {
 } from '../../../../platform/index.js';
 import { idempotencyOf, leadCaller } from '../../leads/api/leads.controller.js';
 import { ADMISSIONS_KEY_STORE } from '../../leads/api/admissions-tokens.js';
+import { reassignApplication } from '../application/reassign-application.js';
 import {
   listTenantApplications,
   readTenantApplication,
-  reassignApplication,
-} from '../application/applications.js';
+} from '../application/tenant-applications.js';
 
 // Staff routes of applications (Milestone 1 task 24; SRS CMS-ADM-02,
 // OPS-01, OPS-02; owner decision 2026-12-19 question 2: status and offers

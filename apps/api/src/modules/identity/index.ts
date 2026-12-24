@@ -49,6 +49,9 @@ export {
   findActiveMembershipId,
   membershipBelongsTo,
 } from './memberships/application/membership-reads.js';
+// Ending an ended franchise's access at exit (Milestone 1 task 51).
+export { endFranchiseAccess } from './memberships/application/franchise-exit-access.js';
+export type { FranchiseAccessEnded } from './memberships/application/franchise-exit-access.js';
 export {
   approveRoleGrant,
   rejectRoleGrant,
@@ -86,7 +89,11 @@ export {
 // call in their own transactions, and the alert reads of the notifications
 // module.
 export { hqAccessJobSet, HQ_ACCESS_QUEUE } from './hq-access/hq-access-jobs.js';
-export { releaseDataExport, requestDataExport } from './hq-access/application/data-exports.js';
+export {
+  readDataExport,
+  releaseDataExport,
+  requestDataExport,
+} from './hq-access/application/data-exports.js';
 export type {
   ReleaseDataExportInput,
   RequestDataExportInput,

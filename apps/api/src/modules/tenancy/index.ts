@@ -11,8 +11,10 @@ export type { TenancyModuleOptions } from './tenancy.module.js';
 export {
   readPendingChangeRequester,
   readTenantCountry,
+  readTenantProfile,
   readTenantStatus,
 } from './tenants/application/tenant-country.js';
+export type { TenantProfile } from './tenants/application/tenant-country.js';
 export {
   LIFECYCLE_TENANT_TYPES,
   TENANT_STATUSES,
@@ -57,3 +59,25 @@ export {
   createFranchiseTenant,
   isKnownTimezone,
 } from './tenants/application/franchise-tenants.js';
+// Tenant offboarding of an exited franchise (Milestone 1 task 52, TEN-09).
+export {
+  checkOffboardingIdentities,
+  createOffboardingExportLink,
+  deleteOffboardingLocalCopies,
+  disableOffboardingIntegrations,
+  downloadOffboardingExport,
+  openOffboarding,
+  readOffboarding,
+  readOffboardingExportDetails,
+  releaseOffboardingExport,
+  requestOffboardingExport,
+  reviewOffboarding,
+  revokeOffboardingDomains,
+  submitOffboarding,
+} from './offboarding/application/offboarding.js';
+export type {
+  OffboardingCaller,
+  OffboardingOutcome,
+  OffboardingWrite,
+  RecipientCaller,
+} from './offboarding/application/offboarding.js';

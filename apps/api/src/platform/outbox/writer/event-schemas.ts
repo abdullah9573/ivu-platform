@@ -51,6 +51,19 @@ export const APPLICANT_NOTICE_KINDS = [
 export type ApplicantNoticeKind = (typeof APPLICANT_NOTICE_KINDS)[number];
 
 /**
+ * The kinds of renewal message (Milestone 1 task 50, FMS-10): one outbox
+ * event type each, `franchise.renewal_notice.<kind>`.
+ */
+export const RENEWAL_NOTICE_KINDS = [
+  'renewal_reminder',
+  'agreement_lapsed',
+  'remediation_overdue',
+] as const;
+
+/** One kind of renewal notice. */
+export type RenewalNoticeKind = (typeof RENEWAL_NOTICE_KINDS)[number];
+
+/**
  * Every event type a module may write, keyed `<event type>@<version>`. The
  * tenant-tree events are written by the database trigger
  * core.outbox_tenant_tree_change() (migration 20261219000400) and are listed
@@ -282,6 +295,21 @@ export const OUTBOX_EVENT_SCHEMAS: Readonly<Record<string, OutboxEventSchema>> =
         eventType: `admissions.applicant_notice.${kind}`,
         schemaVersion: 1,
         aggregateType: 'admissions.applicant_notice',
+        fields: { notice_id: 'uuid' },
+      },
+    ]),
+  ),
+  // A franchise owner or HQ must hear of a renewal reminder, a lapse or an
+  // overdue remediation item (Milestone 1 task 50, FMS-10): the worker
+  // publishes each franchise.renewal_notices row once committed
+  // (franchise-renewal-notices); the email job re-reads the notice.
+  ...Object.fromEntries(
+    RENEWAL_NOTICE_KINDS.map((kind) => [
+      `franchise.renewal_notice.${kind}@1`,
+      {
+        eventType: `franchise.renewal_notice.${kind}`,
+        schemaVersion: 1,
+        aggregateType: 'franchise.renewal_notice',
         fields: { notice_id: 'uuid' },
       },
     ]),

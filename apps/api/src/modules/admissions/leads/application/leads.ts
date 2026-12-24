@@ -43,7 +43,12 @@ import {
   type CheckFacts,
 } from './check-alerts.js';
 import { readProgramVersionFacts } from '../../catalog/infrastructure/program-facts.js';
-import { databaseRefusal, leadProblem } from './lead-errors.js';
+import {
+  databaseRefusal,
+  leadDailyCapRefusal,
+  leadProblem,
+  type LeadDailyCapRefusal,
+} from './lead-errors.js';
 
 // The franchise lead paths (Milestone 1 task 23; SRS OPS-02; database design
 // D3, D9, D14; data model 2.3, 2.6, 3.2; threat model PG-12).
@@ -57,6 +62,9 @@ import { databaseRefusal, leadProblem } from './lead-errors.js';
 //   (privacy.consent_events, subject_type `lead`; a lead without consent is
 //   never stored) and the audit event. The admissions-privacy transaction
 //   is the D9 exception of decision log 2026-12-22.
+//   A lead past the tenant's daily limit (HQ's setting, else 500; task
+//   23b) is refused by the lead guard with 429 and audited in its own
+//   transaction with the count and the limit only.
 // - Steps: `contacted` (records the first-contact evidence), `qualified`,
 //   `lost`; the database guard has the same table.
 // - Duplicate check: admissions.check_duplicate_lead() takes only the
@@ -558,9 +566,58 @@ export async function createLead(
       { keySchema: 'admissions' },
     );
   } catch (error) {
+    const refused = leadDailyCapRefusal(error);
+    if (refused !== undefined) {
+      // A lead refused at the tenant's daily limit left nothing behind (the
+      // transaction rolled back), so the refusal is audited on its own, on
+      // the tenant's stream, with the count and the limit only: nothing
+      // about the person (task 23b, SEC-08).
+      await auditLeadCapRefusal(db, context, {
+        tenantId,
+        personId: caller.personId,
+        route: auditRoute(request.idempotency),
+        refused,
+      });
+    }
     throw leadProblem(error);
   }
   return { outcome, lead: await readLeadAfter(db, keyStore, caller, tenantId, outcome) };
+}
+
+async function auditLeadCapRefusal(
+  db: Database,
+  context: TransactionContext,
+  input: {
+    readonly tenantId: string;
+    readonly personId: string;
+    readonly route: string;
+    readonly refused: LeadDailyCapRefusal;
+  },
+): Promise<void> {
+  const correlationId = getCorrelationId();
+  await withTransactionContext(db, context, (tx) =>
+    writeAuditEvent(tx, {
+      tenantId: input.tenantId,
+      occurredAt: new Date(),
+      category: 'api_activity',
+      action: 'admissions.lead.create_refused',
+      outcome: 'denied',
+      reasonCode: 'lead_daily_cap',
+      severity: 'medium',
+      actor: { type: 'person', id: input.personId },
+      target: { type: 'core.tenant', id: input.tenantId, tenantId: input.tenantId },
+      route: input.route,
+      ...(correlationId === undefined ? {} : { correlationId }),
+      details: {
+        kind: 'plain',
+        schemaVersion: 1,
+        values: {
+          lead_count: input.refused.leadCount,
+          daily_cap: input.refused.dailyCap,
+        },
+      },
+    }),
+  );
 }
 
 async function readLeadAfter(

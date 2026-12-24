@@ -19,6 +19,7 @@
     },
     "test": {
       "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/security/subprocessors.md"],
       "passThroughEnv": ["DOCKER_HOST", "TESTCONTAINERS_*"]
     },
     "test:e2e": {

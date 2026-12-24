@@ -48,6 +48,13 @@ export interface FilePurposeDefinition {
    * set for a sensitive purpose, which has its own audited reader.
    */
   readonly reviewPermissions?: readonly string[];
+
+  /**
+   * A generated purpose (Milestone 1 task 58): only the server writes it,
+   * through storeGeneratedFile(); no route uploads it (uploadPermissions
+   * stays empty and selfUpload unset). The worker checks it like any upload.
+   */
+  readonly generated?: boolean;
 }
 
 const MIB = 1024 * 1024;
@@ -192,6 +199,18 @@ export const FILE_PURPOSES: Readonly<Record<FilePurpose, FilePurposeDefinition>>
     // HQ finance, who checks the funding (owner decision 2026-12-23, task 6b).
     reviewPermissions: ['franchise.funding.check'],
   },
+  // Evidence that a renewal remediation item was put right (FMS-10, task
+  // 50): compliance documents, policies, audit responses. Uploaded by HQ in
+  // the franchise tenant.
+  'franchise.remediation_evidence': {
+    module: 'franchise',
+    classification: 'confidential',
+    retentionCategory: 'franchise_renewal',
+    contentTypes: ['application/pdf', 'image/png', 'image/jpeg'],
+    maxBytes: 20 * MIB,
+    // franchise_director (HQ), who works renewals.
+    uploadPermissions: ['franchise.renewal.manage'],
+  },
   // A payment provider's statement file (FINF-05, task 32): plain CSV text
   // in the provider's format, parsed by the finance module's StatementParser
   // only once the file is available (clean scan). Small: the import reads it
@@ -204,6 +223,19 @@ export const FILE_PURPOSES: Readonly<Record<FilePurpose, FilePurposeDefinition>>
     maxBytes: 1 * MIB,
     // hq_finance_officer (HQ), who imports statements.
     uploadPermissions: ['finance.reconciliation.manage'],
+  },
+  // An enrolment letter (CMS-SIS-06, task 58): a PDF the API generates from
+  // the student record when the registrar approves the request, stored on
+  // the HQ tenant with the student as owner and served only to the student
+  // through the sis module once the worker's checks made it available.
+  'sis.enrolment_letter': {
+    module: 'sis',
+    classification: 'confidential',
+    retentionCategory: 'sis_enrolment_letter',
+    contentTypes: ['application/pdf'],
+    maxBytes: 1 * MIB,
+    uploadPermissions: [],
+    generated: true,
   },
 };
 

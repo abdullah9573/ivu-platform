@@ -22,6 +22,8 @@ export {
 } from './leads/application/leads.js';
 export type { LeadCaller, LeadOutcome, LeadWrite } from './leads/application/leads.js';
 export { decideLeadDispute, listLeadDisputes } from './leads/application/lead-disputes.js';
+export { readLeadDailyCap, setLeadDailyCap } from './leads/application/lead-daily-cap.js';
+export type { LeadDailyCapOutcome } from './leads/application/lead-daily-cap.js';
 export type { DisputeOutcome } from './leads/application/lead-disputes.js';
 export {
   createCatalogEntry,
@@ -44,33 +46,41 @@ export type { CatalogCaller, CatalogWriteRequest } from './catalog/application/c
 // The catalog entry routes, for the test that pins their permissions
 // (src/catalog-permissions.spec.ts; owner decision on PR #76).
 export { CatalogEntriesController } from './catalog/api/catalog-entries.controller.js';
-export {
-  acceptPrivacyNotice,
-  applicationProblem,
-  attachDocument,
-  createApplication,
-  detachDocument,
-  listOwnApplications,
-  listTenantApplications,
-  readOwnApplication,
-  readPrivacyNotice,
-  readTenantApplication,
-  reassignApplication,
-  saveDraft,
-  leadKeysPending,
-  shredConvertedLeads,
-  submitApplication,
-  withdrawApplication,
-} from './applications/application/applications.js';
 export type {
   ApplicantCaller,
   ApplicantWrite,
   ApplicationClock,
   ApplicationOutcome,
   ApplicationStaffCaller,
-  ReassignWrite,
-  SubmissionHooks,
-} from './applications/application/applications.js';
+} from './applications/application/application-access.js';
+export { applicationProblem } from './applications/application/application-errors.js';
+export {
+  attachDocument,
+  detachDocument,
+} from './applications/application/application-documents.js';
+export {
+  leadKeysPending,
+  shredConvertedLeads,
+} from './applications/application/converted-leads.js';
+export { createApplication } from './applications/application/create-application.js';
+export {
+  listOwnApplications,
+  readOwnApplication,
+} from './applications/application/own-applications.js';
+export {
+  acceptPrivacyNotice,
+  readPrivacyNotice,
+} from './applications/application/privacy-notice.js';
+export { reassignApplication } from './applications/application/reassign-application.js';
+export type { ReassignWrite } from './applications/application/reassign-application.js';
+export { saveDraft } from './applications/application/save-draft.js';
+export { submitApplication } from './applications/application/submit-application.js';
+export type { SubmissionHooks } from './applications/application/submit-application.js';
+export {
+  listTenantApplications,
+  readTenantApplication,
+} from './applications/application/tenant-applications.js';
+export { withdrawApplication } from './applications/application/withdraw-application.js';
 export {
   decideDuplicatePerson,
   flagDuplicatePersons,
@@ -85,7 +95,6 @@ export {
   confirmApplicantIdentity,
   decideEligibilityException,
   evaluateEligibility,
-  issueStaffDocumentDownload,
   listEligibilityExceptions,
   readHqEligibility,
   readOfferBlockers,
@@ -94,11 +103,13 @@ export {
   requestEligibilityException,
 } from './eligibility/application/eligibility.js';
 export type {
-  EligibilityCaller,
   EligibilityOutcomeView,
   HqEligibilityWrite,
   TenantEligibilityWrite,
 } from './eligibility/application/eligibility.js';
+export type { EligibilityCaller } from './eligibility/application/eligibility-common.js';
+// Staff document downloads (task 26), off until task 12's nosniff policy.
+export { issueStaffDocumentDownload } from './eligibility/application/staff-documents.js';
 export {
   createCreditTransferRequest,
   decideCreditTransfer,
@@ -114,20 +125,19 @@ export type {
   HqEquivalenceWrite,
   TenantEquivalenceWrite,
 } from './equivalence/application/equivalence.js';
+export { fileAppeal, respondToOffer } from './offers/application/applicant-decisions.js';
+export { decideAppeal, listDecisionAppeals } from './offers/application/appeals.js';
 export {
-  decideAppeal,
+  decideConditionWaiver,
+  listConditionWaivers,
+  requestConditionWaiver,
+} from './offers/application/condition-waivers.js';
+export {
   decideApplication,
   decideOfferCondition,
-  expireOffers,
-  fileAppeal,
   issueOffer,
-  listDecisionAppeals,
-  readHqOffers,
-  readOwnOffers,
-  readTenantOffers,
-  respondToOffer,
   withdrawOffer,
-} from './offers/application/offers.js';
+} from './offers/application/counsellor-decisions.js';
 export type {
   ApplicantOfferWrite,
   ApplicantOffersOutcome,
@@ -137,12 +147,17 @@ export type {
   OfferStaffCaller,
   StaffOffersOutcome,
   TenantOfferWrite,
-} from './offers/application/offers.js';
+} from './offers/application/offer-access.js';
+export { expireOffers } from './offers/application/offer-expiry.js';
+export { readHqOffers, readOwnOffers, readTenantOffers } from './offers/application/offer-views.js';
 export {
   publishApplicantNotices,
   readApplicantNotice,
 } from './offers/application/applicant-notices.js';
 export type { ApplicantNoticeFacts } from './offers/application/applicant-notices.js';
+// The franchise dashboard's admissions counts (Milestone 1 task 34).
+export { readAdmissionsFunnel } from './dashboard/application/franchise-funnel.js';
+export type { AdmissionsFunnel, FunnelWindow } from './dashboard/application/franchise-funnel.js';
 export {
   ADMISSIONS_QUEUE,
   APPLICANT_LINK_BATCH,
@@ -153,5 +168,19 @@ export {
   unindexWithdrawnApplicants,
   reconcileApplicantLinks,
   reconcileCatalogListings,
+  deleteOffboardedLeadsAfterHold,
   shredReleasedConvertedLeads,
 } from './admissions-jobs.js';
+// The offboarding of an exited franchise (Milestone 1 task 52): its leads'
+// data keys for destruction and its admissions rows for the export.
+export {
+  offboardingExportAdmissions,
+  offboardingLeadCounts,
+  offboardingLeads,
+  deleteOffboardingLead,
+} from './leads/application/offboarding-leads.js';
+export type {
+  OffboardingAdmissionsRow,
+  OffboardingLead,
+  OffboardingLeadCounts,
+} from './leads/application/offboarding-leads.js';

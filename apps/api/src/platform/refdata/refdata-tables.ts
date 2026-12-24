@@ -71,6 +71,16 @@ export const REFDATA_TABLES: readonly RefdataTable[] = [
     removal: 'never',
   },
   {
+    // Configurable accommodation types (Milestone 1 task 67, Decisions 46):
+    // the label changes, a type only retires.
+    table: 'ref.accommodation_types',
+    schema: 'ref',
+    columns: { code: 'text', label: 'text', extra_time_bp: 'integer', status: 'text' },
+    key: ['code'],
+    mutable: { label: 'free', status: 'retire' },
+    removal: 'never',
+  },
+  {
     table: 'core.permissions',
     schema: 'core',
     columns: { code: 'text', module: 'text', description: 'text', is_sensitive: 'boolean' },

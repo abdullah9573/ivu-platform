@@ -32,6 +32,9 @@ import {
   type SeededOperator,
 } from './platform/db/testing/identity-fixtures.js';
 import { createTestClients, databaseInfo } from './platform/db/testing/test-database.js';
+import { FIXTURE_PROGRAM_VERSION } from './platform/db/testing/catalog-fixtures.js';
+import { makeTestStudent } from './platform/db/testing/student-fixtures.js';
+import { createCalendar, createIntake, createSession } from './modules/sis/index.js';
 import { valkeyApiInfo } from './platform/jobs/testing/valkey-container.js';
 import { LocalKeyStore } from './platform/key-store/testing/local-key-store.js';
 import {
@@ -292,6 +295,42 @@ describe('ledger read routes (Milestone 1 task 17)', () => {
     );
     feeVersion = await approvedFeeVersion(franchiseA, officerA.personId);
     feeVersionB = (await approvedFeeVersion(franchiseB, officerB.personId)).id;
+    // A book bills only its own students (task 28b): the person these
+    // tests bill is a student enrolled through franchise A (the HQ book's
+    // rule needs the active enrollment).
+    const structure = () => {
+      const key = `test-${randomUUID()}`;
+      return {
+        caller: { personId: randomUUID(), tenantIds: [HQ_TENANT_ID] },
+        idempotency: {
+          key,
+          route: 'POST /v1/test',
+          requestHash: idempotencyRequestHash({ method: 'POST', route: '/test', body: key }),
+        },
+      };
+    };
+    const calendar = await createCalendar(api.writer, structure(), {
+      code: 'CAL-FINANCE-API',
+      name: 'Example calendar',
+    });
+    const session = await createSession(api.writer, structure(), calendar.value.id, {
+      sessionType: 'term',
+      code: 'T2027-FINANCE-API',
+      name: 'Example term 2027',
+      startsOn: '2027-01-01',
+      endsOn: '2027-06-30',
+      timezone: 'UTC',
+    });
+    const intake = await createIntake(api.writer, structure(), {
+      programVersionId: FIXTURE_PROGRAM_VERSION,
+      sessionId: session.value.id,
+      applicationDeadline: '2026-12-01T00:00:00Z',
+    });
+    await makeTestStudent(DB, {
+      personId: officerB.personId,
+      tenantId: franchiseA,
+      intakeId: intake.value.id,
+    });
 
     await new AuthzTupleSync({
       db: worker.writer,

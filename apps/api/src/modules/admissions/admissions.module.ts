@@ -25,13 +25,16 @@ import {
   ADMISSIONS_ALERT_SINK,
   ADMISSIONS_APPLICANT_CLIENT_IDS,
   ADMISSIONS_FILE_STORAGE,
+  ADMISSIONS_STAFF_DOWNLOADS,
   ADMISSIONS_KEY_STORE,
 } from './leads/api/admissions-tokens.js';
+import { LeadDailyCapController } from './leads/api/lead-daily-cap.controller.js';
 import { LeadDisputesController } from './leads/api/lead-disputes.controller.js';
 import { LeadsController } from './leads/api/leads.controller.js';
 import {
   ApplicantOffersController,
   HqAppealsController,
+  HqConditionWaiversController,
   TenantOffersController,
 } from './offers/api/offers.controller.js';
 
@@ -51,12 +54,18 @@ export interface AdmissionsModuleOptions {
    * application documents are presigned (task 26).
    */
   readonly fileStorage: ObjectStorage;
+  /**
+   * Whether staff document downloads (task 26) are served: only where task
+   * 12's nosniff header policy is in place (owner approval on PR #113,
+   * TODO(M1-12)); development and test until then. Defaults to false.
+   */
+  readonly staffDownloads?: boolean;
 }
 
 /**
  * The admissions module: franchise leads with their consent, the
  * duplicate-lead check and the HQ dispute queue (Milestone 1 task 23,
- * OPS-02), the tenants' catalog entries with the public program catalog
+ * OPS-02) with HQ's per-tenant daily lead limit (task 23b), the tenants' catalog entries with the public program catalog
  * (Milestone 1 task 22, CMS-ADM-01), and applications with their documents
  * (Milestone 1 task 24, CMS-ADM-02), and the HQ queue of duplicate
  * persons found at submission (Milestone 1 task 25), and eligibility decisions
@@ -72,6 +81,7 @@ export class AdmissionsModule {
       controllers: [
         LeadsController,
         LeadDisputesController,
+        LeadDailyCapController,
         CatalogEntriesController,
         PublicCatalogController,
         ApplicantApplicationsController,
@@ -83,6 +93,7 @@ export class AdmissionsModule {
         TenantOffersController,
         ApplicantOffersController,
         HqAppealsController,
+        HqConditionWaiversController,
         TenantCreditTransfersController,
         HqCreditTransfersController,
       ],
@@ -91,6 +102,7 @@ export class AdmissionsModule {
         { provide: ADMISSIONS_ALERT_SINK, useValue: options.alert ?? loggingAlertSink() },
         { provide: ADMISSIONS_APPLICANT_CLIENT_IDS, useValue: options.applicantClientIds },
         { provide: ADMISSIONS_FILE_STORAGE, useValue: options.fileStorage },
+        { provide: ADMISSIONS_STAFF_DOWNLOADS, useValue: options.staffDownloads === true },
       ],
     };
   }

@@ -74,6 +74,26 @@ describe('CreateCreditTransferRequestSchema', () => {
         sourceInstitution: 'Example\u200bForeign College',
       }).success,
     ).toBe(false);
+    // One canonical spelling: no no-break space, no decomposed accent, no
+    // double or edge spaces (push review of PR #109).
+    for (const sourceInstitution of [
+      '\u00a0Example College',
+      'Example Cafe\u0301 College',
+      'Example  College',
+      'Example College ',
+      'Example Colle\u034fge',
+      'Example College\ufe0f',
+    ]) {
+      expect(
+        CreateCreditTransferRequestSchema.safeParse({ ...transfer, sourceInstitution }).success,
+      ).toBe(false);
+    }
+    expect(
+      CreateCreditTransferRequestSchema.safeParse({
+        ...transfer,
+        sourceInstitution: 'Example Caf\u00e9 College',
+      }).success,
+    ).toBe(true);
   });
 
   it('never takes a foreign credential: task 26 findings route those', () => {

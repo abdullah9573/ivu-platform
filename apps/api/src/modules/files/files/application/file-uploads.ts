@@ -92,6 +92,15 @@ export interface FileCaller {
   readonly grants: readonly GlobalScopeGrant[];
 }
 
+/**
+ * A file of a generated purpose (Milestone 1 task 58): its module serves it
+ * under its own rules, never these generic routes, so the server-side
+ * uploader (the approving registrar) cannot fetch it here.
+ */
+function isGenerated(row: FileRow): boolean {
+  return filePurpose(row.purpose).generated === true;
+}
+
 /** The transaction context of a file route: the path's tenant only. */
 function fileContext(caller: FileCaller, tenantId: string): TransactionContext {
   // The guard answered 404 outside the scope already; this keeps the rule
@@ -150,6 +159,10 @@ export async function createUpload(
   const { body, caller, tenantId } = input;
   const now = input.now ?? (() => new Date());
   const purpose = filePurpose(body.purpose);
+  // Only the server writes a generated purpose (task 58, storeGeneratedFile()).
+  if (purpose.generated === true) {
+    throw new ForbiddenException({ code: 'files.purpose_not_allowed' });
+  }
   if (!purpose.contentTypes.includes(body.contentType)) {
     throw new UnprocessableEntityException({ code: 'files.type_not_allowed' });
   }
@@ -251,7 +264,7 @@ export async function completeUpload(
       const row = await readFile(tx, tenantId, fileId);
       // Another person's upload answers 404 like a missing file, so its
       // existence is not revealed (security review S3).
-      if (row === undefined || row.uploadedBy !== caller.personId) {
+      if (row === undefined || row.uploadedBy !== caller.personId || isGenerated(row)) {
         throw new NotFoundException();
       }
       if (row.status !== 'awaiting_upload' || !(await markUploaded(tx, tenantId, fileId))) {
@@ -291,7 +304,9 @@ async function readRow(
   const row = await withTransactionContext(db, fileContext(caller, tenantId), (tx) =>
     readFile(tx, tenantId, fileId),
   );
-  if (row === undefined || row.uploadedBy !== caller.personId) throw new NotFoundException();
+  if (row === undefined || row.uploadedBy !== caller.personId || isGenerated(row)) {
+    throw new NotFoundException();
+  }
   return row;
 }
 
@@ -323,7 +338,7 @@ export async function issueDownload(
   const { caller, tenantId, fileId } = input;
   const row = await withTransactionContext(db, fileContext(caller, tenantId), async (tx) => {
     const found = await readFile(tx, tenantId, fileId);
-    if (found === undefined || found.uploadedBy !== caller.personId) {
+    if (found === undefined || found.uploadedBy !== caller.personId || isGenerated(found)) {
       throw new NotFoundException();
     }
     if (found.status !== 'available' || found.scanStatus !== 'clean' || found.versionId === null) {

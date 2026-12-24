@@ -32,6 +32,9 @@ import {
   STATEMENT_PARSER,
 } from './reconciliation/api/reconciliation.controller.js';
 import { StatementFilesController } from './reconciliation/api/statement-files.controller.js';
+import { RefundRulesController } from './refunds/api/refund-rules.controller.js';
+import { RefundsController } from './refunds/api/refunds.controller.js';
+import { ReportsController } from './reports/api/reports.controller.js';
 import type { StatementParser } from './reconciliation/domain/statement-parser.js';
 
 /** Injection token of the process's AccountingExport (FINF-06). */
@@ -65,7 +68,9 @@ export interface FinanceModuleOptions {
  * student award, invoice and credit-note routes (task 18), and the
  * student's hosted checkout with the signed payment webhook behind the
  * PaymentProvider port (task 31), and provider statement reconciliation
- * behind the StatementParser port (task 32). The ledger itself is written
+ * behind the StatementParser port (task 32), and refunds with dual approval
+ * and the franchise refund rules through the same provider (task 54). The
+ * ledger itself is written
  * only by the posting functions (ledger-writes.ts), which later finance
  * features (invoices, payments) call in their own transactions. It uses the
  * API's database clients from DatabaseModule (global).
@@ -84,6 +89,9 @@ export class FinanceModule {
         PaymentWebhooksController,
         ReconciliationController,
         StatementFilesController,
+        RefundsController,
+        RefundRulesController,
+        ReportsController,
       ],
       providers: [
         { provide: ACCOUNTING_EXPORT, useValue: options.accountingExport },

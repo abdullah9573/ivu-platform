@@ -131,6 +131,84 @@ export async function assertEnrollmentAllowed(
   return { programAuthorizationId: decision.programAuthorizationId };
 }
 
+/** The program enrollment a further course belongs to, decided from sis's own facts. */
+export interface ContinuingStudyRequest {
+  readonly studentId: string;
+  readonly programEnrollmentId: string;
+}
+
+/**
+ * The gate for an existing student's further course (Milestone 1 task 29;
+ * FMS-08, REG-06, FINF-07, Decisions 44; milestone rule "Enrollment only
+ * through the gate"). A course within a current program enrollment is
+ * continuing study, not a new sale or enrollment: the program enrollment
+ * passed the full gate when it was made and keeps its authorization for
+ * life (CMS-SIS-02), so a suspended or closing franchise, an unfunded
+ * teach-out, a retired program version or a lapsed authorization never
+ * stops it. The gate decides that itself, in its own transaction, from the
+ * program enrollment sis holds (sis.continuing_study_facts(), for the
+ * student or the HQ registrar only), never from caller input (task 21
+ * security review): the enrollment must exist, be the student's and be
+ * active. A refusal is audited (HEF-01 "deny and log") and thrown as
+ * EnrollmentRefusedError. Returns the program enrollment's authorization.
+ */
+export async function assertContinuingStudy(
+  db: Database,
+  caller: EnrollmentGateCaller,
+  request: ContinuingStudyRequest,
+  options: EnrollmentGateOptions = {},
+): Promise<{ readonly programAuthorizationId: string }> {
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const facts =
+    uuid.test(request.studentId) && uuid.test(request.programEnrollmentId)
+      ? await withTransactionContext(db, caller.context, async (tx) => {
+          const result = await tx.execute<{
+            student_id: string;
+            tenant_id: string;
+            program_version_id: string;
+            status: string;
+            program_authorization_id: string;
+          }>(
+            sql`SELECT f.student_id::text, f.tenant_id::text, f.program_version_id::text,
+                       f.status, f.program_authorization_id::text
+                  FROM sis.continuing_study_facts(${request.programEnrollmentId}::uuid) f`,
+          );
+          return result.rows[0];
+        })
+      : undefined;
+  if (facts?.student_id === request.studentId && facts.status === 'active') {
+    return { programAuthorizationId: facts.program_authorization_id };
+  }
+  const now = options.now ?? (() => new Date());
+  const correlationId = getCorrelationId();
+  // HQ's stream: the record is HQ's, and the caller may not be in the
+  // franchise's scope (codes and ids only, D12).
+  await withTransactionContext(db, caller.context, (tx) =>
+    writeAuditEvent(tx, {
+      tenantId: HQ_TENANT_ID,
+      occurredAt: now(),
+      category: 'authorization',
+      action: 'compliance.enrollment.denied',
+      outcome: 'denied',
+      reasonCode: 'compliance.not_continuing_student',
+      severity: 'low',
+      actor: caller.actor,
+      ...(correlationId === undefined ? {} : { correlationId }),
+      details: {
+        kind: 'plain',
+        schemaVersion: 1,
+        values: {
+          activity: 'enrol',
+          delivery_mode: null,
+          location_type: null,
+          program_version_id: facts?.program_version_id ?? null,
+        },
+      },
+    }),
+  );
+  throw new EnrollmentRefusedError('compliance.not_continuing_student', 'enrol');
+}
+
 /**
  * The gate's decision without the refusal audit event, for read-only
  * callers that only show whether a sale is allowed: the public catalog
@@ -284,12 +362,10 @@ async function decide(
       }),
     );
     if (refusal !== null) return refuse(refusal);
-    // TODO(M1-29): an existing student's enrolment in a further course of
-    // their program must not stop here (Decisions 44: a shortfall never
-    // touches existing students' learning). The gate will decide that
-    // itself, in its own transaction, from the student's current program
-    // enrollment in the tenant, never from caller input (task 21 security
-    // review); until course enrolment exists, every `enrol` is a new one.
+    // Every `enrol` here is a new program enrollment. An existing student's
+    // further course goes through assertContinuingStudy() instead (task 29)
+    // and never reaches this check (Decisions 44: a shortfall never touches
+    // existing students' learning).
     if (request.activity === 'enrol') {
       const unfunded = await withTransactionContext(db, context, (tx) =>
         teachOutRefusal(tx, franchiseId),

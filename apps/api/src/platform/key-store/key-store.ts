@@ -32,10 +32,17 @@ export interface DecryptPrincipal {
  * and leads cannot be joined with core.person_pii (D14, OPS-02). A
  * safeguarding reporter is matched by `safeguarding_reporter` over their
  * person id (Milestone 1 task 45), so a case never names its reporter in
- * the clear and the HMAC joins nothing else.
+ * the clear and the HMAC joins nothing else; a report's receipt token is
+ * stored only as its `safeguarding_receipt` HMAC (task 45 hardening).
  */
 export type BlindIndexPurpose =
-  'email' | 'phone' | 'identity' | 'lead_email' | 'lead_phone' | 'safeguarding_reporter';
+  | 'email'
+  | 'phone'
+  | 'identity'
+  | 'lead_email'
+  | 'lead_phone'
+  | 'safeguarding_reporter'
+  | 'safeguarding_receipt';
 
 /** A keyed HMAC-SHA-256 of a normalized value, with the HMAC key version. */
 export interface BlindIndex {

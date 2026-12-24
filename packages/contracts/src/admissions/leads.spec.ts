@@ -4,6 +4,7 @@ import {
   LeadSchema,
   ListLeadsQuerySchema,
   RecordContactRequestSchema,
+  SetLeadDailyCapRequestSchema,
 } from '../index.js';
 
 // The lead contracts (Milestone 1 task 23; OPS-02; threat model API-1,
@@ -120,5 +121,21 @@ describe('lead contracts (Milestone 1 task 23)', () => {
     expect(RecordContactRequestSchema.safeParse({ ...contact, contactedBy: ID }).success).toBe(
       false,
     );
+  });
+
+  it('takes a daily lead limit from 1 to 10000 with the version read, and nothing else (task 23b)', () => {
+    expect(SetLeadDailyCapRequestSchema.safeParse({ dailyCap: 120, version: 0 }).success).toBe(
+      true,
+    );
+    expect(SetLeadDailyCapRequestSchema.safeParse({ dailyCap: 10_000, version: 3 }).success).toBe(
+      true,
+    );
+    for (const dailyCap of [0, -1, 10_001, 2.5, '120']) {
+      expect(SetLeadDailyCapRequestSchema.safeParse({ dailyCap, version: 0 }).success).toBe(false);
+    }
+    expect(SetLeadDailyCapRequestSchema.safeParse({ dailyCap: 120 }).success).toBe(false);
+    expect(
+      SetLeadDailyCapRequestSchema.safeParse({ dailyCap: 120, version: 0, tenantId: ID }).success,
+    ).toBe(false);
   });
 });

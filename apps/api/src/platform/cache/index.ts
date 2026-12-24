@@ -4,6 +4,7 @@ export {
   principalCacheKey,
   rateLimitKey,
   webhookRateLimitKey,
+  letterVerificationRateKey,
   webhookRefusalKey,
   API_CACHE_PREFIX,
   CacheKeyError,

@@ -17,12 +17,14 @@ import {
   seedTestCountry,
 } from '../../platform/db/testing/identity-fixtures.js';
 import { createTestClients } from '../../platform/db/testing/test-database.js';
+import { makeTestStudent } from '../../platform/db/testing/student-fixtures.js';
 import { LocalKeyStore } from '../../platform/key-store/testing/local-key-store.js';
 import {
   createFeeSchedule,
   createFeeVersion,
   stepFeeVersion,
 } from './fees/application/fee-schedules.js';
+import { readBookStatement } from './invoices/application/book-statement.js';
 import { draftInvoice, issueInvoice } from './invoices/application/invoices.js';
 import {
   openAccountingPeriod,
@@ -115,6 +117,8 @@ describe('hosted checkout and signed webhooks (M1-31)', () => {
     withPlan = false,
   ): Promise<{ readonly invoiceId: string; readonly student: string }> {
     const student = randomUUID();
+    // A book bills only its own students (task 28b).
+    await makeTestStudent(DB, { personId: student, tenantId });
     const schedule = await createFeeSchedule(api.writer, writeRequest(officer, tenantId), {
       code: `fees-${randomUUID().slice(0, 8)}`,
       name: 'Example certificate fees',
@@ -467,6 +471,30 @@ describe('hosted checkout and signed webhooks (M1-31)', () => {
         currency: XTS,
       });
       expect(seen.receiptNumber).toMatch(/^RCT-2027-\d{6}$/);
+    });
+
+    it('counts a posted payment once in the book`s month for the franchise dashboard (M1-34, OPS-01)', async () => {
+      const january = { from: '2027-01-01', to: '2027-02-01' };
+      const totals = async (scope: string) =>
+        (
+          await readBookStatement(
+            api.reader,
+            { tenantIds: [scope], personId: officer, scopeAll: false },
+            bookA,
+            january,
+          )
+        ).find((total) => total.currency === XTS);
+      const before = await totals(bookA);
+      const { invoiceId, student } = await issuedInvoice(bookA, '70000');
+      const { start } = await pay(invoiceId, student, '70000');
+      const event = completed(accountA, start.sessionId, '70000');
+      expect(await deliver(event)).toBe('posted');
+      expect(await deliver(event)).toBe('replayed');
+      const after = await totals(bookA);
+      expect(BigInt(after!.collectedMinor) - BigInt(before?.collectedMinor ?? '0')).toBe(70_000n);
+      expect(BigInt(after!.invoicedMinor) - BigInt(before?.invoicedMinor ?? '0')).toBe(70_000n);
+      // Book B's scope never reads book A's money (TEN-01).
+      expect(await totals(bookB)).toBeUndefined();
     });
 
     it('posts one payment for a provider payment that two events report', async () => {

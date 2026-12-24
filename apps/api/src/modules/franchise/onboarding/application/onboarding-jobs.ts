@@ -1,7 +1,12 @@
 import type pg from 'pg';
 import type { AlertSink, ModuleJobSet } from '../../../../platform/index.js';
-import { listTermStarts } from '../../../sis/index.js';
+import { countCurrentEnrollments, listTermStarts } from '../../../sis/index.js';
 import { alertOnOverdueSuspensionReviews } from '../../../tenancy/index.js';
+import {
+  escalateOverdueRemediation,
+  publishRenewalNotices,
+  runRenewalReminders,
+} from '../../renewal/application/renewal-jobs.js';
 import { rechecksDue, type RecheckCandidate } from '../domain/onboarding-rules.js';
 
 // The franchise module's scheduled checks (Milestone 1 task 21):
@@ -15,7 +20,10 @@ import { rechecksDue, type RecheckCandidate } from '../domain/onboarding-rules.j
 //   suspension whose second-person review is still pending after 3 days
 //   raises an alert.
 //
-// Both run as app_worker through definers that answer ids, dates and counts
+// - The renewal work (Milestone 1 task 50, FMS-10; renewal-jobs.ts): the
+//   daily reminders and remediation escalation, and the notice publisher.
+//
+// All run as app_worker through definers that answer ids, dates and counts
 // only; alerts carry ids only (TOP-8). Each statement is its own
 // transaction (D9): term starts come from the sis module, the suspension
 // read from the tenancy module.
@@ -32,9 +40,8 @@ export interface RecheckRunOptions {
   /** The clock (UTC); defaults to the system clock. */
   readonly now?: () => Date;
   /**
-   * The franchise's current enrolment, or null while no count exists.
-   * TODO(M1-29): count current program enrollments once task 29 builds
-   * them; until then only term starts open re-checks.
+   * The franchise's current enrolment (its active program enrollments,
+   * sis.current_enrollment_count(), task 29), or null while no count exists.
    */
   readonly enrolledCount?: (tenantId: string) => Promise<number | null>;
 }
@@ -102,7 +109,31 @@ export function franchiseJobSet(): ModuleJobSet {
           name: 'franchise-teach-out-recheck',
           cron: '0 15 3 * * *',
           run: async () => {
-            await openDueTeachOutRechecks(context.pool, { alert: context.alert });
+            await openDueTeachOutRechecks(context.pool, {
+              alert: context.alert,
+              enrolledCount: (tenantId) => countCurrentEnrollments(context.pool, tenantId),
+            });
+          },
+        },
+        {
+          name: 'franchise-renewal-reminders',
+          cron: '0 30 3 * * *',
+          run: async () => {
+            await runRenewalReminders(context.pool, { alert: context.alert });
+          },
+        },
+        {
+          name: 'franchise-remediation-escalation',
+          cron: '0 45 3 * * *',
+          run: async () => {
+            await escalateOverdueRemediation(context.pool, { alert: context.alert });
+          },
+        },
+        {
+          name: 'franchise-renewal-notices',
+          everyMs: 60 * 1000,
+          run: async () => {
+            await publishRenewalNotices(context.db, context.alert);
           },
         },
         {

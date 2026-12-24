@@ -12,6 +12,50 @@ export {
   tryEnrollAcceptedApplication,
 } from './students/application/enrollment.js';
 export { isStudent } from './students/application/student-records.js';
+// Students leave an ended franchise (Milestone 1 task 51).
+export { endFranchiseStudentLinks } from './students/application/franchise-exit.js';
+// Course registration (task 29): the franchise worker's enrolment count.
+// The approved transfer credit copy (task 56's hand-over), called by
+// admissions once an approval completes.
+export {
+  countCurrentEnrollments,
+  recordExternalCredits,
+} from './course-registration/application/course-registration.js';
+// Whether a book may bill a person, for finance (Milestone 1 task 28b).
+export {
+  BILLING_LINK_REASONS,
+  isBillableStudent,
+} from './students/application/billing-eligibility.js';
+// The franchise dashboard's student counts (Milestone 1 task 34).
+export { readStudentFigures } from './students/application/franchise-figures.js';
+export type {
+  StudentFigureWindow,
+  StudentFigures,
+} from './students/application/franchise-figures.js';
+// Enrolment letters (Milestone 1 task 58).
+export {
+  approveLetter,
+  issueOwnLetterDownload,
+  letterProblem,
+  listLetterQueue,
+  listOwnLetters,
+  readRegistrarLetter,
+  rejectLetter,
+  requestLetter,
+  revokeLetter,
+} from './letters/application/letters.js';
+export type {
+  LetterCaller,
+  LetterIssueDeps,
+  LetterOutcome,
+  LetterWrite,
+} from './letters/application/letters.js';
+export {
+  LETTER_VERIFICATIONS_PER_MINUTE,
+  LetterVerificationLimiter,
+  verifyLetter,
+} from './letters/application/letter-verification.js';
+export type { SisLetterOptions, SisModuleOptions } from './sis.module.js';
 // The enrollment-on-hold alerts, for the notification triggers (task 28).
 export {
   ENROLLMENT_ALERT_AUDIENCES,
@@ -62,3 +106,6 @@ export type {
   StructureCaller,
   StructureWriteRequest,
 } from './academic-structure/application/structure-access.js';
+// The offboarding export of an exited franchise (Milestone 1 task 52).
+export { offboardingExportEnrollments } from './students/application/offboarding-export.js';
+export type { OffboardingEnrollmentRow } from './students/application/offboarding-export.js';

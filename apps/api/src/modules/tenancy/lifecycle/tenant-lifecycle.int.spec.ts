@@ -41,7 +41,9 @@ import {
   transitionRule,
   type LifecycleCaller,
 } from '../index.js';
+import { signedAgreementFor } from '../../../platform/db/testing/agreement-fixtures.js';
 import { lifecycleReadyFor } from '../../../platform/db/testing/onboarding-fixtures.js';
+import { moveExitStudents, openExitCase, removeExitAccess } from '../../franchise/index.js';
 
 // The franchise lifecycle rules (Milestone 1 task 15; FMS-07, FMS-08,
 // REG-06, FINF-07; milestone Decisions 9 and 12; migration 20261221150000),
@@ -153,6 +155,10 @@ describe('franchise lifecycle (task 15, FMS-08)', () => {
     if (path === undefined) throw new Error(`no setup path to ${status}`);
     let from: TenantStatus = 'approved';
     for (const step of path) {
+      // A franchise expires only once its agreement has lapsed (task 50).
+      if (step === 'expired') await lapseAgreement(tenantId);
+      // A franchise exits only once its exit case is done (task 51).
+      if (step === 'exited') await completeExitCase(tenantId);
       const changeId = await setStatus(directorC, tenantId, step, 'setup_step');
       if (transitionRule(from, step)?.approval === 'two_person') await approve(directorB, changeId);
       from = step;
@@ -163,6 +169,42 @@ describe('franchise lifecycle (task 15, FMS-08)', () => {
       outbox: (await allOutboxOf(tenantId)).length,
     });
     return tenantId;
+  }
+
+  /**
+   * A newer signed version that ran from 2021 to 2022 (task 20 fixture): the
+   * franchise's current agreement version has expired, so it may expire
+   * (Milestone 1 task 50, migration 20261228900300).
+   */
+  async function lapseAgreement(tenantId: string): Promise<void> {
+    await signedAgreementFor(DB, tenantId, {
+      programVersionIds: [],
+      effectiveFrom: '2021-01-01',
+      expiresOn: '2022-12-31',
+    });
+  }
+
+  /**
+   * Works the franchise's exit case through the task 51 application
+   * functions (open, remove access, move students), so `-> exited` passes
+   * core.check_exit_preconditions() (migration 20261230500400).
+   */
+  async function completeExitCase(tenantId: string): Promise<void> {
+    const write = async (person: FakePerson) => {
+      const route = 'POST /test';
+      return {
+        caller: await callerOf(person),
+        tenantId,
+        idempotency: {
+          key: `test-${randomUUID()}`,
+          route,
+          requestHash: idempotencyRequestHash({ method: 'POST', route, body: {} }),
+        },
+      };
+    };
+    await openExitCase(api.writer, await write(directorC));
+    await removeExitAccess(api.writer, await write(directorC));
+    await moveExitStudents(api.writer, await write(directorC));
   }
 
   async function setStatus(
@@ -661,6 +703,11 @@ describe('franchise lifecycle (task 15, FMS-08)', () => {
       const reopen = await failureOf(setStatus(directorA, tenantId, 'active'));
       expect(reopen.message).toContain('core.tenant_transition_invalid');
 
+      // `-> exited` waits for the exit case (task 51).
+      expect((await failureOf(setStatus(directorB, tenantId, 'exited'))).message).toContain(
+        'franchise.exit_case_missing',
+      );
+      await completeExitCase(tenantId);
       const exit = await setStatus(directorB, tenantId, 'exited', 'exit_completed');
       expect((await failureOf(approve(directorB, exit))).message).toContain(
         'core.tenant_change_same_person',
@@ -694,8 +741,12 @@ describe('franchise lifecycle (task 15, FMS-08)', () => {
       }
     });
 
-    it('expires an agreement with two people', async () => {
+    it('expires an agreement with two people, only once it has lapsed (task 50)', async () => {
       const tenantId = await newFranchise('active');
+      expect(
+        (await failureOf(setStatus(directorA, tenantId, 'expired', 'agreement_ended'))).message,
+      ).toContain('franchise.agreement_not_lapsed');
+      await lapseAgreement(tenantId);
       const expiry = await setStatus(directorA, tenantId, 'expired', 'agreement_ended');
       await approve(directorB, expiry);
       expect(await statusOf(tenantId)).toBe('expired');
@@ -747,8 +798,8 @@ describe('franchise lifecycle (task 15, FMS-08)', () => {
 
   // The milestone's "a suspended franchise's student still reads their
   // record and enrollment": the record and program enrollment read is in
-  // modules/sis/students/students.int.spec.ts (task 28).
-  // TODO(M1-29): add the course enrollment read under a suspended franchise.
+  // modules/sis/students/students.int.spec.ts (task 28), the course
+  // registration read in modules/sis/course-registration (task 29).
   describe('student protection (FMS-08, REG-06, FINF-07)', () => {
     it('stops new recruitment and enrollment under a suspended, ended or not-live franchise', async () => {
       const cases: [TenantStatus, string | null][] = [

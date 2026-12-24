@@ -26,6 +26,8 @@ import {
   type OnboardingCaller,
   type OnboardingWrite,
 } from './onboarding-common.js';
+import { exitBlockers } from '../../exit/application/exit.js';
+import { agreementLapsed } from '../../renewal/application/renewal.js';
 import { assertEveryStaffTrained } from './onboarding.js';
 
 // The franchise lifecycle routes (Milestone 1 task 21; SRS FMS-07, FMS-08,
@@ -43,7 +45,8 @@ import { assertEveryStaffTrained } from './onboarding.js';
 // transaction (D9); the enrollment gate checks it again on every sale.
 
 /** The lifecycle action a route names; a change of another kind answers 404. */
-export type LifecycleAction = 'activate' | 'reinstate' | 'terminate' | 'suspend';
+export type LifecycleAction =
+  'activate' | 'reinstate' | 'terminate' | 'suspend' | 'expire' | 'exit';
 
 const ACTION_TARGETS: Readonly<
   Record<LifecycleAction, { readonly to: TenantStatus; readonly from: readonly TenantStatus[] }>
@@ -52,6 +55,10 @@ const ACTION_TARGETS: Readonly<
   reinstate: { to: 'active', from: ['suspended'] },
   terminate: { to: 'terminated', from: ['contracted', 'onboarding', 'active', 'suspended'] },
   suspend: { to: 'suspended', from: ['active'] },
+  // FMS-08 `expired` (Milestone 1 task 50): only once the agreement lapsed.
+  expire: { to: 'expired', from: ['active', 'suspended'] },
+  // FMS-10 exit (Milestone 1 task 51): only once the exit case is done.
+  exit: { to: 'exited', from: ['terminated', 'expired'] },
 };
 
 async function step(
@@ -189,6 +196,48 @@ export function requestTermination(
   return step(db, write, ACTION_TARGETS.terminate.from, 'terminated', body);
 }
 
+/**
+ * Requests expiry (`active` or `suspended` -> `expired`, two people, FMS-08)
+ * once the franchise's agreement has lapsed without a renewal (FMS-10,
+ * Milestone 1 task 50): the database refuses it otherwise too (migration
+ * 20261228900300). Expiry stops new recruitment and enrolment only; every
+ * student keeps their access, record and learning (FMS-08, REG-06).
+ */
+export async function requestExpiry(
+  db: Database,
+  write: OnboardingWrite,
+  body: LifecycleStepRequest,
+): Promise<LifecycleOutcome> {
+  await assertAgreementLapsed(db, write);
+  return step(db, write, ACTION_TARGETS.expire.from, 'expired', body);
+}
+
+/**
+ * Requests the exit (`terminated` or `expired` -> `exited`), which a second
+ * HQ person approves (Decision 9): refused while the exit case lists a
+ * blocker (task 51); the database checks the same again (20261230500400).
+ */
+export async function requestExit(
+  db: Database,
+  write: OnboardingWrite,
+  body: LifecycleStepRequest,
+): Promise<LifecycleOutcome> {
+  await assertExitComplete(db, write);
+  return step(db, write, ACTION_TARGETS.exit.from, 'exited', body);
+}
+
+/** Refuses with the first blocker of the exit case (task 51). */
+async function assertExitComplete(db: Database, write: OnboardingWrite): Promise<void> {
+  const blockers = await exitBlockers(db, hqContext(write.caller, write.tenantId), write.tenantId);
+  if (blockers.length > 0) throw new ConflictException({ code: blockers[0] });
+}
+
+/** Refuses unless the franchise's current agreement version has expired (task 50). */
+async function assertAgreementLapsed(db: Database, write: OnboardingWrite): Promise<void> {
+  const lapsed = await agreementLapsed(db, hqContext(write.caller, write.tenantId), write.tenantId);
+  if (!lapsed) throw new ConflictException({ code: 'franchise.agreement_not_lapsed' });
+}
+
 /** The change if it is of the route's action and tenant, else 404 (PG-8). */
 async function changeOfAction(
   db: Database,
@@ -225,8 +274,9 @@ export function readLifecycleChange(
 }
 
 /**
- * Applies a pending activation, reinstatement or termination as its second
- * person. For activation the country is checked again first; the database
+ * Applies a pending activation, reinstatement, termination or expiry as its
+ * second person. For activation the country is checked again first, for
+ * expiry the agreement's lapse (task 50); the database
  * checks the franchise preconditions and four eyes as it applies.
  */
 export async function approveLifecycleChange(
@@ -241,6 +291,8 @@ export async function approveLifecycleChange(
     // Separation of duties over the current plan (commit security review).
     await assertNoBlockers(db, write, 'reinstate', change.requestedBy, write.caller.personId);
   }
+  if (action === 'expire') await assertAgreementLapsed(db, write);
+  if (action === 'exit') await assertExitComplete(db, write);
   if (action === 'activate') {
     await assertCountryApproved(db, write);
     await assertEveryStaffTrained(
@@ -257,7 +309,7 @@ export async function approveLifecycleChange(
   }
 }
 
-/** Closes a pending activation, reinstatement or termination; the requester may withdraw. */
+/** Closes a pending activation, reinstatement, termination or expiry; the requester may withdraw. */
 export async function rejectLifecycleChange(
   db: Database,
   write: OnboardingWrite,

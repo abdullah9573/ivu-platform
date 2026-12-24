@@ -250,7 +250,7 @@ export const AUDIT_DETAIL_SCHEMAS: readonly AuditDetailSchema[] = [
       },
     },
   },
-  // db/migrations/audit/20261226500000_reviewer_download_details.pre.sql (Milestone 1 task 6b)
+  // db/migrations/audit/20261231500000_reviewer_download_details.pre.sql (Milestone 1 task 6b)
   {
     action: 'core.file.reviewer_download_issued',
     schemaVersion: 1,
@@ -271,6 +271,36 @@ export const AUDIT_DETAIL_SCHEMAS: readonly AuditDetailSchema[] = [
           ],
         },
         purpose: { type: 'string', format: 'code' },
+      },
+    },
+  },
+  // db/migrations/audit/20261229200200_lead_cap_details.pre.sql (Milestone 1 task 23b)
+  {
+    action: 'admissions.lead_daily_cap.changed',
+    schemaVersion: 1,
+    allowedKeys: ['daily_cap', 'previous_cap', 'version'],
+    jsonSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['daily_cap', 'previous_cap', 'version'],
+      properties: {
+        daily_cap: { type: 'integer' },
+        previous_cap: { type: 'integer' },
+        version: { type: 'integer' },
+      },
+    },
+  },
+  {
+    action: 'admissions.lead.create_refused',
+    schemaVersion: 1,
+    allowedKeys: ['daily_cap', 'lead_count'],
+    jsonSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['daily_cap', 'lead_count'],
+      properties: {
+        daily_cap: { type: 'integer' },
+        lead_count: { type: 'integer' },
       },
     },
   },

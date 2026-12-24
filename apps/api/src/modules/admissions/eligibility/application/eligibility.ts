@@ -1,6 +1,5 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import type {
-  ApplicationStatus,
   ConfirmIdentityRequest,
   DecideEligibilityExceptionRequest,
   EligibilityCheck,
@@ -8,7 +7,6 @@ import type {
   EligibilityExceptionPage,
   EligibilityRule,
   EligibilityView,
-  FileDownload,
   IdentityConfirmation,
   OfferBlocker,
   RecordEligibilityCheckRequest,
@@ -19,9 +17,7 @@ import {
   HQ_TENANT_ID,
   encodeIdCursor,
   executeIdempotent,
-  getCorrelationId,
   withTransactionContext,
-  writeAuditEvent,
   type ContextTransaction,
   type Database,
   type IdempotencyRequest,
@@ -29,14 +25,22 @@ import {
   type TransactionContext,
 } from '../../../../platform/index.js';
 import { checkEnrollmentGate } from '../../../compliance/index.js';
-import type { ObjectStorage } from '../../../files/index.js';
 import { catalogGateRequest } from '../../catalog/domain/catalog-rules.js';
 import {
   allowedEligibilityActions,
   currentOutcome,
   type EligibilityViewer,
 } from '../domain/eligibility-rules.js';
-import { eligibilityProblem } from './eligibility-errors.js';
+import {
+  applicationFacts,
+  auditEligibility,
+  auditRoute,
+  hqContext,
+  iso,
+  mapped,
+  tenantContext,
+  type EligibilityCaller,
+} from './eligibility-common.js';
 
 // Eligibility decisions (Milestone 1 task 26; SRS CMS-ADM-02, CMS-ADM-03,
 // CMS-ADM-06, OPS-03; milestone Q-16, Decisions 17, 21, 51; migration
@@ -51,12 +55,6 @@ import { eligibilityProblem } from './eligibility-errors.js';
 // before every step that can make a positive decision, in its own
 // transactions (D9), and the decision keeps the authorization it allowed.
 // No AI reads or decides anything here (AGENTS.md section 4).
-
-/** A staff member and their server-side scope (loadCallerAccess). */
-export interface EligibilityCaller {
-  readonly personId: string;
-  readonly tenantIds: readonly string[];
-}
 
 /** What a counsellor's write needs from the request, all from the server side. */
 export interface TenantEligibilityWrite {
@@ -78,111 +76,9 @@ export interface EligibilityOutcomeView {
   readonly eligibility: EligibilityView;
 }
 
-/** How long a staff download link lives (the files module's window, D11). */
-const DOWNLOAD_WINDOW_SECONDS = 60;
-
-// ---------------------------------------------------------------------------
-// Contexts
-// ---------------------------------------------------------------------------
-
-/** The counsellor's transaction: the path's tenant only (TEN-01). */
-function tenantContext(caller: EligibilityCaller, tenantId: string): TransactionContext {
-  // The guard answered 404 outside the scope already; this keeps the rule.
-  if (!caller.tenantIds.includes(tenantId)) throw new NotFoundException();
-  return { tenantIds: [tenantId], personId: caller.personId, scopeAll: false };
-}
-
-/**
- * The HQ officer's transaction: the caller's whole scope, so an HQ role that
- * inherits down reads every franchise's applications (as HQ's reassignment
- * does, task 24); the definers check HQ itself is in it.
- */
-function hqContext(caller: EligibilityCaller): TransactionContext {
-  if (!caller.tenantIds.includes(HQ_TENANT_ID)) throw new NotFoundException();
-  return { tenantIds: caller.tenantIds, personId: caller.personId, scopeAll: false };
-}
-
-function iso(value: unknown): string {
-  return new Date(value as string | Date).toISOString();
-}
-
-function auditRoute(request: IdempotencyRequest): string {
-  // The audit column takes the route template only, without the method.
-  return request.route.replace(/^[A-Z]+ /, '');
-}
-
-async function auditEligibility(
-  tx: ContextTransaction,
-  input: {
-    readonly tenantId: string;
-    readonly personId: string;
-    readonly action: string;
-    readonly applicationId: string;
-    readonly route: string;
-    readonly reasonCode?: string;
-    readonly category?: 'api_activity' | 'data_access';
-    /** A download names the document it served (security review of task 26). */
-    readonly documentId?: string;
-  },
-): Promise<void> {
-  const correlationId = getCorrelationId();
-  await writeAuditEvent(tx, {
-    tenantId: input.tenantId,
-    occurredAt: new Date(),
-    category: input.category ?? 'api_activity',
-    action: input.action,
-    outcome: 'success',
-    severity: 'info',
-    ...(input.reasonCode === undefined ? {} : { reasonCode: input.reasonCode }),
-    actor: { type: 'person', id: input.personId },
-    target:
-      input.documentId === undefined
-        ? { type: 'admissions.application', id: input.applicationId }
-        : { type: 'admissions.application_document', id: input.documentId },
-    route: input.route,
-    ...(correlationId === undefined ? {} : { correlationId }),
-  });
-}
-
-async function mapped<T>(work: () => Promise<T>): Promise<T> {
-  try {
-    return await work();
-  } catch (error) {
-    throw eligibilityProblem(error);
-  }
-}
-
 // ---------------------------------------------------------------------------
 // The read view
 // ---------------------------------------------------------------------------
-
-interface ApplicationFacts extends Record<string, unknown> {
-  id: string;
-  application_number: string;
-  person_id: string;
-  handling_tenant_id: string;
-  program_version_id: string;
-  status: ApplicationStatus;
-}
-
-/** The submitted application as the caller's RLS shows it, or 404. */
-async function applicationFacts(
-  tx: ContextTransaction,
-  applicationId: string,
-  handlingTenantId: string | null,
-): Promise<ApplicationFacts> {
-  const result = await tx.execute<ApplicationFacts>(
-    sql`SELECT a.id::text, a.application_number, a.person_id::text,
-               a.handling_tenant_id::text, a.program_version_id::text, a.status
-          FROM admissions.applications a
-         WHERE a.id = ${applicationId}::uuid AND a.submitted_at IS NOT NULL
-           AND a.status <> 'withdrawn'
-           ${handlingTenantId === null ? sql`` : sql`AND a.handling_tenant_id = ${handlingTenantId}::uuid`}`,
-  );
-  const row = result.rows[0];
-  if (row === undefined) throw new NotFoundException();
-  return row;
-}
 
 async function ruleInForce(
   tx: ContextTransaction,
@@ -724,82 +620,4 @@ export async function listEligibilityExceptions(
           : null,
     };
   });
-}
-
-// ---------------------------------------------------------------------------
-// Staff document downloads (CMS-ADM-02; Decisions 51)
-// ---------------------------------------------------------------------------
-
-/**
- * A presigned GET of one document of an application, for the counsellor of
- * the handling tenant (`tenantId`, academic evidence) or the HQ officer
- * (`tenantId` null; an identity document only through its step-up route and
- * with `admissions.identity.confirm`, checked by the database). The database
- * answers the object only when the file is the applicant's own clean upload
- * of the document's purpose; the read is audited before the link exists
- * (SEC-07), on the handling tenant's or HQ's stream.
- */
-export async function issueStaffDocumentDownload(
-  db: Database,
-  storage: ObjectStorage,
-  input: {
-    readonly caller: EligibilityCaller;
-    readonly tenantId: string | null;
-    readonly applicationId: string;
-    readonly documentId: string;
-    /**
-     * What the route serves: academic evidence, or (the HQ route with a
-     * fresh step-up) an identity document; any other kind answers 404.
-     */
-    readonly expect: 'evidence' | 'identity';
-    readonly route: string;
-  },
-): Promise<FileDownload> {
-  const { caller, tenantId, applicationId, documentId } = input;
-  const context = tenantId === null ? hqContext(caller) : tenantContext(caller, tenantId);
-  const file = await mapped(() =>
-    withTransactionContext(db, context, async (tx) => {
-      if (tenantId !== null) await applicationFacts(tx, applicationId, tenantId);
-      const result = await tx.execute<{
-        file_id: string;
-        object_key: string;
-        version_id: string;
-        content_type: string;
-        kind: string;
-      }>(
-        sql`SELECT f.file_id::text, f.object_key, f.version_id, f.content_type, f.kind
-              FROM admissions.staff_document_file(${applicationId}::uuid, ${documentId}::uuid) f`,
-      );
-      const row = result.rows[0];
-      if (row === undefined) throw new NotFoundException();
-      // An identity document is served only by its own route, which needs a
-      // fresh step-up (security review of task 26); evidence never by it.
-      if ((row.kind === 'id') !== (input.expect === 'identity')) throw new NotFoundException();
-      await auditEligibility(tx, {
-        tenantId: tenantId ?? HQ_TENANT_ID,
-        personId: caller.personId,
-        action: 'admissions.application_document.download_issued',
-        applicationId,
-        route: input.route,
-        reasonCode: row.kind === 'id' ? 'identity_document' : 'academic_evidence',
-        category: 'data_access',
-        documentId,
-      });
-      return row;
-    }),
-  );
-  const extension =
-    file.content_type === 'application/pdf'
-      ? 'pdf'
-      : file.content_type === 'image/png'
-        ? 'png'
-        : 'jpg';
-  const get = await storage.presignDownload({
-    key: file.object_key,
-    versionId: file.version_id,
-    contentType: file.content_type,
-    fileName: `${file.file_id}.${extension}`,
-    expiresInSeconds: DOWNLOAD_WINDOW_SECONDS,
-  });
-  return { url: get.url, expiresAt: get.expiresAt.toISOString() };
 }

@@ -70,7 +70,7 @@ const approvals = z.array(approvalSchema).min(1);
 const approvalRef = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, 'change id');
 
 // ---------------------------------------------------------------------------
-// ref.json: currencies, countries, languages (not sensitive)
+// ref.json: currencies, countries, languages, accommodation types (not sensitive)
 // ---------------------------------------------------------------------------
 
 /** apps/api/refdata/ref.json */
@@ -97,6 +97,22 @@ export const refFileSchema = z.strictObject({
       direction: z.enum(['ltr', 'rtl']),
     }),
   ),
+  /**
+   * Accommodation types (Milestone 1 task 67, Decisions 46): instructions
+   * for the people who apply them, never reasons. Optional: the production
+   * file holds none until the owner supplies the accommodations policy.
+   */
+  accommodationTypes: z
+    .array(
+      z.strictObject({
+        code: z.string().regex(/^[a-z][a-z0-9_]{0,39}$/, 'lower-case code'),
+        label: label(200),
+        /** Extra time in timed assessments, basis points of the set time; null for none. */
+        extraTimeBp: z.int().min(1).max(20000).nullable(),
+        status: z.enum(['active', 'retired']),
+      }),
+    )
+    .optional(),
 });
 
 // ---------------------------------------------------------------------------
@@ -370,7 +386,17 @@ export const curriculumFileSchema = z.strictObject({
     .array(
       z.strictObject({
         id,
-        sourceInstitution: label(200),
+        /** One canonical spelling (NFKC, single spaces, trimmed), as the table checks. */
+        sourceInstitution: label(200).refine(
+          (value) =>
+            value === value.normalize('NFKC') &&
+            !/[\t\n\v\f\r\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\u2800\ufff9-\ufffb]|\p{Default_Ignorable_Code_Point}/u.test(
+              value,
+            ) &&
+            !value.includes('  ') &&
+            value === value.trim(),
+          'one canonical spelling: NFKC, single spaces, nothing to trim',
+        ),
         sourceCourseCode: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,39}$/, 'course code'),
         /** The framework version the source credits are counted in. */
         sourceFramework: z.strictObject({

@@ -50,6 +50,11 @@ const REFUSALS: Readonly<
   },
   // The check's finding is an equivalence decision now (task 56).
   'admissions.equivalence_settled': { status: 409, code: 'admissions.equivalence_settled' },
+  // Nobody with a part in the equivalence decides the exception (task 56).
+  'admissions.exception_independence_required': {
+    status: 403,
+    code: 'admissions.exception_independence_required',
+  },
   'admissions.eligibility_check_limit': {
     status: 409,
     code: 'admissions.eligibility_check_limit',

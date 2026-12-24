@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import { publishApplicantNotices } from './offers/application/applicant-notices.js';
-import { expireOffers } from './offers/application/offers.js';
+import { expireOffers } from './offers/application/offer-expiry.js';
 import type {
   AlertSink,
   ModuleJobSet,
@@ -265,6 +265,68 @@ export async function shredReleasedConvertedLeads(
   return { shredded: Number(shred.rows[0]?.shredded ?? 0), keysDestroyed, keysFailed };
 }
 
+/** What one run of the deferred offboarding deletion did. */
+export interface OffboardedLeadDeletionResult {
+  readonly deleted: number;
+  readonly failed: number;
+}
+
+/**
+ * Deletes the leads an offboarding kept under a legal hold, once no hold
+ * covers their franchise (Milestone 1 task 52, TEN-09, D14; migration
+ * 20261230800500): per lead, in one transaction, the claim takes the holds
+ * lock (738685/24) and answers the key only while no hold covers the exit
+ * set; the key is destroyed and the shred recorded before the commit. A
+ * failure rolls back and leaves the lead pending for the next run.
+ */
+export async function deleteOffboardedLeadsAfterHold(
+  pool: pg.Pool,
+  keyStore: Pick<PersonalDataKeyStore, 'destroyDataKey'>,
+  alert?: AlertSink,
+  batchSize = DEFERRED_SHRED_BATCH,
+): Promise<OffboardedLeadDeletionResult> {
+  const pending = await pool.query<{ tenant_id: string; lead_id: string }>(
+    'SELECT p.tenant_id::text, p.lead_id::text FROM admissions.pending_offboarded_leads($1::int) p',
+    [batchSize],
+  );
+  let deleted = 0;
+  let failed = 0;
+  for (const row of pending.rows) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const claimed = await client.query<{ dek_id: string | null }>(
+        'SELECT admissions.claim_offboarded_lead($1::uuid, $2::uuid)::text AS dek_id',
+        [row.tenant_id, row.lead_id],
+      );
+      const dekId = claimed.rows[0]?.dek_id ?? null;
+      // Null: a hold still covers the franchise, or another run did it.
+      if (dekId !== null) {
+        await keyStore.destroyDataKey(dekId);
+        await client.query('SELECT admissions.mark_offboarded_lead_shredded($1::uuid, $2::uuid)', [
+          row.tenant_id,
+          row.lead_id,
+        ]);
+        deleted += 1;
+      }
+      await client.query('COMMIT');
+    } catch {
+      await client.query('ROLLBACK').catch(() => undefined);
+      failed += 1;
+    } finally {
+      client.release();
+    }
+  }
+  if (failed > 0) {
+    alert?.({
+      source: 'admissions',
+      code: 'offboarded-lead-deletion-failed',
+      message: `${failed} offboarded lead deletion(s) failed; retried on the next run`,
+    });
+  }
+  return { deleted, failed };
+}
+
 /**
  * The admissions module's job set for WorkerModule.forRoot(): the link
  * repair and, with the process's key store, the deferred lead shred.
@@ -334,6 +396,7 @@ export function admissionsJobSet(keyStore?: PersonalDataKeyStore): ModuleJobSet 
           everyMs: 60 * 60 * 1000,
           run: async () => {
             await shredReleasedConvertedLeads(context.pool, keyStore, context.alert);
+            await deleteOffboardedLeadsAfterHold(context.pool, keyStore, context.alert);
           },
         });
       }

@@ -1,7 +1,8 @@
 // Public entry point of the franchise module (data model 2.4): franchise
 // applications and due diligence (Milestone 1 task 19); agreements,
 // franchise types and territory rights (task 20); onboarding, staff checks,
-// the funded teach-out plan and the lifecycle routes (task 21). Other code
+// the funded teach-out plan and the lifecycle routes (task 21); renewal
+// reminders, remediation and the renewal decision (task 50). Other code
 // imports it only through this file (ADR-009).
 export { FranchiseModule } from './franchise.module.js';
 export type { FranchiseModuleOptions } from './franchise.module.js';
@@ -112,6 +113,8 @@ export {
   readLifecycleChange,
   rejectLifecycleChange,
   requestActivation,
+  requestExit,
+  requestExpiry,
   requestReinstatement,
   requestTermination,
   reviewSuspension,
@@ -149,3 +152,41 @@ export {
   downloadTeachOutPlanDocument,
 } from './case-evidence/application/case-evidence.js';
 export type { EvidenceCaller } from './case-evidence/application/case-evidence.js';
+// The franchise dashboard (task 34, SRS OPS-01, §27).
+export { readFranchiseDashboard } from './dashboard/application/dashboard.js';
+export type { DashboardCaller } from './dashboard/application/dashboard.js';
+// Renewal reminders, remediation and the renewal decision (task 50, FMS-10).
+export {
+  agreementLapsed,
+  createRemediationItem,
+  decideRemediationItem,
+  decideRenewal,
+  openRenewalCase,
+  readFranchiseRenewal,
+  submitRemediationEvidence,
+} from './renewal/application/renewal.js';
+export type { RenewalOutcome } from './renewal/application/renewal.js';
+export {
+  addDays,
+  remediationOverdue,
+  renewalMilestoneDue,
+  renewalTermProblem,
+} from './renewal/domain/renewal-rules.js';
+export {
+  escalateOverdueRemediation,
+  publishRenewalNotices,
+  readRenewalNotice,
+  runRenewalReminders,
+} from './renewal/application/renewal-jobs.js';
+export type { RenewalNoticeFacts } from './renewal/application/renewal-jobs.js';
+// The exit of an ended franchise (task 51, FMS-10, ExitPlan).
+export {
+  exitBlockers,
+  moveExitStudents,
+  openExitCase,
+  readExitCase,
+  removeExitAccess,
+} from './exit/application/exit.js';
+export type { ExitOutcome } from './exit/application/exit.js';
+// The domains of an exited franchise are revoked at its offboarding (task 52).
+export { revokeOffboardedDomains } from './onboarding/application/offboarding-domains.js';

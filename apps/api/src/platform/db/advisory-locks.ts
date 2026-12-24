@@ -96,7 +96,13 @@ export const ADVISORY_LOCK_KEYS = {
    * erasure (core.erase_person_identity() through privacy.request_allows()),
    * destroying a person's key and the retention purges run one at a time, so
    * a hold placed meanwhile is either seen or waits. One key for all: holds
-   * and erasures are rare human actions and purges are short.
+   * and erasures are rare human actions and purges are short. The tenant
+   * offboarding (Milestone 1 task 52) takes it too: privacy.tenant_on_hold()
+   * (the checklist guard at the local-copies stamp),
+   * admissions.claim_offboarding_lead() and
+   * admissions.mark_offboarding_lead_shredded() (the step), and
+   * admissions.claim_offboarded_lead() and
+   * admissions.mark_offboarded_lead_shredded() (the worker after a hold).
    * Transaction-level.
    */
   privacyHolds: 24,
@@ -112,7 +118,10 @@ export const ADVISORY_LOCK_KEYS = {
    * admissions.guard_lead_change(): a keyed lock class, not a single lock.
    * The duplicate checks and contacted steps of one tenant run one at a
    * time, so their per-minute and daily limits count every earlier one (threat
-   * model PG-12; Milestone 1 task 23). Transaction-level.
+   * model PG-12; Milestone 1 task 23). A new lead and
+   * admissions.set_lead_daily_cap() take it too, so the tenant's daily lead
+   * limit is read and counted after every earlier creation and change
+   * (Milestone 1 task 23b). Transaction-level.
    */
   duplicateLeadChecks: 11,
   /**
@@ -196,20 +205,30 @@ export const ADVISORY_LOCK_KEYS = {
    */
   applicationEligibility: 33,
   /**
-   * services.safeguarding_report_allowed() (counts and records the attempt)
-   * and services.report_safeguarding_concern(): a keyed lock class, one lock
+   * services.safeguarding_report_allowed() and, since the hardening,
+   * services.safeguarding_report_precheck() (count and record the attempt)
+   * and services.report_safeguarding_concern(), and since task 45b their
+   * _v2 copies, which the API calls: a keyed lock class, one lock
    * per reporter (hashtext of their HMAC). The attempts and reports of one
    * person are counted one at a time, so the per-person limit holds under parallel requests
    * (Milestone 1 task 45). Transaction-level.
    */
   safeguardingReports: 35,
   /**
-   * services.eligible_case_officers(): a keyed lock class, one lock per
+   * services.eligible_case_officers() and services.eligible_case_officers_v2()
+   * (the one the API calls since the hardening): a keyed lock class, one lock per
    * lead (hashtext of their person id). A lead's reads of eligible officers
    * are counted and recorded one at a time, so parallel requests cannot pass
    * the limit of 30 an hour (Milestone 1 task 45). Transaction-level.
    */
   eligibleOfficerReads: 36,
+  /**
+   * services.helpdesk_lock_person(): a keyed lock class, not a single lock.
+   * The new tickets and messages of one person are counted and recorded one
+   * at a time, so parallel requests never pass the per-person limits
+   * (Milestone 1 task 55).
+   */
+  helpdeskPerson: 50,
   /**
    * The student record of one person (sis.enroll_accepted_application(),
    * core.link_student(); Milestone 1 task 28): a keyed lock class, one lock
@@ -348,7 +367,8 @@ export const PUBLIC_CATALOG_LISTING_LOCK_CLASS = 73_868_532;
  * id); two applications sharing a hash only wait for each other, which is
  * harmless. Since Milestone 1 task 27 the offer, waitlist and appeal
  * definers take it too (admissions.offers_application()), so an offer never
- * races an eligibility or identity step of the same application.
+ * races an eligibility or identity step of the same application; since task
+ * 27b the condition waiver definers and their chain guard as well.
  */
 export const APPLICATION_ELIGIBILITY_LOCK_CLASS = 73_868_533;
 
@@ -370,8 +390,28 @@ export const SAFEGUARDING_REPORT_LOCK_CLASS = 73_868_535;
 export const ELIGIBLE_OFFICER_READ_LOCK_CLASS = 73_868_536;
 
 /**
+ * First key of the helpdesk person lock class (key 50): the IVU namespace
+ * digits followed by 50. The second key is hashtext(person id); two people
+ * sharing a hash only wait for each other, which is harmless
+ * (services.helpdesk_lock_person(), Milestone 1 task 55: the per-person
+ * limits on new tickets and messages).
+ */
+export const HELPDESK_PERSON_LOCK_CLASS = 73_868_550;
+
+/**
  * First key of the student-record lock class (key 37): the IVU namespace
  * digits followed by 37. The second key is hashtext(person id); two persons
- * sharing a hash only wait for each other, which is harmless.
+ * sharing a hash only wait for each other, which is harmless. Also taken by
+ * sis.request_enrolment_letter() to count a student's letter requests
+ * (Milestone 1 task 58).
  */
 export const STUDENT_RECORD_LOCK_CLASS = 73_868_537;
+
+/**
+ * First key of the course offering seat lock class (key 70): the IVU
+ * namespace digits followed by 70. The second key is hashtext(offering id);
+ * a deferral takes both offerings in sorted order. Every add, drop,
+ * withdrawal, deferral and waitlist step of an offering takes it
+ * (Milestone 1 task 29), so its capacity is never exceeded.
+ */
+export const COURSE_OFFERING_SEAT_LOCK_CLASS = 73_868_570;

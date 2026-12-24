@@ -57,6 +57,9 @@ export const ENROLLMENT_REFUSAL_CODES = [
   // task 21; HEF-12, Decisions 44).
   'franchise.teach_out_unfunded',
   'franchise.teach_out_recheck_overdue',
+  // A further course of an existing student needs a current, active program
+  // enrollment of their own (Milestone 1 task 29, continuing study).
+  'compliance.not_continuing_student',
 ] as const;
 
 /** Why the gate refused. */
