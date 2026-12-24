@@ -7,7 +7,7 @@ import {
 
 // The program enrollments an exited franchise delivered, for its
 // offboarding export (Milestone 1 task 52; SRS TEN-09; migration
-// 20261230800600). Since task 30 (migration 20261230900500) by the tenant
+// 20261230800600). Since task 30 (migration 20261231600500) by the tenant
 // serving each enrollment now: one that moved away keeps a row frozen at
 // the transfer, never the receiving franchise's data. HQ keeps the
 // authoritative record; this is a read in a sis transaction of its own

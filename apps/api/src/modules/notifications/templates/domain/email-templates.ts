@@ -367,7 +367,7 @@ export const EMAIL_TEMPLATES: Readonly<Record<string, EmailTemplateContent>> = {
     variables: ['itemId'],
   },
   // A student's transfer between franchises is complete (Milestone 1 task
-  // 30, OPS-06; migration 20261230900400): no franchise, course or grade.
+  // 30, OPS-06; migration 20261231600400): no franchise, course or grade.
   [templateKey('sis.transfer_completed', 1, 'en')]: {
     code: 'sis.transfer_completed',
     versionNo: 1,

@@ -1,5 +1,5 @@
 // The refusals of student transfers (Milestone 1 task 30; OPS-06; owner
-// decision 2026-12-19; migrations 20261230900200 and 20261230900300). The
+// decision 2026-12-19; migrations 20261231600200 and 20261231600300). The
 // rules live in the definers (owner fn_sis_transfers): who may take each
 // step, the order of the steps, the comment window and four eyes. This file
 // maps their fixed codes to HTTP statuses; a database message is never
