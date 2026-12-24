@@ -7693,6 +7693,23 @@ ALTER FUNCTION core.caller_holds_admissions_permission(p_tenant_id uuid, p_permi
 COMMENT ON FUNCTION core.caller_holds_admissions_permission(p_tenant_id uuid, p_permission_code text) IS 'The signed-in caller holds one of the three eligibility permissions on the tenant (Milestone 1 task 26).';
 
 --
+-- Name: caller_holds_dashboard_permission(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_holds_dashboard_permission(p_tenant_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_tenant_id IS NOT NULL) AND (app.person_id() IS NOT NULL) AND core.has_permission(app.person_id(), p_tenant_id, 'franchise.dashboard.read'::text));
+
+ALTER FUNCTION core.caller_holds_dashboard_permission(p_tenant_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_holds_dashboard_permission(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_holds_dashboard_permission(p_tenant_id uuid) IS 'The signed-in caller holds franchise.dashboard.read on the tenant (franchise dashboard, Milestone 1 task 34).';
+
+--
 -- Name: caller_holds_equivalence_permission(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -25132,6 +25149,47 @@ ALTER FUNCTION services.eligible_case_officers_v2(p_ticket_id uuid, p_person_ids
 --
 
 COMMENT ON FUNCTION services.eligible_case_officers_v2(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) IS 'The officers who may take a case, the unverified subject left out too; rate-limited and audited (task 45 hardening).';
+
+--
+-- Name: franchise_ticket_counts(uuid); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
+--
+
+CREATE FUNCTION services.franchise_ticket_counts(p_tenant_id uuid) RETURNS TABLE(open_count bigint, past_limit_count bigint)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF p_tenant_id IS NULL
+     OR app.person_id() IS NULL
+     OR p_tenant_id = app.hq_tenant_id()
+     OR NOT (p_tenant_id = ANY ((SELECT app.tenant_ids())::uuid[]))
+     OR NOT core.caller_holds_dashboard_permission(p_tenant_id) THEN
+    RAISE EXCEPTION 'services.permission_denied: the caller may not do this'
+      USING ERRCODE = '42501';
+  END IF;
+  -- tickets_handling_idx: the franchise's tenants, then its handling tenant.
+  RETURN QUERY
+    SELECT pg_catalog.count(*),
+           pg_catalog.count(*) FILTER (
+             WHERE t.resolution_due_at < pg_catalog.now()
+                OR (t.first_responded_at IS NULL
+                    AND t.first_response_due_at < pg_catalog.now()))
+      FROM services.tickets t
+     WHERE t.tenant_id = ANY (core.tenant_subtree(p_tenant_id))
+       AND t.handling_tenant_id = p_tenant_id
+       AND t.kind = 'support'
+       AND t.sensitive IS FALSE
+       AND t.status IN ('open', 'in_progress');
+END
+$$;
+
+ALTER FUNCTION services.franchise_ticket_counts(p_tenant_id uuid) OWNER TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION franchise_ticket_counts(p_tenant_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_helpdesk
+--
+
+COMMENT ON FUNCTION services.franchise_ticket_counts(p_tenant_id uuid) IS 'A franchise''s open non-sensitive support tickets and those past a time limit, counts only (franchise dashboard, task 34).';
 
 --
 -- Name: grant_case_access(uuid, uuid, uuid, text, text, boolean, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
@@ -57157,6 +57215,13 @@ REVOKE ALL ON FUNCTION core.caller_holds_admissions_permission(p_tenant_id uuid,
 GRANT ALL ON FUNCTION core.caller_holds_admissions_permission(p_tenant_id uuid, p_permission_code text) TO fn_admissions_eligibility;
 
 --
+-- Name: FUNCTION caller_holds_dashboard_permission(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_holds_dashboard_permission(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_holds_dashboard_permission(p_tenant_id uuid) TO fn_services_helpdesk;
+
+--
 -- Name: FUNCTION caller_holds_equivalence_permission(p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -60956,6 +61021,13 @@ GRANT ALL ON FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person
 
 REVOKE ALL ON FUNCTION services.eligible_case_officers_v2(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION services.eligible_case_officers_v2(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION franchise_ticket_counts(p_tenant_id uuid); Type: ACL; Schema: services; Owner: fn_services_helpdesk
+--
+
+REVOKE ALL ON FUNCTION services.franchise_ticket_counts(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.franchise_ticket_counts(p_tenant_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION grant_case_access(p_tenant_id uuid, p_ticket_id uuid, p_person_id uuid, p_kind text, p_reason text, p_alert boolean, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding

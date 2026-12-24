@@ -140,3 +140,6 @@ export {
   franchiseJobSet,
   openDueTeachOutRechecks,
 } from './onboarding/application/onboarding-jobs.js';
+// The franchise dashboard (task 34, SRS OPS-01, §27).
+export { readFranchiseDashboard } from './dashboard/application/dashboard.js';
+export type { DashboardCaller } from './dashboard/application/dashboard.js';

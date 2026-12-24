@@ -143,6 +143,9 @@ export {
   readApplicantNotice,
 } from './offers/application/applicant-notices.js';
 export type { ApplicantNoticeFacts } from './offers/application/applicant-notices.js';
+// The franchise dashboard's admissions counts (Milestone 1 task 34).
+export { readAdmissionsFunnel } from './dashboard/application/franchise-funnel.js';
+export type { AdmissionsFunnel, FunnelWindow } from './dashboard/application/franchise-funnel.js';
 export {
   ADMISSIONS_QUEUE,
   APPLICANT_LINK_BATCH,

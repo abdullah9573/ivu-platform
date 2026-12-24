@@ -24,6 +24,10 @@ import {
   createFeeVersion,
   stepFeeVersion,
 } from './fees/application/fee-schedules.js';
+import {
+  readBookStatement,
+  type BookStatementTotal,
+} from './invoices/application/book-statement.js';
 import { decideCreditNote, requestCreditNote } from './invoices/application/credit-notes.js';
 import {
   cancelInvoice,
@@ -835,6 +839,43 @@ describe('fees, awards, invoices and credit notes (M1-18)', () => {
       );
       expect(after.creditedMinor).toBe('44000');
       expect(after.totalMinor).toBe(invoice.totalMinor);
+    });
+
+    it('totals the month of a book exactly for the franchise dashboard, never another book (M1-34, OPS-01)', async () => {
+      const january = { from: '2027-01-01', to: '2027-02-01' };
+      const totalsOf = async (scope: string): Promise<BookStatementTotal | undefined> =>
+        (await readBookStatement(api.reader, context(officer, [scope]), bookA, january)).find(
+          (total) => total.currency === XTS,
+        );
+      const before = await totalsOf(bookA);
+      const invoice = await issuedInvoice();
+      const requested = await requestCreditNote(
+        api.writer,
+        writeRequest(officer, bookA),
+        invoice.id,
+        { reasonCode: 'withdrawal', lines: [{ invoiceLineNo: 1, amountMinor: '40000' }] },
+      );
+      await decideCreditNote(
+        api.writer,
+        writeRequest(approver, bookA),
+        requested.creditNote.id,
+        { action: 'approve', issuedOn: '2027-01-10' },
+        now,
+      );
+      const after = await totalsOf(bookA);
+      // Lines plus taxes: 100000 + 10 % tax + 5000; the credit 40000 + 4000.
+      expect(BigInt(after!.invoicedMinor) - BigInt(before?.invoicedMinor ?? '0')).toBe(115_000n);
+      expect(BigInt(after!.creditedMinor) - BigInt(before?.creditedMinor ?? '0')).toBe(44_000n);
+      expect(invoice.totalMinor).toBe('115000');
+      // Outside the month, nothing; another franchise's scope never reads
+      // book A, even when it names book A (TEN-01).
+      expect(
+        await readBookStatement(api.reader, context(officer, [bookA]), bookA, {
+          from: '2027-02-01',
+          to: '2027-03-01',
+        }),
+      ).toEqual([]);
+      expect(await totalsOf(bookB)).toBeUndefined();
     });
 
     it('refuses a credit dated before its invoice, and one decided by the billed student', async () => {

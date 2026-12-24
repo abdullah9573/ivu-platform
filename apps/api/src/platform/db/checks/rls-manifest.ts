@@ -4553,6 +4553,10 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'services.hand_over_case(uuid, uuid, uuid)': ['app_api'],
   'services.close_ticket(uuid, uuid, text, integer, uuid)': ['app_api'],
   'services.route_waiting_sensitive_cases(integer)': ['app_worker'],
+  // The franchise dashboard (Milestone 1 task 34): core answers the
+  // dashboard code to the helpdesk owner only; the API reads two counts.
+  'core.caller_holds_dashboard_permission(uuid)': [HELPDESK_OWNER],
+  'services.franchise_ticket_counts(uuid)': ['app_api'],
   // The student record (Milestone 1 task 28): the admissions facts are
   // definers of fn_admissions_offers for fn_sis_enrollment only; the
   // enrollment, the sweep and the withdrawal guard are fn_sis_enrollment's,

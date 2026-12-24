@@ -328,6 +328,28 @@ export {
   type TeachOutPlan,
   type TenantDomain,
 } from './franchise/onboarding.js';
+// The franchise dashboard (Milestone 1 task 34).
+export {
+  DashboardAttentionCodeSchema,
+  DashboardAttentionSchema,
+  DashboardContractSchema,
+  DashboardFiguresSchema,
+  DashboardFunnelSchema,
+  DashboardStatementSchema,
+  DashboardStatementTotalSchema,
+  DashboardTerritorySchema,
+  DashboardWeekEventCodeSchema,
+  DashboardWeekEventSchema,
+  FranchiseDashboardParamsSchema,
+  FranchiseDashboardSchema,
+  type DashboardAttention,
+  type DashboardAttentionCode,
+  type DashboardStatementTotal,
+  type DashboardTerritory,
+  type DashboardWeekEvent,
+  type DashboardWeekEventCode,
+  type FranchiseDashboard,
+} from './franchise/dashboard.js';
 export { CurrencyCodeSchema, MinorUnitsSchema, MoneySchema, type Money } from './common/money.js';
 export {
   AccountingPeriodPageSchema,

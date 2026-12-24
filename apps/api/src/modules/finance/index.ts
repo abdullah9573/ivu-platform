@@ -53,6 +53,9 @@ export {
 export type { FinanceWriteRequest } from './shared/application/finance-access.js';
 // The public catalog's prices (Milestone 1 task 22), for modules/admissions.
 export { readCatalogFees } from './fees/application/catalog-fees.js';
+// A book's monthly totals for the franchise dashboard (Milestone 1 task 34).
+export { readBookStatement } from './invoices/application/book-statement.js';
+export type { BookStatementTotal } from './invoices/application/book-statement.js';
 export type { CatalogFeeQuery } from './fees/application/catalog-fees.js';
 // Hosted checkout and signed payment webhooks (Milestone 1 task 31).
 export { createPaymentProvider } from './payments/infrastructure/payment-provider-factory.js';

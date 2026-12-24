@@ -100,6 +100,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/franchises/{tenantId}/activate/{changeId}/reject',
       '/v1/franchises/{tenantId}/activation-readiness',
       '/v1/franchises/{tenantId}/contract',
+      // The franchise dashboard (Milestone 1 task 34, SRS §27).
+      '/v1/franchises/{tenantId}/dashboard',
       '/v1/franchises/{tenantId}/reinstate',
       '/v1/franchises/{tenantId}/reinstate/{changeId}/approve',
       '/v1/franchises/{tenantId}/reinstate/{changeId}/reject',

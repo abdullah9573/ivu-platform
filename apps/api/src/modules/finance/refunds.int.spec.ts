@@ -33,6 +33,7 @@ import {
 } from './fees/application/fee-schedules.js';
 import { decideCreditNote, requestCreditNote } from './invoices/application/credit-notes.js';
 import { draftInvoice, issueInvoice } from './invoices/application/invoices.js';
+import { readBookStatement } from './invoices/application/book-statement.js';
 import { openAccountingPeriod } from './ledger/application/ledger-writes.js';
 import { startCheckout } from './payments/application/checkout.js';
 import { openProviderAccount } from './payments/application/provider-accounts.js';
@@ -626,6 +627,25 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
       expect(replay.outcome.replayed).toBe(true);
       expect(replay.refund.journalEntryId).toBe(approved.refund.journalEntryId);
       expect(await refundEntries(book, refundId)).toBe(1);
+      // The franchise dashboard's statement of the book counts the refund
+      // once, in its month, beside the payment (M1-34, OPS-01).
+      const monthStart = `${DAY.slice(0, 7)}-01`;
+      const nextMonth = new Date(`${monthStart}T00:00:00Z`);
+      nextMonth.setUTCMonth(nextMonth.getUTCMonth() + 1);
+      expect(
+        await readBookStatement(
+          api.reader,
+          { tenantIds: [book.tenantId], personId: book.officer, scopeAll: false },
+          book.tenantId,
+          { from: monthStart, to: nextMonth.toISOString().slice(0, 10) },
+        ),
+      ).toEqual([
+        expect.objectContaining({
+          currency: XTS,
+          collectedMinor: '100000',
+          refundedMinor: '75000',
+        }),
+      ]);
       expect(
         await problemOf(
           sendRefund(

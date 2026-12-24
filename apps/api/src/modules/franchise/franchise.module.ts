@@ -8,6 +8,7 @@ import type { ESignatureProvider } from './agreements/domain/e-signature.js';
 import { ApplicantApplicationsController } from './applications/api/applicant-applications.controller.js';
 import { FRANCHISE_APPLICANT_CLIENT_IDS } from './applications/api/franchise-tokens.js';
 import { ReviewApplicationsController } from './applications/api/review-applications.controller.js';
+import { FranchiseDashboardController } from './dashboard/api/dashboard.controller.js';
 import { FranchiseLifecycleController } from './onboarding/api/franchise-lifecycle.controller.js';
 import {
   DOMAIN_VERIFIER,
@@ -39,7 +40,8 @@ export interface FranchiseModuleOptions {
  * The franchise module (data model 2.4): since Milestone 1 task 19, franchise
  * applications and due diligence; since task 20, agreements, franchise
  * types and territory rights; since task 21, onboarding, staff checks, the
- * funded teach-out plan and the lifecycle routes. It uses the API's database clients from
+ * funded teach-out plan and the lifecycle routes; since task 34, the
+ * franchise dashboard. It uses the API's database clients from
  * DatabaseModule (global).
  */
 @Module({})
@@ -54,6 +56,7 @@ export class FranchiseModule {
         OnboardingController,
         StaffChecksController,
         FranchiseLifecycleController,
+        FranchiseDashboardController,
       ],
       providers: [
         { provide: PERSONAL_DATA_KEY_STORE, useValue: options.keyStore },

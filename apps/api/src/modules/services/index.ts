@@ -53,6 +53,9 @@ export type {
   StaffSeat,
   TicketPageRequest,
 } from './helpdesk/application/helpdesk.js';
+// The franchise dashboard's ticket counts (Milestone 1 task 34).
+export { readTicketFigures } from './helpdesk/application/ticket-figures.js';
+export type { TicketFigures } from './helpdesk/application/ticket-figures.js';
 export {
   HELPDESK_QUEUE,
   helpdeskJobSet,

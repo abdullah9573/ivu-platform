@@ -216,7 +216,7 @@ Other recipes (money, links from data): `apps/web/AGENTS.md`.
 |---|---|---|
 | `identity` | `GET /v1/me`, registration and invitation acceptance, staff administration, privileged removal | M0-14, 2, 3, 4 |
 | `tenancy` | Tenants; franchise lifecycle status changes | M0-14, 15 |
-| `franchise` | Franchise applications and due diligence; agreements and territory rights | 19, 20 |
+| `franchise` | Franchise applications and due diligence; agreements and territory rights; the franchise dashboard (`franchise/dashboard.ts`) | 19, 20, 34 |
 | `admissions` | Public catalog and catalog entries; leads and lead disputes | 22, 23 |
 | `sis` | Academic structure and intakes | 22 |
 | `finance` | Ledger; fee schedules, awards, invoices, credit notes | 17, 18 |
@@ -236,6 +236,7 @@ These backend tasks have merged, but the screens still use local shapes:
 | HQ catalog (`/hq/catalog`) | `src/features/hq/model.ts` (`TODO(M1-43)`, task 22) | `admissions/catalog.ts`, `sis/academic-structure.ts` |
 | Centre leads (`/franchise/leads`) | `src/features/franchise/model.ts` (`TODO(M1-41)`, task 23) | `admissions/leads.ts` |
 | HQ franchise applications, territories | mock shapes (task 42) | `franchise/applications.ts`, `franchise/agreements.ts` |
+| Centre dashboard (`/franchise`) | `src/features/franchise/model.ts` `FranchiseDashboard` (`TODO(M1-41)`, task 34) | `franchise/dashboard.ts` (`GET /v1/franchises/{tenantId}/dashboard`): "Up next" codes, figure tiles, "Students this month", last month's statement (own book, per currency: invoiced, credited, collected, refunded) and "At the centre this week"; target, satisfaction, royalty and centre events are not in it (later phases) |
 
 Check each contract's fields before you switch; the local shapes were guesses. Remove the `TODO` in the same pull request.
 
