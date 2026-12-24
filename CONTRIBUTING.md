@@ -36,7 +36,8 @@ Never force-push, never use `--no-verify`, never rewrite shared history.
   - A package version must be at least 1 day old (pnpm `minimumReleaseAge`); exceptions are not allowed.
   - Install scripts are blocked unless they are listed in `pnpm-workspace.yaml`.
   - A new library must be one the approved stack names (`docs/architecture/01-tech-stack-and-architecture.md`); anything else needs a recorded decision first.
-- **Checks:** format (Prettier), lint (ESLint, including folder-boundary rules), type check (TypeScript `~6.0.3`, strict), tests, build, Semgrep, gitleaks, `pnpm audit` (high and critical fail).
+- **Size:** source files under 400 lines and functions under 60 (blank lines and comments not counted); split by responsibility (AGENTS.md section 6). ESLint fails on anything bigger.
+- **Checks:** format (Prettier), lint (ESLint, including folder-boundary and size rules), type check (TypeScript `~6.0.3`, strict), tests, build, Semgrep, gitleaks, `pnpm audit` (high and critical fail).
 
 ## 4. Frontend (`apps/web`)
 
