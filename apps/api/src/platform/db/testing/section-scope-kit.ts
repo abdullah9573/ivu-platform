@@ -57,7 +57,7 @@ export interface SectionScopeKitOptions {
   readonly callers: readonly SectionScopeCaller[];
   /** Roles to probe; defaults to every D17 login role. */
   readonly roles?: readonly LoginRole[];
-  /** Roles whose `mustSee` callers must see rows. */
+  /** Roles whose callers must see exactly the rows the wall allows (and something, when `mustSee`). */
   readonly readers?: readonly LoginRole[];
   /** A column set to a constant by the blind update probe. */
   readonly updateColumn: string;
@@ -138,6 +138,11 @@ async function insertFindings(
   }
   const section = caller.sections[0] ?? caller.foreignSection;
   if (section !== undefined) await refused(section, IMPOSTOR, 'a row as another person');
+  // Staff acting for a tenant never post as one of their linked students.
+  const linked = caller.students.find((student) => student !== caller.personId);
+  if (section !== undefined && caller.tenantIds.length > 0 && linked !== undefined) {
+    await refused(section, linked, 'a row as a linked student');
+  }
   return findings;
 }
 
@@ -222,7 +227,11 @@ async function referenceRows(options: SectionScopeKitOptions): Promise<VisibleRo
         ).rows,
     );
     if (read.kind !== 'ok') throw new Error('the reference role cannot read every row');
-    return read.value as VisibleRow[];
+    const rows = read.value as VisibleRow[];
+    // An empty reference read would expect nothing of every reader.
+    if (rows.length === 0)
+      throw new Error('the reference role reads no rows, so the probe proves nothing');
+    return rows;
   } finally {
     await clients.close();
   }
