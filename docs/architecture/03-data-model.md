@@ -2307,14 +2307,15 @@ CREATE POLICY c_select ON classroom.posts FOR SELECT TO app_api
          OR author_person_id = ANY ((SELECT array_agg(s.student_id) FROM app.scope_students s)::uuid[]));
 CREATE POLICY c_insert ON classroom.posts FOR INSERT TO app_api
   WITH CHECK (author_person_id = (SELECT app.person_id())
-              AND section_id IN (SELECT section_id FROM app.scope_sections));
+              AND section_id = ANY ((SELECT array_agg(c.section_id) FROM app.scope_sections c)::uuid[]));
 CREATE POLICY c_moderate ON classroom.posts FOR UPDATE TO app_api
-  USING      (section_id IN (SELECT s.section_id FROM sis.section_staff s
-                             WHERE s.person_id = (SELECT app.person_id())
-                               AND s.valid_from <= now() AND (s.valid_to IS NULL OR s.valid_to > now())))
-  WITH CHECK (section_id IN (SELECT s.section_id FROM sis.section_staff s
-                             WHERE s.person_id = (SELECT app.person_id())
-                               AND s.valid_from <= now() AND (s.valid_to IS NULL OR s.valid_to > now())));
+  USING      (section_id = ANY ((SELECT array_agg(s.section_id) FROM sis.section_staff s
+                                  WHERE s.person_id = (SELECT app.person_id())
+                                    AND s.valid_from <= now() AND (s.valid_to IS NULL OR s.valid_to > now()))::uuid[]))
+  WITH CHECK (section_id = ANY ((SELECT array_agg(s.section_id) FROM sis.section_staff s
+                                  WHERE s.person_id = (SELECT app.person_id())
+                                    AND s.valid_from <= now() AND (s.valid_to IS NULL OR s.valid_to > now()))::uuid[]));
+-- Every policy in the array form (Milestone 2 task 13 template, apps/api/db/templates/section-scoped-table.sql).
 GRANT SELECT, INSERT (forum_id, author_person_id, body), UPDATE (status) ON classroom.posts TO app_api;
 -- A BEFORE INSERT trigger copies section_id from classroom.forums (same schema); WITH CHECK then tests it.
 -- classroom.recordings: c_select = section staff always, or release_status = 'released' AND section in

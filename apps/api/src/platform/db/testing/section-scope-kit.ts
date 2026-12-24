@@ -2,6 +2,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import type { DatabaseClients } from '../clients.js';
 import { LOGIN_ROLES, type LoginRole } from '../roles.js';
 import { blindWriteViolations, probe, probeContext, rowCount } from './cross-tenant-kit.js';
+import { hqContext } from './tenancy-fixtures.js';
 import { createTestClients, type TestDatabase } from './test-database.js';
 
 // Section mode of the cross-tenant kit for kind C tables (Milestone 2 task
@@ -13,7 +14,9 @@ import { createTestClients, type TestDatabase } from './test-database.js';
 // hide a leak: a row is allowed when its section is one of the caller's
 // sections or its student is one of the caller's students.
 //
-// It also probes that nothing is visible without a context, that blind
+// Readers must see exactly the rows the wall allows them (against an
+// all-rows read by the reference role), not just something. It also probes
+// that nothing is visible, updatable or deletable without a context, that blind
 // updates and deletes touch no more rows than the caller reads, that a
 // caller cannot insert into a section outside its scope or as another
 // person, and that each reader caller sees something (else the probe proves
@@ -59,6 +62,11 @@ export interface SectionScopeKitOptions {
   /** A column set to a constant by the blind update probe. */
   readonly updateColumn: string;
   readonly updateValue: SQL;
+  /**
+   * The role that reads every row with HQ's all-tenant scope (hqContext), to
+   * know what each reader must see; defaults to `app_api_hq`.
+   */
+  readonly referenceRole?: LoginRole;
   /** Builds an INSERT of one row into a section as an author. */
   readonly insertProbe?: (sectionId: string, authorId: string) => SQL;
 }
@@ -86,15 +94,21 @@ function checkOptions(options: SectionScopeKitOptions): void {
 function readFindings(
   caller: SectionScopeCaller,
   rows: readonly VisibleRow[],
+  allRows: readonly VisibleRow[],
   isReader: boolean,
 ): string[] {
   const findings: string[] = [];
-  const outside = rows.filter(
-    (row) => !caller.sections.includes(row.section) && !caller.students.includes(row.student),
-  );
+  const allowed = (row: VisibleRow) =>
+    caller.sections.includes(row.section) || caller.students.includes(row.student);
+  const outside = rows.filter((row) => !allowed(row));
   if (outside.length > 0) {
     findings.push(`reads ${outside.length} row(s) outside its sections and its students`);
   }
+  // A reader sees exactly what the wall allows: a missing row means the
+  // scope is too narrow (a broken branch of a view) and the probe would
+  // prove less than it claims.
+  const missing = allRows.filter(allowed).length - rows.filter(allowed).length;
+  if (isReader && missing > 0) findings.push(`cannot read ${missing} row(s) in its scope`);
   if (isReader && caller.mustSee && rows.length === 0) {
     findings.push('cannot read rows in its scope, so the probe proves nothing');
   }
@@ -107,23 +121,23 @@ async function insertFindings(
   caller: SectionScopeCaller,
   insertProbe: (sectionId: string, authorId: string) => SQL,
 ): Promise<string[]> {
-  if (caller.personId === null) return [];
   const context = probeContext(caller.tenantIds, caller.personId);
   const findings: string[] = [];
+  const refused = async (sectionId: string, authorId: string, what: string) => {
+    const outcome = await probe(clients, context, (tx) =>
+      tx.execute(insertProbe(sectionId, authorId)),
+    );
+    if (outcome.kind === 'ok') findings.push(`inserts ${what}`);
+    if (outcome.kind === 'error')
+      findings.push(`insert ${what} failed with ${outcome.code}, not 42501`);
+  };
   if (caller.foreignSection !== undefined) {
-    const foreign = await probe(clients, context, (tx) =>
-      tx.execute(insertProbe(caller.foreignSection!, caller.personId!)),
-    );
-    if (foreign.kind === 'ok') findings.push('inserts a row into a section outside its scope');
-    if (foreign.kind === 'error') findings.push(`insert failed with ${foreign.code}, not 42501`);
+    // As the caller, or as one of their students when they act for a tenant.
+    const author = caller.personId ?? caller.students[0] ?? IMPOSTOR;
+    await refused(caller.foreignSection, author, 'a row into a section outside its scope');
   }
-  const own = caller.sections[0];
-  if (own !== undefined) {
-    const impersonated = await probe(clients, context, (tx) =>
-      tx.execute(insertProbe(own, IMPOSTOR)),
-    );
-    if (impersonated.kind === 'ok') findings.push('inserts a row as another person');
-  }
+  const section = caller.sections[0] ?? caller.foreignSection;
+  if (section !== undefined) await refused(section, IMPOSTOR, 'a row as another person');
   return findings;
 }
 
@@ -132,6 +146,7 @@ async function callerFindings(
   clients: DatabaseClients,
   caller: SectionScopeCaller,
   options: SectionScopeKitOptions,
+  allRows: readonly VisibleRow[],
   isReader: boolean,
 ): Promise<string[]> {
   const table = sql.raw(options.table);
@@ -146,7 +161,7 @@ async function callerFindings(
   });
   const findings = read.kind === 'error' ? [`read failed with ${read.code}`] : [];
   const rows = read.kind === 'ok' ? (read.value as VisibleRow[]) : [];
-  findings.push(...readFindings(caller, rows, isReader));
+  findings.push(...readFindings(caller, rows, allRows, isReader));
   findings.push(
     ...(await blindWriteViolations(
       clients,
@@ -169,11 +184,48 @@ async function noContextFindings(
   options: SectionScopeKitOptions,
 ): Promise<string[]> {
   const table = sql.raw(options.table);
-  const read = await probe(clients, probeContext([]), async (tx) =>
+  const context = probeContext([]);
+  const read = await probe(clients, context, async (tx) =>
     rowCount(await tx.execute(sql`SELECT 1 FROM ${table}`)),
   );
-  if (read.kind === 'ok' && read.value !== 0) return ['reads rows with no context'];
-  return read.kind === 'error' ? [`read without context failed with ${read.code}`] : [];
+  const findings: string[] = [];
+  if (read.kind === 'ok' && read.value !== 0) findings.push('reads rows with no context');
+  if (read.kind === 'error') findings.push(`read without context failed with ${read.code}`);
+  findings.push(
+    ...(await blindWriteViolations(
+      clients,
+      context,
+      table,
+      sql.identifier(options.updateColumn),
+      options.updateValue,
+      0,
+    )),
+  );
+  return findings;
+}
+
+/** Every row of the table, read by the reference role with all-tenant scope. */
+async function referenceRows(options: SectionScopeKitOptions): Promise<VisibleRow[]> {
+  const clients = createTestClients(options.referenceRole ?? 'app_api_hq', options.database);
+  try {
+    const section = sql.identifier(options.sectionColumn ?? 'section_id');
+    const student = sql.identifier(options.studentColumn);
+    const read = await probe(
+      clients,
+      hqContext(),
+      async (tx) =>
+        (
+          await tx.execute<{ section: string; student: string }>(
+            sql`SELECT ${section}::text AS section, ${student}::text AS student
+                FROM ${sql.raw(options.table)}`,
+          )
+        ).rows,
+    );
+    if (read.kind !== 'ok') throw new Error('the reference role cannot read every row');
+    return read.value as VisibleRow[];
+  } finally {
+    await clients.close();
+  }
 }
 
 /**
@@ -185,6 +237,7 @@ export async function checkSectionScopeIsolation(
   options: SectionScopeKitOptions,
 ): Promise<string[]> {
   checkOptions(options);
+  const allRows = await referenceRows(options);
   const violations: string[] = [];
   for (const role of options.roles ?? LOGIN_ROLES) {
     const clients = createTestClients(role, options.database);
@@ -194,7 +247,7 @@ export async function checkSectionScopeIsolation(
         violations.push(`${role} on ${options.table}: ${message}`);
       }
       for (const caller of options.callers) {
-        for (const message of await callerFindings(clients, caller, options, isReader)) {
+        for (const message of await callerFindings(clients, caller, options, allRows, isReader)) {
           violations.push(`${role} on ${options.table} (${caller.name}): ${message}`);
         }
       }

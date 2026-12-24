@@ -21,7 +21,7 @@ import {
 } from '../testing/section-scope-kit.js';
 import { hqContext } from '../testing/tenancy-fixtures.js';
 import { connect, createTestClients } from '../testing/test-database.js';
-import { rowCount } from '../testing/cross-tenant-kit.js';
+import { probe, probeContext, rowCount } from '../testing/cross-tenant-kit.js';
 
 // The section-scoped table template, db/templates/section-scoped-table.sql
 // (Milestone 2 task 13; database design D2 kind C, D4; data model 2.19.1).
@@ -41,6 +41,10 @@ const AT_B = fixtureStudentId(2); // franchise B's student, in S1 (a classmate)
 const AT_A_S2 = fixtureStudentId(3); // franchise A's student, in S2 only
 const LEFT = fixtureStudentId(4); // franchise A's student, left S1 last year
 const TEACHER = fixtureStudentId(0x7e); // S1's teacher (a person id, no tenant scope)
+const STAFF_A = fixtureStudentId(0x5a); // franchise A's staff member (not in any section)
+const STAFF_B = fixtureStudentId(0x5b); // franchise B's staff member
+const STAFF_C = fixtureStudentId(0x5c); // franchise C's staff member: no students, no section
+const FRANCHISE_C = fixtureTenantId(0xc);
 
 const ENTRY: ManifestTable = {
   table: 'integrations.posts',
@@ -126,19 +130,30 @@ const CALLERS: readonly SectionScopeCaller[] = [
   },
   {
     name: 'franchise A staff',
-    personId: null,
+    personId: STAFF_A,
     tenantIds: [FRANCHISE_A],
     sections: [],
     students: [AT_A, AT_A_S2, LEFT],
     mustSee: true,
+    foreignSection: S1,
   },
   {
     name: 'franchise B staff',
-    personId: null,
+    personId: STAFF_B,
     tenantIds: [FRANCHISE_B],
     sections: [],
     students: [AT_B],
     mustSee: true,
+    foreignSection: S1,
+  },
+  {
+    name: 'staff of a third franchise',
+    personId: STAFF_C,
+    tenantIds: [FRANCHISE_C],
+    sections: [],
+    students: [],
+    mustSee: false,
+    foreignSection: S1,
   },
 ];
 
@@ -210,7 +225,7 @@ describe('section-scoped table template (kind C, D4)', () => {
   });
 
   it('shows franchise staff outside the section only their own students rows', async () => {
-    const context = { tenantIds: [FRANCHISE_A], personId: null, scopeAll: false };
+    const context = { tenantIds: [FRANCHISE_A], personId: STAFF_A, scopeAll: false };
     expect(await authors(api, context)).toEqual([AT_A, AT_A_S2, LEFT].sort());
   });
 
@@ -220,23 +235,19 @@ describe('section-scoped table template (kind C, D4)', () => {
   });
 
   it('lets a member post in their own section, as themself', async () => {
-    const inserted = await withTransactionContext(
-      api.writer,
-      { tenantIds: [], personId: AT_A, scopeAll: false },
-      async (tx) =>
-        rowCount(
-          await tx.execute(
-            sql`INSERT INTO integrations.posts (section_id, author_person_id, body)
-                VALUES (${S1}::uuid, ${AT_A}::uuid, 'Example new post')`,
-          ),
+    const outcome = await probe(api, probeContext([], AT_A), async (tx) =>
+      rowCount(
+        await tx.execute(
+          sql`INSERT INTO integrations.posts (section_id, author_person_id, body)
+              VALUES (${S1}::uuid, ${AT_A}::uuid, 'Example new post')`,
         ),
+      ),
     );
-    expect(inserted).toBe(1);
+    expect(outcome).toEqual({ kind: 'ok', value: 1 });
   });
 
   it('gives app_api_hq every row only with all-tenant scope', async () => {
-    // The five fixture posts and the one the member posted above.
-    expect(await authors(hq, hqContext())).toHaveLength(6);
+    expect(await authors(hq, hqContext())).toHaveLength(5);
     expect(
       await authors(hq, { tenantIds: [FRANCHISE_A], personId: null, scopeAll: false }),
     ).toEqual([]);
