@@ -65,12 +65,23 @@ export async function startPostgres(): Promise<StartedPostgres> {
 }
 
 /**
+ * Where superuser commands run: a Testcontainers container, or the shared
+ * local server reached through `docker exec` (shared-postgres.ts).
+ */
+export interface SuperuserShell {
+  exec(
+    command: string[],
+    options: { readonly user: string },
+  ): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }>;
+}
+
+/**
  * Runs SQL as the superuser through the Unix socket inside the container (the
  * superuser cannot log in over TCP, docker/postgres/init/03-hba.sh). Test
  * setup only: creating scratch databases and reading the schema dump.
  */
 export async function execAsSuperuser(
-  container: StartedTestContainer,
+  container: SuperuserShell,
   command: readonly string[],
 ): Promise<string> {
   const result = await container.exec([...command], { user: 'postgres' });
@@ -81,7 +92,7 @@ export async function execAsSuperuser(
 }
 
 export async function psqlAsSuperuser(
-  container: StartedTestContainer,
+  container: SuperuserShell,
   database: string,
   sql: string,
 ): Promise<string> {
