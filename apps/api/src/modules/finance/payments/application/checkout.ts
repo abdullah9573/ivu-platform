@@ -145,21 +145,15 @@ export async function startCheckout(
     );
     let row: OpenRow;
     if (outcome.replayed) {
-      // The stored session; finish it if the provider step never completed.
-      const sessionId = outcome.result.resourceId;
-      if (sessionId === null) throw new PaymentError('finance.checkout_not_found');
-      const current = await readPayerSession(deps.db, payer, sessionId);
-      if (current === undefined) throw new PaymentError('finance.checkout_not_found');
-      // Any session the provider opened answers the stored result; the
-      // portal then reads where it stands (posted, expired, ...).
-      if (current.checkout_url !== null) {
-        return { outcome, start: { sessionId, checkoutUrl: current.checkout_url } };
-      }
-      if (current.status !== 'creating') throw new PaymentError('finance.checkout_closed');
-      row = await withTransactionContext(deps.db, payerContext(payer), (tx) =>
-        openSession(tx, deps.provider.provider, invoiceId, confirmed),
+      const resumed = await resumeReplayed(
+        deps,
+        payer,
+        invoiceId,
+        confirmed,
+        outcome.result.resourceId,
       );
-      if (row.session_id !== sessionId) throw new PaymentError('finance.checkout_state_changed');
+      if ('start' in resumed) return { outcome, start: resumed.start };
+      row = resumed.row;
     } else {
       row = outcome.value;
     }
@@ -168,6 +162,34 @@ export async function startCheckout(
     }
     return { outcome, start: await openAtProvider(deps, payer, row) };
   });
+}
+
+/**
+ * A replayed request: the stored session, finished if the provider step
+ * never completed. Answers either the page to send the browser to or the
+ * session row still to open at the provider.
+ */
+async function resumeReplayed(
+  deps: CheckoutDeps,
+  payer: Payer,
+  invoiceId: string,
+  confirmed: Confirmed,
+  sessionId: string | null,
+): Promise<{ readonly start: CheckoutStart } | { readonly row: OpenRow }> {
+  if (sessionId === null) throw new PaymentError('finance.checkout_not_found');
+  const current = await readPayerSession(deps.db, payer, sessionId);
+  if (current === undefined) throw new PaymentError('finance.checkout_not_found');
+  // Any session the provider opened answers the stored result; the
+  // portal then reads where it stands (posted, expired, ...).
+  if (current.checkout_url !== null) {
+    return { start: { sessionId, checkoutUrl: current.checkout_url } };
+  }
+  if (current.status !== 'creating') throw new PaymentError('finance.checkout_closed');
+  const row = await withTransactionContext(deps.db, payerContext(payer), (tx) =>
+    openSession(tx, deps.provider.provider, invoiceId, confirmed),
+  );
+  if (row.session_id !== sessionId) throw new PaymentError('finance.checkout_state_changed');
+  return { row };
 }
 
 /** Opens the provider's page for a `creating` session and records it. */

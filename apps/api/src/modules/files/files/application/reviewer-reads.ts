@@ -12,7 +12,7 @@ import type { ObjectStorage } from '../../storage/domain/object-storage.js';
 import { filePurpose } from '../domain/file-purposes.js';
 import { downloadFileName } from '../domain/object-key.js';
 import { readFile } from '../infrastructure/file-store.js';
-import { DOWNLOAD_WINDOW_SECONDS, type FileCaller } from './file-uploads.js';
+import { DOWNLOAD_WINDOW_SECONDS, type FileCaller } from './file-access.js';
 import { holdsAnyPermission } from './purpose-access.js';
 
 // The reviewer read rule (Milestone 1 task 6b; owner decision 2026-12-23,

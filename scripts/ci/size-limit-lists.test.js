@@ -13,7 +13,7 @@ import config from '../../eslint.config.js';
 const ROOT = join(import.meta.dirname, '..', '..');
 
 /** The most entries each list may hold: lower it whenever a split shortens a list. */
-const CEILINGS = { 'max-lines': 48, 'max-lines-per-function': 123 };
+const CEILINGS = { 'max-lines': 39, 'max-lines-per-function': 108 };
 
 /** The files of every config block that switches `rule` off. */
 function exemptFiles(rule) {

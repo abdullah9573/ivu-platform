@@ -150,23 +150,12 @@ interface VersionRow extends Record<string, unknown> {
   decision_reason_code: string | null;
 }
 
-/** Reads one version with its items and plans, or undefined outside the book. */
-export async function readFeeVersionIn(
+/** The items of one version, in code order. */
+async function readFeeItems(
   tx: ContextTransaction,
   tenantId: string,
   versionId: string,
-): Promise<FeeScheduleVersion | undefined> {
-  const result = await tx.execute<VersionRow>(
-    sql`SELECT v.id::text, v.tenant_id::text, v.fee_schedule_id::text, v.version_no,
-               v.effective_from::text, v.currency, v.status, v.created_by::text,
-               v.submitted_by::text, v.decided_by::text,
-               (extract(epoch FROM v.decided_at) * 1000)::float8 AS decided_at_ms,
-               v.decision_reason_code
-          FROM finance.fee_schedule_versions v
-         WHERE v.tenant_id = ${tenantId}::uuid AND v.id = ${versionId}::uuid`,
-  );
-  const row = result.rows[0];
-  if (row === undefined) return undefined;
+): Promise<FeeScheduleVersion['items']> {
   const items = await tx.execute<{
     id: string;
     code: string;
@@ -182,6 +171,23 @@ export async function readFeeVersionIn(
          WHERE i.tenant_id = ${tenantId}::uuid AND i.fee_schedule_version_id = ${versionId}::uuid
          ORDER BY i.code`,
   );
+  return items.rows.map((item) => ({
+    id: item.id,
+    code: item.code,
+    description: item.description,
+    kind: item.kind,
+    amountMinor: item.amount_minor,
+    taxCodeId: item.tax_code_id,
+    intakeId: item.intake_id,
+  }));
+}
+
+/** The installment plans of one version with their lines, in code and line order. */
+async function readInstallmentPlans(
+  tx: ContextTransaction,
+  tenantId: string,
+  versionId: string,
+): Promise<FeeScheduleVersion['installmentPlans']> {
   const plans = await tx.execute<{
     id: string;
     code: string;
@@ -214,6 +220,28 @@ export async function readFeeVersionIn(
     });
     byPlan.set(line.id, plan);
   }
+  return [...byPlan.values()];
+}
+
+/** Reads one version with its items and plans, or undefined outside the book. */
+export async function readFeeVersionIn(
+  tx: ContextTransaction,
+  tenantId: string,
+  versionId: string,
+): Promise<FeeScheduleVersion | undefined> {
+  const result = await tx.execute<VersionRow>(
+    sql`SELECT v.id::text, v.tenant_id::text, v.fee_schedule_id::text, v.version_no,
+               v.effective_from::text, v.currency, v.status, v.created_by::text,
+               v.submitted_by::text, v.decided_by::text,
+               (extract(epoch FROM v.decided_at) * 1000)::float8 AS decided_at_ms,
+               v.decision_reason_code
+          FROM finance.fee_schedule_versions v
+         WHERE v.tenant_id = ${tenantId}::uuid AND v.id = ${versionId}::uuid`,
+  );
+  const row = result.rows[0];
+  if (row === undefined) return undefined;
+  const items = await readFeeItems(tx, tenantId, versionId);
+  const installmentPlans = await readInstallmentPlans(tx, tenantId, versionId);
   return {
     id: row.id,
     tenantId: row.tenant_id,
@@ -227,16 +255,8 @@ export async function readFeeVersionIn(
     decidedBy: row.decided_by,
     decidedAt: isoOrNull(row.decided_at_ms),
     decisionReasonCode: row.decision_reason_code,
-    items: items.rows.map((item) => ({
-      id: item.id,
-      code: item.code,
-      description: item.description,
-      kind: item.kind,
-      amountMinor: item.amount_minor,
-      taxCodeId: item.tax_code_id,
-      intakeId: item.intake_id,
-    })),
-    installmentPlans: [...byPlan.values()],
+    items,
+    installmentPlans,
   };
 }
 
@@ -267,6 +287,65 @@ async function reread(
   return { outcome, version };
 }
 
+/** Refuses repeated item or plan codes and plans whose shares do not add up to 10,000 bp. */
+function checkVersionBody(body: CreateFeeVersionRequest): void {
+  const codes = new Set(body.items.map((item) => item.code));
+  const planCodes = new Set(body.installmentPlans.map((plan) => plan.code));
+  if (codes.size !== body.items.length || planCodes.size !== body.installmentPlans.length) {
+    throw new BillingError('finance.code_taken');
+  }
+  for (const plan of body.installmentPlans) {
+    const shares = plan.installments.reduce((sum, line) => sum + line.shareBp, 0);
+    if (shares !== 10_000) throw new BillingError('finance.installment_shares');
+  }
+}
+
+/** Inserts the items of a new draft version, in request order. */
+async function insertFeeItems(
+  tx: ContextTransaction,
+  tenantId: string,
+  versionId: string,
+  items: CreateFeeVersionRequest['items'],
+): Promise<void> {
+  for (const item of items) {
+    await tx.execute(
+      sql`INSERT INTO finance.fee_items (tenant_id, fee_schedule_version_id, code, description,
+                                             kind, amount_minor, tax_code_id, intake_id)
+              VALUES (${tenantId}::uuid, ${versionId}::uuid, ${item.code},
+                      ${item.description}, ${item.kind}, ${item.amountMinor}::bigint,
+                      ${item.taxCodeId ?? null}::uuid, ${item.intakeId ?? null}::uuid)`,
+    );
+  }
+}
+
+/** Inserts the installment plans of a new draft version with their lines, in request order. */
+async function insertInstallmentPlans(
+  tx: ContextTransaction,
+  tenantId: string,
+  versionId: string,
+  plans: CreateFeeVersionRequest['installmentPlans'],
+): Promise<void> {
+  for (const plan of plans) {
+    const created = await tx.execute<{ id: string }>(
+      sql`INSERT INTO finance.installment_plans (tenant_id, fee_schedule_version_id, code, name)
+              VALUES (${tenantId}::uuid, ${versionId}::uuid, ${plan.code}, ${plan.name})
+              RETURNING id::text`,
+    );
+    const planId = created.rows[0]!.id;
+    let lineNo = 0;
+    for (const line of plan.installments) {
+      lineNo += 1;
+      await tx.execute(
+        sql`INSERT INTO finance.installment_plan_lines
+                  (tenant_id, plan_id, line_no, due_offset_days, due_on, share_bp)
+                VALUES (${tenantId}::uuid, ${planId}::uuid, ${lineNo},
+                        ${line.dueOffsetDays ?? null}::integer, ${line.dueOn ?? null}::date,
+                        ${line.shareBp})`,
+      );
+    }
+  }
+}
+
 /**
  * Drafts the next version of a schedule with its items and installment
  * plans, in one transaction (the database refuses any item added later).
@@ -278,15 +357,7 @@ export async function createFeeVersion(
   body: CreateFeeVersionRequest,
 ): Promise<FeeVersionOutcome> {
   await refusalsMapped(async () => {
-    const codes = new Set(body.items.map((item) => item.code));
-    const planCodes = new Set(body.installmentPlans.map((plan) => plan.code));
-    if (codes.size !== body.items.length || planCodes.size !== body.installmentPlans.length) {
-      throw new BillingError('finance.code_taken');
-    }
-    for (const plan of body.installmentPlans) {
-      const shares = plan.installments.reduce((sum, line) => sum + line.shareBp, 0);
-      if (shares !== 10_000) throw new BillingError('finance.installment_shares');
-    }
+    checkVersionBody(body);
   });
   const outcome = await financeWrite(
     db,
@@ -308,34 +379,8 @@ export async function createFeeVersion(
             RETURNING id::text`,
       );
       const versionId = inserted.rows[0]!.id;
-      for (const item of body.items) {
-        await tx.execute(
-          sql`INSERT INTO finance.fee_items (tenant_id, fee_schedule_version_id, code, description,
-                                             kind, amount_minor, tax_code_id, intake_id)
-              VALUES (${request.tenantId}::uuid, ${versionId}::uuid, ${item.code},
-                      ${item.description}, ${item.kind}, ${item.amountMinor}::bigint,
-                      ${item.taxCodeId ?? null}::uuid, ${item.intakeId ?? null}::uuid)`,
-        );
-      }
-      for (const plan of body.installmentPlans) {
-        const created = await tx.execute<{ id: string }>(
-          sql`INSERT INTO finance.installment_plans (tenant_id, fee_schedule_version_id, code, name)
-              VALUES (${request.tenantId}::uuid, ${versionId}::uuid, ${plan.code}, ${plan.name})
-              RETURNING id::text`,
-        );
-        const planId = created.rows[0]!.id;
-        let lineNo = 0;
-        for (const line of plan.installments) {
-          lineNo += 1;
-          await tx.execute(
-            sql`INSERT INTO finance.installment_plan_lines
-                  (tenant_id, plan_id, line_no, due_offset_days, due_on, share_bp)
-                VALUES (${request.tenantId}::uuid, ${planId}::uuid, ${lineNo},
-                        ${line.dueOffsetDays ?? null}::integer, ${line.dueOn ?? null}::date,
-                        ${line.shareBp})`,
-          );
-        }
-      }
+      await insertFeeItems(tx, request.tenantId, versionId, body.items);
+      await insertInstallmentPlans(tx, request.tenantId, versionId, body.installmentPlans);
       await auditFinanceWrite(tx, request, {
         action: 'finance.fee_schedule_version.drafted',
         targetType: 'finance.fee_schedule_version',
