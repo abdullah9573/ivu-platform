@@ -1171,6 +1171,166 @@ describe('the safeguarding report route (Milestone 1 task 45, OPS-09)', () => {
     });
   });
 
+  describe("a student's own report (Milestone 2 task 2)", () => {
+    /** A signed-in student with a current delivering link to the tenant (as the record owner). */
+    async function seedStudent(
+      tenantId: string,
+      reason: 'delivering' | 'teach_out' = 'delivering',
+      ended = false,
+    ): Promise<FakePerson> {
+      const student = await registerFakePerson(api, keyStore, fakeEmail('student'));
+      const number = `S${String(Math.floor(Math.random() * 1e9)).padStart(9, '0')}`;
+      await owner.query('BEGIN');
+      try {
+        for (const table of ['sis.students', 'sis.student_tenant_links']) {
+          await owner.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+          await owner.query(`ALTER TABLE ${table} NO FORCE ROW LEVEL SECURITY`);
+        }
+        await owner.query('INSERT INTO sis.students (student_id, student_number) VALUES ($1, $2)', [
+          student.personId,
+          number,
+        ]);
+        await owner.query(
+          `INSERT INTO sis.student_tenant_links (student_id, tenant_id, valid_from, reason,
+                                                 source_type, source_id)
+           VALUES ($1, $2, now() - interval '2 days', $3, $4, gen_random_uuid())`,
+          [
+            student.personId,
+            tenantId,
+            reason,
+            reason === 'teach_out' ? 'teach_out_plan' : 'program_enrollment',
+          ],
+        );
+        if (ended) {
+          await owner.query(
+            `UPDATE sis.student_tenant_links SET valid_to = now() - interval '1 day'
+              WHERE student_id = $1`,
+            [student.personId],
+          );
+        }
+        for (const table of ['sis.students', 'sis.student_tenant_links']) {
+          await owner.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
+          await owner.query(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`);
+        }
+        await owner.query('COMMIT');
+      } catch (error) {
+        await owner.query('ROLLBACK');
+        throw error;
+      }
+      return student;
+    }
+
+    const studentWrite = (person: FakePerson, description = 'Example student concern.') => ({
+      write: {
+        personId: person.personId,
+        idempotency: idem('POST /v1/me/safeguarding-reports', { description }),
+      },
+      input: { priority: 'standard' as const, description },
+    });
+
+    it("reports to the student's franchise, reaches only the designated officer, and shows the student the status", async () => {
+      const student = await seedStudent(franchise);
+      const { write, input } = studentWrite(student);
+      const reported = await reportConcernAsApplicant(api.writer, keyStore, alert, write, input);
+      expect(reported.body).toMatchObject({ tenantId: franchise, status: 'open' });
+      expect(
+        await readOwnReportAsApplicant(api.writer, keyStore, student.personId, reported.body.id),
+      ).toEqual(reported.body);
+      expect(await read(officer, reported.body.id)).toMatchObject({
+        tenantId: franchise,
+        reporterPersonId: student.personId,
+      });
+      // Another officer and the franchise's own staff get nothing.
+      expect((await problemOf(read(thirdOfficer, reported.body.id))).status).toBe(404);
+      expect((await problemOf(read(reporter, reported.body.id))).status).toBe(404);
+    });
+
+    it('reports to the current franchise when the student is also an applicant elsewhere', async () => {
+      const student = await seedStudent(franchise);
+      await owner.query('BEGIN');
+      try {
+        await owner.query('ALTER TABLE admissions.applications DISABLE TRIGGER USER');
+        await owner.query('ALTER TABLE admissions.applications NO FORCE ROW LEVEL SECURITY');
+        await owner.query(
+          `INSERT INTO admissions.applications
+             (person_id, catalog_entry_id, intake_id, program_version_id, handling_tenant_id,
+              application_number, policy_version_id, policy_accepted_at, answers_dek_id,
+              form_answers_enc, status, submitted_at)
+           VALUES ($1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), $2,
+                   'A2027-0000002', gen_random_uuid(), now(), gen_random_uuid(),
+                   '\\x49564501'::bytea || decode(repeat('00', 28), 'hex'), 'submitted', now())`,
+          [student.personId, otherFranchise],
+        );
+        await owner.query('ALTER TABLE admissions.applications ENABLE TRIGGER USER');
+        await owner.query('ALTER TABLE admissions.applications FORCE ROW LEVEL SECURITY');
+        await owner.query('COMMIT');
+      } catch (error) {
+        await owner.query('ROLLBACK');
+        throw error;
+      }
+      const { write, input } = studentWrite(student, 'Example concern of a student applicant.');
+      const reported = await reportConcernAsApplicant(api.writer, keyStore, alert, write, input);
+      expect(reported.body.tenantId).toBe(franchise);
+    });
+
+    it('follows a teach-out link; without a current link there is nowhere to report', async () => {
+      const taughtOut = await seedStudent(otherFranchise, 'teach_out');
+      const first = studentWrite(taughtOut, 'Example concern during teach-out.');
+      const reported = await reportConcernAsApplicant(
+        api.writer,
+        keyStore,
+        alert,
+        first.write,
+        first.input,
+      );
+      expect(reported.body.tenantId).toBe(otherFranchise);
+      const ended = await seedStudent(franchise, 'delivering', true);
+      const second = studentWrite(ended, 'Example concern after the link ended.');
+      expect(
+        (
+          await problemOf(
+            reportConcernAsApplicant(api.writer, keyStore, alert, second.write, second.input),
+          )
+        ).status,
+      ).toBe(404);
+    });
+
+    it("refuses a student's flood like anyone's", async () => {
+      const student = await seedStudent(franchise);
+      for (let index = 0; index < 5; index += 1) {
+        const { write, input } = studentWrite(student, `Example student concern ${index}.`);
+        await reportConcernAsApplicant(api.writer, keyStore, alert, write, input);
+      }
+      const { write, input } = studentWrite(student, 'One report too many.');
+      expect(
+        await problemOf(reportConcernAsApplicant(api.writer, keyStore, alert, write, input)),
+      ).toEqual({ status: 429, code: 'services.safeguarding_report_limit' });
+    });
+
+    it('never lets a student report on a tenant that is not theirs', async () => {
+      const student = await seedStudent(franchise);
+      const { input } = studentWrite(student);
+      // A caller-chosen tenant through the staff path: refused in the database.
+      expect(
+        (
+          await problemOf(
+            reportConcern(
+              api.writer,
+              keyStore,
+              alert,
+              {
+                caller: { personId: student.personId, tenantIds: [otherFranchise] },
+                idempotency: idem(REPORT_ROUTE, input),
+              },
+              otherFranchise,
+              input,
+            ),
+          )
+        ).status,
+      ).toBe(403);
+    });
+  });
+
   it('lets the assigned officer add notes and close the case; a closed case takes no note', async () => {
     const caseId = (await report(reporter)).body.id;
     const caller = await callerOf(officer);

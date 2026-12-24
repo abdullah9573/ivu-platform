@@ -5355,6 +5355,28 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'services.safeguarding_report_precheck_v2(uuid, bytea, uuid, text, uuid)': ['app_api'],
   'services.report_safeguarding_concern_v2(uuid, text, uuid, bytea, integer, bytea, bytea, uuid, uuid)':
     ['app_api'],
+  // A student's own report and help ticket (Milestone 2 task 2,
+  // 20270102000000 to 20270102000300): sis answers the student's case
+  // tenant and core the student's catalog codes to the services owners; the
+  // v3/v2 copies take the student or applicant self tenant rule.
+  'sis.caller_case_tenant()': [SAFEGUARDING_OWNER, HELPDESK_OWNER],
+  'core.student_may_report()': [SAFEGUARDING_OWNER],
+  'core.student_may_open_ticket()': [HELPDESK_OWNER],
+  'services.self_report_tenant()': [],
+  'services.my_report_tenant_v3()': ['app_api'],
+  'services.assert_safeguarding_caller_v3(uuid, text)': [],
+  'services.safeguarding_report_precheck_v3(uuid, bytea, uuid, text, uuid)': ['app_api'],
+  'services.report_safeguarding_concern_v3(uuid, text, uuid, bytea, integer, bytea, bytea, uuid, uuid)':
+    ['app_api'],
+  'services.my_own_report_v2(uuid, bytea, uuid)': ['app_api'],
+  'services.self_ticket_tenant()': [],
+  'services.my_ticket_tenant_v2()': ['app_api'],
+  'services.helpdesk_open_plan_v2(uuid, boolean, text, text, text, boolean, boolean, uuid)': [],
+  'services.check_open_ticket_v2(uuid, boolean, text, text, text, boolean, boolean, uuid)': [
+    'app_api',
+  ],
+  'services.open_ticket_v2(uuid, boolean, text, text, text, boolean, boolean, uuid, uuid, bytea, uuid)':
+    ['app_api'],
   // The helpdesk (Milestone 1 task 55): core answers the helpdesk codes and
   // the routing questions to the helpdesk owner only; the guards, helpers
   // and the deletion guards run as that owner; the API calls the steps and

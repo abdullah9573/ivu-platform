@@ -38653,7 +38653,7 @@
     "/v1/me/safeguarding-reports": {
       "post": {
         "operationId": "ApplicantSafeguardingReports.report",
-        "summary": "Report a safeguarding concern as an applicant; it goes to the application's franchise and at once to the designated HQ officer",
+        "summary": "Report a safeguarding concern as a student or applicant; it goes to the student's franchise or the application's, and at once to the designated HQ officer",
         "security": [
           {
             "bearerAuth": []
@@ -38794,7 +38794,7 @@
     "/v1/me/safeguarding-reports/{reportId}": {
       "get": {
         "operationId": "ApplicantSafeguardingReports.read",
-        "summary": "The applicant's own safeguarding report: its status only",
+        "summary": "The student's or applicant's own safeguarding report: its status only",
         "security": [
           {
             "bearerAuth": []
@@ -38889,7 +38889,7 @@
     "/v1/me/tickets": {
       "post": {
         "operationId": "MyTickets.open",
-        "summary": "Open a ticket as an applicant; it goes to the application's franchise, or to HQ without one",
+        "summary": "Open a ticket as a student or applicant; it goes to the student's franchise or the application's, or to HQ without one",
         "security": [
           {
             "bearerAuth": []

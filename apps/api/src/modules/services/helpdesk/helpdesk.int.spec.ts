@@ -655,6 +655,169 @@ describe('the helpdesk (Milestone 1 task 55, CMS-SVC-02)', () => {
     ).toEqual({ status: 409, code: 'services.ticket_closed' });
   });
 
+  describe("a student's own ticket (Milestone 2 task 2)", () => {
+    /** A signed-in student with a current delivering link to the tenant (as the record owner). */
+    async function seedStudent(
+      tenantId: string,
+      reason: 'delivering' | 'teach_out' = 'delivering',
+      ended = false,
+    ): Promise<FakePerson> {
+      const student = await registerFakePerson(api, keyStore, fakeEmail('student'));
+      const number = `S${String(Math.floor(Math.random() * 1e9)).padStart(9, '0')}`;
+      const client = await connect(MIGRATOR_ROLE, DB);
+      try {
+        await client.query('BEGIN');
+        for (const table of ['sis.students', 'sis.student_tenant_links']) {
+          await client.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+          await client.query(`ALTER TABLE ${table} NO FORCE ROW LEVEL SECURITY`);
+        }
+        await client.query(
+          'INSERT INTO sis.students (student_id, student_number) VALUES ($1, $2)',
+          [student.personId, number],
+        );
+        await client.query(
+          `INSERT INTO sis.student_tenant_links (student_id, tenant_id, valid_from, reason,
+                                                 source_type, source_id)
+           VALUES ($1, $2, now() - interval '2 days', $3, $4, gen_random_uuid())`,
+          [
+            student.personId,
+            tenantId,
+            reason,
+            reason === 'teach_out' ? 'teach_out_plan' : 'program_enrollment',
+          ],
+        );
+        if (ended) {
+          await client.query(
+            `UPDATE sis.student_tenant_links SET valid_to = now() - interval '1 day'
+              WHERE student_id = $1`,
+            [student.personId],
+          );
+        }
+        for (const table of ['sis.students', 'sis.student_tenant_links']) {
+          await client.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
+          await client.query(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`);
+        }
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        await client.end();
+      }
+      return student;
+    }
+
+    const studentOpen = (student: FakePerson, input: OpenTicketInput) =>
+      openApplicantTicket(
+        api.writer,
+        keyStore,
+        alert,
+        { personId: student.personId, idempotency: idem('POST /v1/me/tickets', input) },
+        input,
+      );
+
+    it("sends a student's ticket to their franchise, where its agents see it", async () => {
+      const student = await seedStudent(franchise);
+      const opened = await studentOpen(student, {
+        kind: 'support',
+        topic: 'other',
+        priority: 'standard',
+        description: 'Example student question about a course.',
+      });
+      expect(opened.body.tenantId).toBe(franchise);
+      expect(await queue(agent, agentSeat(franchise))).toContain(opened.body.id);
+      const page = await listMyTickets(api.writer, student.personId, { limit: 100 });
+      expect(page.items.map((item) => item.id)).toEqual([opened.body.id]);
+    });
+
+    it("raises a student's complaint about their franchise at HQ and hides the student from it", async () => {
+      const student = await seedStudent(franchise);
+      const complaint = (
+        await studentOpen(student, {
+          kind: 'complaint',
+          topic: 'staff_conduct',
+          priority: 'standard',
+          description: 'Example student complaint about example local handling.',
+          aboutMyFranchise: true,
+        })
+      ).body;
+      expect(complaint.tenantId).toBe(HQ_TENANT_ID);
+      expect(await queue(agent, agentSeat(franchise))).not.toContain(complaint.id);
+      expect((await problemOf(read(agent, agentSeat(franchise), complaint.id))).status).toBe(404);
+      expect(await read(hqAgent, agentSeat(HQ_TENANT_ID), complaint.id)).toMatchObject({
+        aboutTenantId: franchise,
+        requesterPersonId: student.personId,
+      });
+    });
+
+    it("keeps a student's ticket from other franchises and refuses another tenant (cross-tenant)", async () => {
+      const student = await seedStudent(franchise);
+      const opened = await studentOpen(student, {
+        kind: 'support',
+        topic: 'other',
+        priority: 'standard',
+        description: 'Example student question kept to one franchise.',
+      });
+      expect(await queue(otherAgent, agentSeat(otherFranchise))).not.toContain(opened.body.id);
+      expect(
+        (await problemOf(read(otherAgent, agentSeat(otherFranchise), opened.body.id))).status,
+      ).toBe(404);
+      // A caller-chosen tenant through the staff path: refused in the database.
+      expect(
+        (
+          await problemOf(
+            openStaffTicket(
+              api.writer,
+              keyStore,
+              alert,
+              {
+                caller: { personId: student.personId, tenantIds: [otherFranchise] },
+                idempotency: idem('POST /v1/tenants/{tenantId}/tickets', SUPPORT),
+              },
+              otherFranchise,
+              SUPPORT,
+            ),
+          )
+        ).status,
+      ).toBe(403);
+    });
+
+    it('follows a teach-out link, and falls back to HQ without a current link', async () => {
+      const taughtOut = await seedStudent(otherFranchise, 'teach_out');
+      const input: OpenTicketInput = {
+        kind: 'support',
+        topic: 'other',
+        priority: 'standard',
+        description: 'Example question during teach-out.',
+      };
+      expect((await studentOpen(taughtOut, input)).body.tenantId).toBe(otherFranchise);
+      const ended = await seedStudent(franchise, 'delivering', true);
+      expect((await studentOpen(ended, input)).body.tenantId).toBe(HQ_TENANT_ID);
+    });
+
+    it("refuses a student's flood of new tickets", async () => {
+      const student = await seedStudent(franchise);
+      for (let index = 0; index < 10; index += 1) {
+        await studentOpen(student, {
+          kind: 'support',
+          topic: 'other',
+          priority: 'standard',
+          description: `Example student question ${index}.`,
+        });
+      }
+      expect(
+        await problemOf(
+          studentOpen(student, {
+            kind: 'support',
+            topic: 'other',
+            priority: 'standard',
+            description: 'One question too many.',
+          }),
+        ),
+      ).toMatchObject({ status: 429 });
+    });
+  });
+
   it('keeps safeguarding cases out of every helpdesk path', async () => {
     const reported = await reportConcern(
       api.writer,
