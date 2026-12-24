@@ -33,6 +33,7 @@ import {
   approveTenantStatusChange,
   assertTenantMayEnrol,
   assertTenantMayRecruit,
+  listPendingLifecycleChanges,
   readTenantStatusChange,
   rejectTenantStatusChange,
   requestTenantStatusChange,
@@ -1107,6 +1108,87 @@ describe('franchise lifecycle (task 15, FMS-08)', () => {
                       'applied', now(), pg_current_xact_id(), 'pending')`,
       });
       expect(violations).toEqual([]);
+    });
+  });
+
+  describe('pending changes for HQ approvers (task 15b)', () => {
+    const LIST = { status: 'pending' as const, limit: 100 };
+
+    async function pendingOf(person: FakePerson, tenantId: string) {
+      const list = await listPendingLifecycleChanges(api.reader, await callerOf(person), LIST);
+      return list.items.filter((item) => item.tenantId === tenantId);
+    }
+
+    it('lists a pending activation and an unreviewed suspension to approvers, not to the requester', async () => {
+      const onboarding = await newFranchise('onboarding');
+      const activation = await setStatus(directorA, onboarding, 'active');
+      const live = await newFranchise('active');
+      const suspension = await setStatus(directorA, live, 'suspended');
+
+      for (const [tenantId, changeId, action] of [
+        [onboarding, activation, 'activate'],
+        [live, suspension, 'suspension_review'],
+      ] as const) {
+        expect(await pendingOf(directorB, tenantId)).toEqual([
+          expect.objectContaining({
+            id: changeId,
+            action,
+            requestedBy: directorA.personId,
+            mayApprove: true,
+          }),
+        ]);
+        // The requester sees it, but may not approve their own change.
+        expect(await pendingOf(directorA, tenantId)).toEqual([
+          expect.objectContaining({ id: changeId, mayApprove: false }),
+        ]);
+      }
+      // Once decided, a change is no longer pending.
+      await approve(directorB, activation);
+      expect(await pendingOf(directorB, onboarding)).toEqual([]);
+      await as(
+        directorB,
+        sql`SELECT core.review_tenant_suspension(${suspension}::uuid, 'upheld', 'example_reason')`,
+      );
+      expect(await pendingOf(directorB, live)).toEqual([]);
+    });
+
+    it('shows nothing to an HQ caller without a lifecycle code, or to a franchise caller', async () => {
+      const onboarding = await newFranchise('onboarding');
+      await setStatus(directorA, onboarding, 'active');
+      // The HQ staff administrator holds core.tenant.read but no lifecycle code.
+      expect(await pendingOf(staffAdmin, onboarding)).toEqual([]);
+      // A caller whose scope holds no HQ gets an empty list.
+      const franchiseCaller = { personId: directorA.personId, tenantIds: [onboarding] };
+      expect(await listPendingLifecycleChanges(api.reader, franchiseCaller, LIST)).toEqual({
+        items: [],
+        hasMore: false,
+      });
+    });
+
+    it('keeps the tenant wall: an HQ caller sees only franchises in their own scope', async () => {
+      const own = await newFranchise('onboarding');
+      const other = await newFranchise('onboarding');
+      await setStatus(directorA, own, 'active');
+      await setStatus(directorA, other, 'active');
+      // Director B's scope narrowed to HQ and one franchise: the query and
+      // the row policy run, and the other franchise's change stays hidden.
+      const narrowed = { personId: directorB.personId, tenantIds: [HQ_TENANT_ID, own] };
+      const list = await listPendingLifecycleChanges(api.reader, narrowed, LIST);
+      const tenants = new Set(list.items.map((item) => item.tenantId));
+      expect(tenants.has(own)).toBe(true);
+      expect(tenants.has(other)).toBe(false);
+    });
+
+    it('pages with limit and says when more are waiting', async () => {
+      for (let index = 0; index < 2; index += 1) {
+        await setStatus(directorA, await newFranchise('onboarding'), 'active');
+      }
+      const first = await listPendingLifecycleChanges(api.reader, await callerOf(directorB), {
+        status: 'pending',
+        limit: 1,
+      });
+      expect(first.items).toHaveLength(1);
+      expect(first.hasMore).toBe(true);
     });
   });
 });

@@ -135,6 +135,8 @@ const ADMISSIONS_EQUIVALENCE_OWNER = 'fn_admissions_equivalence';
  * per-tenant daily lead limits (Milestone 1 task 23b).
  */
 const ADMISSIONS_LEAD_CAP_OWNER = 'fn_admissions_lead_cap';
+/** The NOLOGIN owner of the public website inquiry definer (Milestone 1 task 33). */
+const ADMISSIONS_INQUIRIES_OWNER = 'fn_admissions_inquiries';
 /**
  * Owner of the student record definers, the only writer of students,
  * program enrollments and the sis status history (Milestone 1 task 28).
@@ -1033,6 +1035,12 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
       ? { fn_franchise_agreements: ['SELECT'] as const }
       : {}),
     ...(table === 'privacy.retention_rules' ? { fn_privacy_retention: ['SELECT'] as const } : {}),
+    // The consent guard checks the notice as the inquiry definer (task 33).
+    ...(['privacy.purposes', 'privacy.notice_versions', 'privacy.notice_version_purposes'].includes(
+      table,
+    )
+      ? { [ADMISSIONS_INQUIRIES_OWNER]: ['SELECT'] as const }
+      : {}),
     ...(table === 'curriculum.eligibility_rule_versions'
       ? { [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'] as const }
       : {}),
@@ -1823,6 +1831,10 @@ const SIS_TABLES: readonly ManifestTable[] = [
       },
     },
   },
+  // The roster roles of a section (Milestone 2 task 13; data model 2.7,
+  // 2.19.1): read by app.scope_sections for the kind C wall; person ids
+  // only; no app role writes it yet.
+  { table: 'sis.section_staff', kind: 'G', scopeColumns: [], grants: SIS_STRUCTURE_READERS },
 ];
 
 /** app_api and app_api_hq read the student tables under the academic policy (D4). */
@@ -2197,6 +2209,14 @@ const CATALOG_TABLES: readonly ManifestTable[] = [
       [ADMISSIONS_ELIGIBILITY_OWNER]: columns('SELECT', ['id', 'country_code', 'delivery_mode']),
       // And of the offer, acceptance and appeal steps (task 27).
       [ADMISSIONS_OFFERS_OWNER]: columns('SELECT', ['id', 'country_code', 'delivery_mode']),
+      // The public inquiry finds the published entry's tenant (task 33).
+      [ADMISSIONS_INQUIRIES_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'id',
+        'status',
+        'published_from',
+        'published_to',
+      ]),
     },
   },
   // The public catalog read model (task 22c, option A of PR #87): published
@@ -2435,6 +2455,26 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         'status',
         'converted_application_id',
       ]),
+      // The public inquiry adds a new lead and counts the day's leads (task 33).
+      [ADMISSIONS_INQUIRIES_OWNER]: {
+        ...columns('INSERT', [
+          'tenant_id',
+          'catalog_entry_id',
+          'campaign_source',
+          'dek_id',
+          'given_name_enc',
+          'family_name_enc',
+          'email_enc',
+          'email_hmac',
+          'phone_enc',
+          'phone_hmac',
+          'hmac_key_version',
+        ]),
+        tenant_id: ['INSERT', 'SELECT'],
+        id: ['SELECT'],
+        created_by: ['SELECT'],
+        created_at: ['SELECT'],
+      },
       // Conversion at submission and shredding at erasure (task 24).
       [ADMISSIONS_SUBMIT_OWNER]: columns('UPDATE', [
         'status',
@@ -2467,6 +2507,8 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         'previous_cap',
         'set_by',
       ]),
+      // The lead guard reads the limit as the inquiry definer (task 33).
+      [ADMISSIONS_INQUIRIES_OWNER]: columns('SELECT', ['tenant_id', 'version', 'daily_cap']),
     },
   },
   {
@@ -3062,6 +3104,16 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
         'action',
         'method',
       ]),
+      // The public inquiry records the lead's own web consent (task 33).
+      [ADMISSIONS_INQUIRIES_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'subject_type',
+        'subject_id',
+        'purpose_code',
+        'notice_version_id',
+        'action',
+        'method',
+      ]),
     },
   },
 ];
@@ -3080,6 +3132,9 @@ const FINANCE_WEBHOOKS_OWNER = 'fn_finance_webhooks';
 
 /** The NOLOGIN owner of the payer's own checkout definers (Milestone 1 task 31). */
 const FINANCE_PAYMENTS_OWNER = 'fn_finance_payments';
+
+/** The NOLOGIN owner of the refund notice definers (Milestone 2 task 6). */
+const FINANCE_NOTICES_OWNER = 'fn_finance_notices';
 
 /** The API reads finance documents in its tenant scope (Milestone 1 task 18). */
 const FINANCE_DOCUMENT_READERS = { app_api: ['SELECT'] } as const;
@@ -3233,6 +3288,8 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
           'journal_entry_id',
         ],
       ),
+      // The student a refund notice goes to (Milestone 2 task 6).
+      [FINANCE_NOTICES_OWNER]: columns('SELECT', ['tenant_id', 'id', 'bill_to_person_id']),
       // The offboarding export of an exited franchise (task 52).
       [OFFBOARDING_OWNER]: columns('SELECT', [
         'tenant_id',
@@ -3321,8 +3378,9 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     scopeColumns: ['tenant_id'],
     // The payer's checkout definers read the open balance (task 31).
     grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
+    // refund_id: the withdrawal refund a note belongs to (Milestone 2 task 6).
     columnGrants: apiInserts(
-      ['tenant_id', 'invoice_id', 'reason_code'],
+      ['tenant_id', 'invoice_id', 'reason_code', 'refund_id'],
       ['status', 'credit_note_number', 'issued_on', 'journal_entry_id'],
     ),
   },
@@ -4091,6 +4149,15 @@ const REFUND_TABLES: readonly ManifestTable[] = [
       [OFFBOARDING_OWNER]: columns('SELECT', ['tenant_id', 'status']),
     },
   },
+  // One notice per succeeded refund (Milestone 2 task 6): only its NOLOGIN
+  // owner reads and writes it, through the trigger and the worker definers.
+  {
+    table: 'finance.refund_notices',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [FINANCE_NOTICES_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: { [FINANCE_NOTICES_OWNER]: { published_at: ['UPDATE'] } },
+  },
   {
     table: 'finance.reconciliation_refund_matches',
     kind: 'T',
@@ -4511,7 +4578,9 @@ const ALL_LOGIN_ROLES = [
  */
 export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'app.uuidv7()': [
+    ADMISSIONS_INQUIRIES_OWNER,
     ...ALL_LOGIN_ROLES,
+    FINANCE_NOTICES_OWNER,
     TENANCY_OWNER,
     ...IDENTITY_FUNCTION_OWNERS,
     REFDATA_OWNER,
@@ -4540,7 +4609,9 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     LINK_RELEASE_OWNER,
   ],
   'app.tenant_ids()': [
+    ADMISSIONS_INQUIRIES_OWNER,
     ...ALL_LOGIN_ROLES,
+    FINANCE_NOTICES_OWNER,
     TENANCY_OWNER,
     ...IDENTITY_FUNCTION_OWNERS,
     LEDGER_OWNER,
@@ -4566,6 +4637,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     LINK_RELEASE_OWNER,
   ],
   'app.person_id()': [
+    ADMISSIONS_INQUIRIES_OWNER,
     ...ALL_LOGIN_ROLES,
     TENANCY_OWNER,
     ...IDENTITY_FUNCTION_OWNERS,
@@ -4766,6 +4838,9 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.tenant_status_permission(text, text)': [TENANCY_OWNER],
   // A definer owned by fn_core_identity: the lifecycle approvals' permission check.
   'core.holds_hq_permission(uuid, text)': [TENANCY_OWNER],
+  // The pending lifecycle change list (task 15b): the caller's own HQ
+  // lifecycle code, for app_api.
+  'core.caller_holds_lifecycle_permission(text)': ['app_api'],
   // Trigger functions: the tenant status wall and the franchise birth status.
   'core.tenant_status_guard()': [],
   'core.tenant_birth_status_guard()': [],
@@ -5072,6 +5147,15 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'finance.guard_reconciliation_run_refunds()': [],
   'finance.require_refund_sender(uuid, uuid)': ['app_api'],
   'core.caller_holds_refund_permission(uuid, text)': ['app_api'],
+  // Refund follow-ups (Milestone 2 task 6): the unpaid-rest credit lines for
+  // app_api, the credit note link guard and the notice trigger (trigger
+  // functions), the worker's notice definers.
+  'finance.withdrawal_credit_lines(uuid, uuid)': ['app_api'],
+  'finance.guard_refund_credit_note()': [],
+  'finance.queue_refund_notice()': [],
+  'finance.pending_refund_notices(integer)': ['app_worker'],
+  'finance.mark_refund_notice_published(uuid)': ['app_worker'],
+  'finance.refund_notice(uuid)': ['app_worker'],
   // Pilot financial report exports (Milestone 1 task 66): trigger functions.
   'finance.guard_report_export_change()': [],
   'finance.guard_report_export_link_change()': [],
@@ -5079,8 +5163,15 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // an EXECUTE check; the API calls the check and the decision; the worker
   // runs the purge.
   'admissions.guard_lead_change()': [],
+  // The public inquiry (Milestone 1 task 33): the second guard versions
+  // (trigger functions) and the inquiry definer.
+  'admissions.guard_lead_change_v2()': [],
+  'admissions.inquiry_entry_tenant(uuid)': ['app_api'],
+  'admissions.create_inquiry_lead(uuid, text, uuid, bytea, bytea, bytea, bytea, bytea, bytea, integer, uuid)':
+    ['app_api'],
   'admissions.record_lead_status()': [],
   'privacy.check_consent_event_insert()': [],
+  'privacy.check_consent_event_insert_v2()': [],
   'admissions.check_duplicate_lead(uuid, uuid)': ['app_api'],
   'admissions.decide_lead_dispute(uuid, text, uuid)': ['app_api'],
   'admissions.purge_expired_idempotency_keys(integer)': ['app_worker'],
@@ -5360,6 +5451,29 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'services.assert_safeguarding_caller_v2(uuid, text)': [],
   'services.safeguarding_report_precheck_v2(uuid, bytea, uuid, text, uuid)': ['app_api'],
   'services.report_safeguarding_concern_v2(uuid, text, uuid, bytea, integer, bytea, bytea, uuid, uuid)':
+    ['app_api'],
+  // A student's own report and help ticket (Milestone 2 task 2,
+  // 20270102000000 to 20270102000300): sis answers the student's case
+  // tenant and core the student's catalog codes to the services owners; the
+  // v3/v2 copies take the student or applicant self tenant rule.
+  'sis.caller_case_tenant()': [SAFEGUARDING_OWNER, HELPDESK_OWNER],
+  'core.student_may_report()': [SAFEGUARDING_OWNER],
+  'core.student_may_open_ticket()': [HELPDESK_OWNER],
+  'core.tenant_no_longer_active(uuid)': [SIS_LINKS_OWNER],
+  'services.self_report_tenant()': [],
+  'services.my_report_tenant_v3()': ['app_api'],
+  'services.assert_safeguarding_caller_v3(uuid, text)': [],
+  'services.safeguarding_report_precheck_v3(uuid, bytea, uuid, text, uuid)': ['app_api'],
+  'services.report_safeguarding_concern_v3(uuid, text, uuid, bytea, integer, bytea, bytea, uuid, uuid)':
+    ['app_api'],
+  'services.my_own_report_v2(uuid, bytea, uuid)': ['app_api'],
+  'services.self_ticket_tenant()': [],
+  'services.my_ticket_tenant_v2()': ['app_api'],
+  'services.helpdesk_open_plan_v2(uuid, boolean, text, text, text, boolean, boolean, uuid)': [],
+  'services.check_open_ticket_v2(uuid, boolean, text, text, text, boolean, boolean, uuid)': [
+    'app_api',
+  ],
+  'services.open_ticket_v2(uuid, boolean, text, text, text, boolean, boolean, uuid, uuid, bytea, uuid)':
     ['app_api'],
   // The helpdesk (Milestone 1 task 55): core answers the helpdesk codes and
   // the routing questions to the helpdesk owner only; the guards, helpers

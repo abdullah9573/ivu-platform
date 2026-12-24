@@ -11,6 +11,7 @@ import {
 } from './applications/api/staff-applications.controller.js';
 import { CatalogEntriesController } from './catalog/api/catalog-entries.controller.js';
 import { PublicCatalogController } from './catalog/api/public-catalog.controller.js';
+import { InquiriesController } from './leads/api/inquiries.controller.js';
 import type { ObjectStorage } from '../files/index.js';
 import { DuplicatePersonsController } from './duplicate-persons/api/duplicate-persons.controller.js';
 import { LinkReleasesController } from './duplicate-persons/api/link-releases.controller.js';
@@ -27,6 +28,7 @@ import {
   ADMISSIONS_APPLICANT_CLIENT_IDS,
   ADMISSIONS_FILE_STORAGE,
   ADMISSIONS_STAFF_DOWNLOADS,
+  ADMISSIONS_PUBLIC_INQUIRIES,
   ADMISSIONS_KEY_STORE,
 } from './leads/api/admissions-tokens.js';
 import { LeadDailyCapController } from './leads/api/lead-daily-cap.controller.js';
@@ -43,6 +45,12 @@ import {
 
 /** Options of the admissions module. */
 export interface AdmissionsModuleOptions {
+  /**
+   * Whether the public website inquiry route is open (PUBLIC_INQUIRIES_ENABLED,
+   * Milestone 1 task 33); closed unless true, refused in production until
+   * task 12's edge CAPTCHA and rate rule (TODO(M1-12)).
+   */
+  readonly publicInquiries?: boolean;
   /** The process's personal-data key store (never the local fake in production). */
   readonly keyStore: PersonalDataKeyStore;
   /** Where the create-then-check alert goes; defaults to the logging sink. */
@@ -87,6 +95,7 @@ export class AdmissionsModule {
         LeadDailyCapController,
         CatalogEntriesController,
         PublicCatalogController,
+        InquiriesController,
         ApplicantApplicationsController,
         TenantApplicationsController,
         ApplicationReassignmentController,
@@ -107,6 +116,7 @@ export class AdmissionsModule {
         { provide: ADMISSIONS_APPLICANT_CLIENT_IDS, useValue: options.applicantClientIds },
         { provide: ADMISSIONS_FILE_STORAGE, useValue: options.fileStorage },
         { provide: ADMISSIONS_STAFF_DOWNLOADS, useValue: options.staffDownloads === true },
+        { provide: ADMISSIONS_PUBLIC_INQUIRIES, useValue: options.publicInquiries === true },
       ],
     };
   }

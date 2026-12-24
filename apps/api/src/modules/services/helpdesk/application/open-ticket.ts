@@ -25,8 +25,8 @@ import {
 import { mappedHelpdesk as mapped } from './helpdesk-errors.js';
 import { readMyTicket } from './my-tickets.js';
 
-// Opening a ticket, by franchise staff or a signed-in applicant (Milestone
-// 1 task 55; CMS-SVC-02).
+// Opening a ticket, by franchise staff or a signed-in student or applicant
+// (Milestone 1 task 55, Milestone 2 task 2; CMS-SVC-02).
 
 /** The ticket's key and its first message, sealed before the definer runs. */
 interface Envelope {
@@ -48,7 +48,7 @@ async function checkOpenTicket(
   await mapped(() =>
     withTransactionContext(db, context, (tx) =>
       tx.execute(
-        sql`SELECT services.check_open_ticket(
+        sql`SELECT services.check_open_ticket_v2(
                      ${tenantId}::uuid, ${self}, ${input.kind}, ${input.topic},
                      ${input.priority}, ${input.sensitive ?? false},
                      ${input.aboutMyFranchise ?? false},
@@ -72,7 +72,7 @@ async function storeTicket(
     routed_out: boolean;
   }>(
     sql`SELECT ticket_id_out::text AS ticket_id_out, sensitive_out, routed_out
-          FROM services.open_ticket(
+          FROM services.open_ticket_v2(
                  ${tenantId}::uuid, ${self}, ${input.kind}, ${input.topic},
                  ${input.priority}, ${input.sensitive ?? false},
                  ${input.aboutMyFranchise ?? false},
@@ -146,9 +146,11 @@ export async function openStaffTicket(
 }
 
 /**
- * A signed-in applicant opens a ticket: it goes to the handling franchise of
- * their latest live application, or to HQ without one (read by the
- * database, never a client value); a retry keeps the tenant of its first try.
+ * A signed-in student or applicant opens a ticket: a student's goes to their
+ * current franchise (Milestone 2 task 2), an applicant's to the handling
+ * franchise of their latest live application, or to HQ without one (read by
+ * the database, never a client value); a retry keeps the tenant of its first
+ * try.
  */
 export async function openApplicantTicket(
   db: Database,
@@ -164,7 +166,7 @@ export async function openApplicantTicket(
       async (tx) => {
         const result = await tx.execute<{ key_tenant: string | null; tenant: string | null }>(
           sql`SELECT services.my_ticket_key_tenant(${write.idempotency.key})::text AS key_tenant,
-                     services.my_ticket_tenant()::text AS tenant`,
+                     services.my_ticket_tenant_v2()::text AS tenant`,
         );
         const row = result.rows[0];
         return row?.key_tenant ?? row?.tenant ?? null;

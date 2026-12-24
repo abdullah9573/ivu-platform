@@ -73,9 +73,9 @@ import {
 // (Decisions 13) and the database decides the tenant. Everyone reads,
 // answers and withdraws only their own tickets under /v1/me/tickets (a self
 // rule; the database matches the signed-in person). Answers are never cached.
-//
-// TODO(M1-28): the student's own new-ticket route (the catalog's `student`
-// role holds `services.ticket.create`) waits for the student record.
+// A signed-in student opens one through the same applicant-client route
+// (Milestone 2 task 2): the database sends it to the student's current
+// franchise, and a complaint about that franchise to HQ.
 
 /** Path of the staff route. */
 export class TicketTenantParamsDto extends createZodDto(TicketTenantParamsSchema) {}
@@ -164,7 +164,7 @@ export class MyTicketsController {
   @Header('Cache-Control', 'no-store')
   @ApiRoute({
     summary:
-      "Open a ticket as an applicant; it goes to the application's franchise, or to HQ without one",
+      "Open a ticket as a student or applicant; it goes to the student's franchise or the application's, or to HQ without one",
     status: 201,
     response: MyTicketDetailSchema,
     errors: [403, 404, 409, 413, 422, 503],

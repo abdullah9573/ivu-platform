@@ -21,7 +21,7 @@ import {
 
 // A student's own course changes (Milestone 1 task 29b; SRS CMS-SIS-03;
 // owner decision 2026-12-24, role catalog approval m1-owner-role-additions;
-// migrations 20261231970200 to 20261231970600): add (or take up an offered
+// migrations 20270113000200 to 20270113000600): add (or take up an offered
 // seat), drop, withdraw, and join or leave a waitlist. The route is a self
 // rule (`sis.enrolment.change_own`); everything runs in the student's self
 // scope (D4), and the definers check again that the catalog's student role

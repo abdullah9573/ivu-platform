@@ -33,11 +33,11 @@
 -- The caller may change their own registration: a signed-in person, and the
 -- catalog's student role holds the code (the step checks the student). It
 -- then marks the transaction as a self step of that person
--- (`sis.own_step`), which the self policies of 20261231970600 require: the
+-- (`sis.own_step`), which the self policies of 20270113000600 require: the
 -- registrar's policies refuse every row of the acting person's own record
 -- (no self-approval). The mark is not a security boundary (any session can
 -- set it); it only tells a self step apart from a registrar step, whose
--- definers refuse the caller's own record first (see 20261231970600). Each
+-- definers refuse the caller's own record first (see 20270113000600). Each
 -- self step clears the mark when done.
 CREATE FUNCTION sis.require_own_change() RETURNS void
   LANGUAGE plpgsql
