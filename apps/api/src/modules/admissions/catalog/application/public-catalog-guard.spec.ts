@@ -1,5 +1,5 @@
 import { ServiceUnavailableException } from '@nestjs/common';
-import { PublicCatalogGuard } from './public-catalog.js';
+import { PublicCatalogGuard } from './public-catalog-guard.js';
 
 // The cost wall of the anonymous catalog (Milestone 1 task 22 review; until
 // the edge rate limit of task 12 exists).

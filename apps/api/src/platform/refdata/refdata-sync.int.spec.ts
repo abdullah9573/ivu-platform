@@ -16,12 +16,8 @@ import {
   type RawRefdataFiles,
 } from './refdata-files.js';
 import { REFDATA_FILES, type RefdataFileName } from './refdata-schemas.js';
-import {
-  applyRefdata,
-  formatRefdataPlan,
-  planRefdata,
-  RefdataRefusedError,
-} from './refdata-sync.js';
+import { applyRefdata, planRefdata, RefdataRefusedError } from './refdata-sync.js';
+import { formatRefdataPlan } from './refdata-plan-format.js';
 import { REFDATA_TABLES } from './refdata-tables.js';
 
 // The reference-data sync against a real database (Milestone 1 task 1;

@@ -20,7 +20,7 @@ import {
   AuthorizationUnavailableError,
   type AuthorizationChecker,
   type PermissionQuery,
-} from '../openfga/openfga-clients.js';
+} from '../openfga/openfga-types.js';
 import type { AuthzAuditSink, DeniedCheck, GlobalScopeUse } from './authz-audit.js';
 import {
   CurrentAuthorization,
