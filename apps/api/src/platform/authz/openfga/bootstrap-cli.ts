@@ -1,6 +1,7 @@
 import { parseArgs } from 'node:util';
 import { exitOnConfigError, parseAuthzBootstrapConfig } from '../../config/config.js';
-import { bootstrapAccessControl, MissingStoreError } from './openfga-clients.js';
+import { bootstrapAccessControl } from './openfga-clients.js';
+import { MissingStoreError } from './openfga-types.js';
 
 // OpenFGA access-control bootstrap (threat model FGA-1; Milestone 1 task 5).
 // Run by an operator, never by the API or the worker, against the bootstrap

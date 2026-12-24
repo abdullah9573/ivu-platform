@@ -1,8 +1,12 @@
 import { RequestMethod, type INestApplicationContext } from '@nestjs/common';
 import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants.js';
 import { DiscoveryService, MetadataScanner, Reflector } from '@nestjs/core';
-import { FirstSignInMetadata, RouteAudienceMetadata } from '../../auth/auth.decorators.js';
-import { PermissionRuleMetadata } from './permission-rules.js';
+import {
+  FirstSignInMetadata,
+  RouteAudienceMetadata,
+  type RouteAudience,
+} from '../../auth/auth.decorators.js';
+import { PermissionRuleMetadata, type PermissionRule } from './permission-rules.js';
 import { permissionDefinition } from './permission-registry.js';
 
 // The CI route check (SEC-02; Milestone 0 task 13): every HTTP route of the
@@ -45,6 +49,66 @@ export interface RouteRuleSummary {
   readonly findings: readonly RouteRuleFinding[];
 }
 
+/** What one route's rule check needs. */
+interface RouteFacts {
+  readonly reflector: Reflector;
+  readonly targets: object[];
+  readonly audience: RouteAudience | undefined;
+  readonly rule: PermissionRule | undefined;
+  /** `Class.handler METHOD controller-path`, to match the first-sign-in list. */
+  readonly route: string;
+}
+
+/** The rule problem of one route, or undefined when its rule is valid. */
+function routeProblem(facts: RouteFacts): RouteRuleFinding['problem'] | undefined {
+  const { reflector, targets, audience, rule, route } = facts;
+  const firstSignIn = reflector.getAllAndOverride(FirstSignInMetadata, targets as never) === true;
+  if (
+    firstSignIn &&
+    // Class, handler, method and controller path, so a look-alike class
+    // elsewhere does not pass (domain review of task 37b).
+    (!FIRST_SIGN_IN_HANDLERS.includes(route) ||
+      (audience ?? 'person') !== 'person' ||
+      rule?.kind !== 'self' ||
+      permissionDefinition(rule.permission)?.registration === true)
+  ) {
+    return 'first_sign_in_not_allowed';
+  }
+  if (audience === 'public') {
+    // A public route has no caller to check; a rule there would be a lie.
+    return rule !== undefined ? 'public_with_rule' : undefined;
+  } else if (rule === undefined) {
+    return 'no_rule';
+  } else {
+    const definition = permissionDefinition(rule.permission);
+    if (definition === undefined) {
+      return 'unknown_permission';
+    } else if (
+      // The guard refuses these at run time; CI refuses them first
+      // (task 13 review D-N1): a self rule only with a self code, a
+      // permission rule never with one, and service rules only on
+      // service routes (and only there).
+      (rule.kind === 'self') !== definition.self ||
+      (rule.kind === 'service') !== (audience === 'service') ||
+      // The registration rule only on the registration route, and only
+      // that rule there (Milestone 1 task 2).
+      (definition.registration === true) !== (audience === 'registration')
+    ) {
+      return 'rule_kind_mismatch';
+    } else if (
+      // A route that may run with all-tenant scope checks the fixed HQ
+      // object, never an id from the request (task 13 review, lead
+      // decision).
+      rule.kind === 'permission' &&
+      definition.requiresGlobalScope &&
+      !('hq' in rule.object && rule.object.hq === true)
+    ) {
+      return 'global_route_without_hq_object';
+    }
+  }
+  return undefined;
+}
+
 /** Scans every controller in the application for routes without a valid rule. */
 export function checkRouteRules(app: INestApplicationContext): RouteRuleSummary {
   const discovery = app.get(DiscoveryService);
@@ -72,54 +136,14 @@ export function checkRouteRules(app: INestApplicationContext): RouteRuleSummary 
         method: RequestMethod[method],
         path,
       };
-      const firstSignIn =
-        reflector.getAllAndOverride(FirstSignInMetadata, targets as never) === true;
-      if (
-        firstSignIn &&
-        // Class, handler, method and controller path, so a look-alike class
-        // elsewhere does not pass (domain review of task 37b).
-        (!FIRST_SIGN_IN_HANDLERS.includes(
-          `${controllerClass.name}.${name} ${RequestMethod[method]} ${controllerPath(controllerClass)}`,
-        ) ||
-          (audience ?? 'person') !== 'person' ||
-          rule?.kind !== 'self' ||
-          permissionDefinition(rule.permission)?.registration === true)
-      ) {
-        findings.push({ ...base, problem: 'first_sign_in_not_allowed' });
-        continue;
-      }
-      if (audience === 'public') {
-        // A public route has no caller to check; a rule there would be a lie.
-        if (rule !== undefined) findings.push({ ...base, problem: 'public_with_rule' });
-      } else if (rule === undefined) {
-        findings.push({ ...base, problem: 'no_rule' });
-      } else {
-        const definition = permissionDefinition(rule.permission);
-        if (definition === undefined) {
-          findings.push({ ...base, problem: 'unknown_permission' });
-        } else if (
-          // The guard refuses these at run time; CI refuses them first
-          // (task 13 review D-N1): a self rule only with a self code, a
-          // permission rule never with one, and service rules only on
-          // service routes (and only there).
-          (rule.kind === 'self') !== definition.self ||
-          (rule.kind === 'service') !== (audience === 'service') ||
-          // The registration rule only on the registration route, and only
-          // that rule there (Milestone 1 task 2).
-          (definition.registration === true) !== (audience === 'registration')
-        ) {
-          findings.push({ ...base, problem: 'rule_kind_mismatch' });
-        } else if (
-          // A route that may run with all-tenant scope checks the fixed HQ
-          // object, never an id from the request (task 13 review, lead
-          // decision).
-          rule.kind === 'permission' &&
-          definition.requiresGlobalScope &&
-          !('hq' in rule.object && rule.object.hq === true)
-        ) {
-          findings.push({ ...base, problem: 'global_route_without_hq_object' });
-        }
-      }
+      const problem = routeProblem({
+        reflector,
+        targets,
+        audience,
+        rule,
+        route: `${controllerClass.name}.${name} ${RequestMethod[method]} ${controllerPath(controllerClass)}`,
+      });
+      if (problem !== undefined) findings.push({ ...base, problem });
     }
   }
   return { routes, findings };

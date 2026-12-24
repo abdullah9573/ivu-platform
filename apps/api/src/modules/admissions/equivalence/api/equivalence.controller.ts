@@ -40,13 +40,12 @@ import {
   ADMISSIONS_FILE_STORAGE,
   ADMISSIONS_STAFF_DOWNLOADS,
 } from '../../leads/api/admissions-tokens.js';
+import { createCreditTransferRequest, decideCreditTransfer } from '../application/equivalence.js';
 import {
-  createCreditTransferRequest,
-  decideCreditTransfer,
   listCreditTransferQueue,
   listTenantCreditTransfers,
   readCreditTransferCase,
-} from '../application/equivalence.js';
+} from '../application/equivalence-views.js';
 import { issueCreditTransferDocumentDownload } from '../application/credit-transfer-documents.js';
 
 // Equivalence and transfer-credit routes (Milestone 1 task 56; SRS

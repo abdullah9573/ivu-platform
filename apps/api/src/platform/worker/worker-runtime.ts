@@ -145,11 +145,44 @@ function auditAlert(alert: AlertSink): (event: AuditAlert) => void {
   };
 }
 
-/** The scheduled tasks for the given dependencies. */
-export function buildWorkerTasks(deps: WorkerRuntimeDependencies): ScheduledTask[] {
-  const alert = deps.alert ?? loggingAlertSink();
-  const schedule = { ...DEFAULT_WORKER_SCHEDULE, ...deps.schedule };
-  const now = deps.now ?? (() => new Date());
+/** The purges of expired idempotency keys, session revocations and removal requests. */
+function purgeTasks(
+  deps: WorkerRuntimeDependencies,
+  alert: AlertSink,
+  schedule: typeof DEFAULT_WORKER_SCHEDULE,
+): ScheduledTask[] {
+  return [
+    {
+      name: 'idempotency-purge',
+      everyMs: schedule.idempotencyPurgeMs,
+      run: async () => {
+        await purgeExpiredIdempotencyKeys(deps.workerPool);
+      },
+    },
+    {
+      name: 'session-denylist-purge',
+      everyMs: schedule.sessionDenylistPurgeMs,
+      run: async () => {
+        await purgeExpiredSessionRevocations(deps.workerPool);
+      },
+    },
+    {
+      name: 'privileged-removal-expiry',
+      everyMs: schedule.privilegedRemovalExpiryMs,
+      run: async () => {
+        await expirePrivilegedRemovals(deps.workerPool, alert);
+      },
+    },
+  ];
+}
+
+/** The tasks every worker runs: the outbox relay and the database checks and purges. */
+function coreTasks(
+  deps: WorkerRuntimeDependencies,
+  alert: AlertSink,
+  schedule: typeof DEFAULT_WORKER_SCHEDULE,
+  now: () => Date,
+): ScheduledTask[] {
   const relay = new OutboxRelay(deps.relayPool, {
     relayName: CORE_OUTBOX_RELAY_NAME,
     publisher: deps.publisher,
@@ -163,7 +196,7 @@ export function buildWorkerTasks(deps: WorkerRuntimeDependencies): ScheduledTask
     alert,
     now,
   });
-  const tasks: ScheduledTask[] = [
+  return [
     {
       name: 'outbox-relay',
       everyMs: schedule.outboxRelayMs,
@@ -193,28 +226,17 @@ export function buildWorkerTasks(deps: WorkerRuntimeDependencies): ScheduledTask
         await horizon.check();
       },
     },
-    {
-      name: 'idempotency-purge',
-      everyMs: schedule.idempotencyPurgeMs,
-      run: async () => {
-        await purgeExpiredIdempotencyKeys(deps.workerPool);
-      },
-    },
-    {
-      name: 'session-denylist-purge',
-      everyMs: schedule.sessionDenylistPurgeMs,
-      run: async () => {
-        await purgeExpiredSessionRevocations(deps.workerPool);
-      },
-    },
-    {
-      name: 'privileged-removal-expiry',
-      everyMs: schedule.privilegedRemovalExpiryMs,
-      run: async () => {
-        await expirePrivilegedRemovals(deps.workerPool, alert);
-      },
-    },
+    ...purgeTasks(deps, alert, schedule),
   ];
+}
+
+/** The tasks of the optional parts: queue fairness, the OpenFGA drift check, dead letters. */
+function optionalTasks(
+  deps: WorkerRuntimeDependencies,
+  alert: AlertSink,
+  schedule: typeof DEFAULT_WORKER_SCHEDULE,
+): ScheduledTask[] {
+  const tasks: ScheduledTask[] = [];
   // Every tenant job queue (the OpenFGA sync queue since task 13) is passed
   // in tenantQueues, so its fairness counters are reconciled (R2-D1, R3-4).
   if (deps.tenantQueues !== undefined && deps.tenantQueues.length > 0) {
@@ -248,7 +270,16 @@ export function buildWorkerTasks(deps: WorkerRuntimeDependencies): ScheduledTask
       },
     });
   }
-  tasks.push(...(deps.moduleTasks ?? []));
+  return tasks;
+}
+
+/** The audit seal and verification tasks, when the worker seals the audit log. */
+function auditTasks(
+  deps: WorkerRuntimeDependencies,
+  alert: AlertSink,
+  schedule: typeof DEFAULT_WORKER_SCHEDULE,
+): ScheduledTask[] {
+  const tasks: ScheduledTask[] = [];
   if (deps.audit !== undefined) {
     const sealer = new AuditSealer(deps.audit.sealerPool, {
       clusterCode: deps.audit.clusterCode,
@@ -287,6 +318,19 @@ export function buildWorkerTasks(deps: WorkerRuntimeDependencies): ScheduledTask
     );
   }
   return tasks;
+}
+
+/** The scheduled tasks for the given dependencies. */
+export function buildWorkerTasks(deps: WorkerRuntimeDependencies): ScheduledTask[] {
+  const alert = deps.alert ?? loggingAlertSink();
+  const schedule = { ...DEFAULT_WORKER_SCHEDULE, ...deps.schedule };
+  const now = deps.now ?? (() => new Date());
+  return [
+    ...coreTasks(deps, alert, schedule, now),
+    ...optionalTasks(deps, alert, schedule),
+    ...(deps.moduleTasks ?? []),
+    ...auditTasks(deps, alert, schedule),
+  ];
 }
 
 /** Pause of the event loop after an unexpected error. */

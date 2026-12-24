@@ -5,6 +5,7 @@ import {
   NO_TRANSACTION_MARKER,
   type MigrationSource,
 } from './migration-files.js';
+import { FORBIDDEN } from './migration-safety-rules.js';
 
 // Static migration-safety rules (database design D3, D20; threat model PG-13,
 // PG-1, PG-7). Squawk runs in CI as well (lock and rewrite risks); these rules
@@ -27,76 +28,6 @@ export interface SafetyFinding {
   readonly rule: string;
   readonly message: string;
 }
-
-const FORBIDDEN: readonly { rule: string; pattern: RegExp; message: string }[] = [
-  {
-    rule: 'forbidden-bypassrls',
-    pattern: /\bBYPASSRLS\b/i,
-    message: 'no role may get BYPASSRLS (D17)',
-  },
-  {
-    rule: 'forbidden-superuser',
-    pattern: /\bSUPERUSER\b/i,
-    message: 'no role may be a superuser (D17)',
-  },
-  {
-    rule: 'forbidden-replication',
-    pattern: /\bREPLICATION\b/i,
-    message: 'no role may get REPLICATION',
-  },
-  {
-    rule: 'forbidden-no-force-rls',
-    pattern: /\bNO\s+FORCE\s+ROW\s+LEVEL\s+SECURITY\b/i,
-    message: 'FORCE ROW LEVEL SECURITY is never removed (D3)',
-  },
-  {
-    rule: 'forbidden-disable-rls',
-    pattern: /\bDISABLE\s+ROW\s+LEVEL\s+SECURITY\b/i,
-    message: 'row-level security is never disabled (D3)',
-  },
-  {
-    rule: 'forbidden-default-privileges',
-    pattern: /\bALTER\s+DEFAULT\s+PRIVILEGES\b/i,
-    message: 'grants are explicit per table; default privileges would reach child partitions (D3)',
-  },
-  {
-    rule: 'forbidden-rds-superuser',
-    pattern: /\brds_superuser\b/i,
-    message: 'no role may join rds_superuser (D17)',
-  },
-  {
-    rule: 'forbidden-grant-migrator',
-    pattern:
-      /\b(?:GRANT|CREATE\s+(?:ROLE|USER|GROUP)|ALTER\s+(?:ROLE|USER|GROUP))\b[^;]*?"?\bapp_migrator\b/i,
-    message:
-      'app_migrator (the table owner) may not appear in a grant or role statement: no role may join it or gain from it (D17)',
-  },
-  {
-    rule: 'forbidden-grant-to-public',
-    pattern: /\bGRANT\b[^;]*?\bTO\b[^;]*?(?:\bPUBLIC\b|"public")/i,
-    message: 'grant to named roles only, never to PUBLIC (in any position of the role list)',
-  },
-  {
-    rule: 'forbidden-set-role',
-    pattern:
-      /\b(?:SET|RESET)\s+(?:LOCAL\s+|SESSION\s+)?(?:ROLE|SESSION\s+AUTHORIZATION)\b|\bset_config\s*\(\s*'(?:role|session_authorization)'/i,
-    message: 'migrations run as app_migrator only; no role switching',
-  },
-  {
-    // U&"..." identifiers and U&'...' strings spell names with escapes such as
-    // \0061, which no text rule can see through (threat model AUD-1).
-    rule: 'forbidden-unicode-escape',
-    pattern: /(?<![A-Za-z0-9_$])U&["']/i,
-    message:
-      'Unicode-escaped identifiers and strings (U&"..." / U&\'...\') are not allowed in migrations',
-  },
-  {
-    rule: 'forbidden-concurrent-if-not-exists',
-    pattern: /\bCONCURRENTLY\s+IF\s+NOT\s+EXISTS\b/i,
-    message:
-      'CREATE INDEX CONCURRENTLY IF NOT EXISTS would accept an INVALID index left by a failed build; drop it and build again instead',
-  },
-];
 
 /** Flags a file may allow with a reason. */
 const FLAGS: readonly { flag: string; rule: string; pattern: RegExp; message: string }[] = [
@@ -334,13 +265,11 @@ function normalizeName(name: string): string {
   return name.replace(/\s+/g, '').replace(/"/g, '').toLowerCase();
 }
 
-/** Checks one migration file. Returns every finding; empty means safe. */
-export function checkMigrationSafety(migration: MigrationSource): SafetyFinding[] {
-  const findings: SafetyFinding[] = [];
-  const add = (rule: string, message: string): void => {
-    findings.push({ file: migration.relativePath, rule, message });
-  };
+/** Records one finding of the file being checked. */
+type AddFinding = (rule: string, message: string) => void;
 
+/** The flags the file allows, read from its comments; malformed or unknown ones are findings. */
+function readAllowances(migration: MigrationSource, add: AddFinding): Set<string> {
   // Allowances live in comments, so read them from the raw text.
   const allowed = new Set<string>();
   for (const [, body] of migration.sql.matchAll(ALLOWANCE_LINE)) {
@@ -360,13 +289,17 @@ export function checkMigrationSafety(migration: MigrationSource): SafetyFinding[
       }
     }
   }
+  return allowed;
+}
 
-  const withLiterals = maskSql(migration.sql, { maskLiterals: false });
-  const withoutLiterals = maskSql(migration.sql, { maskLiterals: true });
-  const statements = splitStatements(migration.sql).map((statement) =>
-    maskSql(statement, { maskLiterals: true }),
-  );
-
+/** The rules on the whole file: forbidden statements, built-in roles, flags and the phase. */
+function checkFileRules(
+  migration: MigrationSource,
+  masked: { readonly withLiterals: string; readonly withoutLiterals: string },
+  allowed: ReadonlySet<string>,
+  add: AddFinding,
+): void {
+  const { withLiterals, withoutLiterals } = masked;
   for (const rule of FORBIDDEN) {
     if (rule.pattern.test(withLiterals)) add(rule.rule, rule.message);
   }
@@ -405,61 +338,70 @@ export function checkMigrationSafety(migration: MigrationSource): SafetyFinding[
       'post-deploy migrations remove, validate and tighten; add tables and columns in a pre-deploy migration (D20)',
     );
   }
+}
 
-  const createdTables = new Set(
-    [...withoutLiterals.matchAll(CREATE_TABLE)].map((match) => normalizeName(match[1]!)),
-  );
+/** The rules on one statement (masked): transaction control, policies, constraints, indexes. */
+function checkStatement(
+  statement: string,
+  migration: MigrationSource,
+  createdTables: ReadonlySet<string>,
+  add: AddFinding,
+): void {
+  if (TRANSACTION_CONTROL.test(statement)) {
+    add('forbidden-transaction-control', 'the runner opens and ends the transaction itself');
+  }
 
-  for (const statement of statements) {
-    if (TRANSACTION_CONTROL.test(statement)) {
-      add('forbidden-transaction-control', 'the runner opens and ends the transaction itself');
-    }
-
-    if (/^\s*CREATE\s+POLICY\b/i.test(statement)) {
-      if (/\bFOR\s+ALL\b/i.test(statement)) {
-        add('forbidden-policy-for-all', 'policies are per command, never FOR ALL (D3)');
-      } else if (!/\bFOR\s+(?:SELECT|INSERT|UPDATE|DELETE)\b/i.test(statement)) {
-        add(
-          'forbidden-policy-without-command',
-          'name the command: FOR SELECT, INSERT, UPDATE or DELETE (D3)',
-        );
-      }
-      if (!/\bTO\s+(?:"[^"]+"|\w+)/i.test(statement)) {
-        add('forbidden-policy-without-role', 'every policy names its role with TO (D3)');
-      }
-    }
-
-    if (
-      /^\s*ALTER\s+TABLE\b/i.test(statement) &&
-      /\bADD\s+(?:CONSTRAINT\s+\S+\s+)?(?:FOREIGN\s+KEY|CHECK)\b/i.test(statement) &&
-      !/\bNOT\s+VALID\b/i.test(statement)
-    ) {
+  if (/^\s*CREATE\s+POLICY\b/i.test(statement)) {
+    if (/\bFOR\s+ALL\b/i.test(statement)) {
+      add('forbidden-policy-for-all', 'policies are per command, never FOR ALL (D3)');
+    } else if (!/\bFOR\s+(?:SELECT|INSERT|UPDATE|DELETE)\b/i.test(statement)) {
       add(
-        'constraint-not-valid',
-        'add foreign keys and checks NOT VALID, then VALIDATE in a post-deploy migration (D20)',
+        'forbidden-policy-without-command',
+        'name the command: FOR SELECT, INSERT, UPDATE or DELETE (D3)',
       );
     }
-
-    const index = CREATE_INDEX.exec(statement);
-    if (index !== null) {
-      const concurrent = index[1] !== undefined;
-      const parentOnly = index[2] !== undefined;
-      const table = normalizeName(index[3]!);
-      if (!concurrent && !parentOnly && !createdTables.has(table)) {
-        add(
-          'index-not-concurrent',
-          'build indexes on existing tables CONCURRENTLY, in a no-transaction file (D20)',
-        );
-      }
-      if (concurrent && migration.transactional) {
-        add(
-          'concurrently-needs-no-transaction',
-          `CONCURRENTLY cannot run in a transaction; start the file with "${NO_TRANSACTION_MARKER}"`,
-        );
-      }
+    if (!/\bTO\s+(?:"[^"]+"|\w+)/i.test(statement)) {
+      add('forbidden-policy-without-role', 'every policy names its role with TO (D3)');
     }
   }
 
+  if (
+    /^\s*ALTER\s+TABLE\b/i.test(statement) &&
+    /\bADD\s+(?:CONSTRAINT\s+\S+\s+)?(?:FOREIGN\s+KEY|CHECK)\b/i.test(statement) &&
+    !/\bNOT\s+VALID\b/i.test(statement)
+  ) {
+    add(
+      'constraint-not-valid',
+      'add foreign keys and checks NOT VALID, then VALIDATE in a post-deploy migration (D20)',
+    );
+  }
+
+  const index = CREATE_INDEX.exec(statement);
+  if (index !== null) {
+    const concurrent = index[1] !== undefined;
+    const parentOnly = index[2] !== undefined;
+    const table = normalizeName(index[3]!);
+    if (!concurrent && !parentOnly && !createdTables.has(table)) {
+      add(
+        'index-not-concurrent',
+        'build indexes on existing tables CONCURRENTLY, in a no-transaction file (D20)',
+      );
+    }
+    if (concurrent && migration.transactional) {
+      add(
+        'concurrently-needs-no-transaction',
+        `CONCURRENTLY cannot run in a transaction; start the file with "${NO_TRANSACTION_MARKER}"`,
+      );
+    }
+  }
+}
+
+/** A no-transaction file holds exactly one concurrent index statement. */
+function checkNoTransaction(
+  migration: MigrationSource,
+  statements: readonly string[],
+  add: AddFinding,
+): void {
   if (
     !migration.transactional &&
     statements.length === 1 &&
@@ -476,6 +418,29 @@ export function checkMigrationSafety(migration: MigrationSource): SafetyFinding[
       'a no-transaction file holds exactly one statement, so a failure leaves nothing half-done',
     );
   }
+}
 
+/** Checks one migration file. Returns every finding; empty means safe. */
+export function checkMigrationSafety(migration: MigrationSource): SafetyFinding[] {
+  const findings: SafetyFinding[] = [];
+  const add = (rule: string, message: string): void => {
+    findings.push({ file: migration.relativePath, rule, message });
+  };
+
+  const allowed = readAllowances(migration, add);
+  const withLiterals = maskSql(migration.sql, { maskLiterals: false });
+  const withoutLiterals = maskSql(migration.sql, { maskLiterals: true });
+  const statements = splitStatements(migration.sql).map((statement) =>
+    maskSql(statement, { maskLiterals: true }),
+  );
+  checkFileRules(migration, { withLiterals, withoutLiterals }, allowed, add);
+
+  const createdTables = new Set(
+    [...withoutLiterals.matchAll(CREATE_TABLE)].map((match) => normalizeName(match[1]!)),
+  );
+  for (const statement of statements) {
+    checkStatement(statement, migration, createdTables, add);
+  }
+  checkNoTransaction(migration, statements, add);
   return findings;
 }

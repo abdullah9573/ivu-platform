@@ -203,11 +203,8 @@ async function loadGrant(tx: ContextTransaction, grantId: string): Promise<Grant
   return row === undefined ? null : { tenantId: row.tenant_id, grantId, personId: row.person_id };
 }
 
-/** The handlers for a TenantJobWorker on the app_worker database. */
-export function identityJobHandlers(
-  runners: IdentityJobRunners,
-): readonly TenantJobHandler<TenantSourceRow>[] {
-  const mfaEnrolment: TenantJobHandler<GrantRow> = {
+function mfaEnrolmentHandler(runners: IdentityJobRunners): TenantJobHandler<GrantRow> {
+  return {
     jobName: IDENTITY_JOBS.mfaEnrolment,
     load: loadGrant,
     async handle() {},
@@ -217,7 +214,10 @@ export function identityJobHandlers(
       );
     },
   };
-  const loginPolicySync: TenantJobHandler<GrantRow> = {
+}
+
+function loginPolicySyncHandler(runners: IdentityJobRunners): TenantJobHandler<GrantRow> {
+  return {
     jobName: IDENTITY_JOBS.loginPolicySync,
     load: loadGrant,
     async handle() {},
@@ -227,9 +227,12 @@ export function identityJobHandlers(
       );
     },
   };
-  // The request row is HQ-operational (kind G) and its events are on the
-  // HQ tenant; it is read through the definer function, as the job runs.
-  const offboarding: TenantJobHandler<OffboardingRow> = {
+}
+
+// The request row is HQ-operational (kind G) and its events are on the
+// HQ tenant; it is read through the definer function, as the job runs.
+function offboardingHandler(runners: IdentityJobRunners): TenantJobHandler<OffboardingRow> {
+  return {
     jobName: IDENTITY_JOBS.offboarding,
     async load(tx, requestId) {
       const rows = await tx.execute<{ person_id_out: string }>(
@@ -283,15 +286,18 @@ export function identityJobHandlers(
       }
     },
   };
-  // Every new membership: the job itself provisions only those of origin
-  // `new_person` (administrator-created staff). The membership is read
-  // under RLS in the job's tenant (the authz sync's read).
-  const staffProvisioning: TenantJobHandler<MembershipRow> = {
+}
+
+// Every new membership: the job itself provisions only those of origin
+// `new_person` (administrator-created staff). The membership is read
+// under RLS in the job's tenant (the authz sync's read).
+function staffProvisioningHandler(runners: IdentityJobRunners): TenantJobHandler<MembershipRow> {
+  return {
     jobName: IDENTITY_JOBS.staffProvisioning,
     async load(tx, membershipId) {
       const rows = await tx.execute<{ tenant_id: string; person_id: string }>(
         sql`SELECT m.tenant_id::text, m.person_id::text FROM core.memberships m
-             WHERE m.id = ${membershipId}::uuid`,
+           WHERE m.id = ${membershipId}::uuid`,
       );
       const row = rows.rows[0];
       return row === undefined
@@ -315,9 +321,12 @@ export function identityJobHandlers(
       }
     },
   };
-  // Accounts belong to the person, so their events are on the HQ tenant; the
-  // account is read through the definer function, as the job runs.
-  const signOut: TenantJobHandler<AccountRow> = {
+}
+
+// Accounts belong to the person, so their events are on the HQ tenant; the
+// account is read through the definer function, as the job runs.
+function signOutHandler(runners: IdentityJobRunners): TenantJobHandler<AccountRow> {
+  return {
     jobName: IDENTITY_JOBS.signOut,
     async load(tx, accountId) {
       const rows = await tx.execute<{ person_id_out: string }>(
@@ -353,10 +362,15 @@ export function identityJobHandlers(
       }
     },
   };
-  // A suspected-takeover removal that a new request expired before the
-  // sweep did (Milestone 1 task 4, review round 3): the same alert as the
-  // sweep, never a silent expiry. The request row decides, not the payload.
-  const privilegedRemovalUnanswered: TenantJobHandler<RemovalRequestRow> = {
+}
+
+// A suspected-takeover removal that a new request expired before the
+// sweep did (Milestone 1 task 4, review round 3): the same alert as the
+// sweep, never a silent expiry. The request row decides, not the payload.
+function privilegedRemovalUnansweredHandler(
+  runners: IdentityJobRunners,
+): TenantJobHandler<RemovalRequestRow> {
+  return {
     jobName: IDENTITY_JOBS.privilegedRemovalUnanswered,
     async load(tx, requestId) {
       const rows = await tx.execute<{ unanswered_out: boolean }>(
@@ -378,12 +392,18 @@ export function identityJobHandlers(
       });
     },
   };
+}
+
+/** The handlers for a TenantJobWorker on the app_worker database. */
+export function identityJobHandlers(
+  runners: IdentityJobRunners,
+): readonly TenantJobHandler<TenantSourceRow>[] {
   return [
-    mfaEnrolment,
-    loginPolicySync,
-    offboarding,
-    staffProvisioning,
-    signOut,
-    privilegedRemovalUnanswered,
+    mfaEnrolmentHandler(runners),
+    loginPolicySyncHandler(runners),
+    offboardingHandler(runners),
+    staffProvisioningHandler(runners),
+    signOutHandler(runners),
+    privilegedRemovalUnansweredHandler(runners),
   ] as readonly TenantJobHandler<TenantSourceRow>[];
 }

@@ -21,7 +21,7 @@ import { AuthzModule } from '../authz/authz.module.js';
 import type { CallerAccess } from '../authz/caller-access.js';
 import type { AuthzAuditSink, DeniedCheck } from '../authz/guard/authz-audit.js';
 import { RequirePermission, SelfPermission } from '../authz/guard/permission-rules.js';
-import type { AuthorizationChecker, PermissionQuery } from '../authz/openfga/openfga-clients.js';
+import type { AuthorizationChecker, PermissionQuery } from '../authz/openfga/openfga-types.js';
 import { MemoryCacheStore } from '../cache/testing/memory-cache-store.js';
 import { parseConfig } from '../config/config.js';
 import { ApiRoute, ResponseContractInterceptor } from './api-contract.js';
