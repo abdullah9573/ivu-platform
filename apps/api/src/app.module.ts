@@ -217,8 +217,11 @@ export class AppModule {
           keyStore,
           // Only applicants use their own application routes (Decisions 13; task 24).
           applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
-          // Staff downloads of application documents (task 26).
+          // Staff downloads of application documents (task 26), off outside
+          // development and test until task 12's nosniff header policy
+          // (owner approval on PR #113, TODO(M1-12)).
           fileStorage,
+          staffDownloads: config.NODE_ENV === 'development' || config.NODE_ENV === 'test',
           ...(options.alert === undefined ? {} : { alert: options.alert }),
         }),
         // Franchise applications and due diligence (Milestone 1 task 19).
@@ -227,6 +230,11 @@ export class AppModule {
           applicantClientIds: config.AUTH_REGISTRATION_CLIENT_IDS,
           // Signed agreement evidence: never the fake in production (task 20).
           eSignature: createESignatureProvider(config),
+          // HQ approvers' downloads of a case's evidence (task 6b): served
+          // to someone other than the uploader only once task 12's nosniff
+          // header policy exists (owner decision 2026-12-21, TODO(M1-12)).
+          fileStorage,
+          reviewerDownloads: config.NODE_ENV === 'development' || config.NODE_ENV === 'test',
         }),
         // The person's own in-app notices and preferences (Milestone 1 task 59).
         NotificationsModule,

@@ -6,3 +6,5 @@ export const ADMISSIONS_ALERT_SINK = Symbol('ADMISSIONS_ALERT_SINK');
 export const ADMISSIONS_APPLICANT_CLIENT_IDS = Symbol('ADMISSIONS_APPLICANT_CLIENT_IDS');
 /** Injection token of the file storage the staff document downloads presign from (task 26). */
 export const ADMISSIONS_FILE_STORAGE = Symbol('ADMISSIONS_FILE_STORAGE');
+/** Whether staff document downloads are served (TODO(M1-12): nosniff first). */
+export const ADMISSIONS_STAFF_DOWNLOADS = Symbol('ADMISSIONS_STAFF_DOWNLOADS');

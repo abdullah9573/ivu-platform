@@ -46,6 +46,13 @@ export {
   createUpload,
   readFileRecord,
 } from './files/application/file-uploads.js';
+// The reviewer read rule: an approver downloads a case's evidence (task 6b).
+export {
+  REVIEWER_DOWNLOAD_ACTION,
+  REVIEW_CASE_TYPES,
+  issueReviewerDownload,
+} from './files/application/reviewer-reads.js';
+export type { ReviewCase, ReviewCaseType } from './files/application/reviewer-reads.js';
 export type {
   AvailableFileContent,
   CompletedUpload,

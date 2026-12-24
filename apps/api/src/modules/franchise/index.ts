@@ -143,6 +143,15 @@ export {
   franchiseJobSet,
   openDueTeachOutRechecks,
 } from './onboarding/application/onboarding-jobs.js';
+// HQ approvers' downloads of a case's evidence (task 6b, Decisions 53).
+export {
+  downloadAgreementEvidence,
+  downloadApplicationEvidence,
+  downloadFundingEvidence,
+  downloadOnboardingEvidence,
+  downloadTeachOutPlanDocument,
+} from './case-evidence/application/case-evidence.js';
+export type { EvidenceCaller } from './case-evidence/application/case-evidence.js';
 // The franchise dashboard (task 34, SRS OPS-01, §27).
 export { readFranchiseDashboard } from './dashboard/application/dashboard.js';
 export type { DashboardCaller } from './dashboard/application/dashboard.js';
