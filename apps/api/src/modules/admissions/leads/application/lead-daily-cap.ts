@@ -17,7 +17,7 @@ import {
   type TransactionContext,
 } from '../../../../platform/index.js';
 import { leadProblem } from './lead-errors.js';
-import type { LeadCaller, LeadWrite } from './leads.js';
+import type { LeadCaller, LeadWrite } from './lead-access.js';
 
 // The per-tenant daily lead limit (Milestone 1 task 23b; owner decisions
 // 2026-12-22 and 2026-12-23; SRS OPS-02, TEN-01, SEC-08). HQ reads and
