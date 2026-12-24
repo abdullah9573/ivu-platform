@@ -395,6 +395,8 @@ export const HELPDESK_PERSON_LOCK_CLASS = 73_868_550;
 /**
  * First key of the student-record lock class (key 37): the IVU namespace
  * digits followed by 37. The second key is hashtext(person id); two persons
- * sharing a hash only wait for each other, which is harmless.
+ * sharing a hash only wait for each other, which is harmless. Also taken by
+ * sis.request_enrolment_letter() to count a student's letter requests
+ * (Milestone 1 task 58).
  */
 export const STUDENT_RECORD_LOCK_CLASS = 73_868_537;

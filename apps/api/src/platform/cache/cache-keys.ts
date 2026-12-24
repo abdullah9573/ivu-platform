@@ -22,7 +22,11 @@ export const API_CACHE_PREFIX = 'ivu:api:';
 
 /** What a key is for; one entry per cached thing, versioned. */
 export type CachePurpose =
-  'authz-context-v2' | 'rate-limit-v1' | 'webhook-rate-v1' | 'webhook-refusals-v1';
+  | 'authz-context-v2'
+  | 'rate-limit-v1'
+  | 'webhook-rate-v1'
+  | 'webhook-refusals-v1'
+  | 'letter-verify-rate-v1';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -108,6 +112,18 @@ export function webhookRateLimitKey(provider: string, windowStartMs: number): Ca
   requireWindow(windowStartMs);
   const purpose: CachePurpose = 'webhook-rate-v1';
   return `${API_CACHE_PREFIX}${purpose}:${provider}:${windowStartMs}` as CacheKey;
+}
+
+/**
+ * The key of one window of the public enrolment letter check (Milestone 1
+ * task 58; CMS-AWARD-03 "rate limits"): the route has no caller, so the
+ * counter is one for the route; the edge limit per client (task 12) comes on
+ * top.
+ */
+export function letterVerificationRateKey(windowStartMs: number): CacheKey {
+  requireWindow(windowStartMs);
+  const purpose: CachePurpose = 'letter-verify-rate-v1';
+  return `${API_CACHE_PREFIX}${purpose}:${windowStartMs}` as CacheKey;
 }
 
 /**

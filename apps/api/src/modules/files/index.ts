@@ -18,7 +18,10 @@ export {
   createFilesS3Client,
 } from './storage/infrastructure/s3-object-storage.js';
 export type { S3ObjectStorageOptions } from './storage/infrastructure/s3-object-storage.js';
-export type { ObjectStorage } from './storage/domain/object-storage.js';
+export type { ObjectStorage, ObjectWriter } from './storage/domain/object-storage.js';
+// Files the server generates itself (Milestone 1 task 58).
+export { storeGeneratedFile } from './files/application/generated-files.js';
+export type { GeneratedFileInput } from './files/application/generated-files.js';
 export type { MalwareScanner, ScanVerdict } from './scanning/domain/malware-scanner.js';
 export {
   FILE_VERIFICATION_JOB,

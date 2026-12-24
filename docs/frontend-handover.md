@@ -218,7 +218,7 @@ Other recipes (money, links from data): `apps/web/AGENTS.md`.
 | `tenancy` | Tenants; franchise lifecycle status changes | M0-14, 15 |
 | `franchise` | Franchise applications and due diligence; agreements and territory rights; the franchise dashboard (`franchise/dashboard.ts`) | 19, 20, 34 |
 | `admissions` | Public catalog and catalog entries; leads and lead disputes | 22, 23 |
-| `sis` | Academic structure and intakes | 22 |
+| `sis` | Academic structure and intakes; enrolment letters (`sis/letters.ts`) | 22, 58 |
 | `finance` | Ledger; fee schedules, awards, invoices, credit notes | 17, 18 |
 | `files` | File uploads | 6 |
 | `notifications` | In-app notifications | 59 |

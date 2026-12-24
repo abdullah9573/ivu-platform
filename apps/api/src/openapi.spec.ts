@@ -89,6 +89,13 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/duplicate-persons/{flagId}/reopen',
       // The HQ queue of eligibility exception requests (Milestone 1 task 26).
       '/v1/eligibility-exceptions',
+      // Enrolment letters (Milestone 1 task 58): the public check and the registrar.
+      '/v1/enrolment-letter-verifications',
+      '/v1/enrolment-letters',
+      '/v1/enrolment-letters/{letterId}',
+      '/v1/enrolment-letters/{letterId}/approve',
+      '/v1/enrolment-letters/{letterId}/reject',
+      '/v1/enrolment-letters/{letterId}/revoke',
       // Self-service identity routes (Milestone 1 task 2).
       '/v1/franchise-applications',
       '/v1/franchise-applications/{applicationId}',
@@ -235,6 +242,9 @@ describe('OpenAPI document (task 14)', () => {
       // The student's own record (Milestone 1 task 28).
       '/v1/students/me',
       '/v1/students/me/checkout-sessions/{sessionId}',
+      // A student's own enrolment letters (Milestone 1 task 58).
+      '/v1/students/me/enrolment-letters',
+      '/v1/students/me/enrolment-letters/{letterId}/download',
       '/v1/students/me/invoices/{invoiceId}/checkout-sessions',
       '/v1/tenants',
       '/v1/tenants/{id}',

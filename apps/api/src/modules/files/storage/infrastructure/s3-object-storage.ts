@@ -1,6 +1,7 @@
 import {
   GetObjectCommand,
   HeadObjectCommand,
+  PutObjectCommand,
   S3Client,
   S3ServiceException,
   type S3ClientConfig,
@@ -11,6 +12,7 @@ import {
   ObjectStorageError,
   type ObjectHead,
   type ObjectStorage,
+  type ObjectWriter,
   type PresignedGet,
   type PresignedPost,
 } from '../domain/object-storage.js';
@@ -84,7 +86,7 @@ export function createFilesS3Client(
 }
 
 /** Object storage on S3 (or the local emulator). */
-export class S3ObjectStorage implements ObjectStorage {
+export class S3ObjectStorage implements ObjectStorage, ObjectWriter {
   readonly client: S3Client;
   private readonly bucket: string;
 
@@ -136,6 +138,30 @@ export class S3ObjectStorage implements ObjectStorage {
       { expiresIn: input.expiresInSeconds },
     );
     return { url, expiresAt };
+  }
+
+  async put(input: {
+    readonly key: string;
+    readonly bytes: Uint8Array;
+    readonly contentType: string;
+    readonly sha256Base64: string;
+  }): Promise<void> {
+    // S3 refuses the body unless it matches the checksum, so what is stored
+    // is exactly what the file row records (task 58).
+    try {
+      await this.client.send(
+        new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: input.key,
+          Body: input.bytes,
+          ContentType: input.contentType,
+          ContentLength: input.bytes.byteLength,
+          ChecksumSHA256: input.sha256Base64,
+        }),
+      );
+    } catch {
+      throw new ObjectStorageError('storage.unavailable');
+    }
   }
 
   async head(key: string): Promise<ObjectHead | undefined> {

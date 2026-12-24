@@ -51,6 +51,25 @@ export interface ObjectStorage {
   read(key: string, versionId: string): AsyncIterable<Uint8Array>;
 }
 
+/**
+ * Writes an object the server generated itself (Milestone 1 task 58): only
+ * storeGeneratedFile() uses it, for a generated purpose, at the key it built
+ * from the file row. A port of its own, so the upload path keeps its
+ * presigned-only interface.
+ */
+export interface ObjectWriter {
+  /**
+   * Puts `bytes` at `key` with `contentType`; the store checks them against
+   * `sha256` (base64) and keeps a new version, which the worker then pins.
+   */
+  put(input: {
+    readonly key: string;
+    readonly bytes: Uint8Array;
+    readonly contentType: string;
+    readonly sha256Base64: string;
+  }): Promise<void>;
+}
+
 /** Fixed error codes of the storage adapters; messages never echo a key or bytes. */
 export type ObjectStorageErrorCode = 'storage.unavailable' | 'storage.not_found';
 

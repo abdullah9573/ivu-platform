@@ -80,6 +80,12 @@ export const PERMISSION_REGISTRY = {
   // contact definer writes the caller's own row only, never the email
   // (IDN-12).
   'sis.record.read_own': { self: true, requiresGlobalScope: false },
+  // A student's own enrolment letters (Milestone 1 task 58, CMS-SIS-06,
+  // /v1/students/me/enrolment-letters): the catalog code of the `student`
+  // self role. A self rule, so the route needs no grant; the letter definers
+  // accept only the caller's own active enrollment and check that the
+  // catalog's student role holds the code (core.student_may_request_letter()).
+  'sis.letter.request': { self: true, requiresGlobalScope: false },
   'admissions.application.write_own': role,
   'admissions.lead.manage': role,
   // Publishing and withdrawing catalog entries (Milestone 1 task 22, OPS-10):
@@ -96,6 +102,10 @@ export const PERMISSION_REGISTRY = {
   'finance.invoice.issue': role,
   'finance.refund.approve': role,
   'sis.record.manage': role,
+  // Approving, rejecting and revoking enrolment letters (Milestone 1 task
+  // 58): the HQ registrar on the HQ object; the database checks a standard
+  // grant again and that the caller is not the letter's student.
+  'sis.letter.approve': role,
   'assessment.grade.release': role,
   'credentials.credential.issue': role,
   'curriculum.version.review': role,

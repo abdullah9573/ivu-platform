@@ -8399,6 +8399,23 @@ ALTER FUNCTION core.caller_holds_waiver_permission(p_tenant_id uuid, p_permissio
 COMMENT ON FUNCTION core.caller_holds_waiver_permission(p_tenant_id uuid, p_permission_code text) IS 'The signed-in caller holds admissions.eligibility_exception.decide on the tenant, for offer condition waivers (Milestone 1 task 27b).';
 
 --
+-- Name: caller_may_approve_letters(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_may_approve_letters() RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((app.person_id() IS NOT NULL) AND (app.hq_tenant_id() = ANY ((SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND core.holds_standard_permission(app.person_id(), app.hq_tenant_id(), 'sis.letter.approve'::text));
+
+ALTER FUNCTION core.caller_may_approve_letters() OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_may_approve_letters(); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_may_approve_letters() IS 'The signed-in caller holds sis.letter.approve on HQ through a standard grant (Milestone 1 task 58).';
+
+--
 -- Name: caller_may_set_lead_cap(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -14652,6 +14669,23 @@ ALTER FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_membership_id 
 --
 
 COMMENT ON FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text) IS 'Person, eligibility, existing account and encrypted name and email for the staff provisioning job (task 3).';
+
+--
+-- Name: student_may_request_letter(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.student_may_request_letter() RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM (core.roles r JOIN core.role_permissions rp ON ((rp.role_id = r.id))) WHERE ((r.code = 'student'::text) AND (r.scope_level = 'self'::text) AND (r.status = 'active'::text) AND (rp.permission_code = 'sis.letter.request'::text))));
+
+ALTER FUNCTION core.student_may_request_letter() OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION student_may_request_letter(); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.student_may_request_letter() IS 'Whether the self-scope student role holds sis.letter.request in the catalog (Milestone 1 task 58).';
 
 --
 -- Name: tenant_birth_status_guard(); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -30207,6 +30241,145 @@ ALTER FUNCTION sis.enrollment_alert(p_alert_id uuid) OWNER TO fn_sis_enrollment;
 COMMENT ON FUNCTION sis.enrollment_alert(p_alert_id uuid) IS 'One enrollment alert for its notification job, on the alert''s tenant only (task 28).';
 
 --
+-- Name: enrolment_letter_for_registrar(uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_letters
+--
+
+CREATE FUNCTION sis.enrolment_letter_for_registrar(p_letter_id uuid) RETURNS TABLE(id uuid, student_id uuid, program_enrollment_id uuid, purpose text, status text, requested_at timestamp with time zone, decided_by uuid, decided_at timestamp with time zone, reject_reason_code text, revoked_at timestamp with time zone, revoke_reason_code text, row_version integer, issued_on date, student_number text, program_code text, program_name text, program_version_no integer, qualification_level text, awarding_body text, delivery_mode text, started_on date, duration_months integer, file_state text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_letter sis.enrolment_letters := sis.letter_for_registrar(p_letter_id, false);
+BEGIN
+  IF v_letter.status IN ('issued', 'revoked') THEN
+    RETURN QUERY SELECT v_letter.id, v_letter.student_id, v_letter.program_enrollment_id,
+      v_letter.purpose, v_letter.status, v_letter.requested_at, v_letter.decided_by,
+      v_letter.decided_at, v_letter.reject_reason_code, v_letter.revoked_at,
+      v_letter.revoke_reason_code, v_letter.row_version, v_letter.issued_on,
+      v_letter.student_number, v_letter.program_code, v_letter.program_name,
+      v_letter.program_version_no, v_letter.qualification_level, v_letter.awarding_body,
+      v_letter.delivery_mode, v_letter.started_on, v_letter.duration_months,
+      sis.letter_file_state(v_letter.file_id);
+    RETURN;
+  END IF;
+  RETURN QUERY SELECT v_letter.id, v_letter.student_id, v_letter.program_enrollment_id,
+    v_letter.purpose, v_letter.status, v_letter.requested_at, v_letter.decided_by,
+    v_letter.decided_at, v_letter.reject_reason_code, v_letter.revoked_at,
+    v_letter.revoke_reason_code, v_letter.row_version,
+    CASE WHEN v_letter.status = 'requested' AND f.student_number IS NOT NULL
+         THEN sis.letter_issue_date() END,
+    f.student_number, f.program_code, f.program_name, f.program_version_no,
+    f.qualification_level, f.awarding_body, f.delivery_mode, f.started_on, f.duration_months,
+    NULL::text
+    FROM (SELECT 1) one
+    LEFT JOIN LATERAL (
+      SELECT * FROM sis.letter_live_facts(v_letter.student_id, v_letter.program_enrollment_id)
+       WHERE v_letter.status = 'requested') f ON true;
+END
+$$;
+
+ALTER FUNCTION sis.enrolment_letter_for_registrar(p_letter_id uuid) OWNER TO fn_sis_letters;
+
+--
+-- Name: FUNCTION enrolment_letter_for_registrar(p_letter_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_letters
+--
+
+COMMENT ON FUNCTION sis.enrolment_letter_for_registrar(p_letter_id uuid) IS 'One enrolment letter for the registrar, with the facts it states or would state today (task 58).';
+
+--
+-- Name: enrolment_letter_queue(text, integer, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_letters
+--
+
+CREATE FUNCTION sis.enrolment_letter_queue(p_status text, p_limit integer, p_before_id uuid) RETURNS TABLE(id uuid, student_id uuid, student_number text, program_enrollment_id uuid, purpose text, status text, requested_at timestamp with time zone, decided_at timestamp with time zone, issued_on date, row_version integer)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT core.caller_may_approve_letters() THEN
+    RAISE EXCEPTION 'sis.permission_denied: the caller may not do this'
+      USING ERRCODE = '42501';
+  END IF;
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 101 THEN
+    RAISE EXCEPTION 'sis.page_invalid: the page size is 1 to 101'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  RETURN QUERY
+    SELECT l.id, l.student_id, s.student_number, l.program_enrollment_id, l.purpose, l.status,
+           l.requested_at, l.decided_at, l.issued_on, l.row_version
+      FROM sis.enrolment_letters l
+      JOIN sis.students s ON s.student_id = l.student_id
+     WHERE l.status = p_status AND (p_before_id IS NULL OR l.id < p_before_id)
+     ORDER BY l.id DESC
+     LIMIT p_limit;
+END
+$$;
+
+ALTER FUNCTION sis.enrolment_letter_queue(p_status text, p_limit integer, p_before_id uuid) OWNER TO fn_sis_letters;
+
+--
+-- Name: FUNCTION enrolment_letter_queue(p_status text, p_limit integer, p_before_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_letters
+--
+
+COMMENT ON FUNCTION sis.enrolment_letter_queue(p_status text, p_limit integer, p_before_id uuid) IS 'The registrar''s enrolment letter queue of one status, newest first (task 58).';
+
+--
+-- Name: guard_enrolment_letter_change(); Type: FUNCTION; Schema: sis; Owner: app_migrator
+--
+
+CREATE FUNCTION sis.guard_enrolment_letter_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP <> 'UPDATE' THEN
+    RAISE EXCEPTION 'sis.letter_immutable: a letter is never deleted'
+      USING ERRCODE = 'restrict_violation';
+  END IF;
+  IF NEW.id IS DISTINCT FROM OLD.id
+     OR NEW.student_id IS DISTINCT FROM OLD.student_id
+     OR NEW.program_enrollment_id IS DISTINCT FROM OLD.program_enrollment_id
+     OR NEW.purpose IS DISTINCT FROM OLD.purpose
+     OR NEW.requested_at IS DISTINCT FROM OLD.requested_at
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at
+     OR NEW.row_version <> OLD.row_version + 1
+     OR NOT ((OLD.status = 'requested' AND NEW.status IN ('issued', 'rejected'))
+             OR (OLD.status = 'issued' AND NEW.status = 'revoked')) THEN
+    RAISE EXCEPTION 'sis.letter_transition_invalid: this step is not allowed'
+      USING ERRCODE = 'restrict_violation';
+  END IF;
+  IF OLD.status = 'issued'
+     AND (NEW.decided_by IS DISTINCT FROM OLD.decided_by
+          OR NEW.decided_at IS DISTINCT FROM OLD.decided_at
+          OR NEW.issued_on IS DISTINCT FROM OLD.issued_on
+          OR NEW.student_number IS DISTINCT FROM OLD.student_number
+          OR NEW.program_code IS DISTINCT FROM OLD.program_code
+          OR NEW.program_name IS DISTINCT FROM OLD.program_name
+          OR NEW.program_version_no IS DISTINCT FROM OLD.program_version_no
+          OR NEW.qualification_level IS DISTINCT FROM OLD.qualification_level
+          OR NEW.awarding_body IS DISTINCT FROM OLD.awarding_body
+          OR NEW.delivery_mode IS DISTINCT FROM OLD.delivery_mode
+          OR NEW.started_on IS DISTINCT FROM OLD.started_on
+          OR NEW.duration_months IS DISTINCT FROM OLD.duration_months
+          OR NEW.facts_sha256 IS DISTINCT FROM OLD.facts_sha256
+          OR NEW.file_id IS DISTINCT FROM OLD.file_id
+          OR NEW.reference_sha256 IS DISTINCT FROM OLD.reference_sha256) THEN
+    RAISE EXCEPTION 'sis.letter_immutable: an issued letter keeps what it states'
+      USING ERRCODE = 'restrict_violation';
+  END IF;
+  NEW.updated_at := pg_catalog.now();
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION sis.guard_enrolment_letter_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_enrolment_letter_change(); Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION sis.guard_enrolment_letter_change() IS 'Enrolment letter steps: requested -> issued | rejected, issued -> revoked; issued facts never change; never deleted (task 58).';
+
+--
 -- Name: guard_program_enrollment_change(); Type: FUNCTION; Schema: sis; Owner: app_migrator
 --
 
@@ -30332,6 +30505,607 @@ ALTER FUNCTION sis.guard_student_link_change() OWNER TO app_migrator;
 COMMENT ON FUNCTION sis.guard_student_link_change() IS 'A student link only closes, once; it is never reopened, changed or deleted (D4; task 28).';
 
 --
+-- Name: issue_enrolment_letter(uuid, integer, bytea, uuid, bytea); Type: FUNCTION; Schema: sis; Owner: fn_sis_letters
+--
+
+CREATE FUNCTION sis.issue_enrolment_letter(p_letter_id uuid, p_row_version integer, p_facts_sha256 bytea, p_file_id uuid, p_reference_sha256 bytea) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_letter sis.enrolment_letters := sis.letter_for_registrar(p_letter_id, true);
+  v_facts record;
+  v_issued_on date := sis.letter_issue_date();
+BEGIN
+  IF v_letter.status <> 'requested' THEN
+    RAISE EXCEPTION 'sis.letter_not_requested: the letter is not waiting for a decision'
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+  IF v_letter.row_version <> p_row_version THEN
+    RAISE EXCEPTION 'sis.version_conflict: the letter changed'
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+  SELECT * INTO v_facts
+    FROM sis.letter_live_facts(v_letter.student_id, v_letter.program_enrollment_id);
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'sis.letter_enrollment_inactive: the enrollment is not active'
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+  IF p_facts_sha256 IS NULL
+     OR p_facts_sha256 <> sis.letter_facts_sha256(v_letter.id, v_facts.student_number,
+                            v_facts.program_code, v_facts.program_name,
+                            v_facts.program_version_no, v_facts.qualification_level,
+                            v_facts.awarding_body, v_facts.delivery_mode, v_facts.started_on,
+                            v_facts.duration_months, v_issued_on) THEN
+    RAISE EXCEPTION 'sis.letter_facts_changed: the letter does not match the record now'
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM core.files f
+                  WHERE f.tenant_id = app.hq_tenant_id() AND f.id = p_file_id
+                    AND f.purpose = 'sis.enrolment_letter'
+                    AND f.uploaded_by = app.person_id()
+                    AND f.owner_person_id = v_letter.student_id
+                    AND f.status IN ('uploaded', 'available'))
+     OR EXISTS (SELECT 1 FROM sis.enrolment_letters o WHERE o.file_id = p_file_id) THEN
+    RAISE EXCEPTION 'sis.letter_file_invalid: not the generated letter of this request'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  UPDATE sis.enrolment_letters l
+     SET status = 'issued', decided_by = app.person_id(), decided_at = pg_catalog.now(),
+         issued_on = v_issued_on, student_number = v_facts.student_number,
+         program_code = v_facts.program_code, program_name = v_facts.program_name,
+         program_version_no = v_facts.program_version_no,
+         qualification_level = v_facts.qualification_level,
+         awarding_body = v_facts.awarding_body, delivery_mode = v_facts.delivery_mode,
+         started_on = v_facts.started_on, duration_months = v_facts.duration_months,
+         facts_sha256 = p_facts_sha256, file_id = p_file_id,
+         reference_sha256 = p_reference_sha256, row_version = l.row_version + 1
+   WHERE l.id = v_letter.id;
+END
+$$;
+
+ALTER FUNCTION sis.issue_enrolment_letter(p_letter_id uuid, p_row_version integer, p_facts_sha256 bytea, p_file_id uuid, p_reference_sha256 bytea) OWNER TO fn_sis_letters;
+
+--
+-- Name: FUNCTION issue_enrolment_letter(p_letter_id uuid, p_row_version integer, p_facts_sha256 bytea, p_file_id uuid, p_reference_sha256 bytea); Type: COMMENT; Schema: sis; Owner: fn_sis_letters
+--
+
+COMMENT ON FUNCTION sis.issue_enrolment_letter(p_letter_id uuid, p_row_version integer, p_facts_sha256 bytea, p_file_id uuid, p_reference_sha256 bytea) IS 'A registrar issues a requested enrolment letter generated from the record''s facts today (task 58).';
+
+--
+-- Name: letter_facts_sha256(uuid, text, text, text, integer, text, text, text, date, integer, date); Type: FUNCTION; Schema: sis; Owner: fn_sis_letters
+--
+
+CREATE FUNCTION sis.letter_facts_sha256(p_letter_id uuid, p_student_number text, p_program_code text, p_program_name text, p_program_version_no integer, p_qualification_level text, p_awarding_body text, p_delivery_mode text, p_started_on date, p_duration_months integer, p_issued_on date) RETURNS bytea
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN sha256(convert_to(concat_ws('
+'::text, 'ivu-enrolment-letter-v1', (p_letter_id)::text, p_student_number, p_program_code, p_program_name, (p_program_version_no)::text, p_qualification_level, p_awarding_body, p_delivery_mode, to_char((p_started_on)::timestamp with time zone, 'YYYY-MM-DD'::text), (p_duration_months)::text, to_char((p_issued_on)::timestamp with time zone, 'YYYY-MM-DD'::text)), 'UTF8'::name));
+
+ALTER FUNCTION sis.letter_facts_sha256(p_letter_id uuid, p_student_number text, p_program_code text, p_program_name text, p_program_version_no integer, p_qualification_level text, p_awarding_body text, p_delivery_mode text, p_started_on date, p_duration_months integer, p_issued_on date) OWNER TO fn_sis_letters;
+
+--
+-- Name: FUNCTION letter_facts_sha256(p_letter_id uuid, p_student_number text, p_program_code text, p_program_name text, p_program_version_no integer, p_qualification_level text, p_awarding_body text, p_delivery_mode text, p_started_on date, p_duration_months integer, p_issued_on date); Type: COMMENT; Schema: sis; Owner: fn_sis_letters
+--
+
+COMMENT ON FUNCTION sis.letter_facts_sha256(p_letter_id uuid, p_student_number text, p_program_code text, p_program_name text, p_program_version_no integer, p_qualification_level text, p_awarding_body text, p_delivery_mode text, p_started_on date, p_duration_months integer, p_issued_on date) IS 'SHA-256 of the canonical text of an enrolment letter''s facts (task 58).';
+
+--
+-- Name: files; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.files (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    purpose text NOT NULL,
+    module text NOT NULL,
+    owner_person_id uuid,
+    s3_key text GENERATED ALWAYS AS ((((
+CASE
+    WHEN (classification = 'sensitive'::text) THEN 'sensitive/'::text
+    ELSE 'tenants/'::text
+END || (tenant_id)::text) || '/files/'::text) || (id)::text)) STORED NOT NULL,
+    s3_version_id text,
+    sha256 bytea NOT NULL,
+    size_bytes bigint NOT NULL,
+    content_type text NOT NULL,
+    classification text NOT NULL,
+    retention_category text NOT NULL,
+    status text DEFAULT 'awaiting_upload'::text NOT NULL,
+    scan_status text DEFAULT 'pending'::text NOT NULL,
+    rejection_reason text,
+    uploaded_by uuid NOT NULL,
+    upload_expires_at timestamp with time zone NOT NULL,
+    uploaded_at timestamp with time zone,
+    scanned_at timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT files_available_needs_clean_version CHECK (((status <> 'available'::text) OR ((scan_status = 'clean'::text) AND (s3_version_id IS NOT NULL) AND (scanned_at IS NOT NULL)))),
+    CONSTRAINT files_classification_known CHECK ((classification = ANY (ARRAY['public'::text, 'internal'::text, 'confidential'::text, 'sensitive'::text]))),
+    CONSTRAINT files_content_type_allowed CHECK ((content_type = ANY (ARRAY['application/pdf'::text, 'image/png'::text, 'image/jpeg'::text, 'text/csv'::text]))),
+    CONSTRAINT files_infected_is_rejected CHECK (((scan_status <> 'infected'::text) OR ((status = 'rejected'::text) AND (rejection_reason = 'infected'::text)))),
+    CONSTRAINT files_module_format CHECK ((module ~ '^[a-z][a-z0-9_]{0,31}$'::text)),
+    CONSTRAINT files_purpose_format CHECK ((purpose ~ '^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]{0,62}$'::text)),
+    CONSTRAINT files_rejected_has_reason CHECK (((status = 'rejected'::text) = (rejection_reason IS NOT NULL))),
+    CONSTRAINT files_rejection_reason_known CHECK ((rejection_reason = ANY (ARRAY['object_missing'::text, 'size_mismatch'::text, 'checksum_mismatch'::text, 'infected'::text, 'scan_failed'::text, 'type_mismatch'::text]))),
+    CONSTRAINT files_retention_category_format CHECK ((retention_category ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT files_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT files_scan_status_known CHECK ((scan_status = ANY (ARRAY['pending'::text, 'clean'::text, 'infected'::text, 'error'::text]))),
+    CONSTRAINT files_sha256_size CHECK ((length(sha256) = 32)),
+    CONSTRAINT files_size_range CHECK (((size_bytes >= 1) AND (size_bytes <= 104857600))),
+    CONSTRAINT files_status_known CHECK ((status = ANY (ARRAY['awaiting_upload'::text, 'uploaded'::text, 'available'::text, 'rejected'::text]))),
+    CONSTRAINT files_upload_window CHECK (((upload_expires_at > created_at) AND (upload_expires_at <= (created_at + '00:15:00'::interval)))),
+    CONSTRAINT files_uploaded_at_set CHECK (((status = 'awaiting_upload'::text) = (uploaded_at IS NULL))),
+    CONSTRAINT files_version_format CHECK (((s3_version_id ~ '^[A-Za-z0-9._+/=-]+$'::text) AND (length(s3_version_id) <= 1024) AND (s3_version_id <> 'null'::text)))
+);
+
+ALTER TABLE ONLY core.files FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.files OWNER TO app_migrator;
+
+--
+-- Name: TABLE files; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.files IS 'Human-managed documents in S3 (data model 2.2; D11): key, version, hash, type, classification, scan result. Not for AI payloads.';
+
+--
+-- Name: COLUMN files.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN files.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.id IS 'class=internal';
+
+--
+-- Name: COLUMN files.purpose; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.purpose IS 'class=internal';
+
+--
+-- Name: COLUMN files.module; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.module IS 'class=internal';
+
+--
+-- Name: COLUMN files.owner_person_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.owner_person_id IS 'class=internal';
+
+--
+-- Name: COLUMN files.s3_key; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.s3_key IS 'class=internal';
+
+--
+-- Name: COLUMN files.s3_version_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.s3_version_id IS 'class=internal';
+
+--
+-- Name: COLUMN files.sha256; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.sha256 IS 'class=internal';
+
+--
+-- Name: COLUMN files.size_bytes; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.size_bytes IS 'class=internal';
+
+--
+-- Name: COLUMN files.content_type; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.content_type IS 'class=internal';
+
+--
+-- Name: COLUMN files.classification; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.classification IS 'class=internal';
+
+--
+-- Name: COLUMN files.retention_category; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.retention_category IS 'class=internal';
+
+--
+-- Name: COLUMN files.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.status IS 'class=internal';
+
+--
+-- Name: COLUMN files.scan_status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.scan_status IS 'class=internal';
+
+--
+-- Name: COLUMN files.rejection_reason; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.rejection_reason IS 'class=internal';
+
+--
+-- Name: COLUMN files.uploaded_by; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.uploaded_by IS 'class=internal';
+
+--
+-- Name: COLUMN files.upload_expires_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.upload_expires_at IS 'class=internal';
+
+--
+-- Name: COLUMN files.uploaded_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.uploaded_at IS 'class=internal';
+
+--
+-- Name: COLUMN files.scanned_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.scanned_at IS 'class=internal';
+
+--
+-- Name: COLUMN files.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN files.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN files.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.files.updated_at IS 'class=internal';
+
+--
+-- Name: letter_file_state(uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_letters
+--
+
+CREATE FUNCTION sis.letter_file_state(p_file_id uuid) RETURNS text
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (SELECT CASE WHEN ((f.status = 'available'::text) AND (f.scan_status = 'clean'::text) AND (f.s3_version_id IS NOT NULL)) THEN 'available'::text WHEN (f.status = 'rejected'::text) THEN 'rejected'::text ELSE 'checking'::text END AS "case" FROM core.files f WHERE ((letter_file_state.p_file_id IS NOT NULL) AND (f.tenant_id = app.hq_tenant_id()) AND (f.id = letter_file_state.p_file_id)));
+
+ALTER FUNCTION sis.letter_file_state(p_file_id uuid) OWNER TO fn_sis_letters;
+
+--
+-- Name: FUNCTION letter_file_state(p_file_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_letters
+--
+
+COMMENT ON FUNCTION sis.letter_file_state(p_file_id uuid) IS 'checking, available or rejected for a letter''s generated file (task 58).';
+
+--
+-- Name: enrolment_letters; Type: TABLE; Schema: sis; Owner: app_migrator
+--
+
+CREATE TABLE sis.enrolment_letters (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    student_id uuid NOT NULL,
+    program_enrollment_id uuid NOT NULL,
+    purpose text NOT NULL,
+    status text DEFAULT 'requested'::text NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    decided_by uuid,
+    decided_at timestamp with time zone,
+    reject_reason_code text,
+    issued_on date,
+    student_number text,
+    program_code text,
+    program_name text,
+    program_version_no integer,
+    qualification_level text,
+    awarding_body text,
+    delivery_mode text,
+    started_on date,
+    duration_months integer,
+    facts_sha256 bytea,
+    file_id uuid,
+    reference_sha256 bytea,
+    revoked_by uuid,
+    revoked_at timestamp with time zone,
+    revoke_reason_code text,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT enrolment_letters_facts_size CHECK ((length(facts_sha256) = 32)),
+    CONSTRAINT enrolment_letters_not_own CHECK (((decided_by <> student_id) AND (revoked_by <> student_id))),
+    CONSTRAINT enrolment_letters_number_format CHECK ((student_number ~ '^S[0-9]{9}$'::text)),
+    CONSTRAINT enrolment_letters_purpose_known CHECK ((purpose = ANY (ARRAY['visa'::text, 'employment'::text, 'banking'::text, 'education'::text, 'other'::text]))),
+    CONSTRAINT enrolment_letters_reference_size CHECK ((length(reference_sha256) = 32)),
+    CONSTRAINT enrolment_letters_reject_reason_known CHECK ((reject_reason_code = ANY (ARRAY['not_enrolled'::text, 'record_mismatch'::text, 'duplicate_request'::text, 'other'::text]))),
+    CONSTRAINT enrolment_letters_revoke_reason_known CHECK ((revoke_reason_code = ANY (ARRAY['issued_in_error'::text, 'record_changed'::text, 'student_request'::text, 'other'::text]))),
+    CONSTRAINT enrolment_letters_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT enrolment_letters_shape CHECK ((((status = 'requested'::text) AND (decided_by IS NULL) AND (decided_at IS NULL) AND (reject_reason_code IS NULL) AND (issued_on IS NULL) AND (facts_sha256 IS NULL) AND (file_id IS NULL) AND (reference_sha256 IS NULL) AND (revoked_by IS NULL)) OR ((status = 'rejected'::text) AND (decided_by IS NOT NULL) AND (decided_at IS NOT NULL) AND (reject_reason_code IS NOT NULL) AND (issued_on IS NULL) AND (file_id IS NULL) AND (reference_sha256 IS NULL) AND (revoked_by IS NULL)) OR ((status = ANY (ARRAY['issued'::text, 'revoked'::text])) AND (decided_by IS NOT NULL) AND (decided_at IS NOT NULL) AND (reject_reason_code IS NULL) AND (issued_on IS NOT NULL) AND (student_number IS NOT NULL) AND (program_code IS NOT NULL) AND (program_name IS NOT NULL) AND (program_version_no IS NOT NULL) AND (qualification_level IS NOT NULL) AND (awarding_body IS NOT NULL) AND (delivery_mode IS NOT NULL) AND (started_on IS NOT NULL) AND (duration_months IS NOT NULL) AND (facts_sha256 IS NOT NULL) AND (file_id IS NOT NULL) AND (reference_sha256 IS NOT NULL) AND ((status = 'revoked'::text) = ((revoked_by IS NOT NULL) AND (revoked_at IS NOT NULL) AND (revoke_reason_code IS NOT NULL)))))),
+    CONSTRAINT enrolment_letters_status_known CHECK ((status = ANY (ARRAY['requested'::text, 'issued'::text, 'rejected'::text, 'revoked'::text])))
+);
+
+ALTER TABLE ONLY sis.enrolment_letters FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE sis.enrolment_letters OWNER TO app_migrator;
+
+--
+-- Name: TABLE enrolment_letters; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON TABLE sis.enrolment_letters IS 'Enrolment letters: requested by the student, approved by a registrar, issued with frozen facts and a hashed verification reference (CMS-SIS-06; task 58).';
+
+--
+-- Name: COLUMN enrolment_letters.id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.id IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.student_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.student_id IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.program_enrollment_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.program_enrollment_id IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.purpose; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.purpose IS 'class=confidential';
+
+--
+-- Name: COLUMN enrolment_letters.status; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.status IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.requested_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.requested_at IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.decided_by; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.decided_by IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.decided_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.decided_at IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.reject_reason_code; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.reject_reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.issued_on; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.issued_on IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.student_number; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.student_number IS 'class=confidential';
+
+--
+-- Name: COLUMN enrolment_letters.program_code; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.program_code IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.program_name; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.program_name IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.program_version_no; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.program_version_no IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.qualification_level; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.qualification_level IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.awarding_body; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.awarding_body IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.delivery_mode; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.delivery_mode IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.started_on; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.started_on IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.duration_months; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.duration_months IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.facts_sha256; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.facts_sha256 IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.file_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.file_id IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.reference_sha256; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.reference_sha256 IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.revoked_by; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.revoked_by IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.revoked_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.revoked_at IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.revoke_reason_code; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.revoke_reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.row_version; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.created_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN enrolment_letters.updated_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.enrolment_letters.updated_at IS 'class=internal';
+
+--
+-- Name: letter_for_registrar(uuid, boolean); Type: FUNCTION; Schema: sis; Owner: fn_sis_letters
+--
+
+CREATE FUNCTION sis.letter_for_registrar(p_letter_id uuid, p_lock boolean) RETURNS sis.enrolment_letters
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_letter sis.enrolment_letters;
+BEGIN
+  IF NOT core.caller_may_approve_letters() THEN
+    RAISE EXCEPTION 'sis.permission_denied: the caller may not do this'
+      USING ERRCODE = '42501';
+  END IF;
+  IF p_lock THEN
+    SELECT l.* INTO v_letter FROM sis.enrolment_letters l WHERE l.id = p_letter_id FOR UPDATE;
+  ELSE
+    SELECT l.* INTO v_letter FROM sis.enrolment_letters l WHERE l.id = p_letter_id;
+  END IF;
+  IF v_letter.id IS NULL THEN
+    RAISE EXCEPTION 'sis.letter_not_found: no such letter' USING ERRCODE = 'no_data_found';
+  END IF;
+  IF v_letter.student_id = app.person_id() THEN
+    RAISE EXCEPTION 'sis.letter_own: nobody decides about their own letter'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN v_letter;
+END
+$$;
+
+ALTER FUNCTION sis.letter_for_registrar(p_letter_id uuid, p_lock boolean) OWNER TO fn_sis_letters;
+
+--
+-- Name: FUNCTION letter_for_registrar(p_letter_id uuid, p_lock boolean); Type: COMMENT; Schema: sis; Owner: fn_sis_letters
+--
+
+COMMENT ON FUNCTION sis.letter_for_registrar(p_letter_id uuid, p_lock boolean) IS 'An enrolment letter the calling registrar may decide, optionally locked (task 58).';
+
+--
+-- Name: letter_issue_date(); Type: FUNCTION; Schema: sis; Owner: fn_sis_letters
+--
+
+CREATE FUNCTION sis.letter_issue_date() RETURNS date
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((now() AT TIME ZONE 'UTC'::text))::date;
+
+ALTER FUNCTION sis.letter_issue_date() OWNER TO fn_sis_letters;
+
+--
+-- Name: FUNCTION letter_issue_date(); Type: COMMENT; Schema: sis; Owner: fn_sis_letters
+--
+
+COMMENT ON FUNCTION sis.letter_issue_date() IS 'The issue date of an enrolment letter: today in UTC (D7; task 58).';
+
+--
+-- Name: letter_live_facts(uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_letters
+--
+
+CREATE FUNCTION sis.letter_live_facts(p_student_id uuid, p_program_enrollment_id uuid) RETURNS TABLE(student_number text, program_code text, program_name text, program_version_no integer, qualification_level text, awarding_body text, delivery_mode text, started_on date, duration_months integer)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT s.student_number, p.code, p.name, v.version_no, a.qualification_level,
+         a.awarding_body, a.delivery_mode, e.started_on, v.duration_months
+    FROM sis.program_enrollments e
+    JOIN sis.students s ON s.student_id = e.student_id
+    JOIN curriculum.program_versions v ON v.id = e.program_version_id
+    JOIN curriculum.programs p ON p.id = v.program_id
+    JOIN compliance.program_authorizations a ON a.id = e.program_authorization_id
+   WHERE e.student_id = p_student_id AND e.id = p_program_enrollment_id
+     AND e.status = 'active'
+$$;
+
+ALTER FUNCTION sis.letter_live_facts(p_student_id uuid, p_program_enrollment_id uuid) OWNER TO fn_sis_letters;
+
+--
+-- Name: FUNCTION letter_live_facts(p_student_id uuid, p_program_enrollment_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_letters
+--
+
+COMMENT ON FUNCTION sis.letter_live_facts(p_student_id uuid, p_program_enrollment_id uuid) IS 'The verified facts an enrolment letter states for an active enrollment (task 58).';
+
+--
 -- Name: mark_enrollment_alert_published(uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_enrollment
 --
 
@@ -30350,6 +31124,31 @@ ALTER FUNCTION sis.mark_enrollment_alert_published(p_alert_id uuid) OWNER TO fn_
 --
 
 COMMENT ON FUNCTION sis.mark_enrollment_alert_published(p_alert_id uuid) IS 'Marks an enrollment alert published after its core outbox event (task 28 worker).';
+
+--
+-- Name: my_enrolment_letters(); Type: FUNCTION; Schema: sis; Owner: fn_sis_letters
+--
+
+CREATE FUNCTION sis.my_enrolment_letters() RETURNS TABLE(id uuid, program_enrollment_id uuid, purpose text, status text, requested_at timestamp with time zone, decided_at timestamp with time zone, issued_on date, reject_reason_code text, revoked_at timestamp with time zone, file_state text)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT l.id, l.program_enrollment_id, l.purpose, l.status, l.requested_at, l.decided_at,
+         l.issued_on, l.reject_reason_code, l.revoked_at,
+         CASE WHEN l.status = 'issued' THEN sis.letter_file_state(l.file_id) END
+    FROM sis.enrolment_letters l
+   WHERE app.person_id() IS NOT NULL AND l.student_id = app.person_id()
+   ORDER BY l.requested_at DESC, l.id DESC
+   LIMIT 100
+$$;
+
+ALTER FUNCTION sis.my_enrolment_letters() OWNER TO fn_sis_letters;
+
+--
+-- Name: FUNCTION my_enrolment_letters(); Type: COMMENT; Schema: sis; Owner: fn_sis_letters
+--
+
+COMMENT ON FUNCTION sis.my_enrolment_letters() IS 'The calling student''s own enrolment letters, newest first (task 58).';
 
 --
 -- Name: open_enrollment_link(uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_links
@@ -30412,6 +31211,43 @@ ALTER FUNCTION sis.open_enrollment_link(p_program_enrollment_id uuid, p_correlat
 --
 
 COMMENT ON FUNCTION sis.open_enrollment_link(p_program_enrollment_id uuid, p_correlation_id uuid) IS 'Opens the delivering link of an active program enrollment to its recruiting tenant, once (D4; task 28); for fn_sis_enrollment only.';
+
+--
+-- Name: own_enrolment_letter_file(uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_letters
+--
+
+CREATE FUNCTION sis.own_enrolment_letter_file(p_letter_id uuid) RETURNS TABLE(file_id uuid, object_key text, version_id text, content_type text)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_letter sis.enrolment_letters;
+BEGIN
+  SELECT l.* INTO v_letter FROM sis.enrolment_letters l
+   WHERE l.id = p_letter_id AND l.student_id = app.person_id() AND l.status = 'issued';
+  IF v_letter.id IS NULL THEN
+    RAISE EXCEPTION 'sis.letter_not_found: no such letter' USING ERRCODE = 'no_data_found';
+  END IF;
+  RETURN QUERY
+    SELECT f.id, f.s3_key, f.s3_version_id, f.content_type
+      FROM core.files f
+     WHERE f.tenant_id = app.hq_tenant_id() AND f.id = v_letter.file_id
+       AND f.owner_person_id = v_letter.student_id
+       AND f.status = 'available' AND f.scan_status = 'clean' AND f.s3_version_id IS NOT NULL;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'sis.letter_file_not_ready: the letter file is not available yet'
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+END
+$$;
+
+ALTER FUNCTION sis.own_enrolment_letter_file(p_letter_id uuid) OWNER TO fn_sis_letters;
+
+--
+-- Name: FUNCTION own_enrolment_letter_file(p_letter_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_letters
+--
+
+COMMENT ON FUNCTION sis.own_enrolment_letter_file(p_letter_id uuid) IS 'The checked file of the calling student''s own issued enrolment letter (task 58).';
 
 --
 -- Name: pending_enrollment_alerts(integer); Type: FUNCTION; Schema: sis; Owner: fn_sis_enrollment
@@ -30581,6 +31417,143 @@ ALTER FUNCTION sis.refuse_enrolled_offer_withdrawal() OWNER TO fn_sis_enrollment
 --
 
 COMMENT ON FUNCTION sis.refuse_enrolled_offer_withdrawal() IS 'Refuses withdrawing an accepted offer that has become a student record (task 28).';
+
+--
+-- Name: reject_enrolment_letter(uuid, integer, text); Type: FUNCTION; Schema: sis; Owner: fn_sis_letters
+--
+
+CREATE FUNCTION sis.reject_enrolment_letter(p_letter_id uuid, p_row_version integer, p_reason_code text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_letter sis.enrolment_letters := sis.letter_for_registrar(p_letter_id, true);
+BEGIN
+  IF v_letter.status <> 'requested' THEN
+    RAISE EXCEPTION 'sis.letter_not_requested: the letter is not waiting for a decision'
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+  IF v_letter.row_version <> p_row_version THEN
+    RAISE EXCEPTION 'sis.version_conflict: the letter changed'
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+  UPDATE sis.enrolment_letters l
+     SET status = 'rejected', decided_by = app.person_id(), decided_at = pg_catalog.now(),
+         reject_reason_code = p_reason_code, row_version = l.row_version + 1
+   WHERE l.id = v_letter.id;
+END
+$$;
+
+ALTER FUNCTION sis.reject_enrolment_letter(p_letter_id uuid, p_row_version integer, p_reason_code text) OWNER TO fn_sis_letters;
+
+--
+-- Name: FUNCTION reject_enrolment_letter(p_letter_id uuid, p_row_version integer, p_reason_code text); Type: COMMENT; Schema: sis; Owner: fn_sis_letters
+--
+
+COMMENT ON FUNCTION sis.reject_enrolment_letter(p_letter_id uuid, p_row_version integer, p_reason_code text) IS 'A registrar rejects a requested enrolment letter with a reason code (task 58).';
+
+--
+-- Name: request_enrolment_letter(uuid, text); Type: FUNCTION; Schema: sis; Owner: fn_sis_letters
+--
+
+CREATE FUNCTION sis.request_enrolment_letter(p_program_enrollment_id uuid, p_purpose text) RETURNS TABLE(letter_id uuid, created boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_open uuid;
+  v_id uuid;
+BEGIN
+  IF v_me IS NULL OR NOT core.student_may_request_letter() THEN
+    RAISE EXCEPTION 'sis.permission_denied: the caller may not do this'
+      USING ERRCODE = '42501';
+  END IF;
+  -- The student-record lock class (key 37) of the caller: requests of one
+  -- person are counted one at a time.
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868537, pg_catalog.hashtext(v_me::text));
+  IF NOT EXISTS (SELECT 1 FROM sis.letter_live_facts(v_me, p_program_enrollment_id)) THEN
+    RAISE EXCEPTION 'sis.letter_enrollment_invalid: no active enrollment of the caller'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  SELECT l.id INTO v_open FROM sis.enrolment_letters l
+   WHERE l.student_id = v_me AND l.program_enrollment_id = p_program_enrollment_id
+     AND l.status = 'requested';
+  IF v_open IS NOT NULL THEN
+    RETURN QUERY SELECT v_open, false;
+    RETURN;
+  END IF;
+  IF (SELECT pg_catalog.count(*) FROM sis.enrolment_letters l
+       WHERE l.student_id = v_me
+         AND l.requested_at > pg_catalog.now() - interval '30 days') >= 10 THEN
+    RAISE EXCEPTION 'sis.letter_limit: at most 10 letter requests in 30 days'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  INSERT INTO sis.enrolment_letters (student_id, program_enrollment_id, purpose)
+  VALUES (v_me, p_program_enrollment_id, p_purpose)
+  RETURNING id INTO v_id;
+  RETURN QUERY SELECT v_id, true;
+END
+$$;
+
+ALTER FUNCTION sis.request_enrolment_letter(p_program_enrollment_id uuid, p_purpose text) OWNER TO fn_sis_letters;
+
+--
+-- Name: FUNCTION request_enrolment_letter(p_program_enrollment_id uuid, p_purpose text); Type: COMMENT; Schema: sis; Owner: fn_sis_letters
+--
+
+COMMENT ON FUNCTION sis.request_enrolment_letter(p_program_enrollment_id uuid, p_purpose text) IS 'A student asks for an enrolment letter about one of their own active enrollments (task 58).';
+
+--
+-- Name: revoke_enrolment_letter(uuid, integer, text); Type: FUNCTION; Schema: sis; Owner: fn_sis_letters
+--
+
+CREATE FUNCTION sis.revoke_enrolment_letter(p_letter_id uuid, p_row_version integer, p_reason_code text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_letter sis.enrolment_letters := sis.letter_for_registrar(p_letter_id, true);
+BEGIN
+  IF v_letter.status <> 'issued' THEN
+    RAISE EXCEPTION 'sis.letter_not_issued: only an issued letter is revoked'
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+  IF v_letter.row_version <> p_row_version THEN
+    RAISE EXCEPTION 'sis.version_conflict: the letter changed'
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+  UPDATE sis.enrolment_letters l
+     SET status = 'revoked', revoked_by = app.person_id(), revoked_at = pg_catalog.now(),
+         revoke_reason_code = p_reason_code, row_version = l.row_version + 1
+   WHERE l.id = v_letter.id;
+END
+$$;
+
+ALTER FUNCTION sis.revoke_enrolment_letter(p_letter_id uuid, p_row_version integer, p_reason_code text) OWNER TO fn_sis_letters;
+
+--
+-- Name: FUNCTION revoke_enrolment_letter(p_letter_id uuid, p_row_version integer, p_reason_code text); Type: COMMENT; Schema: sis; Owner: fn_sis_letters
+--
+
+COMMENT ON FUNCTION sis.revoke_enrolment_letter(p_letter_id uuid, p_row_version integer, p_reason_code text) IS 'A registrar revokes an issued enrolment letter with a reason code (task 58).';
+
+--
+-- Name: verify_enrolment_letter(bytea); Type: FUNCTION; Schema: sis; Owner: fn_sis_letters
+--
+
+CREATE FUNCTION sis.verify_enrolment_letter(p_reference_sha256 bytea) RETURNS text
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN COALESCE((SELECT CASE l.status WHEN 'issued'::text THEN 'valid'::text ELSE 'revoked'::text END AS "case" FROM sis.enrolment_letters l WHERE ((length(verify_enrolment_letter.p_reference_sha256) = 32) AND (l.reference_sha256 = verify_enrolment_letter.p_reference_sha256) AND (l.status = ANY (ARRAY['issued'::text, 'revoked'::text])))), 'unknown'::text);
+
+ALTER FUNCTION sis.verify_enrolment_letter(p_reference_sha256 bytea) OWNER TO fn_sis_letters;
+
+--
+-- Name: FUNCTION verify_enrolment_letter(p_reference_sha256 bytea); Type: COMMENT; Schema: sis; Owner: fn_sis_letters
+--
+
+COMMENT ON FUNCTION sis.verify_enrolment_letter(p_reference_sha256 bytea) IS 'Public check of an enrolment letter reference: valid, revoked or unknown, nothing else (task 58).';
 
 --
 -- Name: applicant_notices; Type: TABLE; Schema: admissions; Owner: app_migrator
@@ -34546,198 +35519,6 @@ COMMENT ON COLUMN core.data_exports.released_row_count IS 'class=internal';
 --
 
 COMMENT ON COLUMN core.data_exports.created_at IS 'class=internal';
-
---
--- Name: files; Type: TABLE; Schema: core; Owner: app_migrator
---
-
-CREATE TABLE core.files (
-    tenant_id uuid NOT NULL,
-    id uuid DEFAULT app.uuidv7() NOT NULL,
-    purpose text NOT NULL,
-    module text NOT NULL,
-    owner_person_id uuid,
-    s3_key text GENERATED ALWAYS AS ((((
-CASE
-    WHEN (classification = 'sensitive'::text) THEN 'sensitive/'::text
-    ELSE 'tenants/'::text
-END || (tenant_id)::text) || '/files/'::text) || (id)::text)) STORED NOT NULL,
-    s3_version_id text,
-    sha256 bytea NOT NULL,
-    size_bytes bigint NOT NULL,
-    content_type text NOT NULL,
-    classification text NOT NULL,
-    retention_category text NOT NULL,
-    status text DEFAULT 'awaiting_upload'::text NOT NULL,
-    scan_status text DEFAULT 'pending'::text NOT NULL,
-    rejection_reason text,
-    uploaded_by uuid NOT NULL,
-    upload_expires_at timestamp with time zone NOT NULL,
-    uploaded_at timestamp with time zone,
-    scanned_at timestamp with time zone,
-    row_version integer DEFAULT 1 NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT files_available_needs_clean_version CHECK (((status <> 'available'::text) OR ((scan_status = 'clean'::text) AND (s3_version_id IS NOT NULL) AND (scanned_at IS NOT NULL)))),
-    CONSTRAINT files_classification_known CHECK ((classification = ANY (ARRAY['public'::text, 'internal'::text, 'confidential'::text, 'sensitive'::text]))),
-    CONSTRAINT files_content_type_allowed CHECK ((content_type = ANY (ARRAY['application/pdf'::text, 'image/png'::text, 'image/jpeg'::text, 'text/csv'::text]))),
-    CONSTRAINT files_infected_is_rejected CHECK (((scan_status <> 'infected'::text) OR ((status = 'rejected'::text) AND (rejection_reason = 'infected'::text)))),
-    CONSTRAINT files_module_format CHECK ((module ~ '^[a-z][a-z0-9_]{0,31}$'::text)),
-    CONSTRAINT files_purpose_format CHECK ((purpose ~ '^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]{0,62}$'::text)),
-    CONSTRAINT files_rejected_has_reason CHECK (((status = 'rejected'::text) = (rejection_reason IS NOT NULL))),
-    CONSTRAINT files_rejection_reason_known CHECK ((rejection_reason = ANY (ARRAY['object_missing'::text, 'size_mismatch'::text, 'checksum_mismatch'::text, 'infected'::text, 'scan_failed'::text, 'type_mismatch'::text]))),
-    CONSTRAINT files_retention_category_format CHECK ((retention_category ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
-    CONSTRAINT files_row_version_positive CHECK ((row_version > 0)),
-    CONSTRAINT files_scan_status_known CHECK ((scan_status = ANY (ARRAY['pending'::text, 'clean'::text, 'infected'::text, 'error'::text]))),
-    CONSTRAINT files_sha256_size CHECK ((length(sha256) = 32)),
-    CONSTRAINT files_size_range CHECK (((size_bytes >= 1) AND (size_bytes <= 104857600))),
-    CONSTRAINT files_status_known CHECK ((status = ANY (ARRAY['awaiting_upload'::text, 'uploaded'::text, 'available'::text, 'rejected'::text]))),
-    CONSTRAINT files_upload_window CHECK (((upload_expires_at > created_at) AND (upload_expires_at <= (created_at + '00:15:00'::interval)))),
-    CONSTRAINT files_uploaded_at_set CHECK (((status = 'awaiting_upload'::text) = (uploaded_at IS NULL))),
-    CONSTRAINT files_version_format CHECK (((s3_version_id ~ '^[A-Za-z0-9._+/=-]+$'::text) AND (length(s3_version_id) <= 1024) AND (s3_version_id <> 'null'::text)))
-);
-
-ALTER TABLE ONLY core.files FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE core.files OWNER TO app_migrator;
-
---
--- Name: TABLE files; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON TABLE core.files IS 'Human-managed documents in S3 (data model 2.2; D11): key, version, hash, type, classification, scan result. Not for AI payloads.';
-
---
--- Name: COLUMN files.tenant_id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.tenant_id IS 'class=internal';
-
---
--- Name: COLUMN files.id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.id IS 'class=internal';
-
---
--- Name: COLUMN files.purpose; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.purpose IS 'class=internal';
-
---
--- Name: COLUMN files.module; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.module IS 'class=internal';
-
---
--- Name: COLUMN files.owner_person_id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.owner_person_id IS 'class=internal';
-
---
--- Name: COLUMN files.s3_key; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.s3_key IS 'class=internal';
-
---
--- Name: COLUMN files.s3_version_id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.s3_version_id IS 'class=internal';
-
---
--- Name: COLUMN files.sha256; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.sha256 IS 'class=internal';
-
---
--- Name: COLUMN files.size_bytes; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.size_bytes IS 'class=internal';
-
---
--- Name: COLUMN files.content_type; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.content_type IS 'class=internal';
-
---
--- Name: COLUMN files.classification; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.classification IS 'class=internal';
-
---
--- Name: COLUMN files.retention_category; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.retention_category IS 'class=internal';
-
---
--- Name: COLUMN files.status; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.status IS 'class=internal';
-
---
--- Name: COLUMN files.scan_status; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.scan_status IS 'class=internal';
-
---
--- Name: COLUMN files.rejection_reason; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.rejection_reason IS 'class=internal';
-
---
--- Name: COLUMN files.uploaded_by; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.uploaded_by IS 'class=internal';
-
---
--- Name: COLUMN files.upload_expires_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.upload_expires_at IS 'class=internal';
-
---
--- Name: COLUMN files.uploaded_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.uploaded_at IS 'class=internal';
-
---
--- Name: COLUMN files.scanned_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.scanned_at IS 'class=internal';
-
---
--- Name: COLUMN files.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.row_version IS 'class=internal';
-
---
--- Name: COLUMN files.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.created_at IS 'class=internal';
-
---
--- Name: COLUMN files.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.files.updated_at IS 'class=internal';
 
 --
 -- Name: hq_access_alerts; Type: TABLE; Schema: core; Owner: app_migrator
@@ -47943,6 +48724,27 @@ ALTER TABLE ONLY sis.enrollment_alerts
     ADD CONSTRAINT enrollment_alerts_pkey PRIMARY KEY (tenant_id, id);
 
 --
+-- Name: enrolment_letters enrolment_letters_pkey; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.enrolment_letters
+    ADD CONSTRAINT enrolment_letters_pkey PRIMARY KEY (id);
+
+--
+-- Name: enrolment_letters enrolment_letters_reference_unique; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.enrolment_letters
+    ADD CONSTRAINT enrolment_letters_reference_unique UNIQUE (reference_sha256);
+
+--
+-- Name: enrolment_letters enrolment_letters_student_id_unique; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.enrolment_letters
+    ADD CONSTRAINT enrolment_letters_student_id_unique UNIQUE (student_id, id);
+
+--
 -- Name: idempotency_keys idempotency_keys_pkey; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
 --
 
@@ -49374,6 +50176,24 @@ CREATE INDEX course_offerings_session_idx ON sis.course_offerings USING btree (s
 --
 
 CREATE INDEX enrollment_alerts_pending_idx ON sis.enrollment_alerts USING btree (tenant_id, created_at) WHERE (published_at IS NULL);
+
+--
+-- Name: enrolment_letters_one_open_idx; Type: INDEX; Schema: sis; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX enrolment_letters_one_open_idx ON sis.enrolment_letters USING btree (program_enrollment_id) WHERE (status = 'requested'::text);
+
+--
+-- Name: enrolment_letters_queue_idx; Type: INDEX; Schema: sis; Owner: app_migrator
+--
+
+CREATE INDEX enrolment_letters_queue_idx ON sis.enrolment_letters USING btree (status, id);
+
+--
+-- Name: enrolment_letters_student_idx; Type: INDEX; Schema: sis; Owner: app_migrator
+--
+
+CREATE INDEX enrolment_letters_student_idx ON sis.enrolment_letters USING btree (student_id, requested_at);
 
 --
 -- Name: idempotency_keys_expiry_idx; Type: INDEX; Schema: sis; Owner: app_migrator
@@ -52172,6 +52992,12 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON sis.status_history FOR
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON sis.students FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: enrolment_letters append_only_truncate; Type: TRIGGER; Schema: sis; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON sis.enrolment_letters FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: program_enrollments append_only_truncate; Type: TRIGGER; Schema: sis; Owner: app_migrator
 --
 
@@ -52212,6 +53038,12 @@ CREATE TRIGGER check_structure_row BEFORE INSERT OR UPDATE ON sis.intakes FOR EA
 --
 
 CREATE TRIGGER check_structure_row BEFORE INSERT OR UPDATE ON sis.sections FOR EACH ROW EXECUTE FUNCTION sis.check_structure_row();
+
+--
+-- Name: enrolment_letters guard_change; Type: TRIGGER; Schema: sis; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE DELETE OR UPDATE ON sis.enrolment_letters FOR EACH ROW EXECUTE FUNCTION sis.guard_enrolment_letter_change();
 
 --
 -- Name: program_enrollments guard_change; Type: TRIGGER; Schema: sis; Owner: app_migrator
@@ -53751,6 +54583,13 @@ ALTER TABLE ONLY sis.academic_sessions
 
 ALTER TABLE ONLY sis.course_offerings
     ADD CONSTRAINT course_offerings_session_id_fkey FOREIGN KEY (session_id) REFERENCES sis.academic_sessions(id);
+
+--
+-- Name: enrolment_letters enrolment_letters_student_id_program_enrollment_id_fkey; Type: FK CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.enrolment_letters
+    ADD CONSTRAINT enrolment_letters_student_id_program_enrollment_id_fkey FOREIGN KEY (student_id, program_enrollment_id) REFERENCES sis.program_enrollments(student_id, id);
 
 --
 -- Name: intakes intakes_session_id_fkey; Type: FK CONSTRAINT; Schema: sis; Owner: app_migrator
@@ -55750,6 +56589,12 @@ ALTER TABLE core.privacy_erasures ENABLE ROW LEVEL SECURITY;
 --
 
 ALTER TABLE core.role_grants ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: files sis_letters_select; Type: POLICY; Schema: core; Owner: app_migrator
+--
+
+CREATE POLICY sis_letters_select ON core.files FOR SELECT TO fn_sis_letters USING (((tenant_id = app.hq_tenant_id()) AND (purpose = 'sis.enrolment_letter'::text)));
 
 --
 -- Name: status_history; Type: ROW SECURITY; Schema: core; Owner: app_migrator
@@ -58526,6 +59371,12 @@ CREATE POLICY enrollment_select ON sis.students FOR SELECT TO fn_sis_enrollment 
 CREATE POLICY enrollment_update ON sis.enrollment_alerts FOR UPDATE TO fn_sis_enrollment USING ((published_at IS NULL)) WITH CHECK ((published_at IS NOT NULL));
 
 --
+-- Name: enrolment_letters; Type: ROW SECURITY; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE sis.enrolment_letters ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: student_tenant_links fn_links_insert; Type: POLICY; Schema: sis; Owner: app_migrator
 --
 
@@ -58580,6 +59431,12 @@ ALTER TABLE sis.idempotency_keys ENABLE ROW LEVEL SECURITY;
 CREATE POLICY idempotency_keys_insert ON sis.idempotency_keys FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (principal_id = ( SELECT app.person_id() AS person_id))));
 
 --
+-- Name: idempotency_keys idempotency_keys_insert_self; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_insert_self ON sis.idempotency_keys FOR INSERT TO app_api WITH CHECK (((tenant_id = app.hq_tenant_id()) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
 -- Name: idempotency_keys idempotency_keys_purge_delete; Type: POLICY; Schema: sis; Owner: app_migrator
 --
 
@@ -58596,6 +59453,42 @@ CREATE POLICY idempotency_keys_purge_select ON sis.idempotency_keys FOR SELECT T
 --
 
 CREATE POLICY idempotency_keys_select ON sis.idempotency_keys FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: idempotency_keys idempotency_keys_select_self; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY idempotency_keys_select_self ON sis.idempotency_keys FOR SELECT TO app_api USING (((tenant_id = app.hq_tenant_id()) AND (principal_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: enrolment_letters letters_insert; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY letters_insert ON sis.enrolment_letters FOR INSERT TO fn_sis_letters WITH CHECK (((status = 'requested'::text) AND (student_id = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: enrolment_letters letters_select; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY letters_select ON sis.enrolment_letters FOR SELECT TO fn_sis_letters USING (true);
+
+--
+-- Name: program_enrollments letters_select; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY letters_select ON sis.program_enrollments FOR SELECT TO fn_sis_letters USING (true);
+
+--
+-- Name: students letters_select; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY letters_select ON sis.students FOR SELECT TO fn_sis_letters USING (true);
+
+--
+-- Name: enrolment_letters letters_update; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY letters_update ON sis.enrolment_letters FOR UPDATE TO fn_sis_letters USING (true) WITH CHECK (true);
 
 --
 -- Name: student_tenant_links links_hq_select; Type: POLICY; Schema: sis; Owner: app_migrator
@@ -58708,6 +59601,7 @@ GRANT USAGE ON SCHEMA app TO fn_admissions_equivalence;
 GRANT USAGE ON SCHEMA app TO fn_services_helpdesk;
 GRANT USAGE ON SCHEMA app TO fn_franchise_renewal;
 GRANT USAGE ON SCHEMA app TO fn_admissions_lead_cap;
+GRANT USAGE ON SCHEMA app TO fn_sis_letters;
 
 --
 -- Name: SCHEMA audit; Type: ACL; Schema: -; Owner: app_migrator
@@ -58744,6 +59638,7 @@ GRANT USAGE ON SCHEMA compliance TO app_refdata_sync;
 GRANT USAGE ON SCHEMA compliance TO fn_core_refdata;
 GRANT USAGE ON SCHEMA compliance TO fn_core_tenancy;
 GRANT USAGE ON SCHEMA compliance TO fn_sis_enrollment;
+GRANT USAGE ON SCHEMA compliance TO fn_sis_letters;
 
 --
 -- Name: SCHEMA core; Type: ACL; Schema: -; Owner: app_migrator
@@ -58772,6 +59667,7 @@ GRANT USAGE ON SCHEMA core TO fn_admissions_equivalence;
 GRANT USAGE ON SCHEMA core TO fn_services_helpdesk;
 GRANT USAGE ON SCHEMA core TO fn_franchise_renewal;
 GRANT USAGE ON SCHEMA core TO fn_admissions_lead_cap;
+GRANT USAGE ON SCHEMA core TO fn_sis_letters;
 
 --
 -- Name: SCHEMA curriculum; Type: ACL; Schema: -; Owner: app_migrator
@@ -58784,6 +59680,7 @@ GRANT USAGE ON SCHEMA curriculum TO app_refdata_sync;
 GRANT USAGE ON SCHEMA curriculum TO fn_core_refdata;
 GRANT USAGE ON SCHEMA curriculum TO fn_admissions_eligibility;
 GRANT USAGE ON SCHEMA curriculum TO fn_admissions_equivalence;
+GRANT USAGE ON SCHEMA curriculum TO fn_sis_letters;
 
 --
 -- Name: SCHEMA finance; Type: ACL; Schema: -; Owner: app_migrator
@@ -58878,6 +59775,7 @@ GRANT USAGE ON SCHEMA sis TO fn_sis_retention;
 GRANT USAGE ON SCHEMA sis TO fn_sis_enrollment;
 GRANT USAGE ON SCHEMA sis TO fn_sis_links;
 GRANT USAGE ON SCHEMA sis TO fn_core_person_links;
+GRANT USAGE ON SCHEMA sis TO fn_sis_letters;
 
 --
 -- Name: FUNCTION applicant_notice(p_notice_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
@@ -58935,6 +59833,7 @@ GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_equivalence;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_services_helpdesk;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_franchise_renewal;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_lead_cap;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_letters;
 
 --
 -- Name: TABLE applications; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -59692,6 +60591,7 @@ GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_links;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_equivalence;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_services_helpdesk;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_franchise_renewal;
+GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_letters;
 
 --
 -- Name: FUNCTION outbox_insert_guard(); Type: ACL; Schema: app; Owner: app_migrator
@@ -59741,6 +60641,7 @@ GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_equivalence;
 GRANT ALL ON FUNCTION app.person_id() TO fn_services_helpdesk;
 GRANT ALL ON FUNCTION app.person_id() TO fn_franchise_renewal;
 GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_lead_cap;
+GRANT ALL ON FUNCTION app.person_id() TO fn_sis_letters;
 
 --
 -- Name: FUNCTION refuse_append_only_change(); Type: ACL; Schema: app; Owner: app_migrator
@@ -59847,6 +60748,7 @@ GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_equivalence;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_services_helpdesk;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_franchise_renewal;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_lead_cap;
+GRANT ALL ON FUNCTION app.tenant_ids() TO fn_sis_letters;
 
 --
 -- Name: FUNCTION add_truncate_guards(); Type: ACL; Schema: audit; Owner: app_migrator
@@ -60524,6 +61426,13 @@ GRANT ALL ON FUNCTION core.caller_holds_ticket_permission(p_tenant_id uuid, p_pe
 
 REVOKE ALL ON FUNCTION core.caller_holds_waiver_permission(p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.caller_holds_waiver_permission(p_tenant_id uuid, p_permission_code text) TO fn_admissions_offers;
+
+--
+-- Name: FUNCTION caller_may_approve_letters(); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_may_approve_letters() FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_may_approve_letters() TO fn_sis_letters;
 
 --
 -- Name: FUNCTION caller_may_set_lead_cap(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -61771,6 +62680,13 @@ GRANT ALL ON FUNCTION core.set_tenant_status(p_tenant_id uuid, p_status text, p_
 
 REVOKE ALL ON FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text) TO app_worker;
+
+--
+-- Name: FUNCTION student_may_request_letter(); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.student_may_request_letter() FROM PUBLIC;
+GRANT ALL ON FUNCTION core.student_may_request_letter() TO fn_sis_letters;
 
 --
 -- Name: FUNCTION tenant_birth_status_guard(); Type: ACL; Schema: core; Owner: app_migrator
@@ -65119,6 +66035,26 @@ REVOKE ALL ON FUNCTION sis.enrollment_alert(p_alert_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION sis.enrollment_alert(p_alert_id uuid) TO app_worker;
 
 --
+-- Name: FUNCTION enrolment_letter_for_registrar(p_letter_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_letters
+--
+
+REVOKE ALL ON FUNCTION sis.enrolment_letter_for_registrar(p_letter_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.enrolment_letter_for_registrar(p_letter_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION enrolment_letter_queue(p_status text, p_limit integer, p_before_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_letters
+--
+
+REVOKE ALL ON FUNCTION sis.enrolment_letter_queue(p_status text, p_limit integer, p_before_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.enrolment_letter_queue(p_status text, p_limit integer, p_before_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION guard_enrolment_letter_change(); Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION sis.guard_enrolment_letter_change() FROM PUBLIC;
+
+--
 -- Name: FUNCTION guard_program_enrollment_change(); Type: ACL; Schema: sis; Owner: app_migrator
 --
 
@@ -65137,6 +66073,337 @@ REVOKE ALL ON FUNCTION sis.guard_structure_write() FROM PUBLIC;
 REVOKE ALL ON FUNCTION sis.guard_student_link_change() FROM PUBLIC;
 
 --
+-- Name: FUNCTION issue_enrolment_letter(p_letter_id uuid, p_row_version integer, p_facts_sha256 bytea, p_file_id uuid, p_reference_sha256 bytea); Type: ACL; Schema: sis; Owner: fn_sis_letters
+--
+
+REVOKE ALL ON FUNCTION sis.issue_enrolment_letter(p_letter_id uuid, p_row_version integer, p_facts_sha256 bytea, p_file_id uuid, p_reference_sha256 bytea) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.issue_enrolment_letter(p_letter_id uuid, p_row_version integer, p_facts_sha256 bytea, p_file_id uuid, p_reference_sha256 bytea) TO app_api;
+
+--
+-- Name: FUNCTION letter_facts_sha256(p_letter_id uuid, p_student_number text, p_program_code text, p_program_name text, p_program_version_no integer, p_qualification_level text, p_awarding_body text, p_delivery_mode text, p_started_on date, p_duration_months integer, p_issued_on date); Type: ACL; Schema: sis; Owner: fn_sis_letters
+--
+
+REVOKE ALL ON FUNCTION sis.letter_facts_sha256(p_letter_id uuid, p_student_number text, p_program_code text, p_program_name text, p_program_version_no integer, p_qualification_level text, p_awarding_body text, p_delivery_mode text, p_started_on date, p_duration_months integer, p_issued_on date) FROM PUBLIC;
+
+--
+-- Name: TABLE files; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.files TO app_api;
+GRANT SELECT ON TABLE core.files TO app_worker;
+
+--
+-- Name: COLUMN files.tenant_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE core.files TO app_api;
+GRANT SELECT(tenant_id) ON TABLE core.files TO fn_admissions_eligibility;
+GRANT SELECT(tenant_id) ON TABLE core.files TO fn_admissions_equivalence;
+GRANT SELECT(tenant_id) ON TABLE core.files TO fn_sis_letters;
+
+--
+-- Name: COLUMN files.id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE core.files TO fn_admissions_eligibility;
+GRANT SELECT(id) ON TABLE core.files TO fn_admissions_equivalence;
+GRANT SELECT(id) ON TABLE core.files TO fn_sis_letters;
+
+--
+-- Name: COLUMN files.purpose; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(purpose) ON TABLE core.files TO app_api;
+GRANT SELECT(purpose) ON TABLE core.files TO fn_admissions_eligibility;
+GRANT SELECT(purpose) ON TABLE core.files TO fn_admissions_equivalence;
+GRANT SELECT(purpose) ON TABLE core.files TO fn_sis_letters;
+
+--
+-- Name: COLUMN files.module; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(module) ON TABLE core.files TO app_api;
+
+--
+-- Name: COLUMN files.owner_person_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(owner_person_id) ON TABLE core.files TO app_api;
+GRANT SELECT(owner_person_id) ON TABLE core.files TO fn_sis_letters;
+
+--
+-- Name: COLUMN files.s3_key; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(s3_key) ON TABLE core.files TO fn_admissions_eligibility;
+GRANT SELECT(s3_key) ON TABLE core.files TO fn_admissions_equivalence;
+GRANT SELECT(s3_key) ON TABLE core.files TO fn_sis_letters;
+
+--
+-- Name: COLUMN files.s3_version_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(s3_version_id) ON TABLE core.files TO app_worker;
+GRANT SELECT(s3_version_id) ON TABLE core.files TO fn_admissions_eligibility;
+GRANT SELECT(s3_version_id) ON TABLE core.files TO fn_admissions_equivalence;
+GRANT SELECT(s3_version_id) ON TABLE core.files TO fn_sis_letters;
+
+--
+-- Name: COLUMN files.sha256; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(sha256) ON TABLE core.files TO app_api;
+
+--
+-- Name: COLUMN files.size_bytes; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(size_bytes) ON TABLE core.files TO app_api;
+
+--
+-- Name: COLUMN files.content_type; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(content_type) ON TABLE core.files TO app_api;
+GRANT SELECT(content_type) ON TABLE core.files TO fn_admissions_eligibility;
+GRANT SELECT(content_type) ON TABLE core.files TO fn_admissions_equivalence;
+GRANT SELECT(content_type) ON TABLE core.files TO fn_sis_letters;
+
+--
+-- Name: COLUMN files.classification; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(classification) ON TABLE core.files TO app_api;
+
+--
+-- Name: COLUMN files.retention_category; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(retention_category) ON TABLE core.files TO app_api;
+
+--
+-- Name: COLUMN files.status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE core.files TO app_api;
+GRANT UPDATE(status) ON TABLE core.files TO app_worker;
+GRANT SELECT(status) ON TABLE core.files TO fn_admissions_eligibility;
+GRANT SELECT(status) ON TABLE core.files TO fn_admissions_equivalence;
+GRANT SELECT(status) ON TABLE core.files TO fn_sis_letters;
+
+--
+-- Name: COLUMN files.scan_status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(scan_status) ON TABLE core.files TO app_worker;
+GRANT SELECT(scan_status) ON TABLE core.files TO fn_admissions_eligibility;
+GRANT SELECT(scan_status) ON TABLE core.files TO fn_admissions_equivalence;
+GRANT SELECT(scan_status) ON TABLE core.files TO fn_sis_letters;
+
+--
+-- Name: COLUMN files.rejection_reason; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(rejection_reason) ON TABLE core.files TO app_worker;
+
+--
+-- Name: COLUMN files.uploaded_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(uploaded_by) ON TABLE core.files TO app_api;
+GRANT SELECT(uploaded_by) ON TABLE core.files TO fn_admissions_eligibility;
+GRANT SELECT(uploaded_by) ON TABLE core.files TO fn_admissions_equivalence;
+GRANT SELECT(uploaded_by) ON TABLE core.files TO fn_sis_letters;
+
+--
+-- Name: COLUMN files.upload_expires_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT INSERT(upload_expires_at) ON TABLE core.files TO app_api;
+
+--
+-- Name: COLUMN files.uploaded_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(uploaded_at) ON TABLE core.files TO app_api;
+
+--
+-- Name: COLUMN files.scanned_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(scanned_at) ON TABLE core.files TO app_worker;
+
+--
+-- Name: COLUMN files.row_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(row_version) ON TABLE core.files TO app_api;
+GRANT UPDATE(row_version) ON TABLE core.files TO app_worker;
+
+--
+-- Name: COLUMN files.updated_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE core.files TO app_api;
+GRANT UPDATE(updated_at) ON TABLE core.files TO app_worker;
+
+--
+-- Name: FUNCTION letter_file_state(p_file_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_letters
+--
+
+REVOKE ALL ON FUNCTION sis.letter_file_state(p_file_id uuid) FROM PUBLIC;
+
+--
+-- Name: TABLE enrolment_letters; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.status; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.decided_by; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(decided_by) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.decided_at; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(decided_at) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.reject_reason_code; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(reject_reason_code) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.issued_on; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(issued_on) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.student_number; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(student_number) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.program_code; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(program_code) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.program_name; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(program_name) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.program_version_no; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(program_version_no) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.qualification_level; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(qualification_level) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.awarding_body; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(awarding_body) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.delivery_mode; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(delivery_mode) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.started_on; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(started_on) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.duration_months; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(duration_months) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.facts_sha256; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(facts_sha256) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.file_id; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(file_id) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.reference_sha256; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(reference_sha256) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.revoked_by; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(revoked_by) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.revoked_at; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(revoked_at) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.revoke_reason_code; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(revoke_reason_code) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: COLUMN enrolment_letters.row_version; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(row_version) ON TABLE sis.enrolment_letters TO fn_sis_letters;
+
+--
+-- Name: FUNCTION letter_for_registrar(p_letter_id uuid, p_lock boolean); Type: ACL; Schema: sis; Owner: fn_sis_letters
+--
+
+REVOKE ALL ON FUNCTION sis.letter_for_registrar(p_letter_id uuid, p_lock boolean) FROM PUBLIC;
+
+--
+-- Name: FUNCTION letter_issue_date(); Type: ACL; Schema: sis; Owner: fn_sis_letters
+--
+
+REVOKE ALL ON FUNCTION sis.letter_issue_date() FROM PUBLIC;
+
+--
+-- Name: FUNCTION letter_live_facts(p_student_id uuid, p_program_enrollment_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_letters
+--
+
+REVOKE ALL ON FUNCTION sis.letter_live_facts(p_student_id uuid, p_program_enrollment_id uuid) FROM PUBLIC;
+
+--
 -- Name: FUNCTION mark_enrollment_alert_published(p_alert_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_enrollment
 --
 
@@ -65144,11 +66411,25 @@ REVOKE ALL ON FUNCTION sis.mark_enrollment_alert_published(p_alert_id uuid) FROM
 GRANT ALL ON FUNCTION sis.mark_enrollment_alert_published(p_alert_id uuid) TO app_worker;
 
 --
+-- Name: FUNCTION my_enrolment_letters(); Type: ACL; Schema: sis; Owner: fn_sis_letters
+--
+
+REVOKE ALL ON FUNCTION sis.my_enrolment_letters() FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.my_enrolment_letters() TO app_api;
+
+--
 -- Name: FUNCTION open_enrollment_link(p_program_enrollment_id uuid, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_links
 --
 
 REVOKE ALL ON FUNCTION sis.open_enrollment_link(p_program_enrollment_id uuid, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION sis.open_enrollment_link(p_program_enrollment_id uuid, p_correlation_id uuid) TO fn_sis_enrollment;
+
+--
+-- Name: FUNCTION own_enrolment_letter_file(p_letter_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_letters
+--
+
+REVOKE ALL ON FUNCTION sis.own_enrolment_letter_file(p_letter_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.own_enrolment_letter_file(p_letter_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION pending_enrollment_alerts(p_limit integer); Type: ACL; Schema: sis; Owner: fn_sis_enrollment
@@ -65184,6 +66465,34 @@ GRANT ALL ON FUNCTION sis.raise_enrollment_alert(p_application_id uuid) TO app_w
 --
 
 REVOKE ALL ON FUNCTION sis.refuse_enrolled_offer_withdrawal() FROM PUBLIC;
+
+--
+-- Name: FUNCTION reject_enrolment_letter(p_letter_id uuid, p_row_version integer, p_reason_code text); Type: ACL; Schema: sis; Owner: fn_sis_letters
+--
+
+REVOKE ALL ON FUNCTION sis.reject_enrolment_letter(p_letter_id uuid, p_row_version integer, p_reason_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.reject_enrolment_letter(p_letter_id uuid, p_row_version integer, p_reason_code text) TO app_api;
+
+--
+-- Name: FUNCTION request_enrolment_letter(p_program_enrollment_id uuid, p_purpose text); Type: ACL; Schema: sis; Owner: fn_sis_letters
+--
+
+REVOKE ALL ON FUNCTION sis.request_enrolment_letter(p_program_enrollment_id uuid, p_purpose text) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.request_enrolment_letter(p_program_enrollment_id uuid, p_purpose text) TO app_api;
+
+--
+-- Name: FUNCTION revoke_enrolment_letter(p_letter_id uuid, p_row_version integer, p_reason_code text); Type: ACL; Schema: sis; Owner: fn_sis_letters
+--
+
+REVOKE ALL ON FUNCTION sis.revoke_enrolment_letter(p_letter_id uuid, p_row_version integer, p_reason_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.revoke_enrolment_letter(p_letter_id uuid, p_row_version integer, p_reason_code text) TO app_api;
+
+--
+-- Name: FUNCTION verify_enrolment_letter(p_reference_sha256 bytea); Type: ACL; Schema: sis; Owner: fn_sis_letters
+--
+
+REVOKE ALL ON FUNCTION sis.verify_enrolment_letter(p_reference_sha256 bytea) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.verify_enrolment_letter(p_reference_sha256 bytea) TO app_api;
 
 --
 -- Name: TABLE applicant_notices; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -67325,6 +68634,7 @@ GRANT SELECT,INSERT,UPDATE ON TABLE compliance.program_authorizations TO app_ref
 --
 
 GRANT SELECT(id) ON TABLE compliance.program_authorizations TO fn_sis_enrollment;
+GRANT SELECT(id) ON TABLE compliance.program_authorizations TO fn_sis_letters;
 
 --
 -- Name: COLUMN program_authorizations.program_version_id; Type: ACL; Schema: compliance; Owner: app_migrator
@@ -67343,6 +68653,19 @@ GRANT SELECT(country_code) ON TABLE compliance.program_authorizations TO fn_sis_
 --
 
 GRANT SELECT(delivery_mode) ON TABLE compliance.program_authorizations TO fn_sis_enrollment;
+GRANT SELECT(delivery_mode) ON TABLE compliance.program_authorizations TO fn_sis_letters;
+
+--
+-- Name: COLUMN program_authorizations.awarding_body; Type: ACL; Schema: compliance; Owner: app_migrator
+--
+
+GRANT SELECT(awarding_body) ON TABLE compliance.program_authorizations TO fn_sis_letters;
+
+--
+-- Name: COLUMN program_authorizations.qualification_level; Type: ACL; Schema: compliance; Owner: app_migrator
+--
+
+GRANT SELECT(qualification_level) ON TABLE compliance.program_authorizations TO fn_sis_letters;
 
 --
 -- Name: COLUMN program_authorizations.valid_from; Type: ACL; Schema: compliance; Owner: app_migrator
@@ -67484,158 +68807,6 @@ GRANT UPDATE(released_tenant_count) ON TABLE core.data_exports TO fn_core_identi
 --
 
 GRANT UPDATE(released_row_count) ON TABLE core.data_exports TO fn_core_identity;
-
---
--- Name: TABLE files; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE core.files TO app_api;
-GRANT SELECT ON TABLE core.files TO app_worker;
-
---
--- Name: COLUMN files.tenant_id; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT INSERT(tenant_id) ON TABLE core.files TO app_api;
-GRANT SELECT(tenant_id) ON TABLE core.files TO fn_admissions_eligibility;
-GRANT SELECT(tenant_id) ON TABLE core.files TO fn_admissions_equivalence;
-
---
--- Name: COLUMN files.id; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(id) ON TABLE core.files TO fn_admissions_eligibility;
-GRANT SELECT(id) ON TABLE core.files TO fn_admissions_equivalence;
-
---
--- Name: COLUMN files.purpose; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT INSERT(purpose) ON TABLE core.files TO app_api;
-GRANT SELECT(purpose) ON TABLE core.files TO fn_admissions_eligibility;
-GRANT SELECT(purpose) ON TABLE core.files TO fn_admissions_equivalence;
-
---
--- Name: COLUMN files.module; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT INSERT(module) ON TABLE core.files TO app_api;
-
---
--- Name: COLUMN files.owner_person_id; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT INSERT(owner_person_id) ON TABLE core.files TO app_api;
-
---
--- Name: COLUMN files.s3_key; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(s3_key) ON TABLE core.files TO fn_admissions_eligibility;
-GRANT SELECT(s3_key) ON TABLE core.files TO fn_admissions_equivalence;
-
---
--- Name: COLUMN files.s3_version_id; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(s3_version_id) ON TABLE core.files TO app_worker;
-GRANT SELECT(s3_version_id) ON TABLE core.files TO fn_admissions_eligibility;
-GRANT SELECT(s3_version_id) ON TABLE core.files TO fn_admissions_equivalence;
-
---
--- Name: COLUMN files.sha256; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT INSERT(sha256) ON TABLE core.files TO app_api;
-
---
--- Name: COLUMN files.size_bytes; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT INSERT(size_bytes) ON TABLE core.files TO app_api;
-
---
--- Name: COLUMN files.content_type; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT INSERT(content_type) ON TABLE core.files TO app_api;
-GRANT SELECT(content_type) ON TABLE core.files TO fn_admissions_eligibility;
-GRANT SELECT(content_type) ON TABLE core.files TO fn_admissions_equivalence;
-
---
--- Name: COLUMN files.classification; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT INSERT(classification) ON TABLE core.files TO app_api;
-
---
--- Name: COLUMN files.retention_category; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT INSERT(retention_category) ON TABLE core.files TO app_api;
-
---
--- Name: COLUMN files.status; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(status) ON TABLE core.files TO app_api;
-GRANT UPDATE(status) ON TABLE core.files TO app_worker;
-GRANT SELECT(status) ON TABLE core.files TO fn_admissions_eligibility;
-GRANT SELECT(status) ON TABLE core.files TO fn_admissions_equivalence;
-
---
--- Name: COLUMN files.scan_status; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(scan_status) ON TABLE core.files TO app_worker;
-GRANT SELECT(scan_status) ON TABLE core.files TO fn_admissions_eligibility;
-GRANT SELECT(scan_status) ON TABLE core.files TO fn_admissions_equivalence;
-
---
--- Name: COLUMN files.rejection_reason; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(rejection_reason) ON TABLE core.files TO app_worker;
-
---
--- Name: COLUMN files.uploaded_by; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT INSERT(uploaded_by) ON TABLE core.files TO app_api;
-GRANT SELECT(uploaded_by) ON TABLE core.files TO fn_admissions_eligibility;
-GRANT SELECT(uploaded_by) ON TABLE core.files TO fn_admissions_equivalence;
-
---
--- Name: COLUMN files.upload_expires_at; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT INSERT(upload_expires_at) ON TABLE core.files TO app_api;
-
---
--- Name: COLUMN files.uploaded_at; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(uploaded_at) ON TABLE core.files TO app_api;
-
---
--- Name: COLUMN files.scanned_at; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(scanned_at) ON TABLE core.files TO app_worker;
-
---
--- Name: COLUMN files.row_version; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(row_version) ON TABLE core.files TO app_api;
-GRANT UPDATE(row_version) ON TABLE core.files TO app_worker;
-
---
--- Name: COLUMN files.updated_at; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(updated_at) ON TABLE core.files TO app_api;
-GRANT UPDATE(updated_at) ON TABLE core.files TO app_worker;
 
 --
 -- Name: TABLE hq_access_alerts; Type: ACL; Schema: core; Owner: app_migrator
@@ -68242,6 +69413,30 @@ GRANT SELECT ON TABLE curriculum.program_versions TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.program_versions TO app_refdata_sync;
 
 --
+-- Name: COLUMN program_versions.id; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE curriculum.program_versions TO fn_sis_letters;
+
+--
+-- Name: COLUMN program_versions.program_id; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT(program_id) ON TABLE curriculum.program_versions TO fn_sis_letters;
+
+--
+-- Name: COLUMN program_versions.version_no; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT(version_no) ON TABLE curriculum.program_versions TO fn_sis_letters;
+
+--
+-- Name: COLUMN program_versions.duration_months; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT(duration_months) ON TABLE curriculum.program_versions TO fn_sis_letters;
+
+--
 -- Name: TABLE programs; Type: ACL; Schema: curriculum; Owner: app_migrator
 --
 
@@ -68249,6 +69444,24 @@ GRANT SELECT ON TABLE curriculum.programs TO app_api;
 GRANT SELECT ON TABLE curriculum.programs TO app_api_hq;
 GRANT SELECT ON TABLE curriculum.programs TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.programs TO app_refdata_sync;
+
+--
+-- Name: COLUMN programs.id; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE curriculum.programs TO fn_sis_letters;
+
+--
+-- Name: COLUMN programs.code; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT(code) ON TABLE curriculum.programs TO fn_sis_letters;
+
+--
+-- Name: COLUMN programs.name; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT(name) ON TABLE curriculum.programs TO fn_sis_letters;
 
 --
 -- Name: TABLE requirement_courses; Type: ACL; Schema: curriculum; Owner: app_migrator
@@ -72158,18 +73371,21 @@ GRANT SELECT ON TABLE sis.program_enrollments TO fn_sis_links;
 --
 
 GRANT SELECT(id) ON TABLE sis.program_enrollments TO app_api;
+GRANT SELECT(id) ON TABLE sis.program_enrollments TO fn_sis_letters;
 
 --
 -- Name: COLUMN program_enrollments.student_id; Type: ACL; Schema: sis; Owner: app_migrator
 --
 
 GRANT SELECT(student_id) ON TABLE sis.program_enrollments TO app_api;
+GRANT SELECT(student_id) ON TABLE sis.program_enrollments TO fn_sis_letters;
 
 --
 -- Name: COLUMN program_enrollments.program_version_id; Type: ACL; Schema: sis; Owner: app_migrator
 --
 
 GRANT SELECT(program_version_id) ON TABLE sis.program_enrollments TO app_api;
+GRANT SELECT(program_version_id) ON TABLE sis.program_enrollments TO fn_sis_letters;
 
 --
 -- Name: COLUMN program_enrollments.intake_id; Type: ACL; Schema: sis; Owner: app_migrator
@@ -72194,18 +73410,21 @@ GRANT SELECT(application_id) ON TABLE sis.program_enrollments TO app_api;
 --
 
 GRANT SELECT(program_authorization_id) ON TABLE sis.program_enrollments TO app_api;
+GRANT SELECT(program_authorization_id) ON TABLE sis.program_enrollments TO fn_sis_letters;
 
 --
 -- Name: COLUMN program_enrollments.status; Type: ACL; Schema: sis; Owner: app_migrator
 --
 
 GRANT SELECT(status) ON TABLE sis.program_enrollments TO app_api;
+GRANT SELECT(status) ON TABLE sis.program_enrollments TO fn_sis_letters;
 
 --
 -- Name: COLUMN program_enrollments.started_on; Type: ACL; Schema: sis; Owner: app_migrator
 --
 
 GRANT SELECT(started_on) ON TABLE sis.program_enrollments TO app_api;
+GRANT SELECT(started_on) ON TABLE sis.program_enrollments TO fn_sis_letters;
 
 --
 -- Name: COLUMN program_enrollments.completed_on; Type: ACL; Schema: sis; Owner: app_migrator
@@ -72317,12 +73536,14 @@ GRANT SELECT,INSERT ON TABLE sis.students TO fn_sis_enrollment;
 --
 
 GRANT SELECT(student_id) ON TABLE sis.students TO app_api;
+GRANT SELECT(student_id) ON TABLE sis.students TO fn_sis_letters;
 
 --
 -- Name: COLUMN students.student_number; Type: ACL; Schema: sis; Owner: app_migrator
 --
 
 GRANT SELECT(student_number) ON TABLE sis.students TO app_api;
+GRANT SELECT(student_number) ON TABLE sis.students TO fn_sis_letters;
 
 --
 -- PostgreSQL database dump complete
@@ -72341,7 +73562,7 @@ GRANT SELECT(student_number) ON TABLE sis.students TO app_api;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_retention [admin], fn_sis_retention [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_retention [admin], fn_sis_retention [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
@@ -72382,5 +73603,6 @@ GRANT SELECT(student_number) ON TABLE sis.students TO app_api;
 -- fn_services_retention NOLOGIN NOINHERIT
 -- fn_services_safeguarding NOLOGIN NOINHERIT
 -- fn_sis_enrollment NOLOGIN NOINHERIT
+-- fn_sis_letters NOLOGIN NOINHERIT
 -- fn_sis_links NOLOGIN NOINHERIT
 -- fn_sis_retention NOLOGIN NOINHERIT

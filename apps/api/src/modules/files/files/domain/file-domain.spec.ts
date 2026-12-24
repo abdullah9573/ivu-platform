@@ -85,8 +85,12 @@ describe('purpose registry (M1-6)', () => {
       expect(definition.retentionCategory).toMatch(/^[a-z][a-z0-9_]{0,63}$/);
       expect(definition.module).toMatch(/^[a-z][a-z0-9_]{0,31}$/);
       // Who may upload: known role permissions, never the generic file ones;
-      // a purpose that is not a self purpose always names some (task 19).
-      if (definition.selfUpload !== true) {
+      // a purpose that is not a self purpose always names some (task 19);
+      // a generated purpose names none and is never a self purpose (task 58).
+      if (definition.generated === true) {
+        expect(definition.uploadPermissions).toEqual([]);
+        expect(definition.selfUpload).toBeUndefined();
+      } else if (definition.selfUpload !== true) {
         expect(definition.uploadPermissions.length).toBeGreaterThan(0);
       }
       for (const code of definition.uploadPermissions) {

@@ -37,6 +37,12 @@ export interface FilePurposeDefinition {
    * of exactly these purposes.
    */
   readonly selfUpload?: boolean;
+  /**
+   * A generated purpose (Milestone 1 task 58): only the server writes it,
+   * through storeGeneratedFile(); no route uploads it (uploadPermissions
+   * stays empty and selfUpload unset). The worker checks it like any upload.
+   */
+  readonly generated?: boolean;
 }
 
 const MIB = 1024 * 1024;
@@ -189,6 +195,19 @@ export const FILE_PURPOSES: Readonly<Record<FilePurpose, FilePurposeDefinition>>
     maxBytes: 1 * MIB,
     // hq_finance_officer (HQ), who imports statements.
     uploadPermissions: ['finance.reconciliation.manage'],
+  },
+  // An enrolment letter (CMS-SIS-06, task 58): a PDF the API generates from
+  // the student record when the registrar approves the request, stored on
+  // the HQ tenant with the student as owner and served only to the student
+  // through the sis module once the worker's checks made it available.
+  'sis.enrolment_letter': {
+    module: 'sis',
+    classification: 'confidential',
+    retentionCategory: 'sis_enrolment_letter',
+    contentTypes: ['application/pdf'],
+    maxBytes: 1 * MIB,
+    uploadPermissions: [],
+    generated: true,
   },
 };
 

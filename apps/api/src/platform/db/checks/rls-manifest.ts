@@ -140,6 +140,8 @@ const ADMISSIONS_LEAD_CAP_OWNER = 'fn_admissions_lead_cap';
 const SIS_ENROLLMENT_OWNER = 'fn_sis_enrollment';
 /** Owner of the student link writers, the only writer of sis.student_tenant_links (task 28). */
 const SIS_LINKS_OWNER = 'fn_sis_links';
+/** The NOLOGIN owner of the enrolment letter definers (Milestone 1 task 58). */
+const SIS_LETTERS_OWNER = 'fn_sis_letters';
 /** Owner of core.set_own_emergency_contact(), the person's own profile write (task 28). */
 const SELF_PROFILE_OWNER = 'fn_core_self_profile';
 /** Every function owner of the identity write paths (task 12). */
@@ -803,6 +805,32 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
   },
 ];
 
+/** Column grants of definer owners on reference tables (Milestone 1 tasks 28 and 58). */
+const REFERENCE_COLUMN_GRANTS: Readonly<
+  Record<string, Readonly<Record<string, Readonly<Record<string, readonly TablePrivilege[]>>>>>
+> = {
+  'compliance.program_authorizations': {
+    [SIS_ENROLLMENT_OWNER]: columns('SELECT', [
+      'id',
+      'program_version_id',
+      'country_code',
+      'delivery_mode',
+      'valid_from',
+      'valid_to',
+    ]),
+    [SIS_LETTERS_OWNER]: columns('SELECT', [
+      'id',
+      'awarding_body',
+      'qualification_level',
+      'delivery_mode',
+    ]),
+  },
+  'curriculum.programs': { [SIS_LETTERS_OWNER]: columns('SELECT', ['id', 'code', 'name']) },
+  'curriculum.program_versions': {
+    [SIS_LETTERS_OWNER]: columns('SELECT', ['id', 'program_id', 'version_no', 'duration_months']),
+  },
+};
+
 /**
  * The kind R tables of the reference-data sync (Milestone 1 task 1; database
  * design D2, D23): app roles read; only app_refdata_sync writes, and never
@@ -882,21 +910,12 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
     // lifecycle functions' owner (task 21 follow-up, REG-01).
     ...(table === 'compliance.country_policies' ? { [TENANCY_OWNER]: ['SELECT'] as const } : {}),
   },
-  // The enrollment definer checks the gate's authorization (Milestone 1 task 28).
-  ...(table === 'compliance.program_authorizations'
-    ? {
-        columnGrants: {
-          [SIS_ENROLLMENT_OWNER]: columns('SELECT', [
-            'id',
-            'program_version_id',
-            'country_code',
-            'delivery_mode',
-            'valid_from',
-            'valid_to',
-          ]),
-        },
-      }
-    : {}),
+  // The enrollment definer checks the gate's authorization (Milestone 1 task
+  // 28); the enrolment letter definers read the program and the awarding
+  // body a letter states word for word (Milestone 1 task 58).
+  ...(REFERENCE_COLUMN_GRANTS[table] === undefined
+    ? {}
+    : { columnGrants: REFERENCE_COLUMN_GRANTS[table] }),
 }));
 /** The NOLOGIN owner of notifications.purge_expired_delivery_keys() (Milestone 1 task 7). */
 const NOTIFICATIONS_RETENTION_OWNER = 'fn_notifications_retention';
@@ -1631,8 +1650,12 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
     scopeColumns: ['student_id'],
     grants: { app_api_hq: ['SELECT'], [SIS_ENROLLMENT_OWNER]: ['SELECT', 'INSERT'] },
     // Never first_enrolled_at or created_at to app_api: a franchise never
-    // learns the person studied elsewhere (task 25).
-    columnGrants: { app_api: columns('SELECT', ['student_id', 'student_number']) },
+    // learns the person studied elsewhere (task 25). The letter definers
+    // read the number a letter states (task 58).
+    columnGrants: {
+      app_api: columns('SELECT', ['student_id', 'student_number']),
+      [SIS_LETTERS_OWNER]: columns('SELECT', ['student_id', 'student_number']),
+    },
   },
   {
     table: 'sis.student_tenant_links',
@@ -1674,6 +1697,15 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
         'created_at',
         'updated_at',
       ]),
+      // The facts an enrolment letter states (Milestone 1 task 58).
+      [SIS_LETTERS_OWNER]: columns('SELECT', [
+        'id',
+        'student_id',
+        'program_version_id',
+        'program_authorization_id',
+        'status',
+        'started_on',
+      ]),
     },
   },
   {
@@ -1690,6 +1722,39 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
     scopeColumns: ['tenant_id'],
     grants: { [SIS_ENROLLMENT_OWNER]: ['SELECT', 'INSERT'] },
     columnGrants: { [SIS_ENROLLMENT_OWNER]: { published_at: ['UPDATE'] } },
+  },
+  // Enrolment letters (Milestone 1 task 58; CMS-SIS-06): only the letter
+  // definers read and write them; no login role has a grant.
+  {
+    table: 'sis.enrolment_letters',
+    kind: 'S',
+    scopeColumns: ['student_id'],
+    grants: { [SIS_LETTERS_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: {
+      [SIS_LETTERS_OWNER]: columns('UPDATE', [
+        'status',
+        'decided_by',
+        'decided_at',
+        'reject_reason_code',
+        'issued_on',
+        'student_number',
+        'program_code',
+        'program_name',
+        'program_version_no',
+        'qualification_level',
+        'awarding_body',
+        'delivery_mode',
+        'started_on',
+        'duration_months',
+        'facts_sha256',
+        'file_id',
+        'reference_sha256',
+        'revoked_by',
+        'revoked_at',
+        'revoke_reason_code',
+        'row_version',
+      ]),
+    },
   },
 ];
 
@@ -3891,6 +3956,20 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
         's3_version_id',
         'content_type',
       ]),
+      // The enrolment letter definers: the generated letter files only
+      // (Milestone 1 task 58).
+      [SIS_LETTERS_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'id',
+        'purpose',
+        'owner_person_id',
+        'uploaded_by',
+        'status',
+        'scan_status',
+        's3_key',
+        's3_version_id',
+        'content_type',
+      ]),
     },
   },
   ...NOTIFICATIONS_TABLES,
@@ -3969,6 +4048,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
     FRANCHISE_RENEWAL_OWNER,
+    SIS_LETTERS_OWNER,
   ],
   'app.tenant_ids()': [
     ...ALL_LOGIN_ROLES,
@@ -3989,6 +4069,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
     FRANCHISE_RENEWAL_OWNER,
+    SIS_LETTERS_OWNER,
   ],
   'app.person_id()': [
     ...ALL_LOGIN_ROLES,
@@ -4012,6 +4093,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     SIS_LINKS_OWNER,
     SELF_PROFILE_OWNER,
     FRANCHISE_RENEWAL_OWNER,
+    SIS_LETTERS_OWNER,
   ],
   'app.scope_all()': [
     ...ALL_LOGIN_ROLES,
@@ -4040,6 +4122,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
     FRANCHISE_RENEWAL_OWNER,
+    SIS_LETTERS_OWNER,
   ],
   // The acting service principal (task 13): every login role, as policies need it.
   'app.service_principal_id()': [...ALL_LOGIN_ROLES, LEDGER_OWNER],
@@ -4832,6 +4915,27 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'sis.pending_enrollment_alerts(integer)': ['app_worker'],
   'sis.mark_enrollment_alert_published(uuid)': ['app_worker'],
   'sis.enrollment_alert(uuid)': ['app_worker'],
+  // Enrolment letters (Milestone 1 task 58): core answers the two letter
+  // checks to the letter owner only; the helpers run as that owner; the
+  // API calls the steps, the reads and the public verification.
+  'core.student_may_request_letter()': [SIS_LETTERS_OWNER],
+  'core.caller_may_approve_letters()': [SIS_LETTERS_OWNER],
+  'sis.guard_enrolment_letter_change()': [],
+  'sis.letter_live_facts(uuid, uuid)': [],
+  'sis.letter_facts_sha256(uuid, text, text, text, integer, text, text, text, date, integer, date)':
+    [],
+  'sis.letter_issue_date()': [],
+  'sis.letter_file_state(uuid)': [],
+  'sis.letter_for_registrar(uuid, boolean)': [],
+  'sis.request_enrolment_letter(uuid, text)': ['app_api'],
+  'sis.my_enrolment_letters()': ['app_api'],
+  'sis.own_enrolment_letter_file(uuid)': ['app_api'],
+  'sis.enrolment_letter_queue(text, integer, uuid)': ['app_api'],
+  'sis.enrolment_letter_for_registrar(uuid)': ['app_api'],
+  'sis.issue_enrolment_letter(uuid, integer, bytea, uuid, bytea)': ['app_api'],
+  'sis.reject_enrolment_letter(uuid, integer, text)': ['app_api'],
+  'sis.revoke_enrolment_letter(uuid, integer, text)': ['app_api'],
+  'sis.verify_enrolment_letter(bytea)': ['app_api'],
 };
 
 /**

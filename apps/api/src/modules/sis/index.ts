@@ -23,6 +23,30 @@ export type {
   StudentFigureWindow,
   StudentFigures,
 } from './students/application/franchise-figures.js';
+// Enrolment letters (Milestone 1 task 58).
+export {
+  approveLetter,
+  issueOwnLetterDownload,
+  letterProblem,
+  listLetterQueue,
+  listOwnLetters,
+  readRegistrarLetter,
+  rejectLetter,
+  requestLetter,
+  revokeLetter,
+} from './letters/application/letters.js';
+export type {
+  LetterCaller,
+  LetterIssueDeps,
+  LetterOutcome,
+  LetterWrite,
+} from './letters/application/letters.js';
+export {
+  LETTER_VERIFICATIONS_PER_MINUTE,
+  LetterVerificationLimiter,
+  verifyLetter,
+} from './letters/application/letter-verification.js';
+export type { SisLetterOptions, SisModuleOptions } from './sis.module.js';
 // The enrollment-on-hold alerts, for the notification triggers (task 28).
 export {
   ENROLLMENT_ALERT_AUDIENCES,
