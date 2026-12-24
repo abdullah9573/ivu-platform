@@ -96,6 +96,55 @@ export const TenantStatusChangeSchema = z.strictObject({
   reviewedAt: z.iso.datetime().nullable(),
 });
 
+/**
+ * The action a pending change waits for, which names its approve or review
+ * route under `/v1/franchises/{tenantId}/...` (task 15b).
+ */
+export const PendingLifecycleActionSchema = z.enum([
+  'activate',
+  'suspension_review',
+  'reinstate',
+  'terminate',
+  'expire',
+  'exit',
+]);
+
+/** Query of the pending lifecycle change list (task 15b). */
+export const PendingLifecycleChangeQuerySchema = z.strictObject({
+  status: z.literal('pending'),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+
+/**
+ * One change waiting for a second HQ person: a two-person request not yet
+ * decided, or a suspension not yet reviewed.
+ */
+export const PendingLifecycleChangeSchema = TenantStatusChangeSchema.extend({
+  action: PendingLifecycleActionSchema,
+  /**
+   * The caller holds the change's permission and is not its requester (four
+   * eyes). The database decides again on approval and may still refuse, for
+   * example `tenancy.tenant_change_requester_inactive` when the requester
+   * no longer holds the permission, or a change that lapsed meanwhile.
+   */
+  mayApprove: z.boolean(),
+});
+
+/** The pending changes the caller may act on, oldest first. */
+export const PendingLifecycleChangeListSchema = z.strictObject({
+  items: z.array(PendingLifecycleChangeSchema),
+  /** More pending changes exist beyond `limit`. */
+  hasMore: z.boolean(),
+});
+
+/** The action a pending change waits for. */
+export type PendingLifecycleAction = z.infer<typeof PendingLifecycleActionSchema>;
+/** Query of the pending change list. */
+export type PendingLifecycleChangeQuery = z.infer<typeof PendingLifecycleChangeQuerySchema>;
+/** One pending change. */
+export type PendingLifecycleChange = z.infer<typeof PendingLifecycleChangeSchema>;
+/** The pending change list. */
+export type PendingLifecycleChangeList = z.infer<typeof PendingLifecycleChangeListSchema>;
 /** Body of a status change request. */
 export type TenantStatusChangeRequest = z.infer<typeof TenantStatusChangeRequestSchema>;
 /** Body of a rejection. */

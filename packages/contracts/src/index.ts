@@ -57,6 +57,10 @@ export {
   type TenantPage,
 } from './tenancy/tenants.js';
 export {
+  PendingLifecycleActionSchema,
+  PendingLifecycleChangeListSchema,
+  PendingLifecycleChangeQuerySchema,
+  PendingLifecycleChangeSchema,
   RejectTenantStatusChangeRequestSchema,
   ReviewSuspensionRequestSchema,
   SuspensionReviewOutcomeSchema,
@@ -67,6 +71,10 @@ export {
   TenantStatusChangeSchema,
   TenantStatusChangeStateSchema,
   TenantStatusReasonCodeSchema,
+  type PendingLifecycleAction,
+  type PendingLifecycleChange,
+  type PendingLifecycleChangeList,
+  type PendingLifecycleChangeQuery,
   type RejectTenantStatusChangeRequest,
   type ReviewSuspensionRequest,
   type TenantStatus,
