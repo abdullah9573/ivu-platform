@@ -14,6 +14,9 @@ import type { AlertSink, ModuleJobSet } from '../../../platform/index.js';
 //   (IDs only), so it is never silent.
 // - core.expire_data_exports(): exports nobody decided within 72 hours, or
 //   approved and not produced within 24 hours, expire (audited).
+// - core.purge_offboarding_packages(): the bytes of offboarding export
+//   packages past the recipient's 7 days are purged; the hash and counts
+//   stay as evidence (Milestone 1 task 52, data minimisation).
 
 /** The tenant job queue of the HQ access jobs (no event jobs). */
 export const HQ_ACCESS_QUEUE = 'identity-hq-access';
@@ -71,6 +74,24 @@ export async function expireDataExports(
   return total;
 }
 
+/** Purges the offboarding export packages past their window and returns how many. */
+export async function purgeOffboardingPackages(
+  pool: Pick<pg.Pool, 'query'>,
+  batchSize = HQ_ACCESS_BATCH,
+): Promise<number> {
+  let total = 0;
+  for (let batch = 0; batch < MAX_BATCHES; batch += 1) {
+    const { rows } = await pool.query<{ purged: number }>(
+      'SELECT core.purge_offboarding_packages($1::int) AS purged',
+      [batchSize],
+    );
+    const purged = rows[0]?.purged ?? 0;
+    total += purged;
+    if (purged < batchSize) break;
+  }
+  return total;
+}
+
 /** The identity module's HQ access sweep for WorkerModule.forRoot(). */
 export function hqAccessJobSet(): ModuleJobSet {
   return {
@@ -85,6 +106,7 @@ export function hqAccessJobSet(): ModuleJobSet {
           run: async () => {
             await openBreakGlassReviews(context.pool, context.alert);
             await expireDataExports(context.pool);
+            await purgeOffboardingPackages(context.pool);
           },
         },
       ],
