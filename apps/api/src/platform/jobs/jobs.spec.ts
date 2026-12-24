@@ -14,12 +14,14 @@ const connection = bullConnection({
 });
 
 describe('job layer rules (task 10)', () => {
-  it('tests Valkey with the exact image the local stack pins by digest', async () => {
-    const compose = await readFile(
-      fileURLToPath(new URL('../../../../../docker/valkey/compose.yaml', import.meta.url)),
-      'utf8',
-    );
-    expect(compose).toContain(`image: ${VALKEY_IMAGE}`);
+  it('tests Valkey with the exact image the local and shared test stacks pin by digest', async () => {
+    for (const file of ['docker/valkey/compose.yaml', 'docker/test-shared/compose.yaml']) {
+      const compose = await readFile(
+        fileURLToPath(new URL(`../../../../../${file}`, import.meta.url)),
+        'utf8',
+      );
+      expect(compose).toContain(`image: ${VALKEY_IMAGE}`);
+    }
   });
 
   it('connects BullMQ as a named ACL user, retrying forever and with TLS when asked', () => {

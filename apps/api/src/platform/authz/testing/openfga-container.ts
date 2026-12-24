@@ -43,7 +43,7 @@ export const OPENFGA_IMAGE =
 export const TEST_LIST_OBJECTS_MAX_RESULTS = 50;
 
 /** The test-only client that may create stores and grant access (never in the realm file). */
-const TEST_ADMIN_CLIENT_ID = 'ivu-openfga-test-admin';
+export const TEST_ADMIN_CLIENT_ID = 'ivu-openfga-test-admin';
 
 /** The shared test OpenFGA, as the global setup provides it to every test file. */
 export interface StartedOpenFga {
@@ -60,6 +60,11 @@ export interface StartedOpenFga {
     /** Test-only system admin. */
     readonly admin: OpenFgaCredentials;
   };
+  /**
+   * Start of every test store's name. Set on the shared local server only
+   * (shared-openfga.ts), so a run can delete its own stores at the end.
+   */
+  readonly storeNamePrefix?: string;
 }
 
 declare module 'vitest' {
@@ -72,7 +77,8 @@ function secret(): string {
   return `test-only-${randomBytes(16).toString('hex')}`;
 }
 
-function fgaClient(
+/** An SDK client signed in with these client credentials. */
+export function fgaClient(
   apiUrl: string,
   credentials: OpenFgaCredentials,
   storeId?: string,
@@ -252,7 +258,9 @@ export async function createTestStore(fga: StartedOpenFga): Promise<{
   readonly deploy: OpenFgaSettings;
 }> {
   const admin = fgaClient(fga.apiUrl, fga.clients.admin);
-  const store = await admin.createStore({ name: `test-${randomBytes(4).toString('hex')}` });
+  const store = await admin.createStore({
+    name: `${fga.storeNamePrefix ?? 'test-'}${randomBytes(4).toString('hex')}`,
+  });
   await fgaClient(fga.apiUrl, fga.clients.admin, fga.accessControlStoreId).write(
     {
       writes: accessControlGrants(store.id, {
