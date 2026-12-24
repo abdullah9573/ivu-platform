@@ -45,7 +45,7 @@ export function useMenuCounts(menu: readonly NavEntry[]): MenuCounts {
   set('staff.reviews', moderation.data?.length);
   set('staff.appeals', appeals.data?.filter((r) => r.status !== 'Decided').length);
   set('staff.tickets', tickets.data?.filter((r) => r.status === 'Open').length);
-  set('franchise.leads', leads.data?.filter((l) => l.status === 'new').length);
+  set('franchise.leads', leads.data?.items.filter((l) => l.status === 'new').length);
   set('franchise.support', centre.data?.dashboard.openTickets);
   const audit = centre.data?.compliance.audit;
   set('franchise.compliance', audit ? audit.total - audit.done : undefined);
