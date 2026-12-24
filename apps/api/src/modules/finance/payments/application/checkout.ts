@@ -117,7 +117,7 @@ export async function startCheckout(
     );
     // The award text must be a signed authorization; the database checks
     // that it covers the invoice's program (owner decision 2026-12-21).
-    // TODO(M1-18): also match the award text recorded on the invoice at
+    // TODO(M2-7): also match the award text recorded on the invoice at
     // issue once invoices carry it (decision log 2026-12-21 and 2026-12-22).
     if (disclosure === undefined) throw new PaymentError('finance.disclosure_unknown');
     const confirmed: Confirmed = {
