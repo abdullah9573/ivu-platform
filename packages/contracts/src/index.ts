@@ -355,6 +355,14 @@ export {
   type TeachOutPlan,
   type TenantDomain,
 } from './franchise/onboarding.js';
+// Evidence downloads for the approvers of a franchise case (Milestone 1 task 6b).
+export {
+  AgreementEvidenceParamsSchema,
+  ApplicationEvidenceParamsSchema,
+  FundingEvidenceParamsSchema,
+  OnboardingEvidenceParamsSchema,
+  TeachOutPlanEvidenceParamsSchema,
+} from './franchise/evidence.js';
 // The exit of an ended franchise (Milestone 1 task 51).
 export {
   ExitBlockerSchema,

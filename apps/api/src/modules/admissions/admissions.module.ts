@@ -26,6 +26,7 @@ import {
   ADMISSIONS_ALERT_SINK,
   ADMISSIONS_APPLICANT_CLIENT_IDS,
   ADMISSIONS_FILE_STORAGE,
+  ADMISSIONS_STAFF_DOWNLOADS,
   ADMISSIONS_KEY_STORE,
 } from './leads/api/admissions-tokens.js';
 import { LeadDailyCapController } from './leads/api/lead-daily-cap.controller.js';
@@ -54,6 +55,12 @@ export interface AdmissionsModuleOptions {
    * application documents are presigned (task 26).
    */
   readonly fileStorage: ObjectStorage;
+  /**
+   * Whether staff document downloads (task 26) are served: only where task
+   * 12's nosniff header policy is in place (owner approval on PR #113,
+   * TODO(M1-12)); development and test until then. Defaults to false.
+   */
+  readonly staffDownloads?: boolean;
 }
 
 /**
@@ -97,6 +104,7 @@ export class AdmissionsModule {
         { provide: ADMISSIONS_ALERT_SINK, useValue: options.alert ?? loggingAlertSink() },
         { provide: ADMISSIONS_APPLICANT_CLIENT_IDS, useValue: options.applicantClientIds },
         { provide: ADMISSIONS_FILE_STORAGE, useValue: options.fileStorage },
+        { provide: ADMISSIONS_STAFF_DOWNLOADS, useValue: options.staffDownloads === true },
       ],
     };
   }

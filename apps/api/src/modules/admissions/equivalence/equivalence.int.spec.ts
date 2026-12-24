@@ -1404,6 +1404,7 @@ describe('equivalence and transfer credit (M1-56, CMS-ADM-06, HEF-02)', () => {
         caller: await callerOf(approverA),
         requestId: request.id,
         route: DOWNLOAD,
+        enabled: true,
       });
       expect(link.url).toContain('example-version');
       const audit = await sealer.writerPool.query(
@@ -1420,6 +1421,7 @@ describe('equivalence and transfer credit (M1-56, CMS-ADM-06, HEF-02)', () => {
               caller: await callerOf(who),
               requestId: request.id,
               route: DOWNLOAD,
+              enabled: true,
             }),
           ),
         ).toMatchObject({ status: 404 });
@@ -1431,6 +1433,7 @@ describe('equivalence and transfer credit (M1-56, CMS-ADM-06, HEF-02)', () => {
             caller: await callerOf(approverB),
             requestId: request.id,
             route: DOWNLOAD,
+            enabled: true,
           }),
         ),
       ).toMatchObject({ status: 404 });
@@ -1456,6 +1459,7 @@ describe('equivalence and transfer credit (M1-56, CMS-ADM-06, HEF-02)', () => {
             caller: await callerOf(approverA),
             requestId: request.id,
             route: DOWNLOAD,
+            enabled: true,
           }),
         ),
       ).toMatchObject({ status: 404 });
