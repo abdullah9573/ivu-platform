@@ -38,7 +38,8 @@
 
 CREATE TABLE sis.enrollment_window_settings (
   id uuid PRIMARY KEY DEFAULT app.uuidv7(),
-  -- Days before the intake's session ends that HQ admissions is told.
+  -- Days before an intake's enrollment window closes (its add deadline,
+  -- else its session's end) that HQ admissions is told.
   alert_days integer NOT NULL CONSTRAINT enrollment_window_settings_days_range
     CHECK (alert_days BETWEEN 1 AND 120),
   effective_from timestamptz NOT NULL CONSTRAINT enrollment_window_settings_effective_range CHECK (
@@ -48,7 +49,7 @@ CREATE TABLE sis.enrollment_window_settings (
   CONSTRAINT enrollment_window_settings_effective_unique UNIQUE (effective_from)
 );
 COMMENT ON TABLE sis.enrollment_window_settings IS
-  'Versioned days before an intake ends that HQ admissions hears of held accepted applicants (task 28c).';
+  'Versioned days before an intake''s enrollment window closes (its add deadline, else its session''s end) that HQ admissions hears of held accepted applicants (task 28c).';
 COMMENT ON COLUMN sis.enrollment_window_settings.id IS 'class=internal';
 COMMENT ON COLUMN sis.enrollment_window_settings.alert_days IS 'class=internal';
 COMMENT ON COLUMN sis.enrollment_window_settings.effective_from IS 'class=internal';
@@ -77,7 +78,10 @@ CREATE TABLE sis.enrollment_window_alerts (
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   PRIMARY KEY (tenant_id, id),
   CONSTRAINT enrollment_window_alerts_hq_only CHECK (tenant_id = app.hq_tenant_id()),
-  CONSTRAINT enrollment_window_alerts_once UNIQUE (tenant_id, application_id, recipient_person_id)
+  -- Once per application, officer and window: a window moved later is a
+  -- new window and alerts again.
+  CONSTRAINT enrollment_window_alerts_once
+    UNIQUE (tenant_id, application_id, recipient_person_id, window_closes_at)
 );
 COMMENT ON TABLE sis.enrollment_window_alerts IS
   'HQ admissions told once per application and officer that a held accepted applicant''s intake closes soon (task 28c).';
@@ -243,11 +247,15 @@ BEGIN
   IF NOT FOUND THEN
     RETURN;
   END IF;
-  -- The pre-send re-check: the recipient still holds the code, the
+  -- The pre-send re-check: the recipient still holds the code and is not
+  -- the applicant or linked to them, the
   -- application is still accepted, held and not enrolled, and its window
   -- still closes when the alert said and has not closed.
   SELECT h.* INTO v_held FROM sis.enrollment_still_held(v_alert.application_id) h;
   v_current := FOUND
+    -- Never the applicant or a person linked to them since the raise.
+    AND v_alert.recipient_person_id <> v_held.person_id
+    AND NOT v_alert.recipient_person_id = ANY (v_held.linked_person_ids)
     AND EXISTS (SELECT 1 FROM core.enrollment_alert_recipients(v_alert.handling_tenant_id) r
                  WHERE r.tenant_id = v_alert.tenant_id AND r.person_id = v_alert.recipient_person_id)
     AND sis.enrollment_window_closes_at(v_held.intake_id) IS NOT DISTINCT FROM v_alert.window_closes_at

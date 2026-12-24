@@ -243,6 +243,18 @@ BEGIN
     RAISE EXCEPTION 'admissions.version_conflict: the flag changed since it was read'
       USING ERRCODE = 'check_violation';
   END IF;
+  -- A request made at an older version can never complete: it is closed,
+  -- so one stale or abandoned request never blocks the flag (security
+  -- review).
+  PERFORM admissions.link_release_audit('admissions.duplicate_person.release_withdrawn', r.id,
+                                        p_correlation_id)
+     FROM admissions.duplicate_link_releases r
+    WHERE r.tenant_id = app.hq_tenant_id() AND r.flag_id = p_flag_id
+      AND r.status = 'requested' AND r.flag_row_version <> p_row_version;
+  UPDATE admissions.duplicate_link_releases
+     SET status = 'withdrawn', withdrawn_at = pg_catalog.now()
+   WHERE tenant_id = app.hq_tenant_id() AND flag_id = p_flag_id AND status = 'requested'
+     AND flag_row_version <> p_row_version;
   PERFORM 1 FROM admissions.duplicate_link_releases r
    WHERE r.tenant_id = app.hq_tenant_id() AND r.flag_id = p_flag_id AND r.status = 'requested';
   IF FOUND THEN

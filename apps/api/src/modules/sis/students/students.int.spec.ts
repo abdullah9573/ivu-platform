@@ -1409,6 +1409,61 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
           readEnrollmentWindowAlert(tx, alert!.id),
         );
         expect(moved?.recipientCurrent).toBe(false);
+        // The add deadline closes the window when set (default (b)); a new
+        // window alerts again, once.
+        await moveSession(dateFromToday(-30), dateFromToday(30));
+        const deadline = await ownerRows<{ at: string }>(
+          [],
+          `INSERT INTO sis.session_dates (session_id, kind, at, created_by, updated_by)
+           VALUES ($1, 'add_deadline', now() + interval '5 days', $2, $2)
+           ON CONFLICT (session_id, kind) DO UPDATE SET at = EXCLUDED.at
+           RETURNING at::text`,
+          [window[0]!.session_id, officer.personId],
+        );
+        await enrollAcceptedApplication(worker.writer, workerCaller, app.id, facts);
+        expect((await windowRows()).map((row) => row.closes)).toContain(deadline[0]!.at);
+        // An officer linked to the applicant since the raise is not told.
+        const linkId = randomUUID();
+        await asTableOwner(['admissions.duplicate_person_flags'], async (client) => {
+          await client.query('ALTER TABLE admissions.duplicate_person_flags DISABLE TRIGGER USER');
+          await client.query(
+            `INSERT INTO admissions.duplicate_person_flags (tenant_id, id, person_id,
+               other_person_id, application_id, status, proposed_by, proposed_at, decided_by,
+               decided_at)
+             VALUES ($1, $2, $3, $4, $5, 'linked', $6, now(), $7, now())`,
+            [
+              HQ_TENANT_ID,
+              linkId,
+              app.applicant.personId,
+              officer.personId,
+              app.id,
+              directorB.personId,
+              directorC.personId,
+            ],
+          );
+          await client.query('ALTER TABLE admissions.duplicate_person_flags ENABLE TRIGGER USER');
+        });
+        const [latest] = await ownerRows<{ id: string }>(
+          ['sis.enrollment_window_alerts'],
+          `SELECT id::text FROM sis.enrollment_window_alerts
+            WHERE application_id = $1 ORDER BY created_at DESC LIMIT 1`,
+          [app.id],
+        );
+        const linkedRead = await withTransactionContext(worker.writer, workerCaller.context, (tx) =>
+          readEnrollmentWindowAlert(tx, latest!.id),
+        );
+        expect(linkedRead?.recipientCurrent).toBe(false);
+        await asTableOwner(['admissions.duplicate_person_flags'], async (client) => {
+          await client.query('ALTER TABLE admissions.duplicate_person_flags DISABLE TRIGGER USER');
+          await client.query('DELETE FROM admissions.duplicate_person_flags WHERE id = $1', [
+            linkId,
+          ]);
+          await client.query('ALTER TABLE admissions.duplicate_person_flags ENABLE TRIGGER USER');
+          await client.query(
+            `DELETE FROM sis.session_dates WHERE session_id = $1 AND kind = 'add_deadline'`,
+            [window[0]!.session_id],
+          );
+        });
       } finally {
         await moveSession(window[0]!.starts_on, window[0]!.ends_on);
       }

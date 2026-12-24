@@ -2149,6 +2149,39 @@ describe('applications and documents (M1-24, CMS-ADM-02)', () => {
       ]);
     });
 
+    it('closes a release request made at an older version, so it never blocks the flag (M1-28c)', async () => {
+      const { flagId } = await duplicatePair('stale');
+      await step(officer, flagId, 'propose_link', 1);
+      await step(officerB, flagId, 'approve_link', 2);
+      const reopen = await release(officer, flagId, 'request', 3);
+      await release(officerB, flagId, 'complete', reopen.flag.linkRelease!.id);
+      // A keep-separate request at version 4, then the persons are linked again.
+      const stale = await release(officer, flagId, 'request', 4);
+      await step(officerB, flagId, 'propose_link', 4);
+      await step(officer, flagId, 'approve_link', 5);
+      const fresh = await release(officerB, flagId, 'request', 6);
+      expect(fresh.flag.linkRelease).toMatchObject({
+        action: 'reopen',
+        requestedBy: officerB.personId,
+      });
+      const statuses = await asTableOwner(
+        ['admissions.duplicate_link_releases'],
+        async (client) => {
+          const { rows } = await client.query<{ id: string; status: string }>(
+            `SELECT id::text, status FROM admissions.duplicate_link_releases WHERE id = $1`,
+            [stale.flag.linkRelease!.id],
+          );
+          return rows;
+        },
+      );
+      expect(statuses).toEqual([{ id: stale.flag.linkRelease!.id, status: 'withdrawn' }]);
+      // The path names the flag: a release of another flag is not found.
+      const other = await duplicatePair('stale-other');
+      expect(
+        await problemOf(release(officer, other.flagId, 'complete', fresh.flag.linkRelease!.id)),
+      ).toMatchObject({ status: 404 });
+    });
+
     it('lets a proposer withdraw a proposal, and refuses anyone without the review permission', async () => {
       const { flagId } = await duplicatePair('perm');
       await step(officer, flagId, 'propose_link', 1);
