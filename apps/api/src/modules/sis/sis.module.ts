@@ -16,6 +16,11 @@ import {
 } from './letters/api/letters.controller.js';
 import { LetterVerificationLimiter } from './letters/application/letter-verification.js';
 import { StudentsController } from './students/api/students.controller.js';
+import {
+  StudentTransfersController,
+  TenantTransfersController,
+  TransfersController,
+} from './transfers/api/transfers.controller.js';
 
 /** What the enrolment letter routes need (Milestone 1 task 58). */
 export interface SisLetterOptions {
@@ -38,7 +43,7 @@ export interface SisModuleOptions {
  * structure (calendars, sessions, key dates, intakes, course offerings and
  * sections); since task 28, the student's own record; since task 29, course
  * registration (enrollments, waitlists, overrides, external credit, holds);
- * since task 58, enrolment letters. It uses the API's database clients from DatabaseModule
+ * since task 58, enrolment letters; since task 30, student transfers. It uses the API's database clients from DatabaseModule
  * (global).
  */
 @Module({})
@@ -64,6 +69,9 @@ export class SisModule {
         AcademicStructureController,
         StudentsController,
         CourseRegistrationController,
+        TransfersController,
+        StudentTransfersController,
+        TenantTransfersController,
         ...(letters === undefined
           ? []
           : [OwnLettersController, RegistrarLettersController, LetterVerificationController]),

@@ -4,6 +4,7 @@ import {
   syncExternalCredits,
 } from './course-registration/application/course-registration.js';
 import { publishEnrollmentAlerts } from './students/application/enrollment-alerts.js';
+import { publishTransferNotices } from './transfers/application/transfer-notices.js';
 import {
   reconcileStudentPersonLinks,
   runEnrollmentSweep,
@@ -28,6 +29,8 @@ import {
 // offers the freed seats to the next in line (sis.expire_waitlist_offers()).
 // `sis-external-credits` (every 15 minutes, task 29) copies approved
 // transfer credit a path missed into sis.external_credits.
+// `sis-transfer-notices` (every minute, task 30) publishes each completed
+// transfer's notice to the student as a core outbox event (D9).
 
 /** The tenant job queue of the sis module (no event jobs yet). */
 export const SIS_QUEUE = 'sis';
@@ -54,6 +57,13 @@ export function sisJobSet(): ModuleJobSet {
           everyMs: 60 * 1000,
           run: async () => {
             await publishEnrollmentAlerts(context.db);
+          },
+        },
+        {
+          name: 'sis-transfer-notices',
+          everyMs: 60 * 1000,
+          run: async () => {
+            await publishTransferNotices(context.db);
           },
         },
         {

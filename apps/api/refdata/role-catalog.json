@@ -119,6 +119,14 @@
       "approver": "owner",
       "pullRequest": 106,
       "dataSha256": "cc3a13320700259e0dea623b63cf51af53e1ed5b9c6bd3a167eb0892a6d06d5b"
+    },
+    {
+      "id": "m1-30-transfer-accept",
+      "summary": "Milestone 1 task 30: grants sis.transfer.accept (reserved by task 64) to franchise_admin only, on the franchise tenant: accept or decline an incoming student transfer and comment once on an outgoing one within the 10-working-day limit, never refuse it. HQ final approval stays with the registrar's sis.record.manage with step-up. No new roles, grantability, removability or conflicts. Needs owner approval on the pull request.",
+      "preparedBy": "lead_agent",
+      "approver": "owner",
+      "pullRequest": 126,
+      "dataSha256": "7383815ef5b982c5bdd2dde38a0592b645a065524d90feec3f16d9d7749ee28e"
     }
   ],
   "permissions": [
@@ -679,7 +687,7 @@
     },
     {
       "code": "sis.transfer.accept",
-      "description": "Reserved by task 64 (Phase 1): Accept, as the receiving franchise, a student transfer that HQ then approves (OPS-06); task 30 grants it.",
+      "description": "Accept or decline, as the receiving franchise, a student transfer that HQ then approves, and comment once, as the sending franchise, within the time limit; never refuse it (task 30, OPS-06; owner decision 2026-12-19).",
       "isSensitive": false
     }
   ],
@@ -837,7 +845,8 @@
         "franchise.audit.read",
         "franchise.centre_request.read",
         "franchise.agreement.read",
-        "services.ticket.read"
+        "services.ticket.read",
+        "sis.transfer.accept"
       ],
       "grants": [
         "counsellor",

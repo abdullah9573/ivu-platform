@@ -340,4 +340,15 @@ export const IN_APP_TEMPLATES: Readonly<Record<string, InAppTemplateContent>> = 
     text: 'A remediation item of a franchise renewal (item {{itemId}}) is past its due date.',
     variables: { itemId: 'id' },
   },
+  // Milestone 1 task 30: a student's transfer is complete (OPS-06).
+  [templateKey('sis.transfer_completed', 1, 'en')]: {
+    code: 'sis.transfer_completed',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Your transfer is complete',
+    text:
+      'Your transfer to another IVU study centre is complete. Your completed courses, grades ' +
+      'and access stay as they were.',
+    variables: {},
+  },
 };

@@ -53,7 +53,7 @@ Short names used below:
 - **OPS-10 recognition claims (backend Partly planned, frontend Partial):** no phase and no approval workflow. Nothing stops an unapproved accreditation claim once franchises publish. Legal.
 - **HEF-15 regulatory reporting (Partly planned / Missing):** no phase in 01 §10 and no design. Legal.
 - **OPS-05 frontend (Partial):** the backend offboarding exists, but no screen can end a franchise staff member's access or set role expiry. Security.
-- **OPS-06 (Planned M1-30 / Partial):** fee and deposit reconciliation on transfer has no task (money). The frontend lacks HQ final approval, the sender comment and transfer start.
+- **OPS-06 (Built M1-30, backend; Partial):** request, receiving acceptance, sender comment within the 10-working-day setting, second-registrar approval, link move and the student's notice are built (decision log 2026-12-24, task 30). Fee and deposit reconciliation on transfer has no task (money moves with the Phase 4 settlements, Decisions 18). The frontend lacks HQ final approval, the sender comment and transfer start.
 - **OPS-09 safeguarding (Planned Phase 4 / Partial):** no designated-officer queue and no severity routing to HQ. Students cannot report a safeguarding concern. Student protection; matters before any real student (go-live).
 - **HEF-01 frontend (Partial):** the authorization screen lacks the required fields, the apply flow has no denial state, and the empty text implies UI editing against Decision 8.
 
