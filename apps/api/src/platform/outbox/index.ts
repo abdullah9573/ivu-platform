@@ -7,6 +7,7 @@ export type { OutboxActor, OutboxEventInput, OutboxWriterOptions } from './write
 export {
   APPLICANT_NOTICE_KINDS,
   OUTBOX_EVENT_SCHEMAS,
+  RENEWAL_NOTICE_KINDS,
   OutboxPayloadError,
   outboxEventSchema,
   validateOutboxPayload,
@@ -17,6 +18,7 @@ export type {
   OutboxFieldKind,
   OutboxPayload,
   OutboxPayloadErrorCode,
+  RenewalNoticeKind,
 } from './writer/event-schemas.js';
 export { OutboxRelay, OUTBOX_RELAY_LOCK } from './relay/outbox-relay.js';
 export type { OutboxRelayOptions, RelayRunResult } from './relay/outbox-relay.js';

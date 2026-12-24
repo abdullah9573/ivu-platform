@@ -310,4 +310,34 @@ export const IN_APP_TEMPLATES: Readonly<Record<string, InAppTemplateContent>> = 
     text: 'An applicant accepted their offer, but could not be enrolled yet. Open the admissions queue to see what is needed.',
     variables: {},
   },
+  // Franchise renewal messages (Milestone 1 task 50, FMS-10): ids and a
+  // day count only.
+  [templateKey('franchise.renewal_reminder', 1, 'en')]: {
+    code: 'franchise.renewal_reminder',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Franchise agreement renewal due',
+    text:
+      'A franchise agreement (version {{versionId}}) expires in {{daysLeft}} days. Its renewal ' +
+      'needs open remediation put right and a fresh teach-out funding check.',
+    variables: { versionId: 'id', daysLeft: 'count' },
+  },
+  [templateKey('franchise.agreement_lapsed', 1, 'en')]: {
+    code: 'franchise.agreement_lapsed',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Franchise agreement expired',
+    text:
+      'A franchise agreement (version {{versionId}}) has expired without a renewal. Record the ' +
+      'franchise expiry with a second HQ person; students keep their access.',
+    variables: { versionId: 'id' },
+  },
+  [templateKey('franchise.remediation_overdue', 1, 'en')]: {
+    code: 'franchise.remediation_overdue',
+    versionNo: 1,
+    locale: 'en',
+    title: 'Remediation item overdue',
+    text: 'A remediation item of a franchise renewal (item {{itemId}}) is past its due date.',
+    variables: { itemId: 'id' },
+  },
 };

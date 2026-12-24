@@ -27,6 +27,8 @@ export const FilePurposeSchema = z.enum([
   'franchise.teach_out_funding',
   'admissions.identity_document',
   'finance.provider_statement',
+  // Evidence that a renewal remediation item was put right (FMS-10, task 50).
+  'franchise.remediation_evidence',
 ]);
 
 /**

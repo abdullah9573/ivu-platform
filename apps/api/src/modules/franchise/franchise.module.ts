@@ -17,6 +17,7 @@ import {
 } from './onboarding/api/onboarding.controller.js';
 import type { DomainVerifier } from './onboarding/domain/domain-verifier.js';
 import { DnsDomainVerifier } from './onboarding/infrastructure/dns-domain-verifier.js';
+import { RenewalController } from './renewal/api/renewal.controller.js';
 
 /** Options of the franchise module. */
 export interface FranchiseModuleOptions {
@@ -40,7 +41,8 @@ export interface FranchiseModuleOptions {
  * The franchise module (data model 2.4): since Milestone 1 task 19, franchise
  * applications and due diligence; since task 20, agreements, franchise
  * types and territory rights; since task 21, onboarding, staff checks, the
- * funded teach-out plan and the lifecycle routes; since task 34, the
+ * funded teach-out plan and the lifecycle routes; since task 50, renewal
+ * reminders, remediation and the renewal decision; since task 34, the
  * franchise dashboard. It uses the API's database clients from
  * DatabaseModule (global).
  */
@@ -57,6 +59,7 @@ export class FranchiseModule {
         StaffChecksController,
         FranchiseLifecycleController,
         FranchiseDashboardController,
+        RenewalController,
       ],
       providers: [
         { provide: PERSONAL_DATA_KEY_STORE, useValue: options.keyStore },

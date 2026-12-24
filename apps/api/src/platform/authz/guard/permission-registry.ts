@@ -160,6 +160,11 @@ export const PERMISSION_REGISTRY = {
   'franchise.lifecycle.suspend': role,
   'franchise.lifecycle.reinstate': role,
   'franchise.lifecycle.terminate': role,
+  // Renewal reminders, remediation and the renewal decision (Milestone 1
+  // task 50, FMS-10): franchise_director, role-catalog data since Milestone
+  // 1 task 65, checked on the franchise tenant in the path (inherited from
+  // the HQ grant); the database checks the same code again.
+  'franchise.renewal.manage': role,
   // Checking teach-out funding evidence (owner decision 2026-12-23;
   // approval m1-21-funding-check-finance): hq_finance_approver, checked on
   // the franchise tenant in the path (inherited from the HQ grant); the

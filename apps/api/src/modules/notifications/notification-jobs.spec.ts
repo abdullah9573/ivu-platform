@@ -1,5 +1,6 @@
 import {
   APPLICANT_NOTICE_KINDS,
+  RENEWAL_NOTICE_KINDS,
   ConfigError,
   type ContextDatabase,
   type OutboxEnvelope,
@@ -84,6 +85,13 @@ describe('notification job set (M1-7)', () => {
       // Milestone 1 task 28: one per enrollment-alert audience.
       'notifications.sis-enrollment-on-hold-franchise': 'notifications-email-failed',
       'notifications.sis-enrollment-on-hold-hq': 'notifications-email-failed',
+      // Milestone 1 task 50: one per renewal notice kind.
+      ...Object.fromEntries(
+        RENEWAL_NOTICE_KINDS.map((kind) => [
+          `notifications.franchise-${kind.replaceAll('_', '-')}`,
+          'notifications-email-failed',
+        ]),
+      ),
     });
     expect(jobs.scheduledTasks?.map((task) => [task.name, task.cron])).toEqual([
       ['notifications-delivery-key-purge', '0 30 2 * * *'],

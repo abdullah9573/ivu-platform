@@ -1709,6 +1709,31 @@ describe('student record and program enrollment (M1-28, CMS-ADM-05, CMS-SIS-01)'
       );
       expect(seen[0]!.n).toBe(1);
     });
+
+    it("an expired franchise's student still reads their record and keeps the student role (task 50)", async () => {
+      const franchiseE = await newFranchise('XP');
+      const counsellorE = await counsellor(franchiseE, 'counsellor-expired');
+      const app = await enrolled('expired', franchiseE, counsellorE);
+      // The agreement lapses (a newer signed version that has already
+      // expired, task 20 fixture); two HQ people then record the expiry.
+      await signedAgreementFor(DB, franchiseE, {
+        programVersionIds: [],
+        effectiveFrom: '2025-01-01',
+        expiresOn: new Date(Date.now() - 86_400_000).toISOString().slice(0, 10),
+      });
+      const [change] = await as(
+        directorC,
+        sql`SELECT core.set_tenant_status(${franchiseE}::uuid, 'expired', 'agreement_lapsed',
+                                          'Example reason text')::text AS id`,
+      );
+      await as(
+        directorB,
+        sql`SELECT core.approve_tenant_status_change(${change!.id as string}::uuid)`,
+      );
+      const record = await readOwnStudentRecord(api.reader, app.applicant.personId);
+      expect(record?.enrollments.map((row) => row.status)).toEqual(['active']);
+      expect(await isStudent(api.reader, app.applicant.personId)).toBe(true);
+    });
   });
 
   // -------------------------------------------------------------------------

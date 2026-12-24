@@ -194,6 +194,13 @@ export const AUDIT_EVENT_WRITERS: readonly string[] = ['app_api', 'app_api_hq', 
 const FRANCHISE_ONBOARDING_OWNER = 'fn_franchise_onboarding';
 
 /**
+ * The NOLOGIN owner of the renewal definers (Milestone 1 task 50): the
+ * reminder and escalation jobs, the renewal notices and the agreement-lapse
+ * read of the expiry trigger; the only writer of reminders and notices.
+ */
+const FRANCHISE_RENEWAL_OWNER = 'fn_franchise_renewal';
+
+/**
  * The separate sensitive role of the services module (Milestone 1 task 45,
  * D15): owner of the safeguarding definers, the only reader and writer of
  * the safeguarding tickets, their timeline, designations, alerts and the
@@ -225,6 +232,8 @@ const auditWriterColumnGrants = Object.fromEntries(
     LEDGER_OWNER,
     DEDUPE_OWNER,
     FRANCHISE_ONBOARDING_OWNER,
+    // The renewal reminders and remediation escalations (Milestone 1 task 50).
+    FRANCHISE_RENEWAL_OWNER,
     // The safeguarding definers (Milestone 1 task 45): HQ stream only.
     SAFEGUARDING_OWNER,
     // The helpdesk definers (Milestone 1 task 55): HQ stream only.
@@ -1154,6 +1163,8 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
       app_api: ['SELECT'],
       [FRANCHISE_AGREEMENTS_OWNER]: ['SELECT'],
       [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'],
+      // The renewal job and the lapse read (Milestone 1 task 50).
+      [FRANCHISE_RENEWAL_OWNER]: ['SELECT'],
     },
     columnGrants: {
       app_api: {
@@ -1170,6 +1181,8 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
       app_api: ['SELECT'],
       [FRANCHISE_AGREEMENTS_OWNER]: ['SELECT'],
       [FRANCHISE_ONBOARDING_OWNER]: ['SELECT'],
+      // The renewal job and the lapse read (Milestone 1 task 50).
+      [FRANCHISE_RENEWAL_OWNER]: ['SELECT'],
     },
     columnGrants: {
       app_api: {
@@ -1394,6 +1407,102 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
         'trigger_ref',
         'enrolled_count',
       ]),
+    },
+  },
+  // Renewal reminders and remediation (Milestone 1 task 50; FMS-10). app_api
+  // writes cases, items and evidence in an HQ scope under per-command
+  // policies and triggers; fn_franchise_renewal opens cases at the first
+  // reminder, marks overdue items escalated and alone writes reminders and
+  // notices (no app role reads notices).
+  {
+    table: 'franchise.renewal_cases',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_RENEWAL_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', ['tenant_id', 'agreement_version_id', 'opened_by']),
+        ...columns('UPDATE', [
+          'status',
+          'decided_by',
+          'decided_at',
+          'decision_reason_code',
+          'funding_check_id',
+          'renewal_version_id',
+          'row_version',
+          'updated_at',
+        ]),
+      },
+      [FRANCHISE_RENEWAL_OWNER]: columns('INSERT', ['tenant_id', 'agreement_version_id']),
+    },
+  },
+  {
+    table: 'franchise.remediation_items',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_RENEWAL_OWNER]: ['SELECT'] },
+    columnGrants: {
+      app_api: {
+        ...columns('INSERT', [
+          'tenant_id',
+          'case_id',
+          'category',
+          'description',
+          'owner_person_id',
+          'due_on',
+          'created_by',
+        ]),
+        ...columns('UPDATE', [
+          'status',
+          'closed_by',
+          'closed_at',
+          'close_evidence_id',
+          'row_version',
+          'updated_at',
+        ]),
+      },
+      [FRANCHISE_RENEWAL_OWNER]: columns('UPDATE', ['escalated_at']),
+    },
+  },
+  {
+    table: 'franchise.remediation_evidence',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'] },
+    columnGrants: {
+      app_api: columns('INSERT', ['tenant_id', 'item_id', 'file_id', 'submitted_by']),
+    },
+  },
+  {
+    table: 'franchise.renewal_reminders',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { app_api: ['SELECT'], [FRANCHISE_RENEWAL_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [FRANCHISE_RENEWAL_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'agreement_version_id',
+        'milestone',
+        'due_on',
+      ]),
+    },
+  },
+  {
+    table: 'franchise.renewal_notices',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [FRANCHISE_RENEWAL_OWNER]: ['SELECT'] },
+    columnGrants: {
+      [FRANCHISE_RENEWAL_OWNER]: {
+        ...columns('INSERT', [
+          'tenant_id',
+          'franchise_tenant_id',
+          'kind',
+          'subject_id',
+          'person_id',
+        ]),
+        ...columns('UPDATE', ['published_at']),
+      },
     },
   },
 ];
@@ -3771,6 +3880,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     ADMISSIONS_EQUIVALENCE_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
+    FRANCHISE_RENEWAL_OWNER,
   ],
   'app.tenant_ids()': [
     ...ALL_LOGIN_ROLES,
@@ -3789,6 +3899,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     ADMISSIONS_EQUIVALENCE_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
+    FRANCHISE_RENEWAL_OWNER,
   ],
   'app.person_id()': [
     ...ALL_LOGIN_ROLES,
@@ -3810,6 +3921,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
     SELF_PROFILE_OWNER,
+    FRANCHISE_RENEWAL_OWNER,
   ],
   'app.scope_all()': [
     ...ALL_LOGIN_ROLES,
@@ -3837,6 +3949,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     ADMISSIONS_EQUIVALENCE_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
+    FRANCHISE_RENEWAL_OWNER,
   ],
   // The acting service principal (task 13): every login role, as policies need it.
   'app.service_principal_id()': [...ALL_LOGIN_ROLES, LEDGER_OWNER],
@@ -4120,6 +4233,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     'app_api',
     'fn_franchise_agreements',
     FRANCHISE_ONBOARDING_OWNER,
+    FRANCHISE_RENEWAL_OWNER,
   ],
   'franchise.check_agreement_change()': [],
   'franchise.check_agreement_version_change()': [],
@@ -4170,6 +4284,32 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'franchise.open_teach_out_recheck(uuid, text, uuid, integer)': ['app_worker'],
   'core.check_lifecycle_preconditions()': [],
   'core.overdue_suspension_reviews(interval)': ['app_worker'],
+  // Renewal reminders and remediation (Milestone 1 task 50). Trigger
+  // functions run without an EXECUTE check; the helpers run as the writing
+  // role; the worker definers for app_worker; the lapse read for the API
+  // and inside the expiry trigger as fn_core_tenancy; the core reads are
+  // code-only definers of fn_core_identity and fn_core_tenancy.
+  'franchise.renewal_writer(oid, uuid)': ['app_api'],
+  'franchise.renewal_tenant_status(uuid)': ['app_api'],
+  'franchise.lock_open_renewal_case(uuid, uuid)': ['app_api'],
+  'franchise.check_renewal_case()': [],
+  'franchise.check_remediation_item()': [],
+  'franchise.check_remediation_evidence()': [],
+  'franchise.check_renewal_signing()': [],
+  'franchise.reopen_withdrawn_renewal()': [],
+  'franchise.record_renewal_status()': [],
+  'franchise.renewal_milestone_due(date, date, date)': [FRANCHISE_RENEWAL_OWNER],
+  'franchise.run_renewal_reminders(date)': ['app_worker'],
+  'franchise.escalate_overdue_remediation(date)': ['app_worker'],
+  'franchise.unrecorded_expiries(date, integer)': ['app_worker'],
+  'franchise.pending_renewal_notices(integer)': ['app_worker'],
+  'franchise.mark_renewal_notice_published(uuid)': ['app_worker'],
+  'franchise.renewal_notice(uuid)': ['app_worker'],
+  'franchise.agreement_lapsed(uuid)': ['app_api', TENANCY_OWNER],
+  'core.caller_holds_renewal_permission(uuid)': ['app_api'],
+  'core.renewal_notice_recipients(uuid, text, uuid)': [FRANCHISE_RENEWAL_OWNER],
+  'core.franchise_lifecycle_status(uuid)': [FRANCHISE_RENEWAL_OWNER],
+  'core.check_expiry_preconditions()': [],
   // Fees, awards, invoices and credit notes (Milestone 1 task 18). Trigger
   // functions run without an EXECUTE check; the helpers they call run as the
   // caller (app_api); the status-history trigger is a definer owned by

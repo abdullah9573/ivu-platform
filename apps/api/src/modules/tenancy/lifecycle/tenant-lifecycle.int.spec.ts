@@ -41,6 +41,7 @@ import {
   transitionRule,
   type LifecycleCaller,
 } from '../index.js';
+import { signedAgreementFor } from '../../../platform/db/testing/agreement-fixtures.js';
 import { lifecycleReadyFor } from '../../../platform/db/testing/onboarding-fixtures.js';
 
 // The franchise lifecycle rules (Milestone 1 task 15; FMS-07, FMS-08,
@@ -153,6 +154,8 @@ describe('franchise lifecycle (task 15, FMS-08)', () => {
     if (path === undefined) throw new Error(`no setup path to ${status}`);
     let from: TenantStatus = 'approved';
     for (const step of path) {
+      // A franchise expires only once its agreement has lapsed (task 50).
+      if (step === 'expired') await lapseAgreement(tenantId);
       const changeId = await setStatus(directorC, tenantId, step, 'setup_step');
       if (transitionRule(from, step)?.approval === 'two_person') await approve(directorB, changeId);
       from = step;
@@ -163,6 +166,19 @@ describe('franchise lifecycle (task 15, FMS-08)', () => {
       outbox: (await allOutboxOf(tenantId)).length,
     });
     return tenantId;
+  }
+
+  /**
+   * A newer signed version that ran from 2021 to 2022 (task 20 fixture): the
+   * franchise's current agreement version has expired, so it may expire
+   * (Milestone 1 task 50, migration 20261228900300).
+   */
+  async function lapseAgreement(tenantId: string): Promise<void> {
+    await signedAgreementFor(DB, tenantId, {
+      programVersionIds: [],
+      effectiveFrom: '2021-01-01',
+      expiresOn: '2022-12-31',
+    });
   }
 
   async function setStatus(
@@ -694,8 +710,12 @@ describe('franchise lifecycle (task 15, FMS-08)', () => {
       }
     });
 
-    it('expires an agreement with two people', async () => {
+    it('expires an agreement with two people, only once it has lapsed (task 50)', async () => {
       const tenantId = await newFranchise('active');
+      expect(
+        (await failureOf(setStatus(directorA, tenantId, 'expired', 'agreement_ended'))).message,
+      ).toContain('franchise.agreement_not_lapsed');
+      await lapseAgreement(tenantId);
       const expiry = await setStatus(directorA, tenantId, 'expired', 'agreement_ended');
       await approve(directorB, expiry);
       expect(await statusOf(tenantId)).toBe('expired');
