@@ -305,3 +305,135 @@ export interface CountryLaunch {
   programmes: { title: string; status: 'Approved' | 'In review' | 'Not applied' }[];
   signOffs: { role: string; status: 'Approved' | 'Waiting' }[];
 }
+
+// ---------------------------------------------------------------------------
+// Franchise onboarding, teach-out plan and lifecycle (task 21 / 42)
+// ---------------------------------------------------------------------------
+
+/** A lifecycle transition on a franchise tenant. */
+export type LifecycleAction = 'activate' | 'suspend' | 'reinstate' | 'terminate';
+
+/**
+ * Onboarding checklist, teach-out plan (go-live gate (a)) and lifecycle state of a franchise.
+ * TODO(M1-42): switch to contract when task 21 lands.
+ */
+export interface FranchiseLifecycle {
+  tenantId: string;
+  status: 'approved' | 'onboarding' | 'active' | 'suspended' | 'terminated';
+  onboardingChecks: { id: string; title: string; done: boolean }[];
+  teachOutPlan: {
+    fileId: string;
+    funded: boolean;
+    submittedBy: string;
+    approvedBy: string | null;
+    approvedAt: string | null;
+  } | null;
+  allowedActions: LifecycleAction[];
+}
+
+// ---------------------------------------------------------------------------
+// Privacy, safeguarding and security access review (tasks 47, 57 / 63)
+// ---------------------------------------------------------------------------
+
+/** A data subject request in the privacy-officer queue (task 45 / 47). */
+export interface DsrRequest {
+  id: string;
+  kind: 'export' | 'erasure' | 'rectification';
+  subjectRef: string;
+  status: 'open' | 'approved' | 'rejected';
+  requestedAt: string;
+  decidedBy: string | null;
+  decidedAt: string | null;
+}
+
+/** A legal hold blocking erasure (task 45 / 47). */
+export interface LegalHold {
+  id: string;
+  subjectRef: string;
+  reason: string;
+  status: 'active' | 'released';
+  placedBy: string;
+  placedAt: string;
+  releasedBy: string | null;
+  releasedAt: string | null;
+}
+
+/** A break-glass or bulk-export review item (task 57 / 63). */
+export interface AccessReviewItem {
+  id: string;
+  kind: 'break_glass' | 'bulk_export';
+  actorId: string;
+  scope: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected';
+  requestedAt: string;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+}
+
+/** A safeguarding concern in the designated-officer queue (task 46 / 47). */
+export interface SafeguardingCase {
+  id: string;
+  centreName: string;
+  summary: string;
+  severity: 'high' | 'medium';
+  status: 'open' | 'assigned' | 'resolved';
+  reportedAt: string;
+  assignedTo: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Franchise renewal, exit and offboarding (tasks 50-53 / 62)
+// ---------------------------------------------------------------------------
+
+/** A franchise renewal reminder or remediation item (task 50 / 62). */
+export interface RenewalCase {
+  id: string;
+  tenantId: string;
+  franchiseName: string;
+  expiresOn: string;
+  status: 'reminder_sent' | 'remediation_open' | 'renewed';
+  remediationNote: string | null;
+  updatedAt: string;
+}
+
+/** An exit, offboarding and drill case (tasks 51-53 / 62). */
+export interface ExitCase {
+  id: string;
+  tenantId: string;
+  franchiseName: string;
+  reason: string;
+  status: 'pending_approval' | 'approved' | 'offboarding' | 'closed';
+  requestedBy: string;
+  approvedBy: string | null;
+  checklist: { id: string; title: string; done: boolean }[];
+  independentReviewBy: string | null;
+  drillRecordedAt: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Equivalence and enrolment letters (tasks 56, 58 / 63)
+// ---------------------------------------------------------------------------
+
+/** A foreign credential equivalence case (task 56 / 63). */
+export interface EquivalenceCase {
+  id: string;
+  applicationNumber: string;
+  applicantName: string;
+  countryCode: string;
+  credentialTitle: string;
+  status: 'pending' | 'approved' | 'refused';
+  decidedBy: string | null;
+  decidedAt: string | null;
+}
+
+/** An enrolment letter request (task 58 / 63). */
+export interface LetterRequest {
+  id: string;
+  studentNumber: string;
+  studentName: string;
+  kind: 'Enrolment letter' | 'Confirmation of study';
+  status: 'requested' | 'approved' | 'rejected';
+  requestedAt: string;
+  decidedBy: string | null;
+}

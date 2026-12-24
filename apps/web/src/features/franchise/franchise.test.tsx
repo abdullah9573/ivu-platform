@@ -247,11 +247,25 @@ describe('franchise portal: leads and duplicate flags (OPS-02)', () => {
     const after = (await screen.findByRole('button', { name: 'Example Lead C' })).closest(
       'tr',
     ) as HTMLElement;
-    expect(await within(after).findByText('Sent to IVU HQ')).toBeInTheDocument();
+    expect(await within(after).findByText('Qualified')).toBeInTheDocument();
     expect(
       await screen.findByText('This person may also be a lead elsewhere.'),
     ).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/Example Lead Other|t-franchise-b/);
+  });
+
+  it('records first-contact method when marking a lead as contacted', async () => {
+    show('/franchise/leads', <LeadsPage />, { permissions: COUNSELLOR });
+    await userEvent.click(await screen.findByRole('button', { name: 'Example Lead A' }));
+    const panel = screen.getByRole('complementary', { name: 'Selected lead' });
+    await userEvent.click(within(panel).getByRole('button', { name: 'Mark contacted' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.selectOptions(
+      within(dialog).getByLabelText('How you first contacted them'),
+      'Phone call',
+    );
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Mark contacted' }));
+    expect(await screen.findByText('Lead marked as contacted.')).toBeInTheDocument();
   });
 
   it('says plainly when no duplicate is found', async () => {
@@ -310,9 +324,9 @@ describe('franchise portal: leads and duplicate flags (OPS-02)', () => {
           givenName: 'A',
           familyName: 'B',
           email: 'a@example.com',
-          catalogEntryId: 'ce-2',
-          campaignSource: 'Website',
-          consent: { purposeCode: 'recruitment_contact', noticeVersionId: 'old', method: 'paper' },
+          catalogEntryId: '00000000-0000-4000-8000-000000000ce2',
+          campaignSource: 'website',
+          consent: { noticeVersionId: 'old', method: 'paper' },
         },
         'k1',
       ),

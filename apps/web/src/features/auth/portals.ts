@@ -106,9 +106,8 @@ export interface Portal {
   pages?: PageRule[];
   /**
    * Deny by default: a path that matches no menu item and no page rule opens only when it is one
-   * of these, the portal's own search, help and notifications (ASVS V4.1.3). Portals without the
-   * list keep the earlier rule (portal access is enough): only the student portal now, whose pages
-   * all need the same code. TODO(M1-37): deny by default in the student portal too.
+   * of these, the portal's own search, help and notifications (ASVS V4.1.3). A portal without the
+   * list falls back to portal access being enough; every portal has one today.
    */
   openPaths?: string[];
 }
@@ -172,6 +171,16 @@ export const PORTALS: Record<PortalId, Portal> = {
         covers: ['/app/requests'],
       },
     ],
+    // Reached from the home page, the top bar's person menu and the fee and enrolment screens.
+    pages: [
+      { href: '/app/enrolment', needs: 'sis.record.read_own' },
+      { href: '/app/holds', needs: 'sis.record.read_own' },
+      { href: '/app/profile', needs: 'sis.record.read_own' },
+      { href: '/app/programme', needs: 'sis.record.read_own' },
+      // `covers` on Help and requests only marks the menu item; this rule opens the page.
+      { href: '/app/requests', needs: 'sis.record.read_own' },
+    ],
+    openPaths: ['/app/search', '/app/notifications'],
   },
   staff: {
     id: 'staff',
@@ -328,6 +337,7 @@ export const PORTALS: Record<PortalId, Portal> = {
         groups: ['teacher', 'registry', 'office'],
       },
     ],
+    pages: [{ href: '/staff/letters', needs: ['sis.letter.request', 'sis.letter.approve'] }],
     // Deny by default (ASVS V4.1.3; security review of the shell design pass): a staff page with no
     // menu item or page rule stays closed, except the portal's own search, help and notifications.
     openPaths: ['/staff/search', '/staff/help', '/staff/notifications'],
@@ -460,11 +470,17 @@ export const PORTALS: Record<PortalId, Portal> = {
         needs: 'cms.content.publish',
       },
       {
-        // Not built yet (07-franchise-and-hq page 09): incidents, access checks and data requests.
         label: 'Security',
         icon: 'shield',
         href: '/hq/security',
-        needs: ['audit.event.read', 'core.access_review.read', 'privacy.dsr.manage'],
+        needs: [
+          'audit.event.read',
+          'core.access_review.read',
+          'privacy.dsr.manage',
+          'privacy.legal_hold.manage',
+          'safeguarding.case.handle',
+          'safeguarding.case.assign',
+        ],
       },
       {
         label: 'Contracts',
@@ -535,6 +551,15 @@ export const PORTALS: Record<PortalId, Portal> = {
         needs: ['finance.fee_schedule.approve', 'finance.invoice.issue'],
       },
       { href: '/hq/finance/reconciliation', needs: 'finance.reconciliation.manage' },
+      {
+        href: '/hq/contracts/renewals',
+        needs: [
+          'franchise.renewal.manage',
+          'franchise.exit.approve',
+          'core.tenant.offboard',
+          'core.offboarding.review',
+        ],
+      },
     ],
     // Deny by default, as in the staff and centre portals.
     openPaths: ['/hq/search', '/hq/help', '/hq/notifications'],

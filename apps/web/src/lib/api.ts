@@ -1,9 +1,36 @@
 import type {
+  AgreementVersion,
+  ApproveAgreementVersionRequest,
+  ApproveFranchiseApplicationRequest,
+  CreateAgreementVersionRequest,
+  CreateFranchiseApplicationRequest,
   CreateInvitationRequest,
   CreatedInvitation,
+  CreateLeadRequest,
+  DueDiligenceCheckType,
+  FranchiseAgreement,
+  FranchiseApplication,
+  FranchiseApplicationPage,
+  FranchiseApplicationReview,
+  GrantTerritoryRightRequest,
+  InAppNotificationPage,
+  Lead,
+  LeadCommand,
+  LeadForm,
+  LeadPage,
+  MarkAllReadRequest,
   Membership as StaffMembership,
+  NotificationPreferences,
   PublicCatalogEntryDetail,
   PublicCatalogPage,
+  RecordContactRequest,
+  RecordDueDiligenceCheckRequest,
+  RecordSignedEvidenceRequest,
+  RejectFranchiseApplicationRequest,
+  UnreadCount,
+  UpdateFranchiseApplicationRequest,
+  UpdateNotificationPreferencesRequest,
+  WithdrawAgreementVersionRequest,
 } from '@ivu/contracts';
 import type { InquiryReceipt, InquiryRequest } from '@/features/public/inquiry';
 import type * as fr from '@/features/franchise/model';
@@ -529,6 +556,290 @@ export const liveApi = {
     ),
   territories: (tenantId: string) => http<pd.TerritoryNode[]>(tenantPath(tenantId, '/territories')),
 
+  // HQ franchise network (Milestone 1 task 42; tasks 19 and 20 contracts).
+  /** Franchise applications waiting for HQ review or already decided (task 19). */
+  hqFranchiseApplications: (_viewer: Viewer, cursor?: string) =>
+    http<FranchiseApplicationPage>(
+      `/franchise-applications${cursor ? `?cursor=${seg(cursor)}` : ''}`,
+    ),
+  /** One franchise application with its owners, documents and due-diligence checks (task 19). */
+  hqFranchiseApplication: (_viewer: Viewer, id: string) =>
+    http<FranchiseApplicationReview>(`/franchise-applications/${recordId(id)}`),
+  /** Starts due diligence on a submitted franchise application (task 19). */
+  startFranchiseDueDiligence: (_viewer: Viewer, id: string, key: string) =>
+    post<FranchiseApplicationReview>(`/franchise-applications/${recordId(id)}/due-diligence`, key),
+  /** Records one due-diligence check outcome (task 19). */
+  recordFranchiseCheck: (
+    _viewer: Viewer,
+    id: string,
+    checkType: DueDiligenceCheckType,
+    body: RecordDueDiligenceCheckRequest,
+    key: string,
+  ) =>
+    post<FranchiseApplicationReview>(
+      `/franchise-applications/${recordId(id)}/checks/${seg(checkType)}`,
+      key,
+      body,
+    ),
+  /** Approves a franchise application after all four checks pass (task 19; step-up). */
+  approveFranchiseApplication: (
+    _viewer: Viewer,
+    id: string,
+    body: ApproveFranchiseApplicationRequest,
+    key: string,
+  ) =>
+    post<FranchiseApplicationReview>(`/franchise-applications/${recordId(id)}/approve`, key, body),
+  /** Rejects a franchise application (task 19). */
+  rejectFranchiseApplication: (
+    _viewer: Viewer,
+    id: string,
+    body: RejectFranchiseApplicationRequest,
+    key: string,
+  ) =>
+    post<FranchiseApplicationReview>(`/franchise-applications/${recordId(id)}/reject`, key, body),
+  /** A franchise's agreement and versions (task 20). */
+  franchiseAgreement: (_viewer: Viewer, tenantId: string) =>
+    http<FranchiseAgreement>(tenantPath(tenantId, '/franchise-agreement')),
+  /** One agreement version with its programs, services, territory rights and approvals (task 20). */
+  agreementVersion: (_viewer: Viewer, tenantId: string, versionId: string) =>
+    http<AgreementVersion>(
+      tenantPath(tenantId, `/franchise-agreement/versions/${recordId(versionId)}`),
+    ),
+  /** Creates a new draft agreement version for a franchise tenant (task 20). */
+  createAgreementVersion: (
+    _viewer: Viewer,
+    tenantId: string,
+    body: CreateAgreementVersionRequest,
+    key: string,
+  ) => post<AgreementVersion>(tenantPath(tenantId, '/franchise-agreement/versions'), key, body),
+  /** Grants a territory right on a draft agreement version (task 20). */
+  grantTerritoryRight: (
+    _viewer: Viewer,
+    tenantId: string,
+    versionId: string,
+    body: GrantTerritoryRightRequest,
+    key: string,
+  ) =>
+    post<AgreementVersion>(
+      tenantPath(tenantId, `/franchise-agreement/versions/${recordId(versionId)}/territory-rights`),
+      key,
+      body,
+    ),
+  /** Removes a territory right from a draft agreement version (task 20). */
+  revokeTerritoryRight: (
+    _viewer: Viewer,
+    tenantId: string,
+    versionId: string,
+    rightId: string,
+    key: string,
+  ) =>
+    http<AgreementVersion>(
+      tenantPath(
+        tenantId,
+        `/franchise-agreement/versions/${recordId(versionId)}/territory-rights/${recordId(rightId)}`,
+      ),
+      { method: 'DELETE', headers: { 'Idempotency-Key': key } },
+    ),
+  /** Records the signed PDF evidence for a draft agreement version (task 20). */
+  recordAgreementSignedEvidence: (
+    _viewer: Viewer,
+    tenantId: string,
+    versionId: string,
+    body: RecordSignedEvidenceRequest,
+    key: string,
+  ) =>
+    post<AgreementVersion>(
+      tenantPath(tenantId, `/franchise-agreement/versions/${recordId(versionId)}/signed-evidence`),
+      key,
+      body,
+    ),
+  /** Approves an agreement version; two different HQ approvers sign it (task 20; step-up). */
+  approveAgreementVersion: (
+    _viewer: Viewer,
+    tenantId: string,
+    versionId: string,
+    body: ApproveAgreementVersionRequest,
+    key: string,
+  ) =>
+    post<AgreementVersion>(
+      tenantPath(tenantId, `/franchise-agreement/versions/${recordId(versionId)}/approve`),
+      key,
+      body,
+    ),
+  /** Withdraws an unsigned draft agreement version (task 20). */
+  withdrawAgreementVersion: (
+    _viewer: Viewer,
+    tenantId: string,
+    versionId: string,
+    body: WithdrawAgreementVersionRequest,
+    key: string,
+  ) =>
+    post<AgreementVersion>(
+      tenantPath(tenantId, `/franchise-agreement/versions/${recordId(versionId)}/withdraw`),
+      key,
+      body,
+    ),
+  /** Asks a franchise applicant for more information (task 42). */
+  requestFranchiseInfo: (_viewer: Viewer, id: string, note: string, key: string) =>
+    post<FranchiseApplicationReview>(
+      `/franchise-applications/${recordId(id)}/request-info`,
+      key,
+      { note },
+    ),
+  /** Adds a territory node under an existing parent node (task 42). */
+  createTerritory: (
+    viewer: Viewer,
+    body: { name: string; kind: string; parentName: string; note?: string },
+    key: string,
+  ) => post<pd.TerritoryNode[]>(inTenant(viewer, '/territories'), key, body),
+  /** Onboarding checklist, teach-out plan and lifecycle state of a franchise (task 21 / 42). */
+  franchiseLifecycle: (_viewer: Viewer, tenantId: string) =>
+    http<hq.FranchiseLifecycle>(tenantPath(tenantId, '/franchise-lifecycle')),
+  /** Records or updates the franchise teach-out plan and funded flag (task 21 / 42). */
+  updateTeachOutPlan: (
+    _viewer: Viewer,
+    tenantId: string,
+    body: { fileId: string; funded: boolean },
+    key: string,
+  ) => post<hq.FranchiseLifecycle>(tenantPath(tenantId, '/franchise-lifecycle/teach-out'), key, body),
+  /** Approves the franchise teach-out plan (task 21 / 42, two-person step-up). */
+  approveTeachOutPlan: (_viewer: Viewer, tenantId: string, key: string) =>
+    post<hq.FranchiseLifecycle>(
+      tenantPath(tenantId, '/franchise-lifecycle/teach-out/approve'),
+      key,
+    ),
+  /** Runs a lifecycle transition on a franchise tenant (task 21 / 42, step-up). */
+  franchiseLifecycleAction: (
+    _viewer: Viewer,
+    tenantId: string,
+    action: 'activate' | 'suspend' | 'reinstate' | 'terminate',
+    reasonCode: string,
+    key: string,
+  ) =>
+    post<hq.FranchiseLifecycle>(
+      tenantPath(tenantId, `/franchise-lifecycle/${route(action)}`),
+      key,
+      { reasonCode },
+    ),
+
+  // Privacy, safeguarding and security access review (tasks 47, 57 / 63).
+  dsrQueue: (viewer: Viewer) => http<hq.DsrRequest[]>(inTenant(viewer, '/privacy/dsr')),
+  decideDsr: (viewer: Viewer, id: string, decision: 'approve' | 'reject', key: string) =>
+    post<hq.DsrRequest>(inTenant(viewer, `/privacy/dsr/${recordId(id)}/${route(decision)}`), key),
+  legalHolds: (viewer: Viewer) => http<hq.LegalHold[]>(inTenant(viewer, '/privacy/legal-holds')),
+  createLegalHold: (viewer: Viewer, body: { subjectRef: string; reason: string }, key: string) =>
+    post<hq.LegalHold>(inTenant(viewer, '/privacy/legal-holds'), key, body),
+  releaseLegalHold: (viewer: Viewer, id: string, key: string) =>
+    post<hq.LegalHold>(inTenant(viewer, `/privacy/legal-holds/${recordId(id)}/release`), key),
+  accessReviews: (viewer: Viewer) =>
+    http<hq.AccessReviewItem[]>(inTenant(viewer, '/security/access-reviews')),
+  decideAccessReview: (
+    viewer: Viewer,
+    id: string,
+    decision: 'approve' | 'reject',
+    key: string,
+  ) =>
+    post<hq.AccessReviewItem>(
+      inTenant(viewer, `/security/access-reviews/${recordId(id)}/${route(decision)}`),
+      key,
+    ),
+  safeguardingQueue: (viewer: Viewer) =>
+    http<hq.SafeguardingCase[]>(inTenant(viewer, '/safeguarding/cases')),
+  reportSafeguarding: (
+    viewer: Viewer,
+    body: { centreName: string; summary: string; severity: 'high' | 'medium' },
+    key: string,
+  ) => post<hq.SafeguardingCase>(inTenant(viewer, '/safeguarding/cases'), key, body),
+  updateSafeguardingCase: (
+    viewer: Viewer,
+    id: string,
+    body: { action: 'assign' | 'resolve'; assignedTo?: string },
+    key: string,
+  ) =>
+    post<hq.SafeguardingCase>(
+      inTenant(viewer, `/safeguarding/cases/${recordId(id)}`),
+      key,
+      body,
+    ),
+
+  // Franchise renewal, exit and offboarding (task 62).
+  renewalCases: (viewer: Viewer) =>
+    http<hq.RenewalCase[]>(inTenant(viewer, '/franchises/renewals')),
+  saveRemediation: (viewer: Viewer, id: string, note: string, key: string) =>
+    post<hq.RenewalCase>(
+      inTenant(viewer, `/franchises/renewals/${recordId(id)}/remediation`),
+      key,
+      { note },
+    ),
+  exitCases: (viewer: Viewer) => http<hq.ExitCase[]>(inTenant(viewer, '/franchises/exits')),
+  requestExitCase: (viewer: Viewer, body: { tenantId: string; reason: string }, key: string) =>
+    post<hq.ExitCase>(inTenant(viewer, '/franchises/exits'), key, body),
+  approveExitCase: (viewer: Viewer, id: string, key: string) =>
+    post<hq.ExitCase>(inTenant(viewer, `/franchises/exits/${recordId(id)}/approve`), key),
+  toggleOffboardingCheck: (viewer: Viewer, exitId: string, checkId: string, key: string) =>
+    post<hq.ExitCase>(
+      inTenant(
+        viewer,
+        `/franchises/exits/${recordId(exitId)}/checklist/${recordId(checkId)}/toggle`,
+      ),
+      key,
+    ),
+  reviewOffboarding: (viewer: Viewer, exitId: string, key: string) =>
+    post<hq.ExitCase>(inTenant(viewer, `/franchises/exits/${recordId(exitId)}/review`), key),
+  recordExitDrill: (viewer: Viewer, exitId: string, key: string) =>
+    post<hq.ExitCase>(inTenant(viewer, `/franchises/exits/${recordId(exitId)}/drill`), key),
+
+  // Equivalence, enrolment letters and in-app notifications (tasks 56, 58, 59 / 63).
+  equivalenceQueue: (viewer: Viewer) =>
+    http<hq.EquivalenceCase[]>(inTenant(viewer, '/admissions/equivalence')),
+  decideEquivalence: (
+    viewer: Viewer,
+    id: string,
+    decision: 'approve' | 'refuse',
+    key: string,
+  ) =>
+    post<hq.EquivalenceCase>(
+      inTenant(viewer, `/admissions/equivalence/${recordId(id)}/${route(decision)}`),
+      key,
+    ),
+  letterRequests: (viewer: Viewer) => http<hq.LetterRequest[]>(inTenant(viewer, '/sis/letters')),
+  requestLetter: (
+    viewer: Viewer,
+    body: { studentNumber: string; kind: hq.LetterRequest['kind'] },
+    key: string,
+  ) => post<hq.LetterRequest>(inTenant(viewer, '/sis/letters'), key, body),
+  decideLetter: (viewer: Viewer, id: string, decision: 'approve' | 'reject', key: string) =>
+    post<hq.LetterRequest>(
+      inTenant(viewer, `/sis/letters/${recordId(id)}/${route(decision)}`),
+      key,
+    ),
+  inAppNotifications: (cursor?: string) =>
+    http<InAppNotificationPage>(`/me/notifications${cursor ? `?cursor=${seg(cursor)}` : ''}`),
+  unreadNotificationCount: () => http<UnreadCount>('/me/notifications/unread-count'),
+  markNotificationRead: (id: string, key: string) =>
+    post<UnreadCount>(`/me/notifications/${recordId(id)}/read`, key),
+  markAllNotificationsRead: (body: MarkAllReadRequest, key: string) =>
+    post<UnreadCount>('/me/notifications/read-all', key, body),
+  notificationPreferences: () => http<NotificationPreferences>('/me/notification-preferences'),
+  updateNotificationPreferences: (body: UpdateNotificationPreferencesRequest, key: string) =>
+    http<NotificationPreferences>('/me/notification-preferences', {
+      method: 'PUT',
+      headers: { 'Idempotency-Key': key },
+      body: JSON.stringify(body),
+    }),
+
+  // Public/applicant franchise application form (task 19).
+  myFranchiseApplications: () => http<FranchiseApplication[]>('/me/franchise-applications'),
+  createFranchiseApplication: (body: CreateFranchiseApplicationRequest, key: string) =>
+    post<FranchiseApplication>('/franchise-applications', key, body),
+  updateFranchiseApplication: (
+    id: string,
+    body: UpdateFranchiseApplicationRequest,
+    key: string,
+  ) => patch<FranchiseApplication>(`/me/franchise-applications/${recordId(id)}`, key, body),
+  submitFranchiseApplication: (id: string, key: string) =>
+    post<FranchiseApplication>(`/me/franchise-applications/${recordId(id)}/submit`, key),
+
   // Headquarters operations (Milestone 1 task 43). Each list is on the session's HQ tenant, in the
   // path (Decisions 17). A decision on a row a franchise owns (local fees, catalog entries,
   // applications it handles) is sent under the row's own tenant, as the task 3 contract does for
@@ -709,15 +1020,26 @@ export const liveApi = {
     throw new ApiError(404, 'This feature is coming.');
   },
   /** Leads of the caller's franchise (task 23). */
-  leads: (viewer: Viewer) => http<fr.Lead[]>(`/tenants/${tenantOf(viewer)}/leads`),
+  leads: (viewer: Viewer, cursor?: string) =>
+    http<LeadPage>(`/tenants/${tenantOf(viewer)}/leads${cursor ? `?cursor=${seg(cursor)}` : ''}`),
   /** What the add-lead form offers: the franchise's catalog entries and the consent notice. */
-  leadForm: (viewer: Viewer) => http<fr.LeadForm>(`/tenants/${tenantOf(viewer)}/leads/form`),
+  leadForm: (viewer: Viewer) => http<LeadForm>(`/tenants/${tenantOf(viewer)}/leads/form`),
   /** Adds a lead with the person's consent. The server sets status, counsellor and times. */
-  createLead: (viewer: Viewer, body: fr.NewLead, key: string) =>
-    post<fr.Lead>(`/tenants/${tenantOf(viewer)}/leads`, key, body),
+  createLead: (viewer: Viewer, body: CreateLeadRequest, key: string) =>
+    post<Lead>(`/tenants/${tenantOf(viewer)}/leads`, key, body),
   /** One named command on a lead, such as the duplicate check. The server decides the result. */
-  leadCommand: (viewer: Viewer, id: string, command: fr.LeadCommand, key: string) =>
-    post<fr.Lead>(`/tenants/${tenantOf(viewer)}/leads/${seg(id)}/${route(command)}`, key),
+  leadCommand: (
+    viewer: Viewer,
+    id: string,
+    command: LeadCommand,
+    key: string,
+    contact?: RecordContactRequest,
+  ) =>
+    post<Lead>(
+      `/tenants/${tenantOf(viewer)}/leads/${seg(id)}/${route(command)}`,
+      key,
+      command === 'contacted' ? contact : undefined,
+    ),
   /** Applications this franchise handles (tasks 24, 26, 27). */
   franchiseApplications: (viewer: Viewer) =>
     http<fr.ApplicationSummary[]>(`/tenants/${tenantOf(viewer)}/applications`),

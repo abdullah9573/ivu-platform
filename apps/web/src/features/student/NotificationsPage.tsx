@@ -1,87 +1,167 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { useViewer } from '@/features/auth/useViewer';
-import { Button, Checkbox, EmptyState, StatusChip } from '@/design-system';
-import { safeHref } from '@/lib/safeHref';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
+import { Banner, Button, Checkbox, EmptyState, StatusChip } from '@/design-system';
+import { api, ApiError } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import { QueryState } from '@/lib/QueryState';
-import { useNotifications } from '@/lib/useApi';
+import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 
-const TOPICS = ['Classes and exams', 'Grades', 'Fees and payments'];
-const CHANNELS = ['Email', 'In the portal', 'Text message'];
+const TOPIC_LABEL: Record<string, string> = {
+  account_security: 'Account and security (required)',
+  classes_and_exams: 'Classes and exams',
+  fees_and_payments: 'Fees and payments',
+};
 
-/** The person's notifications. */
+/** In-app notifications and preferences (Milestone 1 tasks 59 and 63; `@ivu/contracts`). */
 export function NotificationsPage() {
-  const q = useNotifications();
-  const [read, setRead] = useState<string[]>([]);
-  const [prefs, setPrefs] = useState<Record<string, boolean>>({});
-  const { personId } = useViewer();
-  const PREFS = `ivu-prefs-${personId}`;
-  useEffect(() => {
+  const client = useQueryClient();
+  const keyFor = useIdempotencyKey();
+  const noticesQ = useQuery({
+    queryKey: ['me', 'notifications'],
+    queryFn: () => api.inAppNotifications(),
+  });
+  const prefsQ = useQuery({
+    queryKey: ['me', 'notification-preferences'],
+    queryFn: () => api.notificationPreferences(),
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const refresh = () =>
+    Promise.all([
+      client.invalidateQueries({ queryKey: ['me', 'notifications'] }),
+      client.invalidateQueries({ queryKey: ['me', 'notification-preferences'] }),
+    ]);
+
+  const markOne = async (id: string) => {
+    setBusy(true);
+    setError('');
     try {
-      setPrefs(JSON.parse(window.localStorage.getItem(PREFS) ?? '{}'));
-    } catch {
-      /* none saved */
+      await api.markNotificationRead(id, keyFor(['read-one', id]));
+      await refresh();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Could not update notice.');
+    } finally {
+      setBusy(false);
     }
-  }, [PREFS]);
-  const setPref = (k: string, v: boolean) => {
-    const n = { ...prefs, [k]: v };
-    setPrefs(n);
-    window.localStorage.setItem(PREFS, JSON.stringify(n));
   };
+
+  const markAll = async (upToId: string) => {
+    setBusy(true);
+    setError('');
+    try {
+      await api.markAllNotificationsRead({ upToId }, keyFor(['read-all', upToId]));
+      await refresh();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Could not mark all read.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const togglePref = async (topic: string, channel: 'email' | 'in_app', enabled: boolean) => {
+    setBusy(true);
+    setError('');
+    try {
+      await api.updateNotificationPreferences(
+        { changes: [{ topic, channel, enabled }] },
+        keyFor(['pref', topic, channel, enabled]),
+      );
+      await refresh();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Could not save preference.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <>
       <h1>Notifications</h1>
-      <QueryState q={q}>
-        {(list) =>
-          list.length === 0 ? (
+      {error ? (
+        <div role="alert">
+          <Banner tone="danger" title="This was not saved.">
+            {error}
+          </Banner>
+        </div>
+      ) : null}
+      <QueryState q={noticesQ}>
+        {(page) => {
+          const list = page.items;
+          const newest = list[0];
+          const hasUnread = list.some((n) => n.readAt === null);
+          return list.length === 0 ? (
             <EmptyState title="You are up to date" text="New messages appear here." />
           ) : (
             <section className="app-group">
-              <div>
-                <Button onClick={() => setRead(list.map((n) => n.id))}>Mark all as read</Button>
-              </div>
+              {newest && hasUnread ? (
+                <div>
+                  <Button disabled={busy} onClick={() => void markAll(newest.id)}>
+                    Mark all as read
+                  </Button>
+                </div>
+              ) : null}
               {list.map((n) => (
                 <div className="lesson-row" key={n.id}>
                   <div>
-                    <strong>
-                      <a href={safeHref(n.href)}>{n.title}</a>
-                    </strong>{' '}
-                    {n.unread && !read.includes(n.id) ? (
-                      <StatusChip tone="info">New</StatusChip>
-                    ) : null}
+                    <strong>{n.title}</strong>{' '}
+                    {n.readAt === null ? <StatusChip tone="info">New</StatusChip> : null}
                     <br />
                     {n.text}
                     <br />
-                    <span className="muted">{formatDateTime(n.at)}</span>
+                    <span className="muted">
+                      {formatDateTime(n.createdAt)}
+                      {n.emailStatus ? ` · Email ${n.emailStatus}` : ''}
+                    </span>
                   </div>
+                  {n.readAt === null ? (
+                    <Button disabled={busy} onClick={() => void markOne(n.id)}>
+                      Mark read
+                    </Button>
+                  ) : null}
                 </div>
               ))}
             </section>
-          )
-        }
+          );
+        }}
       </QueryState>
+
       <section className="app-group" aria-label="Preferences">
         <h2>How we contact you</h2>
         <p className="muted">
-          Important messages about your fees and exams are always sent in the portal.
+          Important security and account messages are always sent and cannot be switched off.
         </p>
-        {TOPICS.map((t) => (
-          <fieldset className="ivu-radio" key={t}>
-            <legend style={{ fontSize: '1rem' }}>{t}</legend>
-            <div className="row" style={{ gap: 'var(--space-6)' }}>
-              {CHANNELS.map((c) => (
-                <Checkbox
-                  key={c}
-                  label={c}
-                  checked={prefs[`${t}-${c}`] ?? c !== 'Text message'}
-                  onChange={(v) => setPref(`${t}-${c}`, v)}
-                />
+        <QueryState q={prefsQ}>
+          {(prefs) => (
+            <>
+              {prefs.topics.map((t) => (
+                <fieldset className="ivu-radio" key={t.topic}>
+                  <legend style={{ fontSize: '1rem' }}>
+                    {TOPIC_LABEL[t.topic] ?? t.topic.replaceAll('_', ' ')}
+                  </legend>
+                  <div className="row" style={{ gap: 'var(--space-6)' }}>
+                    <Checkbox
+                      label="Email"
+                      checked={t.channels.email}
+                      onChange={(v) => {
+                        if (!t.mandatory && !busy) void togglePref(t.topic, 'email', v);
+                      }}
+                    />
+                    <Checkbox
+                      label="In the portal"
+                      checked={t.channels.in_app}
+                      onChange={(v) => {
+                        if (!t.mandatory && !busy) void togglePref(t.topic, 'in_app', v);
+                      }}
+                    />
+                  </div>
+                </fieldset>
               ))}
-            </div>
-          </fieldset>
-        ))}
+            </>
+          )}
+        </QueryState>
       </section>
     </>
   );
