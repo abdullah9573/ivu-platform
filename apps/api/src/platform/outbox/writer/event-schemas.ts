@@ -303,6 +303,33 @@ export const OUTBOX_EVENT_SCHEMAS: Readonly<Record<string, OutboxEventSchema>> =
     aggregateType: 'sis.enrollment_window_alert',
     fields: { alert_id: 'uuid' },
   },
+  // The campus-to-learning events of SRS §19 (Milestone 2 task 16): the
+  // worker publishes each sis.lms_events row (queued by triggers on course
+  // enrollments, section memberships and course offerings). Thin: the
+  // classroom jobs re-read the state through the sis definers, whose version
+  // makes a replayed or reordered event change nothing.
+  // `sis.course_enrollment.created` is EnrollmentCreated (delivering tenant);
+  // `sis.course_enrollment.changed` an enrollment that ended or changed
+  // section (delivering tenant); `sis.course_offering.published` is
+  // CoursePublished (HQ).
+  'sis.course_enrollment.created@1': {
+    eventType: 'sis.course_enrollment.created',
+    schemaVersion: 1,
+    aggregateType: 'sis.course_enrollment',
+    fields: { course_enrollment_id: 'uuid' },
+  },
+  'sis.course_enrollment.changed@1': {
+    eventType: 'sis.course_enrollment.changed',
+    schemaVersion: 1,
+    aggregateType: 'sis.course_enrollment',
+    fields: { course_enrollment_id: 'uuid' },
+  },
+  'sis.course_offering.published@1': {
+    eventType: 'sis.course_offering.published',
+    schemaVersion: 1,
+    aggregateType: 'sis.course_offering',
+    fields: { course_offering_id: 'uuid' },
+  },
   // The uploader said a file's upload is done (Milestone 1 task 6): written
   // by the complete route in the same transaction; the worker's verification
   // job re-reads the file row and checks the object itself.
