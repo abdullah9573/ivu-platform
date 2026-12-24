@@ -1134,6 +1134,14 @@ describe('franchise renewal reminders and remediation (M1-50)', () => {
       expect(byId.get(hqItem.id)).toMatchObject({ ownerPersonId: null, createdBy: null });
       expect(JSON.stringify(own)).not.toContain(directorA.personId);
       expect(JSON.stringify(own)).not.toContain(directorB.personId);
+      // An HQ owner who also works at the franchise stays hidden on HQ's item.
+      const dual = await hqHolder('franchise_director');
+      await membership(tenantId, 'staff', dual);
+      const dualItem = await addItem(tenantId, dual);
+      expect(dualItem.assignedTo).toBe('hq');
+      const again = await readOwnRenewal(api.reader, await callerOf(admin), tenantId);
+      expect(again.case!.items.find((item) => item.id === dualItem.id)!.ownerPersonId).toBeNull();
+      expect(JSON.stringify(again)).not.toContain(dual.personId);
 
       const submitted = await submitOwn(admin, tenantId, local.id, local.rowVersion);
       const after = submitted.renewal.case!.items.find((item) => item.id === local.id)!;
@@ -1156,6 +1164,20 @@ describe('franchise renewal reminders and remediation (M1-50)', () => {
       expect(closed.renewal.case!.items.find((item) => item.id === local.id)!.status).toBe(
         'closed',
       );
+      // After HQ closes it, the franchise still sees no HQ id (closedBy null).
+      const afterClose = await readOwnRenewal(api.reader, await callerOf(admin), tenantId);
+      expect(afterClose.case!.items.find((item) => item.id === local.id)).toMatchObject({
+        status: 'closed',
+        closedBy: null,
+      });
+      expect(JSON.stringify(afterClose)).not.toContain(directorB.personId);
+      // HQ's own evidence on a franchise item stays unnamed for the franchise.
+      const second = await addItem(tenantId, localStaff);
+      await submitEvidence(tenantId, second.id, second.rowVersion);
+      const afterHqEvidence = await readOwnRenewal(api.reader, await callerOf(admin), tenantId);
+      const hqEvidence = afterHqEvidence.case!.items.find((item) => item.id === second.id)!;
+      expect(hqEvidence.evidence[0]!.submittedBy).toBeNull();
+      expect(JSON.stringify(afterHqEvidence)).not.toContain(directorA.personId);
       // The franchise admin never reaches HQ's routes (no HQ in its scope).
       await expect(
         decideRemediationItem(

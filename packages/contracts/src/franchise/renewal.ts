@@ -145,20 +145,22 @@ export const FranchiseRenewalSchema = z.strictObject({
 
 /**
  * The franchise's own view of a remediation item (owner decision
- * 2026-12-25 on PR #140): no HQ staff person id. `ownerPersonId` and an
- * evidence's `submittedBy` are kept only when they are current staff of the
- * franchise, and null otherwise; `createdBy` and `closedBy` (always HQ) are
- * null.
+ * 2026-12-25 on PR #140): no HQ staff person id. On an item assigned to the
+ * franchise, `ownerPersonId` and an evidence's `submittedBy` are kept only
+ * when they are current members of the franchise; on an HQ item they are
+ * null; `createdBy` and `closedBy` (always HQ) are null.
  */
 export const OwnRemediationItemSchema = RemediationItemSchema.extend({
   ownerPersonId: UUID.nullable(),
-  createdBy: UUID.nullable(),
-  closedBy: UUID.nullable(),
+  createdBy: z.null(),
+  closedBy: z.null(),
   evidence: z.array(RemediationEvidenceSchema.extend({ submittedBy: UUID.nullable() })),
 });
 
 /** The franchise's own view of a renewal case: `openedBy` and `decidedBy` (HQ) are null. */
 export const OwnRenewalCaseSchema = RenewalCaseSchema.extend({
+  openedBy: z.null(),
+  decidedBy: z.null(),
   items: z.array(OwnRemediationItemSchema),
 });
 

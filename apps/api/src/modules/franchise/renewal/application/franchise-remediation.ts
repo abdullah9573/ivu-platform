@@ -13,7 +13,7 @@ import {
   type Database,
   type TransactionContext,
 } from '../../../../platform/index.js';
-import { findActiveMembershipId } from '../../../identity/index.js';
+import { isCurrentMember } from '../../../identity/index.js';
 import {
   assertCheckedFile,
   auditStep,
@@ -36,8 +36,10 @@ import { execute, lockItem, written, type RenewalOutcome } from './renewal-steps
 // (migrations 20261231970000 and 20261231970100): another franchise's case,
 // an HQ-assigned item or a closed item is never written. The franchise's
 // view shows no HQ staff person id (owner decision 2026-12-25 on PR #140):
-// the owner and the evidence submitters only when they are current staff of
-// the franchise, and never who created, closed, opened or decided.
+// on an item assigned to the franchise, the owner and the evidence
+// submitters only when they are current members of the franchise (staff,
+// contractor or owner); on an HQ
+// item none; and never who created, closed, opened or decided.
 
 /**
  * The caller's scope narrowed to their franchise, or 404 when the path names
@@ -53,7 +55,7 @@ export function franchiseRenewalContext(
   return { tenantIds: [tenantId], personId: caller.personId, scopeAll: false };
 }
 
-/** The ids among `personIds` that are current staff of the franchise (identity's own read, D9). */
+/** The ids among `personIds` that are current members of the franchise (identity's own read, D9). */
 async function franchiseStaff(
   db: Database,
   context: TransactionContext,
@@ -63,14 +65,21 @@ async function franchiseStaff(
   return withTransactionContext(db, context, async (tx) => {
     const staff = new Set<string>();
     for (const personId of new Set(personIds)) {
-      if ((await findActiveMembershipId(tx, tenantId, personId)) !== null) staff.add(personId);
+      if (await isCurrentMember(tx, tenantId, personId)) staff.add(personId);
     }
     return staff;
   });
 }
 
+/**
+ * An item as the franchise sees it: an id only on an item assigned to the
+ * franchise and only for current members of the franchise. An HQ item shows none,
+ * even when its HQ owner also works at the franchise (assignment checks HQ
+ * first; security review), so no HQ role is ever tied to a person here.
+ */
 function ownItem(item: RemediationItem, staff: ReadonlySet<string>): OwnRemediationItem {
-  const shown = (personId: string): string | null => (staff.has(personId) ? personId : null);
+  const shown = (personId: string): string | null =>
+    item.assignedTo === 'franchise' && staff.has(personId) ? personId : null;
   return {
     ...item,
     ownerPersonId: shown(item.ownerPersonId),
