@@ -12,6 +12,13 @@ export {
   tryEnrollAcceptedApplication,
 } from './students/application/enrollment.js';
 export { isStudent } from './students/application/student-records.js';
+// Course registration (task 29): the franchise worker's enrolment count.
+// The approved transfer credit copy (task 56's hand-over), called by
+// admissions once an approval completes.
+export {
+  countCurrentEnrollments,
+  recordExternalCredits,
+} from './course-registration/application/course-registration.js';
 // Whether a book may bill a person, for finance (Milestone 1 task 28b).
 export {
   BILLING_LINK_REASONS,

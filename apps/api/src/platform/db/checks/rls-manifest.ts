@@ -140,6 +140,12 @@ const ADMISSIONS_LEAD_CAP_OWNER = 'fn_admissions_lead_cap';
 const SIS_ENROLLMENT_OWNER = 'fn_sis_enrollment';
 /** Owner of the student link writers, the only writer of sis.student_tenant_links (task 28). */
 const SIS_LINKS_OWNER = 'fn_sis_links';
+/**
+ * Owner of the course enrollment definers, the only writer of course
+ * enrollments, section memberships, waitlist entries, enrollment overrides,
+ * external credits and holds (Milestone 1 task 29).
+ */
+const SIS_COURSES_OWNER = 'fn_sis_courses';
 /** The NOLOGIN owner of the enrolment letter definers (Milestone 1 task 58). */
 const SIS_LETTERS_OWNER = 'fn_sis_letters';
 /** Owner of core.set_own_emergency_contact(), the person's own profile write (task 28). */
@@ -248,6 +254,8 @@ const auditWriterColumnGrants = Object.fromEntries(
     // The student record and its delivering link audit themselves (task 28).
     'fn_sis_enrollment',
     'fn_sis_links',
+    // The course registration steps audit themselves (task 29).
+    SIS_COURSES_OWNER,
   ].map((role) => [
     role,
     Object.fromEntries(AUDIT_EVENT_WRITER_COLUMNS.map((column) => [column, ['INSERT'] as const])),
@@ -836,6 +844,18 @@ const REFERENCE_COLUMN_GRANTS: Readonly<
  * design D2, D23): app roles read; only app_refdata_sync writes, and never
  * deletes (rows are retired or ended, app.refuse_refdata_change()).
  */
+/** The curriculum tables the course enrollment definers read (task 29). */
+const SIS_COURSES_CURRICULUM_READS: readonly string[] = [
+  'curriculum.courses',
+  'curriculum.course_versions',
+  'curriculum.program_versions',
+  'curriculum.program_version_courses',
+  'curriculum.academic_rules_versions',
+  'curriculum.prerequisite_groups',
+  'curriculum.prerequisite_courses',
+  'curriculum.grade_scheme_bands',
+];
+
 const REFDATA_TABLES: readonly ManifestTable[] = [
   'ref.languages',
   'curriculum.credit_types',
@@ -894,6 +914,10 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
     ...(table === 'privacy.retention_rules' ? { fn_privacy_retention: ['SELECT'] as const } : {}),
     ...(table === 'curriculum.eligibility_rule_versions'
       ? { [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'] as const }
+      : {}),
+    // The course enrollment definers enforce the curriculum rules (task 29).
+    ...(SIS_COURSES_CURRICULUM_READS.includes(table)
+      ? { [SIS_COURSES_OWNER]: ['SELECT'] as const }
       : {}),
     ...([
       'curriculum.credit_framework_versions',
@@ -1571,6 +1595,7 @@ const SIS_TABLES: readonly ManifestTable[] = [
       ...SIS_STRUCTURE_READERS,
       app_worker: ['SELECT'],
       [SIS_ENROLLMENT_OWNER]: ['SELECT'],
+      [SIS_COURSES_OWNER]: ['SELECT'],
     },
     columnGrants: {
       app_api: columns('INSERT', [
@@ -1589,7 +1614,7 @@ const SIS_TABLES: readonly ManifestTable[] = [
     table: 'sis.session_dates',
     kind: 'G',
     scopeColumns: [],
-    grants: { ...SIS_STRUCTURE_READERS },
+    grants: { ...SIS_STRUCTURE_READERS, [SIS_COURSES_OWNER]: ['SELECT'] },
     columnGrants: {
       app_api: { ...columns('INSERT', ['session_id', 'kind']), at: ['INSERT', 'UPDATE'] },
     },
@@ -1611,7 +1636,7 @@ const SIS_TABLES: readonly ManifestTable[] = [
     table: 'sis.course_offerings',
     kind: 'G',
     scopeColumns: [],
-    grants: { ...SIS_STRUCTURE_READERS },
+    grants: { ...SIS_STRUCTURE_READERS, [SIS_COURSES_OWNER]: ['SELECT'] },
     columnGrants: {
       app_api: {
         ...columns('INSERT', ['course_version_id', 'session_id', 'delivery_mode']),
@@ -1623,7 +1648,7 @@ const SIS_TABLES: readonly ManifestTable[] = [
     table: 'sis.sections',
     kind: 'G',
     scopeColumns: [],
-    grants: { ...SIS_STRUCTURE_READERS },
+    grants: { ...SIS_STRUCTURE_READERS, [SIS_COURSES_OWNER]: ['SELECT'] },
     columnGrants: {
       app_api: {
         ...columns('INSERT', ['course_offering_id', 'code', 'language', 'timezone']),
@@ -1648,7 +1673,11 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
     table: 'sis.students',
     kind: 'S',
     scopeColumns: ['student_id'],
-    grants: { app_api_hq: ['SELECT'], [SIS_ENROLLMENT_OWNER]: ['SELECT', 'INSERT'] },
+    grants: {
+      app_api_hq: ['SELECT'],
+      [SIS_ENROLLMENT_OWNER]: ['SELECT', 'INSERT'],
+      [SIS_COURSES_OWNER]: ['SELECT'],
+    },
     // Never first_enrolled_at or created_at to app_api: a franchise never
     // learns the person studied elsewhere (task 25). The letter definers
     // read the number a letter states (task 58).
@@ -1678,6 +1707,7 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
       app_api_hq: ['SELECT'],
       [SIS_ENROLLMENT_OWNER]: ['SELECT', 'INSERT'],
       [SIS_LINKS_OWNER]: ['SELECT'],
+      [SIS_COURSES_OWNER]: ['SELECT'],
     },
     // Column grants to app_api: the table-level grant is HQ's only (task 25
     // privacy review).
@@ -1712,7 +1742,73 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
     table: 'sis.status_history',
     kind: 'S',
     scopeColumns: ['student_id'],
-    grants: { ...STUDENT_READERS, [SIS_ENROLLMENT_OWNER]: ['INSERT'] },
+    grants: {
+      ...STUDENT_READERS,
+      [SIS_ENROLLMENT_OWNER]: ['INSERT'],
+      [SIS_COURSES_OWNER]: ['INSERT'],
+    },
+  },
+  // Course registration (Milestone 1 task 29; CMS-SIS-03, FINF-07): app
+  // roles only read (self, the delivering franchise for course enrollments
+  // and memberships, HQ with all-tenant scope); fn_sis_courses writes
+  // through its definers, and changes only the end columns its guards allow.
+  {
+    table: 'sis.course_enrollments',
+    kind: 'S',
+    scopeColumns: ['student_id', 'delivering_tenant_id'],
+    grants: { ...STUDENT_READERS, [SIS_COURSES_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: {
+      [SIS_COURSES_OWNER]: columns('UPDATE', ['status', 'ended_at', 'deferred_to_id']),
+    },
+  },
+  {
+    table: 'sis.section_memberships',
+    kind: 'S',
+    scopeColumns: ['student_id'],
+    grants: { ...STUDENT_READERS, [SIS_COURSES_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: { [SIS_COURSES_OWNER]: { valid_to: ['UPDATE'] } },
+  },
+  {
+    table: 'sis.waitlist_entries',
+    kind: 'S',
+    scopeColumns: ['student_id'],
+    grants: { ...STUDENT_READERS, [SIS_COURSES_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: {
+      [SIS_COURSES_OWNER]: columns('UPDATE', [
+        'status',
+        'offered_at',
+        'offer_expires_at',
+        'decided_at',
+        'course_enrollment_id',
+      ]),
+    },
+  },
+  {
+    table: 'sis.enrollment_overrides',
+    kind: 'S',
+    scopeColumns: ['student_id'],
+    grants: { ...STUDENT_READERS, [SIS_COURSES_OWNER]: ['SELECT', 'INSERT'] },
+  },
+  {
+    table: 'sis.external_credits',
+    kind: 'S',
+    scopeColumns: ['student_id'],
+    grants: { ...STUDENT_READERS, [SIS_COURSES_OWNER]: ['SELECT', 'INSERT'] },
+  },
+  {
+    table: 'sis.holds',
+    kind: 'S',
+    scopeColumns: ['student_id'],
+    grants: { ...STUDENT_READERS, [SIS_COURSES_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: {
+      [SIS_COURSES_OWNER]: columns('UPDATE', ['released_at', 'released_by', 'release_reason_code']),
+    },
+  },
+  {
+    table: 'sis.hold_types',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'], [SIS_COURSES_OWNER]: ['SELECT'] },
   },
   // Staff told that an accepted applicant is not enrolled yet (owner
   // decision 2026-12-24): only the definers' owner reads and writes it.
@@ -4047,6 +4143,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     ADMISSIONS_LEAD_CAP_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
+    SIS_COURSES_OWNER,
     FRANCHISE_RENEWAL_OWNER,
     SIS_LETTERS_OWNER,
   ],
@@ -4068,6 +4165,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     ADMISSIONS_LEAD_CAP_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
+    SIS_COURSES_OWNER,
     FRANCHISE_RENEWAL_OWNER,
     SIS_LETTERS_OWNER,
   ],
@@ -4092,6 +4190,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
     SELF_PROFILE_OWNER,
+    SIS_COURSES_OWNER,
     FRANCHISE_RENEWAL_OWNER,
     SIS_LETTERS_OWNER,
   ],
@@ -4121,6 +4220,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     ADMISSIONS_EQUIVALENCE_OWNER,
     SIS_ENROLLMENT_OWNER,
     SIS_LINKS_OWNER,
+    SIS_COURSES_OWNER,
     FRANCHISE_RENEWAL_OWNER,
     SIS_LETTERS_OWNER,
   ],
@@ -4915,6 +5015,43 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'sis.pending_enrollment_alerts(integer)': ['app_worker'],
   'sis.mark_enrollment_alert_published(uuid)': ['app_worker'],
   'sis.enrollment_alert(uuid)': ['app_worker'],
+  // Course registration (Milestone 1 task 29): the registrar's definers for
+  // app_api, the waitlist expiry and the enrolment count for the worker;
+  // the helpers and the guards run only inside them (owner or trigger).
+  'core.caller_holds_sis_permission(uuid, text)': [SIS_COURSES_OWNER],
+  'sis.guard_course_enrollment_change()': [],
+  'sis.guard_section_membership_change()': [],
+  'sis.guard_waitlist_entry_change()': [],
+  'sis.guard_hold_change()': [],
+  'sis.require_registrar()': [],
+  'sis.refuse_own_record(uuid)': [],
+  'sis.course_session_date(uuid, text)': [],
+  'sis.course_history(uuid, text, uuid, text, text, text)': [],
+  'sis.course_audit(text, text, text, uuid, uuid, uuid, uuid)': [],
+  'sis.offering_seats_taken(uuid, uuid)': [],
+  'sis.course_of_version(uuid)': [],
+  'sis.course_in_program(uuid, uuid)': [],
+  'sis.earned_course_grades(uuid)': [SIS_COURSES_OWNER],
+  'sis.unmet_requisite_groups(uuid, uuid, uuid)': [],
+  'sis.offer_waitlist_seats(uuid, uuid)': [],
+  'sis.settle_course_waitlist(uuid, uuid, uuid, uuid, uuid, uuid)': [],
+  'sis.approve_enrollment_override(uuid, uuid, text, text, uuid)': ['app_api'],
+  'sis.add_course_enrollment(uuid, uuid, uuid, uuid, uuid)': ['app_api'],
+  'sis.end_course_enrollment(uuid, text, text, uuid)': ['app_api'],
+  'sis.defer_course_enrollment(uuid, uuid, uuid, text, uuid)': ['app_api'],
+  'sis.join_course_waitlist(uuid, uuid, uuid, uuid)': ['app_api'],
+  'sis.withdraw_waitlist_entry(uuid, uuid)': ['app_api'],
+  'sis.expire_waitlist_offers(integer)': ['app_worker'],
+  'sis.place_hold(uuid, text, text, uuid)': ['app_api'],
+  'sis.release_hold(uuid, text, uuid)': ['app_api'],
+  'sis.student_registration(uuid)': ['app_api'],
+  'sis.continuing_study_facts(uuid)': ['app_api'],
+  'sis.current_enrollment_count(uuid)': ['app_worker'],
+  // Approved transfer credit on the record (task 56's hand-over).
+  'admissions.approved_transfer_credits(uuid, uuid, integer)': [SIS_COURSES_OWNER],
+  'sis.copy_external_credits(uuid, uuid, integer, uuid)': [],
+  'sis.record_external_credits(uuid, uuid)': ['app_api', 'app_worker'],
+  'sis.sync_external_credits(uuid, integer)': ['app_worker'],
   // Enrolment letters (Milestone 1 task 58): core answers the two letter
   // checks to the letter owner only; the helpers run as that owner; the
   // API calls the steps, the reads and the public verification.

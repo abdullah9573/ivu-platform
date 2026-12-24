@@ -2,6 +2,7 @@
 // enrollment gate that every sale and enrollment path calls (REG-01,
 // REG-02, HEF-01). Other code imports it only through this file (ADR-009).
 export {
+  assertContinuingStudy,
   assertEnrollmentAllowed,
   checkEnrollmentGate,
   previewEnrollmentGate,
@@ -9,6 +10,7 @@ export {
 } from './enrollment-gate/application/enrollment-gate.js';
 export type {
   AuthorizationRecognition,
+  ContinuingStudyRequest,
   EnrollmentGateCaller,
   EnrollmentGateOptions,
 } from './enrollment-gate/application/enrollment-gate.js';

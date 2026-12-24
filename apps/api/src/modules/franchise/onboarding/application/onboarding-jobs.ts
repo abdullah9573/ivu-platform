@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import type { AlertSink, ModuleJobSet } from '../../../../platform/index.js';
-import { listTermStarts } from '../../../sis/index.js';
+import { countCurrentEnrollments, listTermStarts } from '../../../sis/index.js';
 import { alertOnOverdueSuspensionReviews } from '../../../tenancy/index.js';
 import {
   escalateOverdueRemediation,
@@ -40,9 +40,8 @@ export interface RecheckRunOptions {
   /** The clock (UTC); defaults to the system clock. */
   readonly now?: () => Date;
   /**
-   * The franchise's current enrolment, or null while no count exists.
-   * TODO(M1-29): count current program enrollments once task 29 builds
-   * them; until then only term starts open re-checks.
+   * The franchise's current enrolment (its active program enrollments,
+   * sis.current_enrollment_count(), task 29), or null while no count exists.
    */
   readonly enrolledCount?: (tenantId: string) => Promise<number | null>;
 }
@@ -110,7 +109,10 @@ export function franchiseJobSet(): ModuleJobSet {
           name: 'franchise-teach-out-recheck',
           cron: '0 15 3 * * *',
           run: async () => {
-            await openDueTeachOutRechecks(context.pool, { alert: context.alert });
+            await openDueTeachOutRechecks(context.pool, {
+              alert: context.alert,
+              enrolledCount: (tenantId) => countCurrentEnrollments(context.pool, tenantId),
+            });
           },
         },
         {

@@ -400,3 +400,12 @@ export const HELPDESK_PERSON_LOCK_CLASS = 73_868_550;
  * (Milestone 1 task 58).
  */
 export const STUDENT_RECORD_LOCK_CLASS = 73_868_537;
+
+/**
+ * First key of the course offering seat lock class (key 70): the IVU
+ * namespace digits followed by 70. The second key is hashtext(offering id);
+ * a deferral takes both offerings in sorted order. Every add, drop,
+ * withdrawal, deferral and waitlist step of an offering takes it
+ * (Milestone 1 task 29), so its capacity is never exceeded.
+ */
+export const COURSE_OFFERING_SEAT_LOCK_CLASS = 73_868_570;

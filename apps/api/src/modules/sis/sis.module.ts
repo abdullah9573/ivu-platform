@@ -6,6 +6,7 @@ import {
 } from '../../platform/index.js';
 import type { ObjectStorage, ObjectWriter } from '../files/index.js';
 import { AcademicStructureController } from './academic-structure/api/academic-structure.controller.js';
+import { CourseRegistrationController } from './course-registration/api/course-registration.controller.js';
 import {
   LETTER_FILE_STORAGE,
   LETTER_VERIFICATION_LIMITER,
@@ -35,8 +36,9 @@ export interface SisModuleOptions {
 /**
  * The sis module (data model 2.7): since Milestone 1 task 22, the academic
  * structure (calendars, sessions, key dates, intakes, course offerings and
- * sections); since task 28, the student's own record; since task 58,
- * enrolment letters. It uses the API's database clients from DatabaseModule
+ * sections); since task 28, the student's own record; since task 29, course
+ * registration (enrollments, waitlists, overrides, external credit, holds);
+ * since task 58, enrolment letters. It uses the API's database clients from DatabaseModule
  * (global).
  */
 @Module({})
@@ -61,6 +63,7 @@ export class SisModule {
       controllers: [
         AcademicStructureController,
         StudentsController,
+        CourseRegistrationController,
         ...(letters === undefined
           ? []
           : [OwnLettersController, RegistrarLettersController, LetterVerificationController]),

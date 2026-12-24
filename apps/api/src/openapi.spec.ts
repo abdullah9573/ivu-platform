@@ -246,6 +246,18 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/students/me/enrolment-letters',
       '/v1/students/me/enrolment-letters/{letterId}/download',
       '/v1/students/me/invoices/{invoiceId}/checkout-sessions',
+      // Course registration (Milestone 1 task 29).
+      '/v1/students/me/registration',
+      '/v1/students/{studentId}/course-enrollments',
+      '/v1/students/{studentId}/course-enrollments/{courseEnrollmentId}/deferral',
+      '/v1/students/{studentId}/course-enrollments/{courseEnrollmentId}/drop',
+      '/v1/students/{studentId}/course-enrollments/{courseEnrollmentId}/withdrawal',
+      '/v1/students/{studentId}/enrollment-overrides',
+      '/v1/students/{studentId}/holds',
+      '/v1/students/{studentId}/holds/{holdId}/release',
+      '/v1/students/{studentId}/registration',
+      '/v1/students/{studentId}/waitlist-entries',
+      '/v1/students/{studentId}/waitlist-entries/{waitlistEntryId}/withdrawal',
       '/v1/tenants',
       '/v1/tenants/{id}',
       // The handling tenant's applications (Milestone 1 task 24).

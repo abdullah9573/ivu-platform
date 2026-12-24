@@ -20,6 +20,7 @@ import {
   type EnrollmentGateFacts,
   type EnrollmentOutcome,
 } from '../domain/student-rules.js';
+import { recordExternalCredits } from '../../course-registration/application/course-registration.js';
 import { raiseEnrollmentAlert } from './enrollment-alerts.js';
 
 // Creating the student record and the program enrollment from an accepted
@@ -173,6 +174,8 @@ export async function enrollAcceptedApplication(
   }
   if (outcome.kind === 'enrolled') {
     await linkStudentPersons(db, caller.context, outcome.studentId);
+    // Approved transfer credit joins the record (task 29, HEF-02).
+    await recordExternalCredits(db, caller.context, applicationId);
   } else if (outcome.kind === 'waiting' && HELD_CODES.has(outcome.code)) {
     await raiseEnrollmentAlert(db, caller.context, applicationId);
   }

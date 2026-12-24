@@ -29,6 +29,7 @@ import {
   type TransactionContext,
 } from '../../../../platform/index.js';
 import type { ObjectStorage } from '../../../files/index.js';
+import { recordExternalCredits } from '../../../sis/index.js';
 import { allowedCreditTransferActions, creditTransferStatus } from '../domain/equivalence-rules.js';
 import { equivalenceProblem } from './equivalence-errors.js';
 
@@ -520,11 +521,11 @@ export async function readApprovedTransferCredits(
   tx: ContextTransaction,
   applicationId: string,
 ): Promise<ApprovedTransferCredit[]> {
-  // TODO(M1-29): copy these rows into sis.external_credits (sis.students
-  // exists since task 28, which left the copy to course enrollment) for the
-  // student and for every approval completed later (the application stays
-  // decidable while `accepted`), keeping credit_basis transfer or rpl and
-  // credit_transfer_request_id, and count them in prerequisites.
+  // Since task 29 the student record copies these rows into
+  // sis.external_credits itself (admissions.approved_transfer_credits(),
+  // read by sis.record_external_credits() at enrollment and after each
+  // completed approval, see decideCreditTransfer()); this read stays for
+  // admissions' own views.
   const result = await tx.execute<{
     request_id: string;
     kind: 'transfer_credit' | 'prior_learning';
@@ -679,6 +680,12 @@ export async function decideCreditTransfer(
     ),
   );
   const view = await withTransactionContext(db, context, (tx) => caseIn(tx, caller, requestId));
+  // A completed approval of an enrolled student's application joins the
+  // academic record at once (task 29, HEF-02), in sis's own transaction
+  // (D9); it never fails this answer, and the worker's repair catches a miss.
+  if (view.request.status === 'approved') {
+    await recordExternalCredits(db, context, view.request.applicationId);
+  }
   return { outcome, view };
 }
 
