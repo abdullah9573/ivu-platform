@@ -12,6 +12,8 @@
     "worker:start": "node --import ./dist/platform/tracing/register.js dist/worker.js",
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.ts",
+    "test:changed": "vitest run --changed origin/main --maxWorkers=4 --passWithNoTests",
+    "test:integration:changed": "bash ../../scripts/test-integration-local.sh",
     "test:load": "vitest run --config vitest.load.config.ts",
     "lint": "eslint .",
     "check-types": "tsc -p tsconfig.json --noEmit",

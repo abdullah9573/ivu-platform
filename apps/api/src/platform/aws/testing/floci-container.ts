@@ -7,6 +7,7 @@ import {
   S3Client,
 } from '@aws-sdk/client-s3';
 import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainers';
+import { specContainerLabels } from '../../db/testing/shared-state.js';
 
 // The local AWS emulator (Floci) for integration tests (Milestone 1 task 6):
 // the same image, pinned by digest, as docker/aws-emulator, with a private,
@@ -35,6 +36,9 @@ export async function startFloci(bucket = 'ivu-test-files'): Promise<StartedFloc
     .withExposedPorts(4566)
     .withWaitStrategy(Wait.forHttp('/_floci/init', 4566).forStatusCode(200))
     .withStartupTimeout(120_000)
+    // Shared local runs only: labelled so the next run removes it after a
+    // crash, since Ryuk stays off (review S5; shared-global-setup.ts).
+    .withLabels(specContainerLabels())
     .start();
   const endpoint = `http://${container.getHost()}:${container.getMappedPort(4566)}`;
   const client = new S3Client({
