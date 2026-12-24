@@ -286,6 +286,7 @@ AS $fn$
 DECLARE
   v_release record;
   v_flag record;
+  v_expected text;
 BEGIN
   PERFORM admissions.require_release_caller();
   SELECT r.flag_id, r.status INTO v_release FROM admissions.duplicate_link_releases r
@@ -308,8 +309,9 @@ BEGIN
     RAISE EXCEPTION 'admissions.duplicate_person_self_approval: a second officer completes the release'
       USING ERRCODE = '42501';
   END IF;
-  IF v_flag.status <> CASE v_release.action WHEN 'reopen' THEN 'linked' ELSE 'open' END
-     OR v_flag.row_version <> v_release.flag_row_version THEN
+  -- A reopen releases a linked flag; a keep-separate an open one.
+  v_expected := CASE v_release.action WHEN 'reopen' THEN 'linked' ELSE 'open' END;
+  IF v_flag.status <> v_expected OR v_flag.row_version <> v_release.flag_row_version THEN
     RAISE EXCEPTION 'admissions.version_conflict: the flag changed since the release was requested'
       USING ERRCODE = 'check_violation';
   END IF;
