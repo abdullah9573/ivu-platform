@@ -1,4 +1,3 @@
-import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import {
   normalizeEmail,
@@ -15,8 +14,6 @@ import {
 // administrator creates a brand-new person (persons.ts). Nothing here
 // writes core.memberships directly; app roles have no INSERT on it.
 
-/** Token layout: `<tenant id>.<32 random bytes, base64url>` (43 characters). */
-const TOKEN_RANDOM_BYTES = 32;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
@@ -48,9 +45,10 @@ export interface InviteMemberInput {
 /**
  * Creates an invitation (core.invite_member_v2) with the invitee's address
  * encrypted under the invitation's own data key, and the event that emails
- * it (`core.invitation.created`, in the same transaction, D13). The token
- * stored now is a random one nobody ever sees: the email job replaces it
- * with the one it sends (Milestone 2 task 3).
+ * it (`core.invitation.created`, in the same transaction, D13). The
+ * database stores a token hash nobody knows; the email job replaces it with
+ * the hash of the token it sends (Milestone 2 task 3). Limited per day
+ * (`core.invitation_rate_limited`).
  */
 export async function inviteMember(
   tx: ContextTransaction,
@@ -67,11 +65,10 @@ export async function inviteMember(
   const emailEnc = Buffer.from(
     (await keyStore.encrypt(personKeyId(dekId), Buffer.from(email, 'utf8'))).bytes,
   );
-  const unusedToken = createHash('sha256').update(randomBytes(TOKEN_RANDOM_BYTES)).digest();
   const result = await tx.execute<{ id: string; inviter: string }>(
     sql`SELECT core.invite_member_v2(${tenantId}::uuid, ${input.kind}, ${input.title ?? null},
                                      ${emailIndex.hmac}, ${emailIndex.keyVersion},
-                                     ${unusedToken}, ${emailEnc}, ${dekId}::uuid)::text AS id,
+                                     ${emailEnc}, ${dekId}::uuid)::text AS id,
                app.person_id()::text AS inviter`,
   );
   // The definer refused a caller who is not signed in, so the inviter is set.

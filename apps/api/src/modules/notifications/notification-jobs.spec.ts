@@ -65,7 +65,7 @@ describe('notification job set (M1-7)', () => {
     expect(subscription!.sourceId(EVENT)).toBe(EVENT.aggregateId);
   });
 
-  it('has one handler per trigger, an exhausted-retries alert and the daily key purge', async () => {
+  it('has one handler per trigger, an exhausted-retries alert and the daily sweeps', async () => {
     expect(jobs.handlers.map((handler) => handler.jobName)).toEqual(
       NOTIFICATION_TRIGGERS.map((trigger) => trigger.jobName),
     );
@@ -96,9 +96,13 @@ describe('notification job set (M1-7)', () => {
       ),
       // Milestone 1 task 30: the completed-transfer notice.
       'notifications.sis-transfer-completed': 'notifications-email-failed',
+      // Milestone 2 task 3: the staff invitation.
+      'notifications.invitation-created': 'notifications-email-failed',
     });
     expect(jobs.scheduledTasks?.map((task) => [task.name, task.cron])).toEqual([
       ['notifications-delivery-key-purge', '0 30 2 * * *'],
+      // Milestone 2 task 3: ended invitations' addresses.
+      ['notifications-invitation-address-sweep', '0 45 2 * * *'],
     ]);
     await expect(jobs.scheduledTasks![0]!.run()).resolves.toBeUndefined();
   });

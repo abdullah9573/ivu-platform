@@ -73,16 +73,20 @@ export function newInvitationToken(tenantId: string): { token: string; sha256: B
 /**
  * Makes the invitation's one-time token for the email being sent and keeps
  * only its hash (replacing any earlier one, so only the last email's code
- * works). Undefined when the invitation is no longer live: no email then.
+ * works). `attempt` is the delivery attempt: a lower one than the last
+ * stored never replaces it. Undefined when the invitation is no longer live
+ * or a later attempt already issued one: no email then.
  */
 export async function issueInvitationToken(
   tx: ContextTransaction,
   facts: InvitationEmailFacts,
   invitationId: string,
+  attempt: number,
 ): Promise<string | undefined> {
   const { token, sha256 } = newInvitationToken(facts.tenantId);
   const result = await tx.execute<{ issued: boolean }>(
-    sql`SELECT core.issue_invitation_token(${invitationId}::uuid, ${sha256}) AS issued`,
+    sql`SELECT core.issue_invitation_token(${invitationId}::uuid, ${sha256},
+                                           ${attempt}::int) AS issued`,
   );
   return result.rows[0]?.issued === true ? token : undefined;
 }

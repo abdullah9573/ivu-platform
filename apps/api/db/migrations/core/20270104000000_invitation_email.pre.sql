@@ -1,5 +1,5 @@
 -- Staff invitation emails (Milestone 2 task 3, carry-over of the Milestone 1
--- task 7 `TODO(M1-7)`; SRS CMS-AWARD-05, OPS-05; database design D3, D13,
+-- task 7 follow-up; SRS CMS-AWARD-05, OPS-05; database design D3, D13,
 -- D14; threat model IDN-12; decision log 2026-12-20, task 7 review DN3).
 --
 -- Until now the API made an invitation's one-time token and answered it to
@@ -21,19 +21,79 @@
 --
 -- core.invite_member() is owned by the NOINHERIT fn_core_memberships and
 -- cannot be replaced, so core.invite_member_v2() sits beside it with the
--- two new columns; the API calls the new one.
+-- two new columns, a daily limit and a token hash nobody knows; the API
+-- calls the new one, and a row trigger refuses an invitation without an
+-- address from the old one.
 --
 -- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO, AUDIT_SCHEMA -- reason: definers (invite_member_v2 writes its audit event through core.write_identity_audit()) owned by the NOLOGIN fn_core_memberships (D3), executable only by app_api, app_api_hq and app_worker as FUNCTION_GRANTS lists; exact column grants of the RLS manifest entry for the token and the encrypted address
 
+-- A ciphertext always has its key; a key without a ciphertext is one whose
+-- ciphertext an erasure cleared and the sweep has yet to destroy.
+-- token_attempt: the delivery attempt that issued the current token hash
+-- (0: none yet); a lower attempt never replaces it (review finding 1).
 ALTER TABLE core.invitations
   ADD COLUMN email_enc bytea,
   ADD COLUMN email_dek_id uuid,
-  ADD CONSTRAINT invitations_email_enc_pair
-    CHECK ((email_enc IS NULL) = (email_dek_id IS NULL));
+  ADD COLUMN token_attempt integer NOT NULL DEFAULT 0,
+  ADD CONSTRAINT invitations_token_attempt_nonnegative CHECK (token_attempt >= 0),
+  ADD CONSTRAINT invitations_email_enc_key
+    CHECK (email_enc IS NULL OR email_dek_id IS NOT NULL);
 COMMENT ON COLUMN core.invitations.email_enc IS 'class=confidential; the invitee''s email, encrypted under email_dek_id until the invitation ends';
 COMMENT ON COLUMN core.invitations.email_dek_id IS 'class=internal';
+COMMENT ON COLUMN core.invitations.token_attempt IS 'class=internal';
 
-GRANT UPDATE (token_sha256, email_enc, email_dek_id) ON core.invitations TO fn_core_memberships;
+GRANT UPDATE (token_sha256, token_attempt, email_enc, email_dek_id) ON core.invitations
+  TO fn_core_memberships;
+
+-- The API roles read invitations without the address, its key or the token
+-- hash: only the email job's definers read those (security review finding
+-- 3, least privilege).
+REVOKE SELECT ON core.invitations FROM app_api, app_api_hq;
+GRANT SELECT (tenant_id, id, kind, title, email_hmac, email_hmac_key_version, invited_by,
+              expires_at, status, accepted_at, accepted_person_id, row_version, created_at,
+              updated_at)
+  ON core.invitations TO app_api, app_api_hq;
+
+-- Every new invitation carries its encrypted address, for every writer:
+-- the old core.invite_member() (non-replaceable, still granted) can no
+-- longer make an invitation that is never emailed, with a token its caller
+-- chose (security review finding 1; IDN-12).
+CREATE FUNCTION core.refuse_invitation_without_address() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  IF NEW.email_enc IS NULL OR NEW.email_dek_id IS NULL THEN
+    RAISE EXCEPTION 'core.invitation_invalid: an invitation needs its encrypted address'
+      USING ERRCODE = '22023';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+COMMENT ON FUNCTION core.refuse_invitation_without_address() IS
+  'Row trigger: refuses an invitation without its encrypted address (Milestone 2 task 3).';
+CREATE TRIGGER refuse_without_address BEFORE INSERT ON core.invitations
+  FOR EACH ROW EXECUTE FUNCTION core.refuse_invitation_without_address();
+
+-- An erasure replaces the invitation's email blind index (core.erase_person,
+-- migration 20261223110200): the ciphertext goes in the same update, and the
+-- key is left for the daily sweep to destroy (the invitation is revoked or
+-- accepted by then, so it is ended). SEC-08, D14; domain review finding 2.
+CREATE FUNCTION core.clear_invitation_email_on_erasure() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  IF NEW.email_hmac IS DISTINCT FROM OLD.email_hmac THEN
+    NEW.email_enc := NULL;
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+COMMENT ON FUNCTION core.clear_invitation_email_on_erasure() IS
+  'Row trigger: clears the encrypted address when an erasure replaces the email blind index (Milestone 2 task 3).';
+CREATE TRIGGER clear_email_on_erasure BEFORE UPDATE OF email_hmac ON core.invitations
+  FOR EACH ROW EXECUTE FUNCTION core.clear_invitation_email_on_erasure();
 
 -- ---------------------------------------------------------------------------
 -- Creating an invitation with its encrypted address (app_api, app_api_hq)
@@ -41,8 +101,7 @@ GRANT UPDATE (token_sha256, email_enc, email_dek_id) ON core.invitations TO fn_c
 
 CREATE FUNCTION core.invite_member_v2(p_tenant_id uuid, p_kind text, p_title text,
                                       p_email_hmac bytea, p_email_hmac_key_version integer,
-                                      p_token_sha256 bytea, p_email_enc bytea,
-                                      p_email_dek_id uuid)
+                                      p_email_enc bytea, p_email_dek_id uuid)
   RETURNS uuid
   LANGUAGE plpgsql
   SECURITY DEFINER
@@ -65,23 +124,44 @@ BEGIN
     RAISE EXCEPTION 'core.permission_denied: the caller may not invite members here'
       USING ERRCODE = '42501';
   END IF;
-  -- The address is required now: every new invitation is emailed.
+  -- The address is required now: every new invitation is emailed (the row
+  -- trigger refuses it too; checked here for a clear error first).
   IF p_email_enc IS NULL OR pg_catalog.length(p_email_enc) = 0 OR p_email_dek_id IS NULL THEN
     RAISE EXCEPTION 'core.invitation_invalid: an invitation needs its encrypted address'
       USING ERRCODE = '22023';
   END IF;
+  -- Every invitation now sends a mandatory email to an address the caller
+  -- types in, so it is limited per day (security review finding 2, OWASP
+  -- API4): per inviter, per tenant, and per address in the tenant. The
+  -- lock makes concurrent invitations of one inviter count each other.
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('core.invite_member:' || v_me::text, 0));
+  IF (SELECT pg_catalog.count(*) FROM core.invitations i
+       WHERE i.invited_by = v_me AND i.created_at > pg_catalog.now() - interval '1 day') >= 50
+     OR (SELECT pg_catalog.count(*) FROM core.invitations i
+          WHERE i.tenant_id = p_tenant_id
+            AND i.created_at > pg_catalog.now() - interval '1 day') >= 200
+     OR (SELECT pg_catalog.count(*) FROM core.invitations i
+          WHERE i.tenant_id = p_tenant_id AND i.email_hmac = p_email_hmac
+            AND i.created_at > pg_catalog.now() - interval '1 day') >= 3 THEN
+    RAISE EXCEPTION 'core.invitation_rate_limited: too many invitations today'
+      USING ERRCODE = '54000';
+  END IF;
   INSERT INTO core.invitations (tenant_id, id, kind, title, email_hmac, email_hmac_key_version,
                                 token_sha256, invited_by, expires_at, email_enc, email_dek_id)
   VALUES (p_tenant_id, v_id, p_kind, p_title, p_email_hmac, p_email_hmac_key_version,
-          p_token_sha256, v_me, pg_catalog.now() + interval '7 days', p_email_enc,
+          -- A token hash nobody knows: the email job replaces it with the
+          -- hash of the token it sends, so the caller never picks a token.
+          pg_catalog.sha256(pg_catalog.uuid_send(pg_catalog.gen_random_uuid())
+                            || pg_catalog.uuid_send(pg_catalog.gen_random_uuid())),
+          v_me, pg_catalog.now() + interval '7 days', p_email_enc,
           p_email_dek_id);
   PERFORM core.write_identity_audit(p_tenant_id, 'admin', 'core.invitation.created',
                                     'core.invitation', v_id, NULL, NULL);
   RETURN v_id;
 END
 $fn$;
-COMMENT ON FUNCTION core.invite_member_v2(uuid, text, text, bytea, integer, bytea, bytea, uuid) IS
-  'Creates an invitation (core.membership.manage) with its encrypted address for the invitation email; stores only a token hash (IDN-12; Milestone 2 task 3).';
+COMMENT ON FUNCTION core.invite_member_v2(uuid, text, text, bytea, integer, bytea, uuid) IS
+  'Creates an invitation (core.membership.manage, limited per day) with its encrypted address for the invitation email; its token is made only by the email job (IDN-12; Milestone 2 task 3).';
 
 -- ---------------------------------------------------------------------------
 -- The invitation email (app_worker, in the job's tenant)
@@ -109,8 +189,12 @@ COMMENT ON FUNCTION core.invitation_email_facts(uuid) IS
 
 -- A fresh one-time token for a live invitation: only its SHA-256 is stored,
 -- replacing the previous one, so only the token in the email that was sent
--- last works. False when the invitation is not live (no email is sent).
-CREATE FUNCTION core.issue_invitation_token(p_invitation_id uuid, p_token_sha256 bytea)
+-- last works. p_attempt is the delivery attempt (it only grows): an attempt
+-- that lost its lease and wakes late never replaces the token a later
+-- attempt sent. False when the invitation is not live or a later attempt
+-- issued one (no email is sent).
+CREATE FUNCTION core.issue_invitation_token(p_invitation_id uuid, p_token_sha256 bytea,
+                                            p_attempt integer)
   RETURNS boolean
   LANGUAGE plpgsql
   VOLATILE
@@ -121,15 +205,19 @@ BEGIN
   IF p_token_sha256 IS NULL OR pg_catalog.length(p_token_sha256) <> 32 THEN
     RAISE EXCEPTION 'core.invitation_invalid: a token hash is 32 bytes' USING ERRCODE = '22023';
   END IF;
+  IF p_attempt IS NULL OR p_attempt < 1 THEN
+    RAISE EXCEPTION 'core.invitation_invalid: an attempt number is positive' USING ERRCODE = '22023';
+  END IF;
   UPDATE core.invitations i
-     SET token_sha256 = p_token_sha256, row_version = i.row_version + 1,
-         updated_at = pg_catalog.now()
+     SET token_sha256 = p_token_sha256, token_attempt = p_attempt,
+         row_version = i.row_version + 1, updated_at = pg_catalog.now()
    WHERE i.id = p_invitation_id AND i.tenant_id = ANY (app.tenant_ids())
-     AND i.status = 'pending' AND i.expires_at > pg_catalog.now() AND i.email_enc IS NOT NULL;
+     AND i.status = 'pending' AND i.expires_at > pg_catalog.now() AND i.email_enc IS NOT NULL
+     AND i.token_attempt < p_attempt;
   RETURN FOUND;
 END
 $fn$;
-COMMENT ON FUNCTION core.issue_invitation_token(uuid, bytea) IS
+COMMENT ON FUNCTION core.issue_invitation_token(uuid, bytea, integer) IS
   'Stores the SHA-256 of a fresh one-time token for a live invitation in the job''s tenant (Milestone 2 task 3).';
 
 -- ---------------------------------------------------------------------------
@@ -194,16 +282,18 @@ COMMENT ON FUNCTION core.clear_invitation_email(uuid, uuid) IS
 -- ---------------------------------------------------------------------------
 
 REVOKE ALL ON FUNCTION
-  core.invite_member_v2(uuid, text, text, bytea, integer, bytea, bytea, uuid),
+  core.refuse_invitation_without_address(),
+  core.clear_invitation_email_on_erasure(),
+  core.invite_member_v2(uuid, text, text, bytea, integer, bytea, uuid),
   core.invitation_email_facts(uuid),
-  core.issue_invitation_token(uuid, bytea),
+  core.issue_invitation_token(uuid, bytea, integer),
   core.invitation_emails_to_clear(uuid, uuid, integer),
   core.clear_invitation_email(uuid, uuid)
   FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION core.invite_member_v2(uuid, text, text, bytea, integer, bytea, bytea, uuid)
+GRANT EXECUTE ON FUNCTION core.invite_member_v2(uuid, text, text, bytea, integer, bytea, uuid)
   TO app_api, app_api_hq;
 GRANT EXECUTE ON FUNCTION core.invitation_email_facts(uuid),
-  core.issue_invitation_token(uuid, bytea),
+  core.issue_invitation_token(uuid, bytea, integer),
   core.invitation_emails_to_clear(uuid, uuid, integer),
   core.clear_invitation_email(uuid, uuid)
   TO app_worker;
@@ -211,10 +301,10 @@ GRANT EXECUTE ON FUNCTION core.invitation_email_facts(uuid),
 -- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
 -- only for the hand-over and revoked right after.
 GRANT CREATE ON SCHEMA core TO fn_core_memberships;
-ALTER FUNCTION core.invite_member_v2(uuid, text, text, bytea, integer, bytea, bytea, uuid)
+ALTER FUNCTION core.invite_member_v2(uuid, text, text, bytea, integer, bytea, uuid)
   OWNER TO fn_core_memberships;
 ALTER FUNCTION core.invitation_email_facts(uuid) OWNER TO fn_core_memberships;
-ALTER FUNCTION core.issue_invitation_token(uuid, bytea) OWNER TO fn_core_memberships;
+ALTER FUNCTION core.issue_invitation_token(uuid, bytea, integer) OWNER TO fn_core_memberships;
 ALTER FUNCTION core.invitation_emails_to_clear(uuid, uuid, integer) OWNER TO fn_core_memberships;
 ALTER FUNCTION core.clear_invitation_email(uuid, uuid) OWNER TO fn_core_memberships;
 REVOKE CREATE ON SCHEMA core FROM fn_core_memberships;

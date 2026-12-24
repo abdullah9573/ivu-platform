@@ -16,7 +16,7 @@ import type {
 } from '../../deliveries/domain/notification-trigger.js';
 
 // A staff invitation is emailed to the invitee, exactly once (Milestone 2
-// task 3, carry-over of the Milestone 1 task 7 `TODO(M1-7)`; SRS OPS-05,
+// task 3, carry-over of the Milestone 1 task 7 follow-up; SRS OPS-05,
 // CMS-AWARD-05; decision log 2026-12-20, review DN3). The identity module
 // writes one `core.invitation.created` event in the invitation's
 // transaction; the delivery key names the invitation, so a redelivered
@@ -64,9 +64,12 @@ export const INVITATION_CREATED_TRIGGER: NotificationTrigger<InvitationSource> =
       if (facts?.live !== true) return {};
       const address = await decryptInvitationAddress(decrypt.keyStore, decrypt.principal, facts);
       if (address === undefined) return {};
-      // Made last, after every check: a token exists only for an email
-      // that is about to go out.
-      const token = await issueInvitationToken(tx, facts, source.subjectId);
+      // Made last, after every check and a lease check, so a token exists
+      // only for an email about to go out; the write is fenced by the
+      // attempt number, so an attempt that lost its lease never replaces
+      // the token a later attempt sent (review finding 1).
+      await context.assertLeaseHeld();
+      const token = await issueInvitationToken(tx, facts, source.subjectId, context.attempt);
       if (token === undefined) return {};
       return { address, variables: { invitationCode: token } };
     });

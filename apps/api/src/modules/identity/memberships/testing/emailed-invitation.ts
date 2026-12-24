@@ -30,7 +30,7 @@ export async function emailed(
     async (tx) => {
       const facts = await readInvitationEmailFacts(tx, invitation.invitationId);
       if (facts === undefined) throw new Error('the invitation is not visible to the worker');
-      return issueInvitationToken(tx, facts, invitation.invitationId);
+      return issueInvitationToken(tx, facts, invitation.invitationId, 1);
     },
   );
   if (token === undefined) throw new Error('the invitation is no longer live');

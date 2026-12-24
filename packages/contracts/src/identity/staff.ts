@@ -82,12 +82,10 @@ export const InvitationSchema = z.strictObject({
 });
 
 /**
- * The answer to POST /v1/tenants/{tenantId}/invitations. `token` is the
- * one-time invitation token, shown only in the first answer (never stored,
- * only its hash is): an idempotent replay answers `token: null`; revoke the
- * invitation and invite again if it was lost. Until invitation emails exist
- * (task 7) the administrator passes it to the invitee, who accepts it with
- * a POST (task 2), never in a URL.
+ * The answer to POST /v1/tenants/{tenantId}/invitations. The invitation is
+ * emailed to the invitee with its one-time code (Milestone 2 task 3), who
+ * accepts it with a POST (task 2), never in a URL; the answer never holds
+ * the code.
  */
 export const CreatedInvitationSchema = InvitationSchema.extend({
   /**

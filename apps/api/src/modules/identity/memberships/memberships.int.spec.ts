@@ -210,16 +210,16 @@ describe('staff memberships only with consent (D3, V-N1, TOP-3)', () => {
         ),
       );
 
-      const stored = await withTransactionContext(api.writer, asAdminA(), async (tx) => {
-        const result = await tx.execute<{ hash: string; text: string }>(
-          sql`SELECT encode(token_sha256, 'hex') AS hash, i::text AS text FROM core.invitations i
-               WHERE i.tenant_id = ${franchiseA}::uuid AND i.id = ${invitation.invitationId}::uuid`,
-        );
-        return result.rows[0]!;
-      });
+      // The API roles cannot read the token hash, the address or its key
+      // (Milestone 2 task 3, security review finding 3).
+      const hidden = await failureOf(
+        withTransactionContext(api.writer, asAdminA(), (tx) =>
+          tx.execute(sql`SELECT token_sha256 FROM core.invitations i
+                          WHERE i.id = ${invitation.invitationId}::uuid`),
+        ),
+      );
+      expect(hidden.code).toBe('42501');
       expect(invitation.token.startsWith(`${franchiseA}.`)).toBe(true);
-      expect(stored.text).not.toContain(invitation.token.split('.')[1]);
-      expect(stored.hash).toHaveLength(64);
       await expect(
         withTransactionContext(api.writer, selfContext(invitee.personId), (tx) =>
           acceptInvitation(tx, invitation.token),

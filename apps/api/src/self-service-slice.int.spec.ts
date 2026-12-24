@@ -193,7 +193,7 @@ describe('self-registration and invitation acceptance (Milestone 1 task 2)', () 
       { tenantIds: [tenantId], personId: null, scopeAll: false },
       async (tx) => {
         const facts = await readInvitationEmailFacts(tx, invitationId);
-        return facts === undefined ? undefined : issueInvitationToken(tx, facts, invitationId);
+        return facts === undefined ? undefined : issueInvitationToken(tx, facts, invitationId, 1);
       },
     );
     if (token === undefined) throw new Error('the invitation is not live');
