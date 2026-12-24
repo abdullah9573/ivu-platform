@@ -1457,11 +1457,15 @@ erDiagram
         uuid journal_entry_id FK
     }
     ROYALTY_RULES {
-        uuid tenant_id PK
+        uuid tenant_id PK "HQ"
         uuid id PK
+        uuid franchise_tenant_id "loose"
         uuid agreement_version_id "loose"
         text basis "default net_receipts"
         int rate_bp
+        bigint amount_minor
+        text collection_party
+        text status
     }
     SETTLEMENTS {
         uuid tenant_id PK
@@ -1820,7 +1824,7 @@ Rules are in 02 D6. The ledger records **posted** money only.
 | `fx_conversions` (AO) | T | `entry_id`, `exchange_rate_id` → exchange_rates, `from_currency`, `to_currency`, `from_amount_minor`, `to_amount_minor`, `rate numeric(20,10)`, `rounding_mode`, `residual_minor` | The FX legs of an entry |
 | `revenue_schedules` | T | `invoice_id`, `line_no` (composite FK to the invoice line), `session_id` (loose), `starts_on date`, `ends_on date`, `total_minor`, `currency`, `method` (straight_line) | Deferred tuition revenue |
 | `revenue_schedule_lines` (AO) | T | `schedule_id`, `period_start date`, `amount_minor`, `journal_entry_id`; PK `(tenant_id, schedule_id, period_start)` | Recognition postings |
-| `royalty_rules` | T | `agreement_version_id` (loose), `basis` (net_receipts / recognised_revenue / per_student / fixed) `NOT NULL DEFAULT 'net_receipts'`, `rate_bp`, `amount_minor`, `currency`, `effective_from date` | FINF-02. **Default basis decided 2026-12-17:** net cash received = tuition collected minus refunds and lost chargebacks, taxes collected excluded (02 D6). An agreement version may set another basis |
+| `royalty_rules` | T | on the HQ tenant, keyed by `franchise_tenant_id` (loose); `agreement_version_id` (loose, a signed version of that franchise), `agreement_expires_on` (its last day; never in force after it), `version_no`, `effective_from date` (tomorrow or later, inside the agreement's term), `basis` (net_receipts / recognised_revenue / per_student / fixed) `NOT NULL DEFAULT 'net_receipts'`, `rate_bp` (rate bases only), `amount_minor` + `currency` (amount bases only; `CHECK royalty_rules_terms`), `rounding_mode` (half_up / half_even), `collection_party` (hq / franchise), `status` (proposed / approved / rejected), `proposed_by`, `decided_by`; `CHECK (status = 'proposed' OR (decided_by IS NOT NULL AND decided_by <> proposed_by))`; one open proposal per franchise | FINF-01, FINF-02. **Default basis decided 2026-12-17:** net cash received = tuition collected minus refunds and lost chargebacks, taxes collected excluded (02 D6). An agreement version may set another basis. Milestone 2 task 20: proposed by an HQ finance officer (`finance.fee.manage`), approved by an HQ finance approver (`finance.fee.approve`, step-up), never the proposer; never changed once decided, approved only before its first day; `finance.royalty_rule_in_force()` has no default. Royalty = base × rate rounded once on the period total; franchise share = base − royalty; the collecting party owes the other (decision log 2026-12-25) |
 | `settlements` | T | `royalty_rule_id`, `period_start date`, `period_end date`, `settlement_currency`, `formula_snapshot jsonb` (frozen rule parameters), `calc_sha256`, `status` (draft / approved / posted / disputed) | Reproducible to currency precision (FINF-02/03) |
 | `settlement_lines` | T | `settlement_id`, `line_no`, `source_type` (payment / refund / dispute), `source_id`, `gross_minor` (cash received, including any tax collected), `tax_minor` (tax collected inside `gross_minor`; not revenue), `refund_minor` (tuition part of refunds paid), `chargeback_minor` (disputes with `status = 'lost'` only), `eligible_base_minor`, `currency`, `exchange_rate_id`, `converted_minor`, `rounding_mode`; PK `(tenant_id, settlement_id, line_no)`; `CHECK (eligible_base_minor = gross_minor - tax_minor - refund_minor - chargeback_minor)` | For `basis = 'net_receipts'`: base = cash collected **before taxes** − refunds − lost chargebacks. SRS example (no tax): 1,000 collected − 100 refunded = 900 × 10% = 90. With 10% VAT inside 1,100 collected: 1,100 − 100 tax = 1,000 base. A dispute lost in a later period is a negative line in that period |
 | `settlement_approvals` (AO) | T | `settlement_id`, `step` (first / second), `approved_by NOT NULL`, `approved_at NOT NULL`; `UNIQUE (tenant_id, settlement_id, step)`; trigger: the two approvers differ from each other and from the preparer; a settlement moves to `approved` only when both rows exist | Dual approval as facts |

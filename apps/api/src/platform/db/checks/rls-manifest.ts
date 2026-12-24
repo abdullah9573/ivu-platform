@@ -4119,6 +4119,40 @@ const REFUND_TABLES: readonly ManifestTable[] = [
 ];
 
 /**
+ * Royalty rules (Milestone 2 task 20; FINF-01, FINF-02; database design D16;
+ * data model 2.11). app_api reads in its tenant scope and writes the
+ * declared columns; the guard sets the version number, actors and times,
+ * keeps the two-person rule, refuses any change once decided and checks the
+ * caller's fee code on HQ again (core.caller_holds_royalty_rule_permission()).
+ * The rules sit on the HQ tenant, keyed by the franchise they govern: a
+ * franchise's own staff read its rules.
+ */
+const ROYALTY_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'finance.royalty_rules',
+    kind: 'T',
+    scopeColumns: ['tenant_id', 'franchise_tenant_id'],
+    grants: { ...FINANCE_DOCUMENT_READERS },
+    columnGrants: apiInserts(
+      [
+        'tenant_id',
+        'franchise_tenant_id',
+        'agreement_version_id',
+        'agreement_expires_on',
+        'effective_from',
+        'basis',
+        'rate_bp',
+        'amount_minor',
+        'currency',
+        'rounding_mode',
+        'collection_party',
+      ],
+      ['status'],
+    ),
+  },
+];
+
+/**
  * Pilot financial report exports (Milestone 1 task 66; CMS-FIN-06, TEN-05).
  * app_api reads in its tenant scope and writes the declared columns; the
  * guards set the requester, the times and the link's person, store the
@@ -4482,6 +4516,7 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
   ...PAYMENT_TABLES,
   ...RECONCILIATION_TABLES,
   ...REFUND_TABLES,
+  ...ROYALTY_TABLES,
   ...REPORT_EXPORT_TABLES,
   ...SIS_TABLES,
   ...SIS_STUDENT_TABLES,
@@ -5090,6 +5125,11 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'finance.guard_reconciliation_run_refunds()': [],
   'finance.require_refund_sender(uuid, uuid)': ['app_api'],
   'core.caller_holds_refund_permission(uuid, text)': ['app_api'],
+  // Royalty rules (Milestone 2 task 20): the rule in force for app_api, the
+  // guard (a trigger function) and the caller's fee code on HQ.
+  'finance.royalty_rule_in_force(uuid, date)': ['app_api'],
+  'finance.guard_royalty_rule_change()': [],
+  'core.caller_holds_royalty_rule_permission(text)': ['app_api'],
   // Refund follow-ups (Milestone 2 task 6): the unpaid-rest credit lines for
   // app_api, the credit note link guard and the notice trigger (trigger
   // functions), the worker's notice definers.

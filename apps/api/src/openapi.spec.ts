@@ -244,6 +244,10 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/refund-rules/{rulesTenantId}/versions',
       '/v1/registrations',
       '/v1/retention-rules',
+      // The royalty rules of a franchise (Milestone 2 task 20).
+      '/v1/royalty-rule-versions/{ruleId}',
+      '/v1/royalty-rule-versions/{ruleId}/decision',
+      '/v1/royalty-rules/{franchiseTenantId}/versions',
       // The safeguarding route for HQ officers and leads (Milestone 1 task 45).
       '/v1/safeguarding-case-assignments',
       '/v1/safeguarding-case-assignments/{caseId}/eligible-officers',

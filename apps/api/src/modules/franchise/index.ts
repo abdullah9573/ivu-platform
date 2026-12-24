@@ -59,6 +59,9 @@ export {
   readAgreementVersion,
   readFranchiseAgreement,
 } from './agreements/application/agreement-views.js';
+// The term of a signed version, for finance's royalty rules (Milestone 2 task 20).
+export { signedAgreementTerm } from './agreements/application/agreement-terms.js';
+export type { SignedAgreementTerm } from './agreements/application/agreement-terms.js';
 export {
   grantTerritoryRight,
   removeTerritoryRight,
