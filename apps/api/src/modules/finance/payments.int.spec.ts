@@ -17,6 +17,7 @@ import {
   seedTestCountry,
 } from '../../platform/db/testing/identity-fixtures.js';
 import { createTestClients } from '../../platform/db/testing/test-database.js';
+import { makeTestStudent } from '../../platform/db/testing/student-fixtures.js';
 import { LocalKeyStore } from '../../platform/key-store/testing/local-key-store.js';
 import {
   createFeeSchedule,
@@ -116,6 +117,8 @@ describe('hosted checkout and signed webhooks (M1-31)', () => {
     withPlan = false,
   ): Promise<{ readonly invoiceId: string; readonly student: string }> {
     const student = randomUUID();
+    // A book bills only its own students (task 28b).
+    await makeTestStudent(DB, { personId: student, tenantId });
     const schedule = await createFeeSchedule(api.writer, writeRequest(officer, tenantId), {
       code: `fees-${randomUUID().slice(0, 8)}`,
       name: 'Example certificate fees',

@@ -17,6 +17,7 @@ import {
   seedTestCountry,
 } from '../../platform/db/testing/identity-fixtures.js';
 import { connect, createTestClients } from '../../platform/db/testing/test-database.js';
+import { makeTestStudent } from '../../platform/db/testing/student-fixtures.js';
 import { MIGRATOR_ROLE } from '../../platform/db/roles.js';
 import { LocalKeyStore } from '../../platform/key-store/testing/local-key-store.js';
 import type { ObjectStorage } from '../files/index.js';
@@ -232,6 +233,8 @@ describe('provider statement reconciliation (M1-32, FINF-05)', () => {
   ): Promise<string> {
     const student = randomUUID();
     const tenantId = book.tenantId;
+    // A book bills only its own students (task 28b).
+    await makeTestStudent(DB, { personId: student, tenantId: book.tenantId });
     const schedule = await createFeeSchedule(api.writer, writeRequest(feeOfficer, tenantId), {
       code: `fees-${randomUUID().slice(0, 8)}`,
       name: 'Example certificate fees',

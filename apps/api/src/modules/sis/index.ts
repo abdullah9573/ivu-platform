@@ -12,6 +12,11 @@ export {
   tryEnrollAcceptedApplication,
 } from './students/application/enrollment.js';
 export { isStudent } from './students/application/student-records.js';
+// Whether a book may bill a person, for finance (Milestone 1 task 28b).
+export {
+  BILLING_LINK_REASONS,
+  isBillableStudent,
+} from './students/application/billing-eligibility.js';
 // The franchise dashboard's student counts (Milestone 1 task 34).
 export { readStudentFigures } from './students/application/franchise-figures.js';
 export type {
