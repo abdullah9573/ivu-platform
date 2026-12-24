@@ -99,6 +99,38 @@ export async function readLeadDailyCap(
   return withTransactionContext(db, context, (tx) => readCap(tx, tenantId));
 }
 
+/** Audits a changed limit with the old and the new value (in the write's transaction). */
+async function auditCapChange(
+  tx: ContextTransaction,
+  request: LeadWrite,
+  changed: { old_cap: number; new_cap: number; new_version: number },
+): Promise<void> {
+  const { caller, tenantId } = request;
+  const correlationId = getCorrelationId();
+  await writeAuditEvent(tx, {
+    tenantId,
+    occurredAt: new Date(),
+    category: 'admin',
+    action: 'admissions.lead_daily_cap.changed',
+    outcome: 'success',
+    severity: 'medium',
+    actor: { type: 'person', id: caller.personId },
+    target: { type: 'core.tenant', id: tenantId, tenantId },
+    actingScopeTenantId: HQ_TENANT_ID,
+    route: request.idempotency.route.replace(/^[A-Z]+ /, ''),
+    ...(correlationId === undefined ? {} : { correlationId }),
+    details: {
+      kind: 'plain',
+      schemaVersion: 1,
+      values: {
+        previous_cap: Number(changed.old_cap),
+        daily_cap: Number(changed.new_cap),
+        version: Number(changed.new_version),
+      },
+    },
+  });
+}
+
 /**
  * HQ sets a franchise's daily lead limit (1 to 10000) at the version it
  * read; audited with the old and the new limit. Replays answer the limit
@@ -126,30 +158,7 @@ export async function setLeadDailyCap(
                 FROM admissions.set_lead_daily_cap(${tenantId}::uuid, ${body.dailyCap}::integer,
                                                    ${body.version}::integer) AS s`,
         );
-        const changed = rows[0]!;
-        const correlationId = getCorrelationId();
-        await writeAuditEvent(tx, {
-          tenantId,
-          occurredAt: new Date(),
-          category: 'admin',
-          action: 'admissions.lead_daily_cap.changed',
-          outcome: 'success',
-          severity: 'medium',
-          actor: { type: 'person', id: caller.personId },
-          target: { type: 'core.tenant', id: tenantId, tenantId },
-          actingScopeTenantId: HQ_TENANT_ID,
-          route: request.idempotency.route.replace(/^[A-Z]+ /, ''),
-          ...(correlationId === undefined ? {} : { correlationId }),
-          details: {
-            kind: 'plain',
-            schemaVersion: 1,
-            values: {
-              previous_cap: Number(changed.old_cap),
-              daily_cap: Number(changed.new_cap),
-              version: Number(changed.new_version),
-            },
-          },
-        });
+        await auditCapChange(tx, request, rows[0]!);
         return {
           result: {
             statusCode: 200,

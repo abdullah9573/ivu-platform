@@ -2,7 +2,8 @@ import { parseArgs } from 'node:util';
 import pg from 'pg';
 import { exitOnConfigError, parseRefdataSyncConfig } from '../config/config.js';
 import { loadRefdata, RefdataFileError, RefdataFixturesRefusedError } from './refdata-files.js';
-import { applyRefdata, formatRefdataPlan, RefdataRefusedError } from './refdata-sync.js';
+import { formatRefdataPlan } from './refdata-plan-format.js';
+import { applyRefdata, RefdataRefusedError } from './refdata-sync.js';
 import {
   connectionUrlProblem,
   fixturesTargetProblem,
@@ -31,6 +32,47 @@ import {
 
 function write(stream: NodeJS.WriteStream, message: string): void {
   stream.write(`${message}\n`);
+}
+
+/** Plans or applies the loaded files on the configured database; returns the exit code. */
+async function syncTo(
+  config: ReturnType<typeof parseRefdataSyncConfig>,
+  loaded: Awaited<ReturnType<typeof loadRefdata>>,
+  values: { readonly apply?: boolean; readonly target?: string; readonly fixtures?: boolean },
+): Promise<number> {
+  const apply = values.apply === true;
+  const url = config.REFDATA_SYNC_DATABASE_URL;
+  const problem =
+    // The fake rows go only to a database on this machine (R2-S2).
+    (values.fixtures === true ? fixturesTargetProblem(url, values.target) : undefined) ??
+    (apply ? refdataTargetProblem(url, values.target, config.NODE_ENV) : connectionUrlProblem(url));
+  if (problem !== undefined) {
+    write(process.stderr, `Refused: ${problem}.`);
+    return 1;
+  }
+  const pool = new pg.Pool({
+    connectionString: config.REFDATA_SYNC_DATABASE_URL,
+    application_name: 'ivu-refdata-sync',
+    max: 2,
+  });
+  try {
+    const result = await applyRefdata(pool, loaded, { dryRun: !apply });
+    write(process.stdout, formatRefdataPlan(result.plan));
+    write(
+      process.stdout,
+      apply ? `Applied: run ${result.runId}.` : 'Plan only: nothing was written (use --apply).',
+    );
+    return 0;
+  } catch (error) {
+    if (error instanceof RefdataRefusedError) {
+      write(process.stderr, formatRefdataPlan(error.plan));
+      write(process.stderr, 'Refused: nothing was written.');
+      return 1;
+    }
+    throw error;
+  } finally {
+    await pool.end();
+  }
 }
 
 async function main(): Promise<number> {
@@ -89,39 +131,7 @@ async function main(): Promise<number> {
   }
 
   if (config === undefined) return 2;
-  const apply = values.apply === true;
-  const url = config.REFDATA_SYNC_DATABASE_URL;
-  const problem =
-    // The fake rows go only to a database on this machine (R2-S2).
-    (values.fixtures === true ? fixturesTargetProblem(url, values.target) : undefined) ??
-    (apply ? refdataTargetProblem(url, values.target, config.NODE_ENV) : connectionUrlProblem(url));
-  if (problem !== undefined) {
-    write(process.stderr, `Refused: ${problem}.`);
-    return 1;
-  }
-  const pool = new pg.Pool({
-    connectionString: config.REFDATA_SYNC_DATABASE_URL,
-    application_name: 'ivu-refdata-sync',
-    max: 2,
-  });
-  try {
-    const result = await applyRefdata(pool, loaded, { dryRun: !apply });
-    write(process.stdout, formatRefdataPlan(result.plan));
-    write(
-      process.stdout,
-      apply ? `Applied: run ${result.runId}.` : 'Plan only: nothing was written (use --apply).',
-    );
-    return 0;
-  } catch (error) {
-    if (error instanceof RefdataRefusedError) {
-      write(process.stderr, formatRefdataPlan(error.plan));
-      write(process.stderr, 'Refused: nothing was written.');
-      return 1;
-    }
-    throw error;
-  } finally {
-    await pool.end();
-  }
+  return syncTo(config, loaded, values);
 }
 
 main().then(

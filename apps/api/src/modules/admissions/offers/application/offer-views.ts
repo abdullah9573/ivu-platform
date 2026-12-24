@@ -4,7 +4,7 @@ import {
   type ContextTransaction,
   type Database,
 } from '../../../../platform/index.js';
-import { readOfferBlockers } from '../../eligibility/application/eligibility.js';
+import { readOfferBlockers } from '../../eligibility/application/eligibility-views.js';
 import { iso, isoOrNull } from '../../shared/application/admissions-common.js';
 import {
   allowedApplicantActions,

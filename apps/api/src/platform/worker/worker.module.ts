@@ -126,9 +126,13 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
     @Inject(WORKER_KEY_STORE) private readonly keyStore: PersonalDataKeyStore,
   ) {}
 
-  async onApplicationBootstrap(): Promise<void> {
+  /** Makes the worker's database clients per role, each kept for the shutdown. */
+  private poolFactory(): (
+    role: 'app_worker' | 'app_outbox_relay' | 'app_audit_sealer',
+    password: string,
+  ) => DatabaseClients {
     const config = this.config;
-    const pool = (
+    return (
       role: 'app_worker' | 'app_outbox_relay' | 'app_audit_sealer',
       password: string,
     ): DatabaseClients => {
@@ -148,32 +152,28 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
       this.clients.push(clients);
       return clients;
     };
-    const worker = pool('app_worker', config.DATABASE_WORKER_PASSWORD);
-    const relay = pool('app_outbox_relay', config.DATABASE_OUTBOX_RELAY_PASSWORD);
-    this.sns = new SNSClient({
+  }
+
+  /**
+   * The options of an SNS or SQS client of the worker: at most one retry inside a call (the
+   * relay's 30 s budget bounds the whole pass, review R2-S1), and the local
+   * emulator's endpoint when one is set.
+   */
+  private awsOptions(requestHandler: typeof SNS_REQUEST_HANDLER | typeof SQS_REQUEST_HANDLER) {
+    const config = this.config;
+    return {
       region: config.AWS_REGION,
-      requestHandler: SNS_REQUEST_HANDLER,
-      // At most one retry inside a call; the relay's 30 s budget bounds the
-      // whole pass (review R2-S1).
+      requestHandler,
       maxAttempts: 2,
       ...(config.AWS_ENDPOINT_URL === undefined
         ? {}
         : { endpoint: config.AWS_ENDPOINT_URL, credentials: EMULATOR_CREDENTIALS }),
-    });
-    // Domain events (task 13): the consumer turns membership, grant and
-    // tenant-tree events into tenant jobs of the OpenFGA tuple sync, which
-    // runs as app_worker with the sync worker's own OpenFGA client (FGA-1;
-    // roles `reader` and `writer`, Milestone 1 task 5).
-    // In AWS the worker needs sqs:SendMessage on its own queue for the
-    // re-send of a full tenant's events (Milestone 1 task 10).
-    const alert = loggingAlertSink();
-    const connection = bullConnection({
-      host: config.VALKEY_HOST,
-      port: config.VALKEY_PORT,
-      username: config.VALKEY_WORKER_USERNAME,
-      password: config.VALKEY_WORKER_PASSWORD,
-      tls: config.VALKEY_TLS,
-    });
+    };
+  }
+
+  /** The OpenFGA tuple sync, after checking the pinned model and the method limits. */
+  private async authzSyncFor(worker: DatabaseClients, alert: AlertSink): Promise<AuthzTupleSync> {
+    const config = this.config;
     const store = new OpenFgaTupleStore({
       apiUrl: config.OPENFGA_API_URL,
       storeId: config.OPENFGA_STORE_ID,
@@ -190,22 +190,48 @@ class WorkerLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
     // runs against an OpenFGA that would let it write models (FGA-1).
     await store.verifyPinnedModel();
     await store.verifyMethodLimits();
-    const authzSync = new AuthzTupleSync({
+    return new AuthzTupleSync({
       db: worker.writer,
       store,
       alert: (event) => alert({ source: 'authz', code: event.code, message: event.message }),
     });
-    const authzQueue = new TenantJobQueue(AUTHZ_SYNC_QUEUE, connection);
-    this.queues.push(authzQueue);
-    this.sqs = new SQSClient({
-      region: config.AWS_REGION,
-      requestHandler: SQS_REQUEST_HANDLER,
-      maxAttempts: 2,
-      ...(config.AWS_ENDPOINT_URL === undefined
-        ? {}
-        : { endpoint: config.AWS_ENDPOINT_URL, credentials: EMULATOR_CREDENTIALS }),
+  }
+
+  /** The worker's Valkey connection for its queues (its own ACL user). */
+  private valkeyConnection() {
+    const config = this.config;
+    return bullConnection({
+      host: config.VALKEY_HOST,
+      port: config.VALKEY_PORT,
+      username: config.VALKEY_WORKER_USERNAME,
+      password: config.VALKEY_WORKER_PASSWORD,
+      tls: config.VALKEY_TLS,
     });
-    const sqs = this.sqs;
+  }
+
+  /** Keeps a queue for the shutdown and returns it. */
+  private keptQueue(queue: TenantJobQueue): TenantJobQueue {
+    this.queues.push(queue);
+    return queue;
+  }
+
+  async onApplicationBootstrap(): Promise<void> {
+    const config = this.config;
+    const pool = this.poolFactory();
+    const worker = pool('app_worker', config.DATABASE_WORKER_PASSWORD);
+    const relay = pool('app_outbox_relay', config.DATABASE_OUTBOX_RELAY_PASSWORD);
+    this.sns = new SNSClient(this.awsOptions(SNS_REQUEST_HANDLER));
+    // Domain events (task 13): the consumer turns membership, grant and
+    // tenant-tree events into tenant jobs of the OpenFGA tuple sync, which
+    // runs as app_worker with the sync worker's own OpenFGA client (FGA-1;
+    // roles `reader` and `writer`, Milestone 1 task 5).
+    // In AWS the worker needs sqs:SendMessage on its own queue for the
+    // re-send of a full tenant's events (Milestone 1 task 10).
+    const alert = loggingAlertSink();
+    const connection = this.valkeyConnection();
+    const authzSync = await this.authzSyncFor(worker, alert);
+    const authzQueue = this.keptQueue(new TenantJobQueue(AUTHZ_SYNC_QUEUE, connection));
+    const sqs = (this.sqs = new SQSClient(this.awsOptions(SQS_REQUEST_HANDLER)));
     const identity = this.identityJobWiring(pool, worker, connection, alert);
     const modules = this.moduleJobWiring(worker, connection, alert);
     const consumer = new DomainEventConsumer(

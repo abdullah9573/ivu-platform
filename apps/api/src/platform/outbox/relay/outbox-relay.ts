@@ -170,13 +170,8 @@ export class OutboxRelay {
     }
   }
 
-  private async relay(client: pg.PoolClient): Promise<RelayRunResult> {
-    const { rows: lock } = await client.query<{ locked: boolean }>(
-      'SELECT pg_catalog.pg_try_advisory_xact_lock($1::int, $2::int) AS locked',
-      [OUTBOX_RELAY_LOCK.namespace, OUTBOX_RELAY_LOCK.key],
-    );
-    if (lock[0]?.locked !== true) return { status: 'busy' };
-
+  /** The relay's saved cursor, or the start of the outbox. */
+  private async readCursor(client: pg.PoolClient): Promise<{ lastXid: string; lastId: string }> {
     const { rows: state } = await client.query<{ last_xid: string; last_id: string }>(
       `SELECT s.last_xid::text AS last_xid, s.last_id::text AS last_id
          FROM core.outbox_relay_state s WHERE s.relay_name = $1`,
@@ -186,7 +181,14 @@ export class OutboxRelay {
       state[0] === undefined
         ? START_CURSOR
         : { lastXid: state[0].last_xid, lastId: state[0].last_id };
+    return cursor;
+  }
 
+  /** The next batch after the cursor, below the horizon of ended transactions. */
+  private async pendingRows(
+    client: pg.PoolClient,
+    cursor: { readonly lastXid: string; readonly lastId: string },
+  ): Promise<OutboxRow[]> {
     // After the lock and the cursor, so a relay that committed just before
     // is visible; every xid below the horizon has ended.
     const { rows: horizonRows } = await client.query<{ horizon: string }>(
@@ -207,10 +209,11 @@ export class OutboxRelay {
         LIMIT $4`,
       [cursor.lastXid, cursor.lastId, horizon, this.batchSize],
     );
-    if (rows.length === 0) {
-      return { status: 'done', published: 0, unconfirmed: 0, cursor };
-    }
+    return rows;
+  }
 
+  /** Alerts when the oldest unpublished event of the batch is older than the limit. */
+  private alertLag(rows: readonly OutboxRow[]): void {
     // Rows are in xid order, not time order: the oldest is the smallest id time.
     const oldest = Math.min(...rows.map((row) => uuidv7Time(row.id).getTime()));
     const lag = this.now().getTime() - oldest;
@@ -222,7 +225,13 @@ export class OutboxRelay {
         message: `the oldest unpublished event is ${Math.round(lag / 1000)} s old`,
       });
     }
+  }
 
+  /**
+   * Publishes the batch; returns how many leading events were confirmed (0
+   * when publishing failed: nothing is confirmed and the batch is sent again).
+   */
+  private async publishBatch(rows: readonly OutboxRow[]): Promise<number> {
     let confirmed: number;
     try {
       confirmed = await this.options.publisher.publish(rows.map(envelope), {
@@ -236,7 +245,7 @@ export class OutboxRelay {
         subject: this.options.relayName,
         message: `publishing ${rows.length} event(s) failed; they are retried`,
       });
-      return { status: 'done', published: 0, unconfirmed: rows.length, cursor };
+      return 0;
     }
     confirmed = Math.max(0, Math.min(rows.length, Math.trunc(confirmed)));
     if (confirmed < rows.length) {
@@ -247,6 +256,26 @@ export class OutboxRelay {
         message: `${rows.length - confirmed} of ${rows.length} event(s) were not confirmed; they are retried`,
       });
     }
+    return confirmed;
+  }
+
+  private async relay(client: pg.PoolClient): Promise<RelayRunResult> {
+    const { rows: lock } = await client.query<{ locked: boolean }>(
+      'SELECT pg_catalog.pg_try_advisory_xact_lock($1::int, $2::int) AS locked',
+      [OUTBOX_RELAY_LOCK.namespace, OUTBOX_RELAY_LOCK.key],
+    );
+    if (lock[0]?.locked !== true) return { status: 'busy' };
+
+    const cursor = await this.readCursor(client);
+
+    const rows = await this.pendingRows(client, cursor);
+    if (rows.length === 0) {
+      return { status: 'done', published: 0, unconfirmed: 0, cursor };
+    }
+
+    this.alertLag(rows);
+
+    const confirmed = await this.publishBatch(rows);
     if (confirmed === 0) {
       return { status: 'done', published: 0, unconfirmed: rows.length, cursor };
     }

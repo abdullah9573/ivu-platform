@@ -21,7 +21,7 @@ import { decideGlobalScope } from '../global-scope-decision.js';
 import {
   AuthorizationUnavailableError,
   type AuthorizationChecker,
-} from '../openfga/openfga-clients.js';
+} from '../openfga/openfga-types.js';
 import type { AuthzAuditSink, DenialReason } from './authz-audit.js';
 import {
   PermissionRuleMetadata,
